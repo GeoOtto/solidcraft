@@ -2,7 +2,7 @@
 //! the font's own grid (capitals 6 units tall, 1.5 units between letters).
 
 use solidcraft_cam_engrave::{self as engrave, EngraveError, font};
-use solidcraft_cam_model::{Coolant, Engrave, EngraveContent, MoveKind, Operation, OperationKind, Passes, Strategy};
+use solidcraft_cam_model::{Compensation, Coolant, Engrave, EngraveContent, MoveKind, Operation, OperationKind, Passes, Strategy};
 
 const EPS: f64 = 1e-9;
 
@@ -240,6 +240,7 @@ fn operation(kind: OperationKind) -> Operation {
         cutting_feed: 380.0,
         plunge_feed: 250.0,
         coolant: Coolant::Flood,
+        compensation: Compensation::Computer,
         kind,
         suppressed: false,
     }

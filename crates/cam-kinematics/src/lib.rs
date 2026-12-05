@@ -1,0 +1,20 @@
+//! SolidCraft CAM: machine definitions and five-axis kinematics.
+//!
+//! Pure maths on [`solidcraft_cam_model::Machine`]; no kernel, no meshes. The post (stream B)
+//! uses [`TableTable::solve`] and [`TableTable::table_rotate`] for B/C values and DWO
+//! coordinates; the simulation (stream E) uses [`TableTable::joints`],
+//! [`TableTable::forward`] and [`TableTable::body_transforms`] to move the machine.
+//!
+//! Units follow the model: millimetres and radians, machine and WCS right-handed, the tool axis
+//! from tip to shank. Machine data comes from the builder's public specifications.
+#![forbid(unsafe_code)]
+
+pub mod frame;
+pub mod table_table;
+pub mod umc;
+
+pub use frame::{Mat3, Pose, Vec3};
+pub use table_table::{
+    DEFAULT_SINGULAR_TOLERANCE, KinematicsError, LimitViolation, RotarySolution, TableTable, TiltPreference, TiltedPlane, WorkOffset,
+};
+pub use umc::{pivot_is_nominal, umc_500, umc_750, with_mrzp};

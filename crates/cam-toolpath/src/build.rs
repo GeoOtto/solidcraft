@@ -1,0 +1,202 @@
+//! The move list a strategy writes: rapids, feeds, arcs and sections at Z levels, with the
+//! linking every strategy shares (retract, rapid over, feed down).
+
+use cad_values::{Seg2, Vec2};
+use solidcraft_cam_model::{Move, MoveKind, Vec3};
+use solidcraft_math::prelude::*;
+
+use crate::Feeds;
+use crate::geom2::TOL;
+
+const AXIS: Vec3 = [0.0, 0.0, 1.0];
+
+pub(crate) struct Path {
+    pub moves: Vec<Move>,
+    pos: Option<Vec3>,
+    feeds: Feeds,
+    /// A section named before the first move, written just after it, so every toolpath starts
+    /// with a rapid (the post's approach goes to the first move's point).
+    pending: Option<(String, bool)>,
+}
+
+impl Path {
+    pub fn new(feeds: Feeds) -> Path {
+        Path { moves: Vec::new(), pos: None, feeds, pending: None }
+    }
+
+    pub fn pos(&self) -> Option<Vec3> {
+        self.pos
+    }
+
+    pub fn section(&mut self, name: &str, finishing: bool) {
+        let Some(to) = self.pos else {
+            self.pending = Some((name.to_owned(), finishing));
+            return;
+        };
+        self.moves.push(Move { kind: MoveKind::Section { name: name.to_owned(), finishing }, to, axis: AXIS, feed: 0.0 });
+    }
+
+    pub fn rapid(&mut self, to: Vec3) {
+        if self.pos.is_some_and(|p| same(p, to)) {
+            return;
+        }
+        self.moves.push(Move { kind: MoveKind::Rapid, to, axis: AXIS, feed: 0.0 });
+        self.pos = Some(to);
+        if let Some((name, finishing)) = self.pending.take() {
+            self.section(&name, finishing);
+        }
+    }
+
+    pub fn line(&mut self, to: Vec3, feed: f64) {
+        if self.pos.is_some_and(|p| same(p, to)) {
+            return;
+        }
+        self.moves.push(Move { kind: MoveKind::Linear, to, axis: AXIS, feed });
+        self.pos = Some(to);
+    }
+
+    /// One line or arc of the plane at heights `z0` (its start) to `z1` (its end): a helix when
+    /// they differ.
+    pub fn seg(&mut self, s: &Seg2, z0: f64, z1: f64, feed: f64) {
+        match *s {
+            Seg2::Arc { center, radius, sweep, .. }
+                if radius * sweep.abs() >= crate::MIN_ARC_CHORD && s.start().dist(s.end()) >= crate::MIN_ARC_CHORD =>
+            {
+                let e = s.end();
+                let to = [e.x, e.y, z1];
+                self.moves.push(Move {
+                    kind: MoveKind::Arc { center: [center.x, center.y, z0], normal: AXIS, ccw: sweep > 0.0 },
+                    to,
+                    axis: AXIS,
+                    feed,
+                });
+                self.pos = Some(to);
+            }
+            _ => {
+                let e = s.end();
+                self.line([e.x, e.y, z1], feed);
+            }
+        }
+    }
+
+    /// Cuts `segs` at `z`.
+    pub fn segs_at(&mut self, segs: &[Seg2], z: f64) {
+        let f = self.feeds.cutting;
+        for s in segs {
+            self.seg(s, z, z, f);
+        }
+    }
+
+    /// Lifts to `retract`, rapids over `p` and feeds down to `z` (plunge feed): the safe link.
+    pub fn retract_and_enter(&mut self, p: Vec2, z: f64, retract: f64, clearance: f64) {
+        match self.pos {
+            None => {
+                self.rapid([p.x, p.y, clearance]);
+                self.rapid([p.x, p.y, retract]);
+            }
+            Some(q) => {
+                let up = retract.max(q[2]);
+                self.rapid([q[0], q[1], up]);
+                self.rapid([p.x, p.y, up]);
+                self.rapid([p.x, p.y, retract]);
+            }
+        }
+        let f = self.feeds.plunge;
+        self.line([p.x, p.y, z], f);
+    }
+
+    /// Ramps down along `segs` (a closed loop starting at the current point) from `z_from` to
+    /// `z_to` at `angle`, going round as often as needed, and returns the segment list the cut
+    /// at `z_to` must follow to finish the loop from where the ramp ended.
+    pub fn ramp_on_loop(&mut self, segs: &[Seg2], z_from: f64, z_to: f64, angle: f64) -> Vec<Seg2> {
+        let total = crate::geom2::length(segs);
+        let drop = z_from - z_to;
+        if total <= TOL || drop <= TOL {
+            return segs.to_vec();
+        }
+        let run = drop / angle.tan();
+        let mut done = 0.0;
+        let f = self.feeds.ramp;
+        let mut guard = 0usize;
+        loop {
+            for (i, s) in segs.iter().enumerate() {
+                let len = s.length();
+                let z0 = z_from - drop * done / run;
+                if done + len >= run - TOL {
+                    let t = ((run - done) / len).clamp(0.0, 1.0);
+                    let (a, b) = s.split_at(t);
+                    self.seg(&a, z0, z_to, f);
+                    let mut rest = Vec::with_capacity(segs.len() + 1);
+                    if t < 1.0 - 1e-12 {
+                        rest.push(b);
+                    }
+                    rest.extend(segs[i + 1..].iter().copied());
+                    rest.extend(segs[..i].iter().copied());
+                    if t > 1e-12 {
+                        rest.push(a);
+                    }
+                    return rest;
+                }
+                done += len;
+                self.seg(s, z0, z_from - drop * done / run, f);
+            }
+            guard += 1;
+            if guard > crate::MAX_LEVELS {
+                return segs.to_vec();
+            }
+        }
+    }
+
+    /// Ramps along the open chain `segs` (starting at the current point) from `z_from` down to
+    /// `z_to` at `angle`; once `z_to` is reached the rest of the chain runs at `z_to`. Returns the
+    /// height reached at the chain's end.
+    pub fn ramp_open(&mut self, segs: &[Seg2], z_from: f64, z_to: f64, angle: f64) -> f64 {
+        let drop = z_from - z_to;
+        if drop <= TOL {
+            self.segs_at(segs, z_to);
+            return z_to;
+        }
+        let run = drop / angle.tan();
+        let f = self.feeds.ramp;
+        let cut = self.feeds.cutting;
+        let mut done = 0.0;
+        let mut z_now = z_from;
+        for s in segs {
+            let len = s.length();
+            if z_now <= z_to + TOL {
+                self.seg(s, z_to, z_to, cut);
+                continue;
+            }
+            if done + len >= run - TOL {
+                let t = if len > TOL { ((run - done) / len).clamp(0.0, 1.0) } else { 1.0 };
+                let (a, b) = s.split_at(t);
+                self.seg(&a, z_now, z_to, f);
+                if t < 1.0 - 1e-12 {
+                    self.seg(&b, z_to, z_to, cut);
+                }
+                z_now = z_to;
+            } else {
+                done += len;
+                let z1 = z_from - drop * done / run;
+                self.seg(s, z_now, z1, f);
+                z_now = z1;
+            }
+        }
+        z_now
+    }
+
+    pub fn finish(mut self, clearance: f64) -> Vec<Move> {
+        if let Some(p) = self.pos {
+            self.rapid([p[0], p[1], clearance.max(p[2])]);
+        }
+        self.moves
+    }
+}
+
+fn same(a: Vec3, b: Vec3) -> bool {
+    (a[0] - b[0]).abs() <= TOL && (a[1] - b[1]).abs() <= TOL && (a[2] - b[2]).abs() <= TOL
+}
+
+pub(crate) fn v3(p: Vec2, z: f64) -> Vec3 {
+    [p.x, p.y, z]
+}

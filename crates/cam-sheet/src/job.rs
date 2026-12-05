@@ -23,7 +23,8 @@ pub struct JobContext {
     pub revision: Option<String>,
     /// The shop's op number (the `<n>` of `OP<n>`) the programmer is working on, when known.
     pub op_number: Option<u32>,
-    /// Where `cam.post` writes the program and the sheet, when the caller chose a place.
+    /// The part's G-Code folder, when the caller chose one; `cam.post` writes each op into its
+    /// `OP<n>` folder inside it ([`op_folder`]).
     pub sheet_folder: Option<String>,
 }
 
@@ -50,6 +51,12 @@ impl JobContext {
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
+}
+
+/// The folder `cam.post` writes one op's program, sheet and pictures into: `OP<n>` inside the
+/// sheet folder (the part's G-Code folder, as the shop's Open in SolidCraft button passes it).
+pub fn op_folder(sheet_folder: &str, op_number: u32) -> std::path::PathBuf {
+    std::path::Path::new(sheet_folder).join(format!("OP{op_number}"))
 }
 
 /// The job options this module reads, each followed by its value.
