@@ -193,7 +193,10 @@ pub fn generate_until<K: Regions>(
             if *from_outside {
                 return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
             }
+            // INTERFACES: the helix diameter is read only with a ramp angle (without one the
+            // entry plunges), so only then is it checked.
             if let Some(d) = passes.helix_diameter
+                && passes.ramp_angle.is_some()
                 && !(d.is_finite() && d > tool.diameter)
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });

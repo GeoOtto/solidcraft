@@ -181,6 +181,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
         };
         reach += w;
         if chains.is_empty() {
+            reached_the_wall(kernel, &piece, &prev, stop)?;
             return Ok(Piece { region: piece, centre, helix, fronts });
         }
         let chains = order(chains, &mut pos);
@@ -188,6 +189,25 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
         prev = next;
     }
     Err(ToolpathError::TooManyPasses)
+}
+
+/// Checks exactly that the fronts, now ended, reached the whole piece: the fronts can stop
+/// growing short of the wall where their bands are built a little short (see [`chain_band`]),
+/// and stopping there silently would leave floor uncut. Anything of `piece` outside the last
+/// front region wider than [`MIN_FRONT_WIDTH`] refuses, naming a point of it.
+fn reached_the_wall<K: Regions>(kernel: &K, piece: &Region2, last: &[Region2], stop: Stop) -> Result<(), ToolpathError> {
+    let left = kernel.region_boolean(std::slice::from_ref(piece), last, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    if left.is_empty() {
+        return Ok(());
+    }
+    let wide = offset_regions_until(kernel, &left, -MIN_FRONT_WIDTH, stop)?;
+    match wide.first().and_then(|r| r.outer.segs.first()) {
+        None => Ok(()),
+        Some(s) => {
+            let at = s.start();
+            Err(ToolpathError::Unreached { x: at.x, y: at.y })
+        }
+    }
 }
 
 /// The width of the front that grows from the tool-centre path `from`: `ae`, or less where an
@@ -317,11 +337,12 @@ fn is_convex(piece: &Region2) -> bool {
 /// region between `Fk` and `Fk` grown by `ae` whose new boundary is cut keeps the floor-coverage
 /// proof, and the kernel is spared edges a few thousandths long that it cannot read back.
 fn chain_band(chain: &Chain, ae: f64) -> Result<Vec<Region2>, ToolpathError> {
+    let tiny = TINY_PIECE.min(ae / 4.0);
     let runs = merge_runs(&chain.segs, chain.closed);
     let mut out = Vec::new();
     for (i, s) in runs.iter().enumerate() {
-        // A run shorter than TINY_PIECE has only the disk at its start.
-        if s.length() < TINY_PIECE {
+        // A run shorter than this has only the disk at its start.
+        if s.length() < tiny {
             out.push(disk(s.start(), ae));
             continue;
         }
@@ -337,7 +358,7 @@ fn chain_band(chain: &Chain, ae: f64) -> Result<Vec<Region2>, ToolpathError> {
     for piece in out {
         let centre = disk_centre(&piece);
         if let Some(c) = centre
-            && kept.iter().filter_map(disk_centre).any(|k| k.dist(c) < TINY_PIECE)
+            && kept.iter().filter_map(disk_centre).any(|k| k.dist(c) < tiny)
         {
             continue;
         }
@@ -355,6 +376,7 @@ fn disk_centre(r: &Region2) -> Option<Vec2> {
 }
 
 /// Pieces of a chain shorter than this (mm) are banded by their end disks alone.
+/// At most a quarter of the front's width, so narrow fronts don't lean on the end check.
 const TINY_PIECE: f64 = 5e-2;
 
 /// `segs` with neighbours on one line, or on one circle turning the same way, joined.

@@ -591,6 +591,28 @@ fn adaptive_engagement_is_measured_exactly_along_every_front() {
 }
 
 #[test]
+fn adaptive_fronts_reach_the_wall_of_an_l_at_a_tenth_of_a_millimetre() {
+    // A narrow width on an inside corner: the fronts are a few hundredths wide where they
+    // pivot, and the exact end check (piece minus the last front, nothing wider than 1e-4 left)
+    // must pass, not refuse with Unreached. Tool radius 2, arms 8 mm wide.
+    let l_shape = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 24.0, 8.0), vec![])],
+            &[region(rect(0.0, 0.0, 8.0, 24.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Union,
+            1e-6,
+        )
+        .unwrap();
+    let pieces = adaptive::plan(&K, &l_shape, Cutter { radius: 2.0 }, 0.0, 0.1, None, Stop::NEVER).unwrap();
+    assert_eq!(pieces.len(), 1);
+    let last = &pieces[0].fronts.last().unwrap().region;
+    let left = K.region_boolean(std::slice::from_ref(&pieces[0].region), last, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+    assert!(area(&left) < 1e-3, "{}", area(&left));
+    assert!(pieces[0].fronts.iter().all(|f| f.width <= 0.1 + 1e-12));
+    eprintln!("L at ae 0.1: {} fronts", pieces[0].fronts.len());
+}
+
+#[test]
 fn adaptive_refuses_a_bad_width_and_a_piece_with_no_room_for_the_helix() {
     let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
     let p = passes(0.0, -3.0, 3.0, 4.0);
