@@ -6309,6 +6309,7 @@ name = "solidcraft-cam-post"
 version = "0.56.0"
 dependencies = [
  "cad-values",
+ "solidcraft-cam-engrave",
  "solidcraft-cam-kinematics",
  "solidcraft-cam-model",
  "solidcraft-math",

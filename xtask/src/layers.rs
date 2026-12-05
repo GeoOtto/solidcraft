@@ -175,6 +175,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["math", "geom"],
     // the post asks the kinematics for rotary angles
     &["cam-kinematics", "cam-post"],
+    // the post checks engraved text by the engraving crate's own rules
+    &["cam-engrave", "cam-post"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],
