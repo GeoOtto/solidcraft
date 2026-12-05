@@ -80,8 +80,6 @@ pub const TABLE: &[(&str, Class)] = &[
     ("feature-plastic", Class::Layer(1)),
     // weld symbols and their drawing, on geom's shapes
     ("feature-weld", Class::Layer(1)),
-    // CAM: the shared data model every CAM workstream talks through (cam-plan/INTERFACES.md); serde only
-    ("cam-model", Class::Layer(0)),
     // CAM: 2.5D milling toolpath strategies on exact planar regions, through kernel-api
     ("cam-toolpath", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
