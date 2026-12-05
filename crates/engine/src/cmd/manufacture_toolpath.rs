@@ -334,7 +334,10 @@ fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) ->
     let along = sub(e, a);
     let l = len(along);
     if !(l > 1e-9) {
-        return Err(format!("`{reference}` is a closed or zero-length edge: a slot follows a straight edge"));
+        if pts.iter().any(|p| len(sub(*p, a)) > 1e-6) {
+            return Err(format!("`{reference}` is a closed curved edge: slots along curved edges are not wired up yet"));
+        }
+        return Err(format!("`{reference}` is a zero-length edge: a slot follows a straight edge"));
     }
     if pts.iter().any(|p| (p[2] - a[2]).abs() > 1e-6 || len(cross(sub(*p, a), along)) / l > 1e-6) {
         return Err(format!("`{reference}` is not a straight, level edge: slots along curved edges are not wired up yet"));

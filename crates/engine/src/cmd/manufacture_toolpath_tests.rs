@@ -150,7 +150,7 @@ fn a_drill_reads_the_hole_top_and_depth_from_its_wall() {
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let cycles: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
     assert_eq!(cycles.len(), 1);
-    let MoveKind::Cycle { depth, retract, .. } = cycles[0].kind else { unreachable!() };
+    let MoveKind::Cycle { depth, retract, .. } = cycles[0].kind else { panic!("not a cycle") };
     assert!(
         (cycles[0].to[0] - 45.0).abs() < 1e-9 && (cycles[0].to[1] - 20.0).abs() < 1e-9 && (cycles[0].to[2] - 20.0).abs() < 1e-9,
         "{:?}",
@@ -354,7 +354,7 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Cycle { .. })).unwrap();
     // In the plane: the hole is at (30, 10), its top (the front face) at 0, 8 deep.
     assert!((cycle.to[0] - 30.0).abs() < 1e-9 && (cycle.to[1] - 10.0).abs() < 1e-9 && cycle.to[2].abs() < 1e-9, "{cycle:?}");
-    let MoveKind::Cycle { depth, .. } = cycle.kind else { unreachable!() };
+    let MoveKind::Cycle { depth, .. } = cycle.kind else { panic!("not a cycle") };
     assert!((depth - 8.0).abs() < 1e-9);
     // Drawn on the part: the hole's bottom is at (30, 8, 10) in the design, and the tool axis
     // points out of the front face (-Y).
