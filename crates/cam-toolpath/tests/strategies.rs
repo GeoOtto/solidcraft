@@ -497,6 +497,25 @@ fn a_chamfer_runs_round_the_outside_and_inside_every_hole() {
     // Climb: clockwise round the outside, counter-clockwise inside the hole.
     assert!(turning(&outside) < 0.0 && turning(&hole) > 0.0);
     assert!(hole.iter().all(|q| (q.dist(v(20.0, 20.0)) - 4.5).abs() < 1e-6));
+    // A hole of radius 0.3 has no room for a tool centre 0.5 off its edge: refused, naming it,
+    // never chamfered round the outside only.
+    let tiny = [region(rect(0.0, 0.0, 40.0, 40.0), vec![circle(v(10.0, 10.0), 0.3)])];
+    match chamfer::chamfer(&K, &tiny, &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER) {
+        Err(ToolpathError::TooNarrow { x, y, needs }) => assert!(v(x, y).dist(v(10.0, 10.0)) < 0.3 + 1e-6 && (needs - 1.0).abs() < 1e-12),
+        other => panic!("{other:?}"),
+    }
+    // A 0.8 mm notch in the edge, narrower than the 1 mm the tool centre needs: refused too.
+    let notched = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 40.0, 40.0), vec![])],
+            &[region(rect(19.6, 35.0, 20.4, 41.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Cut,
+            1e-6,
+        )
+        .unwrap();
+    assert!(matches!(chamfer::chamfer(&K, &notched, &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER), Err(ToolpathError::TooNarrow { .. })));
+    // With a 0.1 tip offset (d = 0.1, room 0.2) the same notch is chamfered.
+    assert!(chamfer::chamfer(&K, &notched, &t, 1.0, 0.1, heights, &feeds(), Stop::NEVER).is_ok());
     // A flat end mill has no tip angle: refused.
     assert!(chamfer::chamfer(&K, &r, &tool(), 1.0, 0.5, heights, &feeds(), Stop::NEVER).is_err());
 }

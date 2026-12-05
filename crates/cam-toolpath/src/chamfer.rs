@@ -10,17 +10,34 @@
 //! - `h = w / tan a + tip_offset` and `d = tip_offset * tan a`,
 //!
 //! so the tool centre runs on the region grown by `d` (exact, through [`crate::offset`]). Every
-//! loop of the region is chamfered: the outer one from outside, each hole from inside it.
+//! loop of the region is chamfered: the outer one from outside, each hole from inside it. The
+//! edge picks of `Strategy::Chamfer2d` are not honoured yet: give the region whose loops are all
+//! to be chamfered.
+//!
+//! A hole narrower than `2d` across, or a notch narrower than `2d`, has no room for the tool
+//! centre: growing the region closes it and that edge would go unchamfered. That is refused,
+//! naming where, rather than skipped: every edge's middle must lie within `d` of the tool's path
+//! (exact: it must not be inside the grown region shrunk by a little more than `d`).
+//!
+//! The tip goes `w / tan a + tip_offset` below the top face. The model carries no wall heights
+//! yet, so an edge whose wall is shorter than that (a shallow step, thin sheet) has its floor cut
+//! by the tip; check the depth against the part until it does. Each loop is entered with a plunge
+//! beside its edge (a lead-in arc is a later addition).
 
 use cad_values::Region2;
 use solidcraft_cam_model::{Move, Tool};
-use solidcraft_kernel_api::regions::Regions;
+use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
 use crate::geom2::{check_regions, restart_loop, split_full_circles};
-use crate::offset::offset_regions_until;
+use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until};
 use crate::{Feeds, Stop, ToolpathError};
+use solidcraft_kernel_api::BoolOp;
+
+/// How much farther than the centre offset (mm) an edge may be from the tool's path before it
+/// counts as unreached: rounding, not geometry.
+const REACH_SLACK: f64 = 1e-6;
 
 /// Heights the chamfer uses (absolute Z).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,6 +96,25 @@ pub fn chamfer<K: Regions>(
     }
     let (depth, offset) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0)?;
     let centre = offset_regions_until(kernel, regions, offset, stop)?;
+    if offset > 0.0 {
+        // Every edge must have the tool centre within `d` of it: an edge point the region grown
+        // by `d` and shrunk by a little more than `d` still holds is farther than that from the
+        // tool's path (a hole or notch the growing closed). Each edge is judged at its middle;
+        // corners, which a round path never reaches exactly, are not.
+        let unreached = offset_regions_until(kernel, &centre, -(offset + REACH_SLACK), stop)?;
+        for region in regions {
+            for lp in region.loops() {
+                for seg in &lp.segs {
+                    let at = seg.mid();
+                    for u in &unreached {
+                        if kernel.region_place(u, at).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+                            return Err(ToolpathError::TooNarrow { x: at.x, y: at.y, needs: 2.0 * offset });
+                        }
+                    }
+                }
+            }
+        }
+    }
     let z = top - depth;
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
