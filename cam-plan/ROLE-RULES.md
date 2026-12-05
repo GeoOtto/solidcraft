@@ -36,6 +36,8 @@ The table is in `cam-plan/README.md`. The **coordinator** (the project chat's Cl
 - Push with git; this environment's GitHub API cannot create branches.
 - The integrator merges a PR into `cam` only after Verify Vera approves its exact head sha, and with George's go (asked once, as a card through the coordinator) until he gives standing approval; when he does, write it here with the date and his words.
 
+- **Standing approval (George, 2026-12-05, decision card):** the integrator merges any PR into `cam` as soon as Verify Vera approves its exact head sha, without asking George each time. Anything that reaches a real machine still needs his word.
+
 ## Shared contracts
 
 `cam-plan/INTERFACES.md` is the record: the types in `crates/cam-model`, which stream produces and reads each, the crate boundaries and the fixed conventions (mm and radians inside, Z up, toolpaths in their setup's WCS). The integrator owns `crates/cam-model` and that file; a change to a shared type is a PR into `cam` that the integrator and every stream that reads the type review. `cam-plan/WORKSTREAMS.md` holds each stream's brief, branch and crate. Where a role file and those two files disagree, raise it with the integrator rather than pick one.
