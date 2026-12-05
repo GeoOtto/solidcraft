@@ -79,6 +79,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-post", Class::Layer(1)),
     // CAM: stock removal, gouge, collision and travel checks, cycle time (cam-model and math only)
     ("cam-sim", Class::Layer(1)),
+    // CAM: the design's bodies as exact cam-sim obstacles, through the kernel adapter
+    ("cam-part", Class::Layer(1)),
     // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
     ("cam-sheet", Class::Layer(1)),
     ("feature-cell-grid", Class::Layer(1)),
@@ -194,6 +196,9 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["kernel", "feature-shaft-spline"],
     // cam-toolpath reaches the kernel through kernel-api; it runs its tests on the adapter (a dev-dependency)
     &["kernel", "cam-toolpath"],
+    // the part check measures the design's bodies through the kernel adapter
+    &["kernel", "cam-part"],
+    &["cam-sim", "cam-part"],
     &["kernel", "feature-sheet-metal"],
     &["feature-holes", "feature-fabrication"],
     &["feature-sheet-metal", "feature-plastic"],
