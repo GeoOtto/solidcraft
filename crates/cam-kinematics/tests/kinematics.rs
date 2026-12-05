@@ -1,0 +1,273 @@
+//! Kinematics of the shop's UMCs: known angles worked out by hand from the axis directions,
+//! analytic round trips, limits, the B = 0 singularity, unwinding and hostile input.
+
+use std::f64::consts::{FRAC_PI_2, PI};
+
+use solidcraft_cam_kinematics::{KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, umc_500, umc_750, with_mrzp};
+use solidcraft_cam_model::{AxisKind, Machine};
+
+const EPS: f64 = 1e-9;
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < EPS
+}
+
+fn close3(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|i| (a[i] - b[i]).abs() < 1e-7)
+}
+
+fn umc() -> TableTable {
+    TableTable::new(&umc_750(), WorkOffset::default()).unwrap()
+}
+
+/// A small deterministic generator, so the round trips cover many directions without a crate.
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+    }
+}
+
+/// A unit tool axis tilted `tilt` from +Z towards azimuth `azimuth` (from +X towards +Y).
+fn axis(tilt: f64, azimuth: f64) -> [f64; 3] {
+    [tilt.sin() * azimuth.cos(), tilt.sin() * azimuth.sin(), tilt.cos()]
+}
+
+#[test]
+fn machines_are_table_table_with_the_published_ranges() {
+    for m in [umc_750(), umc_500()] {
+        assert_eq!(m.head_axes.len(), 3);
+        assert!(m.head_axes.iter().all(|a| a.kind == AxisKind::Linear));
+        assert_eq!(m.table_axes.iter().map(|a| a.address).collect::<String>(), "BC");
+        let b = &m.table_axes[0];
+        assert!(close(b.limits.min.unwrap(), (-35.0f64).to_radians()));
+        assert!(close(b.limits.max.unwrap(), 120.0f64.to_radians()));
+        assert_eq!(m.table_axes[1].limits.min, None);
+        assert!(m.tcpc && m.dynamic_work_offset);
+        TableTable::new(&m, WorkOffset::default()).unwrap();
+    }
+    let travel = |m: &Machine, c: char| -m.head_axes.iter().find(|a| a.address == c).unwrap().limits.min.unwrap();
+    assert!(close(travel(&umc_750(), 'X'), 762.0) && close(travel(&umc_750(), 'Y'), 508.0) && close(travel(&umc_750(), 'Z'), 508.0));
+    assert!(close(travel(&umc_500(), 'X'), 609.6) && close(travel(&umc_500(), 'Y'), 406.4) && close(travel(&umc_500(), 'Z'), 406.4));
+}
+
+#[test]
+fn travel_checks_say_they_are_nominal_until_the_mrzp_is_set() {
+    assert!(umc().pivot_is_nominal());
+    assert!(TableTable::new(&umc_500(), WorkOffset::default()).unwrap().pivot_is_nominal());
+    let measured = with_mrzp(umc_750(), -381.2, -254.3, -600.1);
+    assert!(!TableTable::new(&measured, WorkOffset::default()).unwrap().pivot_is_nominal());
+}
+
+#[test]
+fn machine_json_round_trips() {
+    let m = umc_750();
+    let json = serde_json::to_string(&m).unwrap();
+    assert_eq!(serde_json::from_str::<Machine>(&json).unwrap(), m);
+}
+
+#[test]
+fn vertical_tool_needs_no_rotation() {
+    let k = umc();
+    assert_eq!(k.solve([0.0, 0.0, 1.0], None).unwrap(), vec![0.0, 0.0]);
+    // At the singularity C is free and keeps the previous angle.
+    assert_eq!(k.solve([0.0, 0.0, 1.0], Some(&[0.2, 1.25])).unwrap(), vec![0.0, 1.25]);
+    let s = k.rotary_solutions([0.0, 0.0, 1.0], None).unwrap();
+    assert!(s.iter().all(|s| s.singular));
+}
+
+/// B+90 turns the platter to face -X (George, on the machine), so the WCS +X side faces the
+/// spindle: tool axis +X is B 90, C 0.
+#[test]
+fn known_angles_from_the_axis_directions() {
+    let k = umc();
+    let s = k.solve([1.0, 0.0, 0.0], None).unwrap();
+    assert!(close(s[0], FRAC_PI_2) && close(s[1], 0.0), "{s:?}");
+    // The other solution (B -90) is outside B's -35 degree limit.
+    let all = k.rotary_solutions([1.0, 0.0, 0.0], None).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all.iter().filter(|s| s.in_limits).count(), 1);
+
+    // -X: B 90 after C turns half a turn.
+    let s = k.solve([-1.0, 0.0, 0.0], None).unwrap();
+    assert!(close(s[0], FRAC_PI_2) && close(s[1].abs(), PI), "{s:?}");
+
+    // +Y: C+ turns the platter clockwise from above, so C 90 brings +Y to +X, then B 90.
+    let s = k.solve([0.0, 1.0, 0.0], None).unwrap();
+    assert!(close(s[0], FRAC_PI_2) && close(s[1], FRAC_PI_2), "{s:?}");
+    let s = k.solve([0.0, -1.0, 0.0], None).unwrap();
+    assert!(close(s[0], FRAC_PI_2) && close(s[1], -FRAC_PI_2), "{s:?}");
+}
+
+#[test]
+fn the_two_solutions_and_the_preference() {
+    let a = axis(30f64.to_radians(), 0.0);
+    let k = umc();
+    let s = k.solve(a, None).unwrap();
+    assert!(close(s[0], 30f64.to_radians()) && close(s[1], 0.0), "{s:?}");
+    let k = umc().with_preference(TiltPreference::Negative);
+    let s = k.solve(a, None).unwrap();
+    assert!(close(s[0], -30f64.to_radians()) && close(s[1].abs(), PI), "{s:?}");
+    // 45 degrees negative is past B's -35 limit, so the preference cannot have it.
+    let s = k.solve(axis(45f64.to_radians(), 0.0), None).unwrap();
+    assert!(close(s[0], 45f64.to_radians()), "{s:?}");
+    // With a previous position the nearer solution wins, whatever the preference.
+    let k = umc();
+    let s = k.solve(a, Some(&[-0.5, 3.0])).unwrap();
+    assert!(close(s[0], -30f64.to_radians()) && close(s[1], PI), "{s:?}");
+}
+
+#[test]
+fn tool_pointing_down_is_out_of_limits() {
+    let err = umc().solve([0.0, 0.0, -1.0], None).unwrap_err();
+    assert!(matches!(err, KinematicsError::OutOfLimits { .. }), "{err}");
+    // 130 degrees of tilt is past B's +120.
+    let err = umc().solve(axis(130f64.to_radians(), 0.3), None).unwrap_err();
+    assert!(matches!(err, KinematicsError::OutOfLimits { .. }), "{err}");
+}
+
+#[test]
+fn continuous_c_unwinds_to_the_nearest_turn() {
+    let k = umc();
+    let a = axis(0.4, 0.2); // C+ turns clockwise from above, so azimuth +0.2 needs C +0.2
+    let base = k.solve(a, None).unwrap();
+    assert!(close(base[1], 0.2), "{base:?}");
+    let turns = 5.0 * std::f64::consts::TAU;
+    let s = k.solve(a, Some(&[0.4, turns + 0.1])).unwrap();
+    assert!(close(s[1], turns + 0.2), "{s:?}");
+    let s = k.solve(a, Some(&[0.4, -turns])).unwrap();
+    assert!(close(s[1], -turns + 0.2), "{s:?}");
+}
+
+#[test]
+fn near_the_singularity_c_holds_still() {
+    let k = umc();
+    let s = k.solve(axis(1e-9, 1.0), Some(&[0.0, 2.0])).unwrap();
+    assert!(close(s[1], 2.0) && s[0].abs() < 1e-8, "{s:?}");
+    // Just outside the tolerance the geometry decides C again: of (B +1e-3, C 1) and
+    // (B -1e-3, C 1 - pi), the second is nearer a previous C of -1.
+    let s = k.solve(axis(1e-3, 1.0), Some(&[0.0, -1.0])).unwrap();
+    assert!(close(s[0], -1e-3) && close(s[1], 1.0 - PI), "{s:?}");
+}
+
+#[test]
+fn table_rotate_turns_the_tool_axis_onto_the_spindle() {
+    let k = umc();
+    let mut rng = Lcg(7);
+    for _ in 0..500 {
+        let a = axis(rng.next() * 120f64.to_radians(), rng.next() * 8.0 - 4.0);
+        let angles = k.solve(a, None).unwrap();
+        assert!(close3(k.table_rotate(&angles, a), [0.0, 0.0, 1.0]), "{a:?} {angles:?}");
+    }
+}
+
+#[test]
+fn forward_of_inverse_is_identity() {
+    // A rotated, shifted work offset and a tool length, so every term of the chain is used.
+    let work = WorkOffset::from_axes([-300.0, -200.0, -580.0], [0.8, 0.6, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    for machine in [umc_750(), with_mrzp(umc_500(), -305.0, -203.0, -480.0)] {
+        let k = TableTable::new(&machine, work).unwrap().with_tool_length(120.0).unwrap();
+        let mut rng = Lcg(11);
+        let mut previous: Option<Vec<f64>> = None;
+        for _ in 0..500 {
+            let tip = [rng.next() * 100.0 - 50.0, rng.next() * 100.0 - 50.0, rng.next() * 60.0];
+            let a = axis(rng.next() * 110f64.to_radians(), rng.next() * 7.0 - 3.5);
+            let joints = k.joints(tip, a, previous.as_deref()).unwrap();
+            assert_eq!(joints.len(), 5);
+            let (tip2, a2) = k.forward(&joints).unwrap();
+            assert!(close3(tip, tip2) && close3(a, a2), "{tip:?} {a:?} -> {joints:?} -> {tip2:?} {a2:?}");
+            previous = Some(joints);
+        }
+    }
+}
+
+#[test]
+fn joints_put_the_control_point_up_the_spindle() {
+    // WCS at the pivot, no rotation: a vertical tool at the WCS origin puts the gauge line one
+    // tool length above the pivot. Joint order is the head axes' (Z, Y, X), then B, C.
+    let m = umc_750();
+    let pivot = m.table_axes[0].pivot;
+    let k = TableTable::new(&m, WorkOffset::at(pivot)).unwrap().with_tool_length(100.0).unwrap();
+    assert_eq!(k.addresses(), vec!['Z', 'Y', 'X', 'B', 'C']);
+    let j = k.joints([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
+    assert!(close(j[0], pivot[2] + 100.0) && close(j[1], pivot[1]) && close(j[2], pivot[0]), "{j:?}");
+    // Tilted to B 90 the WCS +X side faces up: a point 10 mm along WCS +X is 10 mm above the pivot.
+    let j = k.joints([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], None).unwrap();
+    assert!(close(j[0], pivot[2] + 110.0) && close(j[2], pivot[0]) && close(j[3], FRAC_PI_2), "{j:?}");
+}
+
+#[test]
+fn body_transforms_chain_to_the_wcs() {
+    let work = WorkOffset::at([-350.0, -250.0, -600.0]);
+    let k = TableTable::new(&umc_750(), work).unwrap();
+    let joints = k.joints([5.0, 6.0, 7.0], axis(0.7, 1.1), None).unwrap();
+    let poses = k.body_transforms(&joints).unwrap();
+    assert_eq!(poses.len(), 5);
+    // The spindle (Z's body) moves by every linear joint; X's body only by X.
+    let control = frame::add(frame::add([0.0, 0.0, joints[0]], [0.0, joints[1], 0.0]), [joints[2], 0.0, 0.0]);
+    assert!(close3(poses[0].origin, control));
+    assert!(close3(poses[2].origin, [joints[2], 0.0, 0.0]));
+    // The platter's pose composed with the work offset is the WCS pose.
+    let wcs = poses[4].compose(&Pose { origin: work.origin, rotation: work.rotation });
+    let expected = k.wcs_pose(&joints[3..]);
+    assert!(close3(wcs.point([1.0, 2.0, 3.0]), expected.point([1.0, 2.0, 3.0])));
+    // The tip lands on the spindle line.
+    assert!(close3(wcs.point([5.0, 6.0, 7.0]), control));
+}
+
+#[test]
+fn tilted_plane_for_three_plus_two() {
+    let k = umc();
+    // A plane on the WCS +Y face: Z along +Y, X along +X.
+    let t = k.tilted_plane([0.0, 25.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], None).unwrap();
+    assert!(close(t.angles[0], FRAC_PI_2) && close(t.angles[1], FRAC_PI_2), "{:?}", t.angles);
+    assert!(close3(frame::column(&t.rotation, 2), [0.0, 0.0, 1.0]));
+    // The columns stay a right-handed orthonormal frame.
+    let (x, y, z) = (frame::column(&t.rotation, 0), frame::column(&t.rotation, 1), frame::column(&t.rotation, 2));
+    assert!(close(frame::dot(x, y), 0.0) && close3(frame::cross(x, y), z));
+    // The origin turns with the table about the WCS origin: its +Y offset now points up.
+    assert!(close(t.origin[2], 25.0), "{:?}", t.origin);
+}
+
+#[test]
+fn limit_violations_name_the_axis() {
+    let k = umc();
+    let j = vec![-100.0, 10.0, -400.0, 2.5, 0.0];
+    let v = k.limit_violations(&j);
+    assert_eq!(v.iter().map(|v| v.address).collect::<String>(), "YB");
+    assert!(k.limit_violations(&[-100.0, -100.0, -100.0, 0.0, 100.0]).is_empty());
+}
+
+#[test]
+fn hostile_input_is_an_error_not_a_crash() {
+    let k = umc();
+    assert!(k.solve([f64::NAN, 0.0, 1.0], None).is_err());
+    assert!(k.solve([0.0, 0.0, 0.0], None).is_err());
+    assert!(k.solve([0.0, 0.0, 1.0], Some(&[1.0])).is_err());
+    assert!(k.solve([0.0, 0.0, 1.0], Some(&[f64::INFINITY, 0.0])).is_err());
+    assert!(k.joints([f64::NAN, 0.0, 0.0], [0.0, 0.0, 1.0], None).is_err());
+    assert!(k.forward(&[0.0; 4]).is_err());
+    assert!(k.forward(&[0.0, 0.0, 0.0, f64::NAN, 0.0]).is_err());
+    assert!(k.body_transforms(&[]).is_err());
+    assert!(umc().with_tool_length(f64::NAN).is_err());
+    assert!(umc().with_singular_tolerance(-1.0).is_err());
+    assert!(k.tilted_plane([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], None).is_err());
+    let _ = k.table_rotate(&[], [1.0, 0.0, 0.0]);
+    let _ = k.limit_violations(&[]);
+
+    let mut m = umc_750();
+    m.head_axes.pop();
+    assert!(TableTable::new(&m, WorkOffset::default()).is_err());
+    let mut m = umc_750();
+    m.table_axes[1].direction = [0.0, 2.0, 0.0];
+    assert!(TableTable::new(&m, WorkOffset::default()).is_err(), "parallel rotaries");
+    let mut m = umc_750();
+    m.table_axes[0].pivot = [f64::NAN, 0.0, 0.0];
+    assert!(TableTable::new(&m, WorkOffset::default()).is_err());
+    let mut m = umc_750();
+    m.table_axes[0].limits.min = Some(3.0);
+    assert!(TableTable::new(&m, WorkOffset::default()).is_err(), "min above max");
+    let mirrored = WorkOffset { origin: [0.0; 3], rotation: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+    assert!(TableTable::new(&umc_750(), mirrored).is_err());
+}

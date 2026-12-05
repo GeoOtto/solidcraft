@@ -14,7 +14,8 @@
 //!
 //! Strategies here: [`face`], [`contour`] (outside, inside, on; lead arcs; ramps), [`pocket`]
 //! (offset clearing with islands, stay-down links where the link stays inside the cleared
-//! region) and [`drill`] (canned cycles, nearest-hole order). [`generate`] dispatches an
+//! region), [`slot`] (along a centreline, back and forth), [`chamfer`] (a pointed tool round
+//! top edges) and [`drill`] (canned cycles, nearest-hole order). [`generate`] dispatches an
 //! operation to its strategy.
 //!
 //! Conventions (`crates/cam-model`): millimetres, radians, mm/min, Z up, tool axis +Z. Heights in
@@ -24,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+pub mod chamfer;
 pub mod contour;
 pub mod drill;
 mod error;
@@ -32,6 +34,7 @@ mod geom2;
 pub mod offset;
 pub mod pocket;
 pub mod resolve;
+pub mod slot;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -51,6 +54,10 @@ pub struct Geometry {
     pub regions: Vec<Region2>,
     /// Holes for a drill operation.
     pub holes: Vec<Hole>,
+    /// Open chains of lines and arcs, each end to end: a slot's centreline.
+    pub paths: Vec<Vec<Seg2>>,
+    /// The Z of the face the chosen edges are on, for a 2D chamfer (`None`: the stock's top).
+    pub top: Option<f64>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -161,8 +168,16 @@ pub fn generate_until<K: Regions>(
             let top = face::stock_top(&setup.stock)?;
             drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE)?
         }
-        Strategy::Slot { .. } => return Err(ToolpathError::Unsupported("slot")),
-        Strategy::Chamfer2d { .. } => return Err(ToolpathError::Unsupported("2D chamfer")),
+        Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
+        Strategy::Chamfer2d { width, tip_offset, .. } => {
+            let stock_top = face::stock_top(&setup.stock)?;
+            let heights = chamfer::ChamferHeights {
+                top: geometry.top.unwrap_or(stock_top),
+                retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
+                clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
+            };
+            chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?
+        }
         Strategy::Adaptive2d { .. } => return Err(ToolpathError::Unsupported("2D adaptive")),
         Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the

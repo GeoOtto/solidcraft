@@ -6270,6 +6270,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-kinematics"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+]
+
+[[package]]
 name = "solidcraft-cam-model"
 version = "0.56.0"
 dependencies = [
@@ -6283,6 +6292,17 @@ dependencies = [
  "serde",
  "serde_json",
  "solidcraft-cam-model",
+]
+
+[[package]]
+name = "solidcraft-cam-sim"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-math",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
