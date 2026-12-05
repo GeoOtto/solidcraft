@@ -16,6 +16,7 @@ fn a_cycle_time_reads_like_the_machines_clock() {
 
 #[test]
 fn a_checked_simulation_with_nothing_found_is_done() {
+    crate::i18n::install();
     let o = simulated("setup-1", &json!({"cycle_time": 754.0, "checked": true, "issues": [], "warnings": []}));
     assert_eq!(o.tone, Tone::Done);
     assert!(o.text.contains("12:34"), "{}", o.text);
@@ -23,6 +24,7 @@ fn a_checked_simulation_with_nothing_found_is_done() {
 
 #[test]
 fn an_unchecked_simulation_says_why_and_is_not_called_done() {
+    crate::i18n::install();
     let o = simulated(
         "setup-1",
         &json!({"cycle_time": null, "feed_time": 4.0, "checked": false, "issues": [], "warnings": ["only times were worked out"]}),
@@ -33,6 +35,7 @@ fn an_unchecked_simulation_says_why_and_is_not_called_done() {
 
 #[test]
 fn problems_found_make_an_error_line_with_their_count() {
+    crate::i18n::install();
     let o = simulated("setup-1", &json!({"cycle_time": 60.0, "checked": true, "issues": [{}, {}], "warnings": []}));
     assert_eq!(o.tone, Tone::Error);
     assert!(o.text.contains('2'), "{}", o.text);
@@ -40,6 +43,7 @@ fn problems_found_make_an_error_line_with_their_count() {
 
 #[test]
 fn a_post_names_its_files_and_a_sheet_alone_is_a_warning() {
+    crate::i18n::install();
     let o = posted("setup-1", &json!({"program": "K:/p/G-Code/OP20/OP20 A.nc", "sheet": "K:/p/G-Code/OP20/OP20 A.sheet.json", "warnings": []}));
     assert_eq!(o.tone, Tone::Done);
     assert!(o.text.contains("OP20 A.nc") && o.text.contains("OP20 A.sheet.json"), "{}", o.text);
@@ -50,6 +54,7 @@ fn a_post_names_its_files_and_a_sheet_alone_is_a_warning() {
 
 #[test]
 fn hostile_answers_never_panic() {
+    crate::i18n::install();
     for v in [json!(null), json!([]), json!({"issues": "x", "cycle_time": "y", "warnings": [1]}), json!({"program": 3})] {
         let _ = simulated("s", &v);
         let _ = posted("s", &v);
