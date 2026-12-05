@@ -1,0 +1,15 @@
+[package]
+name = "solidcraft-cam-library"
+description = "SolidCraft CAM: tool library files (read, check, write) and the re-import comparison by tool id"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-cam-model = { workspace = true }
+solidcraft-format = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

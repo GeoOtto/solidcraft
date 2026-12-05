@@ -36,7 +36,14 @@ solidcraft-feature-shaft-spline = { path = "crates/feature-shaft-spline" }
 solidcraft-feature-weld = { path = "crates/feature-weld" }
 solidcraft-feature-plastic = { path = "crates/feature-plastic" }
 solidcraft-feature-cam = { path = "crates/feature-cam" }
+solidcraft-cam-library = { path = "crates/cam-library" }
 solidcraft-cam-model = { path = "crates/cam-model" }
+solidcraft-cam-engrave = { path = "crates/cam-engrave" }
+solidcraft-cam-post = { path = "crates/cam-post" }
+solidcraft-cam-sim = { path = "crates/cam-sim" }
+solidcraft-cam-kinematics = { path = "crates/cam-kinematics" }
+solidcraft-cam-sheet = { path = "crates/cam-sheet" }
+solidcraft-cam-toolpath = { path = "crates/cam-toolpath" }
 solidcraft-sketch = { path = "crates/sketch" }
 solidcraft-kernel = { path = "crates/kernel" }
 solidcraft-kernel-services = { path = "crates/kernel/services" }

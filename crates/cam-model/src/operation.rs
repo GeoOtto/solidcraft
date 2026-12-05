@@ -17,6 +17,9 @@ pub struct Operation {
     pub cutting_feed: f64,
     pub plunge_feed: f64,
     pub coolant: crate::Coolant,
+    /// Where cutter radius compensation is done; most strategies use `Computer`.
+    #[serde(default)]
+    pub compensation: Compensation,
     pub kind: OperationKind,
     pub suppressed: bool,
 }
@@ -34,7 +37,7 @@ pub enum OperationKind {
 }
 
 /// The 2.5D and 3D strategies. Geometry is named by design face and edge ids, resolved through
-/// `kernel-api` by the strategy crate.
+/// `kernel-api` by the strategy crate. `Engrave` is text cut on a flat face ([`Engrave`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum Strategy {
@@ -51,6 +54,50 @@ pub enum Strategy {
     Scallop3d { faces: Vec<String>, stepover: f64 },
     Pencil3d { faces: Vec<String> },
     Contour3d { faces: Vec<String>, stepdown: f64 },
+    Engrave(Engrave),
+}
+
+/// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its
+/// own font; any other control gets the same text as plain moves in SolidCraft's single-line
+/// font. Lengths are in the setup's WCS (or the work plane for 3+2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Engrave {
+    pub content: EngraveContent,
+    /// Lower left of the first letter, on the text's baseline, in the plane's X and Y.
+    pub start: [f64; 2],
+    /// Z of the face the text is cut into.
+    pub top: f64,
+    /// The design face picked, when there is one, so the face's Z can be read again.
+    pub face: Option<String>,
+    /// Capital letter height.
+    pub height: f64,
+    /// How deep the letters are cut below `top` (positive).
+    pub depth: f64,
+    /// Turn of the baseline from the plane's +X, counter-clockwise seen from +Z, radians.
+    pub angle: f64,
+    /// Height of the retract plane RELATIVE to `top` (a distance above the face, positive), as
+    /// in `Passes`; the toolpath's `TextEngrave::retract` is the absolute Z it gives. The tool
+    /// lifts there between strokes.
+    pub clearance: f64,
+    /// Ask the control for a tight corner tolerance while engraving (Haas: G187 E), so small
+    /// letters keep their corners.
+    pub sharp_corners: bool,
+}
+
+/// What an engraving cuts, as Haas documents its G47 text engraving cycle (Haas mill programming
+/// manual, G-codes, "G47 Text Engraving (Group 00)"): P0 engraves the comment's text as written,
+/// P1 a serial number that counts up by one each part, its digit count set by one `#` per digit
+/// and the next number kept in macro variable #599. Other modes (for example a date) join here
+/// once a Haas manual page for them is cited.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "content", rename_all = "snake_case")]
+pub enum EngraveContent {
+    /// The text as typed (Haas G47 P0).
+    Text { text: String },
+    /// A serial number the control counts up by one each part, with this many digits (Haas G47
+    /// P1; the next number is kept on the control). Only a control with an engraving cycle can
+    /// cut it.
+    SerialNumber { digits: u8 },
 }
 
 /// Simultaneous 5-axis strategies (Stage 5).
@@ -76,6 +123,21 @@ pub struct Passes {
     /// Ramp angle, radians; None plunges.
     pub ramp_angle: Option<f64>,
     pub lead_radius: f64,
+}
+
+/// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is
+/// already offset and no G41/G42 is posted. `Control`: the path is the part edge and the control
+/// offsets it by the full radius from its D register. `Wear`: the path is offset and G41/G42 is
+/// posted so the operator can adjust a small wear value. `InverseWear`: as `Wear` with the
+/// opposite side code. Decided 2026-12-05 (integrator).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Compensation {
+    #[default]
+    Computer,
+    Control,
+    Wear,
+    InverseWear,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

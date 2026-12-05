@@ -62,11 +62,25 @@ pub const TABLE: &[(&str, Class)] = &[
     ("profile", Class::Standalone),
     // a saved design's picture and summary for file browsers, read without the kernel (no workspace dependencies)
     ("design-preview", Class::Standalone),
+    // machining (CAM): the shared plain-data model every CAM crate talks through (serde only)
+    ("cam-model", Class::Standalone),
+    // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
+    ("cam-kinematics", Class::Layer(1)),
     ("sketch", Class::Layer(1)),
+    // CAM tool library files: read, check and write cam-model libraries, compare a re-import by tool id
+    ("cam-library", Class::Layer(1)),
     // one crate a feature area: SolidCraft's own code on plain values and the shared maths, reaching the
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
     ("feature-cam", Class::Layer(1)),
+    // CAM: engraved text (a control's own engraving cycle, SolidCraft's single-line font as the fallback) on the model alone
+    ("cam-engrave", Class::Layer(1)),
+    // CAM: posts, toolpaths to machine program text on plain values and the shared maths (no kernel)
+    ("cam-post", Class::Layer(1)),
+    // CAM: stock removal, gouge, collision and travel checks, cycle time (cam-model and math only)
+    ("cam-sim", Class::Layer(1)),
+    // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
+    ("cam-sheet", Class::Layer(1)),
     ("feature-cell-grid", Class::Layer(1)),
     ("feature-drawing", Class::Layer(1)),
     ("feature-fabrication", Class::Layer(1)),
@@ -78,6 +92,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("feature-plastic", Class::Layer(1)),
     // weld symbols and their drawing, on geom's shapes
     ("feature-weld", Class::Layer(1)),
+    // CAM: 2.5D milling toolpath strategies on exact planar regions, through kernel-api
+    ("cam-toolpath", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend
@@ -153,9 +169,14 @@ pub const TABLE: &[(&str, Class)] = &[
 /// Explicit orderings *within* a layer (earlier may be used by later).
 /// geom uses math and the kernel services. The GPU crate is used by the UI and the MCP server. The
 /// kernel adapter uses `step` and is used by sketch and by every feature crate. io is used by the
-/// exchange snapshot and uses cadmpeg. holes is used by fabrication, and sheet metal by plastic.
+/// exchange snapshot and uses cadmpeg. holes is used by fabrication, and sheet metal by plastic. cam-toolpath's tests run on
+/// the kernel adapter.
 pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["math", "geom"],
+    // the post asks the kinematics for rotary angles
+    &["cam-kinematics", "cam-post"],
+    // the post checks engraved text by the engraving crate's own rules
+    &["cam-engrave", "cam-post"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],
@@ -171,6 +192,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["kernel", "feature-mesh-fit"],
     &["kernel", "feature-plastic"],
     &["kernel", "feature-shaft-spline"],
+    // cam-toolpath reaches the kernel through kernel-api; it runs its tests on the adapter (a dev-dependency)
+    &["kernel", "cam-toolpath"],
     &["kernel", "feature-sheet-metal"],
     &["feature-holes", "feature-fabrication"],
     &["feature-sheet-metal", "feature-plastic"],

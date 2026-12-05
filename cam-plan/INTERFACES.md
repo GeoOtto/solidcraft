@@ -6,7 +6,7 @@ integrator merges. Roadmap: https://claude.ai/artifact/P8enKK6r651eznQwkAfk5V
 
 ## Branches
 - `cam` is the integration branch on GeoOtto/solidcraft. Nobody pushes to it directly except the
-  integrator; workstreams open pull requests from `cam/<stream>` into `cam`.
+  integrator; workstreams open pull requests from `cam-<stream>` into `cam`.
 - Rebase on `cam` often. Keep each pull request to one topic.
 - Upstream `main` is merged into `cam` by the integrator only.
 
@@ -23,6 +23,22 @@ Plain serde data, no geometry code, no dependencies but serde. The one language 
 
 Fixed conventions (from AGENTS.md and the crate docs): millimetres and radians internally, Z up,
 right-handed, tool axis from tip to shank, toolpaths in their setup's WCS (or work plane for 3+2).
+
+## Engraving (added 2026-12-05, thread "Add built-in engraving operation")
+`Strategy::Engrave` is text on a flat face; its toolpath holds one `MoveKind::TextEngrave` move,
+the same shape as a drilling `Cycle`: `to` at the start of the text on the face, `depth` positive
+below it, `retract` the absolute Z of the R plane. Each reader:
+- Posts (B): a control with a text engraving cycle emits it (Haas NGC: `G47`, P0 text, P1 serial
+  number, then `G80`; `G187 E` around it when `sharp_corners`). Any other control posts the
+  move's `strokes` (plain rapids and lines) and refuses a serial number, which only a control
+  can count. `strokes` hold only Rapid and Linear moves, in the move's own frame.
+- Setup sheet (F): counts `strokes` for distance, time and Z range; the control's own font
+  differs a little, so the counted time is close, not exact.
+- A date mode (a G47 P2 has been seen in the shop's Fusion add-in) is left out until a Haas
+  manual page for it is cited (Vera, PR #7).
+- Simulation (E) and the workspace preview (G) use `strokes`: SolidCraft's single-line font,
+  close to a control's own font, not the same.
+- The strategy and the font are `crates/cam-engrave` (stream H).
 
 ## Crate boundaries (AGENTS.md layers rule)
 - Strategy maths: `crates/cam-toolpath` (stream C). Uses `crates/math`; reaches B-rep faces and
@@ -53,3 +69,14 @@ right-handed, tool axis from tip to shank, toolpaths in their setup's WCS (or wo
 ## Done means
 `cargo xtask ci` passes for what the change touches, no unwrap/expect/panic outside tests, tests in
 the crate's own area files, and the pull request says what was verified and how.
+
+## Decisions
+
+- 2026-12-05: `MoveKind::Cycle` - `to` is the hole top, `depth` a positive distance below it along the tool axis, `retract` the absolute Z of the R plane in the toolpath frame (not a distance). PR #3 already does this; PR #4 changes to it.
+- 2026-12-05: a PR that changes `cam-model` fixes every crate already merged on `cam` that it breaks (for example a new `MoveKind` arm), so `cam` always builds. Crates still on unmerged branches add the arm when they rebase. When two PRs both add to an exhaustive match, the one that lands second adds the other's arm.
+- 2026-12-05: `Wcs.offset` is a `WorkOffset` enum (`Standard { number: 54..=59 }`, `Extended { p: 1..=99 }` for Haas G154 Pn), not an encoded number. `Operation.compensation` (`Computer`, `Control`, `Wear`, `InverseWear`; default `Computer`) and `Tool.manual_tool_change` (default false) are added for the post and the setup sheet.
+- 2026-12-05: `Operation.compensation` - until the strategy that made a toolpath honours it, every toolpath is offset by the computer, so the post posts `Computer` only and refuses `Control`, `Wear` and `InverseWear` with a message naming the operation. G41/G42 on a path that is already offset would cut a whole tool radius too much (Verify Vera).
+- 2026-12-05: `Machine.pivot_measured` (default false) is true only once the rotary pivots are the machine's measured values (Haas Settings 255-257). While false, simulation and travel checks report themselves as nominal; nothing guesses from the machine id. `Axis.model` names the entry of `Machine.models` that the axis moves (Five-axis Finn).
+- 2026-12-05: `Tool.neck_diameter` (mm) and `Tool.taper_angle` (half angle from the axis, radians), both `Option` with serde default; `Tool.presets` defaults to empty (Tooling Tess, PR #8).
+- 2026-12-05: a crate that does not model `Tool.taper_angle` yet refuses a tool whose `taper_angle` is `Some(a)` with `a` not 0, naming the tool: a straight-tool gouge or collision check under-reports a tapered tool. A neck treated as full diameter only over-reports, so ignoring `neck_diameter` is allowed (Verify Vera, PR #14).
+- 2026-12-05: `Tool.taper_angle` is never negative; `kind` gives the direction. `DovetailMill`: narrows from `diameter` at the tip toward the shank. Every other kind: widens from `diameter` at the tip toward the shank. A consumer that draws a taper reads `kind`, never a sign (Verify Vera, PR #8).

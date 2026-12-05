@@ -27,6 +27,11 @@ pub struct Machine {
     pub dynamic_work_offset: bool,
     /// Bodies for the head and table, for machine simulation (file paths or design body ids).
     pub models: Vec<String>,
+    /// True once the rotary pivots are the machine's own measured values (on a Haas UMC, the MRZP
+    /// in Settings 255-257), set by whoever enters them. While false, every pivot is nominal and
+    /// simulation and travel checks must say so.
+    #[serde(default)]
+    pub pivot_measured: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +44,9 @@ pub struct Axis {
     /// A point on a rotary axis, in machine coordinates; ignored for linear axes.
     pub pivot: Vec3,
     pub limits: RotaryLimits,
+    /// The entry of `Machine.models` this axis moves, if any.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

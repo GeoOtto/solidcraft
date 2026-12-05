@@ -40,12 +40,27 @@ pub struct Tool {
     pub body_length: f64,
     pub overall_length: f64,
     pub shaft_diameter: f64,
+    /// Diameter of a reduced neck between the flutes and the shank (mm); `None` when the tool has
+    /// no neck.
+    #[serde(default)]
+    pub neck_diameter: Option<f64>,
+    /// Side taper, half angle from the tool axis (radians, 0 up to a quarter turn); `None` or 0
+    /// when straight. The sign carries no direction: `kind` does. On a `DovetailMill` the side
+    /// narrows from `diameter` at the tip toward the shank; on every other kind it widens from
+    /// `diameter` at the tip toward the shank. Decided 2026-12-05 (integrator, from Verify Vera).
+    #[serde(default)]
+    pub taper_angle: Option<f64>,
     pub flutes: u32,
     /// Thread pitch, mm, for taps and thread mills.
     pub thread_pitch: Option<f64>,
     pub material: Option<String>,
     pub coolant: crate::toolpath::Coolant,
+    /// The operator loads this tool by hand (too big or heavy for the changer): the post stops
+    /// the program with a message before it. Decided 2026-12-05 (integrator).
+    #[serde(default)]
+    pub manual_tool_change: bool,
     pub holder: Option<Holder>,
+    #[serde(default)]
     pub presets: Vec<Preset>,
     /// Fields we read but do not model yet, kept so an export can round-trip them.
     #[serde(default)]
