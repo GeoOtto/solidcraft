@@ -17,27 +17,95 @@ pub const RUN_OUT: f64 = 2.0;
 /// An axis-aligned rectangle in the frame's XY plane: `(min, max)`.
 pub type Rect = ([f64; 2], [f64; 2]);
 
-/// The stock's outline seen from +Z. A dovetail tenon is the bottom of the box, narrowed inside
-/// it (its foot fits across the box, `check_stock`), so the box's outline is the stock's.
-pub fn stock_outline(stock: &Stock) -> Result<Rect, ToolpathError> {
+/// A 3+2 work plane: origin, X and Z axes in WCS coordinates (`OperationKind::Positional`).
+pub type WorkPlane = ([f64; 3], [f64; 3], [f64; 3]);
+
+/// The stock's outline seen from +Z of the toolpath's frame: the WCS, or `plane` for a 3+2
+/// operation (the stock's extent in the plane's X and Y).
+pub fn stock_outline(stock: &Stock, plane: Option<&WorkPlane>) -> Result<Rect, ToolpathError> {
     match stock {
-        Stock::Box { min, max, .. } => Ok(([min[0], min[1]], [max[0], max[1]])),
-        Stock::Cylinder { center, radius, .. } => Ok(([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius])),
         Stock::Body { .. } | Stock::FromSetup { .. } => Err(ToolpathError::Unsupported("facing stock given as a body; give the face area")),
+        _ => {
+            let (lo, hi) = stock_extent(stock, plane)?;
+            Ok(([lo[0], lo[1]], [hi[0], hi[1]]))
+        }
     }
 }
 
-/// The Z of the stock's top.
-pub fn stock_top(stock: &Stock) -> Result<f64, ToolpathError> {
-    let top = match stock {
-        Stock::Box { min, max, .. } => min[2].max(max[2]),
-        Stock::Cylinder { z_min, z_max, .. } => z_min.max(*z_max),
-        Stock::Body { .. } | Stock::FromSetup { .. } => return Err(ToolpathError::Unsupported("heights from stock given as a body")),
-    };
-    if !top.is_finite() {
-        return Err(ToolpathError::Parameter { name: "stock top", value: top });
+/// The Z of the stock's top in the toolpath's frame: the WCS, or `plane` for a 3+2 operation
+/// (the stock's highest point along the plane's Z).
+pub fn stock_top(stock: &Stock, plane: Option<&WorkPlane>) -> Result<f64, ToolpathError> {
+    match stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => Err(ToolpathError::Unsupported("heights from stock given as a body")),
+        _ => Ok(stock_extent(stock, plane)?.1[2]),
     }
-    Ok(top)
+}
+
+/// The stock's extent (lowest and highest X, Y, Z) in the toolpath's frame, exactly: a box's
+/// corners, or a cylinder's extremes along each axis of the frame.
+pub fn stock_extent(stock: &Stock, plane: Option<&WorkPlane>) -> Result<([f64; 3], [f64; 3]), ToolpathError> {
+    let axes = match plane {
+        None => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        Some((_, x, z)) => plane_axes(*x, *z)?,
+    };
+    let origin = plane.map(|p| p.0).unwrap_or([0.0; 3]);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let rel = |p: [f64; 3]| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    match *stock {
+        // A dovetail tenon is the bottom of the box, narrowed inside it (its foot fits across the
+        // box, `check_stock`), so the box's corners bound the stock.
+        Stock::Box { min, max, .. } => {
+            for i in 0..8 {
+                let corner =
+                    [if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }];
+                for (k, u) in axes.iter().enumerate() {
+                    let t = dot(rel(corner), *u);
+                    lo[k] = lo[k].min(t);
+                    hi[k] = hi[k].max(t);
+                }
+            }
+        }
+        Stock::Cylinder { center, radius, z_min, z_max } => {
+            if !(radius.is_finite() && radius >= 0.0) {
+                return Err(ToolpathError::Parameter { name: "stock radius", value: radius });
+            }
+            // Along a frame axis u, the cylinder (axis WCS Z) reaches its centre line's ends
+            // projected, plus or minus the radius times the part of u across the axis.
+            for (k, u) in axes.iter().enumerate() {
+                let across = radius * (1.0 - u[2] * u[2]).max(0.0).sqrt();
+                for z in [z_min, z_max] {
+                    let t = dot(rel([center[0], center[1], z]), *u);
+                    lo[k] = lo[k].min(t - across);
+                    hi[k] = hi[k].max(t + across);
+                }
+            }
+        }
+        Stock::Body { .. } | Stock::FromSetup { .. } => return Err(ToolpathError::Unsupported("stock given as a body")),
+    }
+    if !lo.iter().chain(hi.iter()).all(|v| v.is_finite()) {
+        return Err(ToolpathError::Parameter { name: "stock extent", value: f64::NAN });
+    }
+    Ok((lo, hi))
+}
+
+/// The unit X, Y and Z of a work plane from its X and Z axes (Y = Z × X). Refuses axes that
+/// are not finite, nearly zero, or not at right angles.
+pub fn plane_axes(x: [f64; 3], z: [f64; 3]) -> Result<[[f64; 3]; 3], ToolpathError> {
+    let norm = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let (nx, nz) = (norm(x), norm(z));
+    if !(nx.is_finite() && nz.is_finite() && nx > 1e-9 && nz > 1e-9) {
+        return Err(ToolpathError::Parameter { name: "work plane axis", value: nx.min(nz) });
+    }
+    let x = [x[0] / nx, x[1] / nx, x[2] / nx];
+    let z = [z[0] / nz, z[1] / nz, z[2] / nz];
+    let d = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
+    if d.abs() > 1e-6 {
+        return Err(ToolpathError::Parameter { name: "work plane axes (not at right angles)", value: d });
+    }
+    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    Ok([x, y, z])
 }
 
 /// The bounding rectangle of `regions`.
