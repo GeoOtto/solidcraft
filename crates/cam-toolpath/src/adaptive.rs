@@ -28,17 +28,20 @@
 //!   come down from the floor of the level above.
 //!
 //! The fronts end at the piece's wall, so the floor the tool can reach (the piece grown by `r`)
-//! is cleared, as the pocket's is. Engagement is measured exactly by [`measure`]; holding it under
-//! a limit (small loops where a front meets a corner) is the plan's next step, not done here.
+//! is cleared, as the pocket's is, and a finish ring runs once round the piece's wall offset.
+//! Each front's width is solved so a front concave towards the material holds the limit
+//! `acos(1 - ae / r)`. Where a front meets a wall at a shallow angle, and in inside corners, the
+//! engagement is over the limit: those places are cut and named as findings ([`findings`]); the
+//! wall fix (fronts that run along a wall) is a later, separately planned step.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_cam_model::{Move, Passes};
+use solidcraft_cam_model::{Finding, FindingKind, Move, Passes};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
-use crate::engagement::engagement;
+use crate::engagement::{engagement, engagement_after, side_cut_angle, uncut_area};
 use crate::geom2::{TOL, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
 use crate::pocket::link_inside;
@@ -50,8 +53,9 @@ pub const HELIX_RADII: [f64; 2] = [0.5, 0.25];
 /// Chains of new front shorter than this (mm) are rounding where two boundaries meet, not front.
 const MIN_CHAIN: f64 = 1e-3;
 
-/// A front's growth below this area (mm²) is rounding: the fronts have reached the wall.
-const MIN_GROWTH: f64 = 1e-6;
+/// A chain no farther than this (mm) from the region it grew from is rounding where the fronts
+/// meet the wall, not front.
+const MIN_FRONT_WIDTH: f64 = 1e-4;
 
 /// One cut of a front: a closed loop, or an open chain whose ends lie on cut floor.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +70,8 @@ pub struct Chain {
 pub struct Front {
     pub region: Vec<Region2>,
     pub chains: Vec<Chain>,
+    /// How far this front lies beyond the one before (mm, at most the radial width of cut).
+    pub width: f64,
 }
 
 /// The plan of one piece of the tool-centre region.
@@ -76,6 +82,27 @@ pub struct Piece {
     pub centre: Vec2,
     pub helix: f64,
     pub fronts: Vec<Front>,
+    /// The finish ring: every loop of the piece once round, after the last front, so the wall is
+    /// one pass at the wall offset. Empty when the fronts did not reach the whole piece.
+    pub ring: Vec<Chain>,
+    /// A point of floor the fronts could not reach, left uncut (none when they reached it all).
+    pub unreached: Option<Vec2>,
+}
+
+/// A piece of the tool-centre region with no room for the entry helix: it is left uncut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoEntry {
+    /// A point of the piece.
+    pub at: Vec2,
+    /// The hole the smallest helix tried would cut (mm).
+    pub helix_diameter: f64,
+}
+
+/// The plan of every piece: those with an entry, and those left uncut for want of one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub pieces: Vec<Piece>,
+    pub no_entry: Vec<NoEntry>,
 }
 
 impl Piece {
@@ -91,14 +118,18 @@ impl Piece {
 
 /// The fronts of every piece of `regions`' tool-centre region for `cutter`, leaving
 /// `radial_stock`, at radial width of cut `ae` (mm, above 0 and at most the tool radius).
+/// `helix` is the entry helix's centre-path radius (above 0, at most the tool radius), or `None`
+/// to try [`HELIX_RADII`] in turn. A piece with no room for the helix is left uncut and listed in
+/// [`Plan::no_entry`]; only when no piece has room is the plan refused ([`ToolpathError::NoEntry`]).
 pub fn plan<K: Regions>(
     kernel: &K,
     regions: &[Region2],
     cutter: Cutter,
     radial_stock: f64,
     ae: f64,
+    helix: Option<f64>,
     stop: Stop,
-) -> Result<Vec<Piece>, ToolpathError> {
+) -> Result<Plan, ToolpathError> {
     check_regions(regions)?;
     if regions.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -113,39 +144,153 @@ pub fn plan<K: Regions>(
     if !(radial_stock.is_finite() && r + radial_stock > 0.0) {
         return Err(ToolpathError::Parameter { name: "radial stock to leave", value: radial_stock });
     }
+    if let Some(h) = helix
+        && !(h.is_finite() && h > 0.0 && h <= r)
+    {
+        // Above the tool radius the helix leaves an uncut core round its centre.
+        return Err(ToolpathError::Parameter {
+            name: "helix diameter (the hole cut: above the tool diameter, at most twice it)",
+            value: 2.0 * (h + r),
+        });
+    }
+    let radii: Vec<f64> = match helix {
+        Some(h) => vec![h],
+        None => HELIX_RADII.iter().map(|f| f * r).collect(),
+    };
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
     if l0.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
-    l0.into_iter().map(|piece| piece_plan(kernel, piece, r, ae, stop)).collect()
+    let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new() };
+    let mut first_refusal = None;
+    for piece in l0 {
+        match piece_plan(kernel, piece, r, ae, &radii, stop) {
+            Ok(p) => plan.pieces.push(p),
+            Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
+                plan.no_entry.push(NoEntry { at: Vec2::new(x, y), helix_diameter });
+                first_refusal.get_or_insert(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    match first_refusal {
+        Some(e) if plan.pieces.is_empty() => Err(e),
+        _ => Ok(plan),
+    }
 }
 
-fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, stop: Stop) -> Result<Piece, ToolpathError> {
-    let (centre, helix) = entry(kernel, &piece, r, stop)?;
+fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[f64], stop: Stop) -> Result<Piece, ToolpathError> {
+    let (centre, helix) = entry(kernel, &piece, r, radii, stop)?;
     let mut prev = vec![disk(centre, helix)];
     let mut pos = centre + Vec2::new(helix, 0.0);
-    let mut fronts = Vec::new();
+    let mut fronts: Vec<Front> = Vec::new();
     let convex = is_convex(&piece);
+    let helix_arc = [Seg2::Arc { center: centre, radius: helix, start: 0.0, sweep: std::f64::consts::TAU }];
+    let mut reach = helix;
     for _ in 0..MAX_LEVELS {
         stop.check()?;
-        let (next, chains) = if convex {
-            // In a convex piece every point is reached from the helix's disk in a straight line,
-            // so the k-th front region is that disk grown by k widths, clipped to the piece: the
-            // same region, one boolean instead of a union of bands.
-            let disk_k = [disk(centre, helix + ae * (fronts.len() + 1) as f64)];
-            front_from(kernel, &disk_k, &prev, &piece)?
-        } else {
-            let last = fronts.last().map(|f: &Front| f.chains.as_slice());
-            next_front(kernel, &prev, last, &piece, ae, stop)?
+        let grows_from = fronts.last().map(|f| f.chains.iter().flat_map(|c| c.segs.iter()).copied().collect::<Vec<_>>());
+        let w0 = front_width(grows_from.as_deref().unwrap_or(&helix_arc), r, ae);
+        // Where two fronts close round an island they can meet at a point, and the kernel
+        // refuses some booleans with edges that touch to rounding. A front a hair narrower
+        // (never wider: the floor-coverage proof needs w <= ae) moves the meeting off that point.
+        let mut built = None;
+        let mut last_err = None;
+        for shrink in [1.0, 1.0 - 1e-3, 0.97, 0.9, 0.75] {
+            let w = w0 * shrink;
+            let attempt = if convex {
+                // In a convex piece every point is reached from the helix's disk in a straight
+                // line, so a front region is that disk grown by the sum of the widths so far,
+                // clipped to the piece: the same region, one boolean instead of a union of bands.
+                front_from(kernel, &[disk(centre, reach + w)], &prev, &piece)
+            } else {
+                let last = fronts.last().map(|f| f.chains.as_slice());
+                next_front(kernel, &prev, last, &piece, w, stop)
+            };
+            match attempt {
+                Ok(front) => {
+                    built = Some((front, w));
+                    break;
+                }
+                Err(e @ ToolpathError::Kernel(_)) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        let Some(((next, chains), w)) = built else {
+            return Err(last_err.unwrap_or(ToolpathError::NoGeometry));
         };
+        reach += w;
         if chains.is_empty() {
-            return Ok(Piece { region: piece, centre, helix, fronts });
+            let unreached = reached_the_wall(kernel, &piece, &prev, stop)?;
+            // The ring runs only where the fronts reached everything: along unreached floor it
+            // would be a full-width cut.
+            let ring = match unreached {
+                None => order(piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect(), &mut pos),
+                Some(_) => Vec::new(),
+            };
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached });
         }
         let chains = order(chains, &mut pos);
-        fronts.push(Front { region: next.clone(), chains });
+        fronts.push(Front { region: next.clone(), chains, width: w });
         prev = next;
     }
     Err(ToolpathError::TooManyPasses)
+}
+
+/// Checks exactly that the fronts, now ended, reached the whole piece: the fronts can stop
+/// growing short of the wall where their bands are built a little short (see [`chain_band`]),
+/// and stopping there silently would leave floor uncut. Anything of `piece` outside the last
+/// front region wider than [`MIN_FRONT_WIDTH`] is named by a point of it, to be reported and left.
+fn reached_the_wall<K: Regions>(kernel: &K, piece: &Region2, last: &[Region2], stop: Stop) -> Result<Option<Vec2>, ToolpathError> {
+    let left = kernel.region_boolean(std::slice::from_ref(piece), last, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    if left.is_empty() {
+        return Ok(None);
+    }
+    let wide = offset_regions_until(kernel, &left, -MIN_FRONT_WIDTH, stop)?;
+    Ok(wide.first().and_then(|r| r.outer.segs.first()).map(|s| s.start()))
+}
+
+/// The width of the front that grows from the tool-centre path `from`: `ae`, or less where an
+/// arc of it turns counter-clockwise (climb milling: material outside the arc, wrapping the tool,
+/// as when a bore is opened). See [`concave_width`]. A short arc (under half the tool radius
+/// long: the tool pivoting round a chain's end, an inside corner of material) or one so tight that
+/// it would need less than a tenth of `ae` does not set the width: one such pivot would make every
+/// front of the part narrow, and the corner loops take those stretches.
+pub fn front_width(from: &[Seg2], r: f64, ae: f64) -> f64 {
+    let floor = MIN_WIDTH_FRACTION * ae;
+    let mut w = ae;
+    for s in from {
+        if let Seg2::Arc { radius, sweep, .. } = *s
+            && sweep > 0.0
+            && radius * sweep >= r / 2.0
+        {
+            let c = concave_width(radius, r, ae);
+            if c >= floor {
+                w = w.min(c);
+            }
+        }
+    }
+    w
+}
+
+/// The smallest front width as a fraction of `ae`: where a concave cut needs less, the corner
+/// loops take the load.
+pub const MIN_WIDTH_FRACTION: f64 = 0.1;
+
+/// The width `w` at which a tool of radius `r` whose centre runs on the circle of radius
+/// `rho0 + w`, round cleared material out to radius `rho0 + r` (the previous centre circle of
+/// radius `rho0` grown by `r`), has exactly the engagement of a straight side cut of width `ae`,
+/// `L = acos(1 - ae / r)`.
+///
+/// The tool circle (centre at distance `s` from the middle) meets the cleared edge (radius `R1`)
+/// where the angle from the outward direction is `acos((R1² - s² - r²) / (2 s r))`, so the
+/// engagement equals `L` when `R1² = s² + r² + 2 s r cos L`. With `R1 = rho0 + r` this is a
+/// quadratic in `s`: `s = -r cos L + sqrt(r² cos² L + (rho0 + r)² - r²)`, and `w = s - rho0`. It
+/// tends to `ae` as `rho0` grows (a straight wall) and is at most `ae`.
+pub fn concave_width(rho0: f64, r: f64, ae: f64) -> f64 {
+    let c = 1.0 - ae / r;
+    let s = -r * c + (r * r * c * c + (rho0 + r) * (rho0 + r) - r * r).max(0.0).sqrt();
+    (s - rho0).clamp(0.0, ae)
 }
 
 /// The front after the centre region `prev` in `piece`: the region `(prev grown by ae) ∩ piece`
@@ -167,27 +312,54 @@ pub fn next_front<K: Regions>(
 ) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
     let grown = match cut {
         None => offset_regions_until(kernel, prev, ae, stop)?,
-        Some(chains) => {
-            let mut bands = Vec::new();
-            for c in chains {
-                bands.extend(chain_band(c, ae)?);
+        Some(chains) => match grow_by_chains(kernel, prev, chains, ae, stop) {
+            // The kernel refuses a few unions of near-tangent bands; the whole offset is the same
+            // region, built from every boundary segment instead.
+            Err(ToolpathError::Kernel(_)) => {
+                let loops: Vec<Chain> = prev.iter().flat_map(|r| r.loops()).map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
+                grow_by_chains(kernel, prev, &loops, ae, stop)?
             }
-            let bands = union_all(kernel, bands, stop)?;
-            if bands.is_empty() {
-                prev.to_vec()
-            } else {
-                kernel.region_boolean(prev, &bands, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-            }
-        }
+            other => other?,
+        },
     };
     front_from(kernel, &grown, prev, piece)
+}
+
+/// `prev` united with the radius-`ae` bands round `chains`.
+fn grow_by_chains<K: Regions>(kernel: &K, prev: &[Region2], chains: &[Chain], ae: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+    let mut bands = Vec::new();
+    for c in chains {
+        bands.extend(chain_band(c, ae)?);
+    }
+    let bands = union_all(kernel, bands, stop)?;
+    if bands.is_empty() {
+        return Ok(prev.to_vec());
+    }
+    kernel.region_boolean(prev, &bands, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
 }
 
 /// The front region `grown ∩ piece` after `prev`, and its new chains.
 fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &Region2) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
     let next = kernel.region_boolean(grown, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-    let chains = if area(&next) - area(prev) > MIN_GROWTH { new_chains(kernel, &next, prev)? } else { Vec::new() };
+    // A boolean keeps every boundary a piece of an input boundary, so a loop gathers runs of arcs
+    // on one circle (or lines on one line) from fronts before; joined back into one, the next
+    // offset has fewer bands and the kernel fewer near-coincident ends.
+    let next: Vec<Region2> = next
+        .into_iter()
+        .map(|r| Region2 {
+            outer: Loop2 { segs: merge_runs(&r.outer.segs, true) },
+            holes: r.holes.iter().map(|h| Loop2 { segs: merge_runs(&h.segs, true) }).collect(),
+        })
+        .collect();
+    let chains = new_chains(kernel, &next, prev)?.into_iter().filter(|c| chain_width(c, prev) >= MIN_FRONT_WIDTH).collect();
     Ok((next, chains))
+}
+
+/// How far `chain` lies from the boundary of `prev` at its widest, judged at every segment's
+/// ends and middle, so a chain thin in one place and wide in another is kept.
+fn chain_width(chain: &Chain, prev: &[Region2]) -> f64 {
+    let dist = |p: Vec2| prev.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+    chain.segs.iter().flat_map(|s| [s.start(), s.mid(), s.end()]).map(dist).fold(0.0, f64::max)
 }
 
 /// Whether `piece` is convex: no hole, every arc counter-clockwise, and every joint turning left.
@@ -199,31 +371,53 @@ fn is_convex(piece: &Region2) -> bool {
 }
 
 /// The region a disk of radius `ae` sweeps along `chain`, as pieces whose union it is: one body
-/// per run of lines on one line or arcs on one circle (a whole circle is one annulus), and a disk
-/// at each joint except where the chain runs on smoothly between two long pieces. There the two
-/// bodies meet along the common normal and together hold every point within `ae` of the joint
-/// (a point on either side of the normal is within `ae` of that side's piece, measured square to
-/// it), so the disk adds nothing; fewer pieces make fewer booleans.
+/// per run of lines on one line or arcs on one circle (a whole circle is one annulus) and a disk
+/// at each end of each run. Where this is a little short of the exact sweep (a tight arc's body,
+/// a tiny run, two disks almost on one point), the front is narrower there, never wider: any
+/// region between `Fk` and `Fk` grown by `ae` whose new boundary is cut keeps the floor-coverage
+/// proof, and the kernel is spared edges a few thousandths long that it cannot read back.
 fn chain_band(chain: &Chain, ae: f64) -> Result<Vec<Region2>, ToolpathError> {
+    let tiny = TINY_PIECE.min(ae / 4.0);
     let runs = merge_runs(&chain.segs, chain.closed);
-    let n = runs.len();
     let mut out = Vec::new();
     for (i, s) in runs.iter().enumerate() {
-        out.push(body(s, ae)?);
-        let joint_needs_disk = match (chain.closed || i + 1 < n, runs.get((i + 1) % n)) {
-            (true, Some(next)) if n > 1 => !(smooth(s, next) && long_enough(s, ae) && long_enough(next, ae)),
-            (true, Some(_)) => false,
-            _ => true,
-        };
-        if joint_needs_disk {
-            out.push(disk(s.end(), ae));
+        // A run shorter than this has only the disk at its start.
+        if s.length() < tiny {
+            out.push(disk(s.start(), ae));
+            continue;
         }
+        out.push(body(s, ae)?);
+        out.push(disk(s.end(), ae));
         if i == 0 && !chain.closed {
             out.push(disk(s.start(), ae));
         }
     }
-    Ok(out)
+    // Two disks whose centres are a few thousandths apart meet at a near-tangent the kernel
+    // cannot read back; one of them is enough (the front a sliver narrower there, never wider).
+    let mut kept: Vec<Region2> = Vec::with_capacity(out.len());
+    for piece in out {
+        let centre = disk_centre(&piece);
+        if let Some(c) = centre
+            && kept.iter().filter_map(disk_centre).any(|k| k.dist(c) < tiny)
+        {
+            continue;
+        }
+        kept.push(piece);
+    }
+    Ok(kept)
 }
+
+/// The centre of a disk made by [`disk`], or `None` for any other region.
+fn disk_centre(r: &Region2) -> Option<Vec2> {
+    match (r.holes.is_empty(), r.outer.segs.as_slice()) {
+        (true, [Seg2::Arc { center, sweep, .. }]) if sweep.abs() >= std::f64::consts::TAU - 1e-12 => Some(*center),
+        _ => None,
+    }
+}
+
+/// Pieces of a chain shorter than this (mm) are banded by their end disks alone.
+/// At most a quarter of the front's width, so narrow fronts don't lean on the end check.
+const TINY_PIECE: f64 = 5e-2;
 
 /// `segs` with neighbours on one line, or on one circle turning the same way, joined.
 fn merge_runs(segs: &[Seg2], closed: bool) -> Vec<Seg2> {
@@ -268,16 +462,6 @@ fn join(a: &Seg2, b: &Seg2) -> Option<Seg2> {
     }
 }
 
-fn smooth(a: &Seg2, b: &Seg2) -> bool {
-    a.end_tangent().dot(b.start_tangent()) >= 1.0 - 1e-9
-}
-
-/// Long enough, and an arc wide enough, that its body holds the points within `ae` of its ends on
-/// its own side of the normal.
-fn long_enough(s: &Seg2, ae: f64) -> bool {
-    s.length() >= 2.0 * ae && !matches!(*s, Seg2::Arc { radius, .. } if radius < 2.0 * ae)
-}
-
 /// The points whose foot on `s` (square to it) lies on it, within `ae` of it: a rectangle for a
 /// line; an annular sector for an arc (a sector to the centre when `ae` reaches it; a whole circle
 /// gives an annulus or a disk).
@@ -288,16 +472,38 @@ fn body(s: &Seg2, ae: f64) -> Result<Region2, ToolpathError> {
             let n = d.perp() * ae;
             Ok(Region2 { outer: Loop2::polygon(&[a - n, b - n, b + n, a + n]), holes: Vec::new() })
         }
-        Seg2::Arc { .. } => segment_band(s, ae)?.into_iter().next().ok_or(ToolpathError::NoGeometry),
+        Seg2::Arc { center, radius, start, sweep } => {
+            // On the arc's inner side the body stops at half the arc's radius: a tight arc (the
+            // tool pivoting round a chain's end) would otherwise give an inner arc a few
+            // thousandths long, or a sector to the centre. Stopping short only makes the front
+            // narrower there, never wider.
+            let (lo, w) = if sweep >= 0.0 { (start, sweep) } else { (start + sweep, -sweep) };
+            let outer = radius + ae;
+            let inner = (radius - ae).max(radius / 2.0);
+            let at = |rad: f64, ang: f64| center + Vec2::from_angle(ang) * rad;
+            if w >= std::f64::consts::TAU - 1e-12 {
+                return Ok(Region2 { outer: Loop2::circle(center, outer), holes: vec![Loop2::circle(center, inner).reversed()] });
+            }
+            Ok(Region2 {
+                outer: Loop2 {
+                    segs: vec![
+                        Seg2::Arc { center, radius: outer, start: lo, sweep: w },
+                        Seg2::Line { a: at(outer, lo + w), b: at(inner, lo + w) },
+                        Seg2::Arc { center, radius: inner, start: lo + w, sweep: -w },
+                        Seg2::Line { a: at(inner, lo), b: at(outer, lo) },
+                    ],
+                },
+                holes: Vec::new(),
+            })
+        }
         _ => Err(ToolpathError::FreeForm),
     }
 }
 
 /// An entry helix's centre and centre-path radius in `piece`, accepted exactly.
-fn entry<K: Regions>(kernel: &K, piece: &Region2, r: f64, stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
+fn entry<K: Regions>(kernel: &K, piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
     let one = std::slice::from_ref(piece);
-    for f in HELIX_RADII {
-        let h = f * r;
+    for &h in radii {
         let room = offset_regions_until(kernel, one, -h, stop)?;
         if room.is_empty() {
             continue;
@@ -313,7 +519,7 @@ fn entry<K: Regions>(kernel: &K, piece: &Region2, r: f64, stop: Stop) -> Result<
         }
     }
     let at = piece.outer.segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
-    let h = HELIX_RADII.iter().copied().fold(f64::INFINITY, f64::min) * r;
+    let h = radii.iter().copied().fold(f64::INFINITY, f64::min);
     Err(ToolpathError::NoEntry { x: at.x, y: at.y, helix_diameter: 2.0 * (h + r) })
 }
 
@@ -403,7 +609,7 @@ fn new_chains<K: Regions>(kernel: &K, next: &[Region2], prev: &[Region2]) -> Res
 
 /// `s` split at every point of `points` that lies on it (within the boolean tolerance), not at
 /// its ends.
-fn split_at_points(s: &Seg2, points: &[Vec2]) -> Vec<Seg2> {
+pub(crate) fn split_at_points(s: &Seg2, points: &[Vec2]) -> Vec<Seg2> {
     let len = s.length();
     if len <= TOL {
         return vec![*s];
@@ -465,7 +671,14 @@ fn order(mut chains: Vec<Chain>, pos: &mut Vec2) -> Vec<Chain> {
 }
 
 /// 2D adaptive clearing of `regions` (floors, islands as holes) at radial width of cut `ae` (the
-/// operation's `optimal_load`, mm), every depth level in full.
+/// operation's `optimal_load`, mm), every depth level in full. With a ramp angle, a set
+/// `passes.helix_diameter` (the hole the entry cuts) is the helix used, refused when it doesn't
+/// fit; without one the entry plunges and the helix diameter is not read.
+///
+/// Everything that can be cut safely is cut; the rest is named in the findings (George,
+/// 2026-12-05): a piece with no room for the helix and floor the fronts could not reach are left
+/// uncut, and corners and stretches where the engagement is over `acos(1 - ae / r)` are cut and
+/// named (see [`findings`]). Refused only when nothing can be made.
 pub fn adaptive<K: Regions>(
     kernel: &K,
     regions: &[Region2],
@@ -474,15 +687,20 @@ pub fn adaptive<K: Regions>(
     ae: f64,
     feeds: &Feeds,
     stop: Stop,
-) -> Result<Vec<Move>, ToolpathError> {
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
-    let pieces = plan(kernel, regions, cutter, passes.radial_stock_to_leave, ae, stop)?;
+    let helix = match (passes.ramp_angle, passes.helix_diameter) {
+        (Some(_), Some(d)) => Some((d - 2.0 * cutter.radius) / 2.0),
+        _ => None,
+    };
+    let plan = plan(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, stop)?;
+    let pieces = &plan.pieces;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
-        for piece in &pieces {
+        for piece in pieces {
             stop.check()?;
             // The helix comes down from the floor above, linked there inside the piece when the
             // tool is already at that height.
@@ -519,10 +737,25 @@ pub fn adaptive<K: Regions>(
                     }
                 }
             }
+            // The finish ring lies on the piece's wall offset, all of whose floor the fronts have
+            // cleared: linked inside the piece, or landed on that floor.
+            for chain in &piece.ring {
+                stop.check()?;
+                let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
+                let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
+                match here {
+                    Some(h) if link_inside(kernel, std::slice::from_ref(&piece.region), h, q)? => path.line(v3(q, z), feeds.cutting),
+                    _ => path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height),
+                }
+                path.segs_at(&chain.segs, z);
+            }
         }
         z_above = z;
     }
-    Ok(path.finish(passes.clearance_height))
+    let moves = path.finish(passes.clearance_height);
+    let bottom = levels.last().copied().unwrap_or(passes.bottom);
+    let found = findings(kernel, regions, &plan, cutter.radius, ae, bottom, stop)?;
+    Ok((moves, found))
 }
 
 /// From the loop's start at `z_from`, down to `z` (ramping round the loop at the ramp angle, or a
@@ -546,16 +779,88 @@ fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     pub at: Vec2,
-    /// Which front (0 = the first after the helix).
+    /// Which front (0 = the first after the helix; the number of fronts = the finish ring).
     pub front: usize,
+    /// Which chain of that front, and how far along it (mm).
+    pub chain: usize,
+    pub along: f64,
     /// Engagement angle, radians (front half of the tool, so 0 to pi).
     pub angle: f64,
 }
 
-/// The exact engagement along every front of `piece`, sampled about every `spacing` mm, against
-/// the uncut material at that moment: `floor` minus the cleared region before the front (the
-/// previous front region grown by `r`) minus the tool's sweep so far along this front.
+/// The sample spacing the findings use: `min(0.1 r, 0.5 mm)` (the plan's step 3).
+pub fn sample_spacing(r: f64) -> f64 {
+    (0.1 * r).min(0.5)
+}
+
+/// The fronts of `piece` and then its finish ring, each with the centre region cut before it.
+fn passes_of(piece: &Piece) -> impl Iterator<Item = (&[Chain], Option<&[Region2]>)> {
+    let fronts = piece.fronts.iter().map(|f| (f.chains.as_slice(), Some(f.region.as_slice())));
+    fronts.chain(std::iter::once((piece.ring.as_slice(), None)))
+}
+
+/// The exact engagement along every front of `piece` and its finish ring, sampled about every
+/// `spacing` mm, against the uncut material at that moment: `floor` minus the cleared region
+/// before the front (the previous front region grown by `r`) minus the tool's sweep so far along
+/// this front. Measured by [`engagement_after`] (closed form, no region booleans per sample);
+/// [`measure_by_booleans`] builds the same material by booleans and is the reference it is
+/// tested against.
 pub fn measure<K: Regions>(kernel: &K, floor: &[Region2], piece: &Piece, r: f64, spacing: f64, stop: Stop) -> Result<Vec<Sample>, ToolpathError> {
+    if !(spacing.is_finite() && spacing > 0.0) {
+        return Err(ToolpathError::Parameter { name: "sample spacing", value: spacing });
+    }
+    check_regions(floor)?;
+    let mut prev = vec![disk(piece.centre, piece.helix)];
+    let mut out = Vec::new();
+    for (k, (chains, region)) in passes_of(piece).enumerate() {
+        if chains.is_empty() {
+            continue;
+        }
+        // Cleared before this front: the previous front region grown by r, as that region plus
+        // the sweep of its boundary.
+        let mut swept: Vec<Seg2> = boundary_segs(&prev);
+        for (ci, chain) in chains.iter().enumerate() {
+            let mut along = 0.0;
+            for s in &chain.segs {
+                stop.check()?;
+                let len = s.length();
+                let n = (len / spacing).ceil().max(1.0) as usize;
+                for j in 1..=n {
+                    let t = j as f64 / n as f64;
+                    // The sweep up to just behind the tool, so the circle ahead is in material.
+                    let behind = t - (1e-3 / len.max(TOL)).min(t);
+                    let pushed = behind * len > 1e-4;
+                    if pushed {
+                        swept.push(s.part(0.0, behind));
+                    }
+                    let at = s.point_at(t);
+                    let angle = engagement_after(kernel, floor, &prev, &swept, at, r, s.derivative(t));
+                    if pushed {
+                        swept.pop();
+                    }
+                    out.push(Sample { at, front: k, chain: ci, along: along + t * len, angle: angle? });
+                }
+                swept.push(*s);
+                along += len;
+            }
+        }
+        if let Some(region) = region {
+            prev = region.to_vec();
+        }
+    }
+    Ok(out)
+}
+
+/// [`measure`] with the material built by exact region booleans (the floor a hair beyond its
+/// walls, minus the cleared region, minus the sweep so far): slow, kept as the reference.
+pub fn measure_by_booleans<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    piece: &Piece,
+    r: f64,
+    spacing: f64,
+    stop: Stop,
+) -> Result<Vec<Sample>, ToolpathError> {
     if !(spacing.is_finite() && spacing > 0.0) {
         return Err(ToolpathError::Parameter { name: "sample spacing", value: spacing });
     }
@@ -565,41 +870,151 @@ pub fn measure<K: Regions>(kernel: &K, floor: &[Region2], piece: &Piece, r: f64,
     let floor = offset_regions_until(kernel, floor, WALL_MARGIN, stop)?;
     let mut prev = vec![disk(piece.centre, piece.helix)];
     let mut out = Vec::new();
-    for (k, front) in piece.fronts.iter().enumerate() {
+    for (k, (chains, region)) in passes_of(piece).enumerate() {
+        if chains.is_empty() {
+            continue;
+        }
         let cleared = offset_regions_until(kernel, &prev, r, stop)?;
         let mut material = cut(kernel, &floor, &cleared)?;
-        for chain in &front.chains {
+        for (ci, chain) in chains.iter().enumerate() {
+            let mut along = 0.0;
             for s in &chain.segs {
                 stop.check()?;
                 let len = s.length();
                 let n = (len / spacing).ceil().max(1.0) as usize;
                 for j in 1..=n {
                     let t = j as f64 / n as f64;
-                    // The sweep up to just behind the tool, so the circle ahead is in material.
                     let behind = t - (1e-3 / len.max(TOL)).min(t);
                     let here = if behind * len > 1e-4 { sweep_off(kernel, &material, &s.part(0.0, behind), r, stop)? } else { material.clone() };
                     let at = s.point_at(t);
                     let angle = engagement(kernel, &here, at, r, Some(s.derivative(t)))?;
-                    out.push(Sample { at, front: k, angle });
+                    out.push(Sample { at, front: k, chain: ci, along: along + t * len, angle });
                 }
                 material = sweep_off(kernel, &material, s, r, stop)?;
+                along += len;
             }
         }
-        prev = front.region.clone();
+        if let Some(region) = region {
+            prev = region.to_vec();
+        }
     }
     Ok(out)
 }
 
-/// How far past the walls [`measure`] takes the floor (mm).
+/// A turn of the tool-centre region's boundary sharper than this (radians) is a corner.
+pub const CORNER_TURN: f64 = 1e-3;
+
+/// How far round a corner (mm) the engagement is judged as the corner's: `max(ae, 1 mm)`.
+pub fn corner_zone(ae: f64) -> f64 {
+    ae.max(1.0)
+}
+
+/// The sharp corners of `region`'s loops where the region is convex (an inside corner of the
+/// floor, which no tool fills without engaging at least the turn): each corner's point and its
+/// turn, `pi` minus the region's angle there (radians). A corner the floor rounds with a radius
+/// of at least the tool's is no corner of the region and gets no exemption.
+pub fn corners(region: &Region2) -> Vec<(Vec2, f64)> {
+    let mut out = Vec::new();
+    for lp in region.loops() {
+        let n = lp.segs.len();
+        for i in 0..n {
+            let (a, b) = (&lp.segs[i], &lp.segs[(i + 1) % n]);
+            let (Some(u), Some(v)) = (a.derivative(1.0).normalized(), b.derivative(0.0).normalized()) else { continue };
+            let turn = u.cross(v).atan2(u.dot(v));
+            if turn > CORNER_TURN {
+                out.push((b.start(), turn));
+            }
+        }
+    }
+    out
+}
+
+/// The area of uncut floor a straight side cut of width `ae` has inside a tool of radius `r`:
+/// `r² acos(1 - ae/r) - (r - ae) sqrt(2 r ae - ae²)` (a circular segment `ae` deep).
+pub fn bound_area(r: f64, ae: f64) -> f64 {
+    r * r * (1.0 - ae / r).clamp(-1.0, 1.0).acos() - (r - ae) * (2.0 * r * ae - ae * ae).max(0.0).sqrt()
+}
+
+/// What the plan could not do, for a person to see (George's rule: cut what is safe, name the
+/// rest), at height `z`: each piece with no room for the helix and each piece with floor the
+/// fronts did not reach (left uncut), each inside corner where the engagement or the uncut area
+/// is over the limit, and each stretch of path outside the corner zones whose engagement is over
+/// the limit (cut anyway). Engagement is measured by [`measure`] at [`sample_spacing`], on every
+/// front and the finish ring, so no stretch longer than a sample is missed.
+pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, ae: f64, z: f64, stop: Stop) -> Result<Vec<Finding>, ToolpathError> {
+    let at3 = |p: Vec2| [p.x, p.y, z];
+    let mut out: Vec<Finding> =
+        plan.no_entry.iter().map(|n| Finding { at: at3(n.at), kind: FindingKind::NoEntry { helix_diameter: n.helix_diameter } }).collect();
+    let limit = side_cut_angle(ae, r);
+    let over = |angle: f64| angle > limit + ANGLE_SLACK;
+    let zone = corner_zone(ae);
+    let spacing = sample_spacing(r);
+    for piece in &plan.pieces {
+        if let Some(p) = piece.unreached {
+            out.push(Finding { at: at3(p), kind: FindingKind::Unreached });
+        }
+        let samples = measure(kernel, floor, piece, r, spacing, stop)?;
+        let corners = corners(&piece.region);
+        let in_zone = |p: Vec2| corners.iter().position(|(c, _)| c.dist(p) <= zone);
+        // Corners: the worst angle and the most uncut area of the samples in each zone.
+        let helix_disk = [disk(piece.centre, piece.helix)];
+        for (ci, (c, _)) in corners.iter().enumerate() {
+            let mut worst = 0.0f64;
+            let mut most = 0.0f64;
+            for sm in samples.iter().filter(|sm| in_zone(sm.at) == Some(ci)) {
+                stop.check()?;
+                worst = worst.max(sm.angle);
+                // The uncut floor in the tool's disc before this front: the floor less the
+                // previous front region grown by r.
+                let before: &[Region2] = match sm.front.checked_sub(1).and_then(|k| piece.fronts.get(k)) {
+                    Some(f) => &f.region,
+                    None => &helix_disk,
+                };
+                most = most.max(uncut_area(kernel, floor, before, &boundary_segs(before), sm.at, r)?);
+            }
+            let bound = bound_area(r, ae);
+            if over(worst) || most > bound * (1.0 + 1e-9) {
+                out.push(Finding { at: at3(*c), kind: FindingKind::CornerEngagement { angle: worst, area: most, bound_area: bound } });
+            }
+        }
+        // Stretches over the limit outside the zones, one finding each at its worst sample.
+        let mut run: Option<(Sample, Sample, Sample)> = None; // first, last, worst
+        let flush = |run: &mut Option<(Sample, Sample, Sample)>, out: &mut Vec<Finding>| {
+            if let Some((first, last, worst)) = run.take() {
+                let length = last.along - first.along + spacing.min(last.along);
+                out.push(Finding { at: at3(worst.at), kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length } });
+            }
+        };
+        for sm in &samples {
+            let counts = over(sm.angle) && in_zone(sm.at).is_none();
+            match (&mut run, counts) {
+                (Some((first, last, worst)), true) if first.front == sm.front && first.chain == sm.chain => {
+                    *last = *sm;
+                    if sm.angle > worst.angle {
+                        *worst = *sm;
+                    }
+                }
+                (_, true) => {
+                    flush(&mut run, &mut out);
+                    run = Some((*sm, *sm, *sm));
+                }
+                (_, false) => flush(&mut run, &mut out),
+            }
+        }
+        flush(&mut run, &mut out);
+    }
+    Ok(out)
+}
+
+/// Engagement above the limit by more than this (radians) is over it: rounding, not geometry.
+const ANGLE_SLACK: f64 = 1e-6;
+
+/// How far past the walls [`measure_by_booleans`] takes the floor (mm).
 const WALL_MARGIN: f64 = 1e-3;
 
 /// `material` minus the tool's sweep along `s`.
 fn sweep_off<K: Regions>(kernel: &K, material: &[Region2], s: &Seg2, r: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
-    cut(kernel, material, &band(kernel, s, r, stop)?)
-}
-
-fn band<K: Regions>(kernel: &K, s: &Seg2, r: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
-    union_all(kernel, segment_band(s, r)?, stop)
+    cut(kernel, material, &union_all(kernel, segment_band(s, r)?, stop)?)
 }
 
 fn cut<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Region2>, ToolpathError> {
@@ -609,10 +1024,11 @@ fn cut<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Regio
     kernel.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
 }
 
-fn disk(c: Vec2, r: f64) -> Region2 {
-    Region2 { outer: Loop2::circle(c, r), holes: Vec::new() }
+/// Every segment of `regions`' loops.
+fn boundary_segs(regions: &[Region2]) -> Vec<Seg2> {
+    regions.iter().flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()).collect()
 }
 
-fn area(regions: &[Region2]) -> f64 {
-    regions.iter().map(|r| r.area()).sum()
+fn disk(c: Vec2, r: f64) -> Region2 {
+    Region2 { outer: Loop2::circle(c, r), holes: Vec::new() }
 }

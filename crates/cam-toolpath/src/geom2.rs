@@ -134,6 +134,40 @@ pub(crate) fn arc_meets_seg(arc: &Seg2, s: &Seg2) -> Vec<Vec2> {
     }
 }
 
+/// The points where two lines or arcs meet (a line or arc with any other kind meets nothing
+/// here); collinear overlapping lines meet at the ends of their overlap.
+pub(crate) fn seg_meets_seg(a: &Seg2, b: &Seg2) -> Vec<Vec2> {
+    match (*a, *b) {
+        (Seg2::Arc { .. }, _) => arc_meets_seg(a, b),
+        (_, Seg2::Arc { .. }) => arc_meets_seg(b, a),
+        (Seg2::Line { a: p, b: q }, Seg2::Line { a: r, b: s }) => {
+            let (d, e) = (q - p, s - r);
+            let den = d.cross(e);
+            let scale = d.len() * e.len();
+            if scale <= TOL * TOL {
+                return Vec::new();
+            }
+            if den.abs() <= 1e-12 * scale {
+                if (r - p).cross(d).abs() > TOL * d.len() {
+                    return Vec::new();
+                }
+                return [p, q, r, s]
+                    .into_iter()
+                    .filter(|x| {
+                        let x = *x;
+                        let on = |u: Vec2, v: Vec2| (x - u).dot(v - u) >= -TOL * (v - u).len() && (x - v).dot(u - v) >= -TOL * (v - u).len();
+                        on(p, q) && on(r, s)
+                    })
+                    .collect();
+            }
+            let t = (r - p).cross(e) / den;
+            let u = (r - p).cross(d) / den;
+            if (-1e-12..=1.0 + 1e-12).contains(&t) && (-1e-12..=1.0 + 1e-12).contains(&u) { vec![p + d * t] } else { Vec::new() }
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Whether angle `a` lies on the arc from `start` sweeping `sweep` (either sign), with a little
 /// slack.
 pub(crate) fn angle_on_arc(a: f64, start: f64, sweep: f64) -> bool {

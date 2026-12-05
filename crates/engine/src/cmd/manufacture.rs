@@ -406,6 +406,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         suppressed: false,
     };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
+    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
     manufacture(s).setups[si].operations.insert(at, op);
@@ -463,6 +464,8 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         op.suppressed = v;
     }
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
+    let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
+    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
     if op == before {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }

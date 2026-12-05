@@ -57,7 +57,7 @@ fn line(to: [f64; 3]) -> Move {
     mv(MoveKind::Linear, to, 1000.0)
 }
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves }
+    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
 }
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
@@ -590,8 +590,9 @@ fn a_flat_bottom_on_a_floor_is_searched_all_over_and_found() {
     let depth = r.first_gouge().unwrap().depth;
     assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth) && depth > opts.tolerance, "{depth}");
     // The flat bottom on the face is measured whole, so the work is the rim's line of contact
-    // (measured 125 750 cells), not a search of the bottom's area at the resolution.
-    assert!(r.cells_searched < 250_000, "{} cells", r.cells_searched);
+    // (measured 6 018 cells; 125 750 before the rim's cells were split across the line), not a
+    // search of the bottom's area at the resolution.
+    assert!(r.cells_searched < 25_000, "{} cells", r.cells_searched);
 }
 
 #[test]
@@ -630,9 +631,13 @@ fn solids_answer_a_flat_disc_exactly_or_not_at_all() {
     assert_eq!(at(&b, [-2.0, 5.0, 8.0], up, 3.0), None);
     // A tilted disc is not answered by a box.
     assert_eq!(at(&b, [5.0, 5.0, 12.0], Vec3::new(0.6, 0.0, 0.8), 3.0), None);
-    // A half-space answers any tilt: the rim dips r·sin(tilt) = 5 · 0.6 below a centre 5 up.
-    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-1.0, -1.0, -1.0), Vec3::ZERO) };
+    // A half-space answers any tilt over its extent: the rim dips r·sin(tilt) = 5 · 0.6 below a
+    // centre 5 up, at (4, 0, 2), over the table. Clipped to a 1 mm box, that point is off the
+    // table (√(4² + 2²) from the box, not 2), and the answer is not exact, so none.
+    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-100.0, -100.0, -10.0), Vec3::new(100.0, 100.0, 0.0)) };
     assert!(near(at(&table, [0.0, 0.0, 5.0], Vec3::new(0.6, 0.0, 0.8), 5.0).unwrap(), 2.0, 1e-12));
+    let corner = HalfSpace { extent: (Vec3::new(-1.0, -1.0, -1.0), Vec3::ZERO), ..table };
+    assert_eq!(at(&corner, [0.0, 0.0, 5.0], Vec3::new(0.6, 0.0, 0.8), 5.0), None);
     // A cylinder of radius 10, a disc of radius 3 centred 15 out at its top's height: 2.
     let c = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 10.0 };
     assert!(near(at(&c, [15.0, 0.0, 10.0], up, 3.0).unwrap(), 2.0, 1e-12));
@@ -674,14 +679,15 @@ fn a_face_mill_across_a_face_is_checked_with_bounded_work() {
     assert!(r.events.is_empty(), "{:?}", r.events);
     assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()));
     // About 1 160 poses; the flat bottom is one measurement each, and what is left is the rim's
-    // line of contact (measured 3 274 282 and 3 276 258 cells for the two passes, 1.3 s for both
-    // in a release build). A search of the bottom's area at the resolution would be some 600 000
-    // cells a pose, over the 400 000 a pose may open.
-    assert!(r.cells_searched < 5_000_000, "{} cells", r.cells_searched);
+    // line of contact, split across it (measured 43 162 and 44 694 cells for the two passes;
+    // 3 274 282 and 3 276 258 when cells were split along their longer side). A search of the
+    // bottom's area at the resolution would be some 600 000 cells a pose, over the 400 000 a pose
+    // may open.
+    assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
     let r = check_part(&face(19.97), &mill, Some(&block), None, &opts).unwrap();
     let depth = r.first_gouge().unwrap().depth;
     assert!(near(depth, 0.03, 1e-9), "{depth}");
-    assert!(r.cells_searched < 5_000_000, "{} cells", r.cells_searched);
+    assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
 }
 
 #[test]
@@ -713,4 +719,140 @@ fn travel_on_a_machine_with_unmeasured_pivots_is_nominal() {
     assert!(report.nominal && report.events.is_empty(), "{report:?}");
     m.pivot_measured = true;
     assert!(!check_travel(&m, &k, &poses).unwrap().nominal);
+}
+
+// ---- 3+2 and the speed of the part check ----
+
+/// A work plane on the block's x = 50 face: its Z is +X, its X is +Y, so its Y is +Z, and a plane
+/// point (u, v, w) is (50 + w, 15 + u, 10 + v) in the WCS.
+fn side_plane() -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+    Some(([50.0, 15.0, 10.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]))
+}
+
+#[test]
+fn a_drill_cycle_in_a_tilted_work_plane_runs_along_its_axis() {
+    // In the plane: from 20 above the hole top, R plane 5 above it, 10 deep.
+    let mut p = path(vec![
+        rapid([0.0, 0.0, 20.0]),
+        mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 5.0 }, [0.0, 0.0, 0.0], 100.0),
+    ]);
+    p.work_plane = side_plane();
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    // From plane Z 20 (WCS x 70) down to 5, −10 and back to 5: WCS x 55, 40, 55, at y 15, z 10.
+    let want = [[55.0, 15.0, 10.0], [40.0, 15.0, 10.0], [55.0, 15.0, 10.0]];
+    assert_eq!(ends.len(), 3, "{ends:?}");
+    for (got, want) in ends.iter().zip(want) {
+        assert!(got.iter().zip(want).all(|(a, b)| near(*a, b, 1e-12)), "{ends:?}");
+    }
+    assert!(near(s[0].from.x, 70.0, 1e-12), "{:?}", s[0].from);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, true]);
+    assert!(s.iter().all(|s| near(s.axis_to.x, 1.0, 1e-12) && near(s.axis_from.x, 1.0, 1e-12)));
+    // Timed in the plane: fed 15 from the R plane to the bottom at 100 mm/min, 9 s; rapids 15
+    // down to the R plane and 15 back up.
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.feed_s, 9.0, 1e-12) && near(t.rapid_length, 30.0, 1e-12), "{t:?}");
+    // A flat 6 mm drilled 10 into the face: its tip's centre, 10 in from the face and 10 from the
+    // top and bottom, is the deepest point.
+    let opts = PartCheckOptions::default();
+    let r = check_part(&p, &flat(6.0), Some(&part_block()), None, &opts).unwrap();
+    let e = r.first_gouge().unwrap();
+    assert_eq!(e.move_index, 1);
+    assert!((10.0 - opts.resolution..=10.0 + 1e-9).contains(&e.depth), "{}", e.depth);
+    // A plane that is not square is refused.
+    p.work_plane = Some(([0.0; 3], [1.0, 0.0, 0.0], [0.6, 0.0, 0.8]));
+    assert!(motion::spans(&p, None, 0.01).is_err());
+}
+
+/// A 60 × 40 × 20 block less a 40 × 20 pocket 10 deep (open at the top).
+fn pocketed() -> Difference {
+    let block = Prism::new(&Region2 { outer: rect(0.0, 0.0, 60.0, 40.0), holes: vec![] }, 0.0, 20.0).unwrap();
+    let pocket = Prism::new(&Region2 { outer: rect(10.0, 10.0, 50.0, 30.0), holes: vec![] }, 10.0, 21.0).unwrap();
+    Difference(Box::new(block), Box::new(Union(vec![Box::new(pocket)])))
+}
+
+#[test]
+fn every_solid_bounds_a_box_around_all_its_values() {
+    let solids: Vec<(&str, Box<dyn Obstacle>)> = vec![
+        ("box", Box::new(BoxSolid { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 10.0) })),
+        ("cylinder", Box::new(CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 10.0 })),
+        (
+            "half-space",
+            Box::new(HalfSpace { origin: Vec3::ZERO, normal: Vec3::new(0.6, 0.0, 0.8), extent: (Vec3::new(-50.0, -50.0, -50.0), Vec3::ZERO) }),
+        ),
+        ("prism", Box::new(part_block())),
+        ("pocketed", Box::new(pocketed())),
+    ];
+    // Boxes inside, outside, across faces and edges, thin and flat ones included.
+    let boxes = [
+        ([-3.0, -3.0, -3.0], [3.0, 3.0, 3.0]),
+        ([2.0, 2.0, 2.0], [4.0, 9.0, 5.0]),
+        ([8.0, 12.0, 14.0], [12.0, 13.0, 30.0]),
+        ([9.0, 9.0, 9.5], [12.0, 12.0, 9.5]),
+        ([14.0, 9.0, 8.0], [15.0, 9.2, 16.0]),
+        ([30.0, 20.0, 9.0], [55.0, 22.0, 11.0]),
+        ([-20.0, -20.0, -20.0], [70.0, 50.0, 30.0]),
+    ];
+    for (name, o) in &solids {
+        for (lo, hi) in boxes {
+            let (min, max) = (Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]));
+            let Some(b) = o.box_bounds(min, max) else { continue };
+            let (bl, bh) = b.unwrap();
+            for i in 0..=12 {
+                for j in 0..=12 {
+                    for k in 0..=12 {
+                        let f = |a: f64, b: f64, n: i32| a + (b - a) * f64::from(n) / 12.0;
+                        let p = Vec3::new(f(lo[0], hi[0], i), f(lo[1], hi[1], j), f(lo[2], hi[2], k));
+                        let d = o.signed_distance(p).unwrap();
+                        assert!(bl <= d + 1e-12 && d <= bh + 1e-12, "{name} {lo:?}..{hi:?}: {d} at {p:?} outside {bl}..{bh}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_finish_pass_along_a_pocket_wall_on_its_floor_is_checked_with_bounded_work() {
+    // A flat 10 mm along the pocket's y = 10 wall, its centre 5 off it, its bottom on the floor
+    // (z = 10), from x = 15 to 45: the side lies along the wall and the bottom on the floor.
+    let pass = |y: f64, z: f64| path(vec![rapid([15.0, y, 30.0]), rapid([15.0, y, z]), line([45.0, y, z]), rapid([45.0, y, 30.0])]);
+    let opts = PartCheckOptions::default();
+    let part = pocketed();
+    let r = check_part(&pass(15.0, 10.0), &flat(10.0), Some(&part), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()));
+    // Each search cell is split the way its halves' boxes clear the most: across the wall and
+    // along the axis at the floor, so the lines of contact are not refined along their length
+    // (measured 44 828 and 39 760 cells for the two passes below; splitting the longer side
+    // instead took 12 210 762 and 12 097 952).
+    assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
+    // 0.2 into the wall and 0.05 into the floor: each is found.
+    let r = check_part(&pass(14.8, 10.0), &flat(10.0), Some(&part), None, &opts).unwrap();
+    assert!((0.2 - opts.resolution..=0.2 + 1e-9).contains(&r.first_gouge().unwrap().depth));
+    let r = check_part(&pass(15.0, 9.95), &flat(10.0), Some(&part), None, &opts).unwrap();
+    assert!((0.05 - opts.resolution..=0.05 + 1e-9).contains(&r.first_gouge().unwrap().depth));
+    assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
+}
+
+#[test]
+fn a_table_ends_at_its_edge_alone_or_with_a_jaw() {
+    // A table top at z = 0 over −50..50 in X and Y, and a jaw on it.
+    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-50.0, -50.0, -10.0), Vec3::new(50.0, 50.0, 0.0)) };
+    let jaw = BoxSolid { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 20.0) };
+    let both = Union(vec![Box::new(jaw), Box::new(table)]);
+    // 5 below the plane but 30 past the table's edge: 30 from the table, alone or not.
+    let past = Vec3::new(80.0, 0.0, -5.0);
+    assert!(near(table.signed_distance(past).unwrap(), 30.0, 1e-12));
+    assert!(near(both.signed_distance(past).unwrap(), 30.0, 1e-12));
+    // 5 inside the table, under its top: −5 both ways.
+    let inside = Vec3::new(0.0, 20.0, -5.0);
+    assert!(near(table.signed_distance(inside).unwrap(), -5.0, 1e-12));
+    assert!(near(both.signed_distance(inside).unwrap(), -5.0, 1e-12));
+    // A tool past the edge, below the top, collides with neither.
+    let p = path(vec![rapid([80.0, 0.0, -5.0]), rapid([90.0, 0.0, -5.0])]);
+    let r = check_part(&p, &flat(10.0), None, Some(&both), &PartCheckOptions::default()).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&p, &flat(10.0), None, Some(&table), &PartCheckOptions::default()).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
 }
