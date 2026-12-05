@@ -1,0 +1,17 @@
+[package]
+name = "solidcraft-cam-post"
+description = "SolidCraft CAM: posts that turn toolpaths into machine programs (Haas NGC mills, 3-axis, 3+2 with DWO and 5-axis with TCPC)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cad-values = { workspace = true }
+solidcraft-cam-engrave = { workspace = true }
+solidcraft-cam-kinematics = { workspace = true }
+solidcraft-cam-model = { workspace = true }
+solidcraft-math = { workspace = true }
+thiserror = { workspace = true }

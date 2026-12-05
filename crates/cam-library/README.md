@@ -1,0 +1,81 @@
+# solidcraft-cam-library
+
+SolidCraft CAM's tool library files: read one, check every tool, write one, and compare a
+re-import with the library in use, by tool id, before anything is replaced.
+
+The file is SolidCraft's own format: a `ToolLibrary` from `solidcraft-cam-model` as JSON with a
+format tag. SolidCraft reads no other CAM product's library format. A shop's existing tools reach
+SolidCraft through the shop's own exporter writing this file (`cam-plan/INTERFACES.md`).
+
+## API
+
+| Item | What it does |
+|---|---|
+| `read(bytes)` | A file's library, with each tool that didn't read or check left out and listed in `problems`; refuses only a file that isn't a tool library, is too large, or has a damaged tool list |
+| `write(&library)` | Pretty JSON with the format tag; refuses a library holding a tool with an error, so a saved file always opens |
+| `check(&library)`, `check_tool(index, &tool)` | Every problem: errors (the tool can't be used) and warnings (it is kept, but looks wrong) |
+| `compare(&old, &new)` | Added, removed and changed tools (with the fields that differ) and how many are unchanged, matched by `id` |
+| `replace(&old, &new, keep_removed)` | The library after a re-import, keeping the tools the new one dropped if asked |
+| `FAMILY` | The file family (`solidcraft-format`): its tag and versions |
+
+## The file, for exporter authors
+
+```json
+{
+  "format": "solidcraft-tool-library/1",
+  "name": "Mill tools",
+  "source": "where it came from, free text",
+  "tools": [ { ...one Tool... } ]
+}
+```
+
+A file with no `format` reads as format 1 (a bare `ToolLibrary`); an exporter should still write
+the tag.
+
+Units are always SolidCraft's, whatever units the tools were made in: **lengths in millimetres, angles in
+radians, feeds in mm/min, speeds in rpm**. An inch tool is converted by the exporter
+(0.5 in is `12.7`; 90 in/min is `2286`; 118° is `2.0594885173533086`; a 1/4-20 tap's
+`thread_pitch` is `1.27`).
+
+A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.rs`). Required:
+`id`, `number`, `length_offset`, `diameter_offset`, `kind`, `description`, `diameter`,
+`corner_radius`, `flute_length`, `shoulder_length`, `body_length`, `overall_length`,
+`shaft_diameter`, `flutes` and `coolant`. Optional, left out or
+`null` when the tool has none: `vendor`, `product_id`, `tip_angle`, `thread_pitch`, `material`,
+`neck_diameter`, `taper_angle`, `manual_tool_change` (false), `holder`, `presets` (empty), `extra`.
+
+- `id` is the exporter's stable id for the tool. A re-import matches tools by it, so it must not
+  change when the tool is renumbered or edited, and it must be unique in the library.
+- `kind` is one of `flat_end_mill`, `ball_end_mill`, `bull_nose_end_mill`, `chamfer_mill`,
+  `face_mill`, `slot_mill`, `lollipop_mill`, `tapered_mill`, `dovetail_mill`, `thread_mill`,
+  `drill`, `spot_drill`, `center_drill`, `counter_sink`, `counter_bore`, `reamer`, `boring_bar`,
+  `tap`, `probe`, `other`.
+- `coolant` (on the tool and on each preset) is one of `off`, `flood`, `mist`, `through_tool`,
+  `air`.
+- `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
+  angle of a point.
+- `manual_tool_change` marks a tool the operator loads by hand; the post stops for it.
+- `holder.segments` run from the gauge line down, bottom segment first, each
+  `{ "height", "lower_diameter", "upper_diameter" }`.
+- `extra` is text to text: anything the exporter wants back on a round trip that the model does
+  not hold yet.
+
+## What is checked
+
+Errors leave the tool out of a read library and stop a library being written: a number that is
+not finite, a negative length or feed, a diameter or thread pitch of 0, a corner radius over half
+the diameter, a tip angle outside (0, π], a taper angle outside [0, π/2), a neck diameter of 0, an empty id, an id used twice (the first use is kept),
+text over 4096 bytes, more than 1000 presets, 256 holder segments or 256 `extra` fields.
+
+Warnings are shown and the tool is kept: number 0, a number used twice, a ball end mill whose
+corner radius isn't half its diameter, a flat end mill with a corner radius, a pointed tool with
+no tip angle, a tap or thread mill with no pitch, a tapered mill with no taper angle, a neck wider than the cutting diameter, flutes longer than the body, a body longer than
+the tool, no flutes, a preset at 0 rpm.
+
+A file is at most 64 MiB and 20,000 tools.
+
+## Tests
+
+`tests/libraries/inch.json` and `metric.json` are hand-made: an inch shop's tools converted to
+millimetres and metric tools, every `ToolKind` between them, holders of three and four segments.
+No file, number or name in them comes from another product.

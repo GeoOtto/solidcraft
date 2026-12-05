@@ -1,0 +1,1270 @@
+//! The Haas Next Generation Control (NGC) mill post.
+//!
+//! Written from Haas's public mill programming documentation: the NGC mill operator's manual's
+//! G-code and M-code chapters, and the code pages
+//! <https://www.haascnc.com/service/codes-settings.type=gcode.machine=mill.value=G234.html> (TCPC)
+//! and <https://www.haascnc.com/service/codes-settings.type=gcode.machine=mill.value=G254.html>
+//! (DWO; its sample program re-states X Y, then Z, after each rotary move and before cutting). One post serves every Haas mill the
+//! shop runs, the classic-control VM-3 included.
+//!
+//! What it writes, toolpath by toolpath:
+//! - 3-axis: `G00 G53 Z0.` retract, the work offset (`G54`-`G59`, `G110`-`G129`, `G154 P1`-`P99`),
+//!   spindle, `G43 H` with coolant, then the moves (`G00`/`G01`/`G02`/`G03`, arcs with
+//!   incremental `I J K` in `G17`/`G18`/`G19`, helical arcs included) and canned cycles
+//!   (`G81`/`G82`/`G83`/`G73`/`G84`/`G85`/`G89`, with `G98`).
+//! - 3+2 on a machine with Dynamic Work Offset: rotaries positioned, then `G254`, then `X Y` and
+//!   `Z` in separate blocks (Haas: an XY and a Z position must follow G254 before cutting). Under
+//!   DWO the control shifts the origin for the pivots but does not rotate the coordinates, so the
+//!   post writes each point as it stands once the table has turned (machine-aligned axes about
+//!   the WCS origin). `G255` cancels it before any rotary move and at the end.
+//! - Simultaneous 5-axis with Tool Center Point Control: rotaries at zero, `G234 H` (the H word
+//!   must share G234's block), then tool-tip positions in the part's own coordinates, which turn
+//!   with the table, with the rotary angles from [`RotaryKinematics`](crate::RotaryKinematics).
+//!   Haas: do not program rapid moves while TCPC is active (tool-tip position is not held in
+//!   rapid rotary moves), so every rapid in it is a straight `G01` at the machine's top feed.
+//!   `G49` cancels it.
+//! - Rapids outside TCPC that move Z and XY go in two blocks, Z first going up and XY first
+//!   going down, safe whether G00 runs as a straight line or a dog-leg (Haas Setting 335).
+//! - A drilling cycle's R plane must be at or above the hole's top: the cycle reaches R at rapid.
+//! - Contour smoothing `G187 P<level>` per section when [`PostOptions::smoothing`] is set.
+//! - Engraved text as Haas's own cycle, `G47` (mill G-codes, "G47 Text Engraving (Group 00)"):
+//!   `P0` the text as typed, `P1` a serial number the control counts up in macro variable #599,
+//!   one `#` per digit; then `G80`. No date mode until a Haas page for one is cited.
+
+use cad_values::Vec3;
+use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
+use solidcraft_math::Vec3Geom;
+
+use crate::arc::Arc;
+use crate::format::{comment_text, int, num};
+use crate::writer::Writer;
+use crate::{PostError, PostJob, Units};
+
+/// The corner tolerance asked of the control (`G187 P3 E`) around engraved text with sharp
+/// corners: 0.0005 in (0.0127 mm), this post's choice, small beside a letter's stroke.
+const SHARP_CORNER_TOLERANCE: f64 = 0.0127;
+
+/// One engraved text, as the toolpath gives it.
+struct Engraving<'m> {
+    content: &'m EngraveContent,
+    height: f64,
+    angle: f64,
+    depth: f64,
+    retract: f64,
+    feed: f64,
+    plunge_feed: f64,
+    sharp_corners: bool,
+}
+
+const MM_PER_INCH: f64 = 25.4;
+/// How far a unit vector may be from another and still count as the same direction.
+const AXIS_TOLERANCE: f64 = 1.0e-7;
+
+/// Post `job` for a Haas NGC mill as one program. A job with a hand-loaded tool makes several
+/// programs and is refused here: use [`post_programs`].
+pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
+    let runs = runs(job)?;
+    if runs.len() > 1 {
+        return Err(PostError::SeveralPrograms(runs.len()));
+    }
+    post_one(job, None)
+}
+
+/// Post `job` for a Haas NGC mill as one or more programs. A tool marked
+/// `manual_tool_change` gets a program of its own, with no tool change in it: the shop loads it
+/// by hand before cycle start (George, 2026-12-05: "We typically post one program per tool in
+/// that case and manually change the tool"). Machining order is kept: the toolpaths are cut into
+/// programs wherever they switch between changer tools and a hand-loaded tool, numbered from
+/// `program_number` up, one apart: the caller checks those numbers are free on the control.
+///
+/// The control still believes its last changer tool is in the spindle while a hand-loaded
+/// program runs, so a hand-loaded program says at its start which tool to put away and at its
+/// end which to put back before the next program; the post does not guess any other procedure.
+pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
+    let runs = runs(job)?;
+    if runs.len() <= 1 {
+        let hand = runs.first().and_then(|r| r.hand_loaded);
+        return Ok(vec![crate::Program {
+            number: job.program_number,
+            name: program_name(&job.comment, hand),
+            text: post_one(job, None)?,
+            hand_loaded_tool: hand,
+        }]);
+    }
+    let mut out = Vec::with_capacity(runs.len());
+    // The changer tool the control believes is in the spindle.
+    let mut in_spindle: Option<u32> = None;
+    for (i, run) in runs.iter().enumerate() {
+        let number = u32::try_from(i).ok().and_then(|i| job.program_number.checked_add(i)).unwrap_or(u32::MAX);
+        if !(1..=99_999).contains(&number) {
+            return Err(PostError::ProgramNumber(number));
+        }
+        let mut setups = Vec::new();
+        for (si, from, to) in &run.ranges {
+            let (Some(s), true) = (job.setups.get(*si), from <= to) else { continue };
+            if let Some(toolpaths) = s.toolpaths.get(*from..*to) {
+                setups.push(crate::PostSetup { setup: s.setup, toolpaths });
+            }
+        }
+        let name = program_name(&job.comment, run.hand_loaded);
+        let sub = PostJob {
+            program_number: number,
+            comment: name.clone(),
+            machine: job.machine,
+            tools: job.tools,
+            setups,
+            kinematics: job.kinematics,
+            options: job.options.clone(),
+        };
+        let text = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None })?;
+        if run.hand_loaded.is_none() {
+            in_spindle = last_tool(job, run).or(in_spindle);
+        }
+        out.push(crate::Program { number, name, text, hand_loaded_tool: run.hand_loaded });
+    }
+    Ok(out)
+}
+
+/// The number of the last tool a run uses.
+fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
+    let (si, _, end) = run.ranges.last()?;
+    let tp = job.setups.get(*si)?.toolpaths.get(end.checked_sub(1)?)?;
+    job.tools.iter().find(|t| t.id == tp.tool).map(|t| t.number)
+}
+
+fn program_name(comment: &str, hand: Option<u32>) -> String {
+    match hand {
+        Some(n) if comment.trim().is_empty() => format!("T{n} BY HAND"),
+        Some(n) => format!("{comment} - T{n} BY HAND"),
+        None => comment.to_string(),
+    }
+}
+
+/// Toolpaths that go in one program: (setup index, first toolpath, one past the last).
+struct Run {
+    hand_loaded: Option<u32>,
+    ranges: Vec<(usize, usize, usize)>,
+}
+
+/// The job's toolpaths in order, cut wherever the tool switches between the changer and a
+/// hand-loaded tool, or between two hand-loaded tools.
+fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (si, s) in job.setups.iter().enumerate() {
+        for (ti, tp) in s.toolpaths.iter().enumerate() {
+            let tool = find_tool(job.tools, tp)?;
+            let key = tool.manual_tool_change.then_some(tool.number);
+            match runs.last_mut() {
+                Some(run) if run.hand_loaded == key => match run.ranges.last_mut() {
+                    Some((last_si, _, end)) if *last_si == si && *end == ti => *end = ti + 1,
+                    _ => run.ranges.push((si, ti, ti + 1)),
+                },
+                _ => runs.push(Run { hand_loaded: key, ranges: vec![(si, ti, ti + 1)] }),
+            }
+        }
+    }
+    Ok(runs)
+}
+
+/// One program. `handover` is `Some` for a hand-loaded tool's program: the changer tool the
+/// control believes is in the spindle, if any.
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<String, PostError> {
+    if !(1..=99_999).contains(&job.program_number) {
+        return Err(PostError::ProgramNumber(job.program_number));
+    }
+    let mut p = Haas::new(job);
+    p.handover = handover.flatten();
+    p.program()?;
+    Ok(p.w.finish())
+}
+
+/// How a toolpath's own coordinates become the words posted.
+#[derive(Clone, Debug)]
+enum Frame {
+    /// The setup's WCS as is.
+    Wcs,
+    /// A work plane (origin, X, Y, Z in WCS). `dwo` holds the rotary angles when the table turns
+    /// for it under G254; `None` when the plane's Z is the spindle's already.
+    Plane { origin: Vec3, x: Vec3, y: Vec3, z: Vec3, dwo: Option<Vec<f64>> },
+    /// Simultaneous multi-axis under G234, optionally written in a work plane.
+    Tcpc { plane: Option<(Vec3, Vec3, Vec3, Vec3)> },
+}
+
+impl Frame {
+    fn plane_to_wcs(plane: &Option<(Vec3, Vec3, Vec3, Vec3)>, p: Vec3, is_point: bool) -> Vec3 {
+        match plane {
+            Some((o, x, y, z)) => {
+                let v = *x * p.x + *y * p.y + *z * p.z;
+                if is_point { *o + v } else { v }
+            }
+            None => p,
+        }
+    }
+}
+
+struct Haas<'a> {
+    job: &'a PostJob<'a>,
+    w: Writer,
+    units: Units,
+    rotaries: Vec<char>,
+    motion: Option<&'static str>,
+    plane_code: &'static str,
+    lin: [Option<String>; 3],
+    rot: Vec<Option<String>>,
+    feed: Option<String>,
+    cycle: Option<String>,
+    tool: Option<u32>,
+    coolant: Coolant,
+    dwo: bool,
+    smoothing: Option<u8>,
+    /// Whether the smoothing level last asked for was the finishing one.
+    finishing: bool,
+    angles: Option<Vec<f64>>,
+    /// The tool tip, in the current toolpath's own frame, when known.
+    pos: Option<Vec3>,
+    /// The tool axis in WCS, in a simultaneous toolpath.
+    axis: Option<Vec3>,
+    /// The spindle speed of the current toolpath, for tapping feeds.
+    rpm: f64,
+    /// Z is at machine home (`G53 Z0.`) and nothing has moved it since.
+    retracted: bool,
+    /// This toolpath has already said that a feed was cut to the machine's maximum.
+    clamp_noted: bool,
+    /// In a hand-loaded tool's program: the changer tool the control believes is in the spindle.
+    handover: Option<u32>,
+    /// The tool in the spindle was loaded by hand.
+    hand_loaded: Option<u32>,
+}
+
+impl<'a> Haas<'a> {
+    fn new(job: &'a PostJob<'a>) -> Self {
+        let rotaries: Vec<char> = job
+            .machine
+            .head_axes
+            .iter()
+            .chain(job.machine.table_axes.iter())
+            .filter(|a| a.kind == AxisKind::Rotary)
+            .map(|a| a.address.to_ascii_uppercase())
+            .collect();
+        let n = rotaries.len();
+        Self {
+            job,
+            w: Writer::new(job.options.sequence_numbers),
+            units: job.options.units,
+            rotaries,
+            motion: None,
+            plane_code: "G17",
+            lin: [None, None, None],
+            rot: vec![None; n],
+            feed: None,
+            cycle: None,
+            tool: None,
+            coolant: Coolant::Off,
+            dwo: false,
+            smoothing: None,
+            finishing: false,
+            angles: None,
+            pos: None,
+            axis: None,
+            rpm: 0.0,
+            retracted: false,
+            clamp_noted: false,
+            handover: None,
+            hand_loaded: None,
+        }
+    }
+
+    fn machine(&self) -> &'a Machine {
+        self.job.machine
+    }
+
+    // ----- words -------------------------------------------------------------------------------
+
+    fn len(&self, mm: f64) -> String {
+        match self.units {
+            Units::Inch => num(mm / MM_PER_INCH, 4),
+            Units::Millimetre => num(mm, 3),
+        }
+    }
+
+    fn feed_value(&self, mm_per_min: f64) -> String {
+        let max = self.machine().max_feed;
+        let f = if max.is_finite() && max > 0.0 { mm_per_min.min(max) } else { mm_per_min };
+        match self.units {
+            Units::Inch => num(f / MM_PER_INCH, 2),
+            Units::Millimetre => num(f, 1),
+        }
+    }
+
+    fn motion_word(&mut self, g: &'static str) -> String {
+        if self.motion == Some(g) {
+            String::new()
+        } else {
+            self.motion = Some(g);
+            g.to_string()
+        }
+    }
+
+    /// Says once per toolpath, in a comment, that a feed was cut to the machine's maximum.
+    fn note_clamp(&mut self, mm_per_min: f64) {
+        let max = self.machine().max_feed;
+        if !self.clamp_noted && max.is_finite() && max > 0.0 && mm_per_min > max {
+            let note = format!("FEED LIMITED TO MACHINE MAXIMUM F{}", self.feed_value(max));
+            self.w.comment(&note);
+            self.clamp_noted = true;
+        }
+    }
+
+    fn feed_word(&mut self, mm_per_min: f64) -> String {
+        self.note_clamp(mm_per_min);
+        let f = self.feed_value(mm_per_min);
+        if self.feed.as_deref() == Some(f.as_str()) {
+            String::new()
+        } else {
+            self.feed = Some(f.clone());
+            format!("F{f}")
+        }
+    }
+
+    /// X, Y and Z words for `p` (mm, posted frame), only the ones that change unless `force`.
+    fn lin_words(&mut self, p: Vec3, force: [bool; 3]) -> Vec<String> {
+        self.axis_words(p, [true; 3], force)
+    }
+
+    /// X and Y words only, both always written.
+    fn xy_words(&mut self, p: Vec3) -> Vec<String> {
+        self.axis_words(p, [true, true, false], [true, true, false])
+    }
+
+    fn axis_words(&mut self, p: Vec3, include: [bool; 3], force: [bool; 3]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, (letter, v)) in [('X', p.x), ('Y', p.y), ('Z', p.z)].into_iter().enumerate() {
+            if !include.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let s = self.len(v);
+            let slot = self.lin.get_mut(i);
+            if let Some(slot) = slot
+                && (force.get(i).copied().unwrap_or(false) || slot.as_deref() != Some(s.as_str()))
+            {
+                out.push(format!("{letter}{s}"));
+                *slot = Some(s);
+                if letter == 'Z' {
+                    self.retracted = false;
+                }
+            }
+        }
+        out
+    }
+
+    /// Rotary words for `angles` (radians), only the ones that change unless `force`.
+    fn rot_words(&mut self, angles: &[f64], force: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, (letter, a)) in self.rotaries.clone().into_iter().zip(angles.iter()).enumerate() {
+            let s = num(a.to_degrees(), 3);
+            if let Some(slot) = self.rot.get_mut(i)
+                && (force || slot.as_deref() != Some(s.as_str()))
+            {
+                out.push(format!("{letter}{s}"));
+                *slot = Some(s);
+            }
+        }
+        out
+    }
+
+    /// `G00 G53 Z0.` unless Z is there already; every later position is posted in full.
+    fn retract_z(&mut self) {
+        if !self.retracted {
+            self.w.block(&["G00", "G53", "Z0."]);
+        }
+        self.retracted = true;
+        self.motion = Some("G00");
+        self.lin = [None, None, None];
+    }
+
+    fn zeros(&self) -> Vec<f64> {
+        vec![0.0; self.rotaries.len()]
+    }
+
+    // ----- program -----------------------------------------------------------------------------
+
+    fn program(&mut self) -> Result<(), PostError> {
+        let job = self.job;
+        // Check every toolpath's tool before writing anything.
+        let mut order: Vec<&Tool> = Vec::new();
+        for s in &job.setups {
+            if let Some(m) = &s.setup.machine
+                && m != &job.machine.id
+            {
+                return Err(PostError::Toolpath(s.setup.name.clone(), format!("the setup is for machine `{m}`, not `{}`", job.machine.id)));
+            }
+            work_offset(s.setup.wcs.offset)?;
+            for tp in s.toolpaths {
+                let tool = find_tool(job.tools, tp)?;
+                // Tools are told apart by number: two with one number would get no M06 between.
+                if let Some(other) = order.iter().find(|t| t.number == tool.number && t.id != tool.id) {
+                    return Err(PostError::DuplicateToolNumber(other.id.clone(), tool.id.clone(), tool.number));
+                }
+                order.push(tool);
+                // Every toolpath is offset by the computer until its strategy honours another
+                // choice (cam-plan/INTERFACES.md), so G41/G42 is never posted.
+                if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
+                    && op.compensation != Compensation::Computer
+                {
+                    return Err(PostError::Compensation(op.name.clone(), format!("{:?}", op.compensation)));
+                }
+            }
+        }
+
+        self.w.raw("%");
+        let name = comment_text(&job.comment);
+        if name.is_empty() {
+            self.w.raw(format!("O{:05}", job.program_number));
+        } else {
+            self.w.raw(format!("O{:05} ({name})", job.program_number));
+        }
+        self.w.comment(&job.machine.name);
+        let mut listed: Vec<u32> = Vec::new();
+        for t in &order {
+            if !listed.contains(&t.number) {
+                listed.push(t.number);
+                let line = format!("T{} D={} CR={} - {}", t.number, self.len(t.diameter), self.len(t.corner_radius), t.description);
+                self.w.comment(&line);
+            }
+        }
+        self.w.block(&[match self.units {
+            Units::Inch => "G20",
+            Units::Millimetre => "G21",
+        }]);
+        self.w.block(&["G00", "G17", "G40", "G49", "G80", "G90", "G94", "G98"]);
+        self.motion = Some("G00");
+
+        let mut index = 0usize;
+        for s in &job.setups {
+            let op = match s.setup.op_number {
+                Some(n) => format!("OP{n} - {}", s.setup.name),
+                None => s.setup.name.clone(),
+            };
+            self.w.comment(&op);
+            let offset = work_offset(s.setup.wcs.offset)?;
+            for tp in s.toolpaths {
+                let tool = order.get(index).copied().ok_or_else(|| PostError::Toolpath(tp.operation.clone(), "no tool".into()))?;
+                // The next tool is staged only if the changer holds it.
+                let next = order.iter().skip(index + 1).find(|t| t.number != tool.number).filter(|t| !t.manual_tool_change).map(|t| t.number);
+                index += 1;
+                self.toolpath(tp, tool, next, &offset)?;
+            }
+        }
+        self.end();
+        Ok(())
+    }
+
+    fn end(&mut self) {
+        self.cancel_cycle();
+        self.coolant_off();
+        self.w.block(&["M05"]);
+        if self.dwo {
+            self.w.block(&["G255"]);
+            self.dwo = false;
+        }
+        self.retract_z();
+        if !self.rotaries.is_empty() {
+            let zeros = self.zeros();
+            let mut words = vec!["G00".to_string(), "G90".to_string()];
+            words.extend(self.rot_words(&zeros, true));
+            self.w.block(&words);
+        }
+        if self.job.options.park_table_forward {
+            self.w.block(&["G53", "Y0."]);
+        }
+        if let Some(t) = self.hand_loaded {
+            self.w.comment(&format!("REMOVE T{t} FROM THE SPINDLE"));
+            if let Some(n) = self.handover {
+                self.w.comment(&format!("PUT T{n} BACK BEFORE THE NEXT PROGRAM"));
+            }
+        }
+        self.w.block(&["M30"]);
+        self.w.raw("%");
+    }
+
+    // ----- one toolpath ------------------------------------------------------------------------
+
+    fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
+        let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
+        validate(tp).map_err(err)?;
+        let rpm = tp.spindle_rpm;
+        let max_rpm = self.machine().max_spindle_rpm;
+        if !(rpm.is_finite() && rpm > 0.0) {
+            return Err(err(format!("spindle speed {rpm} rpm is not a positive number")));
+        }
+        if max_rpm.is_finite() && max_rpm > 0.0 && rpm > max_rpm + 0.5 {
+            return Err(err(format!("spindle speed {rpm:.0} rpm is above the machine's {max_rpm:.0} rpm")));
+        }
+        if !(1..=200).contains(&tool.length_offset) {
+            return Err(err(format!("tool T{} has length offset H{}; Haas takes H1 to H200", tool.number, tool.length_offset)));
+        }
+        if tool.number == 0 {
+            return Err(err("tool number 0 cannot be called with M06".into()));
+        }
+        coolant_codes(tp.coolant).map_err(err)?;
+        let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
+            self.w.comment(&format!("{} - NO MOVES", tp.operation));
+            return Ok(());
+        };
+        let frame = self.classify(tp)?;
+        self.rpm = rpm;
+        self.clamp_noted = false;
+
+        let changed_tool = self.tool != Some(tool.number);
+        if changed_tool {
+            self.tool_change(tool, next);
+        }
+        self.w.comment(&tp.operation);
+        // Sections before the first move still set the smoothing level.
+        let lead_finishing = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
+            MoveKind::Section { finishing, .. } => Some(*finishing),
+            _ => None,
+        });
+        let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
+        self.approach(tp, tool, &frame, first_move, offset, !changed_tool, lead_finishing.unwrap_or(false))?;
+
+        for m in tp.moves.iter().skip(first) {
+            match &frame {
+                Frame::Tcpc { plane } => self.tcpc_move(tp, m, plane)?,
+                _ => self.move_3x(tp, tool, m, &frame)?,
+            }
+        }
+        self.cancel_cycle();
+        if matches!(frame, Frame::Tcpc { .. }) {
+            self.w.block(&["G49"]);
+            self.retract_z();
+            self.pos = None;
+        }
+        Ok(())
+    }
+
+    /// 3-axis, a work plane (3+2) or simultaneous.
+    fn classify(&self, tp: &Toolpath) -> Result<Frame, PostError> {
+        let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
+        let plane = match &tp.work_plane {
+            Some((o, x, z)) => Some(orthonormal(*o, *x, *z).map_err(err)?),
+            None => None,
+        };
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let tilted = tp
+            .moves
+            .iter()
+            .filter(|m| !matches!(m.kind, MoveKind::Section { .. }))
+            .any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
+        if tilted {
+            if self.rotaries.is_empty() || !self.machine().tcpc {
+                return Err(err(format!(
+                    "the tool axis changes within the toolpath, and machine `{}` has no tool center point control (G234)",
+                    self.machine().id
+                )));
+            }
+            if self.job.kinematics.is_none() {
+                return Err(PostError::NoKinematics(tp.operation.clone(), self.machine().id.clone()));
+            }
+            return Ok(Frame::Tcpc { plane });
+        }
+        let Some((o, x, y, z)) = plane else { return Ok(Frame::Wcs) };
+        if same_dir(z, up) {
+            return Ok(Frame::Plane { origin: o, x, y, z, dwo: None });
+        }
+        if self.rotaries.is_empty() {
+            return Err(err(format!("the work plane tilts the tool, and machine `{}` has no rotary axes", self.machine().id)));
+        }
+        if !self.machine().dynamic_work_offset {
+            return Err(err(format!(
+                "3+2 work planes are posted through dynamic work offset (G254), which machine `{}` does not have on",
+                self.machine().id
+            )));
+        }
+        let kin = self.job.kinematics.ok_or_else(|| PostError::NoKinematics(tp.operation.clone(), self.machine().id.clone()))?;
+        let angles = self.solve(kin, tp, z)?;
+        let turned = Vec3::from(kin.table_rotate(&angles, z.into()));
+        if !same_dir(turned, up) {
+            return Err(err("the rotary angles for this work plane do not bring its Z axis to the spindle".into()));
+        }
+        Ok(Frame::Plane { origin: o, x, y, z, dwo: Some(angles) })
+    }
+
+    fn solve(&self, kin: &dyn crate::RotaryKinematics, tp: &Toolpath, axis: Vec3) -> Result<Vec<f64>, PostError> {
+        let angles = kin.solve(axis.into(), self.angles.as_deref()).map_err(|e| PostError::Unreachable(tp.operation.clone(), e))?;
+        if angles.len() != self.rotaries.len() || angles.iter().any(|a| !a.is_finite()) {
+            return Err(PostError::Unreachable(
+                tp.operation.clone(),
+                format!("the kinematics gave {} angles for {} rotary axes", angles.len(), self.rotaries.len()),
+            ));
+        }
+        Ok(angles)
+    }
+
+    fn map_point(&self, frame: &Frame, p: Vec3) -> Vec3 {
+        self.map(frame, p, true)
+    }
+
+    fn map(&self, frame: &Frame, p: Vec3, is_point: bool) -> Vec3 {
+        match frame {
+            Frame::Wcs => p,
+            Frame::Plane { origin, x, y, z, dwo } => {
+                let q = Frame::plane_to_wcs(&Some((*origin, *x, *y, *z)), p, is_point);
+                match (dwo, self.job.kinematics) {
+                    (Some(angles), Some(kin)) => kin.table_rotate(angles, q.into()).into(),
+                    _ => q,
+                }
+            }
+            Frame::Tcpc { plane } => Frame::plane_to_wcs(plane, p, is_point),
+        }
+    }
+
+    // ----- tool change and approach ------------------------------------------------------------
+
+    fn coolant_off(&mut self) {
+        if let Ok((_, off)) = coolant_codes(self.coolant)
+            && !off.is_empty()
+        {
+            self.w.block(&[off]);
+        }
+        self.coolant = Coolant::Off;
+    }
+
+    fn tool_change(&mut self, tool: &Tool, next: Option<u32>) {
+        self.cancel_cycle();
+        self.coolant_off();
+        if self.dwo {
+            self.w.block(&["G255"]);
+            self.dwo = false;
+        }
+        self.retract_z();
+        if tool.manual_tool_change {
+            // Its own program (`post_programs`): the operator has put it in the spindle before
+            // cycle start, so no T word and no M06. G43 H still takes its length offset.
+            match self.handover {
+                Some(n) => self.w.comment(&format!("PUT T{n} AWAY, LOAD T{} BY HAND", tool.number)),
+                None => self.w.comment(&format!("LOAD T{} BY HAND", tool.number)),
+            }
+            self.w.comment(&format!("T{} IN THE SPINDLE - {}", tool.number, tool.description));
+            self.hand_loaded = Some(tool.number);
+            self.tool = Some(tool.number);
+            self.lin = [None, None, None];
+            self.pos = None;
+            return;
+        }
+        self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
+        self.w.comment(&tool.description);
+        if self.job.options.prestage_next_tool
+            && let Some(n) = next
+        {
+            self.w.block(&[format!("T{n}")]);
+        }
+        self.tool = Some(tool.number);
+        self.lin = [None, None, None];
+        self.pos = None;
+    }
+
+    fn smoothing_block(&mut self, finishing: bool) {
+        self.finishing = finishing;
+        let Some(s) = self.job.options.smoothing else { return };
+        let level = if finishing { s.finish } else { s.rough };
+        if self.smoothing == Some(level) {
+            return;
+        }
+        let mut words = vec!["G187".to_string(), format!("P{level}")];
+        if let Some(e) = s.tolerance.filter(|e| e.is_finite() && *e > 0.0) {
+            words.push(format!("E{}", self.len(e)));
+        }
+        self.w.block(&words);
+        self.smoothing = Some(level);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn approach(
+        &mut self,
+        tp: &Toolpath,
+        tool: &Tool,
+        frame: &Frame,
+        first: &Move,
+        offset: &[String],
+        retract: bool,
+        finishing: bool,
+    ) -> Result<(), PostError> {
+        let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
+        let start = match &first.kind {
+            MoveKind::Rapid => Vec3::from(first.to),
+            MoveKind::Cycle { retract, .. } => Vec3::new(first.to[0], first.to[1], *retract),
+            _ => return Err(err("a toolpath must start with a rapid move (or a drilling cycle)".into())),
+        };
+        if self.dwo {
+            self.w.block(&["G255"]);
+            self.dwo = false;
+        }
+        if retract {
+            self.cancel_cycle();
+            self.retract_z();
+        }
+        let (on, _) = coolant_codes(tp.coolant).map_err(err)?;
+        if self.coolant != tp.coolant {
+            self.coolant_off();
+        }
+        let spindle = [format!("S{}", int(tp.spindle_rpm)), "M03".to_string()];
+        let h = format!("H{}", tool.length_offset);
+
+        // Rotaries (to zero, or to the 3+2 angles) together with the work offset.
+        let approach_angles = match frame {
+            Frame::Plane { dwo: Some(a), .. } => a.clone(),
+            _ => self.zeros(),
+        };
+        let mut head: Vec<String> = vec![self.force_motion("G00"), "G90".into()];
+        head.extend(offset.iter().cloned());
+        if !self.rotaries.is_empty() {
+            head.extend(self.rot_words(&approach_angles, true));
+            self.w.block(&head);
+            head.clear();
+            self.angles = Some(approach_angles);
+        }
+        if matches!(frame, Frame::Plane { dwo: Some(_), .. }) {
+            self.w.block(&["G254"]);
+            self.dwo = true;
+        }
+
+        match frame {
+            Frame::Tcpc { plane } => {
+                let p = Frame::plane_to_wcs(plane, start, true);
+                let mut xy = head;
+                xy.push(self.motion_word("G00"));
+                xy.extend(self.xy_words(p));
+                xy.extend(spindle);
+                self.w.block(&xy);
+                self.smoothing = None;
+                self.smoothing_block(finishing);
+                self.w.block(&["G234".to_string(), h]);
+                let mut z = vec![self.force_motion("G00")];
+                z.extend(self.lin_words(p, [true, true, true]));
+                if !on.is_empty() {
+                    z.push(on.to_string());
+                }
+                self.w.block(&z);
+                self.coolant = tp.coolant;
+                // Turn to the first tool axis about the tool tip.
+                let axis = Frame::plane_to_wcs(plane, Vec3::from(first.axis), false);
+                let axis = axis.normalized().ok_or_else(|| err("a move's tool axis has no direction".into()))?;
+                let kin = self.job.kinematics.ok_or_else(|| PostError::NoKinematics(tp.operation.clone(), self.machine().id.clone()))?;
+                let angles = self.solve(kin, tp, axis)?;
+                let rw = self.rot_words(&angles, false);
+                if !rw.is_empty() {
+                    let mut b = vec![self.motion_word("G01")];
+                    b.extend(rw);
+                    b.push(self.top_feed_word(tp)?);
+                    self.w.block(&b);
+                }
+                self.angles = Some(angles);
+                self.axis = Some(axis);
+                self.pos = Some(start);
+            }
+            _ => {
+                let p = self.map_point(frame, start);
+                let mut xy = head;
+                xy.push(self.motion_word("G00"));
+                xy.extend(self.xy_words(p));
+                xy.extend(spindle);
+                self.w.block(&xy);
+                self.smoothing = None;
+                self.smoothing_block(finishing);
+                let mut z = vec!["G43".to_string(), h];
+                z.extend(self.lin_words(p, [false, false, true]));
+                if !on.is_empty() {
+                    z.push(on.to_string());
+                }
+                self.w.block(&z);
+                self.coolant = tp.coolant;
+                self.pos = Some(start);
+            }
+        }
+        Ok(())
+    }
+
+    fn force_motion(&mut self, g: &'static str) -> String {
+        self.motion = Some(g);
+        g.to_string()
+    }
+
+    fn top_feed_word(&mut self, tp: &Toolpath) -> Result<String, PostError> {
+        let m = self.machine();
+        let top = if m.max_feed.is_finite() && m.max_feed > 0.0 { m.max_feed } else { m.rapid_feed };
+        if !(top.is_finite() && top > 0.0) {
+            return Err(PostError::Toolpath(tp.operation.clone(), "the machine has no top feed, needed for rotary moves under G234".into()));
+        }
+        let w = self.feed_word(top);
+        Ok(if w.is_empty() { format!("F{}", self.feed_value(top)) } else { w })
+    }
+
+    fn cancel_cycle(&mut self) {
+        // With G98 the tool is back at the level it started the cycle from, which `lin[2]`
+        // still holds: the cycle blocks write their Z and R outside it.
+        if self.cycle.take().is_some() {
+            self.w.block(&["G80"]);
+            self.motion = None;
+        }
+    }
+
+    // ----- moves -------------------------------------------------------------------------------
+
+    fn section(&mut self, name: &str, finishing: bool) {
+        self.w.comment(name);
+        self.smoothing_block(finishing);
+    }
+
+    fn move_3x(&mut self, tp: &Toolpath, tool: &Tool, m: &Move, frame: &Frame) -> Result<(), PostError> {
+        let err = |s: String| PostError::Toolpath(tp.operation.clone(), s);
+        let to = Vec3::from(m.to);
+        match &m.kind {
+            MoveKind::Section { name, finishing } => self.section(name, *finishing),
+            MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
+                self.cancel_cycle();
+                let e = Engraving {
+                    content,
+                    height: *height,
+                    angle: *angle,
+                    depth: *depth,
+                    retract: *retract,
+                    feed: m.feed,
+                    plunge_feed: *plunge_feed,
+                    sharp_corners: *sharp_corners,
+                };
+                self.engrave(&e, to, frame).map_err(err)?;
+            }
+            MoveKind::Rapid => {
+                self.cancel_cycle();
+                let p = self.map_point(frame, to);
+                self.rapid(p);
+                self.pos = Some(to);
+            }
+            MoveKind::Linear => {
+                self.cancel_cycle();
+                let p = self.map_point(frame, to);
+                self.linear(p, m.feed);
+                self.pos = Some(to);
+            }
+            MoveKind::Arc { center, normal, ccw } => {
+                self.cancel_cycle();
+                let start = self.pos.ok_or_else(|| err("an arc follows a drilling cycle or nothing; its start is unknown".into()))?;
+                let arc = Arc::new(start, to, Vec3::from(*center), Vec3::from(*normal), *ccw).map_err(err)?;
+                let n_out = self.map(frame, arc.normal, false);
+                match principal_plane(n_out) {
+                    Some((code, sign)) => {
+                        let pieces = match self.job.options.max_arc_sweep {
+                            Some(max) if max.is_finite() && max > 1.0e-3 => {
+                                ((arc.sweep.abs() / max).ceil() as usize).clamp(1, crate::arc::MAX_SEGMENTS)
+                            }
+                            _ => 1,
+                        };
+                        let mut from = start;
+                        let center_out = self.map_point(frame, arc.center);
+                        for end in arc.ends(pieces) {
+                            let s_out = self.map_point(frame, from);
+                            let e_out = self.map_point(frame, end);
+                            let ccw_out = (arc.sweep > 0.0) == (sign > 0.0);
+                            let g = if ccw_out { "G03" } else { "G02" };
+                            let ijk = center_out - s_out;
+                            let mut b = Vec::new();
+                            if self.plane_code != code {
+                                b.push(code.to_string());
+                                self.plane_code = code;
+                            }
+                            b.push(self.motion_word(g));
+                            b.extend(self.lin_words(e_out, [false; 3]));
+                            let (l1, v1, l2, v2) = match code {
+                                "G18" => ('I', ijk.x, 'K', ijk.z),
+                                "G19" => ('J', ijk.y, 'K', ijk.z),
+                                _ => ('I', ijk.x, 'J', ijk.y),
+                            };
+                            b.push(format!("{l1}{}", self.len(v1)));
+                            b.push(format!("{l2}{}", self.len(v2)));
+                            b.push(self.feed_word(m.feed));
+                            self.w.block(&b);
+                            // A G02/G03 block always carries its motion word.
+                            self.motion = None;
+                            from = end;
+                        }
+                    }
+                    None => {
+                        let n = arc.segments(self.job.options.chord_tolerance).map_err(err)?;
+                        for end in arc.ends(n) {
+                            let p = self.map_point(frame, end);
+                            self.linear(p, m.feed);
+                        }
+                    }
+                }
+                self.pos = Some(to);
+            }
+            MoveKind::Cycle { cycle, depth, retract } => {
+                if !(depth.is_finite() && *depth > 0.0) {
+                    return Err(err(format!("a drilling cycle's depth {depth} is not a positive number")));
+                }
+                // `retract` is the R plane's Z in the toolpath's frame. The cycle reaches R at rapid,
+                // so an R below the hole's top would rapid the tool into the part.
+                if !(retract.is_finite() && *retract >= to.z - 1.0e-6) {
+                    return Err(err(format!(
+                        "a drilling cycle's R plane (Z {retract:.4} mm) is below the hole's top (Z {:.4} mm); the cycle would rapid into the part",
+                        to.z
+                    )));
+                }
+                let top = self.map_point(frame, to);
+                let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
+                let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));
+                let (code, extra, feed) = match cycle {
+                    DrillCycle::Drill { dwell_s } if *dwell_s > 0.0 => ("G82", format!("P{}", num(*dwell_s, 3)), m.feed),
+                    DrillCycle::Drill { .. } => ("G81", String::new(), m.feed),
+                    DrillCycle::Peck { peck } => ("G83", self.peck_word(tp, *peck)?, m.feed),
+                    DrillCycle::ChipBreak { peck } => ("G73", self.peck_word(tp, *peck)?, m.feed),
+                    DrillCycle::Tap { .. } => {
+                        let feed = match tool.thread_pitch {
+                            Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch * self.rpm,
+                            _ => m.feed,
+                        };
+                        ("G84", String::new(), feed)
+                    }
+                    DrillCycle::Bore { dwell_s } if *dwell_s > 0.0 => ("G89", format!("P{}", num(*dwell_s, 3)), m.feed),
+                    DrillCycle::Bore { .. } => ("G85", String::new(), m.feed),
+                };
+                if !(feed.is_finite() && feed > 0.0) {
+                    return Err(err("a drilling cycle has no feed".into()));
+                }
+                // Tapping feed is pitch times speed exactly; never clamp it to the machine's top feed.
+                let f = match self.units {
+                    Units::Inch => num(feed / MM_PER_INCH, 4),
+                    Units::Millimetre => num(feed, 2),
+                };
+                let f = if code == "G84" { f } else { self.feed_value(feed) };
+                let signature = format!("{code} Z{} R{} {extra} F{f}", self.len(bottom.z), self.len(r.z));
+                let mut b = Vec::new();
+                if self.cycle.as_deref() == Some(signature.as_str()) {
+                    b.extend(self.xy_words(top));
+                } else {
+                    b.push("G98".to_string());
+                    b.push(code.to_string());
+                    b.extend(self.xy_words(top));
+                    b.push(format!("Z{}", self.len(bottom.z)));
+                    self.retracted = false;
+                    b.push(format!("R{}", self.len(r.z)));
+                    b.push(extra);
+                    b.push(format!("F{f}"));
+                    self.feed = Some(f);
+                    self.cycle = Some(signature);
+                    self.motion = Some(code);
+                }
+                self.w.block(&b);
+                self.pos = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Haas G47 text engraving, one block: `G47 P0 (TEXT)` or `P1 (###)`, then the start `X Y`,
+    /// the baseline turn `I` (degrees), the letter height `J`, the return plane `R`, the depth
+    /// `Z` (absolute, like a drilling cycle's), the engraving feed `F` and the plunge feed `E`.
+    /// `G80` follows, and `G187 P3 E<tight>` comes before it, with the program's own smoothing put
+    /// back after, when the operation asks for sharp corners. The move's `strokes` are not posted:
+    /// the control cuts the text in its own font.
+    fn engrave(&mut self, e: &Engraving, to: Vec3, frame: &Frame) -> Result<(), String> {
+        solidcraft_cam_engrave::check_content(e.content).map_err(|x| x.to_string())?;
+        if !(e.height.is_finite() && e.height >= solidcraft_cam_engrave::MIN_HEIGHT - 1.0e-9) {
+            return Err(format!("the letter height {} mm is below the 0.001 in (0.0254 mm) Haas G47 takes", e.height));
+        }
+        if !(e.angle.is_finite() && e.angle.abs() <= solidcraft_cam_engrave::MAX_ANGLE + 1.0e-9) {
+            return Err(format!("the text's angle {} rad is outside the -360 to 360 degrees Haas G47 takes", e.angle));
+        }
+        if !(e.depth.is_finite() && e.depth > 0.0) {
+            return Err(format!("the engraving depth {} is not a positive number", e.depth));
+        }
+        // Like a drilling cycle, G47 reaches its R plane at rapid: an R below the face would
+        // rapid the tool into the part.
+        if !(e.retract.is_finite() && e.retract >= to.z - 1.0e-6) {
+            return Err(format!(
+                "the engraving's R plane (Z {:.4} mm) is below the face (Z {:.4} mm); the cycle would rapid into the part",
+                e.retract, to.z
+            ));
+        }
+        for (name, f) in [("feed", e.feed), ("plunge feed", e.plunge_feed)] {
+            if !(f.is_finite() && f > 0.0) {
+                return Err(format!("the engraving {name} {f} is not a positive number"));
+            }
+        }
+        let start = self.map_point(frame, to);
+        let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, e.depth));
+        let r = self.map_point(frame, Vec3::new(to.x, to.y, e.retract));
+        // The baseline's direction once posted. Under DWO the table's turn about the tool axis
+        // turns it too; the angle keeps the operation's own value plus that turn, within the
+        // +-360 degrees G47 takes.
+        let along = Vec3::new(e.angle.cos(), e.angle.sin(), 0.0);
+        let posted = self.map(frame, along, false);
+        let turn = (posted.y.atan2(posted.x) - along.y.atan2(along.x)).to_degrees();
+        let turn = turn - 360.0 * (turn / 360.0).round();
+        let mut i_deg = e.angle.to_degrees() + turn;
+        if i_deg > 360.0 {
+            i_deg -= 360.0;
+        } else if i_deg < -360.0 {
+            i_deg += 360.0;
+        }
+        let i_word = num(if i_deg.abs() < 5.0e-4 { 0.0 } else { i_deg }, 3);
+        let (p, text) = match e.content {
+            EngraveContent::Text { text } => ("P0", text.clone()),
+            EngraveContent::SerialNumber { digits } => ("P1", "#".repeat(usize::from(*digits))),
+        };
+        if e.sharp_corners {
+            let tight = match self.units {
+                Units::Inch => num(SHARP_CORNER_TOLERANCE / MM_PER_INCH, 4),
+                Units::Millimetre => num(SHARP_CORNER_TOLERANCE, 3),
+            };
+            self.w.block(&["G187".to_string(), "P3".into(), format!("E{tight}")]);
+        }
+        self.note_clamp(e.feed);
+        self.note_clamp(e.plunge_feed);
+        let words = vec![
+            "G47".to_string(),
+            p.to_string(),
+            format!("({text})"),
+            format!("X{}", self.len(start.x)),
+            format!("Y{}", self.len(start.y)),
+            format!("I{i_word}"),
+            format!("J{}", self.len(e.height)),
+            format!("R{}", self.len(r.z)),
+            format!("Z{}", self.len(bottom.z)),
+            format!("F{}", self.feed_value(e.feed)),
+            format!("E{}", self.feed_value(e.plunge_feed)),
+        ];
+        self.w.block(&words);
+        self.w.block(&["G80"]);
+        // The tool ends at the R plane over the text's last stroke: Z known, X and Y not. The
+        // next motion, feed and smoothing words are written again.
+        self.lin = [None, None, Some(self.len(r.z))];
+        self.retracted = false;
+        self.motion = None;
+        self.feed = None;
+        self.pos = None;
+        if e.sharp_corners {
+            self.smoothing = None;
+            if self.job.options.smoothing.is_some() {
+                self.smoothing_block(self.finishing);
+            } else {
+                self.w.block(&["G187"]);
+            }
+        }
+        Ok(())
+    }
+
+    /// A rapid to `p` (posted frame). One that moves Z and XY is posted as two blocks, Z first
+    /// when it rises and XY first when it falls, so the tool never crosses the part low whether
+    /// the control runs G00 as a straight line or each axis at its own rate (Haas Setting 335).
+    fn rapid(&mut self, p: Vec3) {
+        let xy = [self.len(p.x), self.len(p.y)];
+        let z = self.len(p.z);
+        let xy_moves = xy.iter().zip(self.lin.iter()).any(|(v, cur)| cur.as_deref() != Some(v.as_str()));
+        let z_moves = self.lin[2].as_deref() != Some(z.as_str());
+        let mut blocks: Vec<[bool; 3]> = Vec::new();
+        if xy_moves && z_moves {
+            let cur = self.lin[2].as_deref().and_then(|s| s.parse::<f64>().ok());
+            // An unknown Z follows only a G53 Z0., the highest the tool can be: across first.
+            let rising = match (cur, z.parse::<f64>().ok()) {
+                (Some(c), Some(n)) => n > c,
+                _ => false,
+            };
+            if rising {
+                blocks.push([false, false, true]);
+                blocks.push([true, true, false]);
+            } else {
+                blocks.push([true, true, false]);
+                blocks.push([false, false, true]);
+            }
+        } else {
+            blocks.push([true; 3]);
+        }
+        for include in blocks {
+            let words = self.axis_words(p, include, [false; 3]);
+            if !words.is_empty() {
+                let mut b = vec![self.motion_word("G00")];
+                b.extend(words);
+                self.w.block(&b);
+            }
+        }
+    }
+
+    fn peck_word(&self, tp: &Toolpath, peck: f64) -> Result<String, PostError> {
+        if !(peck.is_finite() && peck > 0.0) {
+            return Err(PostError::Toolpath(tp.operation.clone(), format!("a peck depth {peck} is not a positive number")));
+        }
+        Ok(format!("Q{}", self.len(peck)))
+    }
+
+    fn linear(&mut self, p: Vec3, feed: f64) {
+        let words = self.lin_words(p, [false; 3]);
+        if words.is_empty() {
+            return;
+        }
+        let mut b = vec![self.motion_word("G01")];
+        b.extend(words);
+        b.push(self.feed_word(feed));
+        self.w.block(&b);
+    }
+
+    fn tcpc_move(&mut self, tp: &Toolpath, m: &Move, plane: &Option<(Vec3, Vec3, Vec3, Vec3)>) -> Result<(), PostError> {
+        let err = |s: String| PostError::Toolpath(tp.operation.clone(), s);
+        let kin = self.job.kinematics.ok_or_else(|| PostError::NoKinematics(tp.operation.clone(), self.machine().id.clone()))?;
+        let to = Vec3::from(m.to);
+        match &m.kind {
+            MoveKind::Section { name, finishing } => {
+                self.section(name, *finishing);
+                return Ok(());
+            }
+            MoveKind::Cycle { .. } => {
+                return Err(err("drilling cycles cannot run under tool center point control; post them as a 3+2 toolpath".into()));
+            }
+            MoveKind::TextEngrave { .. } => {
+                return Err(err("engraved text cannot run under tool center point control; engrave in a 3-axis or 3+2 toolpath".into()));
+            }
+            _ => {}
+        }
+        let axis_end =
+            Frame::plane_to_wcs(plane, Vec3::from(m.axis), false).normalized().ok_or_else(|| err("a move's tool axis has no direction".into()))?;
+        match &m.kind {
+            MoveKind::Section { .. } | MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Rapid | MoveKind::Linear => {
+                let p = Frame::plane_to_wcs(plane, to, true);
+                let angles = self.solve(kin, tp, axis_end)?;
+                let lw = self.lin_words(p, [false; 3]);
+                let rw = self.rot_words(&angles, false);
+                if !lw.is_empty() || !rw.is_empty() {
+                    // Haas G234: do not program rapid moves while TCPC is active. A rapid is a
+                    // straight G01 at the machine's top feed, so the tool tip follows the line.
+                    let rapid = matches!(m.kind, MoveKind::Rapid);
+                    let mut b = vec![self.motion_word("G01")];
+                    b.extend(lw);
+                    b.extend(rw);
+                    b.push(if rapid { self.top_feed_word(tp)? } else { self.feed_word(m.feed) });
+                    self.w.block(&b);
+                }
+                self.angles = Some(angles);
+                self.axis = Some(axis_end);
+                self.pos = Some(to);
+            }
+            MoveKind::Arc { center, normal, ccw } => {
+                let start = self.pos.ok_or_else(|| err("an arc's start is unknown".into()))?;
+                let arc = Arc::new(start, to, Vec3::from(*center), Vec3::from(*normal), *ccw).map_err(err)?;
+                let n = arc.segments(self.job.options.chord_tolerance).map_err(err)?;
+                let axis_start = self.axis.unwrap_or(axis_end);
+                for (i, end) in arc.ends(n).into_iter().enumerate() {
+                    let t = (i + 1) as f64 / n as f64;
+                    let axis = axis_start.lerp(axis_end, t).normalized().unwrap_or(axis_end);
+                    let angles = self.solve(kin, tp, axis)?;
+                    let p = Frame::plane_to_wcs(plane, end, true);
+                    let lw = self.lin_words(p, [false; 3]);
+                    let rw = self.rot_words(&angles, false);
+                    if !lw.is_empty() || !rw.is_empty() {
+                        let mut b = vec![self.motion_word("G01")];
+                        b.extend(lw);
+                        b.extend(rw);
+                        b.push(self.feed_word(m.feed));
+                        self.w.block(&b);
+                    }
+                    self.angles = Some(angles);
+                }
+                self.axis = Some(axis_end);
+                self.pos = Some(to);
+            }
+        }
+        Ok(())
+    }
+}
+
+// ----- helpers -------------------------------------------------------------------------------------
+
+fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
+    tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
+}
+
+/// The words that select a work offset: `G54`-`G59`, or `G154 P1`-`P99` for the extended ones.
+fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
+    if !offset.is_valid() {
+        return Err(PostError::WorkOffset(format!("{offset:?}")));
+    }
+    Ok(match offset {
+        WorkOffset::Standard { number } => vec![format!("G{number}")],
+        WorkOffset::Extended { p } => vec!["G154".into(), format!("P{p}")],
+    })
+}
+
+/// Haas M-codes to turn a coolant on and off.
+fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
+    match c {
+        Coolant::Off => Ok(("", "")),
+        Coolant::Flood => Ok(("M08", "M09")),
+        Coolant::ThroughTool => Ok(("M88", "M89")),
+        Coolant::Air => Ok(("M83", "M84")),
+        Coolant::Mist => Err("Haas mills have no mist coolant code; choose flood, through-tool or air".into()),
+    }
+}
+
+fn same_dir(a: Vec3, b: Vec3) -> bool {
+    (a - b).len() < AXIS_TOLERANCE.sqrt()
+}
+
+/// The plane a normal is square to, and which way it points: (`G17`/`G18`/`G19`, +1 or -1).
+fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
+    let n = n.normalized()?;
+    let tol = 1.0e-9;
+    if n.x.abs() < tol && n.y.abs() < tol {
+        Some(("G17", n.z.signum()))
+    } else if n.x.abs() < tol && n.z.abs() < tol {
+        Some(("G18", n.y.signum()))
+    } else if n.y.abs() < tol && n.z.abs() < tol {
+        Some(("G19", n.x.signum()))
+    } else {
+        None
+    }
+}
+
+/// A work plane's origin and unit X, Y, Z from the toolpath's origin, X and Z.
+fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec3, Vec3), String> {
+    let o = Vec3::from(o);
+    let z = Vec3::from(z).normalized().ok_or_else(|| "the work plane's Z axis has no direction".to_string())?;
+    let x = Vec3::from(x);
+    let x = (x - z * x.dot(z)).normalized().ok_or_else(|| "the work plane's X axis is along its Z axis".to_string())?;
+    let y = z.cross(x);
+    if ![o.x, o.y, o.z].iter().all(|v| v.is_finite()) {
+        return Err("the work plane's origin is not a number".into());
+    }
+    Ok((o, x, y, z))
+}
+
+/// Every number a toolpath carries is finite and every feed move has a feed.
+fn validate(tp: &Toolpath) -> Result<(), String> {
+    let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+    if let Some((o, x, z)) = &tp.work_plane
+        && !(finite(o) && finite(x) && finite(z))
+    {
+        return Err("the work plane has a coordinate that is not a number".into());
+    }
+    for (i, m) in tp.moves.iter().enumerate() {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if !finite(&m.to) || !finite(&m.axis) {
+            return Err(format!("move {} has a coordinate that is not a number", i + 1));
+        }
+        if Vec3::from(m.axis).normalized().is_none() {
+            return Err(format!("move {}'s tool axis has no direction", i + 1));
+        }
+        match &m.kind {
+            MoveKind::Linear | MoveKind::Arc { .. } if !(m.feed.is_finite() && m.feed > 0.0) => {
+                return Err(format!("move {} is a cutting move without a feed", i + 1));
+            }
+            MoveKind::Arc { center, normal, .. } if !(finite(center) && finite(normal)) => {
+                return Err(format!("move {}'s arc centre or normal is not a number", i + 1));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}

@@ -192,6 +192,9 @@ pub fn generate_until<K: Regions>(
             adaptive::adaptive(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, stop)?
         }
         Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),
+        // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
+        // control's engraving cycle), not here.
+        Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }

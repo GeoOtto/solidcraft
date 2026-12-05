@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs,
-    WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
+    ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -926,6 +926,19 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert_eq!(tp.moves[0].kind, MoveKind::Rapid);
     let e = generate(&K, &setup(), &op(Strategy::ThreadMill { holes: vec![], internal: true, pitch: 1.5 }), &tool(), &geo).unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("thread milling"));
+    let engrave = Engrave {
+        content: EngraveContent::Text { text: "A".into() },
+        start: [0.0, 0.0],
+        top: 0.0,
+        face: None,
+        height: 3.0,
+        depth: 0.1,
+        angle: 0.0,
+        clearance: 2.0,
+        sharp_corners: true,
+    };
+    let e = generate(&K, &setup(), &op(Strategy::Engrave(engrave)), &tool(), &geo).unwrap_err();
+    assert_eq!(e, ToolpathError::Unsupported("engraving here (the engraving crate makes it)"));
     // A tapered tool is refused, naming it; a taper of exactly 0 is a straight tool.
     let mut tapered = tool();
     tapered.taper_angle = Some(1f64.to_radians());

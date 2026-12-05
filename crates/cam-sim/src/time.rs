@@ -61,6 +61,31 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
         if !m.to.iter().all(|v| v.is_finite()) {
             return Err(SimError::Move { index, why: format!("the point {:?} is not finite", m.to) });
         }
+        // Engraved text is timed by its strokes (cam-model: rapids and lines only); a control's
+        // own engraving cycle draws its own font, so this is close, not exact.
+        if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
+            for s in strokes {
+                if !s.to.iter().all(|v| v.is_finite()) {
+                    return Err(SimError::Move { index, why: format!("a stroke point {:?} is not finite", s.to) });
+                }
+                if let Some(from) = at {
+                    match s.kind {
+                        MoveKind::Rapid => rapid(&mut t, from, s.to),
+                        MoveKind::Linear if s.feed.is_finite() && s.feed > 0.0 => {
+                            let l = len(sub(s.to, from));
+                            t.feed_length += l;
+                            t.feed_s += l / s.feed * 60.0;
+                        }
+                        MoveKind::Linear => {
+                            return Err(SimError::Move { index, why: format!("a stroke needs a feed above zero, not {}", s.feed) });
+                        }
+                        _ => return Err(SimError::Move { index, why: "a text engraving's strokes hold only rapids and lines".into() }),
+                    }
+                }
+                at = Some(s.to);
+            }
+            continue;
+        }
         let Some(from) = at else {
             at = Some(m.to);
             continue;
@@ -73,7 +98,7 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
             }
         };
         match &m.kind {
-            MoveKind::Section { .. } => {}
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
             MoveKind::Rapid => rapid(&mut t, from, m.to),
             MoveKind::Linear => {
                 let l = len(sub(m.to, from));

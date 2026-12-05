@@ -110,6 +110,25 @@ pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Re
         if matches!(m.kind, MoveKind::Section { .. }) {
             continue;
         }
+        // Engraved text runs as its strokes (cam-model: rapids and lines only, in this move's
+        // frame); a control's own engraving cycle draws its own font, close to these.
+        if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
+            for s in strokes {
+                let rapid = match s.kind {
+                    MoveKind::Rapid => true,
+                    MoveKind::Linear => false,
+                    _ => return Err(SimError::Move { index, why: "a text engraving's strokes hold only rapids and lines".into() }),
+                };
+                let to = point(index, s.to)?;
+                let axis = unit(index, s.axis)?;
+                if let Some((from, axis_from)) = at {
+                    let feed = if !rapid && s.feed.is_finite() && s.feed > 0.0 { s.feed } else { 0.0 };
+                    push(&mut out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid, feed })?;
+                }
+                at = Some((to, axis));
+            }
+            continue;
+        }
         let to = point(index, m.to)?;
         let axis = unit(index, m.axis)?;
         let Some((from, axis_from)) = at else {
@@ -127,7 +146,7 @@ pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Re
             feed: if rapid { 0.0 } else { feed },
         };
         match &m.kind {
-            MoveKind::Section { .. } => {}
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
             MoveKind::Rapid => push(&mut out, span(from, to, axis_from, axis, true))?,
             MoveKind::Linear => push(&mut out, span(from, to, axis_from, axis, false))?,
             MoveKind::Arc { center, normal, ccw } => {

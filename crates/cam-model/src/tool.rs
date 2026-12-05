@@ -44,7 +44,10 @@ pub struct Tool {
     /// no neck.
     #[serde(default)]
     pub neck_diameter: Option<f64>,
-    /// Side taper of a tapered tool, half angle from its axis (radians); `None` when straight.
+    /// Side taper, half angle from the tool axis (radians, 0 up to a quarter turn); `None` or 0
+    /// when straight. The sign carries no direction: `kind` does. On a `DovetailMill` the side
+    /// narrows from `diameter` at the tip toward the shank; on every other kind it widens from
+    /// `diameter` at the tip toward the shank. Decided 2026-12-05 (integrator, from Verify Vera).
     #[serde(default)]
     pub taper_angle: Option<f64>,
     pub flutes: u32,
