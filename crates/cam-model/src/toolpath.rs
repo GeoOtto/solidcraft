@@ -53,7 +53,7 @@ pub enum MoveKind {
     /// Z); `feed` is the engraving feed. A post whose control has an engraving cycle emits that
     /// cycle (Haas G47) and ignores `strokes`; any other post posts `strokes`, which hold the
     /// same text in SolidCraft's single-line font as plain rapid and linear moves, and refuses a
-    /// serial number or date, which only a control can fill in. Simulation and previews show
+    /// serial number, which only a control can count. Simulation and previews show
     /// `strokes`, which are close to, not the same as, a control's own font. `strokes` holds only
     /// `Rapid` and `Linear` moves (never another `TextEngrave` or a `Cycle`; a reader may reject
     /// anything else), in the same frame as this move.

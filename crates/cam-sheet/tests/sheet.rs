@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
-    Coolant, DrillCycle, Machine, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs,
+    Coolant, DrillCycle, Engrave, EngraveContent, Machine, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, ToolKind,
+    Toolpath, Wcs,
 };
 use solidcraft_cam_sheet::{
     DisplayUnits, JobContext, Program, SHEET_FORMAT, SHEET_VERSION, SheetInput, build, file_name, from_json, motion, op_number_in, take_job_args,
@@ -236,6 +237,37 @@ fn cycles_below_zero_and_the_move_after() {
     assert!(close(tap.cutting_distance, 17.0) && close(tap.rapid_distance, 10.0));
 }
 
+/// Engraved text is counted from its strokes: from Z 10 rapid over the stroke (1, 0) at R 2
+/// (sqrt(1 + 64)), feed down 2.5 at 100, along 6 at 400, rapid up 2.5; an arc in the strokes,
+/// which the contract leaves out, is skipped; the next move starts where the strokes ended.
+#[test]
+fn engraved_text_counts_its_strokes() {
+    let strokes = vec![
+        mv(MoveKind::Rapid, [1.0, 0.0, 2.0], 0.0),
+        mv(MoveKind::Linear, [1.0, 0.0, -0.5], 100.0),
+        mv(MoveKind::Linear, [1.0, 6.0, -0.5], 400.0),
+        mv(MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: UP, ccw: true }, [9.0, 9.0, -9.0], 400.0),
+        mv(MoveKind::Rapid, [1.0, 6.0, 2.0], 0.0),
+    ];
+    let text = MoveKind::TextEngrave {
+        content: EngraveContent::Text { text: "I".into() },
+        height: 6.0,
+        angle: 0.0,
+        depth: 0.5,
+        retract: 2.0,
+        plunge_feed: 100.0,
+        sharp_corners: true,
+        strokes,
+    };
+    let p =
+        path("o", "t", vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(text, [0.0, 0.0, 0.0], 400.0), mv(MoveKind::Rapid, [5.0, 6.0, 2.0], 0.0)]);
+    let m = motion::of_toolpath(&p);
+    assert!(close(m.cutting_distance, 8.5), "{}", m.cutting_distance);
+    assert!(close(m.feed_time, 2.5 / 100.0 * 60.0 + 6.0 / 400.0 * 60.0), "{}", m.feed_time);
+    assert!(close(m.rapid_distance, 65f64.sqrt() + 2.5 + 4.0), "{}", m.rapid_distance);
+    assert_eq!(m.z_range, Some((-0.5, 10.0)));
+}
+
 /// A 3+2 toolpath's heights are reported in the setup's WCS: the plane at Z 10 whose own Z
 /// points along -Y has its Y along +Z, so the plane point (0, 3, -4) is at WCS Z 13.
 #[test]
@@ -368,6 +400,41 @@ fn a_setup_sheet_from_a_document() {
     assert_eq!(from_json(&text), Ok(sheet.clone()));
     assert!(text.contains("\"display_units\": \"in\""));
     assert_eq!(file_name(&sheet), "OP50 ACME-1234 26-1177.sheet.json");
+}
+
+#[test]
+fn an_engraving_is_named_on_the_sheet() {
+    let (mut setups, tools, paths, _) = sample();
+    setups[0].operations.push(op(
+        "engrave",
+        "Part number",
+        "t9",
+        Strategy::Engrave(Engrave {
+            content: EngraveContent::SerialNumber { digits: 4 },
+            start: [5.0, 5.0],
+            top: 0.0,
+            face: None,
+            height: 3.175,
+            depth: 0.127,
+            angle: 0.0,
+            clearance: 2.54,
+            sharp_corners: true,
+        }),
+    ));
+    let job = JobContext::default();
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &[],
+        pictures: &BTreeMap::new(),
+    });
+    assert_eq!(sheet.setups[0].operations.last().map(|o| o.strategy.as_str()), Some("Engrave"));
 }
 
 #[test]

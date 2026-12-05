@@ -99,6 +99,22 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
             at = Some(r_point);
             continue;
         }
+        // Engraved text: its strokes, in this move's frame, hold only rapids and lines
+        // (`cam-model`'s contract; anything else is skipped). A control's own engraving cycle
+        // draws its own font, so this is close to what it cuts, not exact.
+        if let MoveKind::TextEngrave { strokes, .. } = &mv.kind {
+            for s in strokes.iter().filter(|s| finite3(s.to)) {
+                match (&s.kind, at) {
+                    (MoveKind::Rapid, Some(from)) => m.rapid_distance += dist(from, s.to),
+                    (MoveKind::Linear, Some(from)) => feed_move(&mut m, dist(from, s.to), s.feed),
+                    (MoveKind::Rapid | MoveKind::Linear, None) => {}
+                    _ => continue,
+                }
+                note_z(&mut m, frame.wcs_z(s.to));
+                at = Some(s.to);
+            }
+            continue;
+        }
         let Some(from) = at else {
             at = Some(mv.to);
             note_z(&mut m, frame.wcs_z(mv.to));
@@ -129,7 +145,7 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     note_z(&mut m, frame.wcs_z(mv.to));
                 }
             },
-            MoveKind::Cycle { .. } | MoveKind::Section { .. } => {}
+            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
         }
         at = Some(mv.to);
     }

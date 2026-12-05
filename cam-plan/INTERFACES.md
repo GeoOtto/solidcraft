@@ -29,9 +29,13 @@ right-handed, tool axis from tip to shank, toolpaths in their setup's WCS (or wo
 the same shape as a drilling `Cycle`: `to` at the start of the text on the face, `depth` positive
 below it, `retract` the absolute Z of the R plane. Each reader:
 - Posts (B): a control with a text engraving cycle emits it (Haas NGC: `G47`, P0 text, P1 serial
-  number, P2 date and time, then `G80`; `G187 E` around it when `sharp_corners`). Any other
-  control posts the move's `strokes` (plain rapids and lines) and refuses a serial number or
-  date, which only a control can fill in.
+  number, then `G80`; `G187 E` around it when `sharp_corners`). Any other control posts the
+  move's `strokes` (plain rapids and lines) and refuses a serial number, which only a control
+  can count. `strokes` hold only Rapid and Linear moves, in the move's own frame.
+- Setup sheet (F): counts `strokes` for distance, time and Z range; the control's own font
+  differs a little, so the counted time is close, not exact.
+- A date mode (a G47 P2 has been seen in the shop's Fusion add-in) is left out until a Haas
+  manual page for it is cited (Vera, PR #7).
 - Simulation (E) and the workspace preview (G) use `strokes`: SolidCraft's single-line font,
   close to a control's own font, not the same.
 - The strategy and the font are `crates/cam-engrave` (stream H).
