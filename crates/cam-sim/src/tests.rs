@@ -870,6 +870,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         wcs: Wcs { origin, x_axis: x, z_axis: z, offset: WorkOffset::G54 },
         stock,
         fixture_bodies: Vec::new(),
+        workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
     }
