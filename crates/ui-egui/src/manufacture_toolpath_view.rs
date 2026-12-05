@@ -43,6 +43,41 @@ pub(crate) fn shown(ctx: &egui::Context) -> bool {
     !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
 }
 
+fn failures_id() -> egui::Id {
+    egui::Id::new("manufacture_toolpath_view.failures")
+}
+
+/// Remembers which operations the last Generate could not make, and why, from its parameters
+/// and its answer: a setup's answer lists them, a single operation's failure is the error.
+pub(crate) fn note_generate(ctx: &egui::Context, params: &serde_json::Value, result: &Result<serde_json::Value, String>) {
+    let mut failures: Vec<(String, String)> = ctx.data(|d| d.get_temp(failures_id())).unwrap_or_default();
+    let mut forget = |op: &str, failures: &mut Vec<(String, String)>| failures.retain(|(o, _)| o != op);
+    match result {
+        Ok(v) => {
+            for g in v["generated"].as_array().into_iter().flatten() {
+                forget(g["operation"].as_str().unwrap_or_default(), &mut failures);
+            }
+            for f in v["failed"].as_array().into_iter().flatten() {
+                let op = f["operation"].as_str().unwrap_or_default().to_string();
+                forget(&op, &mut failures);
+                failures.push((op, f["error"].as_str().unwrap_or_default().to_string()));
+            }
+        }
+        Err(e) => {
+            if let Some(op) = params["operation"].as_str() {
+                forget(op, &mut failures);
+                failures.push((op.to_string(), e.clone()));
+            }
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(failures_id(), failures));
+}
+
+/// Why the last Generate could not make `operation`'s toolpath, if it could not.
+pub(crate) fn failure(ctx: &egui::Context, operation: &str) -> Option<String> {
+    ctx.data(|d| d.get_temp::<Vec<(String, String)>>(failures_id())).and_then(|f| f.into_iter().find(|(o, _)| o == operation).map(|(_, e)| e))
+}
+
 /// The colours and widths an operation's moves are drawn with.
 struct Look {
     cut: Stroke,

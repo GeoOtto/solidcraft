@@ -184,7 +184,9 @@ pub mod log_file;
 mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
+pub mod manufacture_operation_form;
 mod manufacture_toolpath_view;
+pub mod manufacture_window;
 mod material_card_review;
 mod material_editor;
 
@@ -969,6 +971,7 @@ pub struct SolveApp {
     pub sketch_report: Option<sketch_report::SketchReport>,
     /// The Inspect Design window, when it is open (#20662).
     pub design_report: Option<design_report::DesignReport>,
+    pub manufacture: Option<manufacture_window::ManufactureWindow>,
     /// The Bill of Materials window, when open.
     pub bom: Option<bom_panel::BomPanel>,
     material_card_review: Option<material_card_review::ReviewWindow>,
@@ -1452,6 +1455,7 @@ impl SolveApp {
             design_properties: None,
             sketch_report: None,
             design_report: None,
+            manufacture: None,
             bom: None,
             material_card_review: None,
             menu: context_menu::MenuState::default(),
@@ -3643,6 +3647,10 @@ impl SolveApp {
         }
         if id == "document.inspect" {
             design_report::open(self);
+            return;
+        }
+        if matches!(id, "cam.program" | "cam.setup.create" | "cam.tools.import") {
+            manufacture_window::start(self, id);
             return;
         }
         if id == "assembly.bom" {
@@ -5907,6 +5915,7 @@ impl SolveApp {
         design_properties::show(self, ui.ctx());
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
+        manufacture_window::show(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
         mesh_units::show(self, ui.ctx());
