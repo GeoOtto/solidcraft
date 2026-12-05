@@ -96,6 +96,8 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         flutes: 3,
         thread_pitch: None,
         manual_tool_change: false,
+        neck_diameter: None,
+        taper_angle: None,
         material: None,
         coolant: Coolant::Flood,
         holder: None,
