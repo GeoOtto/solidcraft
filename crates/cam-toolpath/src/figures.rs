@@ -5,13 +5,30 @@
 //!
 //! Moves are taken in order from the first one's end (the tool's place before the toolpath is not
 //! part of it). A canned cycle goes from the move before to its R plane at rapid, down to the
-//! hole's bottom at feed and back to the R plane at rapid, where the next move starts.
+//! hole's bottom at feed and back to the R plane at rapid, where the next move starts. Engraved
+//! text counts and draws as its `strokes` (rapids and moves at feed in the same frame), which is
+//! the path a control without an engraving cycle runs and close to one with it.
 
 use std::f64::consts::TAU;
 
-use solidcraft_cam_model::{MoveKind, Toolpath};
+use solidcraft_cam_model::{Move, MoveKind, Toolpath};
 
 type P = [f64; 3];
+
+/// The moves as the tool follows them: engraved text replaced by its strokes (only their rapid
+/// and linear moves, the only kinds a stroke may hold).
+fn followed(moves: &[Move]) -> Vec<&Move> {
+    let mut out = Vec::with_capacity(moves.len());
+    for m in moves {
+        match &m.kind {
+            MoveKind::TextEngrave { strokes, .. } => {
+                out.extend(strokes.iter().filter(|s| matches!(s.kind, MoveKind::Rapid | MoveKind::Linear)));
+            }
+            _ => out.push(m),
+        }
+    }
+    out
+}
 
 fn add(a: P, b: P) -> P {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -97,10 +114,10 @@ pub fn figures(t: &Toolpath) -> Figures {
         }
     };
     let mut at: Option<P> = None;
-    for m in &t.moves {
+    for m in followed(&t.moves) {
         let time = |l: f64| if m.feed.is_finite() && m.feed > 0.0 { l / m.feed * 60.0 } else { 0.0 };
         match &m.kind {
-            MoveKind::Section { .. } => continue,
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => continue,
             MoveKind::Rapid => {
                 if let Some(p) = at {
                     f.rapid_length += len(sub(m.to, p));
@@ -181,9 +198,9 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
         }
     };
     let mut at: Option<P> = None;
-    for m in &t.moves {
+    for m in followed(&t.moves) {
         match &m.kind {
-            MoveKind::Section { .. } => continue,
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => continue,
             MoveKind::Rapid | MoveKind::Linear => {
                 if let Some(p) = at {
                     push(&mut out, matches!(m.kind, MoveKind::Rapid), vec![p, m.to]);

@@ -33,6 +33,10 @@ pub enum ToolpathError {
     /// helix: the piece would need a helix of `helix_diameter` (mm, the hole the helix cuts) to fit.
     #[error("no room near ({x:.3}, {y:.3}) for an entry helix; the piece needs room for a {helix_diameter:.3} mm helix")]
     NoEntry { x: f64, y: f64, helix_diameter: f64 },
+    /// The 2D adaptive fronts stopped short of the wall near `(x, y)`: floor there would be left
+    /// uncut, so the toolpath is refused rather than made.
+    #[error("the clearing fronts stopped short of the wall near ({x:.3}, {y:.3}); floor there would be left uncut")]
+    Unreached { x: f64, y: f64 },
     /// More depth levels, rings or rows than [`crate::MAX_LEVELS`].
     #[error("the operation would make too many passes")]
     TooManyPasses,

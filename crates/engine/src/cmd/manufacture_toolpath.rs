@@ -255,7 +255,11 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
 /// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
 /// holding the edge is kept, a hole's loop turned round so it encloses the hole.
-fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<(Vec<Region2>, Vec<String>), String> {
+/// The loops' regions, the bodies they came from and the height of the first edge.
+type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
+
+fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
+    let mut level_z = None;
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut out = Vec::new();
     let mut used = Vec::new();
@@ -274,6 +278,7 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
             return Err(format!("`{reference}` borders no flat face at right angles to the tool axis"));
         };
         let plane = frame.plane_at((lo + hi) / 2.0)?;
+        level_z.get_or_insert((lo + hi) / 2.0);
         let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
         let local: Vec<Vec2> = pts
             .iter()
@@ -315,7 +320,26 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
         }
         used.push(b.name.clone());
     }
-    Ok((out, used))
+    Ok((out, used, level_z))
+}
+
+/// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
+/// B-rep). A curved edge is refused: slots along arcs are not wired up yet.
+fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
+    let all = b.body.edge_faces_and_points();
+    let pts: Vec<[f64; 3]> = all.get(index).map(|(_, p)| p.iter().map(|q| frame.point_in(arr(*q))).collect()).unwrap_or_default();
+    let (Some(a), Some(e)) = (pts.first().copied(), pts.last().copied()) else {
+        return Err(format!("`{reference}`: the edge could not be read"));
+    };
+    let along = sub(e, a);
+    let l = len(along);
+    if !(l > 1e-9) {
+        return Err(format!("`{reference}` is a closed or zero-length edge: a slot follows a straight edge"));
+    }
+    if pts.iter().any(|p| (p[2] - a[2]).abs() > 1e-6 || len(cross(sub(*p, a), along)) / l > 1e-6) {
+        return Err(format!("`{reference}` is not a straight, level edge: slots along curved edges are not wired up yet"));
+    }
+    Ok(Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(e[0], e[1]) })
 }
 
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.
@@ -349,13 +373,25 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
                 used.push(b.name.clone());
             }
         }
-        Strategy::Contour2d { edges, .. } | Strategy::Slot { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
+        Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if edges.is_empty() {
                 return Err("pick the edges to follow".into());
             }
-            let (regions, from) = edge_loops(st, bodies, frame, edges)?;
+            let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
             g.regions = regions;
+            // A chamfer is cut at the height of the face its edges are on.
+            g.top = z;
             used.extend(from);
+        }
+        Strategy::Slot { edges, .. } => {
+            if edges.is_empty() {
+                return Err("pick the edges along the slot's centre".into());
+            }
+            for reference in edges {
+                let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
+                g.paths.push(vec![straight_edge(frame, b, index, reference)?]);
+                used.push(b.name.clone());
+            }
         }
         Strategy::Drill { holes, .. } | Strategy::ThreadMill { holes, .. } => {
             if holes.is_empty() {
@@ -490,7 +526,11 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
     let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    let toolpath = solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?;
+    let toolpath = match strategy {
+        // Engraving has its own crate: the text's font and the control's engraving cycle.
+        Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+        _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+    };
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let stats = stats_of(&toolpath);

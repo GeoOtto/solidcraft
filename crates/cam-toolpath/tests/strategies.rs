@@ -543,6 +543,7 @@ fn adaptive_clears_a_square_a_round_pocket_an_island_an_l_and_two_pockets() {
         ("two", vec![region(rect(0.0, 0.0, 30.0, 30.0), vec![]), region(rect(50.0, 0.0, 80.0, 30.0), vec![])]),
     ];
     for (name, floor) in &parts {
+        eprintln!("part {name}");
         let moves = check_adaptive(floor, 1.0);
         eprintln!("{name}: {} moves", moves.len());
     }
@@ -550,28 +551,27 @@ fn adaptive_clears_a_square_a_round_pocket_an_island_an_l_and_two_pockets() {
 
 #[test]
 fn adaptive_engagement_is_measured_exactly_along_every_front() {
-    // Reported, not yet limited (the limiter is the plan's next step): the measure itself is
-    // checked against the hand value on the first front of a round pocket. The helix leaves a
-    // disk of centres of radius 2.5 round (0, 0); the first front is the circle of radius 3.5,
-    // cut counter-clockwise against material outside radius 7.5. A tool at radius 3.5 reaches
-    // out to 8.5, so its circle meets the material boundary where |c + 5 u| = 7.5.
+    // The first front grows from the helix (centre-path radius 2.5 round (0, 0), cleared out to
+    // 7.5) by the width `concave_width` solves, so that a tool at radius a = 2.5 + w meets the
+    // cleared circle R = 7.5 exactly at the straight-cut angle: by hand, the crossing angle from
+    // the outward normal is acos((R^2 - a^2 - r^2) / (2 a r)), and it must equal acos(1 - 1/5).
     let floor = [region(circle(v(0.0, 0.0), 20.0), vec![])];
-    let pieces = adaptive::plan(&K, &floor, Cutter { radius: 5.0 }, 0.0, 1.0, Stop::NEVER).unwrap();
+    let pieces = adaptive::plan(&K, &floor, Cutter { radius: 5.0 }, 0.0, 1.0, None, Stop::NEVER).unwrap();
     assert_eq!(pieces.len(), 1);
     let piece = &pieces[0];
     assert!(piece.centre.len() < 1e-6 && (piece.helix - 2.5).abs() < 1e-12, "{:?} {}", piece.centre, piece.helix);
+    let w = piece.fronts[0].width;
+    let (a, r, big_r) = (2.5 + w, 5.0f64, 7.5f64);
+    let hand = ((big_r * big_r - a * a - r * r) / (2.0 * a * r)).acos();
+    assert!((hand - engagement::side_cut_angle(1.0, 5.0)).abs() < 1e-12, "w {w}: {hand}");
+    assert!(w < 1.0 && (w - adaptive::concave_width(2.5, 5.0, 1.0)).abs() < 1e-12);
     let samples = adaptive::measure(&K, &floor, piece, 5.0, 1.0, Stop::NEVER).unwrap();
-    // Tool at distance a = 3.5 from the centre, circle radius r = 5, material outside R = 7.5:
-    // the crossing angle from the outward normal is acos((R^2 - a^2 - r^2) / (2 a r)).
-    let (a, r, big_r) = (3.5f64, 5.0f64, 7.5f64);
-    let half = ((big_r * big_r - a * a - r * r) / (2.0 * a * r)).acos();
     let first: Vec<_> = samples.iter().filter(|s| s.front == 0).collect();
     assert!(!first.is_empty());
     // Midway round the first front the sweep so far has cleared everything behind the tool,
-    // so only the front half of the arc in material counts: from the outward normal to the
-    // crossing ahead.
+    // so only the front half of the arc in material counts.
     let mid = first[first.len() / 2];
-    assert!((mid.angle - half).abs() < 1e-6, "{} vs {half}", mid.angle);
+    assert!((mid.angle - hand).abs() < 1e-6, "{} vs {hand}", mid.angle);
     let limit = engagement::side_cut_angle(1.0, 5.0);
     let mut worst = (0.0f64, v(0.0, 0.0));
     for s in &samples {
@@ -586,7 +586,30 @@ fn adaptive_engagement_is_measured_exactly_along_every_front() {
         worst.1,
         samples.len()
     );
-    assert!(worst.0 <= PI + 1e-9);
+    // Fronts in a round pocket are all concentric arcs: the solved widths hold the limit everywhere.
+    assert!(worst.0 <= limit + 1e-6, "{} > {}", worst.0.to_degrees(), limit.to_degrees());
+}
+
+#[test]
+fn adaptive_fronts_reach_the_wall_of_an_l_at_a_tenth_of_a_millimetre() {
+    // A narrow width on an inside corner: the fronts are a few hundredths wide where they
+    // pivot, and the exact end check (piece minus the last front, nothing wider than 1e-4 left)
+    // must pass, not refuse with Unreached. Tool radius 2, arms 8 mm wide.
+    let l_shape = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 24.0, 8.0), vec![])],
+            &[region(rect(0.0, 0.0, 8.0, 24.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Union,
+            1e-6,
+        )
+        .unwrap();
+    let pieces = adaptive::plan(&K, &l_shape, Cutter { radius: 2.0 }, 0.0, 0.1, None, Stop::NEVER).unwrap();
+    assert_eq!(pieces.len(), 1);
+    let last = &pieces[0].fronts.last().unwrap().region;
+    let left = K.region_boolean(std::slice::from_ref(&pieces[0].region), last, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+    assert!(area(&left) < 1e-3, "{}", area(&left));
+    assert!(pieces[0].fronts.iter().all(|f| f.width <= 0.1 + 1e-12));
+    eprintln!("L at ae 0.1: {} fronts", pieces[0].fronts.len());
 }
 
 #[test]
@@ -962,19 +985,42 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 }
 
 #[test]
-fn adaptive_refuses_entry_settings_it_does_not_honour_yet() {
+fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true };
     assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
-    for bad in [f64::NAN, 10.0, 4.0] {
+    // Not above the tool diameter (10), or above twice it (a core left uncut): refused.
+    for bad in [f64::NAN, 10.0, 4.0, 20.5] {
         let mut q = p.clone();
+        q.ramp_angle = Some(3f64.to_radians());
         q.helix_diameter = Some(bad);
         let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
         assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Parameter { .. })), "{bad}");
     }
-    let mut q = p;
+    // A 16 mm hole with a 10 mm tool: the helix's centre path has radius 3.
+    let mut q = p.clone();
+    q.ramp_angle = Some(3f64.to_radians());
     q.helix_diameter = Some(16.0);
-    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
-    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let s = Strategy::Adaptive2d { faces: vec![], passes: q.clone(), optimal_load: 1.0, from_outside: false };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let first_arc = tp.moves.iter().find_map(|m| match m.kind {
+        MoveKind::Arc { center, .. } => Some(((m.to[0] - center[0]).hypot(m.to[1] - center[1]), center)),
+        _ => None,
+    });
+    let (radius, _) = first_arc.unwrap();
+    assert!((radius - 3.0).abs() < 1e-9, "{radius}");
+    // Without a ramp angle the entry plunges and the helix diameter is not read.
+    let mut plunge = q.clone();
+    plunge.ramp_angle = None;
+    plunge.helix_diameter = Some(19.0);
+    let pieces = adaptive::plan(&K, &geo.regions, Cutter { radius: 5.0 }, 0.0, 1.0, None, Stop::NEVER).unwrap();
+    let s = Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false };
+    assert!(generate(&K, &setup(), &op(s), &tool(), &geo).is_ok());
+    assert!((pieces[0].helix - 2.5).abs() < 1e-12);
+    // A set helix that doesn't fit is refused, naming it: a 20 mm wide slot leaves the centre 10
+    // mm of room, and a 19.5 mm hole needs a centre circle of radius 4.75 (9.5 across).
+    let strip = [region(rect(0.0, 0.0, 19.0, 80.0), vec![])];
+    let e = adaptive::plan(&K, &strip, Cutter { radius: 5.0 }, 0.0, 1.0, Some(4.75), Stop::NEVER).unwrap_err();
+    assert!(matches!(e, ToolpathError::NoEntry { helix_diameter, .. } if (helix_diameter - 19.5).abs() < 1e-9), "{e:?}");
 }

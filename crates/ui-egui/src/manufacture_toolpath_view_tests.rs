@@ -42,8 +42,7 @@ fn generated(h: &mut Harness) -> String {
 /// Stroke colours of what `paint` draws, through a camera looking at the box.
 fn painted(h: &Harness) -> Vec<Color32> {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-    let mut cam = solidcraft_viewport::Camera::default();
-    cam.target = solidcraft_kernel::api::Vec3::new(20.0, 15.0, 20.0);
+    let cam = solidcraft_viewport::Camera { target: solidcraft_kernel::api::Vec3::new(20.0, 15.0, 20.0), ..Default::default() };
     let proj = Proj { cam, vp: cam.view_proj(4.0 / 3.0, 200.0), rect, bounds: None };
     let out = h.ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
         let painter = ui.painter().clone();
