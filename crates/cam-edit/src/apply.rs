@@ -169,6 +169,7 @@ fn anchor_of(k: &EditKind, s: &Split) -> Vec3 {
         | EditKind::MovePass { pass: p, .. }
         | EditKind::Lead { pass: p, .. } => pass(p),
         EditKind::Link { after, .. } => pass(after),
+        EditKind::Other => first,
     }
 }
 
@@ -340,8 +341,9 @@ fn edit_one(s: &mut Split, e: &ToolpathEdit, ctx: &Context, findings: &mut Vec<F
             s.passes[i + 1].changed_by = Some(id.clone());
             Ok(())
         }
-        // Leads come in their own step of the plan, with the gouge check on what they add.
-        EditKind::Lead { .. } => Err(SkipReason::NotEditableHere),
+        // Leads come in their own step of the plan, with the gouge check on what they add; an
+        // edit kind from a newer file is not known here.
+        EditKind::Lead { .. } | EditKind::Other => Err(SkipReason::NotEditableHere),
     }
 }
 
