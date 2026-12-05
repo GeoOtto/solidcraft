@@ -2,7 +2,7 @@
 //! design's unit, and a saved operation read back into the form.
 
 use serde_json::{Value, json};
-use solidcore_record::Vec3;
+use solidcraft_kernel::api::record::Vec3;
 use solidcraft_engine::Sel;
 use solidcraft_engine::Session;
 use solidcraft_engine::kernel::FaceSurface;
