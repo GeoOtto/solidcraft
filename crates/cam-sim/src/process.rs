@@ -17,7 +17,7 @@ use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::obstacle::Obstacle;
-use crate::sim::{SimOptions, SimReport, simulate};
+use crate::sim::{SimOptions, SimReport, simulate_eroded};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -97,6 +97,36 @@ pub struct ProcessOptions {
     pub cell: Option<f64>,
     /// How each operation is simulated.
     pub sim: SimOptions,
+    /// Which copy of the stock is built.
+    #[serde(default)]
+    pub model: StockModel,
+}
+
+/// Which copy of the stock [`run`] builds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockModel {
+    /// A column loses what the tool covers at its centre line: the closest picture of the stock,
+    /// for display and the simulation's findings. A wall or fin thinner than a cell can be lost
+    /// between two column centres.
+    #[default]
+    Centre,
+    /// A column loses only what the tool covers across its whole cell: each cut is made with the
+    /// flutes shrunk all round by half the cell's diagonal ([`conservative_erosion`]). So no
+    /// material the tool left is ever taken out, and a [`StockView`] of it (with its sections
+    /// grown by a cell and a half) holds all of the real material: this is the copy for
+    /// decisions such as turning a feed into a rapid or staying down. It shows more stock than
+    /// is there (about a cell more on every cut face), and its findings are measured against
+    /// that larger stock, so they can list contacts the centre copy does not.
+    Conservative,
+}
+
+/// How far [`StockModel::Conservative`] shrinks the flutes: half a cell's 3D diagonal, √3·cell/2
+/// (more than the half diagonal of its square, cell/√2, which is what covering a whole cell's
+/// cross-section needs).
+#[must_use]
+pub fn conservative_erosion(cell: f64) -> f64 {
+    3.0_f64.sqrt() * cell / 2.0
 }
 
 /// The columns an automatic grid aims for.
@@ -192,7 +222,7 @@ fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacl
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
     let frame = wcs_frame(&setup.wcs)?;
     match &setup.stock {
-        Stock::Box { min, max } => {
+        Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
             Ok(InProcessStock { dexels: DexelStock::boxed(*min, *max, cell).map_err(|e| named(e.to_string()))?, frame })
         }
@@ -268,7 +298,13 @@ pub fn run(
                 return Ok(ProcessStock { setups: done, complete: false });
             }
             let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
-                .and_then(|tp| simulate(&tp, op.tool, &mut current.dexels, &options.sim))
+                .and_then(|tp| {
+                    let erode = match options.model {
+                        StockModel::Centre => 0.0,
+                        StockModel::Conservative => conservative_erosion(current.dexels.cell()),
+                    };
+                    simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
+                })
                 .map_err(|e| e.to_string());
             ops.push(OperationStock { operation: op.toolpath.operation.clone(), after: current.clone(), report });
         }

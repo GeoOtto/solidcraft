@@ -135,15 +135,30 @@ const PARTS: [ToolPart; 3] = [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holde
 /// [`SimError`] for a tool, move or option that cannot be simulated; the stock is left as cut so
 /// far.
 pub fn simulate(toolpath: &Toolpath, tool: &Tool, stock: &mut DexelStock, options: &SimOptions) -> Result<SimReport, SimError> {
+    simulate_eroded(toolpath, tool, stock, options, 0.0)
+}
+
+/// [`simulate`], but the material is taken out by the flutes shrunk by `erode` all round
+/// ([`Cutter::eroded_flutes`]); the events are still found with the whole tool.
+pub(crate) fn simulate_eroded(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    stock: &mut DexelStock,
+    options: &SimOptions,
+    erode: f64,
+) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
+    let shrunk = if erode > 0.0 { Cutter::eroded_flutes(tool, erode)? } else { Some(cutter.clone()) };
     let step = crate::positive("collision_step", options.collision_step)?;
     let spans = spans(toolpath, options.start, options.chord_tol)?;
     let reach = cutter.length();
     let mut events = Events { cap: options.max_events, ..Events::default() };
     let mut removed = 0.0;
     for span in &spans {
-        if !span.rapid {
-            removed += stock.cut_span(&cutter, span);
+        if !span.rapid
+            && let Some(c) = &shrunk
+        {
+            removed += stock.cut_span(c, span);
         }
         let n = span_samples(span, step, reach)?;
         for i in 0..=n {
