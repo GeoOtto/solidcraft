@@ -1,0 +1,421 @@
+//! The tool as a solid of revolution: flutes, shank and holder as a stack of pieces along the tool
+//! axis, measured from the tip (`h`, mm) with a radius at each height.
+//!
+//! Tip shapes follow general practice: flat, ball and bull-nose end mills; a cone of the tool's
+//! included tip angle for drills, spot drills, centre drills, countersinks and chamfer mills; a
+//! lollipop's ball. A bull nose's corner is a torus, kept here as frustums inscribed in it with a
+//! sag of at most [`CORNER_SAG`]; every other piece is exact. Kinds with a shape this module does
+//! not draw yet (dovetail mills, thread mills, taps, boring bars) are cylinders of the cutting
+//! diameter over the flute length, which is what they sweep in a 2.5D cut. A tool with a side
+//! taper (`taper_angle`) is refused until the taper is drawn. A reduced neck is drawn at the shank's
+//! diameter, which is never smaller, so collisions with it are found, never missed.
+
+use serde::{Deserialize, Serialize};
+use solidcraft_cam_model::{Tool, ToolKind};
+use solidcraft_math::{Vec3, Vec3Geom};
+
+use crate::SimError;
+
+/// The largest gap between a bull nose's torus corner and the frustums that stand for it, mm.
+pub const CORNER_SAG: f64 = 1.0e-3;
+
+/// Which part of the tool a piece belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolPart {
+    /// The cutting part, from the tip up the flute length.
+    Flutes,
+    /// The shank between the flutes and the holder.
+    Shank,
+    /// The holder, from the holder face up.
+    Holder,
+}
+
+/// One piece of the tool's profile, `h` measured along the axis from the tip.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Piece {
+    /// Radius changing linearly from `r0` at `h0` to `r1` at `h1` (a cylinder when equal, a cone
+    /// when one is 0).
+    Frustum { h0: f64, h1: f64, r0: f64, r1: f64 },
+    /// The zone `h0..h1` of a sphere centred on the axis at height `hc`.
+    Sphere { hc: f64, radius: f64, h0: f64, h1: f64 },
+}
+
+impl Piece {
+    /// The heights the piece spans.
+    #[must_use]
+    pub fn h_range(&self) -> (f64, f64) {
+        match *self {
+            Piece::Frustum { h0, h1, .. } | Piece::Sphere { h0, h1, .. } => (h0, h1),
+        }
+    }
+
+    /// The radius at height `h`, clamped into the piece.
+    #[must_use]
+    pub fn radius_at(&self, h: f64) -> f64 {
+        match *self {
+            Piece::Frustum { h0, h1, r0, r1 } => {
+                if h1 - h0 <= 0.0 {
+                    return r0.max(r1);
+                }
+                let t = ((h - h0) / (h1 - h0)).clamp(0.0, 1.0);
+                r0 + (r1 - r0) * t
+            }
+            Piece::Sphere { hc, radius, h0, h1 } => {
+                let d = h.clamp(h0, h1) - hc;
+                (radius * radius - d * d).max(0.0).sqrt()
+            }
+        }
+    }
+
+    /// The largest radius over the piece.
+    #[must_use]
+    pub fn max_radius(&self) -> f64 {
+        match *self {
+            Piece::Frustum { r0, r1, .. } => r0.max(r1),
+            Piece::Sphere { hc, radius, h0, h1 } => {
+                if h0 <= hc && hc <= h1 {
+                    radius
+                } else {
+                    self.radius_at(h0).max(self.radius_at(h1))
+                }
+            }
+        }
+    }
+
+    /// Whether the radius never shrinks going up the piece.
+    fn widens(&self) -> bool {
+        match *self {
+            Piece::Frustum { r0, r1, .. } => r1 >= r0,
+            Piece::Sphere { hc, h1, .. } => h1 <= hc + 1e-12,
+        }
+    }
+
+    /// The lowest height in the piece whose radius reaches `d`, when the piece widens.
+    fn height_for_radius(&self, d: f64) -> Option<f64> {
+        match *self {
+            Piece::Frustum { h0, h1, r0, r1 } => {
+                if d <= r0 {
+                    Some(h0)
+                } else if d > r1 || r1 - r0 <= 0.0 {
+                    None
+                } else {
+                    Some(h0 + (h1 - h0) * (d - r0) / (r1 - r0))
+                }
+            }
+            Piece::Sphere { hc, radius, h0, h1 } => {
+                if d > radius {
+                    return None;
+                }
+                let h = (hc - (radius * radius - d * d).max(0.0).sqrt()).max(h0);
+                (h <= h1 + 1e-12).then_some(h)
+            }
+        }
+    }
+
+    /// The parameters `t` along the line `p + t·u` (u unit) inside this piece of a tool whose tip
+    /// is `tip` and axis `axis` (unit). Pushes up to two intervals.
+    fn line_intervals(&self, tip: Vec3, axis: Vec3, p: Vec3, u: Vec3, out: &mut Vec<(f64, f64)>) {
+        let (h0, h1) = self.h_range();
+        let w = p - tip;
+        let hw = w.dot(axis);
+        let ua = u.dot(axis);
+        // The heights h0..h1 along the line.
+        let (ta, tb) = if ua.abs() < 1e-12 {
+            if hw < h0 || hw > h1 {
+                return;
+            }
+            (f64::NEG_INFINITY, f64::INFINITY)
+        } else {
+            let (a, b) = ((h0 - hw) / ua, (h1 - hw) / ua);
+            (a.min(b), a.max(b))
+        };
+        let (qa, qb, qc) = match *self {
+            Piece::Frustum { h0, h1, r0, r1 } => {
+                // ρ² ≤ r(h)², with ρ² = |w + t u|² − h(t)² and r(h) = c0 + c1 t.
+                let k = if h1 - h0 > 0.0 { (r1 - r0) / (h1 - h0) } else { 0.0 };
+                let c0 = r0 + k * (hw - h0);
+                let c1 = k * ua;
+                (u.dot(u) - ua * ua - c1 * c1, 2.0 * (w.dot(u) - hw * ua - c0 * c1), w.dot(w) - hw * hw - c0 * c0)
+            }
+            Piece::Sphere { hc, radius, .. } => {
+                let wc = p - (tip + axis * hc);
+                (u.dot(u), 2.0 * wc.dot(u), wc.dot(wc) - radius * radius)
+            }
+        };
+        let mut sets = [(0.0, 0.0); 2];
+        let n = quadratic_nonpositive(qa, qb, qc, &mut sets);
+        for &(s0, s1) in sets.iter().take(n) {
+            let (lo, hi) = (s0.max(ta), s1.min(tb));
+            if lo <= hi && lo.is_finite() && hi.is_finite() {
+                out.push((lo, hi));
+            }
+        }
+    }
+}
+
+/// The sets where `a t² + b t + c ≤ 0`, written into `out`; returns how many (0, 1 or 2). An
+/// unbounded end is ±∞.
+fn quadratic_nonpositive(a: f64, b: f64, c: f64, out: &mut [(f64, f64); 2]) -> usize {
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(1e-300);
+    if a.abs() <= 1e-12 * scale {
+        if b.abs() <= 1e-15 * scale {
+            if c <= 0.0 {
+                out[0] = (f64::NEG_INFINITY, f64::INFINITY);
+                return 1;
+            }
+            return 0;
+        }
+        let root = -c / b;
+        out[0] = if b > 0.0 { (f64::NEG_INFINITY, root) } else { (root, f64::INFINITY) };
+        return 1;
+    }
+    let disc = b * b - 4.0 * a * c;
+    if a > 0.0 {
+        if disc < 0.0 {
+            return 0;
+        }
+        let s = disc.sqrt();
+        // The stable pair of roots.
+        let q = -0.5 * (b + b.signum() * s);
+        let (r1, r2) = if q != 0.0 { (q / a, c / q) } else { (0.0, 0.0) };
+        out[0] = (r1.min(r2), r1.max(r2));
+        1
+    } else {
+        if disc <= 0.0 {
+            out[0] = (f64::NEG_INFINITY, f64::INFINITY);
+            return 1;
+        }
+        let s = disc.sqrt();
+        let q = -0.5 * (b + b.signum() * s);
+        let (r1, r2) = if q != 0.0 { (q / a, c / q) } else { (0.0, 0.0) };
+        out[0] = (f64::NEG_INFINITY, r1.min(r2));
+        out[1] = (r1.max(r2), f64::INFINITY);
+        2
+    }
+}
+
+/// A tool as a solid of revolution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cutter {
+    /// The model tool's id.
+    pub tool: String,
+    pieces: Vec<(ToolPart, Piece)>,
+    flute_length: f64,
+}
+
+/// Included tip angles used when a tool of a pointed kind carries none (general practice).
+fn default_tip_angle(kind: ToolKind) -> f64 {
+    let degrees: f64 = match kind {
+        ToolKind::Drill => 118.0,
+        ToolKind::CenterDrill => 60.0,
+        _ => 90.0,
+    };
+    degrees.to_radians()
+}
+
+impl Cutter {
+    /// The solid of a model tool: its tip shape and flutes, its shank up to the stick-out, and its
+    /// holder's segments stacked up from the holder face (bottom segment first).
+    ///
+    /// # Errors
+    /// [`SimError::Tool`] for a probe, and for a size that is not finite or not above zero.
+    pub fn from_tool(tool: &Tool) -> Result<Cutter, SimError> {
+        let bad = |why: String| SimError::Tool { tool: tool.id.clone(), why };
+        if tool.kind == ToolKind::Probe {
+            return Err(bad("a probe does not cut; it is not simulated".into()));
+        }
+        // A tapered side is not drawn yet; simulating it straight would hide what the taper cuts.
+        if let Some(a) = tool.taper_angle
+            && a != 0.0
+        {
+            return Err(bad(format!("a side taper ({a} rad) is not supported yet")));
+        }
+        let size = |name: &str, v: f64| if v.is_finite() && v > 0.0 { Ok(v) } else { Err(bad(format!("{name} {v} is not a length above zero"))) };
+        let r = size("diameter", tool.diameter)? / 2.0;
+        let flute = size("flute length", tool.flute_length)?;
+        let stick = if tool.body_length.is_finite() && tool.body_length > flute { tool.body_length } else { flute };
+        let shank_r = if tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 { tool.shaft_diameter / 2.0 } else { r };
+        let corner = if tool.corner_radius.is_finite() { tool.corner_radius.clamp(0.0, r) } else { 0.0 };
+        if r > 1.0e4 || stick > 1.0e5 {
+            return Err(bad("the tool is larger than any machine".into()));
+        }
+
+        let mut flutes: Vec<Piece> = Vec::new();
+        let pointed =
+            matches!(tool.kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::ChamferMill);
+        if pointed {
+            let angle =
+                tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
+            let cone = r / (angle / 2.0).tan();
+            if cone >= flute {
+                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: 0.0, r1: flute * (angle / 2.0).tan() });
+            } else {
+                flutes.push(Piece::Frustum { h0: 0.0, h1: cone, r0: 0.0, r1: r });
+            }
+        } else if tool.kind == ToolKind::LollipopMill {
+            let neck = shank_r.min(r);
+            let top = r + (r * r - neck * neck).max(0.0).sqrt();
+            flutes.push(Piece::Sphere { hc: r, radius: r, h0: 0.0, h1: top.min(flute.max(top)) });
+        } else if tool.kind == ToolKind::BallEndMill || corner >= r - 1e-9 {
+            flutes.push(Piece::Sphere { hc: r, radius: r, h0: 0.0, h1: r.min(flute) });
+        } else if corner > 0.0 {
+            // The torus corner as inscribed frustums.
+            let step = 2.0 * (1.0 - CORNER_SAG / corner).clamp(-1.0, 1.0).acos();
+            let n = ((std::f64::consts::FRAC_PI_2 / step.max(1e-6)).ceil() as usize).clamp(2, 64);
+            let at = |i: usize| {
+                let phi = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+                (corner + corner * phi.sin(), (r - corner) + corner * phi.cos())
+            };
+            for i in 0..n {
+                let ((h0, r0), (h1, r1)) = (at(i), at(i + 1));
+                if h1 > flute {
+                    break;
+                }
+                flutes.push(Piece::Frustum { h0, h1, r0, r1 });
+            }
+        }
+        let tip_top = flutes.last().map_or(0.0, |p| p.h_range().1);
+        if tool.kind != ToolKind::LollipopMill && tip_top < flute {
+            let r_top = flutes.last().map_or(r, |p| p.radius_at(tip_top));
+            flutes.push(Piece::Frustum { h0: tip_top, h1: flute, r0: r_top, r1: r_top });
+        }
+        let flute_top = flutes.last().map_or(flute, |p| p.h_range().1);
+
+        let mut pieces: Vec<(ToolPart, Piece)> = flutes.into_iter().map(|p| (ToolPart::Flutes, p)).collect();
+        if stick > flute_top {
+            pieces.push((ToolPart::Shank, Piece::Frustum { h0: flute_top, h1: stick, r0: shank_r, r1: shank_r }));
+        }
+        if let Some(holder) = &tool.holder {
+            let mut h = stick.max(flute_top);
+            for (i, s) in holder.segments.iter().enumerate() {
+                let ok = |v: f64| (0.0..1.0e5).contains(&v);
+                if !(ok(s.height) && ok(s.lower_diameter) && ok(s.upper_diameter)) {
+                    return Err(bad(format!("holder segment {i} has a size that is not a length")));
+                }
+                if s.height > 0.0 {
+                    pieces
+                        .push((ToolPart::Holder, Piece::Frustum { h0: h, h1: h + s.height, r0: s.lower_diameter / 2.0, r1: s.upper_diameter / 2.0 }));
+                    h += s.height;
+                }
+            }
+        }
+        Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: flute_top })
+    }
+
+    /// The pieces, tip first.
+    #[must_use]
+    pub fn pieces(&self) -> &[(ToolPart, Piece)] {
+        &self.pieces
+    }
+
+    /// The height of the top of the flutes.
+    #[must_use]
+    pub fn flute_length(&self) -> f64 {
+        self.flute_length
+    }
+
+    /// The height of the top of the whole tool, holder included.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        self.pieces.iter().map(|(_, p)| p.h_range().1).fold(0.0, f64::max)
+    }
+
+    /// The largest radius of the pieces `part` accepts.
+    #[must_use]
+    pub fn max_radius(&self, part: impl Fn(ToolPart) -> bool) -> f64 {
+        self.pieces.iter().filter(|(k, _)| part(*k)).map(|(_, p)| p.max_radius()).fold(0.0, f64::max)
+    }
+
+    /// The radius of the flutes at height `h` (0 outside them).
+    #[must_use]
+    pub fn flute_radius_at(&self, h: f64) -> f64 {
+        self.pieces
+            .iter()
+            .filter(|(k, p)| *k == ToolPart::Flutes && p.h_range().0 <= h && h <= p.h_range().1)
+            .map(|(_, p)| p.radius_at(h))
+            .fold(0.0, f64::max)
+    }
+
+    /// Whether the flutes never narrow going up (every tip shape but a lollipop's ball): then the
+    /// lowest point of the flutes at a distance `d` from the axis is [`Cutter::flute_bottom`].
+    #[must_use]
+    pub fn flutes_widen(&self) -> bool {
+        let mut last = 0.0_f64;
+        for (_, p) in self.pieces.iter().filter(|(k, _)| *k == ToolPart::Flutes) {
+            let (h0, h1) = p.h_range();
+            if !p.widens() || p.radius_at(h0) + 1e-9 < last {
+                return false;
+            }
+            last = p.radius_at(h1);
+        }
+        true
+    }
+
+    /// The lowest height of the flutes at distance `d` from the axis, when the flutes widen.
+    #[must_use]
+    pub fn flute_bottom(&self, d: f64) -> Option<f64> {
+        self.pieces.iter().filter(|(k, _)| *k == ToolPart::Flutes).find_map(|(_, p)| p.height_for_radius(d))
+    }
+
+    /// The parameter intervals of the line `p + t·u` (u unit) inside the pieces `part` accepts, for
+    /// the tool at `tip` along `axis` (unit). Intervals may overlap; `out` is cleared first.
+    pub fn line_intervals(&self, tip: Vec3, axis: Vec3, p: Vec3, u: Vec3, part: impl Fn(ToolPart) -> bool, out: &mut Vec<(f64, f64)>) {
+        out.clear();
+        for (_, piece) in self.pieces.iter().filter(|(k, _)| part(*k)) {
+            piece.line_intervals(tip, axis, p, u, out);
+        }
+    }
+
+    /// The lowest Z any piece `part` accepts reaches, for the tool at `tip` along `axis` (unit).
+    #[must_use]
+    pub fn lowest_z(&self, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool) -> Option<f64> {
+        // A ring of radius ρ at height h reaches down to its centre's Z less ρ·sin(tilt).
+        let tilt = (1.0 - axis.z * axis.z).max(0.0).sqrt();
+        let mut low: Option<f64> = None;
+        for (_, piece) in self.pieces.iter().filter(|(k, _)| part(*k)) {
+            let (h0, h1) = piece.h_range();
+            let mut hs = vec![h0, h1];
+            if let Piece::Sphere { hc, .. } = *piece {
+                hs.push(hc.clamp(h0, h1));
+            }
+            for h in hs {
+                let z = tip.z + axis.z * h - piece.radius_at(h) * tilt;
+                low = Some(low.map_or(z, |l| l.min(z)));
+            }
+            if let Piece::Sphere { hc, radius, .. } = *piece {
+                // The sphere's lowest point, when it lies in the zone.
+                let along = -axis.z * radius;
+                if (hc + along) >= h0 && (hc + along) <= h1 {
+                    let z = tip.z + axis.z * hc - radius;
+                    low = Some(low.map_or(z, |l| l.min(z)));
+                }
+            }
+        }
+        low
+    }
+
+    /// The tool's bounding box (min, max) at `tip` along `axis` (unit), over the pieces `part`
+    /// accepts.
+    #[must_use]
+    pub fn bounds(&self, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool) -> Option<(Vec3, Vec3)> {
+        let mut out: Option<(Vec3, Vec3)> = None;
+        for (_, piece) in self.pieces.iter().filter(|(k, _)| part(*k)) {
+            let (h0, h1) = piece.h_range();
+            let r = piece.max_radius();
+            // A disc of radius r normal to the axis spans r·sqrt(1 − a_i²) along each axis i.
+            let ext = Vec3::new(
+                r * (1.0 - axis.x * axis.x).max(0.0).sqrt(),
+                r * (1.0 - axis.y * axis.y).max(0.0).sqrt(),
+                r * (1.0 - axis.z * axis.z).max(0.0).sqrt(),
+            );
+            for h in [h0, h1] {
+                let c = tip + axis * h;
+                let (lo, hi) = (c - ext, c + ext);
+                out = Some(out.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+            }
+        }
+        out
+    }
+}

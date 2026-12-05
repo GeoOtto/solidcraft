@@ -73,6 +73,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("feature-cam", Class::Layer(1)),
     // CAM: posts, toolpaths to machine program text on plain values and the shared maths (no kernel)
     ("cam-post", Class::Layer(1)),
+    // CAM: stock removal, gouge, collision and travel checks, cycle time (cam-model and math only)
+    ("cam-sim", Class::Layer(1)),
     // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
     ("cam-sheet", Class::Layer(1)),
     ("feature-cell-grid", Class::Layer(1)),
