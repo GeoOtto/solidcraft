@@ -24,7 +24,7 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
 }
 
 fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves }
+    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
 }
 
 fn passes() -> Passes {
