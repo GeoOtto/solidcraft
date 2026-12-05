@@ -10,7 +10,7 @@ use solidcraft_cam_model::{
 };
 
 use crate::format::{comment_text, num};
-use crate::{PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Smoothing, Units, post};
+use crate::{PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Smoothing, Units, post, post_programs};
 
 const IN: f64 = 25.4;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -620,17 +620,99 @@ fn compensation_at_the_control_is_refused_and_computer_is_posted() {
 }
 
 #[test]
-fn a_hand_loaded_tool_is_refused_until_the_shop_says_how_it_loads_one() {
+fn a_hand_loaded_tool_gets_a_program_of_its_own_in_machining_order() {
+    // T1, T2 on the changer, then a hand-loaded T9, then T3: three programs, O01001 to O01003.
     let mut t = tools();
-    if let Some(drill) = t.iter_mut().find(|t| t.id == "drill") {
-        drill.manual_tool_change = true;
-    }
-    let paths = [
-        path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]),
-        path("Drill", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]),
-    ];
-    let r = run_setup(&vf2(), &setup(54), &t, &paths, PostOptions::default(), None);
-    assert!(r.err().map(|e| e.to_string()).unwrap_or_default().contains("doesn't post hand-loaded tools yet"));
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let paths = [face("Rough", "em"), face("Spot", "drill"), face("Face", "big"), face("Tap", "tap")];
+    let (m0, s0) = (vf2(), setup(54));
+    let programs = match post_programs(&PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+    }) {
+        Ok(p) => p,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    let summary: Vec<(u32, &str, Option<u32>)> = programs.iter().map(|p| (p.number, p.name.as_str(), p.hand_loaded_tool)).collect();
+    assert_eq!(summary, [(1001, "Plate", None), (1002, "Plate - T9 BY HAND", Some(9)), (1003, "Plate", None)]);
+    let [first, hand, last] = [&programs[0].text, &programs[1].text, &programs[2].text];
+    // The changer program never stages the hand-loaded tool.
+    assert_block(first, &["T1 M06", "(1/2 FLAT EM)", "T2", "(ROUGH)"]);
+    assert_block(first, &["T2 M06", "(#7 DRILL)", "(SPOT)"]);
+    assert!(!first.contains("T9") && !first.contains("T3"), "{first}");
+    let expected = "%
+O01002 (PLATE - T9 BY HAND)
+(HAAS VF-2SS)
+(T9 D=4. CR=0. - 4IN FACE MILL)
+G20
+G00 G17 G40 G49 G80 G90 G94 G98
+(OP10 - TOP)
+G00 G53 Z0.
+(PUT T2 AWAY, LOAD T9 BY HAND)
+(T9 IN THE SPINDLE - 4IN FACE MILL)
+(FACE)
+G00 G90 G54 X0. Y0. S1000 M03
+G43 H9 Z1. M08
+G01 X1. F10.
+M09
+M05
+G00 G53 Z0.
+(REMOVE T9 FROM THE SPINDLE)
+(PUT T2 BACK BEFORE THE NEXT PROGRAM)
+M30
+%
+";
+    assert_eq!(hand, expected);
+    // The changer program after it starts afresh, lists only its own tool, and changes to it.
+    assert_block(
+        last,
+        &[
+            "O01003 (PLATE)",
+            "(HAAS VF-2SS)",
+            "(T3 D=0.25 CR=0. - 1/4-20 TAP)",
+            "G20",
+            "G00 G17 G40 G49 G80 G90 G94 G98",
+            "(OP10 - TOP)",
+            "G00 G53 Z0.",
+            "T3 M06",
+            "(1/4-20 TAP)",
+            "(TAP)",
+        ],
+    );
+    // One program is not enough for this job.
+    let single = run_setup(&vf2(), &setup(54), &t, &paths, PostOptions::default(), None);
+    assert_eq!(single, Err(PostError::SeveralPrograms(3)));
+    // The numbers run out past O99999.
+    let (m, s) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 99_999,
+        comment: "Plate".into(),
+        machine: &m,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+    };
+    assert_eq!(post_programs(&job), Err(PostError::ProgramNumber(100_000)));
+}
+
+#[test]
+fn two_tools_with_one_number_in_a_program_are_refused() {
+    // Told apart by T number, two tools sharing one would get no M06 between them.
+    let mut t = tools();
+    t.push(tool("em2", 1, ToolKind::BallEndMill, 0.25 * IN, "1/4 BALL"));
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let r = run_setup(&vf2(), &setup(54), &t, &[face("A", "em"), face("B", "em2")], PostOptions::default(), None);
+    let msg = r.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(msg.contains("T1") && msg.contains("`em`") && msg.contains("`em2`"), "{msg}");
 }
 
 #[test]
