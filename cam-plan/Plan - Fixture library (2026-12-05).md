@@ -22,7 +22,7 @@ What George sees, in SolidCraft's own UI pieces (stream G draws them; this plan 
 - **Warnings, never silent:** a grip shallower than the fixture's minimum, a stock wider than the vise opens, a part body that reaches into the jaws or the tenon, a fixture model file that can't be found. Per George's rule these are warnings on the setup; the toolpaths are still made. The simulation's collision checks stay refusals as they are.
 - **Library window** (Manufacture tab, beside the tool library): the fixtures, their pictures, configurations, and an **Add fixture** that makes a library entry from a STEP file or a SolidCraft design: pick the bodies that are the base, the fixed jaw and the moving jaw, the jaw faces, the slide direction and the seat.
 
-George's calls (my pick first; Vera agrees with a, a, a; 3 asked on a card 2026-12-05, 1 and 2 going ahead on (a) unless he says otherwise):
+George's calls (my pick first; Vera agrees with a, a, a; George picked 3 (a) on a card, 2026-12-05 21:13 UTC: "Keep them with the CAM setup only"; 1 and 2 going ahead on (a) unless he says otherwise):
 
 1. **Where the shop's fixture library lives.** (In the app: a fixture library folder set in Preferences, Vera 7.) (a) One shared folder on the shop's Google Drive, found on each PC the way his other tools find their folders: every PC sees the same vises; editing is one person at a time. (b) Each PC keeps its own: no sharing, each PC set up by hand. Pick (a).
 2. **Opening by default.** (a) The jaws close on the stock by themselves, and a typed opening is the exception. (b) Opening is always typed. Pick (a): it is what "jaw opening set to the stock" means and keeps the jaws right when the stock changes.

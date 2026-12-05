@@ -17,10 +17,11 @@ pub const RUN_OUT: f64 = 2.0;
 /// An axis-aligned rectangle in the frame's XY plane: `(min, max)`.
 pub type Rect = ([f64; 2], [f64; 2]);
 
-/// The stock's outline seen from +Z.
+/// The stock's outline seen from +Z. A dovetail tenon is narrower than the box and below it, so
+/// the box's outline is the stock's.
 pub fn stock_outline(stock: &Stock) -> Result<Rect, ToolpathError> {
     match stock {
-        Stock::Box { min, max } => Ok(([min[0], min[1]], [max[0], max[1]])),
+        Stock::Box { min, max, .. } => Ok(([min[0], min[1]], [max[0], max[1]])),
         Stock::Cylinder { center, radius, .. } => Ok(([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius])),
         Stock::Body { .. } | Stock::FromSetup { .. } => Err(ToolpathError::Unsupported("facing stock given as a body; give the face area")),
     }
@@ -29,7 +30,7 @@ pub fn stock_outline(stock: &Stock) -> Result<Rect, ToolpathError> {
 /// The Z of the stock's top.
 pub fn stock_top(stock: &Stock) -> Result<f64, ToolpathError> {
     let top = match stock {
-        Stock::Box { min, max } => min[2].max(max[2]),
+        Stock::Box { min, max, .. } => min[2].max(max[2]),
         Stock::Cylinder { z_min, z_max, .. } => z_min.max(*z_max),
         Stock::Body { .. } | Stock::FromSetup { .. } => return Err(ToolpathError::Unsupported("heights from stock given as a body")),
     };
