@@ -17,8 +17,8 @@ pub const RUN_OUT: f64 = 2.0;
 /// An axis-aligned rectangle in the frame's XY plane: `(min, max)`.
 pub type Rect = ([f64; 2], [f64; 2]);
 
-/// The stock's outline seen from +Z. A dovetail tenon is narrower than the box and below it, so
-/// the box's outline is the stock's.
+/// The stock's outline seen from +Z. A dovetail tenon is the bottom of the box, narrowed inside
+/// it (its foot fits across the box, `check_stock`), so the box's outline is the stock's.
 pub fn stock_outline(stock: &Stock) -> Result<Rect, ToolpathError> {
     match stock {
         Stock::Box { min, max, .. } => Ok(([min[0], min[1]], [max[0], max[1]])),
