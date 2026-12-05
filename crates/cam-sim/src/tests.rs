@@ -371,7 +371,7 @@ fn a_finish_pass_on_the_wall_is_clear_and_reaches_it() {
     // 0.3 away from the wall.
     let r = check_part(&wall_pass(-5.3), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
     let c = r.min_clearance[2].unwrap();
-    assert!((0.3..=0.3 + opts.resolution).contains(&c), "{c}");
+    assert!((0.3 - 1e-9..=0.3 + opts.resolution).contains(&c), "{c}");
 }
 
 #[test]
@@ -531,6 +531,9 @@ fn a_flat_bottom_on_a_floor_is_searched_all_over_and_found() {
     let r = check_part(&face(19.97), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
     let depth = r.first_gouge().unwrap().depth;
     assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth) && depth > opts.tolerance, "{depth}");
+    // The flat bottom on the face is measured whole, so the work is the rim's line of contact
+    // (measured 125 750 cells), not a search of the bottom's area at the resolution.
+    assert!(r.cells_searched < 250_000, "{} cells", r.cells_searched);
 }
 
 #[test]
@@ -551,4 +554,74 @@ fn hostile_options_are_refused() {
         simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: 1e-12, ..SimOptions::default() }),
         Err(SimError::TooMuchWork(_))
     ));
+}
+
+#[test]
+fn solids_answer_a_flat_disc_exactly_or_not_at_all() {
+    let b = BoxSolid { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 10.0) };
+    let up = Vec3::Z;
+    let at = |o: &dyn Obstacle, c: [f64; 3], n: Vec3, r: f64| o.min_over_disc(Vec3::new(c[0], c[1], c[2]), n, r).map(|v| v.unwrap());
+    // 2 above the top, over it: 2. Beside it, 5 out and 2 up, radius 3: √(2² + 2²).
+    assert_eq!(at(&b, [5.0, 5.0, 12.0], up, 3.0), Some(2.0));
+    assert!(near(at(&b, [15.0, 5.0, 12.0], up, 3.0).unwrap(), 8f64.sqrt(), 1e-12));
+    // 2 into the top with the centre 5 in from every side: −2. With the centre 1 outside the
+    // side, the rim reaches 2 in, as deep as the plane: −2 again. Grazing the side by 1 from
+    // outside, no point is 2 deep, and the answer is not exact, so none.
+    assert_eq!(at(&b, [5.0, 5.0, 8.0], up, 3.0), Some(-2.0));
+    assert_eq!(at(&b, [-1.0, 5.0, 8.0], up, 3.0), Some(-2.0));
+    assert_eq!(at(&b, [-2.0, 5.0, 8.0], up, 3.0), None);
+    // A tilted disc is not answered by a box.
+    assert_eq!(at(&b, [5.0, 5.0, 12.0], Vec3::new(0.6, 0.0, 0.8), 3.0), None);
+    // A half-space answers any tilt: the rim dips r·sin(tilt) = 5 · 0.6 below a centre 5 up.
+    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-1.0, -1.0, -1.0), Vec3::ZERO) };
+    assert!(near(at(&table, [0.0, 0.0, 5.0], Vec3::new(0.6, 0.0, 0.8), 5.0).unwrap(), 2.0, 1e-12));
+    // A cylinder of radius 10, a disc of radius 3 centred 15 out at its top's height: 2.
+    let c = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 10.0 };
+    assert!(near(at(&c, [15.0, 0.0, 10.0], up, 3.0).unwrap(), 2.0, 1e-12));
+    // A union answers when every member does; a difference never does.
+    let u = Union(vec![Box::new(b), Box::new(c)]);
+    assert!(near(at(&u, [5.0, 5.0, 12.0], up, 3.0).unwrap(), 2.0, 1e-12));
+    let d = Difference(Box::new(b), Box::new(c));
+    assert_eq!(at(&d, [5.0, 5.0, 12.0], up, 3.0), None);
+    // Every exact answer agrees with the least of a dense sampling of the disc.
+    for (o, centre) in [
+        (&b as &dyn Obstacle, [15.0, 5.0, 12.0]),
+        (&b, [5.0, 5.0, 8.0]),
+        (&b, [-1.0, 5.0, 8.0]),
+        (&c, [15.0, 0.0, 10.0]),
+        (&part_block(), [25.0, 15.0, 20.0]),
+    ] {
+        let exact = at(o, centre, up, 3.0).unwrap();
+        let mut least = f64::INFINITY;
+        for i in 0..=60 {
+            for j in 0..=60 {
+                let (x, y) = (-3.0 + 0.1 * i as f64, -3.0 + 0.1 * j as f64);
+                if x * x + y * y <= 9.0 + 1e-12 {
+                    least = least.min(o.signed_distance(Vec3::new(centre[0] + x, centre[1] + y, centre[2])).unwrap());
+                }
+            }
+        }
+        assert!(exact <= least + 1e-12 && least - exact < 0.01, "{exact} vs sampled {least}");
+    }
+}
+
+#[test]
+fn a_face_mill_across_a_face_is_checked_with_bounded_work() {
+    // A 63 mm face mill across the top (z = 20) of a 200 × 100 block, then 0.03 into it.
+    let block = Prism::new(&Region2 { outer: rect(0.0, 0.0, 200.0, 100.0), holes: vec![] }, 0.0, 20.0).unwrap();
+    let mill = tool(ToolKind::FaceMill, 63.0, 0.0, 8.0, 40.0, 40.0);
+    let face = |z: f64| path(vec![rapid([-40.0, 50.0, 40.0]), rapid([-40.0, 50.0, z]), line([240.0, 50.0, z]), rapid([240.0, 50.0, 40.0])]);
+    let opts = PartCheckOptions::default();
+    let r = check_part(&face(20.0), &mill, Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()));
+    // About 1 160 poses; the flat bottom is one measurement each, and what is left is the rim's
+    // line of contact (measured 3 274 282 and 3 276 258 cells for the two passes, 1.3 s for both
+    // in a release build). A search of the bottom's area at the resolution would be some 600 000
+    // cells a pose, over the 400 000 a pose may open.
+    assert!(r.cells_searched < 5_000_000, "{} cells", r.cells_searched);
+    let r = check_part(&face(19.97), &mill, Some(&block), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!(near(depth, 0.03, 1e-9), "{depth}");
+    assert!(r.cells_searched < 5_000_000, "{} cells", r.cells_searched);
 }

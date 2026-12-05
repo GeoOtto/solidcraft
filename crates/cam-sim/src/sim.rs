@@ -51,6 +51,11 @@ impl EventKind {
 
 /// One finding: the move (index into the toolpath's moves), what, how deep (mm; the deepest pose
 /// of that move) and the tool tip at the first pose that showed it.
+///
+/// For the part and fixtures, the depth is how far the tool's surface is inside the solid, the
+/// only thing a check of the surface sees: when the tool cuts right through a feature thinner
+/// than itself (a rib, a wall), that is at most half the feature's thickness, not how far the
+/// tool went in.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SimEvent {
     pub move_index: usize,
@@ -168,8 +173,10 @@ pub struct PartCheckOptions {
     pub tolerance: f64,
     /// How finely the tool's surface is searched, mm: a depth deeper than `tolerance +
     /// resolution` is always found at a checked pose, and a clearance is found to within this.
-    /// (A flat of the tool lying on a flat of the part has to be searched all over, so the work
-    /// grows with its area over the square of this.)
+    /// The work grows with the length of contact over this. A flat of the tool lying on a flat of
+    /// the part is measured whole when the solid answers [`Obstacle::min_over_disc`] (every solid
+    /// here does, for discs square to Z); one that does not is searched all over, and the work
+    /// grows with its area over the square of this.
     pub resolution: f64,
     /// How far apart poses are checked, mm of travel of any point of the tool. A gouge shorter
     /// along the path than this can fall between two poses.
@@ -214,6 +221,8 @@ pub struct PartReport {
     /// `clearance_limit`; `None` for a move that does not move the tool or with no part given.
     /// A finishing pass that reaches its wall shows about 0 here.
     pub min_clearance: Vec<Option<f64>>,
+    /// How many surface cells (and whole flat discs) were measured: the work the check took.
+    pub cells_searched: u64,
 }
 
 impl PartReport {
@@ -325,11 +334,28 @@ fn least_distance(
     axial: f64,
     tol: f64,
     limit: f64,
+    cells: &mut u64,
 ) -> Result<f64, SimError> {
     let mut best = limit;
     // (surface, s0, s1, θ0, θ1)
     let mut stack: Vec<(usize, f64, f64, f64, f64)> = Vec::new();
-    for (k, _) in surfaces.iter().enumerate() {
+    for (k, surface) in surfaces.iter().enumerate() {
+        // A flat disc is answered whole when the solid can (a flat of the tool lying on a flat of
+        // the part leaves branch and bound nothing to prune).
+        if let Surface::Ring { h, r_in, r_out, down } = *surface
+            && r_in <= 0.0
+        {
+            let centre = frame.tip + frame.axis * if down { h - axial } else { h + axial };
+            if let Some(answer) = obstacle.min_over_disc(centre, frame.axis, r_out) {
+                let d = answer?;
+                if !d.is_finite() {
+                    return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
+                }
+                *cells += 1;
+                best = best.min(d);
+                continue;
+            }
+        }
         for q in 0..8 {
             let t0 = std::f64::consts::TAU * q as f64 / 8.0;
             stack.push((k, 0.0, 1.0, t0, t0 + std::f64::consts::TAU / 8.0));
@@ -338,6 +364,7 @@ fn least_distance(
     let mut opened = 0usize;
     while let Some((k, s0, s1, t0, t1)) = stack.pop() {
         opened += 1;
+        *cells += 1;
         if opened > MAX_CELLS {
             return Err(SimError::TooMuchWork(format!("over {MAX_CELLS} surface cells at one pose: raise the tolerance")));
         }
@@ -410,6 +437,7 @@ pub fn check_part(
     let grown = radial.abs().max(axial.abs());
     let mut events = Events { cap: options.max_events, ..Events::default() };
     let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
+    let mut cells = 0u64;
     for span in &spans {
         let n = span_samples(span, step, reach)?;
         for i in 0..=n {
@@ -421,7 +449,7 @@ pub fn check_part(
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                     let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                     let near = overlaps(bounds, obstacle.bounds(), limit + grown);
-                    let d = if near { least_distance(obstacle, surf, &frame, r, a, resolution, limit)? } else { limit };
+                    let d = if near { least_distance(obstacle, surf, &frame, r, a, resolution, limit, &mut cells)? } else { limit };
                     if *part_kind == ToolPart::Flutes
                         && let Some(c) = clearance.get_mut(pose.move_index)
                     {
@@ -435,7 +463,7 @@ pub fn check_part(
                 if let Some(obstacle) = fixtures
                     && overlaps(bounds, obstacle.bounds(), tol)
                 {
-                    let d = least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, limit)?;
+                    let d = least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, limit, &mut cells)?;
                     if d < -tol {
                         events.add(&pose, EventKind::FixtureCollision { part: *part_kind }, -d);
                     }
@@ -444,5 +472,5 @@ pub fn check_part(
         }
     }
     let truncated = events.full();
-    Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance })
+    Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells })
 }

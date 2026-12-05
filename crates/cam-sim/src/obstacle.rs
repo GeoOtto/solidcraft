@@ -32,6 +32,53 @@ pub trait Obstacle {
 
     /// A box (min, max) containing the solid.
     fn bounds(&self) -> (Vec3, Vec3);
+
+    /// The least signed distance over the flat disc at `center` with unit `normal` and `radius`,
+    /// exactly, or `None` when this solid cannot say exactly (the check then searches the disc
+    /// point by point). A flat of the tool lying on a flat of the part (a face mill on a face, an
+    /// end mill on a floor) is a plateau a point search cannot prune, so a solid that can answer
+    /// this keeps those checks fast.
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn min_over_disc(&self, _center: Vec3, _normal: Vec3, _radius: f64) -> Option<Result<f64, ObstacleError>> {
+        None
+    }
+}
+
+/// The least of a Z-prism's signed distance over a horizontal disc of `radius` centred at `c`,
+/// given the section's signed distance `sd2` and `qz`, the distance of the disc's plane outside
+/// the prism's Z slab (negative inside it). A point's distance is `box_distance([sd2, qz])`, which
+/// never decreases as `sd2` does not, so its least is at the disc's least `sd2`, `m`:
+/// - the disc misses the section (`sd2(c) ≥ radius`): `m = sd2(c) − radius`, exactly;
+/// - it overlaps and the plane is outside the slab (`qz ≥ 0`): `m ≤ 0` gives `qz`;
+/// - it overlaps, the plane is inside the slab, and some point of the disc is at least `−qz`
+///   deep in the section (`m ≤ qz`): `qz`. Points are tried at the centre and on two rings.
+///
+/// Otherwise (a disc only grazing the section's edge from inside the slab) it is not exact here.
+fn slab_disc(sd2: impl Fn(Vec2) -> f64, c: Vec2, radius: f64, qz: f64) -> Option<f64> {
+    let at_centre = sd2(c);
+    if at_centre >= radius {
+        return Some(box_distance(&[at_centre - radius, qz]));
+    }
+    if qz >= 0.0 || at_centre <= qz {
+        return Some(qz);
+    }
+    const SPOKES: usize = 32;
+    for ring in [radius, radius / 2.0] {
+        for k in 0..SPOKES {
+            let a = std::f64::consts::TAU * k as f64 / SPOKES as f64;
+            if sd2(Vec2::new(c.x + ring * a.cos(), c.y + ring * a.sin())) <= qz {
+                return Some(qz);
+            }
+        }
+    }
+    None
+}
+
+/// Whether a disc's normal is along Z.
+fn along_z(normal: Vec3) -> bool {
+    normal.x.abs() < 1e-12 && normal.y.abs() < 1e-12
 }
 
 /// The signed distance of a point to a box given by its centre's offset `q = |p − c| − half`.
@@ -57,6 +104,15 @@ impl Obstacle for BoxSolid {
     fn bounds(&self) -> (Vec3, Vec3) {
         (self.min, self.max)
     }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        if !along_z(normal) {
+            return None;
+        }
+        let c = (self.min + self.max) / 2.0;
+        let h = (self.max - self.min) / 2.0;
+        let sd2 = |p: Vec2| box_distance(&[(p.x - c.x).abs() - h.x, (p.y - c.y).abs() - h.y]);
+        slab_disc(sd2, Vec2::new(center.x, center.y), radius, (center.z - c.z).abs() - h.z).map(Ok)
+    }
 }
 
 /// A cylinder along Z.
@@ -73,6 +129,14 @@ impl Obstacle for CylinderSolid {
         let rho = Vec2::new(p.x, p.y).dist(self.center);
         let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
         Ok(box_distance(&[rho - self.radius, (p.z - zc).abs() - hz]))
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        if !along_z(normal) {
+            return None;
+        }
+        let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
+        let sd2 = |p: Vec2| p.dist(self.center) - self.radius;
+        slab_disc(sd2, Vec2::new(center.x, center.y), radius, (center.z - zc).abs() - hz).map(Ok)
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         let r = self.radius;
@@ -93,6 +157,11 @@ pub struct HalfSpace {
 impl Obstacle for HalfSpace {
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
         Ok((p - self.origin).dot(self.normal))
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        // Linear: least at the rim, where the disc goes furthest against the plane's normal.
+        let along = self.normal.dot(normal);
+        Some(Ok((center - self.origin).dot(self.normal) - radius * (1.0 - along * along).max(0.0).sqrt()))
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         self.extent
@@ -197,6 +266,13 @@ impl Obstacle for Prism {
         let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
         Ok(box_distance(&[d2, (p.z - zc).abs() - hz]))
     }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        if !along_z(normal) {
+            return None;
+        }
+        let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
+        slab_disc(|p| self.distance_2d(p), Vec2::new(center.x, center.y), radius, (center.z - zc).abs() - hz).map(Ok)
+    }
     fn bounds(&self) -> (Vec3, Vec3) {
         (Vec3::new(self.lo.x, self.lo.y, self.z_min), Vec3::new(self.hi.x, self.hi.y, self.z_max))
     }
@@ -212,6 +288,16 @@ impl Obstacle for Union {
             d = d.min(o.signed_distance(p)?);
         }
         Ok(d)
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        let mut d = f64::INFINITY;
+        for o in &self.0 {
+            match o.min_over_disc(center, normal, radius)? {
+                Ok(v) => d = d.min(v),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        Some(Ok(d))
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         let mut it = self.0.iter().map(|o| o.bounds());
