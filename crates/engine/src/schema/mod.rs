@@ -126,6 +126,7 @@ pub mod joints;
 pub mod libraries;
 pub mod loft_handles;
 pub mod machinability;
+pub mod manufacture;
 pub mod mass_properties;
 pub mod material_properties;
 pub mod materials;
