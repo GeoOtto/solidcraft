@@ -88,7 +88,8 @@ fn scratch(name: &str) -> PathBuf {
 fn the_job_is_set_read_and_checked_like_the_command_line() {
     let (mut s, _, _) = session_with_setup("OP20");
     assert_eq!(run(&mut s, "cam.job", json!({}))["title"], Value::Null);
-    let set = run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "rev": "B", "op": 20, "sheet_folder": "K:/parts/G-Code"}));
+    let set =
+        run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "rev": "B", "op": 20, "sheet_folder": "K:/parts/G-Code"}));
     assert_eq!(set["title"], json!("WO 26-1177 · ACME-1234 rev B · OP20"));
     assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["sheet_folder"], json!("K:/parts/G-Code"));
     // A control character or an over-long value is refused and the job is kept.
