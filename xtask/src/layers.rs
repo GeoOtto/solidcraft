@@ -64,6 +64,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("design-preview", Class::Standalone),
     // machining (CAM): the shared plain-data model every CAM crate talks through (serde only)
     ("cam-model", Class::Standalone),
+    // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
+    ("cam-kinematics", Class::Layer(1)),
     ("sketch", Class::Layer(1)),
     // one crate a feature area: SolidCraft's own code on plain values and the shared maths, reaching the
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
