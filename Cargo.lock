@@ -6302,6 +6302,7 @@ name = "solidcraft-cam-model"
 version = "0.56.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

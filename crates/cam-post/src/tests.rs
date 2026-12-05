@@ -158,7 +158,7 @@ fn section(name: &str, finishing: bool) -> Move {
     Move { kind: MoveKind::Section { name: name.into(), finishing }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 }
 }
 fn path(op: &str, tool: &str, rpm: f64, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: rpm, coolant: Coolant::Flood, work_plane: None, moves }
+    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: rpm, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
 }
 
 fn run_with(
