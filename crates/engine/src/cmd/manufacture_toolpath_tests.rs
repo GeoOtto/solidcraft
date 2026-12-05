@@ -326,3 +326,63 @@ fn engraving_is_made_by_its_own_crate_and_counted_by_its_strokes() {
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.2);
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.paths.iter().any(|p| !p.rapid)));
 }
+
+/// A 3+2 operation tilted to come at the plate's front face (y = 0) from -Y: plane X is the
+/// design's X, plane Y the design's Z, plane Z the design's -Y.
+fn front_plane() -> Value {
+    json!({"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -1.0, 0.0]})
+}
+
+fn positional(strategy: Value) -> Value {
+    let mut k = front_plane();
+    k["kind"] = json!("positional");
+    k["strategy"] = strategy;
+    k
+}
+
+#[test]
+fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_part() {
+    let (mut s, setup) = plate();
+    // A Ø4 hole 8 deep into the front face at x = 30, z = 10.
+    run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 8, "base": [30, 0, 10], "axis": [0, 1, 0], "operation": "cut", "targets": ["Part"]}));
+    let side_hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 2.0).abs() < 1e-9));
+    let op = add_op(&mut s, &setup, positional(json!({"strategy": "drill", "holes": [side_hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}})));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let toolpath = run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
+    assert!(toolpath["work_plane"].is_array(), "{toolpath}");
+    let moves: Vec<Move> = serde_json::from_value(toolpath["moves"].clone()).unwrap();
+    let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Cycle { .. })).unwrap();
+    // In the plane: the hole is at (30, 10), its top (the front face) at 0, 8 deep.
+    assert!((cycle.to[0] - 30.0).abs() < 1e-9 && (cycle.to[1] - 10.0).abs() < 1e-9 && cycle.to[2].abs() < 1e-9, "{cycle:?}");
+    let MoveKind::Cycle { depth, .. } = cycle.kind else { unreachable!() };
+    assert!((depth - 8.0).abs() < 1e-9);
+    // Drawn on the part: the hole's bottom is at (30, 8, 10) in the design, and the tool axis
+    // points out of the front face (-Y).
+    let shown = shown_toolpaths(&s).into_iter().find(|t| t.operation == op).unwrap();
+    let near = |p: &Vec3| (p.x - 30.0).abs() < 1e-9 && (p.y - 8.0).abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9;
+    assert!(shown.paths.iter().any(|p| !p.rapid && p.points.iter().any(near)), "{:?}", shown.paths);
+    let (_, axis) = shown.axis.unwrap();
+    assert!((axis.y + 1.0).abs() < 1e-12 && axis.x.abs() < 1e-12 && axis.z.abs() < 1e-12, "{axis:?}");
+    // Measured in the plane: the hole wall runs from -8 to 0.
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": [side_hole], "work_plane": front_plane()}));
+    let item = &m["items"][0];
+    assert!((item["z_min"].as_f64().unwrap() + 8.0).abs() < 1e-9 && item["z_max"].as_f64().unwrap().abs() < 1e-9, "{m}");
+    assert!(m["stock_top"].is_null());
+
+    // Geometry level to the WCS but not to the plane is refused: the pocket floor faces +Z, and
+    // the left bottom edge runs along Y (the plane's tool axis).
+    let floor = floor_face(&s);
+    let pocket = add_op(&mut s, &setup, positional(json!({"strategy": "pocket2d", "faces": [floor], "passes": passes(0.0, -5.0)})));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": pocket})).contains("does not face up the tool axis"));
+    let left = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| p.x.abs() < 1e-9 && p.z.abs() < 1e-9)).expect("edge");
+        format_geometry_ref("Part", &names[i])
+    };
+    let contour =
+        add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
+}

@@ -426,6 +426,9 @@ pub struct ShownToolpath {
     pub operation: String,
     pub setup: String,
     pub paths: Arc<Vec<DisplayPath>>,
+    /// Where the tool starts and its axis there (tip to shank, unit), in design coordinates: a
+    /// tilted (3+2) operation's axis is its work plane's Z.
+    pub axis: Option<(Vec3, Vec3)>,
 }
 
 struct Entry {
@@ -441,6 +444,7 @@ struct Entry {
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
+    axis: Option<(Vec3, Vec3)>,
 }
 
 /// Toolpaths kept, for every open design together; the oldest go first.
@@ -496,7 +500,7 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
         if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e) {
             continue;
         }
-        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone() }));
+        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis }));
     }
     out.sort_by_key(|(i, _)| *i);
     out.into_iter().map(|(_, t)| t).collect()
@@ -533,6 +537,7 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     };
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
+    let axis = tool_axis(&wcs, &toolpath);
     let stats = stats_of(&toolpath);
     let toolpath = Arc::new(toolpath);
     used.extend(setup.part_bodies.iter().cloned());
@@ -556,6 +561,7 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,
+            axis,
         });
     }
     Ok((toolpath, stats, false))
@@ -598,11 +604,25 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
 }
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
-fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
-    let frame = match t.work_plane {
+/// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
+fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
+    match t.work_plane {
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z)).unwrap_or(*wcs),
         None => *wcs,
-    };
+    }
+}
+
+/// The first move's end and the tool axis there, in design coordinates.
+fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
+    let frame = toolpath_frame(wcs, t);
+    let m = t.moves.iter().find(|m| !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. }))?;
+    let at = frame.point_out(m.to);
+    let axis = unit(frame.dir_out(m.axis))?;
+    Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))
+}
+
+fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
+    let frame = toolpath_frame(wcs, t);
     solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
         .into_iter()
         .map(|p| DisplayPath {
@@ -735,7 +755,13 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "`refs` names too many faces and edges"));
     }
     let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?.clone();
-    let frame = Frame::of_wcs(&setup.wcs).map_err(|e| bad(CMD, e))?;
+    let wcs = Frame::of_wcs(&setup.wcs).map_err(|e| bad(CMD, e))?;
+    // A 3+2 operation's heights are along its work plane's Z.
+    let frame = match &r.work_plane {
+        Some(wp) => Frame::new(wcs.point_out(wp.origin), wcs.dir_out(wp.x_axis), wcs.dir_out(wp.z_axis))
+            .map_err(|e| bad(CMD, format!("`work_plane`: {e}")))?,
+        None => wcs,
+    };
     let st = s.world_state()?;
     let items = r
         .refs
@@ -756,7 +782,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
             part_top = Some(part_top.map_or(z, |t| t.max(z)));
         }
     }
-    let (stock_top, stock_bottom) = stock_heights(&setup.stock);
+    let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
     Ok(json!(MeasureResult { items, part_top, stock_top, stock_bottom }))
 }
 

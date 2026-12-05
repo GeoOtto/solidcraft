@@ -125,13 +125,33 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             budget -= path.points.len();
             draw(painter, proj, path, &look);
         }
+        if let Some((at, axis)) = tp.axis {
+            draw_axis(painter, proj, at, axis, look.cut);
+        }
     }
+}
+
+/// Length of the tool axis arrow on screen, points.
+const AXIS_ARROW: f32 = 36.0;
+
+/// The tool axis at the toolpath's start: an arrow from the tool tip toward the shank, a fixed
+/// length on screen whatever the zoom (a tilted 3+2 operation's arrow leans with its plane).
+fn draw_axis(painter: &egui::Painter, proj: &Proj, at: solidcraft_kernel::api::Vec3, axis: solidcraft_kernel::api::Vec3, stroke: Stroke) {
+    let (Some(a), Some(b)) = (proj.to_screen(at), proj.to_screen(at + axis)) else { return };
+    let v = b - a;
+    let l = v.length();
+    if !(l.is_finite() && l > 0.5) {
+        // Straight at the eye: a ring marks where the tool comes down.
+        painter.circle_stroke(a, 5.0, stroke);
+        return;
+    }
+    painter.arrow(a, v * (AXIS_ARROW / l), stroke);
 }
 
 fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, look: &Look) {
     // A point behind the eye breaks the line there.
     let mut run: Vec<Pos2> = Vec::with_capacity(path.points.len());
-    let mut flush = |run: &mut Vec<Pos2>| {
+    let flush = |run: &mut Vec<Pos2>| {
         if run.len() >= 2 {
             if path.rapid {
                 painter.extend(egui::Shape::dashed_line(run, look.rapid, 6.0, 4.0));
