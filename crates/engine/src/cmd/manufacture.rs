@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use model::{Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs};
+use model::{Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
@@ -119,14 +119,25 @@ fn wcs_from(cmd: &str, p: Option<&WcsParams>, base: Wcs) -> Result<Wcs> {
         w.origin = p.origin.unwrap_or(w.origin);
         w.x_axis = p.x_axis.unwrap_or(w.x_axis);
         w.z_axis = p.z_axis.unwrap_or(w.z_axis);
-        w.offset = p.offset.unwrap_or(w.offset);
+        if let Some(v) = &p.offset {
+            w.offset = read_offset(cmd, v)?;
+        }
     }
     mfg::check_wcs(&mut w).map_err(|e| bad(cmd, e))?;
     Ok(w)
 }
 
+/// A work offset: a number 54 to 59, or the CAM model's form.
+fn read_offset(cmd: &str, v: &Value) -> Result<WorkOffset> {
+    let offset = match v.as_u64() {
+        Some(n) => WorkOffset::Standard { number: u8::try_from(n).unwrap_or(0) },
+        None => serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`wcs.offset`: {e}")))?,
+    };
+    if offset.is_valid() { Ok(offset) } else { Err(bad(cmd, "`wcs.offset` must be G54 to G59, or G154 P1 to P99")) }
+}
+
 fn default_wcs() -> Wcs {
-    Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: 54 }
+    Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 }
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -334,6 +345,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Scallop3d { .. } => "Scallop",
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
+        S::Engrave(_) => "Engrave",
     }
 }
 
@@ -389,6 +401,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
             Some(v) => read_coolant(CMD, v)?,
             None => coolant,
         },
+        compensation: Default::default(),
         kind,
         suppressed: false,
     };

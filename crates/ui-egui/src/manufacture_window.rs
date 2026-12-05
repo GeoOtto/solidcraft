@@ -102,10 +102,30 @@ pub(crate) fn tool_line(app: &SolveApp, t: &Value) -> String {
     format!("T{}  Ø{}  {}", t["number"], length_input::shown(&app.session.doc, number(&t["diameter"])), text(&t["description"]))
 }
 
+/// A work offset as the control's code: `G54`, or `G154 P1` for an extended one.
+pub(crate) fn offset_text(v: &Value) -> String {
+    match (v["number"].as_u64(), v["p"].as_u64()) {
+        (_, Some(p)) => format!("G154 P{p}"),
+        (Some(n), _) => format!("G{n}"),
+        _ => "G54".into(),
+    }
+}
+
+/// A typed work offset (`54`, `G55`, `G154 P3`, `P3`) in the CAM model's form, or `None`.
+pub(crate) fn parse_offset(text: &str) -> Option<Value> {
+    let t = text.trim().to_ascii_uppercase().replace(' ', "");
+    let t = t.strip_prefix("G154").unwrap_or(&t);
+    if let Some(p) = t.strip_prefix('P') {
+        let p: u8 = p.parse().ok()?;
+        return (1..=99).contains(&p).then(|| json!({"kind": "extended", "p": p}));
+    }
+    let n: u8 = t.strip_prefix('G').unwrap_or(t).parse().ok()?;
+    (54..=59).contains(&n).then(|| json!({"kind": "standard", "number": n}))
+}
+
 fn setup_line(s: &Value) -> String {
     let ops = s["operations"].as_array().map_or(0, Vec::len);
-    let offset = s["wcs"]["offset"].as_u64().unwrap_or(54);
-    let offset = if offset > 100 { format!("G154 P{}", offset % 100) } else { format!("G{offset}") };
+    let offset = offset_text(&s["wcs"]["offset"]);
     tr!("ui.cam.setup_line", name = text(&s["name"]), offset = &offset, count = &ops.to_string()).to_string()
 }
 
@@ -126,7 +146,7 @@ fn new_setup_form(app: &SolveApp, n: usize) -> SetupForm {
         editing: None,
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
-        offset: "54".into(),
+        offset: "G54".into(),
         side: length_input::shown(doc, 0.0),
         top: length_input::shown(doc, 0.0),
         bottom: length_input::shown(doc, 0.0),
@@ -139,7 +159,7 @@ fn edit_setup_form(s: &Value) -> SetupForm {
         editing: Some(text(&s["id"]).to_string()),
         name: text(&s["name"]).to_string(),
         op_number: s["op_number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
-        offset: s["wcs"]["offset"].as_u64().unwrap_or(54).to_string(),
+        offset: offset_text(&s["wcs"]["offset"]),
         side: String::new(),
         top: String::new(),
         bottom: String::new(),
@@ -160,7 +180,7 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
             if f.op_number.trim().is_empty() { 0 } else { f.op_number.trim().parse().map_err(|_| tr!("ui.cam.bad_op_number").to_string())? };
         p.insert("op_number".into(), json!(op));
     }
-    let offset: u32 = f.offset.trim().parse().map_err(|_| tr!("ui.cam.bad_offset").to_string())?;
+    let offset = parse_offset(&f.offset).ok_or_else(|| tr!("ui.cam.bad_offset").to_string())?;
     p.insert("wcs".into(), json!({ "offset": offset }));
     let growth = [&f.side, &f.top, &f.bottom];
     if growth.iter().any(|v| !v.trim().is_empty()) {

@@ -21,9 +21,11 @@ pub struct WcsParams {
     /// at right angles to `x_axis`.
     #[serde(default)]
     pub z_axis: Option<[f64; 3]>,
-    /// The work offset posted: 54 for G54 up to 59, 1541 for G154 P1 style extended offsets.
+    /// The work offset posted: a number 54 to 59 for G54 to G59, or the CAM model's form
+    /// `{"kind": "standard", "number": 54}` or `{"kind": "extended", "p": 1}` (G154 P1).
     #[serde(default)]
-    pub offset: Option<u32>,
+    #[schemars(with = "Option<Value>")]
+    pub offset: Option<Value>,
 }
 
 /// Stock made as a box around the part bodies, grown by these amounts (mm).
