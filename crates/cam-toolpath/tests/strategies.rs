@@ -9,8 +9,8 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
-    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, chamfer, contour, depth_levels, drill, engagement,
-    face, generate, generate_until, pocket, slot,
+    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, adaptive, chamfer, contour, depth_levels, drill,
+    engagement, face, generate, generate_until, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -408,6 +408,202 @@ fn the_pocket_floor_is_cleared_at_every_accepted_stepover() {
     }
 }
 
+// ---- 2D adaptive ---------------------------------------------------------------------------
+
+#[test]
+fn an_adaptive_front_is_one_width_of_cut_beyond_the_centres_so_a_straight_one_cuts_acos_one_minus_ae_over_r() {
+    // A 100 x 40 floor, tool radius 5: the centre region is 5..95 x 5..35. Centres so far fill
+    // 10..20 x 5..35, so the cleared floor is 5..25 x 0..40. The next front is the region
+    // 9..21 x 5..35: its new boundary is two open chains, each 1 mm along the bottom wall, the
+    // line x = 9 or x = 21, and 1 mm along the top wall (the middle 10 mm of top and bottom are
+    // the centres' own boundary, cut already), and along x = 21 the tool cuts exactly the 1 mm
+    // beyond x = 25.
+    let floor = [region(rect(0.0, 0.0, 100.0, 40.0), vec![])];
+    let piece = region(rect(5.0, 5.0, 95.0, 35.0), vec![]);
+    let prev = [region(rect(10.0, 5.0, 20.0, 35.0), vec![])];
+    let (next, chains) = adaptive::next_front(&K, &prev, None, &piece, 1.0, Stop::NEVER).unwrap();
+    assert!((area(&next) - 12.0 * 30.0).abs() < 1e-6, "{}", area(&next));
+    assert_eq!(chains.len(), 2, "{chains:?}");
+    for c in &chains {
+        assert!(!c.closed);
+        let len: f64 = c.segs.iter().map(|s| s.length()).sum();
+        assert!((len - 32.0).abs() < 1e-6, "{len}");
+        let side = c.segs.iter().find(|s| s.length() > 29.0).unwrap();
+        let x = side.start().x;
+        assert!((side.end().x - x).abs() < 1e-9 && ((x - 9.0).abs() < 1e-9 || (x - 21.0).abs() < 1e-9), "{side:?}");
+        // Each chain ends on the centres' boundary (y = 5 or 35, x = 10 or 20): cut floor.
+        for q in [c.segs[0].start(), c.segs.last().unwrap().end()] {
+            assert!(K.region_place(&prev[0], q).unwrap() == RegionPlace::Boundary, "{q:?}");
+        }
+    }
+    // Along x = 21, upward (climb: the material on the right).
+    let right = chains.iter().flat_map(|c| &c.segs).find(|s| s.length() > 29.0 && (s.start().x - 21.0).abs() < 1e-9).unwrap();
+    assert!(right.end().y > right.start().y);
+    let cleared = offset_regions(&K, &prev, 5.0).unwrap();
+    let material = K.region_boolean(&floor, &cleared, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+    let e = engagement::engagement(&K, &material, v(21.0, 20.0), 5.0, Some(v(0.0, 1.0))).unwrap();
+    assert!((e - engagement::side_cut_angle(1.0, 5.0)).abs() < 1e-9, "{e}");
+    // The first draft's "cleared region grown by ae" puts the centres one radius further out, at
+    // x = 26: a side cut of ae + r = 6 mm, acos(-1/5), not 1 mm.
+    let wrong = engagement::engagement(&K, &material, v(26.0, 20.0), 5.0, Some(v(0.0, 1.0))).unwrap();
+    assert!((wrong - engagement::side_cut_angle(6.0, 5.0)).abs() < 1e-9, "{wrong}");
+}
+
+/// Adaptive moves for `floor` with a radius-5 tool at width `ae`, two levels, ramped.
+fn adaptive_moves(floor: &[Region2], ae: f64) -> (Vec<Move>, Passes) {
+    let mut p = passes(0.0, -6.0, 3.0, 4.0);
+    p.ramp_angle = Some(3f64.to_radians());
+    let moves = adaptive::adaptive(&K, floor, Cutter { radius: 5.0 }, &p, ae, &feeds(), Stop::NEVER).unwrap();
+    (moves, p)
+}
+
+/// Every descent below the floor of the level above either ramps at most `angle` steep or lands
+/// on a point the tool has already cut at that height (so its whole disc is cleared there).
+fn assert_descents_ramp_or_land_on_cut_floor(moves: &[Move], top: f64, angle: f64) {
+    let mut at = [f64::NAN; 3];
+    let mut deepest = top;
+    let mut floor = top;
+    for (i, m) in moves.iter().enumerate() {
+        if let MoveKind::Section { name, .. } = &m.kind
+            && name.starts_with("depth")
+        {
+            floor = deepest;
+            continue;
+        }
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < at[2] - 1e-9 && m.to[2] < floor - 1e-9 {
+            let drop = at[2].min(floor) - m.to[2];
+            let along = (move_length(at, m).powi(2) - (at[2] - m.to[2]).powi(2)).max(0.0).sqrt();
+            if along * angle.tan() < drop * (1.0 - 1e-6) {
+                let cut = cut_points_at(&moves[..i], m.to[2], 0.02);
+                let q = v(m.to[0], m.to[1]);
+                assert!(cut.iter().any(|c| c.dist(q) <= 0.011), "move {i} plunges to {:?} onto uncut floor", m.to);
+            }
+        }
+        deepest = deepest.min(m.to[2]);
+        at = m.to;
+    }
+}
+
+/// Checks an adaptive toolpath of `floor` (tool radius 5, no stock): every cut centre in the
+/// tool-centre region, the reachable floor covered, descents ramped or onto cut floor, no
+/// degenerate arc; returns the moves.
+fn check_adaptive(floor: &[Region2], ae: f64) -> Vec<Move> {
+    let (moves, p) = adaptive_moves(floor, ae);
+    let allowed = offset_regions(&K, floor, -(5.0 - 1e-6)).unwrap();
+    let reach = offset_regions(&K, &offset_regions(&K, floor, -5.0).unwrap(), 5.0).unwrap();
+    for z in depth_levels(&p).unwrap() {
+        let pts = cut_points_at(&moves, z, 0.25);
+        assert!(pts.len() > 50);
+        for q in &pts {
+            assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?} z {z}");
+        }
+        let (mut lo, mut hi) = (v(f64::INFINITY, f64::INFINITY), v(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for r in floor {
+            for s in &r.outer.segs {
+                for q in [s.start(), s.mid()] {
+                    lo = v(lo.x.min(q.x), lo.y.min(q.y));
+                    hi = v(hi.x.max(q.x), hi.y.max(q.y));
+                }
+            }
+        }
+        let mut left = Vec::new();
+        let n = ((hi.x - lo.x) / 0.5).ceil() as usize;
+        let m = ((hi.y - lo.y) / 0.5).ceil() as usize;
+        for i in 0..=n {
+            for j in 0..=m {
+                let q = v(lo.x + i as f64 * 0.5, lo.y + j as f64 * 0.5);
+                if reach.iter().any(|a| K.region_place(a, q).unwrap() == RegionPlace::Inside) && !pts.iter().any(|c| c.dist(q) <= 5.0 + 0.13) {
+                    left.push(q);
+                }
+            }
+        }
+        assert!(left.is_empty(), "z {z}: {} floor points uncut, first {:?}", left.len(), left.first());
+    }
+    assert_descents_ramp_or_land_on_cut_floor(&moves, 0.0, 3f64.to_radians());
+    assert_no_tiny_arcs(&moves);
+    moves
+}
+
+#[test]
+fn adaptive_clears_a_square_a_round_pocket_an_island_an_l_and_two_pockets() {
+    let l_shape = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 50.0, 20.0), vec![])],
+            &[region(rect(0.0, 0.0, 20.0, 50.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Union,
+            1e-6,
+        )
+        .unwrap();
+    let parts: Vec<(&str, Vec<Region2>)> = vec![
+        ("square", vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])]),
+        ("round", vec![region(circle(v(0.0, 0.0), 20.0), vec![])]),
+        ("island", vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![circle(v(30.0, 20.0), 6.0)])]),
+        ("L", l_shape),
+        ("two", vec![region(rect(0.0, 0.0, 30.0, 30.0), vec![]), region(rect(50.0, 0.0, 80.0, 30.0), vec![])]),
+    ];
+    for (name, floor) in &parts {
+        let moves = check_adaptive(floor, 1.0);
+        eprintln!("{name}: {} moves", moves.len());
+    }
+}
+
+#[test]
+fn adaptive_engagement_is_measured_exactly_along_every_front() {
+    // Reported, not yet limited (the limiter is the plan's next step): the measure itself is
+    // checked against the hand value on the first front of a round pocket. The helix leaves a
+    // disk of centres of radius 2.5 round (0, 0); the first front is the circle of radius 3.5,
+    // cut counter-clockwise against material outside radius 7.5. A tool at radius 3.5 reaches
+    // out to 8.5, so its circle meets the material boundary where |c + 5 u| = 7.5.
+    let floor = [region(circle(v(0.0, 0.0), 20.0), vec![])];
+    let pieces = adaptive::plan(&K, &floor, Cutter { radius: 5.0 }, 0.0, 1.0, Stop::NEVER).unwrap();
+    assert_eq!(pieces.len(), 1);
+    let piece = &pieces[0];
+    assert!(piece.centre.len() < 1e-6 && (piece.helix - 2.5).abs() < 1e-12, "{:?} {}", piece.centre, piece.helix);
+    let samples = adaptive::measure(&K, &floor, piece, 5.0, 1.0, Stop::NEVER).unwrap();
+    // Tool at distance a = 3.5 from the centre, circle radius r = 5, material outside R = 7.5:
+    // the crossing angle from the outward normal is acos((R^2 - a^2 - r^2) / (2 a r)).
+    let (a, r, big_r) = (3.5f64, 5.0f64, 7.5f64);
+    let half = ((big_r * big_r - a * a - r * r) / (2.0 * a * r)).acos();
+    let first: Vec<_> = samples.iter().filter(|s| s.front == 0).collect();
+    assert!(!first.is_empty());
+    // Midway round the first front the sweep so far has cleared everything behind the tool,
+    // so only the front half of the arc in material counts: from the outward normal to the
+    // crossing ahead.
+    let mid = first[first.len() / 2];
+    assert!((mid.angle - half).abs() < 1e-6, "{} vs {half}", mid.angle);
+    let limit = engagement::side_cut_angle(1.0, 5.0);
+    let mut worst = (0.0f64, v(0.0, 0.0));
+    for s in &samples {
+        if s.angle > worst.0 {
+            worst = (s.angle, s.at);
+        }
+    }
+    eprintln!(
+        "round pocket r 20, tool r 5, ae 1: limit {:.2} deg, worst {:.2} deg at {:?}, {} samples",
+        limit.to_degrees(),
+        worst.0.to_degrees(),
+        worst.1,
+        samples.len()
+    );
+    assert!(worst.0 <= PI + 1e-9);
+}
+
+#[test]
+fn adaptive_refuses_a_bad_width_and_a_piece_with_no_room_for_the_helix() {
+    let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let p = passes(0.0, -3.0, 3.0, 4.0);
+    for ae in [0.0, -1.0, 5.000001, f64::NAN, f64::INFINITY] {
+        let e = adaptive::adaptive(&K, &floor, Cutter { radius: 5.0 }, &p, ae, &feeds(), Stop::NEVER).unwrap_err();
+        assert!(matches!(e, ToolpathError::Parameter { name: "radial width of cut", .. }), "{ae}: {e:?}");
+    }
+    // An 11 mm wide slot: the tool centre has 1 mm of room, the smallest helix needs 2.5.
+    let strip = [region(rect(0.0, 0.0, 11.0, 60.0), vec![])];
+    let e = adaptive::adaptive(&K, &strip, Cutter { radius: 5.0 }, &p, 1.0, &feeds(), Stop::NEVER).unwrap_err();
+    assert!(matches!(e, ToolpathError::NoEntry { helix_diameter, .. } if (helix_diameter - 12.5).abs() < 1e-9), "{e:?}");
+    let e = adaptive::adaptive(&K, &[region(circle(v(0.0, 0.0), 4.0), vec![])], Cutter { radius: 5.0 }, &p, 1.0, &feeds(), Stop::NEVER).unwrap_err();
+    assert_eq!(e, ToolpathError::ToolDoesNotFit);
+}
+
 // ---- face ----------------------------------------------------------------------------------
 
 #[test]
@@ -637,9 +833,12 @@ fn hostile_params_never_panic() {
             let _ = contour::contour(&K, &r, c, Side::Outside, &p, &feeds(), Stop::NEVER);
             let _ = face::face(([0.0, 0.0], [10.0, 10.0]), c, &p, &feeds());
             let _ = slot::slot(&[vec![Seg2::Line { a: v(0.0, 0.0), b: v(x, 1.0) }]], &p, &feeds(), Stop::NEVER);
+            let _ = adaptive::adaptive(&K, &r, c, &p, 0.3, &feeds(), Stop::NEVER);
         }
         let _ = pocket::pocket(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER);
         let _ = chamfer::chamfer_geometry(x, x, x, x);
+        let _ = adaptive::adaptive(&K, &r, c, &passes(0.0, -1.0, 1.0, 1.0), x, &feeds(), Stop::NEVER);
+        let _ = adaptive::adaptive(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), 0.3, &feeds(), Stop::NEVER);
         let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x }], DrillCycle::Peck { peck: x }, x, x);
     }
     let free =
@@ -723,8 +922,10 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert!(matches!(tp.moves[1].kind, MoveKind::Section { .. }));
     let face = generate(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) }), &tool(), &Geometry::default()).unwrap();
     assert_eq!(face.moves[0].kind, MoveKind::Rapid);
-    let e = generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0 }), &tool(), &geo).unwrap_err();
-    assert_eq!(e, ToolpathError::Unsupported("2D adaptive"));
+    let tp = generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0 }), &tool(), &geo).unwrap();
+    assert_eq!(tp.moves[0].kind, MoveKind::Rapid);
+    let e = generate(&K, &setup(), &op(Strategy::ThreadMill { holes: vec![], internal: true, pitch: 1.5 }), &tool(), &geo).unwrap_err();
+    assert_eq!(e, ToolpathError::Unsupported("thread milling"));
     // A tapered tool is refused, naming it; a taper of exactly 0 is a straight tool.
     let mut tapered = tool();
     tapered.taper_angle = Some(1f64.to_radians());
