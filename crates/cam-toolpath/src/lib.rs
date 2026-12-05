@@ -1,12 +1,12 @@
 //! SolidCraft CAM: 2.5D milling toolpath strategies.
 //!
-//! A strategy turns one [`Operation`](solidcraft_cam_model::Operation) and its [`Tool`] into a
+//! A strategy turns one [`Operation`] and its [`Tool`] into a
 //! [`Toolpath`] (`crates/cam-model`), in the setup's WCS (or the operation's work plane for 3+2).
 //! The geometry it cuts is given as exact planar regions ([`Region2`]: lines and circular arcs)
 //! in that frame's XY plane; [`resolve`] reads them from a body through the kernel interface.
 //!
 //! Every decision about where the tool may go is made on exact geometry, through `kernel-api`'s
-//! [`Regions`](solidcraft_kernel_api::regions::Regions): the tool-centre region of a cutter of
+//! [`Regions`]: the tool-centre region of a cutter of
 //! radius `r` in a region `R` is `R` minus the union of the radius-`r` bands round every boundary
 //! line and arc ([`offset`]), a boolean of regions whose boundaries are lines and arcs, never a
 //! polygon or a mesh. Toolpaths are therefore gouge-free by construction; the tests check that
