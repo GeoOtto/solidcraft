@@ -6279,6 +6279,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-fixture"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-format",
+ "solidcraft-math",
+]
+
+[[package]]
 name = "solidcraft-cam-kinematics"
 version = "0.56.0"
 dependencies = [

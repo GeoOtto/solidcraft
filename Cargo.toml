@@ -43,6 +43,7 @@ solidcraft-cam-post = { path = "crates/cam-post" }
 solidcraft-cam-sim = { path = "crates/cam-sim" }
 solidcraft-cam-kinematics = { path = "crates/cam-kinematics" }
 solidcraft-cam-sheet = { path = "crates/cam-sheet" }
+solidcraft-cam-fixture = { path = "crates/cam-fixture" }
 solidcraft-cam-toolpath = { path = "crates/cam-toolpath" }
 solidcraft-sketch = { path = "crates/sketch" }
 solidcraft-kernel = { path = "crates/kernel" }
