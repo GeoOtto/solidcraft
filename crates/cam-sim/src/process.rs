@@ -222,7 +222,7 @@ fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacl
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
     let frame = wcs_frame(&setup.wcs)?;
     match &setup.stock {
-        Stock::Box { min, max } => {
+        Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
             Ok(InProcessStock { dexels: DexelStock::boxed(*min, *max, cell).map_err(|e| named(e.to_string()))?, frame })
         }
