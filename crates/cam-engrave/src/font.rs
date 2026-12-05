@@ -7,7 +7,7 @@
 //! A glyph is written as strokes separated by `;`. A stroke is points `x,y` separated by spaces;
 //! `(cx,cy,r,a0,a1)` adds the points of an arc about `(cx, cy)` of radius `r` from `a0` to `a1`
 //! degrees (counter-clockwise when `a1 > a0`), joined to the stroke's points before and after it.
-//! A stroke of one point is a plunge in place (a dot).
+//! A stroke of one point is a plunge in place (a dot), right for a V-bit engraver.
 //!
 //! Lowercase letters are drawn as small capitals.
 

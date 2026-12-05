@@ -3,16 +3,24 @@
 //! An [`Engrave`] operation cuts text into a flat face. Its toolpath is one
 //! [`MoveKind::TextEngrave`] move, which a post turns into the control's own engraving cycle where
 //! there is one (Haas NGC: G47, which cuts the text in the control's own font, counts serial
-//! numbers and writes the date), and otherwise into the plain moves the move carries in
+//! numbers), and otherwise into the plain moves the move carries in
 //! `strokes`: the same text in SolidCraft's single-line font ([`font`]).
 //!
-//! What a Haas G47 line takes, and so what this crate checks, comes from Haas's mill programming
-//! documentation: text, serial number (P1, one `#` per digit) and date and time (P2); X and Y the
-//! start of the text, I the angle (-360 to 360 degrees), J the letter height (at least 0.001 in),
-//! Z the depth, R the return plane, F the feed and E the plunge feed. The characters allowed are
-//! the ones a G47 comment takes, less the ones a program line cannot carry. The rules match the
-//! shop's own Fusion add-in (Engrave Text (G47), in the ProShop project), written from the same
-//! Haas pages.
+//! What a Haas G47 line takes, and so what this crate checks, is from Haas's mill programming
+//! documentation, G-code reference "G47 Text Engraving (Group 00)" (haascnc.com, Service, Codes
+//! and Settings, mill G47; read from the copy in Haas's Mill Operator's Manual, G-codes chapter):
+//! - P0 engraves the text of the comment on the same line as written; P1 a serial number that
+//!   counts up one each part, its digit count set by one `#` per digit in the comment, the next
+//!   number kept in macro variable #599;
+//! - X, Y the start of the text; I the angle of rotation, -360 to +360 degrees (default 0); J the
+//!   height of the text, in inches, at least 0.001; Z the depth of cut; R the return plane; F the
+//!   engraving feed; E the plunge feed;
+//! - the characters: letters, digits and a set of punctuation the keypad offers
+//!   ([`NATIVE_PUNCTUATION`]).
+//!
+//! Two limits are the shop's own rules, not Haas's: at most 60 characters and at most 9 serial
+//! digits (George's Fusion add-in, Engrave Text (G47), ProShop project readme, 2026-12-04). A date
+//! mode is not offered until a Haas page for it is cited.
 //!
 //! Independence (AGENTS.md ground rules): the font is drawn for SolidCraft; no other font, CAM
 //! product or posted program is used for it or for any test value.
@@ -27,11 +35,12 @@ use solidcraft_cam_model::{Engrave, EngraveContent, Move, MoveKind, Operation, O
 /// out though G47 takes them: `,` `;` `%` `\` `(` `)` `"` `'`, which end, split or escape a
 /// program line or its comment.
 pub const NATIVE_PUNCTUATION: &str = " `~!@#$^&*-_=+[]{}|:./<>?";
-/// Longest text taken, the shop's rule from its Fusion add-in.
+/// Longest text taken: the shop's rule (George's Fusion add-in, 2026-12-04), not Haas's.
 pub const MAX_TEXT_CHARS: usize = 60;
 /// Smallest letter height Haas G47 takes (J, 0.001 in), mm.
 pub const MIN_HEIGHT: f64 = 0.0254;
-/// Most digits a serial number may have (one `#` each).
+/// Most digits a serial number may have (one `#` each): the shop's rule (George's Fusion add-in,
+/// 2026-12-04), not Haas's.
 pub const MAX_SERIAL_DIGITS: u8 = 9;
 /// Largest baseline turn Haas G47 takes (I, 360 degrees), radians.
 pub const MAX_ANGLE: f64 = std::f64::consts::TAU;
@@ -86,13 +95,11 @@ pub fn check_content(content: &EngraveContent) -> Result<(), EngraveError> {
         EngraveContent::Text { text } => check_text(text),
         EngraveContent::SerialNumber { digits } if (1..=MAX_SERIAL_DIGITS).contains(digits) => Ok(()),
         EngraveContent::SerialNumber { digits } => Err(EngraveError::SerialDigits(*digits)),
-        EngraveContent::DateTime => Ok(()),
     }
 }
 
-/// The text the strokes draw. For a serial number and the date, which the control fills in as
-/// the program runs, a stand-in of the same kind: zeros ending in 1 for the serial number, and
-/// `00-00-00 00:00` for the date (an assumed length; the control's own format decides).
+/// The text the strokes draw. For a serial number, which the control counts as the program runs,
+/// a stand-in with as many digits: zeros ending in 1.
 pub fn shown_text(content: &EngraveContent) -> String {
     match content {
         EngraveContent::Text { text } => text.clone(),
@@ -100,7 +107,6 @@ pub fn shown_text(content: &EngraveContent) -> String {
             let n = usize::from((*digits).clamp(1, MAX_SERIAL_DIGITS));
             format!("{}1", "0".repeat(n - 1))
         }
-        EngraveContent::DateTime => "00-00-00 00:00".to_string(),
     }
 }
 
@@ -152,7 +158,8 @@ fn finite(name: &'static str, value: f64) -> Result<(), EngraveError> {
 /// The moves for `e`, cut at `feed` and entered at `plunge_feed` (mm/min): a rapid to the start
 /// at the retract plane, then one [`MoveKind::TextEngrave`] whose `to` is the start on the face.
 /// Its `strokes` go stroke by stroke: rapid over the stroke's start at the retract plane, feed
-/// down to the depth, follow the stroke, rapid back up.
+/// down to the depth, follow the stroke, rapid back up. A dot (`.`, `!`, `:`) is a stroke of one
+/// point: a feed straight down and a rapid back up, which is what a V-bit engraver needs.
 pub fn engrave(e: &Engrave, feed: f64, plunge_feed: f64) -> Result<Vec<Move>, EngraveError> {
     check_content(&e.content)?;
     finite("the start X", e.start[0])?;

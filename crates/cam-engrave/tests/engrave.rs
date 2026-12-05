@@ -155,10 +155,11 @@ fn every_cut_is_at_depth_inside_the_box() {
 }
 
 #[test]
-fn serial_number_and_date_carry_stand_in_strokes() {
+fn a_serial_number_carries_stand_in_strokes() {
     assert_eq!(engrave::shown_text(&EngraveContent::SerialNumber { digits: 4 }), "0001");
-    assert_eq!(engrave::shown_text(&EngraveContent::DateTime), "00-00-00 00:00");
-    for content in [EngraveContent::SerialNumber { digits: 4 }, EngraveContent::DateTime] {
+    assert_eq!(engrave::shown_text(&EngraveContent::SerialNumber { digits: 1 }), "1");
+    {
+        let content = EngraveContent::SerialNumber { digits: 4 };
         let moves = engrave::engrave(&job(content.clone()), 400.0, 250.0).unwrap_or_default();
         let Some(MoveKind::TextEngrave { content: c, strokes, .. }) = moves.get(1).map(|m| &m.kind) else { panic!("no engraving") };
         assert_eq!(c, &content);
