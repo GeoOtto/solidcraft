@@ -1,0 +1,858 @@
+//! Simulation tests. Every expected value is derived by hand from the geometry in the test (the
+//! derivation is in the comment beside it); none comes from another CAM product.
+
+use std::f64::consts::PI;
+
+use solidcraft_cam_model::{
+    Axis, AxisKind, Coolant, DrillCycle, EngraveContent, Holder, HolderSegment, Machine, Move, MoveKind, RotaryLimits, Tool, ToolKind, Toolpath,
+};
+use solidcraft_math::{Loop2, Region2, Seg2, Vec2, Vec3};
+
+use crate::*;
+
+fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick: f64, shaft: f64) -> Tool {
+    Tool {
+        id: "t".into(),
+        number: 1,
+        length_offset: 1,
+        diameter_offset: 1,
+        kind,
+        description: String::new(),
+        vendor: None,
+        product_id: None,
+        diameter,
+        corner_radius: corner,
+        tip_angle: None,
+        flute_length: flute,
+        shoulder_length: flute,
+        body_length: stick,
+        overall_length: stick + 20.0,
+        shaft_diameter: shaft,
+        neck_diameter: None,
+        taper_angle: None,
+        flutes: 3,
+        thread_pitch: None,
+        material: None,
+        coolant: Coolant::Flood,
+        holder: None,
+        manual_tool_change: false,
+        presets: Vec::new(),
+        extra: Default::default(),
+    }
+}
+
+fn flat(d: f64) -> Tool {
+    tool(ToolKind::FlatEndMill, d, 0.0, 20.0, 30.0, d)
+}
+
+const Z: [f64; 3] = [0.0, 0.0, 1.0];
+
+fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
+    Move { kind, to, axis: Z, feed }
+}
+fn rapid(to: [f64; 3]) -> Move {
+    mv(MoveKind::Rapid, to, 0.0)
+}
+fn line(to: [f64; 3]) -> Move {
+    mv(MoveKind::Linear, to, 1000.0)
+}
+fn path(moves: Vec<Move>) -> Toolpath {
+    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves }
+}
+
+fn near(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+fn iv(c: &Cutter, tip: [f64; 3], axis: [f64; 3], x: f64, y: f64, part: ToolPart) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    c.line_intervals(Vec3::new(tip[0], tip[1], tip[2]), Vec3::new(axis[0], axis[1], axis[2]), Vec3::new(x, y, 0.0), Vec3::Z, |k| k == part, &mut out);
+    out
+}
+
+// ---- The tool solid ----
+
+#[test]
+fn a_flat_end_mill_is_a_cylinder_of_flutes_under_its_shank() {
+    let c = Cutter::from_tool(&flat(10.0)).unwrap();
+    // Inside the radius: flutes from the tip to 20, shank from 20 to the stick-out of 30.
+    assert_eq!(iv(&c, [0.0, 0.0, 0.0], Z, 3.0, 0.0, ToolPart::Flutes), vec![(0.0, 20.0)]);
+    assert_eq!(iv(&c, [0.0, 0.0, 0.0], Z, 3.0, 0.0, ToolPart::Shank), vec![(20.0, 30.0)]);
+    assert!(iv(&c, [0.0, 0.0, 0.0], Z, 6.0, 0.0, ToolPart::Flutes).is_empty());
+}
+
+#[test]
+fn tip_shapes_reach_down_to_their_profiles() {
+    // Ball of radius 5: at 3 from the axis the surface is 5 − √(25 − 9) = 1 above the tip.
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0)).unwrap();
+    let got = iv(&ball, [0.0; 3], Z, 3.0, 0.0, ToolPart::Flutes);
+    assert!(near(got[0].0, 1.0, 1e-12), "{got:?}");
+    assert!(near(ball.flute_bottom(3.0).unwrap(), 1.0, 1e-12));
+    // 90° chamfer mill: at 2 from the axis the cone is 2 / tan 45° = 2 up.
+    let chamfer = Cutter::from_tool(&tool(ToolKind::ChamferMill, 10.0, 0.0, 20.0, 30.0, 10.0)).unwrap();
+    assert!(near(iv(&chamfer, [0.0; 3], Z, 2.0, 0.0, ToolPart::Flutes)[0].0, 2.0, 1e-12));
+    // 118° drill (the default): 2 / tan 59°.
+    let drill = Cutter::from_tool(&tool(ToolKind::Drill, 10.0, 0.0, 40.0, 50.0, 10.0)).unwrap();
+    assert!(near(iv(&drill, [0.0; 3], Z, 2.0, 0.0, ToolPart::Flutes)[0].0, 2.0 / 59f64.to_radians().tan(), 1e-12));
+    // Bull nose 10 × r2: corner centre 3 from the axis, 2 up; at 4 from the axis the torus is
+    // 2 − √(4 − 1) up, kept within the corner sag.
+    let bull = Cutter::from_tool(&tool(ToolKind::BullNoseEndMill, 10.0, 2.0, 20.0, 30.0, 10.0)).unwrap();
+    let got = iv(&bull, [0.0; 3], Z, 4.0, 0.0, ToolPart::Flutes);
+    let low = got.iter().map(|g| g.0).fold(f64::INFINITY, f64::min);
+    assert!(near(low, 2.0 - 3f64.sqrt(), 2.0 * cutter::CORNER_SAG), "{low}");
+    assert!(bull.flutes_widen() && ball.flutes_widen() && drill.flutes_widen());
+}
+
+#[test]
+fn a_tilted_tool_is_cut_by_a_vertical_line_through_its_side() {
+    // Axis along +X, radius 5: the line x = 10, y = 3 meets the cylinder at z = ±√(25 − 9) = ±4.
+    let c = Cutter::from_tool(&flat(10.0)).unwrap();
+    let got = iv(&c, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 10.0, 3.0, ToolPart::Flutes);
+    assert_eq!(got.len(), 1);
+    assert!(near(got[0].0, -4.0, 1e-12) && near(got[0].1, 4.0, 1e-12), "{got:?}");
+    // A ball tilted 45°: its sphere's centre is 5 along the axis; the line through that centre
+    // meets the sphere 5 below it.
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0)).unwrap();
+    let a = [0.5f64.sqrt(), 0.0, 0.5f64.sqrt()];
+    let cx = 5.0 * a[0];
+    let got = iv(&ball, [0.0; 3], a, cx, 0.0, ToolPart::Flutes);
+    let low = got.iter().map(|g| g.0).fold(f64::INFINITY, f64::min);
+    assert!(near(low, 5.0 * a[2] - 5.0, 1e-9), "{got:?}");
+}
+
+#[test]
+fn a_holder_stacks_up_from_the_stick_out() {
+    let mut t = flat(10.0);
+    t.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 10.0, lower_diameter: 30.0, upper_diameter: 40.0 }],
+    });
+    let c = Cutter::from_tool(&t).unwrap();
+    // At 12 from the axis the holder's cone (radius 15 → 20 over 30 → 40) is inside, the shank not.
+    assert_eq!(iv(&c, [0.0; 3], Z, 12.0, 0.0, ToolPart::Holder), vec![(30.0, 40.0)]);
+    assert!(near(c.length(), 40.0, 0.0));
+    // At 17.5 from the axis the cone starts halfway up.
+    assert!(near(iv(&c, [0.0; 3], Z, 17.5, 0.0, ToolPart::Holder)[0].0, 35.0, 1e-12));
+}
+
+#[test]
+fn tools_that_cannot_be_simulated_are_refused() {
+    assert!(Cutter::from_tool(&tool(ToolKind::Probe, 6.0, 0.0, 10.0, 20.0, 6.0)).is_err());
+    assert!(Cutter::from_tool(&flat(f64::NAN)).is_err());
+    assert!(Cutter::from_tool(&flat(-1.0)).is_err());
+    assert!(Cutter::from_tool(&tool(ToolKind::FlatEndMill, 10.0, 0.0, 0.0, 30.0, 10.0)).is_err());
+    let mut tapered = flat(10.0);
+    tapered.taper_angle = Some(0.05);
+    assert!(Cutter::from_tool(&tapered).is_err());
+    tapered.taper_angle = Some(f64::NAN);
+    assert!(Cutter::from_tool(&tapered).is_err());
+    tapered.taper_angle = Some(0.0);
+    assert!(Cutter::from_tool(&tapered).is_ok());
+    let mut t = flat(10.0);
+    t.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: f64::INFINITY, lower_diameter: 30.0, upper_diameter: 40.0 }],
+    });
+    assert!(Cutter::from_tool(&t).is_err());
+}
+
+// ---- Motion ----
+
+#[test]
+fn arcs_follow_their_direction_and_cycles_go_down_and_back() {
+    let quarter = |ccw| path(vec![rapid([10.0, 0.0, 0.0]), mv(MoveKind::Arc { center: [0.0; 3], normal: Z, ccw }, [0.0, 10.0, 0.0], 500.0)]);
+    let ccw = motion::spans(&quarter(true), None, 0.001).unwrap();
+    assert!(ccw.iter().all(|s| s.to.x >= -1e-9 && s.to.y >= -1e-9 && near((s.to.x * s.to.x + s.to.y * s.to.y).sqrt(), 10.0, 1e-9)));
+    // Clockwise from +X to +Y goes the long way, through −Y and −X.
+    let cw = motion::spans(&quarter(false), None, 0.001).unwrap();
+    assert!(cw.iter().any(|s| s.to.x < -9.0) && cw.iter().any(|s| s.to.y < -9.0));
+    let drill = path(vec![
+        rapid([0.0, 0.0, 50.0]),
+        mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 2.0 }, [5.0, 0.0, 0.0], 100.0),
+    ]);
+    let s = motion::spans(&drill, None, 0.01).unwrap();
+    // Across at Z50, down to the R plane at Z2, feed to −10, back to Z2.
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0]]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true]);
+}
+
+/// Engraved text runs as its strokes: from Z 10 over (1, 0) at R 2, down 2.5 at 100, along 6 at
+/// 400, up, then on to (5, 6, 2). At a 6000 mm/min rapid rate the rapids take their longest axis:
+/// 8 + 2.5 + 4 = 14.5 mm, 0.145 s; the feeds 2.5 / 100 + 6 / 400 minutes, 2.4 s.
+#[test]
+fn engraved_text_runs_as_its_strokes() {
+    let text = |strokes: Vec<Move>| {
+        mv(
+            MoveKind::TextEngrave {
+                content: EngraveContent::Text { text: "I".into() },
+                height: 6.0,
+                angle: 0.0,
+                depth: 0.5,
+                retract: 2.0,
+                plunge_feed: 100.0,
+                sharp_corners: true,
+                strokes,
+            },
+            [0.0, 0.0, 0.0],
+            400.0,
+        )
+    };
+    let strokes = vec![
+        rapid([1.0, 0.0, 2.0]),
+        mv(MoveKind::Linear, [1.0, 0.0, -0.5], 100.0),
+        mv(MoveKind::Linear, [1.0, 6.0, -0.5], 400.0),
+        rapid([1.0, 6.0, 2.0]),
+    ];
+    let p = path(vec![rapid([0.0, 0.0, 10.0]), text(strokes), rapid([5.0, 6.0, 2.0])]);
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    assert_eq!(ends, vec![[1.0, 0.0, 2.0], [1.0, 0.0, -0.5], [1.0, 6.0, -0.5], [1.0, 6.0, 2.0], [5.0, 6.0, 2.0]]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, false, true, true]);
+    assert_eq!((s[1].feed, s[2].feed), (100.0, 400.0));
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.feed_length, 8.5, 1e-12) && near(t.feed_s, 2.4, 1e-12), "{t:?}");
+    assert!(near(t.rapid_s, 0.145, 1e-12), "{t:?}");
+    // Strokes hold only rapids and lines.
+    let arc = mv(MoveKind::Arc { center: [0.0; 3], normal: Z, ccw: true }, [0.0, 1.0, 0.0], 100.0);
+    let bad = path(vec![rapid([1.0, 0.0, 0.0]), text(vec![rapid([1.0, 0.0, 0.0]), arc])]);
+    assert!(motion::spans(&bad, None, 0.01).is_err());
+    assert!(cycle_time(&bad, 6000.0, None).is_err());
+}
+
+#[test]
+fn bad_moves_are_refused() {
+    let nan = path(vec![rapid([0.0; 3]), line([f64::NAN, 0.0, 0.0])]);
+    assert!(motion::spans(&nan, None, 0.01).is_err());
+    let mut zero_axis = path(vec![rapid([0.0; 3]), line([1.0, 0.0, 0.0])]);
+    zero_axis.moves[1].axis = [0.0; 3];
+    assert!(motion::spans(&zero_axis, None, 0.01).is_err());
+    let off_circle = path(vec![rapid([10.0, 0.0, 0.0]), mv(MoveKind::Arc { center: [0.0; 3], normal: Z, ccw: true }, [0.0, 20.0, 0.0], 500.0)]);
+    assert!(motion::spans(&off_circle, None, 0.01).is_err());
+    assert!(motion::spans(&off_circle, None, 0.0).is_err());
+    // A cycle's R plane is an absolute Z: below the hole top, or on an axis that never rises to
+    // it, is refused.
+    let cycle = |retract: f64, axis: [f64; 3]| {
+        let mut m = mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 5.0, retract }, [0.0, 0.0, 10.0], 100.0);
+        m.axis = axis;
+        path(vec![rapid([0.0, 0.0, 50.0]), m])
+    };
+    assert!(motion::spans(&cycle(5.0, Z), None, 0.01).is_err());
+    assert!(motion::spans(&cycle(12.0, [1.0, 0.0, 0.0]), None, 0.01).is_err());
+    // Tilted 3-4-5: the R plane 4 above the hole top is 5 along the axis, at (3, 0, 14).
+    let s = motion::spans(&cycle(14.0, [0.6, 0.0, 0.8]), None, 0.01).unwrap();
+    let r = s[1].to;
+    assert!(near(r.x, 3.0, 1e-12) && near(r.y, 0.0, 1e-12) && near(r.z, 14.0, 1e-12), "{r:?}");
+}
+
+// ---- Stock removal ----
+
+fn block() -> DexelStock {
+    // 100 × 40 × 20 at 0.5: 200 × 80 columns, centres from 0.25.
+    DexelStock::boxed([0.0, 0.0, 0.0], [100.0, 40.0, 20.0], 0.5).unwrap()
+}
+
+#[test]
+fn a_flat_slot_removes_its_box() {
+    let mut s = block();
+    let before = s.volume();
+    assert!(near(before, 100.0 * 40.0 * 20.0, 1e-6));
+    // A 10 mm slot 5 deep across the whole block: the columns with |y − 20| ≤ 5 are 20 rows
+    // (y = 15.25 … 24.75), so the grid's slot is exactly 10 wide: 100 × 10 × 5.
+    let r = simulate(&path(vec![rapid([-10.0, 20.0, 15.0]), line([110.0, 20.0, 15.0])]), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    assert!(near(r.removed_volume, 5000.0, 1e-6), "{}", r.removed_volume);
+    assert!(near(before - s.volume(), 5000.0, 1e-6));
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // The floor is at 15 under the slot, the top untouched beside it.
+    assert_eq!(s.column(100, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(100, 5), &[(0.0, 20.0)]);
+}
+
+#[test]
+fn a_ball_slot_removes_a_half_cylinder() {
+    let mut s = block();
+    // A ball of radius 5 with its tip at 15 cuts a half cylinder of radius 5: π·25/2 × 100. Per
+    // column the depth is exact; the grid's 0.5 rows sample the half disc, to well under 1%.
+    let r = simulate(
+        &path(vec![rapid([-10.0, 20.0, 15.0]), line([110.0, 20.0, 15.0])]),
+        &tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0),
+        &mut s,
+        &SimOptions::default(),
+    )
+    .unwrap();
+    let exact = PI * 25.0 / 2.0 * 100.0;
+    assert!((r.removed_volume - exact).abs() / exact < 0.01, "{} vs {exact}", r.removed_volume);
+    // Under the path's centre line the floor is the tip.
+    assert!(near(s.column(100, 39)[0].1, 15.0 + 5.0 - (25.0f64 - 0.0625).sqrt(), 1e-9));
+}
+
+#[test]
+fn a_ramp_is_swept_exactly() {
+    let mut s = block();
+    // A flat 10 mm ramps from Z20 at x = −10 to Z10 at x = 110. The column at (50.25, 20.25) is
+    // 0.25 off the path, so it is last under the tool when the centre is at
+    // x = 50.25 + √(25 − 0.0625), where z = 20 − 10 · (x + 10) / 120.
+    simulate(&path(vec![rapid([-10.0, 20.0, 20.0]), line([110.0, 20.0, 10.0])]), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let floor = s.column(100, 40)[0].1;
+    let x = 50.25 + (25.0f64 - 0.0625).sqrt();
+    assert!(near(floor, 20.0 - 10.0 * (x + 10.0) / 120.0, 1e-9), "{floor}");
+}
+
+#[test]
+fn a_horizontal_tool_cuts_its_cylinder_out_of_the_side() {
+    let mut s = block();
+    // A flat 10 mm lying along +X with its tip at x = 0, axis at y = 20, z = 15: it holds a
+    // cylinder of radius 5 from x = 0 to 20, all inside the block: π·25·20.
+    let removed = s.cut_pose(&Cutter::from_tool(&flat(10.0)).unwrap(), Vec3::new(0.0, 20.0, 15.0), Vec3::X);
+    let exact = PI * 25.0 * 20.0;
+    assert!((removed - exact).abs() / exact < 0.01, "{removed} vs {exact}");
+}
+
+#[test]
+fn a_drill_cycle_removes_a_hole_with_a_cone_bottom() {
+    let mut s = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.1).unwrap();
+    // A 118° drill of radius 5 to 10 deep: a cylinder down to where the cone starts,
+    // 10 − 5 / tan 59°, plus the cone, π·25·(10 − h) + π·25·h / 3.
+    let drill = tool(ToolKind::Drill, 10.0, 0.0, 40.0, 50.0, 10.0);
+    let p = path(vec![
+        rapid([20.0, 20.0, 40.0]),
+        mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 3.0 }, depth: 10.0, retract: 22.0 }, [20.0, 20.0, 20.0], 200.0),
+    ]);
+    let r = simulate(&p, &drill, &mut s, &SimOptions::default()).unwrap();
+    let h = 5.0 / 59f64.to_radians().tan();
+    let exact = PI * 25.0 * (10.0 - h) + PI * 25.0 * h / 3.0;
+    assert!((r.removed_volume - exact).abs() / exact < 0.01, "{} vs {exact}", r.removed_volume);
+    assert!(r.events.is_empty(), "{:?}", r.events);
+}
+
+#[test]
+fn stock_that_cannot_be_modelled_is_refused() {
+    assert!(DexelStock::boxed([0.0; 3], [1.0e6, 1.0e6, 1.0], 0.01).is_err());
+    assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 0.0], 0.5).is_err());
+    assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 10.0], f64::NAN).is_err());
+    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into() }, 0.5).is_err());
+    // A cylinder of radius 10 at 0.1: the columns inside the circle make up π·100 within 1%.
+    let c = DexelStock::cylinder([0.0, 0.0, 0.0], 10.0, 0.0, 1.0, 0.1).unwrap();
+    assert!((c.volume() - PI * 100.0).abs() / (PI * 100.0) < 0.01, "{}", c.volume());
+}
+
+// ---- Collisions with the stock ----
+
+#[test]
+fn a_rapid_into_material_is_reported_at_its_move() {
+    let mut s = block();
+    let r = simulate(&path(vec![rapid([50.0, 20.0, 30.0]), rapid([50.0, 20.0, 10.0])]), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let e = r.first(|k| matches!(k, EventKind::RapidIntoStock { part: ToolPart::Flutes })).unwrap();
+    assert_eq!(e.move_index, 1);
+    // The tip ends 10 into the 20-high block.
+    assert!(near(e.depth, 10.0, 1e-9), "{}", e.depth);
+    // A rapid stops nothing being cut.
+    assert!(near(r.removed_volume, 0.0, 0.0));
+}
+
+#[test]
+fn a_shank_wider_than_the_flutes_or_a_holder_in_material_collides() {
+    // 6 mm flutes 10 long on a 10 mm shank, plunged 15 deep: the shank is 5 into the material.
+    let mut s = block();
+    let necked = tool(ToolKind::FlatEndMill, 6.0, 0.0, 10.0, 30.0, 10.0);
+    let r = simulate(&path(vec![rapid([50.0, 20.0, 30.0]), line([50.0, 20.0, 5.0])]), &necked, &mut s, &SimOptions::default()).unwrap();
+    let e = r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).unwrap();
+    assert_eq!(e.move_index, 1);
+    assert!(near(e.depth, 5.0, 1e-9), "{}", e.depth);
+    // A holder 25 above the tip, plunged to −10 in a block 20 high: 5 of holder in material.
+    let mut s = block();
+    let mut held = tool(ToolKind::FlatEndMill, 10.0, 0.0, 25.0, 25.0, 10.0);
+    held.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }],
+    });
+    let r = simulate(&path(vec![rapid([50.0, 20.0, 40.0]), line([50.0, 20.0, -10.0])]), &held, &mut s, &SimOptions::default()).unwrap();
+    let e = r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Holder })).unwrap();
+    assert!(near(e.depth, 5.0, 1e-9), "{}", e.depth);
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_none());
+}
+
+// ---- The part and fixtures ----
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
+    let p = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)];
+    Loop2 { segs: (0..4).map(|i| Seg2::Line { a: p[i], b: p[(i + 1) % 4] }).collect() }
+}
+
+fn part_block() -> Prism {
+    Prism::new(&Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] }, 0.0, 20.0).unwrap()
+}
+
+#[test]
+fn a_prism_measures_lines_arcs_and_holes_exactly() {
+    let boss = Prism::new(&Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 10.0), holes: vec![] }, 0.0, 5.0).unwrap();
+    assert!(near(boss.signed_distance(Vec3::new(0.0, 0.0, 2.5)).unwrap(), -2.5, 1e-12));
+    assert!(near(boss.signed_distance(Vec3::new(15.0, 0.0, 2.5)).unwrap(), 5.0, 1e-12));
+    assert!(near(boss.signed_distance(Vec3::new(0.0, 9.0, 4.0)).unwrap(), -1.0, 1e-12));
+    // A plate with a round hole of radius 5: the hole's centre is 5 outside the material.
+    let plate =
+        Prism::new(&Region2 { outer: rect(-20.0, -20.0, 20.0, 20.0), holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), 5.0)] }, 0.0, 10.0).unwrap();
+    assert!(near(plate.signed_distance(Vec3::new(0.0, 0.0, 5.0)).unwrap(), 5.0, 1e-12));
+    assert!(near(plate.signed_distance(Vec3::new(8.0, 0.0, 5.0)).unwrap(), -3.0, 1e-12));
+    // Above a corner: √(3² + 4²) off the box's edge.
+    assert!(near(plate.signed_distance(Vec3::new(23.0, 0.0, 14.0)).unwrap(), 5.0, 1e-12));
+    let cubic = Region2 {
+        outer: Loop2 {
+            segs: vec![Seg2::Cubic { p0: Vec2::new(0.0, 0.0), p1: Vec2::new(1.0, 1.0), p2: Vec2::new(2.0, 1.0), p3: Vec2::new(0.0, 0.0) }],
+        },
+        holes: vec![],
+    };
+    assert!(Prism::new(&cubic, 0.0, 1.0).is_err());
+}
+
+fn wall_pass(y: f64) -> Toolpath {
+    // A flat 10 mm along the block's y = 0 wall at Z10, from x = −10 to 60.
+    path(vec![rapid([-10.0, y, 30.0]), rapid([-10.0, y, 10.0]), line([60.0, y, 10.0]), rapid([60.0, y, 30.0])])
+}
+
+#[test]
+fn a_finish_pass_on_the_wall_is_clear_and_reaches_it() {
+    let opts = PartCheckOptions::default();
+    // The tool's centre 5 from the wall: the flutes touch it.
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let c = r.min_clearance[2].unwrap();
+    assert!((0.0..=opts.resolution).contains(&c), "{c}");
+    // 0.3 away from the wall.
+    let r = check_part(&wall_pass(-5.3), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    let c = r.min_clearance[2].unwrap();
+    assert!((0.3 - 1e-9..=0.3 + opts.resolution).contains(&c), "{c}");
+}
+
+#[test]
+fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
+    let opts = PartCheckOptions::default();
+    let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    let e = r.first_gouge().unwrap();
+    assert_eq!(e.move_index, 2);
+    assert!((0.1 - opts.resolution..=0.1).contains(&e.depth), "{}", e.depth);
+    // With 0.2 to leave, a pass 5 from the wall is 0.2 too close, and one 5.2 away is right.
+    let leave = PartCheckOptions { radial_stock_to_leave: 0.2, ..PartCheckOptions::default() };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
+    assert!((0.2 - leave.resolution..=0.2).contains(&r.first_gouge().unwrap().depth));
+    let r = check_part(&wall_pass(-5.2), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
+}
+
+#[test]
+fn a_rapid_through_the_part_and_a_tool_in_a_fixture_collide() {
+    // Rapid across the block at Z10.
+    let p = path(vec![rapid([-10.0, 15.0, 10.0]), rapid([60.0, 15.0, 10.0])]);
+    let r = check_part(&p, &flat(10.0), Some(&part_block()), None, &PartCheckOptions::default()).unwrap();
+    assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Flutes }));
+    assert!(r.first_gouge().is_none());
+    // A vise jaw beside the wall at y < −12, x 0..50, z 0..40; the shank of a 10 mm at y = −5
+    // is 2 short of it, a 20 mm tool's 3 into it.
+    let jaw = BoxSolid { min: Vec3::new(0.0, -40.0, 0.0), max: Vec3::new(50.0, -12.0, 40.0) };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), None, Some(&jaw), &PartCheckOptions::default()).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let fat = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 20.0);
+    let r = check_part(&wall_pass(-5.0), &fat, None, Some(&jaw), &PartCheckOptions::default()).unwrap();
+    let e = r.events.iter().find(|e| e.kind == EventKind::FixtureCollision { part: ToolPart::Shank }).unwrap();
+    assert!((3.0 - 0.05..=3.0).contains(&e.depth), "{}", e.depth);
+}
+
+#[test]
+fn a_ball_on_a_tilted_axis_measures_its_clearance() {
+    // A ball of radius 5 whose centre sits 7 above a table at z = 0: tilted or not, 2 clear.
+    let ball = tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0);
+    let a = [0.6, 0.0, 0.8];
+    let tip = [0.0 - 5.0 * a[0], 0.0, 7.0 - 5.0 * a[2]];
+    let mut m = line([tip[0] + 10.0, tip[1], tip[2]]);
+    m.axis = a;
+    let mut start = rapid(tip);
+    start.axis = a;
+    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-100.0, -100.0, -10.0), Vec3::new(100.0, 100.0, 0.0)) };
+    let r = check_part(&path(vec![start, m]), &ball, Some(&table), None, &PartCheckOptions::default()).unwrap();
+    let c = r.min_clearance[1].unwrap();
+    assert!((2.0..=2.05).contains(&c), "{c}");
+}
+
+// ---- Travel ----
+
+fn three_axis_machine() -> Machine {
+    let lin = |address, direction: [f64; 3], min, max| Axis {
+        address,
+        kind: AxisKind::Linear,
+        direction,
+        pivot: [0.0; 3],
+        limits: RotaryLimits { min: Some(min), max: Some(max) },
+        model: None,
+    };
+    Machine {
+        id: "m".into(),
+        name: "test mill".into(),
+        post: "haas-ngc".into(),
+        head_axes: vec![lin('X', [1.0, 0.0, 0.0], -760.0, 0.0), lin('Y', [0.0, 1.0, 0.0], -400.0, 0.0), lin('Z', [0.0, 0.0, 1.0], -500.0, 0.0)],
+        table_axes: vec![],
+        max_spindle_rpm: 12000.0,
+        max_feed: 16000.0,
+        rapid_feed: 25000.0,
+        tool_change_position: None,
+        tcpc: false,
+        dynamic_work_offset: false,
+        models: vec![],
+        pivot_measured: false,
+    }
+}
+
+#[test]
+fn a_pose_past_an_axis_end_is_out_of_travel() {
+    let k = ThreeAxis { work_offset: [-400.0, -200.0, -450.0], tool_length: 100.0 };
+    let p = path(vec![rapid([0.0, 0.0, 100.0]), line([500.0, 0.0, 100.0])]);
+    let poses = motion::poses(&p, None, 1.0, 0.01, 0.0).unwrap();
+    let report = check_travel(&three_axis_machine(), &k, &poses).unwrap();
+    // Three linear axes have no pivots, so the check is not nominal.
+    assert!(!report.nominal);
+    let ev = report.events;
+    // Machine X = −400 + 500 = 100, 100 past the X end at 0; machine Z = −450 + 100 + 100 = −250
+    // is inside.
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0].kind, EventKind::OutOfTravel { axis: 'X', value: 100.0 });
+    assert!(near(ev[0].depth, 100.0, 1e-9));
+    // A tilted axis is beyond a three-axis machine.
+    let mut tilted = p.clone();
+    tilted.moves[1].axis = [0.6, 0.0, 0.8];
+    let ev = check_travel(&three_axis_machine(), &k, &motion::poses(&tilted, None, 1.0, 0.01, 0.0).unwrap()).unwrap().events;
+    assert!(ev.iter().any(|e| e.kind == EventKind::Unreachable));
+}
+
+// ---- Cycle time ----
+
+#[test]
+fn cycle_time_adds_feeds_rapids_arcs_and_cycles() {
+    // Rapid (0,0,0) → (100,50,0) at 10 000: X is slowest, 100 / 10 000 min = 0.6 s.
+    let t = cycle_time(&path(vec![rapid([0.0; 3]), rapid([100.0, 50.0, 0.0])]), 10000.0, None).unwrap();
+    assert!(near(t.rapid_s, 0.6, 1e-12));
+    // 100 at 1000 mm/min = 6 s; a quarter circle of radius 10 at 1000: 5π mm, 0.3π s.
+    let t = cycle_time(
+        &path(vec![
+            rapid([0.0; 3]),
+            line([100.0, 0.0, 0.0]),
+            mv(MoveKind::Arc { center: [100.0, 10.0, 0.0], normal: Z, ccw: true }, [110.0, 10.0, 0.0], 1000.0),
+        ]),
+        10000.0,
+        None,
+    )
+    .unwrap();
+    assert!(near(t.feed_s, 6.0 + 0.3 * PI, 1e-9), "{}", t.feed_s);
+    // A full helical turn of radius 10 climbing 2: √((20π)² + 4) long.
+    let t = cycle_time(
+        &path(vec![rapid([10.0, 0.0, 0.0]), mv(MoveKind::Arc { center: [0.0; 3], normal: Z, ccw: true }, [10.0, 0.0, 2.0], 600.0)]),
+        10000.0,
+        None,
+    )
+    .unwrap();
+    assert!(near(t.feed_length, ((20.0 * PI).powi(2) + 4.0).sqrt(), 1e-9));
+    // G83 to 10 deep in pecks of 3 from R 2: 12 at feed 100 (7.2 s); out and back after pecks 1-3,
+    // 2·(2+3) + 2·(2+6) + 2·(2+9) = 48, and 12 out at the end: 60 at 6000 = 0.6 s; 1 s dwell for
+    // none.
+    let peck =
+        path(vec![rapid([0.0, 0.0, 2.0]), mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 3.0 }, depth: 10.0, retract: 2.0 }, [0.0; 3], 100.0)]);
+    let t = cycle_time(&peck, 6000.0, None).unwrap();
+    assert!(near(t.feed_s, 7.2, 1e-9) && near(t.rapid_s, 0.6, 1e-9) && near(t.dwell_s, 0.0, 0.0), "{t:?}");
+    assert!(near(t.total_s(), 7.8, 1e-9));
+}
+
+#[test]
+fn cycle_time_refuses_what_it_cannot_time() {
+    assert!(cycle_time(&path(vec![rapid([0.0; 3]), mv(MoveKind::Linear, [1.0, 0.0, 0.0], 0.0)]), 1000.0, None).is_err());
+    assert!(cycle_time(&path(vec![rapid([0.0; 3])]), 0.0, None).is_err());
+    assert!(cycle_time(&path(vec![rapid([0.0; 3]), line([f64::INFINITY, 0.0, 0.0])]), 1000.0, None).is_err());
+}
+
+#[test]
+fn reports_round_trip_as_json() {
+    let mut s = block();
+    let r = simulate(&path(vec![rapid([50.0, 20.0, 30.0]), rapid([50.0, 20.0, 10.0])]), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let back: SimReport = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+    assert_eq!(back, r);
+}
+
+#[test]
+fn a_flat_bottom_on_a_floor_is_searched_all_over_and_found() {
+    // A flat 10 mm faces the block's top (z = 20) with its tip on it, then 0.03 into it.
+    let face = |z: f64| path(vec![rapid([-10.0, 15.0, 30.0]), rapid([-10.0, 15.0, z]), line([60.0, 15.0, z]), rapid([60.0, 15.0, 30.0])]);
+    let opts = PartCheckOptions::default();
+    let r = check_part(&face(20.0), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()));
+    let r = check_part(&face(19.97), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth) && depth > opts.tolerance, "{depth}");
+    // The flat bottom on the face is measured whole, so the work is the rim's line of contact
+    // (measured 6 018 cells; 125 750 before the rim's cells were split across the line), not a
+    // search of the bottom's area at the resolution.
+    assert!(r.cells_searched < 25_000, "{} cells", r.cells_searched);
+}
+
+#[test]
+fn hostile_options_are_refused() {
+    let p = wall_pass(-5.0);
+    for bad in [
+        PartCheckOptions { tolerance: f64::NAN, ..PartCheckOptions::default() },
+        PartCheckOptions { resolution: 0.0, ..PartCheckOptions::default() },
+        PartCheckOptions { pose_step: -1.0, ..PartCheckOptions::default() },
+        PartCheckOptions { radial_stock_to_leave: -50.0, ..PartCheckOptions::default() },
+    ] {
+        assert!(check_part(&p, &flat(10.0), Some(&part_block()), None, &bad).is_err());
+    }
+    let mut s = block();
+    assert!(simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: f64::INFINITY, ..SimOptions::default() }).is_err());
+    // A step so fine the work would be unbounded is refused, not run.
+    assert!(matches!(
+        simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: 1e-12, ..SimOptions::default() }),
+        Err(SimError::TooMuchWork(_))
+    ));
+}
+
+#[test]
+fn solids_answer_a_flat_disc_exactly_or_not_at_all() {
+    let b = BoxSolid { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 10.0) };
+    let up = Vec3::Z;
+    let at = |o: &dyn Obstacle, c: [f64; 3], n: Vec3, r: f64| o.min_over_disc(Vec3::new(c[0], c[1], c[2]), n, r).map(|v| v.unwrap());
+    // 2 above the top, over it: 2. Beside it, 5 out and 2 up, radius 3: √(2² + 2²).
+    assert_eq!(at(&b, [5.0, 5.0, 12.0], up, 3.0), Some(2.0));
+    assert!(near(at(&b, [15.0, 5.0, 12.0], up, 3.0).unwrap(), 8f64.sqrt(), 1e-12));
+    // 2 into the top with the centre 5 in from every side: −2. With the centre 1 outside the
+    // side, the rim reaches 2 in, as deep as the plane: −2 again. Grazing the side by 1 from
+    // outside, no point is 2 deep, and the answer is not exact, so none.
+    assert_eq!(at(&b, [5.0, 5.0, 8.0], up, 3.0), Some(-2.0));
+    assert_eq!(at(&b, [-1.0, 5.0, 8.0], up, 3.0), Some(-2.0));
+    assert_eq!(at(&b, [-2.0, 5.0, 8.0], up, 3.0), None);
+    // A tilted disc is not answered by a box.
+    assert_eq!(at(&b, [5.0, 5.0, 12.0], Vec3::new(0.6, 0.0, 0.8), 3.0), None);
+    // A half-space answers any tilt over its extent: the rim dips r·sin(tilt) = 5 · 0.6 below a
+    // centre 5 up, at (4, 0, 2), over the table. Clipped to a 1 mm box, that point is off the
+    // table (√(4² + 2²) from the box, not 2), and the answer is not exact, so none.
+    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-100.0, -100.0, -10.0), Vec3::new(100.0, 100.0, 0.0)) };
+    assert!(near(at(&table, [0.0, 0.0, 5.0], Vec3::new(0.6, 0.0, 0.8), 5.0).unwrap(), 2.0, 1e-12));
+    let corner = HalfSpace { extent: (Vec3::new(-1.0, -1.0, -1.0), Vec3::ZERO), ..table };
+    assert_eq!(at(&corner, [0.0, 0.0, 5.0], Vec3::new(0.6, 0.0, 0.8), 5.0), None);
+    // A cylinder of radius 10, a disc of radius 3 centred 15 out at its top's height: 2.
+    let c = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 10.0 };
+    assert!(near(at(&c, [15.0, 0.0, 10.0], up, 3.0).unwrap(), 2.0, 1e-12));
+    // A union answers when every member does; a difference never does.
+    let u = Union(vec![Box::new(b), Box::new(c)]);
+    assert!(near(at(&u, [5.0, 5.0, 12.0], up, 3.0).unwrap(), 2.0, 1e-12));
+    let d = Difference(Box::new(b), Box::new(c));
+    assert_eq!(at(&d, [5.0, 5.0, 12.0], up, 3.0), None);
+    // Every exact answer agrees with the least of a dense sampling of the disc.
+    for (o, centre) in [
+        (&b as &dyn Obstacle, [15.0, 5.0, 12.0]),
+        (&b, [5.0, 5.0, 8.0]),
+        (&b, [-1.0, 5.0, 8.0]),
+        (&c, [15.0, 0.0, 10.0]),
+        (&part_block(), [25.0, 15.0, 20.0]),
+    ] {
+        let exact = at(o, centre, up, 3.0).unwrap();
+        let mut least = f64::INFINITY;
+        for i in 0..=60 {
+            for j in 0..=60 {
+                let (x, y) = (-3.0 + 0.1 * i as f64, -3.0 + 0.1 * j as f64);
+                if x * x + y * y <= 9.0 + 1e-12 {
+                    least = least.min(o.signed_distance(Vec3::new(centre[0] + x, centre[1] + y, centre[2])).unwrap());
+                }
+            }
+        }
+        assert!(exact <= least + 1e-12 && least - exact < 0.01, "{exact} vs sampled {least}");
+    }
+}
+
+#[test]
+fn a_face_mill_across_a_face_is_checked_with_bounded_work() {
+    // A 63 mm face mill across the top (z = 20) of a 200 × 100 block, then 0.03 into it.
+    let block = Prism::new(&Region2 { outer: rect(0.0, 0.0, 200.0, 100.0), holes: vec![] }, 0.0, 20.0).unwrap();
+    let mill = tool(ToolKind::FaceMill, 63.0, 0.0, 8.0, 40.0, 40.0);
+    let face = |z: f64| path(vec![rapid([-40.0, 50.0, 40.0]), rapid([-40.0, 50.0, z]), line([240.0, 50.0, z]), rapid([240.0, 50.0, 40.0])]);
+    let opts = PartCheckOptions::default();
+    let r = check_part(&face(20.0), &mill, Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()));
+    // About 1 160 poses; the flat bottom is one measurement each, and what is left is the rim's
+    // line of contact, split across it (measured 43 162 and 44 694 cells for the two passes;
+    // 3 274 282 and 3 276 258 when cells were split along their longer side). A search of the
+    // bottom's area at the resolution would be some 600 000 cells a pose, over the 400 000 a pose
+    // may open.
+    assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
+    let r = check_part(&face(19.97), &mill, Some(&block), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!(near(depth, 0.03, 1e-9), "{depth}");
+    assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
+}
+
+#[test]
+fn travel_on_a_machine_with_unmeasured_pivots_is_nominal() {
+    // A continuous C (no limits) added to the mill: its pivot is nominal until measured.
+    let mut m = three_axis_machine();
+    m.table_axes.push(Axis {
+        address: 'C',
+        kind: AxisKind::Rotary,
+        direction: [0.0, 0.0, 1.0],
+        pivot: [0.0; 3],
+        limits: RotaryLimits { min: None, max: None },
+        model: None,
+    });
+    struct WithC(ThreeAxis);
+    impl MachineKinematics for WithC {
+        fn joints(&self, tip: [f64; 3], axis: [f64; 3], previous: Option<&[f64]>) -> Result<Vec<f64>, KinematicsError> {
+            let mut j = self.0.joints(tip, axis, previous)?;
+            j.push(0.0);
+            Ok(j)
+        }
+        fn body_transforms(&self, joints: &[f64]) -> Result<Vec<RigidPose>, KinematicsError> {
+            self.0.body_transforms(joints.get(..3).unwrap_or(&[]))
+        }
+    }
+    let k = WithC(ThreeAxis { work_offset: [-400.0, -200.0, -450.0], tool_length: 100.0 });
+    let poses = motion::poses(&path(vec![rapid([0.0, 0.0, 100.0]), line([10.0, 0.0, 100.0])]), None, 1.0, 0.01, 0.0).unwrap();
+    let report = check_travel(&m, &k, &poses).unwrap();
+    assert!(report.nominal && report.events.is_empty(), "{report:?}");
+    m.pivot_measured = true;
+    assert!(!check_travel(&m, &k, &poses).unwrap().nominal);
+}
+
+// ---- 3+2 and the speed of the part check ----
+
+/// A work plane on the block's x = 50 face: its Z is +X, its X is +Y, so its Y is +Z, and a plane
+/// point (u, v, w) is (50 + w, 15 + u, 10 + v) in the WCS.
+fn side_plane() -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+    Some(([50.0, 15.0, 10.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]))
+}
+
+#[test]
+fn a_drill_cycle_in_a_tilted_work_plane_runs_along_its_axis() {
+    // In the plane: from 20 above the hole top, R plane 5 above it, 10 deep.
+    let mut p = path(vec![
+        rapid([0.0, 0.0, 20.0]),
+        mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 5.0 }, [0.0, 0.0, 0.0], 100.0),
+    ]);
+    p.work_plane = side_plane();
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    // From plane Z 20 (WCS x 70) down to 5, −10 and back to 5: WCS x 55, 40, 55, at y 15, z 10.
+    let want = [[55.0, 15.0, 10.0], [40.0, 15.0, 10.0], [55.0, 15.0, 10.0]];
+    assert_eq!(ends.len(), 3, "{ends:?}");
+    for (got, want) in ends.iter().zip(want) {
+        assert!(got.iter().zip(want).all(|(a, b)| near(*a, b, 1e-12)), "{ends:?}");
+    }
+    assert!(near(s[0].from.x, 70.0, 1e-12), "{:?}", s[0].from);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, true]);
+    assert!(s.iter().all(|s| near(s.axis_to.x, 1.0, 1e-12) && near(s.axis_from.x, 1.0, 1e-12)));
+    // Timed in the plane: fed 15 from the R plane to the bottom at 100 mm/min, 9 s; rapids 15
+    // down to the R plane and 15 back up.
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.feed_s, 9.0, 1e-12) && near(t.rapid_length, 30.0, 1e-12), "{t:?}");
+    // A flat 6 mm drilled 10 into the face: its tip's centre, 10 in from the face and 10 from the
+    // top and bottom, is the deepest point.
+    let opts = PartCheckOptions::default();
+    let r = check_part(&p, &flat(6.0), Some(&part_block()), None, &opts).unwrap();
+    let e = r.first_gouge().unwrap();
+    assert_eq!(e.move_index, 1);
+    assert!((10.0 - opts.resolution..=10.0 + 1e-9).contains(&e.depth), "{}", e.depth);
+    // A plane that is not square is refused.
+    p.work_plane = Some(([0.0; 3], [1.0, 0.0, 0.0], [0.6, 0.0, 0.8]));
+    assert!(motion::spans(&p, None, 0.01).is_err());
+}
+
+/// A 60 × 40 × 20 block less a 40 × 20 pocket 10 deep (open at the top).
+fn pocketed() -> Difference {
+    let block = Prism::new(&Region2 { outer: rect(0.0, 0.0, 60.0, 40.0), holes: vec![] }, 0.0, 20.0).unwrap();
+    let pocket = Prism::new(&Region2 { outer: rect(10.0, 10.0, 50.0, 30.0), holes: vec![] }, 10.0, 21.0).unwrap();
+    Difference(Box::new(block), Box::new(Union(vec![Box::new(pocket)])))
+}
+
+#[test]
+fn every_solid_bounds_a_box_around_all_its_values() {
+    let solids: Vec<(&str, Box<dyn Obstacle>)> = vec![
+        ("box", Box::new(BoxSolid { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 10.0) })),
+        ("cylinder", Box::new(CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 10.0 })),
+        (
+            "half-space",
+            Box::new(HalfSpace { origin: Vec3::ZERO, normal: Vec3::new(0.6, 0.0, 0.8), extent: (Vec3::new(-50.0, -50.0, -50.0), Vec3::ZERO) }),
+        ),
+        ("prism", Box::new(part_block())),
+        ("pocketed", Box::new(pocketed())),
+    ];
+    // Boxes inside, outside, across faces and edges, thin and flat ones included.
+    let boxes = [
+        ([-3.0, -3.0, -3.0], [3.0, 3.0, 3.0]),
+        ([2.0, 2.0, 2.0], [4.0, 9.0, 5.0]),
+        ([8.0, 12.0, 14.0], [12.0, 13.0, 30.0]),
+        ([9.0, 9.0, 9.5], [12.0, 12.0, 9.5]),
+        ([14.0, 9.0, 8.0], [15.0, 9.2, 16.0]),
+        ([30.0, 20.0, 9.0], [55.0, 22.0, 11.0]),
+        ([-20.0, -20.0, -20.0], [70.0, 50.0, 30.0]),
+    ];
+    for (name, o) in &solids {
+        for (lo, hi) in boxes {
+            let (min, max) = (Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]));
+            let Some(b) = o.box_bounds(min, max) else { continue };
+            let (bl, bh) = b.unwrap();
+            for i in 0..=12 {
+                for j in 0..=12 {
+                    for k in 0..=12 {
+                        let f = |a: f64, b: f64, n: i32| a + (b - a) * f64::from(n) / 12.0;
+                        let p = Vec3::new(f(lo[0], hi[0], i), f(lo[1], hi[1], j), f(lo[2], hi[2], k));
+                        let d = o.signed_distance(p).unwrap();
+                        assert!(bl <= d + 1e-12 && d <= bh + 1e-12, "{name} {lo:?}..{hi:?}: {d} at {p:?} outside {bl}..{bh}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_finish_pass_along_a_pocket_wall_on_its_floor_is_checked_with_bounded_work() {
+    // A flat 10 mm along the pocket's y = 10 wall, its centre 5 off it, its bottom on the floor
+    // (z = 10), from x = 15 to 45: the side lies along the wall and the bottom on the floor.
+    let pass = |y: f64, z: f64| path(vec![rapid([15.0, y, 30.0]), rapid([15.0, y, z]), line([45.0, y, z]), rapid([45.0, y, 30.0])]);
+    let opts = PartCheckOptions::default();
+    let part = pocketed();
+    let r = check_part(&pass(15.0, 10.0), &flat(10.0), Some(&part), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()));
+    // Each search cell is split the way its halves' boxes clear the most: across the wall and
+    // along the axis at the floor, so the lines of contact are not refined along their length
+    // (measured 44 828 and 39 760 cells for the two passes below; splitting the longer side
+    // instead took 12 210 762 and 12 097 952).
+    assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
+    // 0.2 into the wall and 0.05 into the floor: each is found.
+    let r = check_part(&pass(14.8, 10.0), &flat(10.0), Some(&part), None, &opts).unwrap();
+    assert!((0.2 - opts.resolution..=0.2 + 1e-9).contains(&r.first_gouge().unwrap().depth));
+    let r = check_part(&pass(15.0, 9.95), &flat(10.0), Some(&part), None, &opts).unwrap();
+    assert!((0.05 - opts.resolution..=0.05 + 1e-9).contains(&r.first_gouge().unwrap().depth));
+    assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
+}
+
+#[test]
+fn a_table_ends_at_its_edge_alone_or_with_a_jaw() {
+    // A table top at z = 0 over −50..50 in X and Y, and a jaw on it.
+    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-50.0, -50.0, -10.0), Vec3::new(50.0, 50.0, 0.0)) };
+    let jaw = BoxSolid { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 20.0) };
+    let both = Union(vec![Box::new(jaw), Box::new(table)]);
+    // 5 below the plane but 30 past the table's edge: 30 from the table, alone or not.
+    let past = Vec3::new(80.0, 0.0, -5.0);
+    assert!(near(table.signed_distance(past).unwrap(), 30.0, 1e-12));
+    assert!(near(both.signed_distance(past).unwrap(), 30.0, 1e-12));
+    // 5 inside the table, under its top: −5 both ways.
+    let inside = Vec3::new(0.0, 20.0, -5.0);
+    assert!(near(table.signed_distance(inside).unwrap(), -5.0, 1e-12));
+    assert!(near(both.signed_distance(inside).unwrap(), -5.0, 1e-12));
+    // A tool past the edge, below the top, collides with neither.
+    let p = path(vec![rapid([80.0, 0.0, -5.0]), rapid([90.0, 0.0, -5.0])]);
+    let r = check_part(&p, &flat(10.0), None, Some(&both), &PartCheckOptions::default()).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&p, &flat(10.0), None, Some(&table), &PartCheckOptions::default()).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+}

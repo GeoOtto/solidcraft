@@ -14,7 +14,8 @@
 //!
 //! Strategies here: [`face`], [`contour`] (outside, inside, on; lead arcs; ramps), [`pocket`]
 //! (offset clearing with islands, stay-down links where the link stays inside the cleared
-//! region) and [`drill`] (canned cycles, nearest-hole order). [`generate`] dispatches an
+//! region), [`adaptive`] (2D adaptive clearing: fronts one radial width of cut apart), [`slot`] (along a centreline, back and forth), [`chamfer`] (a pointed tool round
+//! top edges) and [`drill`] (canned cycles, nearest-hole order). [`generate`] dispatches an
 //! operation to its strategy.
 //!
 //! Conventions (`crates/cam-model`): millimetres, radians, mm/min, Z up, tool axis +Z. Heights in
@@ -23,9 +24,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod adaptive;
 mod build;
+pub mod chamfer;
 pub mod contour;
 pub mod drill;
+pub mod engagement;
 mod error;
 pub mod face;
 pub mod figures;
@@ -33,6 +37,7 @@ mod geom2;
 pub mod offset;
 pub mod pocket;
 pub mod resolve;
+pub mod slot;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -52,6 +57,10 @@ pub struct Geometry {
     pub regions: Vec<Region2>,
     /// Holes for a drill operation.
     pub holes: Vec<Hole>,
+    /// Open chains of lines and arcs, each end to end: a slot's centreline.
+    pub paths: Vec<Vec<Seg2>>,
+    /// The Z of the face the chosen edges are on, for a 2D chamfer (`None`: the stock's top).
+    pub top: Option<f64>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -96,7 +105,15 @@ pub struct Cutter {
 }
 
 impl Cutter {
+    /// A straight tool's cutter. A tapered tool (`taper_angle` not 0) is refused, naming it:
+    /// these strategies offset by one radius, which under-reports a taper's reach
+    /// (`cam-plan/INTERFACES.md`, 2026-12-05).
     pub fn of(tool: &Tool) -> Result<Cutter, ToolpathError> {
+        if let Some(a) = tool.taper_angle
+            && a != 0.0
+        {
+            return Err(ToolpathError::TaperedTool { tool: tool.id.clone(), number: tool.number });
+        }
         let r = tool.diameter / 2.0;
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
@@ -160,12 +177,37 @@ pub fn generate_until<K: Regions>(
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock)?;
-            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE)?
+            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
-        Strategy::Slot { .. } => return Err(ToolpathError::Unsupported("slot")),
-        Strategy::Chamfer2d { .. } => return Err(ToolpathError::Unsupported("2D chamfer")),
-        Strategy::Adaptive2d { .. } => return Err(ToolpathError::Unsupported("2D adaptive")),
+        Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
+        Strategy::Chamfer2d { width, tip_offset, .. } => {
+            let stock_top = face::stock_top(&setup.stock)?;
+            let heights = chamfer::ChamferHeights {
+                top: geometry.top.unwrap_or(stock_top),
+                retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
+                clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
+            };
+            chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?
+        }
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, .. } => {
+            // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
+            if *from_outside {
+                return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
+            }
+            // INTERFACES: the helix diameter is read only with a ramp angle (without one the
+            // entry plunges), so only then is it checked.
+            if let Some(d) = passes.helix_diameter
+                && passes.ramp_angle.is_some()
+                && !(d.is_finite() && d > tool.diameter)
+            {
+                return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
+            }
+            adaptive::adaptive(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, stop)?
+        }
         Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),
+        // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
+        // control's engraving cycle), not here.
+        Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }
