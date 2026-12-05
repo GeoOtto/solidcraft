@@ -1386,3 +1386,29 @@ fn adaptive_rounded_fronts_have_no_left_turn_tighter_than_their_rounding() {
         assert!(rounded > 10, "{name}: {rounded} rounded fronts");
     }
 }
+
+#[test]
+fn adaptive_sharp_fronts_stay_selectable() {
+    // The fronts before the rounded-fronts plan, kept as an option: no front rounded, the square
+    // cleared with nothing unreached, and its walls over the limit as before (the turn adds to it).
+    let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let (r, ae) = (5.0, 1.0);
+    let plan = adaptive::plan_with(&K, &floor, Cutter { radius: r }, 0.0, ae, None, adaptive::FrontStyle::Sharp, Stop::NEVER).unwrap();
+    assert!(plan.pieces[0].fronts.iter().all(|f| f.rounding == 0.0));
+    assert!(plan.pieces[0].unreached.is_none());
+    let limit = engagement::side_cut_angle(ae, r);
+    let found = adaptive::findings(&K, &floor, &plan, r, ae, 0.0, Stop::NEVER).unwrap();
+    let worst = found
+        .iter()
+        .filter_map(|f| match f.kind {
+            FindingKind::EngagementOverLimit { angle, .. } => Some(angle),
+            _ => None,
+        })
+        .fold(0.0, f64::max);
+    assert!(worst > limit + 20f64.to_radians(), "{}", worst.to_degrees());
+    let mut p = passes(0.0, -3.0, 3.0, 1.0);
+    p.ramp_angle = Some(3f64.to_radians());
+    let (sharp, _) = adaptive::adaptive_with(&K, &floor, Cutter { radius: r }, &p, ae, &feeds(), adaptive::FrontStyle::Sharp, Stop::NEVER).unwrap();
+    let (rounded, _) = adaptive::adaptive(&K, &floor, Cutter { radius: r }, &p, ae, &feeds(), Stop::NEVER).unwrap();
+    assert!(!sharp.is_empty() && sharp != rounded);
+}

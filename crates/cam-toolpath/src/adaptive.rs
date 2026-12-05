@@ -133,6 +133,32 @@ pub fn plan<K: Regions>(
     helix: Option<f64>,
     stop: Stop,
 ) -> Result<Plan, ToolpathError> {
+    plan_with(kernel, regions, cutter, radial_stock, ae, helix, FrontStyle::Rounded, stop)
+}
+
+/// How the fronts meet the walls. `Rounded` (the default) keeps the engagement there within the
+/// limit; `Sharp` is the fronts before the rounded-fronts plan: each front the last grown by the
+/// width, meeting a wall at a sharp turn (shorter path, engagement up to the limit plus that
+/// turn, reported as findings).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrontStyle {
+    #[default]
+    Rounded,
+    Sharp,
+}
+
+/// [`plan`] with the fronts' style chosen.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_with<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    radial_stock: f64,
+    ae: f64,
+    helix: Option<f64>,
+    style: FrontStyle,
+    stop: Stop,
+) -> Result<Plan, ToolpathError> {
     check_regions(regions)?;
     if regions.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -167,7 +193,7 @@ pub fn plan<K: Regions>(
     let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new() };
     let mut first_refusal = None;
     for piece in l0 {
-        match piece_plan(kernel, piece, r, ae, &radii, stop) {
+        match piece_plan(kernel, piece, r, ae, &radii, style, stop) {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
                 plan.no_entry.push(NoEntry { at: Vec2::new(x, y), helix_diameter });
@@ -200,7 +226,7 @@ const RISE_WAIT: usize = 5;
 /// assumes, and the full width measured up to two degrees over the limit on the reference parts.
 const SHRUNK_WIDTH: f64 = 0.9;
 
-fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[f64], stop: Stop) -> Result<Piece, ToolpathError> {
+fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[f64], style: FrontStyle, stop: Stop) -> Result<Piece, ToolpathError> {
     let (centre, helix) = entry(kernel, &piece, r, radii, stop)?;
     let one = std::slice::from_ref(&piece);
     let mut prev = vec![disk(centre, helix)];
@@ -245,7 +271,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
     let rho_min = corner_zone(ae);
     let mut ended_by_refusal = false;
     let rho_max = (ROUNDING_MAX * r).min(reach - ae.min(reach / 2.0));
-    if rho_max >= rho_min && fronts.len() < MAX_LEVELS {
+    if style == FrontStyle::Rounded && rho_max >= rho_min && fronts.len() < MAX_LEVELS {
         let mut rho = rho_max;
         let mut core = vec![disk(centre, reach - rho)];
         let mut rooms: Vec<(f64, Vec<Region2>)> = Vec::new();
@@ -872,12 +898,27 @@ pub fn adaptive<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    adaptive_with(kernel, regions, cutter, passes, ae, feeds, FrontStyle::Rounded, stop)
+}
+
+/// [`adaptive`] with the fronts' style chosen ([`FrontStyle`]).
+#[allow(clippy::too_many_arguments)]
+pub fn adaptive_with<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    ae: f64,
+    feeds: &Feeds,
+    style: FrontStyle,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
     let helix = match (passes.ramp_angle, passes.helix_diameter) {
         (Some(_), Some(d)) => Some((d - 2.0 * cutter.radius) / 2.0),
         _ => None,
     };
-    let plan = plan(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, stop)?;
+    let plan = plan_with(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, stop)?;
     let pieces = &plan.pieces;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
