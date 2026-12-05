@@ -260,7 +260,11 @@ fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
 #[test]
 fn wcs_points_and_rays_map_both_ways() {
     let (mut s, setup) = plate();
-    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [10.0, 20.0, 5.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}}));
+    run(
+        &mut s,
+        "cam.setup.update",
+        json!({"setup": setup, "wcs": {"origin": [10.0, 20.0, 5.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}}),
+    );
     let p = wcs_to_design(&s, &setup, [1.0, 2.0, 3.0]).unwrap();
     // WCS X is the design's Y, WCS Y the design's -X.
     assert_eq!((p.x, p.y, p.z), (8.0, 21.0, 8.0));

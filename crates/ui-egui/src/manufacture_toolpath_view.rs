@@ -15,17 +15,19 @@ use solidcraft_theme::Tokens;
 const MAX_POINTS_PER_FRAME: usize = 400_000;
 
 fn picked_id() -> egui::Id {
-    egui::Id::new("manufacture_toolpath_view.picked")
+    egui::Id::unique("manufacture_toolpath_view.picked")
 }
 
 fn hidden_id() -> egui::Id {
-    egui::Id::new("manufacture_toolpath_view.hidden")
+    egui::Id::unique("manufacture_toolpath_view.hidden")
 }
 
 /// The operation to draw highlighted (the Manufacture window's pick), or none.
 pub(crate) fn set_picked(ctx: &egui::Context, operation: Option<String>) {
     ctx.data_mut(|d| match operation {
-        Some(op) => d.insert_temp(picked_id(), op),
+        Some(op) => {
+            d.insert_temp(picked_id(), op);
+        }
         None => d.remove::<String>(picked_id()),
     });
 }
@@ -36,7 +38,9 @@ pub(crate) fn picked(ctx: &egui::Context) -> Option<String> {
 
 /// Shows or hides every toolpath (shown by default).
 pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
-    ctx.data_mut(|d| d.insert_temp(hidden_id(), !shown));
+    ctx.data_mut(|d| {
+        d.insert_temp(hidden_id(), !shown);
+    });
 }
 
 pub(crate) fn shown(ctx: &egui::Context) -> bool {
@@ -44,7 +48,7 @@ pub(crate) fn shown(ctx: &egui::Context) -> bool {
 }
 
 fn failures_id() -> egui::Id {
-    egui::Id::new("manufacture_toolpath_view.failures")
+    egui::Id::unique("manufacture_toolpath_view.failures")
 }
 
 /// Remembers which operations the last Generate could not make, and why, from its parameters
@@ -70,7 +74,9 @@ pub(crate) fn note_generate(ctx: &egui::Context, params: &serde_json::Value, res
             }
         }
     }
-    ctx.data_mut(|d| d.insert_temp(failures_id(), failures));
+    ctx.data_mut(|d| {
+        d.insert_temp(failures_id(), failures);
+    });
 }
 
 /// Why the last Generate could not make `operation`'s toolpath, if it could not.
