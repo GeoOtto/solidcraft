@@ -77,3 +77,33 @@ Path length grows by 35 to 40% (square 1393 to 1826 mm; rectangle 4665 to 6538 m
 ## 7. Not in this PR
 
 Variable width along a front (narrow only near the blends) to win back path length; that is a later plan if the 35 to 40% matters at the shop. Loops at corners remain out: the corner theorem's floor applies whatever the path.
+
+## 8. As built (PR D)
+
+What changed from the plan while building, and why:
+
+- **Fronts are built as `core ⊕ ρ`, not by opening.** The core grows by `g` inside the room `piece ⊖ ρ`; the front is the new core grown by `ρ`, united with the last front. That is the plan's `open_ρ((Fk ⊕ w) ∩ piece) ∪ Fk` without an opening per front, and it needs three booleans a front.
+- **An exact growth without booleans** (`src/grow.rs`): each loop's segments moved out, a round corner at each left turn, the moved segments cut where they cross at each right turn, then a check that no loop crosses another or itself. Anything unusual (two pieces meeting, a hole closing, a swallowed segment) goes back to the booleans. Tested against the booleans' offset on 674 fronts of the L and island (no area differs) and in its own unit test. This took the 100 x 50 from 26 s to 2 s.
+- **The rounding can rise again.** Growing by `a` then `b` is growing by `a + b`, so the rounding can change between fronts at no cost away from the walls (`g = w − (ρ' − ρ)`). It shrinks where the core cannot advance (an inside corner, or a channel narrower than 2ρ) and rises once the core is free. Without this the island, after its 4 mm channels, cut its whole far side at ρ = 1.7 and w = 0.29.
+- **Shrink step 1.5 widths, not 2.4**, and **90% of the blend width while the rounding is below its largest**: 2.4 measured up to 39.1° at the shrink fronts, and blends meeting the island's round wall up to 39.3°.
+- **The kernel refusing ends the fronts with the rest reported `Unreached`**, never an error, unless no front was made (George's rule).
+
+Measured (r 5, ae 1, limit 36.87°, tolerance 38.71°):
+
+| Part | Worst outside corners, before | After | Plan time after |
+|---|---|---|---|
+| Square 40 | 78.7° | 37.3° | 0.9 s |
+| 100 x 50 | 102.4° | 37.3° | 2.1 s |
+| L | 121.0° | 37.7° | 2.5 s |
+| Island | 153.3° | 37.6° | 22 s |
+
+No `Unreached` on any of them. Cycle time, one 10 mm level, every move at 1000 mm/min, rapids 25.4 m/min (the same feed both ways, so it shows path, not the faster feed a bounded engagement allows):
+
+| Part | Before | After |
+|---|---|---|
+| Square 40 | 3.3 min | 5.8 min |
+| 100 x 50 | 9.0 min | 13.9 min |
+| L | 4.6 min | 9.3 min |
+| Island | 6.2 min | 15.8 min |
+
+Where the time goes: the blend width (0.6 ae at ρ = 2 r) makes every rounded front narrower, the fronts split into one chain per wall stretch so links and retracts double (square: rapids 903 to 2218 mm), and the island's channels take ρ below 2 mm, where the width is 0.3 ae. Next, in this order: linking that stays down inside the cleared region between a front's chains; width varying along a front (full away from the blends).

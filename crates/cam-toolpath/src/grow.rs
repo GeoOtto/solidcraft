@@ -1,0 +1,274 @@
+//! Regions grown outward by a distance without booleans, where that can be done exactly and
+//! checked cheaply: each loop's segments moved to their right, a round corner (an arc about the
+//! old corner) at each left turn and the two moved segments cut where they cross at each right
+//! turn. Every loop of the result is then checked to cross no other loop and not itself; where it
+//! would (two pieces meeting, a hole closing, a concave stretch narrower than twice the distance),
+//! or anything else is out of the ordinary, the answer is `None` and the caller grows the regions
+//! by booleans instead. The result is the same region the booleans give: the points within the
+//! distance of the region.
+
+use cad_values::{Loop2, Region2, Seg2, Vec2};
+use solidcraft_math::prelude::*;
+
+use crate::geom2::seg_meets_seg;
+
+/// Two points this close (mm) are one joint.
+const JOINT: f64 = 1e-7;
+
+/// The kernel refuses arcs turning less than about a hundredth of a degree: a round corner
+/// turning less than this is its chord instead (a hair inside the exact growth, never outside),
+/// and a moved arc cut shorter than this leaves the growth to the booleans.
+const MIN_SWEEP: f64 = 1e-3;
+
+/// `regions` grown by `d` (> 0), or `None` where the quick construction does not apply.
+pub(crate) fn grow_exactly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+    if !(d.is_finite() && d > 0.0) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(regions.len());
+    for region in regions {
+        if region.outer.signed_area() <= 0.0 || region.holes.iter().any(|h| h.signed_area() >= 0.0) {
+            return None;
+        }
+        let outer = grow_loop(&region.outer, d)?;
+        let mut holes = Vec::with_capacity(region.holes.len());
+        for h in &region.holes {
+            let g = grow_loop(h, d)?;
+            // A hole the growth closes turns round; the booleans handle that.
+            if g.signed_area() >= 0.0 {
+                return None;
+            }
+            holes.push(g);
+        }
+        if outer.signed_area() <= 0.0 {
+            return None;
+        }
+        out.push(Region2 { outer, holes });
+    }
+    let loops: Vec<&Loop2> = out.iter().flat_map(|r| r.loops()).collect();
+    if !simple(&loops) {
+        return None;
+    }
+    Some(out)
+}
+
+/// One loop's segments moved `d` to their right and joined again.
+fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
+    let segs: Vec<Seg2> = lp.segs.iter().copied().filter(|s| s.length() > JOINT).collect();
+    let n = segs.len();
+    if n == 0 {
+        return None;
+    }
+    let moved: Vec<Seg2> = segs.iter().map(|s| moved_right(s, d)).collect::<Option<_>>()?;
+    // Each moved segment's kept part, as parameters on it, and the round corner after it.
+    let mut keep = vec![(0.0, 1.0); n];
+    let mut corner: Vec<Option<Seg2>> = vec![None; n];
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let joint = segs[i].end();
+        if joint.dist(segs[j].start()) > 1e-6 {
+            return None;
+        }
+        let (t_out, t_in) = (segs[i].end_tangent(), segs[j].start_tangent());
+        let (cross, dot) = (t_out.cross(t_in), t_out.dot(t_in));
+        let (e, s) = (moved[i].end(), moved[j].start());
+        if e.dist(s) <= JOINT {
+            // Tangent (or a turn too small to see at this distance): the moved ends meet.
+            if dot <= 0.0 {
+                return None;
+            }
+            continue;
+        }
+        if cross > 0.0 {
+            // A left turn: the region's corner sticks out, so the grown region rounds it.
+            let start = (e - joint).angle();
+            let sweep = cross.atan2(dot);
+            if !(sweep > 0.0 && sweep < std::f64::consts::PI) {
+                return None;
+            }
+            corner[i] = Some(if sweep < MIN_SWEEP { Seg2::Line { a: e, b: s } } else { Seg2::Arc { center: joint, radius: d, start, sweep } });
+        } else {
+            // A right turn: the moved segments overlap, cut at their crossing nearest the corner.
+            let hits = seg_meets_seg(&moved[i], &moved[j]);
+            let x = hits.into_iter().min_by(|a, b| a.dist(joint).total_cmp(&b.dist(joint)))?;
+            if x.dist(joint) > 4.0 * d + segs[i].length().max(segs[j].length()) {
+                return None;
+            }
+            keep[i].1 = moved[i].closest_param(x);
+            keep[j].0 = moved[j].closest_param(x);
+        }
+    }
+    let mut out = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        let (t0, t1) = keep[i];
+        if t1 - t0 <= 1e-9 {
+            // The growth swallows this segment: its neighbours' cuts no longer meet here.
+            return None;
+        }
+        let part = if t0 == 0.0 && t1 == 1.0 { moved[i] } else { moved[i].part(t0, t1) };
+        if part.length() <= JOINT || matches!(part, Seg2::Arc { sweep, .. } if sweep.abs() < MIN_SWEEP) {
+            return None;
+        }
+        out.push(part);
+        if let Some(c) = corner[i] {
+            out.push(c);
+        }
+    }
+    // The kept parts must meet end to start: a crossing found off the corner breaks that.
+    for k in 0..out.len() {
+        if out[k].end().dist(out[(k + 1) % out.len()].start()) > 1e-6 {
+            return None;
+        }
+    }
+    Some(Loop2 { segs: out })
+}
+
+/// `s` moved `d` to its right: a line along its normal, an arc to the radius `d` further from its
+/// centre when it turns left (counter-clockwise) and nearer when it turns right.
+fn moved_right(s: &Seg2, d: f64) -> Option<Seg2> {
+    match *s {
+        Seg2::Line { a, b } => {
+            let n = -(b - a).normalized()?.perp() * d;
+            Some(Seg2::Line { a: a + n, b: b + n })
+        }
+        Seg2::Arc { center, radius, start, sweep } => {
+            let radius = radius + sweep.signum() * d;
+            (radius > 1e-6).then_some(Seg2::Arc { center, radius, start, sweep })
+        }
+        _ => None,
+    }
+}
+
+/// Whether no loop crosses another or itself: segments meet only at the joints of neighbours.
+fn simple(loops: &[&Loop2]) -> bool {
+    let segs: Vec<(usize, usize, &Seg2)> =
+        loops.iter().enumerate().flat_map(|(l, lp)| lp.segs.iter().enumerate().map(move |(i, s)| (l, i, s))).collect();
+    let boxes: Vec<_> = segs.iter().map(|(_, _, s)| s.bounds()).collect();
+    for a in 0..segs.len() {
+        for b in a + 1..segs.len() {
+            let (ba, bb) = (&boxes[a], &boxes[b]);
+            if ba.min.x > bb.max.x + JOINT || bb.min.x > ba.max.x + JOINT || ba.min.y > bb.max.y + JOINT || bb.min.y > ba.max.y + JOINT {
+                continue;
+            }
+            let (la, ia, sa) = segs[a];
+            let (lb, ib, sb) = segs[b];
+            let hits = seg_meets_seg(sa, sb);
+            if hits.is_empty() {
+                continue;
+            }
+            let len = loops[la].segs.len();
+            // Neighbours in one loop may touch at their shared joint, and nowhere else.
+            let shared: Vec<Vec2> = if la != lb {
+                Vec::new()
+            } else if (ia + 1) % len == ib {
+                vec![sa.end()]
+            } else if (ib + 1) % len == ia {
+                vec![sb.end()]
+            } else {
+                Vec::new()
+            };
+            if len == 2 && la == lb {
+                // Two segments make a loop together: they share both joints.
+                if hits.iter().all(|h| h.dist(sa.start()) <= 1e-6 || h.dist(sa.end()) <= 1e-6) {
+                    continue;
+                }
+                return false;
+            }
+            if !hits.iter().all(|h| shared.iter().any(|p| h.dist(*p) <= 1e-6)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square(s: f64) -> Region2 {
+        Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(s, 0.0), Vec2::new(s, s), Vec2::new(0.0, s)]), holes: Vec::new() }
+    }
+
+    fn area(r: &[Region2]) -> f64 {
+        r.iter().flat_map(|r| r.loops()).map(|l| l.signed_area()).sum()
+    }
+
+    #[test]
+    fn a_square_grows_by_its_rounded_offset() {
+        let g = grow_exactly(&[square(10.0)], 2.0).expect("a convex loop grows");
+        let expect = 100.0 + 4.0 * 10.0 * 2.0 + std::f64::consts::PI * 4.0;
+        assert!((area(&g) - expect).abs() < 1e-9, "{} vs {expect}", area(&g));
+    }
+
+    #[test]
+    fn an_l_grows_with_its_inside_corner_cut() {
+        let v = Vec2::new;
+        let l = Region2 {
+            outer: Loop2::polygon(&[v(0.0, 0.0), v(20.0, 0.0), v(20.0, 10.0), v(10.0, 10.0), v(10.0, 20.0), v(0.0, 20.0)]),
+            holes: Vec::new(),
+        };
+        let g = grow_exactly(std::slice::from_ref(&l), 1.0).expect("an L grows");
+        // 300 + perimeter 80 x 1 + five round corners (pi) - the inside corner's square overlap (1).
+        let expect = 300.0 + 80.0 + std::f64::consts::PI * 1.25 - 1.0;
+        assert!((area(&g) - expect).abs() < 1e-9, "{} vs {expect}", area(&g));
+    }
+
+    #[test]
+    fn a_hole_shrinks_and_a_closing_hole_is_left_to_the_booleans() {
+        let r = Region2 { outer: square(40.0).outer, holes: vec![Loop2::circle(Vec2::new(20.0, 20.0), 5.0).reversed()] };
+        let g = grow_exactly(std::slice::from_ref(&r), 2.0).expect("the hole shrinks");
+        let expect = (40.0f64 + 4.0).powi(2) - (16.0 - 4.0 * std::f64::consts::PI) - std::f64::consts::PI * 9.0;
+        assert!((area(&g) - expect).abs() < 1e-9, "{} vs {expect}", area(&g));
+        assert!(grow_exactly(std::slice::from_ref(&r), 6.0).is_none());
+    }
+
+    #[test]
+    fn the_quick_growth_is_the_region_the_booleans_give() {
+        // Against the booleans' offset (`offset_regions`): an L and a plate round an island, as
+        // they are and once grown (rounded corners, an inside corner cut, a hole shrinking), at
+        // the distances a front and its rounding use.
+        use solidcraft_kernel::backend::Solidcore;
+        use solidcraft_kernel_api::BoolOp;
+        use solidcraft_kernel_api::regions::Regions;
+        let k = Solidcore;
+        let v = Vec2::new;
+        let l = Region2 {
+            outer: Loop2::polygon(&[v(0.0, 0.0), v(50.0, 0.0), v(50.0, 20.0), v(20.0, 20.0), v(20.0, 50.0), v(0.0, 50.0)]),
+            holes: Vec::new(),
+        };
+        let plate = Region2 { outer: square(40.0).outer, holes: vec![Loop2::circle(v(20.0, 20.0), 8.0).reversed()] };
+        let mut quick = 0;
+        for base in [vec![l], vec![plate]] {
+            let mut shapes = vec![base.clone()];
+            shapes.push(crate::offset::offset_regions(&k, &base, 1.5).expect("grown by booleans"));
+            let inner = crate::offset::offset_regions(&k, &base, -3.0).expect("shrunk by booleans");
+            shapes.push(k.region_boolean(&inner, &[square(30.0)], BoolOp::Intersect, 1e-6).expect("cut"));
+            for shape in &shapes {
+                for d in [0.3, 1.0, 4.957] {
+                    let Some(g) = grow_exactly(shape, d) else { continue };
+                    quick += 1;
+                    let b = crate::offset::offset_regions(&k, shape, d).expect("grown by booleans");
+                    assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{} vs {}", area(&g), area(&b));
+                    let off = k.region_boolean(&g, &b, BoolOp::Cut, 1e-6).expect("difference");
+                    assert!(area(&off) <= 1e-9 * area(&b));
+                }
+            }
+        }
+        assert!(quick >= 12, "{quick}");
+    }
+
+    #[test]
+    fn two_pieces_meeting_are_left_to_the_booleans() {
+        let a = square(10.0);
+        let mut b = square(10.0);
+        for s in &mut b.outer.segs {
+            if let Seg2::Line { a, b } = s {
+                *a += Vec2::new(13.0, 0.0);
+                *b += Vec2::new(13.0, 0.0);
+            }
+        }
+        assert!(grow_exactly(&[a.clone(), b.clone()], 1.0).is_some());
+        assert!(grow_exactly(&[a, b], 2.0).is_none());
+    }
+}

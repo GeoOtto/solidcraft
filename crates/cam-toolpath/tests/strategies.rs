@@ -422,7 +422,7 @@ fn an_adaptive_front_is_one_width_of_cut_beyond_the_centres_so_a_straight_one_cu
     let floor = [region(rect(0.0, 0.0, 100.0, 40.0), vec![])];
     let piece = region(rect(5.0, 5.0, 95.0, 35.0), vec![]);
     let prev = [region(rect(10.0, 5.0, 20.0, 35.0), vec![])];
-    let (next, chains) = adaptive::next_front(&K, &prev, None, &piece, 1.0, Stop::NEVER).unwrap();
+    let (next, chains) = adaptive::next_front(&K, &prev, None, std::slice::from_ref(&piece), 1.0, Stop::NEVER).unwrap();
     assert!((area(&next) - 12.0 * 30.0).abs() < 1e-6, "{}", area(&next));
     assert_eq!(chains.len(), 2, "{chains:?}");
     for c in &chains {
@@ -1171,4 +1171,152 @@ fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
     let strip = [region(rect(0.0, 0.0, 19.0, 80.0), vec![])];
     let e = adaptive::plan(&K, &strip, Cutter { radius: 5.0 }, 0.0, 1.0, Some(4.75), Stop::NEVER).unwrap_err();
     assert!(matches!(e, ToolpathError::NoEntry { helix_diameter, .. } if (helix_diameter - 19.5).abs() < 1e-9), "{e:?}");
+}
+
+/// The four parts the rounded fronts were measured on (`Plan - 2D adaptive rounded fronts`):
+/// square 40, 100 x 50, an L of two 50 x 20 arms, and 60 x 40 round a 12 mm island.
+fn rounded_front_parts() -> Vec<(&'static str, Vec<Region2>)> {
+    let l_shape = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 50.0, 20.0), vec![])],
+            &[region(rect(0.0, 0.0, 20.0, 50.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Union,
+            1e-6,
+        )
+        .unwrap();
+    vec![
+        ("square", vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])]),
+        ("100 x 50", vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])]),
+        ("L", l_shape),
+        ("island", vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![circle(v(30.0, 20.0), 6.0)])]),
+    ]
+}
+
+#[test]
+fn adaptive_rounded_fronts_keep_the_walls_within_the_limit() {
+    // Before the rounded fronts, a front met a wall at a sharp left turn and the tool there
+    // engaged the limit plus that turn: 78.7 deg on the square, 102 on 100 x 50 (r 5, ae 1, limit
+    // acos(0.8) = 36.87 deg). The acceptance (Vera, on the plan): nothing unreached, and outside
+    // the corner zones the worst engagement within max(0.5 deg, 5%) of the limit.
+    let (r, ae) = (5.0, 1.0);
+    let limit = engagement::side_cut_angle(ae, r);
+    let tol = 0.5f64.to_radians().max(0.05 * limit);
+    for (name, floor) in rounded_front_parts() {
+        let t = std::time::Instant::now();
+        let plan = adaptive::plan(&K, &floor, Cutter { radius: r }, 0.0, ae, None, Stop::NEVER).unwrap();
+        let took = t.elapsed().as_secs_f64();
+        let found = adaptive::findings(&K, &floor, &plan, r, ae, 0.0, Stop::NEVER).unwrap();
+        assert!(plan.no_entry.is_empty() && plan.pieces.iter().all(|p| p.unreached.is_none()), "{name}: {found:?}");
+        assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::Unreached | FindingKind::NoEntry { .. })), "{name}");
+        let worst = found
+            .iter()
+            .filter_map(|f| match f.kind {
+                FindingKind::EngagementOverLimit { angle, .. } => Some(angle),
+                _ => None,
+            })
+            .fold(limit, f64::max);
+        let fronts: usize = plan.pieces.iter().map(|p| p.fronts.len()).sum();
+        let path: f64 =
+            plan.pieces.iter().flat_map(|p| p.fronts.iter().flat_map(|f| &f.chains).chain(&p.ring)).flat_map(|c| &c.segs).map(|s| s.length()).sum();
+        eprintln!("{name}: planned in {took:.1} s, {fronts} fronts, {path:.0} mm of cut; worst outside the corners {:.2} deg", worst.to_degrees());
+        assert!(worst <= limit + tol, "{name}: {} deg", worst.to_degrees());
+    }
+}
+
+#[test]
+fn adaptive_each_front_holds_the_last_and_lies_within_its_width_of_it() {
+    // The floor-coverage lemma's two conditions on every front: F(k) inside F(k+1), and F(k+1)
+    // inside F(k) grown by the front's width (a micron of slack, so the kernel meets no
+    // coincident edges), within the piece, both exactly by booleans; where the kernel refuses to
+    // grow F(k), the second by distance instead.
+    let (r, ae) = (5.0, 1.0);
+    for (name, floor) in rounded_front_parts().into_iter().filter(|(n, _)| *n != "100 x 50") {
+        let plan = adaptive::plan(&K, &floor, Cutter { radius: r }, 0.0, ae, None, Stop::NEVER).unwrap();
+        let (mut checked, mut refused) = (0, Vec::new());
+        for piece in &plan.pieces {
+            let piece_region = std::slice::from_ref(&piece.region);
+            let mut last = vec![region(circle(piece.centre, piece.helix), vec![])];
+            for (k, front) in piece.fronts.iter().enumerate() {
+                assert!(front.width > 0.0 && front.width <= ae + 1e-12, "{name} front {k}: width {}", front.width);
+                let both = K.region_boolean(&front.region, &last, solidcraft_kernel_api::BoolOp::Union, 1e-6).unwrap();
+                let a = area(&front.region);
+                assert!(area(&both) - a <= 1e-6 * a, "{name} front {k} lost {} mm2 of the last", area(&both) - a);
+                // A little more slack where the kernel refuses edges touching to rounding; a
+                // front whose last the kernel cannot grow at all is counted, and must stay rare.
+                let beyond = [1e-6, 1e-5, 1e-4, 1e-3].iter().find_map(|slack| {
+                    let reach = offset_regions(&K, &last, front.width + slack).ok()?;
+                    let reach = K.region_boolean(&reach, piece_region, solidcraft_kernel_api::BoolOp::Intersect, 1e-6).ok()?;
+                    K.region_boolean(&front.region, &reach, solidcraft_kernel_api::BoolOp::Cut, 1e-6).ok()
+                });
+                match beyond {
+                    Some(beyond) => {
+                        assert!(area(&beyond) <= 1e-6 * a, "{name} front {k} reaches {} mm2 past its width", area(&beyond));
+                        checked += 1;
+                    }
+                    None => {
+                        // Then by the distance from the last front, which is 1-Lipschitz: at
+                        // samples 0.02 apart along the front's boundary within the width, it is
+                        // within the width plus 0.01 between them (the farthest point of a region
+                        // from another lies on its boundary).
+                        let last_segs: Vec<Seg2> = last.iter().flat_map(|r| r.loops()).flat_map(|l| l.segs.iter().copied()).collect();
+                        for s in front.region.iter().flat_map(|r| r.loops()).flat_map(|l| l.segs.iter()) {
+                            let n = (s.length() / 0.02).ceil().max(1.0) as usize;
+                            for i in 0..=n {
+                                let p = s.point_at(i as f64 / n as f64);
+                                let inside = last.iter().any(|r| K.region_place(r, p).unwrap() != RegionPlace::Outside);
+                                let d = last_segs.iter().map(|q| q.distance_to(p)).fold(f64::INFINITY, f64::min);
+                                assert!(inside || d <= front.width + 1e-6, "{name} front {k}: {p:?} is {d} from the last front");
+                            }
+                        }
+                        refused.push(k);
+                    }
+                }
+                last = front.region.clone();
+            }
+        }
+        eprintln!("{name}: {checked} fronts checked within their width by booleans, {refused:?} by distance (the kernel refused the booleans)");
+        assert!(refused.len() * 5 <= checked, "{name}: refused on {refused:?}");
+    }
+}
+
+#[test]
+fn adaptive_rounded_fronts_have_no_left_turn_tighter_than_their_rounding() {
+    // Vera's first note on the plan: uniting each front with the last adds nothing but where the
+    // rounding changed. A front is the new core grown by its rounding (open at it: shrunk by it
+    // and grown back it is unchanged) united with the last, so what of it is tighter than its
+    // rounding can only be what the last front already had: that area never grows, and it is
+    // nothing while the rounding has not risen.
+    let (r, ae) = (5.0, 1.0);
+    // A hair smaller rounding where the kernel refuses edges touching to rounding.
+    let tight = |f: &[Region2], rho: f64| {
+        [1.0, 1.0 - 1e-6, 1.0 - 1e-4]
+            .iter()
+            .find_map(|s| Some(area(f) - area(&offset_regions(&K, &offset_regions(&K, f, -rho * s).ok()?, rho * s).ok()?)))
+            .unwrap_or_else(|| panic!("the kernel refused to open a front at {rho}"))
+    };
+    for (name, floor) in rounded_front_parts().into_iter().filter(|(n, _)| *n == "square" || *n == "L") {
+        let plan = adaptive::plan(&K, &floor, Cutter { radius: r }, 0.0, ae, None, Stop::NEVER).unwrap();
+        let fronts = &plan.pieces[0].fronts;
+        let mut rounded = 0;
+        let mut lowest = f64::INFINITY;
+        for k in 1..fronts.len() {
+            let rho = fronts[k].rounding;
+            if rho <= 0.0 {
+                continue;
+            }
+            let a = area(&fronts[k].region);
+            let now = tight(&fronts[k].region, rho);
+            let before = tight(&fronts[k - 1].region, rho);
+            // Each opening is a chain of booleans on a few hundred edges: a hundred-thousandth of
+            // the front's area is their rounding (about 0.005 mm2 on the L).
+            let tol = 1e-5 * a;
+            assert!(now <= before.max(0.0) + tol, "{name} front {k}: {now} mm2 tighter than {rho}, the last front {before}");
+            if rho <= lowest {
+                assert!(now <= tol, "{name} front {k}: {now} mm2 tighter than {rho}");
+            }
+            lowest = lowest.min(rho);
+            rounded += 1;
+        }
+        assert!(rounded > 10, "{name}: {rounded} rounded fronts");
+    }
 }
