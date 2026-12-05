@@ -69,6 +69,24 @@ fn every_edit_round_trips_and_names_its_kind() {
 }
 
 #[test]
+fn an_edit_kind_this_build_does_not_know_is_kept_as_other() {
+    let e: ToolpathEdit = serde_json::from_str(r#"{"id":"e9","edit":"something_new","detail":3}"#).unwrap();
+    assert_eq!(e.kind, EditKind::Other);
+    assert_eq!(e.id, "e9");
+}
+
+#[test]
+fn an_operation_with_no_edits_writes_no_edits_key() {
+    let json = r#"{"id":"op1","name":"Face","tool":"t1","preset":null,"spindle_rpm":8000.0,"cutting_feed":1000.0,
+        "plunge_feed":300.0,"coolant":"flood","kind":{"kind":"three_axis","strategy":"face",
+        "passes":{"top":0.0,"bottom":-1.0,"stepdown":1.0,"stepover":3.0,"radial_stock_to_leave":0.0,
+        "axial_stock_to_leave":0.0,"clearance_height":10.0,"retract_height":2.0,"ramp_angle":null,"lead_radius":1.0}},
+        "suppressed":false}"#;
+    let op: Operation = serde_json::from_str(json).unwrap();
+    assert!(!serde_json::to_string(&op).unwrap().contains("edits"));
+}
+
+#[test]
 fn an_edit_without_on_is_on() {
     let e: ToolpathEdit =
         serde_json::from_str(r#"{"id":"e1","edit":"reverse","pass":{"index":0,"start":[0,0,0],"end":[1,0,0],"z":0,"length":1}}"#).unwrap();
