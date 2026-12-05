@@ -4,7 +4,7 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Coolant, DrillCycle, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs,
+    Coolant, DrillCycle, Engrave, EngraveContent, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -569,6 +569,19 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert_eq!(face.moves[0].kind, MoveKind::Rapid);
     let e = generate(&K, &setup(), &op(Strategy::Slot { edges: vec![], passes: p }), &tool(), &geo).unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("slot"));
+    let engrave = Engrave {
+        content: EngraveContent::Text { text: "A".into() },
+        start: [0.0, 0.0],
+        top: 0.0,
+        face: None,
+        height: 3.0,
+        depth: 0.1,
+        angle: 0.0,
+        clearance: 2.0,
+        sharp_corners: true,
+    };
+    let e = generate(&K, &setup(), &op(Strategy::Engrave(engrave)), &tool(), &geo).unwrap_err();
+    assert_eq!(e, ToolpathError::Unsupported("engraving here (the engraving crate makes it)"));
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });
     with_preset.preset = Some(3);
     assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));

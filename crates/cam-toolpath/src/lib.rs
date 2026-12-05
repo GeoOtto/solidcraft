@@ -165,6 +165,9 @@ pub fn generate_until<K: Regions>(
         Strategy::Chamfer2d { .. } => return Err(ToolpathError::Unsupported("2D chamfer")),
         Strategy::Adaptive2d { .. } => return Err(ToolpathError::Unsupported("2D adaptive")),
         Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),
+        // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
+        // control's engraving cycle), not here.
+        Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }
