@@ -63,7 +63,7 @@ impl RotaryKinematics for TestTable {
         }
         Ok(vec![b, c])
     }
-    fn table_rotate(&self, angles: &[f64], v: [f64; 3], _is_point: bool) -> [f64; 3] {
+    fn table_rotate(&self, angles: &[f64], v: [f64; 3]) -> [f64; 3] {
         let b = angles.first().copied().unwrap_or(0.0);
         let c = angles.get(1).copied().unwrap_or(0.0);
         let (x, y, z) = (v[0] * c.cos() - v[1] * c.sin(), v[0] * c.sin() + v[1] * c.cos(), v[2]);

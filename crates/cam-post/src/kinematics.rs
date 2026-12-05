@@ -12,7 +12,8 @@ pub trait RotaryKinematics {
     fn solve(&self, tool_axis_wcs: [f64; 3], previous: Option<&[f64]>) -> Result<Vec<f64>, String>;
 
     /// Where `v`, fixed to the table at all-zero rotaries, is once the table turns to `angles`,
-    /// in machine-aligned axes. A rotation about the WCS origin only: under Haas DWO and TCPC the
-    /// control adds the pivot offsets. `is_point` is false for a direction.
-    fn table_rotate(&self, angles: &[f64], v: [f64; 3], is_point: bool) -> [f64; 3];
+    /// in machine-aligned axes. A rotation about the WCS origin only, so points and directions
+    /// turn alike: under Haas DWO (G254) the control adds the pivot offsets itself and runs the
+    /// program in machine-aligned axes, which is what the post writes for a 3+2 work plane.
+    fn table_rotate(&self, angles: &[f64], v: [f64; 3]) -> [f64; 3];
 }

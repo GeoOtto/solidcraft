@@ -1,7 +1,10 @@
 //! The Haas Next Generation Control (NGC) mill post.
 //!
-//! Written from Haas's public mill programming documentation (the NGC mill operator's manual's
-//! G-code and M-code chapters, and the G234 and G254 pages). One post serves every Haas mill the
+//! Written from Haas's public mill programming documentation: the NGC mill operator's manual's
+//! G-code and M-code chapters, and the code pages
+//! <https://www.haascnc.com/service/codes-settings.type=gcode.machine=mill.value=G234.html> (TCPC)
+//! and <https://www.haascnc.com/service/codes-settings.type=gcode.machine=mill.value=G254.html>
+//! (DWO; its sample program re-states X Y, then Z, after each rotary move and before cutting). One post serves every Haas mill the
 //! shop runs, the classic-control VM-3 included.
 //!
 //! What it writes, toolpath by toolpath:
@@ -406,7 +409,7 @@ impl<'a> Haas<'a> {
         }
         let kin = self.job.kinematics.ok_or_else(|| PostError::NoKinematics(tp.operation.clone(), self.machine().id.clone()))?;
         let angles = self.solve(kin, tp, z)?;
-        let turned = Vec3::from(kin.table_rotate(&angles, z.into(), false));
+        let turned = Vec3::from(kin.table_rotate(&angles, z.into()));
         if !same_dir(turned, up) {
             return Err(err("the rotary angles for this work plane do not bring its Z axis to the spindle".into()));
         }
@@ -434,7 +437,7 @@ impl<'a> Haas<'a> {
             Frame::Plane { origin, x, y, z, dwo } => {
                 let q = Frame::plane_to_wcs(&Some((*origin, *x, *y, *z)), p, is_point);
                 match (dwo, self.job.kinematics) {
-                    (Some(angles), Some(kin)) => kin.table_rotate(angles, q.into(), is_point).into(),
+                    (Some(angles), Some(kin)) => kin.table_rotate(angles, q.into()).into(),
                     _ => q,
                 }
             }

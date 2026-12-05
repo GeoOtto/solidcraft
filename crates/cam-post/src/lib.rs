@@ -126,6 +126,13 @@ pub enum PostError {
     Unreachable(String, String),
 }
 
+/// Whether the post named `post` has a text engraving cycle of the control's own (Haas G47), so
+/// serial numbers and the date can be engraved; a post without one can only cut fixed text from
+/// its strokes.
+pub fn supports_text_engraving(post: &str) -> bool {
+    post == "haas-ngc"
+}
+
 /// Post `job` with the post its machine names (`Machine::post`).
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
     match job.machine.post.as_str() {
