@@ -523,7 +523,7 @@ fn work_offset_code(offset: WorkOffset) -> Option<String> {
 /// A finding in shop words. Every kind is shown, an unknown one as a plain warning, and a point
 /// that is not finite is said to be unknown rather than the finding being dropped.
 fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> SheetFinding {
-    let at = Some(motion::to_wcs(toolpath, f.at)).filter(|p| p.iter().all(|c| c.is_finite()));
+    let at = motion::to_wcs(toolpath, f.at);
     let place = match at {
         Some(p) => format!("at X{} Y{} Z{}", length(p[0], units, false), length(p[1], units, false), length(p[2], units, false)),
         None => "(place not known)".to_string(),
