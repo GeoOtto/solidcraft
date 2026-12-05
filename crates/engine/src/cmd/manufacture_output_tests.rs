@@ -56,6 +56,12 @@ fn session_with_setup(name: &str) -> (Session, String, String) {
     (s, setup, op)
 }
 
+/// Puts the VF-2SS in the design and on `setup`, so it can be posted and timed.
+fn with_machine(s: &mut Session, setup: &str) {
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
+    run(s, "cam.setup.update", json!({"setup": setup, "machine": "vf2ss"}));
+}
+
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
     Move { kind, to, axis: [0.0, 0.0, 1.0], feed }
 }
@@ -113,13 +119,16 @@ fn the_job_stays_when_another_design_is_opened() {
 #[test]
 fn simulating_reports_each_operation_and_says_what_was_not_checked() {
     let (mut s, setup, op) = session_with_setup("OP20");
+    // The face is generated on the way (Generate's own toolpath), so it is reported as cut.
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert_eq!(r["operations"].as_array().unwrap().len(), 1);
     assert_eq!(r["operations"][0]["operation"], json!(op));
-    assert_eq!(r["operations"][0]["generated"], json!(false));
-    assert_eq!(r["checked"], json!(false));
-    assert_eq!(r["issues"][0]["kind"], json!("not_generated"));
-    assert!(!r["warnings"].as_array().unwrap().is_empty());
+    assert_eq!(r["operations"][0]["generated"], json!(true), "{r}");
+    // No machine: no cycle time, and the report says so; the part is never claimed checked.
+    assert_eq!(r["cycle_time"], Value::Null);
+    let warnings = r["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("no machine")), "{r}");
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("not checked")), "{r}");
     let e = refused(&mut s, "cam.simulate", json!({"setup": "nope"}));
     assert!(e.contains("no setup"), "{e}");
     refused(&mut s, "cam.simulate", json!({}));
@@ -128,6 +137,7 @@ fn simulating_reports_each_operation_and_says_what_was_not_checked() {
 #[test]
 fn a_report_adds_up_a_toolpath_exactly() {
     let (s, setup, op) = session_with_setup("OP20");
+    assert_eq!(s.doc.manufacture.setup(&setup).unwrap().machine, None);
     let setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     let paths = vec![hand_path(&op)];
     let sheet = build_sheet(&s, &setup, &paths, None);
@@ -149,6 +159,7 @@ fn a_report_adds_up_a_toolpath_exactly() {
 #[test]
 fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
     let (mut s, setup, _) = session_with_setup("OP20 rough");
+    with_machine(&mut s, &setup);
     let gcode = scratch("op-folder");
     run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
@@ -157,9 +168,10 @@ fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
     let sheet = folder.join("OP20 ACME-1234 26-1177.sheet.json");
     assert_eq!(r["sheet"], json!(sheet.to_string_lossy()));
     assert_eq!(r["folder"], json!(folder.to_string_lossy()));
-    // No toolpaths and no post yet: the sheet is written, the program is not, and it says so.
-    assert_eq!(r["program"], Value::Null);
-    assert!(!r["warnings"].as_array().unwrap().is_empty());
+    // The program goes beside it, named the same.
+    let program = folder.join("OP20 ACME-1234 26-1177.nc");
+    assert_eq!(r["program"], json!(program.to_string_lossy()));
+    assert!(std::fs::read_to_string(&program).unwrap().contains("O00020"));
     let read = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(&sheet).unwrap()).unwrap();
     assert_eq!(read.job.work_order.as_deref(), Some("26-1177"));
     assert_eq!(read.program.and_then(|p| p.number), Some(20), "the op number is the program number by default");
@@ -170,11 +182,13 @@ fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
 #[test]
 fn posting_to_a_path_writes_beside_it() {
     let (mut s, setup, _) = session_with_setup("Setup 1");
+    with_machine(&mut s, &setup);
     let dir = scratch("path");
     let file = dir.join("first try.nc");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": file.to_string_lossy(), "program_number": 1234}));
     assert_eq!(r["sheet"], json!(dir.join("first try.sheet.json").to_string_lossy()));
     assert!(dir.join("first try.sheet.json").is_file());
+    assert!(std::fs::read_to_string(dir.join("first try.nc")).unwrap().contains("O01234"));
     // A folder named in `path` is never made.
     let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("new").join("a.nc").to_string_lossy(), "program_number": 1}));
     assert!(e.contains("does not exist"), "{e}");
@@ -185,6 +199,13 @@ fn posting_to_a_path_writes_beside_it() {
 #[test]
 fn posting_refuses_what_it_cannot_file() {
     let (mut s, setup, _) = session_with_setup("Setup 1");
+    // No machine on the setup: refused, saying how to fix it.
+    let dir = scratch("no-machine");
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy(), "program_number": 1}));
+    assert!(e.contains("no machine"), "{e}");
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
+    let _ = std::fs::remove_dir_all(&dir);
+    with_machine(&mut s, &setup);
     // No sheet folder and no path.
     let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": 1}));
     assert!(e.contains("sheet folder"), "{e}");
@@ -327,17 +348,28 @@ fn posting_writes_a_haas_program_for_the_setups_machine() {
 }
 
 #[test]
-fn a_setup_without_toolpaths_writes_the_sheet_and_no_program() {
+fn an_operation_that_cannot_be_generated_stops_the_post_and_is_named() {
     let (mut s, setup, _) = session_with_setup("OP20");
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
-    run(&mut s, "cam.setup.update", json!({"setup": setup, "machine": "vf2ss"}));
-    let dir = scratch("no-paths");
+    with_machine(&mut s, &setup);
+    let bad = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "name": "Pocket 9", "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F999:nowhere"], "passes": face()["passes"].clone()}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dir = scratch("cannot-generate");
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    assert!(e.contains("Pocket 9"), "{e}");
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
+    // Simulate says the same in its refusal.
+    assert!(refused(&mut s, "cam.simulate", json!({"setup": setup})).contains("Pocket 9"));
+    // Suppressed, it is left out and the rest posts.
+    run(&mut s, "cam.operation.update", json!({"operation": bad, "suppressed": true}));
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
-    assert_eq!(r["program"], Value::Null);
-    assert_eq!(r["programs"], json!([]));
-    assert!(r["warnings"][0].as_str().unwrap().contains("Face 1"), "{r}");
-    assert!(!dir.join("a.nc").exists());
-    assert!(dir.join("a.sheet.json").is_file());
+    assert_eq!(r["programs"].as_array().unwrap().len(), 1, "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -383,4 +415,31 @@ fn a_tilted_setup_on_a_vertical_is_refused_in_plain_words() {
     setup.machine = Some("vf2ss".into());
     let e = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[side_path(&op)]).unwrap_err();
     assert_eq!(e, "Haas VF-2SS has no rotary axes, so it cannot tilt the tool for Face 1 (3+2 or 5-axis): post this setup for a 5-axis machine");
+}
+
+#[test]
+fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let cut = g["generated"][0]["stats"]["cutting_length"].as_f64().unwrap();
+    assert!(cut > 0.0, "{g}");
+    // Simulate reads the same toolpath Generate made: its cutting length, a time, and no
+    // "has no toolpath yet".
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert_eq!(r["operations"][0]["operation"], json!(op));
+    assert_eq!(r["operations"][0]["generated"], json!(true), "{r}");
+    assert!((r["cutting_distance"].as_f64().unwrap() - cut).abs() < 1e-6, "{r}");
+    assert!(r["cycle_time"].as_f64().unwrap() > 0.0, "{r}");
+    assert!(r["issues"].as_array().unwrap().iter().all(|i| i["kind"] != json!("not_generated")), "{r}");
+    // Post writes the program beside its sheet, and the sheet names it.
+    let dir = scratch("generated");
+    let path = dir.join("OP20.nc");
+    let p = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(p["programs"].as_array().unwrap().len(), 1, "{p}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("O00020") && text.contains("G54") && text.contains("S9000"), "{text}");
+    let sheet = std::fs::read_to_string(dir.join("OP20.sheet.json")).unwrap();
+    assert!(sheet.contains("OP20.nc"), "{sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -75,17 +75,9 @@ pub const PROGRAM_EXT: &str = "nc";
 /// The longest program path accepted, in bytes.
 const MAX_PATH_BYTES: usize = 1024;
 
-/// Every unsuppressed operation's toolpath in `setup`, in program order, generated when missing.
-///
-/// Stand-in until the toolpath command (`crates/engine/src/cmd/manufacture_toolpath.rs`, piece 3
-/// of the Manufacture workspace) is in `cam`: that module's `setup_toolpaths` has this exact
-/// signature and replaces this one. Until then no operation has a toolpath.
-fn setup_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(String, Arc<Toolpath>)>> {
-    if s.doc.manufacture.setup(setup).is_none() {
-        return Err(EngineError::Other(format!("no setup {setup:?}")));
-    }
-    Ok(Vec::new())
-}
+/// Every unsuppressed operation's toolpath in `setup`, in program order: Generate's own, made
+/// where missing (shared with `cam.operation.generate`, so both see the same toolpaths).
+use super::manufacture_toolpath::setup_toolpaths;
 
 /// The most dexel columns a simulated stock is cut into; a larger stock gets coarser columns.
 const SIM_COLUMNS: f64 = 1_000_000.0;
