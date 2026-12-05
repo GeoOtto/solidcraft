@@ -201,6 +201,11 @@ fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacl
             let dexels = DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell).map_err(|e| named(e.to_string()))?;
             Ok(InProcessStock { dexels, frame })
         }
+        Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
+            let cell = auto_cell(options, 2.0 * outer_radius, 2.0 * outer_radius)?;
+            let dexels = DexelStock::tube(*center, *outer_radius, *inner_radius, *z_min, *z_max, cell).map_err(|e| named(e.to_string()))?;
+            Ok(InProcessStock { dexels, frame })
+        }
         Stock::Body { body } => {
             let solid =
                 bodies.iter().find(|(name, _)| name == body).map(|(_, s)| *s).ok_or_else(|| named(format!("no solid was given for body {body}")))?;

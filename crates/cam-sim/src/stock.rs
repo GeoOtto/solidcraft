@@ -109,52 +109,10 @@ impl DexelStock {
         DexelStock::round(center, outer_radius, inner, z_min, z_max, cell)
     }
 
-    /// A stock made column by column: `material(x, y)` gives the Z intervals of material on the
-    /// vertical line through a column's centre (for a body, from its exact ray hits), over a grid
-    /// covering `min` to `max` in X and Y. Intervals are sorted, overlapping ones joined, and empty
-    /// or non-finite ones dropped.
-    ///
-    /// # Errors
-    /// As [`DexelStock::from_stock`], and a stock with no material.
-    pub fn from_columns(
-        min: [f64; 2],
-        max: [f64; 2],
-        cell: f64,
-        mut material: impl FnMut(f64, f64) -> Vec<(f64, f64)>,
-    ) -> Result<DexelStock, SimError> {
-        let mut s = DexelStock::grid(min, max, cell, f64::NEG_INFINITY)?;
-        let mut top = f64::NEG_INFINITY;
-        for j in 0..s.ny {
-            for i in 0..s.nx {
-                let (x, y) = s.center(i, j);
-                let mut spans: Vec<(f64, f64)> = material(x, y).into_iter().filter(|(a, b)| a.is_finite() && b.is_finite() && b > a).collect();
-                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut joined: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
-                for (a, b) in spans {
-                    match joined.last_mut() {
-                        Some(last) if a <= last.1 => last.1 = last.1.max(b),
-                        _ => joined.push((a, b)),
-                    }
-                }
-                if let Some(last) = joined.last() {
-                    top = top.max(last.1);
-                }
-                if let Some(c) = s.columns.get_mut(j * s.nx + i) {
-                    *c = joined;
-                }
-            }
-        }
-        if !top.is_finite() {
-            return Err(SimError::Stock("the stock has no material on any column".into()));
-        }
-        s.top = top;
-        Ok(s)
-    }
-
     fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64) -> Result<DexelStock, SimError> {
         let radius = crate::positive("radius", radius)?;
         if !(z_min.is_finite() && z_max.is_finite() && z_max > z_min) {
-            return Err(SimError::Stock(format!("the cylinder's Z extent {z_min} to {z_max} is empty")));
+            return Err(SimError::Stock(format!("the round stock's Z extent {z_min} to {z_max} is empty")));
         }
         let mut s = DexelStock::grid([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius], cell, z_max)?;
         for j in 0..s.ny {
