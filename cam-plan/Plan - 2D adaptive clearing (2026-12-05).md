@@ -1,6 +1,6 @@
 # Plan: 2D adaptive clearing (2026-12-05)
 
-Stream C, Toolpath Theo. Written in Planner Polly's format (there is no separate planner thread; the coordinator asked the builder to write it). Checked by Verify Vera before the main build.
+Stream C, Toolpath Theo. Written in Planner Polly's format (there is no separate planner thread; the coordinator asked the builder to write it). Checked by Verify Vera before the main build (plan check 2026-12-05 at 0e257e9c: fronts fixed to the centre region, exact engagement at turns, exact entry acceptance per piece, test tolerances, `optimal_load` in mm; all folded in below).
 
 ## 1. What it is for
 
@@ -31,12 +31,14 @@ Decided (coordinator, 2026-12-05, going with these picks; George told and can ch
 ## 3. Steps in order (all in `crates/cam-toolpath`, new module `adaptive`, no contract change)
 
 1. **Engagement, exact** (`engagement.rs`, the groundwork). For a tool of radius `r` at centre `p` and the uncut material `M` (a set of regions): the arcs of the tool circle inside `M`, from the circle's crossings with every line and arc of `M`'s loops (exact circle-line and circle-circle maths, as `geom2::arc_meets_seg`), each arc's middle placed with `region_place`. The engagement angle is the total angle of those arcs on the cutting side (ahead of the direction of travel). Tests: straight wall at width `ae` gives `acos(1 - ae/r)`, a slot gives pi, an inside 90° corner gives the analytic value, no material gives 0.
-2. **Fronts.** The cleared region `C` starts as the entry (a helix bore disk, or the area outside the stock). The tool-centre region is `L0` (region shrunk by `r` + radial stock, as in pocket). Each next front is the boundary of `(C grown by ae) ∩ L0`, i.e. the tool runs round the cleared region at a constant offset. Every boolean exact.
-3. **Engagement limit.** Along each front, the engagement at spacing `min(0.1 r, 0.5 mm)` is checked against the angle for `ae`. Where it is over (front meets a corner of uncut material, or two fronts meet), that stretch is cut as small loops (trochoidal: circles of radius `>= r` advancing by less than `ae`) instead; the check is re-run on the replacement until none is over or the loop count limit refuses.
-4. **Order and links.** Fronts in order of growth; links between them inside `C` (stay down, cutting feed, never through uncut material: a link is accepted only when its tool sweep lies inside `C`, exact segment checks against `C`'s loops plus a placement, as the pocket's `link_inside`), otherwise lift to retract.
-5. **Entry.** With an open side, start outside the stock. Otherwise a helix of the entry diameter at `Passes.ramp_angle` in the largest-clearance spot of `L0` (the point farthest from `L0`'s boundary found from the medial axis approximation: the centre of the largest inscribed circle via `Region2Geom::inradius` probe; refused when the helix doesn't fit).
+2. **Fronts.** One meaning throughout (Vera's plan check, 2026-12-05): `S` is the **centre region**, the set where the tool's centre has been. The cleared material is `S grown by r`. `S` starts as the entry (the helix's centre path disk, or the open side's centres). The tool-centre region is `L0` (the region shrunk by `r` + radial stock, as in pocket). Each next front is the boundary of `(S grown by ae) ∩ L0`: a centre there is `ae` beyond the centres before it, so the tool cuts a side width of `ae`. After a front is cut, `S` becomes `S ∪ (the front's sweep)`. Every boolean is exact. (The first draft wrote "cleared region grown by ae", which is one tool radius off: a full slot.) PR B's first test is the straight-wall one: along a straight front the measured engagement is `acos(1 - ae/r)`.
+3. **Engagement limit.** The engagement at a point of a front is measured against the uncut material at that moment: the material before this front (`L0`-region minus `S grown by r`) minus the tool's sweep so far along this front, with the front half of the circle. Both are exact booleans, so the measure stays exact at turns of the front (concave turns keep material behind the perpendicular uncut; convex turns have material ahead already gone). It is checked at spacing `min(0.1 r, 0.5 mm)`. Where it is over (a front meets a corner of uncut material, or two fronts meet), that stretch is cut as small loops instead (trochoidal: circles of radius at least `r` advancing by less than `ae`), and the check is run again on the replacement until nothing is over, or the loop budget refuses.
+4. **Order and links.** Fronts in order of growth. A link between them stays down (cutting feed) only when its centre segment lies inside `S`, so its tool sweep is inside the cleared material: exact segment checks against `S`'s loops plus a placement, as the pocket's `link_inside`. Otherwise the tool lifts to the retract height.
+5. **Entry.** `L0` can come in several pieces (an island near a wall cuts it in two); each piece gets its own entry, or a refusal naming the piece. Finding a spot may be approximate; accepting it is exact:
+   - **Open side**: a descent point whose tool disc lies outside the uncut material at that level (the disc's region minus the material is the whole disc, by exact boolean), and whose centre is in `L0` or reaches it along a straight move inside the free area.
+   - **Helix**: centre `c`, helix path radius `h = (D_helix - D_tool) / 2`, at `Passes.ramp_angle`. Accepted when `c` is inside `L0 shrunk by h` (exact placement), so the helix's path plus the tool lies in the pocket. The candidate `c` is the probe point of greatest clearance (approximate search). When no candidate is accepted, the piece is refused, naming the helix diameter needed.
 6. **Depths.** Each depth level as a full pass from the entry; levels from `depth_levels`.
-7. **Dispatch.** `generate` maps `Strategy::Adaptive2d` to it.
+7. **Dispatch.** `generate` maps `Strategy::Adaptive2d` to it. `optimal_load` is always the radial width of cut in **mm**, never a fraction of the diameter (a value of 0.1 is a 0.1 mm cut). The workspace shows and stores it in mm, filling the default (preset stepover, else 10% of D) in mm when the operation is made. A value that isn't positive, or is more than the tool radius, is refused.
 8. **Finish.** Leftover floor (the pocket's exact leftover check) is cleared by a final ring at the wall offset, so the floor is covered as the pocket's is.
 
 ## 4. Budget
@@ -48,6 +50,7 @@ Decided (coordinator, 2026-12-05, going with these picks; George told and can ch
 ## 5. Failure modes (all `ToolpathError`, never a panic)
 
 - Tool does not fit (`L0` empty): `ToolDoesNotFit`.
+- A tapered tool (`taper_angle` not 0): refused naming it, crate-wide (INTERFACES 2026-12-05; done in this PR).
 - No room for the entry helix and no open side: refused naming the helix diameter that would be needed.
 - Width of cut not positive, or more than the tool radius: `Parameter`.
 - Engagement can't be brought under the limit within the loop budget: refused naming where (`TooNarrow`-style point), never a toolpath that overloads the tool.
@@ -57,7 +60,9 @@ Decided (coordinator, 2026-12-05, going with these picks; George told and can ch
 ## 6. Tests (`crates/cam-toolpath/tests/strategies.rs`, analytic parts)
 
 - Engagement unit cases above, by hand.
-- Square pocket 40 x 40, round pocket r 20, pocket with a round island, an L-shaped pocket (inside corner), a boss in open stock: at every 0.2 mm along every cutting move the exact engagement is at most the asked angle plus 2° (rounding), except the marked entry helix.
+- First: a straight front along a straight wall has engagement `acos(1 - ae/r)` (catches the one-radius error).
+- Square pocket 40 x 40, round pocket r 20, pocket with a round island, an L-shaped pocket (inside corner), a boss in open stock, two pockets an island splits: except the marked entry helix, the exact engagement is at most the limit + 1e-6 at the limiter's own check points, and at most the limit + max(0.5°, 5% of the limit) at 0.2 mm samples between them (Vera: 2° absolute is 8% at ae = 0.1 r).
+- An L-shaped front worked by hand: the engagement measured at its turn equals the hand value (the exact measure against the sweep so far).
 - No gouge: every tool centre inside `L0` (exact placement), as the pocket test does.
 - Floor covered: the pocket's coverage test (0.5 mm grid, within `r` of a cut).
 - Links: no stay-down link crosses uncut material (its sweep inside `C`).

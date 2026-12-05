@@ -8,6 +8,11 @@
 //! counts (the half a cutting edge meets material on); this is the engagement angle of machining
 //! texts, `acos(1 - ae / r)` for a straight side cut of radial width `ae`.
 //!
+//! The result is exact for whatever material it is given. The half-circle rule is the
+//! engagement of a cut that has removed everything behind the tool's perpendicular, which is
+//! true for a straight cut; at a turn of a path, pass the material as it is at that moment (the
+//! material before the path minus the sweep so far along it), as the adaptive strategy does.
+//!
 //! This is the measure the adaptive clearing strategy holds steady
 //! (`cam-plan/Plan - 2D adaptive clearing (2026-12-05).md`, step 1).
 
