@@ -273,3 +273,56 @@ fn wcs_points_and_rays_map_both_ways() {
     assert!(wcs_ray_on_plane(&s, &setup, Vec3::new(8.0, 21.0, 50.0), Vec3::new(0.0, 0.0, 1.0), 3.0).is_none());
     assert!(wcs_to_design(&s, "no such setup", [0.0; 3]).is_none());
 }
+
+/// The edge along the plate's front top (y = 0, z = 20).
+fn front_top_edge(s: &Session) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9)).expect("edge");
+    format_geometry_ref("Part", &names[i])
+}
+
+#[test]
+fn a_slot_runs_along_a_picked_straight_edge_and_a_curved_one_is_refused() {
+    let (mut s, setup) = plate();
+    let edge = front_top_edge(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "slot", "edges": [edge], "passes": passes(20.0, 18.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 20.0 - 1e-9).collect();
+    assert!(!cuts.is_empty());
+    // The tool's centre runs on the edge: y = 0, x from 0 to 60.
+    assert!(cuts.iter().all(|m| m.to[1].abs() < 1e-9 && (-1e-9..=60.0 + 1e-9).contains(&m.to[0])), "{cuts:?}");
+    // The hole's rim is a circle: no slot along it yet.
+    let rim = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges
+            .iter()
+            .position(|(_, pts)| {
+                pts.len() > 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && ((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2) - 9.0).abs() < 1e-6)
+            })
+            .expect("rim");
+        format_geometry_ref("Part", &names[i])
+    };
+    let curved = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "slot", "edges": [rim], "passes": passes(20.0, 18.0)}));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": curved})).contains("curved"));
+}
+
+#[test]
+fn engraving_is_made_by_its_own_crate_and_counted_by_its_strokes() {
+    let (mut s, setup) = plate();
+    let engrave = json!({"kind": "three_axis", "strategy": "engrave", "content": {"content": "text", "text": "I"}, "start": [5.0, 5.0], "top": 20.0,
+        "face": null, "height": 4.0, "depth": 0.2, "angle": 0.0, "clearance": 2.0, "sharp_corners": false});
+    let op = add_op(&mut s, &setup, engrave);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let stats = &g["generated"][0]["stats"];
+    // An "I" is cut at 0.2 deep below the face at 20, from the retract plane 2 above it.
+    assert!((stats["z_min"].as_f64().unwrap() - 19.8).abs() < 1e-9, "{stats}");
+    assert!((stats["z_max"].as_f64().unwrap() - 22.0).abs() < 1e-9, "{stats}");
+    assert!(stats["cutting_length"].as_f64().unwrap() > 0.2);
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.paths.iter().any(|p| !p.rapid)));
+}
