@@ -556,7 +556,7 @@ fn adaptive_engagement_is_measured_exactly_along_every_front() {
     // cleared circle R = 7.5 exactly at the straight-cut angle: by hand, the crossing angle from
     // the outward normal is acos((R^2 - a^2 - r^2) / (2 a r)), and it must equal acos(1 - 1/5).
     let floor = [region(circle(v(0.0, 0.0), 20.0), vec![])];
-    let pieces = adaptive::plan(&K, &floor, Cutter { radius: 5.0 }, 0.0, 1.0, Stop::NEVER).unwrap();
+    let pieces = adaptive::plan(&K, &floor, Cutter { radius: 5.0 }, 0.0, 1.0, None, Stop::NEVER).unwrap();
     assert_eq!(pieces.len(), 1);
     let piece = &pieces[0];
     assert!(piece.centre.len() < 1e-6 && (piece.helix - 2.5).abs() < 1e-12, "{:?} {}", piece.centre, piece.helix);
@@ -957,19 +957,42 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 }
 
 #[test]
-fn adaptive_refuses_entry_settings_it_does_not_honour_yet() {
+fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true };
     assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
-    for bad in [f64::NAN, 10.0, 4.0] {
+    // Not above the tool diameter (10), or above twice it (a core left uncut): refused.
+    for bad in [f64::NAN, 10.0, 4.0, 20.5] {
         let mut q = p.clone();
+        q.ramp_angle = Some(3f64.to_radians());
         q.helix_diameter = Some(bad);
         let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
         assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Parameter { .. })), "{bad}");
     }
-    let mut q = p;
+    // A 16 mm hole with a 10 mm tool: the helix's centre path has radius 3.
+    let mut q = p.clone();
+    q.ramp_angle = Some(3f64.to_radians());
     q.helix_diameter = Some(16.0);
-    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
-    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let s = Strategy::Adaptive2d { faces: vec![], passes: q.clone(), optimal_load: 1.0, from_outside: false };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let first_arc = tp.moves.iter().find_map(|m| match m.kind {
+        MoveKind::Arc { center, .. } => Some(((m.to[0] - center[0]).hypot(m.to[1] - center[1]), center)),
+        _ => None,
+    });
+    let (radius, _) = first_arc.unwrap();
+    assert!((radius - 3.0).abs() < 1e-9, "{radius}");
+    // Without a ramp angle the entry plunges and the helix diameter is not read.
+    let mut plunge = q.clone();
+    plunge.ramp_angle = None;
+    plunge.helix_diameter = Some(19.0);
+    let pieces = adaptive::plan(&K, &geo.regions, Cutter { radius: 5.0 }, 0.0, 1.0, None, Stop::NEVER).unwrap();
+    let s = Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false };
+    assert!(generate(&K, &setup(), &op(s), &tool(), &geo).is_ok());
+    assert!((pieces[0].helix - 2.5).abs() < 1e-12);
+    // A set helix that doesn't fit is refused, naming it: a 20 mm wide slot leaves the centre 10
+    // mm of room, and a 19.5 mm hole needs a centre circle of radius 4.75 (9.5 across).
+    let strip = [region(rect(0.0, 0.0, 19.0, 80.0), vec![])];
+    let e = adaptive::plan(&K, &strip, Cutter { radius: 5.0 }, 0.0, 1.0, Some(4.75), Stop::NEVER).unwrap_err();
+    assert!(matches!(e, ToolpathError::NoEntry { helix_diameter, .. } if (helix_diameter - 19.5).abs() < 1e-9), "{e:?}");
 }
