@@ -356,7 +356,8 @@ fn five_axis_moves_post_tool_tip_positions_under_tcpc() {
             "G01 Z1. B-45. F1000.",
             "X0.5 F10.",
             "Z0.5 C-90.",
-            "G00 Z2.",
+            // Haas: no rapids under TCPC; a straight line at top feed instead.
+            "Z2. F1000.",
             "G49",
             "G00 G53 Z0.",
             "M09",
@@ -448,13 +449,76 @@ fn hostile_toolpaths_never_panic() {
 }
 
 #[test]
-fn a_cycle_r_plane_is_an_absolute_height_not_one_above_the_hole() {
+fn a_cycle_r_plane_is_an_absolute_height_at_or_above_the_hole_top() {
     // A hole whose top is 0.25" down: 0.5" deep puts the bottom at Z-0.75; the R plane stays at
-    // Z0.1. An R plane at the bottom is refused.
+    // Z0.1.
     let drill = DrillCycle::Drill { dwell_s: 0.0 };
     let text = run(&vf2(), &[path("Step hole", "drill", 2000.0, vec![rapid(p(0.0, 0.0, 1.0)), cycle(p(0.0, 0.0, -0.25), drill, 0.5, 0.1, 5.0)])]);
     assert_block(&text, &["G43 H2 Z1. M08", "G98 G81 X0. Y0. Z-0.75 R0.1 F5."]);
-    let bad =
-        run_with(&vf2(), 54, &[path("Bad", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), drill, 0.5, -0.5, 5.0)])], PostOptions::default(), None);
-    assert!(bad.err().map(|e| e.to_string()).unwrap_or_default().contains("not above the hole's bottom"));
+    // The cycle reaches R at rapid: an R between the top and the bottom, or at the bottom, would
+    // rapid the drill into the part, so both are refused. An R exactly at the top is allowed.
+    for r in [-0.5, -0.1] {
+        let bad =
+            run_with(&vf2(), 54, &[path("Bad", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), drill, 0.5, r, 5.0)])], PostOptions::default(), None);
+        assert!(bad.err().map(|e| e.to_string()).unwrap_or_default().contains("below the hole's top"), "R {r}");
+    }
+    let flush =
+        run_with(&vf2(), 54, &[path("Flush", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), drill, 0.5, 0.0, 5.0)])], PostOptions::default(), None);
+    assert!(flush.is_ok(), "{flush:?}");
+}
+
+#[test]
+fn a_rapid_that_moves_z_and_xy_rises_first_and_descends_last() {
+    // Out of one pocket at Z-0.1 to clearance over the next: Z up first, then across. Then down
+    // over a new spot: across first, then Z down.
+    let moves = vec![
+        rapid(p(0.0, 0.0, 0.1)),
+        line(p(0.0, 0.0, -0.1), 10.0),
+        rapid(p(2.0, 1.0, 0.5)),
+        rapid(p(3.0, 1.0, 0.1)),
+        // Only Z, then only XY: one block each, as given.
+        rapid(p(3.0, 1.0, 0.5)),
+        rapid(p(4.0, 1.0, 0.5)),
+    ];
+    let text = run(&vf2(), &[path("Pockets", "em", 5000.0, moves)]);
+    assert_block(&text, &["G01 Z-0.1 F10.", "G00 Z0.5", "X2. Y1.", "X3.", "Z0.1", "Z0.5", "X4."]);
+}
+
+#[test]
+fn drilling_after_a_cycle_continues_from_the_initial_level() {
+    // G98 brings the drill back to the level it started the cycle from (Z1.), so the next rapid
+    // over a higher spot rises first and a lower one moves across first.
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    let moves = vec![rapid(p(0.0, 0.0, 1.0)), cycle(p(0.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0), rapid(p(1.0, 1.0, 0.2))];
+    let text = run(&vf2(), &[path("Holes", "drill", 2000.0, moves)]);
+    assert_block(&text, &["G98 G81 X0. Y0. Z-0.25 R0.1 F5.", "G80", "G00 X1. Y1.", "Z0.2"]);
+}
+
+#[test]
+fn a_feed_over_the_machine_maximum_is_cut_to_it_and_said_once() {
+    let moves = vec![rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.1), 2000.0), line(p(2.0, 0.0, 0.1), 3000.0)];
+    let text = run(&vf2(), &[path("Fast", "em", 5000.0, moves)]);
+    assert_block(&text, &["(FEED LIMITED TO MACHINE MAXIMUM F1000.)", "G01 X1. F1000.", "X2."]);
+    assert_eq!(text.matches("FEED LIMITED").count(), 1, "{text}");
+}
+
+#[test]
+fn the_real_umc_750_kinematics_turn_a_side_face_to_b90() {
+    // Stream D's UMC-750: B+90 turns the platter to face -X, so a tool axis along +X is B90 C0,
+    // and a point (x, y, z) on the table turns to (-z, y, x): the same numbers as the test table's
+    // B-90 above.
+    let machine = solidcraft_cam_kinematics::umc_750();
+    let kin = match solidcraft_cam_kinematics::TableTable::new(&machine, solidcraft_cam_kinematics::WorkOffset::default()) {
+        Ok(k) => k,
+        Err(e) => panic!("UMC-750 kinematics: {e}"),
+    };
+    let mut tp = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+    tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let mut m = machine.clone();
+    m.post = "haas-ngc".into();
+    let text = match run_with(&m, 54, &[tp], PostOptions::default(), Some(&kin)) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    assert_block(&text, &["G00 G90 G54 B90. C0.", "G254", "X0.5 Y0. S3000 M03", "G43 H2 Z1.1 M08", "G98 G81 X0.5 Y0. Z0.75 R1.1 F5."]);
 }

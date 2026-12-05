@@ -167,6 +167,8 @@ pub const TABLE: &[(&str, Class)] = &[
 /// the kernel adapter.
 pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["math", "geom"],
+    // the post asks the kinematics for rotary angles
+    &["cam-kinematics", "cam-post"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],

@@ -6290,6 +6290,7 @@ name = "solidcraft-cam-post"
 version = "0.56.0"
 dependencies = [
  "cad-values",
+ "solidcraft-cam-kinematics",
  "solidcraft-cam-model",
  "solidcraft-math",
  "thiserror 2.0.21",

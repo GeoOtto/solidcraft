@@ -20,8 +20,12 @@
 //! - Simultaneous 5-axis with Tool Center Point Control: rotaries at zero, `G234 H` (the H word
 //!   must share G234's block), then tool-tip positions in the part's own coordinates, which turn
 //!   with the table, with the rotary angles from [`RotaryKinematics`](crate::RotaryKinematics).
-//!   Haas: tool-tip position is not held during rapid rotary moves, so a rapid that turns a
-//!   rotary is posted as `G01` at the machine's top feed. `G49` cancels it.
+//!   Haas: do not program rapid moves while TCPC is active (tool-tip position is not held in
+//!   rapid rotary moves), so every rapid in it is a straight `G01` at the machine's top feed.
+//!   `G49` cancels it.
+//! - Rapids outside TCPC that move Z and XY go in two blocks, Z first going up and XY first
+//!   going down, safe whether G00 runs as a straight line or a dog-leg (Haas Setting 335).
+//! - A drilling cycle's R plane must be at or above the hole's top: the cycle reaches R at rapid.
 //! - Contour smoothing `G187 P<level>` per section when [`PostOptions::smoothing`] is set.
 
 use cad_values::Vec3;
@@ -95,6 +99,8 @@ struct Haas<'a> {
     rpm: f64,
     /// Z is at machine home (`G53 Z0.`) and nothing has moved it since.
     retracted: bool,
+    /// This toolpath has already said that a feed was cut to the machine's maximum.
+    clamp_noted: bool,
 }
 
 impl<'a> Haas<'a> {
@@ -128,6 +134,7 @@ impl<'a> Haas<'a> {
             axis: None,
             rpm: 0.0,
             retracted: false,
+            clamp_noted: false,
         }
     }
 
@@ -163,6 +170,12 @@ impl<'a> Haas<'a> {
     }
 
     fn feed_word(&mut self, mm_per_min: f64) -> String {
+        let max = self.machine().max_feed;
+        if !self.clamp_noted && max.is_finite() && max > 0.0 && mm_per_min > max {
+            let note = format!("FEED LIMITED TO MACHINE MAXIMUM F{}", self.feed_value(max));
+            self.w.comment(&note);
+            self.clamp_noted = true;
+        }
         let f = self.feed_value(mm_per_min);
         if self.feed.as_deref() == Some(f.as_str()) {
             String::new()
@@ -340,6 +353,7 @@ impl<'a> Haas<'a> {
         };
         let frame = self.classify(tp)?;
         self.rpm = rpm;
+        self.clamp_noted = false;
 
         let changed_tool = self.tool != Some(tool.number);
         if changed_tool {
@@ -612,10 +626,11 @@ impl<'a> Haas<'a> {
     }
 
     fn cancel_cycle(&mut self) {
+        // With G98 the tool is back at the level it started the cycle from, which `lin[2]`
+        // still holds: the cycle blocks write their Z and R outside it.
         if self.cycle.take().is_some() {
             self.w.block(&["G80"]);
             self.motion = None;
-            self.lin[2] = None;
         }
     }
 
@@ -634,12 +649,7 @@ impl<'a> Haas<'a> {
             MoveKind::Rapid => {
                 self.cancel_cycle();
                 let p = self.map_point(frame, to);
-                let words = self.lin_words(p, [false; 3]);
-                if !words.is_empty() {
-                    let mut b = vec![self.motion_word("G00")];
-                    b.extend(words);
-                    self.w.block(&b);
-                }
+                self.rapid(p);
                 self.pos = Some(to);
             }
             MoveKind::Linear => {
@@ -704,9 +714,13 @@ impl<'a> Haas<'a> {
                 if !(depth.is_finite() && *depth > 0.0) {
                     return Err(err(format!("a drilling cycle's depth {depth} is not a positive number")));
                 }
-                // `retract` is the R plane's Z in the toolpath's frame; it must clear the bottom.
-                if !(retract.is_finite() && *retract > to.z - depth) {
-                    return Err(err(format!("a drilling cycle's R plane {retract} is not above the hole's bottom")));
+                // `retract` is the R plane's Z in the toolpath's frame. The cycle reaches R at rapid,
+                // so an R below the hole's top would rapid the tool into the part.
+                if !(retract.is_finite() && *retract >= to.z - 1.0e-6) {
+                    return Err(err(format!(
+                        "a drilling cycle's R plane (Z {retract:.4} mm) is below the hole's top (Z {:.4} mm); the cycle would rapid into the part",
+                        to.z
+                    )));
                 }
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
@@ -759,6 +773,41 @@ impl<'a> Haas<'a> {
         Ok(())
     }
 
+    /// A rapid to `p` (posted frame). One that moves Z and XY is posted as two blocks, Z first
+    /// when it rises and XY first when it falls, so the tool never crosses the part low whether
+    /// the control runs G00 as a straight line or each axis at its own rate (Haas Setting 335).
+    fn rapid(&mut self, p: Vec3) {
+        let xy = [self.len(p.x), self.len(p.y)];
+        let z = self.len(p.z);
+        let xy_moves = xy.iter().zip(self.lin.iter()).any(|(v, cur)| cur.as_deref() != Some(v.as_str()));
+        let z_moves = self.lin[2].as_deref() != Some(z.as_str());
+        let mut blocks: Vec<[bool; 3]> = Vec::new();
+        if xy_moves && z_moves {
+            let cur = self.lin[2].as_deref().and_then(|s| s.parse::<f64>().ok());
+            let rising = match (cur, z.parse::<f64>().ok()) {
+                (Some(c), Some(n)) => n > c,
+                _ => true,
+            };
+            if rising {
+                blocks.push([false, false, true]);
+                blocks.push([true, true, false]);
+            } else {
+                blocks.push([true, true, false]);
+                blocks.push([false, false, true]);
+            }
+        } else {
+            blocks.push([true; 3]);
+        }
+        for include in blocks {
+            let words = self.axis_words(p, include, [false; 3]);
+            if !words.is_empty() {
+                let mut b = vec![self.motion_word("G00")];
+                b.extend(words);
+                self.w.block(&b);
+            }
+        }
+    }
+
     fn peck_word(&self, tp: &Toolpath, peck: f64) -> Result<String, PostError> {
         if !(peck.is_finite() && peck > 0.0) {
             return Err(PostError::Toolpath(tp.operation.clone(), format!("a peck depth {peck} is not a positive number")));
@@ -801,17 +850,13 @@ impl<'a> Haas<'a> {
                 let lw = self.lin_words(p, [false; 3]);
                 let rw = self.rot_words(&angles, false);
                 if !lw.is_empty() || !rw.is_empty() {
+                    // Haas G234: do not program rapid moves while TCPC is active. A rapid is a
+                    // straight G01 at the machine's top feed, so the tool tip follows the line.
                     let rapid = matches!(m.kind, MoveKind::Rapid);
-                    let mut b = Vec::new();
-                    if rapid && rw.is_empty() {
-                        b.push(self.motion_word("G00"));
-                        b.extend(lw);
-                    } else {
-                        b.push(self.motion_word("G01"));
-                        b.extend(lw);
-                        b.extend(rw);
-                        b.push(if rapid { self.top_feed_word(tp)? } else { self.feed_word(m.feed) });
-                    }
+                    let mut b = vec![self.motion_word("G01")];
+                    b.extend(lw);
+                    b.extend(rw);
+                    b.push(if rapid { self.top_feed_word(tp)? } else { self.feed_word(m.feed) });
                     self.w.block(&b);
                 }
                 self.angles = Some(angles);

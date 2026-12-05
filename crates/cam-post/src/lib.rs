@@ -127,8 +127,7 @@ pub enum PostError {
 }
 
 /// Whether the post named `post` has a text engraving cycle of the control's own (Haas G47), so
-/// serial numbers and the date can be engraved; a post without one can only cut fixed text from
-/// its strokes.
+/// serial numbers can be engraved; a post without one can only cut fixed text from its strokes.
 pub fn supports_text_engraving(post: &str) -> bool {
     post == "haas-ngc"
 }
