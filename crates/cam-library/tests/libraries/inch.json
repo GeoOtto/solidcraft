@@ -1,0 +1,552 @@
+{
+  "format": "solidcraft-tool-library/1",
+  "name": "Test inch library",
+  "source": "hand-made test library (inch tools)",
+  "tools": [
+    {
+      "id": "inch-001",
+      "number": 1,
+      "length_offset": 1,
+      "diameter_offset": 1,
+      "kind": "flat_end_mill",
+      "description": "1/2 3FL flat end mill",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 12.7,
+      "corner_radius": 0.0,
+      "tip_angle": null,
+      "flute_length": 25.4,
+      "shoulder_length": 31.75,
+      "body_length": 38.1,
+      "overall_length": 76.2,
+      "shaft_diameter": 12.7,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 3,
+      "thread_pitch": null,
+      "material": "carbide",
+      "coolant": "flood",
+      "manual_tool_change": false,
+      "holder": {
+        "description": "Test shrink-fit holder, 4 in gauge",
+        "product_id": null,
+        "segments": [
+          {
+            "height": 38.1,
+            "lower_diameter": 15.24,
+            "upper_diameter": 20.32
+          },
+          {
+            "height": 38.1,
+            "lower_diameter": 20.32,
+            "upper_diameter": 30.48
+          },
+          {
+            "height": 12.7,
+            "lower_diameter": 30.48,
+            "upper_diameter": 30.48
+          },
+          {
+            "height": 12.7,
+            "lower_diameter": 44.45,
+            "upper_diameter": 44.45
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "Aluminium 6061",
+          "material": "6061",
+          "spindle_rpm": 9000,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 2286.0,
+          "entry_feed": 2286.0,
+          "exit_feed": 2286.0,
+          "ramp_feed": 1143.0,
+          "plunge_feed": 508.0,
+          "feed_per_tooth": 0.08382,
+          "stepdown": 12.7,
+          "stepover": 1.27,
+          "coolant": "flood"
+        },
+        {
+          "name": "Steel 4140",
+          "material": "4140",
+          "spindle_rpm": 3000,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 457.2,
+          "entry_feed": 457.2,
+          "exit_feed": 457.2,
+          "ramp_feed": 228.6,
+          "plunge_feed": 127.0,
+          "feed_per_tooth": 0.0508,
+          "stepdown": 6.35,
+          "stepover": 1.27,
+          "coolant": "flood"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "id": "inch-002",
+      "number": 2,
+      "length_offset": 2,
+      "diameter_offset": 2,
+      "kind": "ball_end_mill",
+      "description": "1/4 2FL ball end mill",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 6.35,
+      "corner_radius": 3.175,
+      "tip_angle": null,
+      "flute_length": 12.7,
+      "shoulder_length": 19.05,
+      "body_length": 25.4,
+      "overall_length": 63.5,
+      "shaft_diameter": 6.35,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 2,
+      "thread_pitch": null,
+      "material": "carbide",
+      "coolant": "flood",
+      "manual_tool_change": false,
+      "holder": {
+        "description": "Test shrink-fit holder, 4 in gauge",
+        "product_id": null,
+        "segments": [
+          {
+            "height": 38.1,
+            "lower_diameter": 15.24,
+            "upper_diameter": 20.32
+          },
+          {
+            "height": 38.1,
+            "lower_diameter": 20.32,
+            "upper_diameter": 30.48
+          },
+          {
+            "height": 12.7,
+            "lower_diameter": 30.48,
+            "upper_diameter": 30.48
+          },
+          {
+            "height": 12.7,
+            "lower_diameter": 44.45,
+            "upper_diameter": 44.45
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "Aluminium 6061",
+          "material": "6061",
+          "spindle_rpm": 12000,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 1524.0,
+          "entry_feed": 1524.0,
+          "exit_feed": 1524.0,
+          "ramp_feed": 762.0,
+          "plunge_feed": 381.0,
+          "feed_per_tooth": null,
+          "stepdown": null,
+          "stepover": null,
+          "coolant": "flood"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "id": "inch-003",
+      "number": 3,
+      "length_offset": 3,
+      "diameter_offset": 3,
+      "kind": "bull_nose_end_mill",
+      "description": "3/8 4FL bull nose, 0.030 corner",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 9.525,
+      "corner_radius": 0.762,
+      "tip_angle": null,
+      "flute_length": 19.05,
+      "shoulder_length": 25.4,
+      "body_length": 31.75,
+      "overall_length": 63.5,
+      "shaft_diameter": 9.525,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 4,
+      "thread_pitch": null,
+      "material": "carbide",
+      "coolant": "flood",
+      "manual_tool_change": false,
+      "holder": {
+        "description": "Test ER32 collet chuck, 2.5 in gauge",
+        "product_id": null,
+        "segments": [
+          {
+            "height": 19.05,
+            "lower_diameter": 31.75,
+            "upper_diameter": 31.75
+          },
+          {
+            "height": 25.4,
+            "lower_diameter": 31.75,
+            "upper_diameter": 44.45
+          },
+          {
+            "height": 19.05,
+            "lower_diameter": 44.45,
+            "upper_diameter": 44.45
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "Steel 4140",
+          "material": "4140",
+          "spindle_rpm": 4000,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 609.6,
+          "entry_feed": 609.6,
+          "exit_feed": 609.6,
+          "ramp_feed": 304.8,
+          "plunge_feed": 152.4,
+          "feed_per_tooth": null,
+          "stepdown": null,
+          "stepover": null,
+          "coolant": "flood"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "id": "inch-004",
+      "number": 4,
+      "length_offset": 4,
+      "diameter_offset": 4,
+      "kind": "spot_drill",
+      "description": "1/2 90 degree spot drill",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 12.7,
+      "corner_radius": 0.0,
+      "tip_angle": 1.570796327,
+      "flute_length": 12.7,
+      "shoulder_length": 0.0,
+      "body_length": 25.4,
+      "overall_length": 63.5,
+      "shaft_diameter": 12.7,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 2,
+      "thread_pitch": null,
+      "material": "carbide",
+      "coolant": "flood",
+      "manual_tool_change": false,
+      "holder": {
+        "description": "Test ER32 collet chuck, 2.5 in gauge",
+        "product_id": null,
+        "segments": [
+          {
+            "height": 19.05,
+            "lower_diameter": 31.75,
+            "upper_diameter": 31.75
+          },
+          {
+            "height": 25.4,
+            "lower_diameter": 31.75,
+            "upper_diameter": 44.45
+          },
+          {
+            "height": 19.05,
+            "lower_diameter": 44.45,
+            "upper_diameter": 44.45
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "Any",
+          "material": "",
+          "spindle_rpm": 3000,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 254.0,
+          "entry_feed": 254.0,
+          "exit_feed": 254.0,
+          "ramp_feed": 127.0,
+          "plunge_feed": 127.0,
+          "feed_per_tooth": null,
+          "stepdown": null,
+          "stepover": null,
+          "coolant": "flood"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "id": "inch-005",
+      "number": 5,
+      "length_offset": 5,
+      "diameter_offset": 5,
+      "kind": "drill",
+      "description": "#7 drill (0.201) for 1/4-20",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 5.1054,
+      "corner_radius": 0.0,
+      "tip_angle": 2.059488517,
+      "flute_length": 38.1,
+      "shoulder_length": 44.45,
+      "body_length": 50.8,
+      "overall_length": 88.9,
+      "shaft_diameter": 5.1054,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 2,
+      "thread_pitch": null,
+      "material": "hss",
+      "coolant": "flood",
+      "manual_tool_change": false,
+      "holder": {
+        "description": "Test ER32 collet chuck, 2.5 in gauge",
+        "product_id": null,
+        "segments": [
+          {
+            "height": 19.05,
+            "lower_diameter": 31.75,
+            "upper_diameter": 31.75
+          },
+          {
+            "height": 25.4,
+            "lower_diameter": 31.75,
+            "upper_diameter": 44.45
+          },
+          {
+            "height": 19.05,
+            "lower_diameter": 44.45,
+            "upper_diameter": 44.45
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "Aluminium 6061",
+          "material": "6061",
+          "spindle_rpm": 4000,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 406.4,
+          "entry_feed": 406.4,
+          "exit_feed": 406.4,
+          "ramp_feed": 203.2,
+          "plunge_feed": 406.4,
+          "feed_per_tooth": null,
+          "stepdown": null,
+          "stepover": null,
+          "coolant": "flood"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "id": "inch-006",
+      "number": 6,
+      "length_offset": 6,
+      "diameter_offset": 6,
+      "kind": "tap",
+      "description": "1/4-20 spiral point tap",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 6.35,
+      "corner_radius": 0.0,
+      "tip_angle": null,
+      "flute_length": 19.05,
+      "shoulder_length": 0.0,
+      "body_length": 38.1,
+      "overall_length": 63.5,
+      "shaft_diameter": 6.477,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 3,
+      "thread_pitch": 1.27,
+      "material": "hss",
+      "coolant": "flood",
+      "manual_tool_change": false,
+      "holder": {
+        "description": "Test ER32 collet chuck, 2.5 in gauge",
+        "product_id": null,
+        "segments": [
+          {
+            "height": 19.05,
+            "lower_diameter": 31.75,
+            "upper_diameter": 31.75
+          },
+          {
+            "height": 25.4,
+            "lower_diameter": 31.75,
+            "upper_diameter": 44.45
+          },
+          {
+            "height": 19.05,
+            "lower_diameter": 44.45,
+            "upper_diameter": 44.45
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "Aluminium 6061",
+          "material": "6061",
+          "spindle_rpm": 500,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 635.0,
+          "entry_feed": 635.0,
+          "exit_feed": 635.0,
+          "ramp_feed": 317.5,
+          "plunge_feed": 635.0,
+          "feed_per_tooth": null,
+          "stepdown": null,
+          "stepover": null,
+          "coolant": "flood"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "id": "inch-007",
+      "number": 7,
+      "length_offset": 7,
+      "diameter_offset": 7,
+      "kind": "face_mill",
+      "description": "2 in 5-insert face mill",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 50.8,
+      "corner_radius": 0.0,
+      "tip_angle": null,
+      "flute_length": 6.35,
+      "shoulder_length": 0.0,
+      "body_length": 44.45,
+      "overall_length": 44.45,
+      "shaft_diameter": 19.05,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 5,
+      "thread_pitch": null,
+      "material": "carbide inserts",
+      "coolant": "flood",
+      "manual_tool_change": true,
+      "holder": null,
+      "presets": [
+        {
+          "name": "Aluminium 6061",
+          "material": "6061",
+          "spindle_rpm": 6000,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 3048.0,
+          "entry_feed": 3048.0,
+          "exit_feed": 3048.0,
+          "ramp_feed": 1524.0,
+          "plunge_feed": 508.0,
+          "feed_per_tooth": null,
+          "stepdown": 2.54,
+          "stepover": 38.1,
+          "coolant": "flood"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "id": "inch-008",
+      "number": 8,
+      "length_offset": 8,
+      "diameter_offset": 8,
+      "kind": "chamfer_mill",
+      "description": "1/2 90 degree chamfer mill",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 12.7,
+      "corner_radius": 0.0,
+      "tip_angle": 1.570796327,
+      "flute_length": 6.35,
+      "shoulder_length": 0.0,
+      "body_length": 25.4,
+      "overall_length": 63.5,
+      "shaft_diameter": 12.7,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 4,
+      "thread_pitch": null,
+      "material": "carbide",
+      "coolant": "flood",
+      "manual_tool_change": false,
+      "holder": {
+        "description": "Test ER32 collet chuck, 2.5 in gauge",
+        "product_id": null,
+        "segments": [
+          {
+            "height": 19.05,
+            "lower_diameter": 31.75,
+            "upper_diameter": 31.75
+          },
+          {
+            "height": 25.4,
+            "lower_diameter": 31.75,
+            "upper_diameter": 44.45
+          },
+          {
+            "height": 19.05,
+            "lower_diameter": 44.45,
+            "upper_diameter": 44.45
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "Aluminium 6061",
+          "material": "6061",
+          "spindle_rpm": 8000,
+          "ramp_spindle_rpm": null,
+          "cutting_feed": 1016.0,
+          "entry_feed": 1016.0,
+          "exit_feed": 1016.0,
+          "ramp_feed": 508.0,
+          "plunge_feed": 254.0,
+          "feed_per_tooth": null,
+          "stepdown": null,
+          "stepover": null,
+          "coolant": "flood"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "id": "inch-020",
+      "number": 20,
+      "length_offset": 20,
+      "diameter_offset": 20,
+      "kind": "probe",
+      "description": "Spindle probe, 6 mm ruby stylus",
+      "vendor": null,
+      "product_id": null,
+      "diameter": 6.0,
+      "corner_radius": 0.0,
+      "tip_angle": null,
+      "flute_length": 0.0,
+      "shoulder_length": 0.0,
+      "body_length": 50.0,
+      "overall_length": 100.0,
+      "shaft_diameter": 6.0,
+      "neck_diameter": null,
+      "taper_angle": null,
+      "flutes": 0,
+      "thread_pitch": null,
+      "material": null,
+      "coolant": "off",
+      "manual_tool_change": false,
+      "holder": null,
+      "presets": [],
+      "extra": {}
+    }
+  ]
+}

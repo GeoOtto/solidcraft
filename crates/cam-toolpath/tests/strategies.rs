@@ -9,8 +9,8 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
-    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, chamfer, contour, depth_levels, drill, face,
-    generate, generate_until, pocket, slot,
+    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, chamfer, contour, depth_levels, drill, engagement,
+    face, generate, generate_until, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -521,6 +521,54 @@ fn a_chamfer_runs_round_the_outside_and_inside_every_hole() {
     assert!(chamfer::chamfer(&K, &r, &tool(), 1.0, 0.5, heights, &feeds(), Stop::NEVER).is_err());
 }
 
+// ---- engagement ----------------------------------------------------------------------------
+
+#[test]
+fn engagement_of_a_side_cut_is_acos_one_minus_ae_over_r() {
+    let r = 5.0;
+    for ae in [0.5, 1.0, 2.5, 5.0, 8.0] {
+        // Material from x = r - ae outward; the tool at the origin runs along +Y.
+        let wall = [region(rect(r - ae, -100.0, 100.0, 100.0), vec![])];
+        let front = engagement::engagement(&K, &wall, v(0.0, 0.0), r, Some(v(0.0, 1.0))).unwrap();
+        assert!((front - engagement::side_cut_angle(ae, r)).abs() < 1e-9, "ae {ae}: {front}");
+        // Without a direction the whole circle counts: twice that.
+        let all = engagement::engagement(&K, &wall, v(0.0, 0.0), r, None).unwrap();
+        assert!((all - 2.0 * (1.0 - ae / r).acos()).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn engagement_of_a_slot_a_corner_and_air() {
+    let r = 5.0;
+    // Plunging forward into a half plane: the whole front half.
+    let ahead = [region(rect(-100.0, 0.0, 100.0, 100.0), vec![])];
+    assert!((engagement::engagement(&K, &ahead, v(0.0, 0.0), r, Some(v(0.0, 1.0))).unwrap() - PI).abs() < 1e-9);
+    // An inside corner: material where x >= 4 or y >= 4. On the front half (0 to pi) it holds
+    // [0, acos 0.8] and [asin 0.8, pi - asin 0.8].
+    let corner = K
+        .region_boolean(
+            &[region(rect(4.0, -100.0, 100.0, 100.0), vec![])],
+            &[region(rect(-100.0, 4.0, 100.0, 100.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Union,
+            1e-6,
+        )
+        .unwrap();
+    let want = 0.8f64.acos() + (PI - 2.0 * 0.8f64.asin());
+    let got = engagement::engagement(&K, &corner, v(0.0, 0.0), r, Some(v(0.0, 1.0))).unwrap();
+    assert!((got - want).abs() < 1e-9, "{got} vs {want}");
+    // A round island the tool circle crosses: a disk of radius 3 at (5, 0) meets the circle
+    // where cos t = 0.82, so the circle holds the arc |t| <= acos 0.82.
+    let island = [region(circle(v(5.0, 0.0), 3.0), vec![])];
+    let got = engagement::engagement(&K, &island, v(0.0, 0.0), r, None).unwrap();
+    assert!((got - 2.0 * 0.82f64.acos()).abs() < 1e-9, "{got}");
+    // Air.
+    assert_eq!(engagement::engagement(&K, &[], v(0.0, 0.0), r, Some(v(1.0, 0.0))).unwrap(), 0.0);
+    // Hostile.
+    for x in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+        let _ = engagement::engagement(&K, &ahead, v(x, 0.0), x, Some(v(x, x)));
+    }
+}
+
 // ---- drill ---------------------------------------------------------------------------------
 
 #[test]
@@ -690,6 +738,14 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     };
     let e = generate(&K, &setup(), &op(Strategy::Engrave(engrave)), &tool(), &geo).unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("engraving here (the engraving crate makes it)"));
+    // A tapered tool is refused, naming it; a taper of exactly 0 is a straight tool.
+    let mut tapered = tool();
+    tapered.taper_angle = Some(1f64.to_radians());
+    let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0) }), &tapered, &geo).unwrap_err();
+    assert_eq!(e, ToolpathError::TaperedTool { tool: "t1".into(), number: 1 });
+    assert!(e.to_string().contains("tool 1 (t1)"));
+    tapered.taper_angle = Some(0.0);
+    assert!(generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0) }), &tapered, &geo).is_ok());
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });
     with_preset.preset = Some(3);
     assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));
