@@ -37,7 +37,7 @@ fn degrees(d: f64) -> f64 {
 }
 
 fn linear(address: char, direction: Vec3, travel_mm: f64) -> Axis {
-    Axis { address, kind: AxisKind::Linear, direction, pivot: [0.0; 3], limits: RotaryLimits { min: Some(-travel_mm), max: Some(0.0) } }
+    Axis { address, kind: AxisKind::Linear, direction, pivot: [0.0; 3], limits: RotaryLimits { min: Some(-travel_mm), max: Some(0.0) }, model: None }
 }
 
 /// A Haas UMC with the given travels (inches), lowest spindle-nose-to-platter distance (inches),
@@ -60,8 +60,16 @@ fn umc(id: &str, name: &str, travel_in: Vec3, nose_min_in: f64, rapid_ipm: f64, 
                 direction: [0.0, -1.0, 0.0],
                 pivot,
                 limits: RotaryLimits { min: Some(degrees(-35.0)), max: Some(degrees(120.0)) },
+                model: None,
             },
-            Axis { address: 'C', kind: AxisKind::Rotary, direction: [0.0, 0.0, -1.0], pivot, limits: RotaryLimits { min: None, max: None } },
+            Axis {
+                address: 'C',
+                kind: AxisKind::Rotary,
+                direction: [0.0, 0.0, -1.0],
+                pivot,
+                limits: RotaryLimits { min: None, max: None },
+                model: None,
+            },
         ],
         max_spindle_rpm: 8100.0,
         max_feed: max_feed_ipm * INCH,
@@ -71,6 +79,7 @@ fn umc(id: &str, name: &str, travel_in: Vec3, nose_min_in: f64, rapid_ipm: f64, 
         tcpc: true,
         dynamic_work_offset: true,
         models: Vec::new(),
+        pivot_measured: false,
     }
 }
 
