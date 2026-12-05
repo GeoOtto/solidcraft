@@ -157,6 +157,8 @@ pub enum SkipReason {
     /// This edit cannot be made on this toolpath (for example a trim of a simultaneous 5-axis
     /// toolpath, or splitting an engraving).
     NotEditableHere,
+    /// Moving the pass there would cut a level before the level above it is cleared there.
+    CutsUnclearedLevel,
     /// Its boundary's geometry could not be read from the design.
     BoundaryUnreadable,
     /// A reason this build does not know, read from a newer file.
