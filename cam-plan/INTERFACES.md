@@ -6,7 +6,7 @@ integrator merges. Roadmap: https://claude.ai/artifact/P8enKK6r651eznQwkAfk5V
 
 ## Branches
 - `cam` is the integration branch on GeoOtto/solidcraft. Nobody pushes to it directly except the
-  integrator; workstreams open pull requests from `cam/<stream>` into `cam`.
+  integrator; workstreams open pull requests from `cam-<stream>` into `cam`.
 - Rebase on `cam` often. Keep each pull request to one topic.
 - Upstream `main` is merged into `cam` by the integrator only.
 
