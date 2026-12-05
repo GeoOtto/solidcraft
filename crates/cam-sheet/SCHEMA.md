@@ -13,9 +13,12 @@ are the definition.
 - Every number is in fixed units, whatever the design shows: **millimetres**, **degrees**,
   **seconds**, **mm/min**, **rpm**. `display_units` (`"mm"` or `"in"`) says which units the
   printed sheet should use; converting is the reader's job (25.4 mm to the inch).
-- A value that is not known is `null`, never a guess. Z values are the tool tip in that setup's
-  work coordinate system.
+- A value that is not known is `null`, never a guess. Every coordinate (stock, part, fixtures,
+  Z values) is in that setup's work coordinate system; Z values of tools are the tool tip.
 - Text (names, descriptions, warnings) is typed by people. Escape it before putting it in HTML.
+- A picture field is a plain file name in the sheet's folder (no folder, drive, `..` or control
+  characters, at most 128 characters); the writer leaves out any other name, and any measured
+  box, face, round or fixture with a non-finite number, with a warning.
 
 ## Top level
 
@@ -26,8 +29,9 @@ are the definition.
 | `generator` | string | What wrote it, such as `"SolidCraft 0.56.0"` |
 | `display_units` | `"mm"` or `"in"` | Units to print in |
 | `job` | object | The job the design was opened for (below); fields `null` when opened by hand |
+| `created` | string or null | When it was written, ISO 8601 UTC (`2026-12-05T16:00:00Z`) |
 | `design` | string or null | The design file's name, no folder |
-| `program` | object or null | `number` (O number), `file` (program file name beside this one), `post` (such as `"haas-ngc"`) |
+| `program` | object or null | `number` (O number), `file` (program file name beside this one), `post` (such as `"haas-ngc"`), `comment` (the program's comment) |
 | `setups` | array | One entry per setup, in order (below) |
 | `warnings` | array of strings | Things to show the programmer: an operation with no toolpath, a missing tool, no cycle time |
 
@@ -41,12 +45,17 @@ are the definition.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `id`, `name` | string | The setup's id and name in the design |
+| `index` | integer | Its place among all the design's setups, from 0 |
+| `first` | boolean | True for the design's first setup (its zero is described against the stock; later setups' against the part) |
 | `op_number` | integer or null | The shop's op: the setup's own, else the `OP<n>` in its name (`OP50`, `Op 50`, `op-50`, `OP050`; not `Top 10`) |
 | `machine` | string or null | The machine's name |
 | `work_offset` | object | The offset register: `{"kind":"standard","number":54}` for G54, `{"kind":"extended","p":1}` for G154 P1 |
 | `work_offset_code` | string or null | `"G54"` to `"G59"`, or `"G154 P1"` to `"G154 P99"`; null for a register no control has |
 | `stock` | object | `{"kind":"box","min":[x,y,z],"max":[x,y,z]}`, `{"kind":"cylinder","center":[x,y,z],"radius":r,"z_min":a,"z_max":b}`, `{"kind":"body","body":id}` or `{"kind":"from_setup","setup":id}` |
-| `stock_size` | `[x, y, z]` or null | Box or cylinder size along the WCS axes |
+| `stock_size` | `[x, y, z]` or null | The stock's size along the WCS axes |
+| `stock_box` | `{"min":[x,y,z],"max":[x,y,z]}` or null | The stock's bounding box in the WCS, for every stock kind (a `body` or `from_setup` stock's comes from the model) |
+| `part` | object or null | The part in the WCS: `bounds` (a box), `flats` (`point`, unit outward `normal`), `rounds` (`center`, unit `axis`, `diameter`, `internal`: hole or boss) |
+| `fixtures` | array | Fixture bodies in the WCS: `name`, `bounds` (a box), `top_faces` (Z of each face pointing up the WCS Z) |
 | `min_z`, `max_z` | number or null | Lowest and highest tool tip over the setup |
 | `cutting_distance`, `rapid_distance` | number | mm |
 | `feed_time` | number | Seconds at the programmed feeds (dwells included) |
@@ -54,6 +63,7 @@ are the definition.
 | `cycle_time` | number or null | `feed_time + rapid_time`; tool changes not counted |
 | `tool_changes` | integer | Tool changes inside the setup (the first tool's load not counted) |
 | `picture` | string or null | A picture of the setup written beside this file, by name |
+| `plan_picture` | string or null | A second picture straight down the WCS Z |
 | `tools` | array | The tools in order of first use (below) |
 | `operations` | array | The operations in machining order, suppressed ones left out (below) |
 
@@ -64,8 +74,9 @@ are the definition.
 `tapered_mill`, `dovetail_mill`, `thread_mill`, `drill`, `spot_drill`, `center_drill`,
 `counter_sink`, `counter_bore`, `reamer`, `boring_bar`, `tap`, `probe`, `other`), `description`,
 `vendor`, `product_id`, `diameter`, `corner_radius`, `tip_angle` (degrees), `flutes`,
-`flute_length`, `stick_out` (from the holder face), `overall_length`, `holder`,
-`holder_product_id`, `min_z` (lowest tip in this setup), `max_spindle_rpm`, `max_feed`,
+`flute_length`, `stick_out` (the length from the holder face to the tip: the "body length" a
+setup sheet shows), `overall_length`, `holder`,
+`holder_product_id`, `manual_tool_change` (true: loaded by hand), `picture` (a file beside this one), `min_z` (lowest tip in this setup), `max_spindle_rpm`, `max_feed`,
 `cutting_distance`, `rapid_distance`, `operations` (names of the operations that use it).
 
 ### `operations[]`
@@ -74,7 +85,7 @@ are the definition.
 `2D chamfer`, `Drill`, `Drill (peck)`, `Drill (chip break)`, `Tap`, `Bore`, `Thread mill`,
 `3D adaptive`, `Parallel`, `Scallop`, `Pencil`, `3D contour`, `Swarf`, `Multi-axis contour`,
 `Flow`), `orientation` (`3-axis`, `3+2`, `simultaneous`), `tool_number`, `tool_id`,
-`spindle_rpm`, `cutting_feed`, `coolant` (`off`, `flood`, `mist`, `through_tool`, `air`),
+`compensation` (`computer`, `control`, `wear`, `inverse_wear`), `spindle_rpm`, `cutting_feed`, `coolant` (`off`, `flood`, `mist`, `through_tool`, `air`),
 `min_z`, `max_z`, `cutting_distance`, `rapid_distance`, `feed_time`, `rapid_time`, `generated`
 (false: no toolpath yet, numbers are zero).
 
@@ -100,6 +111,9 @@ app's start and into `cam.post` comes with the Manufacture workspace's commands.
 ```text
 solidcraft --work-order 26-1177 --part ACME-1234 --rev B --op 50 --sheet-folder "<folder>" "<part.step or design.sc>"
 ```
+
+`cam.post` writes each op's program, this file and its pictures into `OP<n>` inside
+`--sheet-folder` (the part's G-Code folder).
 
 Each option is optional and also accepted as `--name=value`. Values are checked: no control
 characters, at most 64 characters in a Work Order, part number or revision (1024 for
