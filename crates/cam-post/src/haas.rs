@@ -27,15 +27,34 @@
 //!   going down, safe whether G00 runs as a straight line or a dog-leg (Haas Setting 335).
 //! - A drilling cycle's R plane must be at or above the hole's top: the cycle reaches R at rapid.
 //! - Contour smoothing `G187 P<level>` per section when [`PostOptions::smoothing`] is set.
+//! - Engraved text as Haas's own cycle, `G47` (mill G-codes, "G47 Text Engraving (Group 00)"):
+//!   `P0` the text as typed, `P1` a serial number the control counts up in macro variable #599,
+//!   one `#` per digit; then `G80`. No date mode until a Haas page for one is cited.
 
 use cad_values::Vec3;
-use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
+use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
 use solidcraft_math::Vec3Geom;
 
 use crate::arc::Arc;
 use crate::format::{comment_text, int, num};
 use crate::writer::Writer;
 use crate::{PostError, PostJob, Units};
+
+/// The corner tolerance asked of the control (`G187 P3 E`) around engraved text with sharp
+/// corners: 0.0005 in (0.0127 mm), this post's choice, small beside a letter's stroke.
+const SHARP_CORNER_TOLERANCE: f64 = 0.0127;
+
+/// One engraved text, as the toolpath gives it.
+struct Engraving<'m> {
+    content: &'m EngraveContent,
+    height: f64,
+    angle: f64,
+    depth: f64,
+    retract: f64,
+    feed: f64,
+    plunge_feed: f64,
+    sharp_corners: bool,
+}
 
 const MM_PER_INCH: f64 = 25.4;
 /// How far a unit vector may be from another and still count as the same direction.
@@ -198,6 +217,8 @@ struct Haas<'a> {
     coolant: Coolant,
     dwo: bool,
     smoothing: Option<u8>,
+    /// Whether the smoothing level last asked for was the finishing one.
+    finishing: bool,
     angles: Option<Vec<f64>>,
     /// The tool tip, in the current toolpath's own frame, when known.
     pos: Option<Vec3>,
@@ -241,6 +262,7 @@ impl<'a> Haas<'a> {
             coolant: Coolant::Off,
             dwo: false,
             smoothing: None,
+            finishing: false,
             angles: None,
             pos: None,
             axis: None,
@@ -283,13 +305,18 @@ impl<'a> Haas<'a> {
         }
     }
 
-    fn feed_word(&mut self, mm_per_min: f64) -> String {
+    /// Says once per toolpath, in a comment, that a feed was cut to the machine's maximum.
+    fn note_clamp(&mut self, mm_per_min: f64) {
         let max = self.machine().max_feed;
         if !self.clamp_noted && max.is_finite() && max > 0.0 && mm_per_min > max {
             let note = format!("FEED LIMITED TO MACHINE MAXIMUM F{}", self.feed_value(max));
             self.w.comment(&note);
             self.clamp_noted = true;
         }
+    }
+
+    fn feed_word(&mut self, mm_per_min: f64) -> String {
+        self.note_clamp(mm_per_min);
         let f = self.feed_value(mm_per_min);
         if self.feed.as_deref() == Some(f.as_str()) {
             String::new()
@@ -638,6 +665,7 @@ impl<'a> Haas<'a> {
     }
 
     fn smoothing_block(&mut self, finishing: bool) {
+        self.finishing = finishing;
         let Some(s) = self.job.options.smoothing else { return };
         let level = if finishing { s.finish } else { s.rough };
         if self.smoothing == Some(level) {
@@ -793,9 +821,20 @@ impl<'a> Haas<'a> {
         let to = Vec3::from(m.to);
         match &m.kind {
             MoveKind::Section { name, finishing } => self.section(name, *finishing),
-            // The Haas G47 lines for engraved text come in their own change (cam-model's
-            // Engraving contract); until then the post says so rather than guess.
-            MoveKind::TextEngrave { .. } => return Err(err("engraved text is not posted yet".into())),
+            MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
+                self.cancel_cycle();
+                let e = Engraving {
+                    content,
+                    height: *height,
+                    angle: *angle,
+                    depth: *depth,
+                    retract: *retract,
+                    feed: m.feed,
+                    plunge_feed: *plunge_feed,
+                    sharp_corners: *sharp_corners,
+                };
+                self.engrave(&e, to, frame).map_err(err)?;
+            }
             MoveKind::Rapid => {
                 self.cancel_cycle();
                 let p = self.map_point(frame, to);
@@ -918,6 +957,99 @@ impl<'a> Haas<'a> {
                 }
                 self.w.block(&b);
                 self.pos = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Haas G47 text engraving, one block: `G47 P0 (TEXT)` or `P1 (###)`, then the start `X Y`,
+    /// the baseline turn `I` (degrees), the letter height `J`, the return plane `R`, the depth
+    /// `Z` (absolute, like a drilling cycle's), the engraving feed `F` and the plunge feed `E`.
+    /// `G80` follows, and `G187 P3 E<tight>` comes before it, with the program's own smoothing put
+    /// back after, when the operation asks for sharp corners. The move's `strokes` are not posted:
+    /// the control cuts the text in its own font.
+    fn engrave(&mut self, e: &Engraving, to: Vec3, frame: &Frame) -> Result<(), String> {
+        solidcraft_cam_engrave::check_content(e.content).map_err(|x| x.to_string())?;
+        if !(e.height.is_finite() && e.height >= solidcraft_cam_engrave::MIN_HEIGHT - 1.0e-9) {
+            return Err(format!("the letter height {} mm is below the 0.001 in (0.0254 mm) Haas G47 takes", e.height));
+        }
+        if !(e.angle.is_finite() && e.angle.abs() <= solidcraft_cam_engrave::MAX_ANGLE + 1.0e-9) {
+            return Err(format!("the text's angle {} rad is outside the -360 to 360 degrees Haas G47 takes", e.angle));
+        }
+        if !(e.depth.is_finite() && e.depth > 0.0) {
+            return Err(format!("the engraving depth {} is not a positive number", e.depth));
+        }
+        // Like a drilling cycle, G47 reaches its R plane at rapid: an R below the face would
+        // rapid the tool into the part.
+        if !(e.retract.is_finite() && e.retract >= to.z - 1.0e-6) {
+            return Err(format!(
+                "the engraving's R plane (Z {:.4} mm) is below the face (Z {:.4} mm); the cycle would rapid into the part",
+                e.retract, to.z
+            ));
+        }
+        for (name, f) in [("feed", e.feed), ("plunge feed", e.plunge_feed)] {
+            if !(f.is_finite() && f > 0.0) {
+                return Err(format!("the engraving {name} {f} is not a positive number"));
+            }
+        }
+        let start = self.map_point(frame, to);
+        let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, e.depth));
+        let r = self.map_point(frame, Vec3::new(to.x, to.y, e.retract));
+        // The baseline's direction once posted. Under DWO the table's turn about the tool axis
+        // turns it too; the angle keeps the operation's own value plus that turn, within the
+        // +-360 degrees G47 takes.
+        let along = Vec3::new(e.angle.cos(), e.angle.sin(), 0.0);
+        let posted = self.map(frame, along, false);
+        let turn = (posted.y.atan2(posted.x) - along.y.atan2(along.x)).to_degrees();
+        let turn = turn - 360.0 * (turn / 360.0).round();
+        let mut i_deg = e.angle.to_degrees() + turn;
+        if i_deg > 360.0 {
+            i_deg -= 360.0;
+        } else if i_deg < -360.0 {
+            i_deg += 360.0;
+        }
+        let i_word = num(if i_deg.abs() < 5.0e-4 { 0.0 } else { i_deg }, 3);
+        let (p, text) = match e.content {
+            EngraveContent::Text { text } => ("P0", text.clone()),
+            EngraveContent::SerialNumber { digits } => ("P1", "#".repeat(usize::from(*digits))),
+        };
+        if e.sharp_corners {
+            let tight = match self.units {
+                Units::Inch => num(SHARP_CORNER_TOLERANCE / MM_PER_INCH, 4),
+                Units::Millimetre => num(SHARP_CORNER_TOLERANCE, 3),
+            };
+            self.w.block(&["G187".to_string(), "P3".into(), format!("E{tight}")]);
+        }
+        self.note_clamp(e.feed);
+        self.note_clamp(e.plunge_feed);
+        let words = vec![
+            "G47".to_string(),
+            p.to_string(),
+            format!("({text})"),
+            format!("X{}", self.len(start.x)),
+            format!("Y{}", self.len(start.y)),
+            format!("I{i_word}"),
+            format!("J{}", self.len(e.height)),
+            format!("R{}", self.len(r.z)),
+            format!("Z{}", self.len(bottom.z)),
+            format!("F{}", self.feed_value(e.feed)),
+            format!("E{}", self.feed_value(e.plunge_feed)),
+        ];
+        self.w.block(&words);
+        self.w.block(&["G80"]);
+        // The tool ends at the R plane over the text's last stroke: Z known, X and Y not. The
+        // next motion, feed and smoothing words are written again.
+        self.lin = [None, None, Some(self.len(r.z))];
+        self.retracted = false;
+        self.motion = None;
+        self.feed = None;
+        self.pos = None;
+        if e.sharp_corners {
+            self.smoothing = None;
+            if self.job.options.smoothing.is_some() {
+                self.smoothing_block(self.finishing);
+            } else {
+                self.w.block(&["G187"]);
             }
         }
         Ok(())

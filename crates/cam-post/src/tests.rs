@@ -450,25 +450,125 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
 
 /// Engraved text is refused, naming the operation, until the Haas G47 lines land (cam-model's
 /// Engraving contract); it is never posted as something else.
-#[test]
-fn engraved_text_is_refused_by_name_until_its_lines_land() {
-    let text = Move {
+/// Engraved text at `to`: letters `h_in` tall, baseline `deg` from +X, `depth_in` deep, R plane at
+/// Z `r_in` (absolute), 15 in/min engraving and 10 in/min plunge.
+fn engrave(content: EngraveContent, to: [f64; 3], h_in: f64, deg: f64, depth_in: f64, r_in: f64, sharp: bool) -> Move {
+    Move {
         kind: MoveKind::TextEngrave {
-            content: EngraveContent::Text { text: "MMT".into() },
-            height: 0.125 * IN,
-            angle: 0.0,
-            depth: 0.005 * IN,
-            retract: 0.1 * IN,
+            content,
+            height: h_in * IN,
+            angle: deg.to_radians(),
+            depth: depth_in * IN,
+            retract: r_in * IN,
             plunge_feed: 10.0 * IN,
-            sharp_corners: true,
+            sharp_corners: sharp,
+            // The control cuts its own font: the strokes are never posted, so these are a stand-in.
             strokes: vec![rapid(p(0.0, 0.0, 0.1)), line(p(0.0, 0.0, -0.005), 10.0)],
         },
-        to: p(0.0, 0.0, 0.0),
+        to,
         axis: UP,
         feed: 15.0 * IN,
+    }
+}
+
+fn text(t: &str) -> EngraveContent {
+    EngraveContent::Text { text: t.into() }
+}
+
+#[test]
+fn engraved_text_posts_one_g47_p0_line_in_the_controls_own_font() {
+    // Haas G47: P0 and the text as a comment, X Y the start, I the baseline angle in degrees, J the
+    // letter height, R the return plane and Z the depth (absolute, 0.005" below a face at Z0.),
+    // F the engraving feed, E the plunge feed. The text keeps its case; no stroke is posted.
+    let moves = vec![rapid(p(2.0, 2.0, 0.1)), engrave(text("MMT 2-18387 rev A"), p(2.0, 2.0, 0.0), 0.125, 45.0, 0.005, 0.1, false)];
+    let text = run(&vf2(), &[path("Engrave part number", "em", 10_000.0, moves)]);
+    assert_block(
+        &text,
+        &[
+            "(ENGRAVE PART NUMBER)",
+            "G00 G90 G54 X2. Y2. S10000 M03",
+            "G43 H1 Z0.1 M08",
+            "G47 P0 (MMT 2-18387 rev A) X2. Y2. I45. J0.125 R0.1 Z-0.005 F15. E10.",
+            "G80",
+            "M09",
+        ],
+    );
+    assert!(!text.contains("G01"), "the strokes must not be posted:\n{text}");
+    assert!(!text.contains("G187"), "{text}");
+}
+
+#[test]
+fn a_serial_number_posts_g47_p1_with_one_hash_per_digit_and_sharp_corners_wrap_it_in_g187() {
+    // P1 engraves the number the control keeps in #599, one # per digit. Sharp corners ask for
+    // G187 P3 E0.0005 around the cycle; with no smoothing set for the program, a bare G187 puts
+    // the control's own setting back.
+    let serial = EngraveContent::SerialNumber { digits: 4 };
+    let moves = vec![rapid(p(-0.15, 0.98, 0.1)), engrave(serial.clone(), p(-0.15, 0.98, 0.0), 0.125, -35.78, 0.004, 0.1, true)];
+    let text = run(&vf2(), &[path("Serial", "em", 10_000.0, moves.clone())]);
+    assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187", "M09"]);
+
+    // With smoothing on, the level the toolpath was at (rough, P2) comes back after the cycle.
+    let options = PostOptions { smoothing: Some(Smoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let text = run_with(&vf2(), 54, &[path("Serial", "em", 10_000.0, moves)], options, None).unwrap_or_default();
+    assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187 P2", "M09"]);
+}
+
+#[test]
+fn engraving_on_a_3_plus_2_side_face_posts_turned_coordinates_and_a_turned_baseline() {
+    // The part's +X side face, as in the side-hole test: plane Z along WCS +X, plane X along WCS
+    // +Y, origin (1, 0, -0.5). At B-90 C0 a WCS point (x, y, z) posts at (-z, y, x), so the start
+    // posts at X0.5 Y0. on the face Z1., 0.005" in at Z0.995, R 0.1 out at Z1.1. The baseline,
+    // plane +X (WCS +Y), posts along +Y: I90.
+    let moves = vec![rapid([0.0, 0.0, 0.1 * IN]), engrave(text("SIDE"), [0.0; 3], 0.125, 0.0, 0.005, 0.1, false)];
+    let mut tp = path("Side text", "em", 10_000.0, moves);
+    tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let text = run(&umc(), &[tp]);
+    assert_block(&text, &["G254", "X0.5 Y0. S10000 M03", "G43 H1 Z1.1 M08", "G47 P0 (SIDE) X0.5 Y0. I90. J0.125 R1.1 Z0.995 F15. E10.", "G80"]);
+}
+
+#[test]
+fn metric_engraving_writes_millimetres() {
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let e = Move {
+        kind: MoveKind::TextEngrave {
+            content: text("A1"),
+            height: 3.0,
+            angle: 0.0,
+            depth: 0.1,
+            retract: 2.5,
+            plunge_feed: 250.0,
+            sharp_corners: false,
+            strokes: vec![],
+        },
+        to: [10.0, 5.0, 0.0],
+        axis: UP,
+        feed: 400.0,
     };
-    let e = run_with(&vf2(), 54, &[path("Engrave part number", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), text])], PostOptions::default(), None);
-    assert_eq!(e, Err(PostError::Toolpath("Engrave part number".into(), "engraved text is not posted yet".into())));
+    let text = run_with(&vf2(), 54, &[path("Mark", "em", 10_000.0, vec![rapid([10.0, 5.0, 2.5]), e])], options, None).unwrap_or_default();
+    assert_block(&text, &["G47 P0 (A1) X10. Y5. I0. J3. R2.5 Z-0.1 F400. E250.", "G80"]);
+}
+
+#[test]
+fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
+    let refuse = |m: Move| {
+        let e = run_with(&vf2(), 54, &[path("Mark", "em", 10_000.0, vec![rapid(p(0.0, 0.0, 0.1)), m])], PostOptions::default(), None);
+        match e {
+            Err(PostError::Toolpath(op, why)) => {
+                assert_eq!(op, "Mark");
+                why
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+    // A parenthesis would end the G47 comment early.
+    assert!(refuse(engrave(text("A (B)"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, 0.1, false)).contains("can't cut ( )"));
+    assert!(refuse(engrave(text("  "), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, 0.1, false)).contains("type the text"));
+    assert!(refuse(engrave(EngraveContent::SerialNumber { digits: 0 }, p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, 0.1, false)).contains("1 to 9 digits"));
+    // An R plane below the face: the cycle reaches R at rapid.
+    assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, -0.1, false)).contains("below the face"));
+    assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.0001, 0.0, 0.005, 0.1, false)).contains("0.001 in"));
+    assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 400.0, 0.005, 0.1, false)).contains("-360 to 360"));
+    assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.0, 0.1, false)).contains("depth"));
 }
 
 #[test]
