@@ -432,8 +432,11 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     let tp = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p.clone() }), &tool(), &geo).unwrap();
     assert_eq!((tp.operation.as_str(), tp.tool.as_str(), tp.spindle_rpm), ("op1", "t1", 8000.0));
     assert!(tp.moves.iter().all(|m| m.axis == [0.0, 0.0, 1.0]));
+    // The post's approach goes to the first move's point: every toolpath starts with a rapid.
+    assert_eq!(tp.moves[0].kind, MoveKind::Rapid);
+    assert!(matches!(tp.moves[1].kind, MoveKind::Section { .. }));
     let face = generate(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) }), &tool(), &Geometry::default()).unwrap();
-    assert!(!face.moves.is_empty());
+    assert_eq!(face.moves[0].kind, MoveKind::Rapid);
     let e = generate(&K, &setup(), &op(Strategy::Slot { edges: vec![], passes: p }), &tool(), &geo).unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("slot"));
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });

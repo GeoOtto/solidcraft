@@ -14,11 +14,14 @@ pub(crate) struct Path {
     pub moves: Vec<Move>,
     pos: Option<Vec3>,
     feeds: Feeds,
+    /// A section named before the first move, written just after it, so every toolpath starts
+    /// with a rapid (the post's approach goes to the first move's point).
+    pending: Option<(String, bool)>,
 }
 
 impl Path {
     pub fn new(feeds: Feeds) -> Path {
-        Path { moves: Vec::new(), pos: None, feeds }
+        Path { moves: Vec::new(), pos: None, feeds, pending: None }
     }
 
     pub fn pos(&self) -> Option<Vec3> {
@@ -26,7 +29,10 @@ impl Path {
     }
 
     pub fn section(&mut self, name: &str, finishing: bool) {
-        let to = self.pos.unwrap_or([0.0; 3]);
+        let Some(to) = self.pos else {
+            self.pending = Some((name.to_owned(), finishing));
+            return;
+        };
         self.moves.push(Move { kind: MoveKind::Section { name: name.to_owned(), finishing }, to, axis: AXIS, feed: 0.0 });
     }
 
@@ -36,6 +42,9 @@ impl Path {
         }
         self.moves.push(Move { kind: MoveKind::Rapid, to, axis: AXIS, feed: 0.0 });
         self.pos = Some(to);
+        if let Some((name, finishing)) = self.pending.take() {
+            self.section(&name, finishing);
+        }
     }
 
     pub fn line(&mut self, to: Vec3, feed: f64) {
