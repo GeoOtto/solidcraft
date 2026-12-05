@@ -9,8 +9,8 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
-    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, contour, depth_levels, drill, face, generate,
-    generate_until, pocket,
+    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, chamfer, contour, depth_levels, drill, face,
+    generate, generate_until, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -421,6 +421,106 @@ fn facing_rows_cover_the_area_and_run_past_it() {
     assert!((cut_length_at(&moves, 0.0) - (2.0 * row + 30.0)).abs() < 1e-9);
 }
 
+// ---- slot ----------------------------------------------------------------------------------
+
+#[test]
+fn a_slot_runs_its_centreline_at_every_level_back_and_forth() {
+    let line = vec![Seg2::Line { a: v(0.0, 0.0), b: v(50.0, 0.0) }];
+    let p = passes(0.0, -6.0, 3.0, 1.0);
+    let moves = slot::slot(&[line], &p, &feeds(), Stop::NEVER).unwrap();
+    for z in [-3.0, -6.0] {
+        assert!((cut_length_at(&moves, z) - 50.0).abs() < 1e-9, "z {z}");
+        assert!(cut_points_at(&moves, z, 1.0).iter().all(|q| q.y.abs() < 1e-9));
+    }
+    // Back and forth: level 1 ends at x = 50, level 2 at x = 0; one retract-free run.
+    let last = moves.iter().rev().find(|m| m.kind == MoveKind::Linear).unwrap();
+    assert_eq!(last.to[0], 0.0);
+    assert_eq!(moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] < 0.0).count(), 0);
+}
+
+#[test]
+fn a_ramped_slot_never_plunges_and_follows_arcs() {
+    let angle = 2f64.to_radians();
+    // A 20 mm line then a quarter arc of radius 10: 20 + 5 pi long. 3 mm at 2 degrees needs
+    // 86 mm of ramp, so the ramp turns at the chain's ends more than once.
+    let chain =
+        vec![Seg2::Line { a: v(0.0, 0.0), b: v(20.0, 0.0) }, Seg2::Arc { center: v(20.0, 10.0), radius: 10.0, start: -PI / 2.0, sweep: PI / 2.0 }];
+    let mut p = passes(0.0, -3.0, 3.0, 1.0);
+    p.ramp_angle = Some(angle);
+    let moves = slot::slot(&[chain], &p, &feeds(), Stop::NEVER).unwrap();
+    assert_no_plunge_below(&moves, 0.0, angle);
+    assert_no_tiny_arcs(&moves);
+    // The whole chain is cut at the floor at least once.
+    assert!(cut_length_at(&moves, -3.0) >= 20.0 + 5.0 * PI - 1e-6);
+    let pts = cut_points_at(&moves, -3.0, 0.5);
+    for q in pts {
+        let on_line = q.y.abs() < 1e-6 && (-1e-6..=20.0 + 1e-6).contains(&q.x);
+        let on_arc = (q.dist(v(20.0, 10.0)) - 10.0).abs() < 1e-6 && q.x >= 20.0 - 1e-6 && q.y <= 10.0 + 1e-6;
+        assert!(on_line || on_arc, "{q:?} off the centreline");
+    }
+}
+
+#[test]
+fn a_broken_slot_chain_is_refused() {
+    let gap = vec![Seg2::Line { a: v(0.0, 0.0), b: v(10.0, 0.0) }, Seg2::Line { a: v(10.5, 0.0), b: v(20.0, 0.0) }];
+    assert!(matches!(slot::slot(&[gap], &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER), Err(ToolpathError::Parameter { .. })));
+}
+
+// ---- chamfer -------------------------------------------------------------------------------
+
+#[test]
+fn chamfer_depth_and_offset_follow_the_tool_angle() {
+    // 90 degree tool: a 1 mm chamfer, tip 0.5 below it: tip 1.5 down, centre 0.5 off the edge.
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0).unwrap();
+    assert!((h - 1.5).abs() < 1e-12 && (d - 0.5).abs() < 1e-12);
+    // 60 degree tool (half angle 30): tip 1/tan30 + 0.2 down, centre 0.2 tan30 off.
+    let t = (PI / 6.0).tan();
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.2, PI / 6.0, 5.0).unwrap();
+    assert!((h - (1.0 / t + 0.2)).abs() < 1e-12 && (d - 0.2 * t).abs() < 1e-12);
+    // A cone of radius 1 can't reach a chamfer that needs 1.5 at the top face.
+    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+}
+
+#[test]
+fn a_chamfer_runs_round_the_outside_and_inside_every_hole() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let r = [region(rect(0.0, 0.0, 40.0, 40.0), vec![circle(v(20.0, 20.0), 5.0)])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let moves = chamfer::chamfer(&K, &r, &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER).unwrap();
+    // Outside: the square grown by 0.5 (160 + pi); the hole shrunk by 0.5 (2 pi 4.5).
+    let len = cut_length_at(&moves, -1.5);
+    assert!((len - (160.0 + PI + TAU * 4.5)).abs() < 1e-6, "{len}");
+    let pts = cut_points_at(&moves, -1.5, 0.5);
+    let hole: Vec<Vec2> = pts.iter().copied().filter(|q| q.dist(v(20.0, 20.0)) < 10.0).collect();
+    let outside: Vec<Vec2> = pts.iter().copied().filter(|q| q.dist(v(20.0, 20.0)) >= 10.0).collect();
+    // Climb: clockwise round the outside, counter-clockwise inside the hole.
+    assert!(turning(&outside) < 0.0 && turning(&hole) > 0.0);
+    assert!(hole.iter().all(|q| (q.dist(v(20.0, 20.0)) - 4.5).abs() < 1e-6));
+    // A hole of radius 0.3 has no room for a tool centre 0.5 off its edge: refused, naming it,
+    // never chamfered round the outside only.
+    let tiny = [region(rect(0.0, 0.0, 40.0, 40.0), vec![circle(v(10.0, 10.0), 0.3)])];
+    match chamfer::chamfer(&K, &tiny, &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER) {
+        Err(ToolpathError::TooNarrow { x, y, needs }) => assert!(v(x, y).dist(v(10.0, 10.0)) < 0.3 + 1e-6 && (needs - 1.0).abs() < 1e-12),
+        other => panic!("{other:?}"),
+    }
+    // A 0.8 mm notch in the edge, narrower than the 1 mm the tool centre needs: refused too.
+    let notched = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 40.0, 40.0), vec![])],
+            &[region(rect(19.6, 35.0, 20.4, 41.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Cut,
+            1e-6,
+        )
+        .unwrap();
+    assert!(matches!(chamfer::chamfer(&K, &notched, &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER), Err(ToolpathError::TooNarrow { .. })));
+    // With a 0.1 tip offset (d = 0.1, room 0.2) the same notch is chamfered.
+    assert!(chamfer::chamfer(&K, &notched, &t, 1.0, 0.1, heights, &feeds(), Stop::NEVER).is_ok());
+    // A flat end mill has no tip angle: refused.
+    assert!(chamfer::chamfer(&K, &r, &tool(), 1.0, 0.5, heights, &feeds(), Stop::NEVER).is_err());
+}
+
 // ---- drill ---------------------------------------------------------------------------------
 
 #[test]
@@ -445,6 +545,7 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
     let geo = Geometry {
         regions: vec![],
         holes: vec![Hole { at: v(10.0, 10.0), top: -30.0, depth: 5.0 }, Hole { at: v(70.0, 10.0), top: -30.0, depth: 5.0 }],
+        ..Default::default()
     };
     let mut s = setup();
     s.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0] };
@@ -459,7 +560,7 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
 #[test]
 fn a_stop_request_ends_generation() {
     let flag = std::sync::atomic::AtomicBool::new(true);
-    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![] };
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let e =
         generate_until(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 0.5) }), &tool(), &geo, Stop::on(&flag))
             .unwrap_err();
@@ -487,8 +588,10 @@ fn hostile_params_never_panic() {
             let _ = pocket::pocket(&K, &r, c, &p, &feeds(), Stop::NEVER);
             let _ = contour::contour(&K, &r, c, Side::Outside, &p, &feeds(), Stop::NEVER);
             let _ = face::face(([0.0, 0.0], [10.0, 10.0]), c, &p, &feeds());
+            let _ = slot::slot(&[vec![Seg2::Line { a: v(0.0, 0.0), b: v(x, 1.0) }]], &p, &feeds(), Stop::NEVER);
         }
         let _ = pocket::pocket(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER);
+        let _ = chamfer::chamfer_geometry(x, x, x, x);
         let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x }], DrillCycle::Peck { peck: x }, x, x);
     }
     let free =
@@ -560,7 +663,7 @@ fn setup() -> Setup {
 
 #[test]
 fn generate_dispatches_and_names_what_is_not_built_yet() {
-    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![] };
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let tp = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p.clone() }), &tool(), &geo).unwrap();
     assert_eq!((tp.operation.as_str(), tp.tool.as_str(), tp.spindle_rpm), ("op1", "t1", 8000.0));
@@ -570,8 +673,8 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert!(matches!(tp.moves[1].kind, MoveKind::Section { .. }));
     let face = generate(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) }), &tool(), &Geometry::default()).unwrap();
     assert_eq!(face.moves[0].kind, MoveKind::Rapid);
-    let e = generate(&K, &setup(), &op(Strategy::Slot { edges: vec![], passes: p }), &tool(), &geo).unwrap_err();
-    assert_eq!(e, ToolpathError::Unsupported("slot"));
+    let e = generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0 }), &tool(), &geo).unwrap_err();
+    assert_eq!(e, ToolpathError::Unsupported("2D adaptive"));
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });
     with_preset.preset = Some(3);
     assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));
