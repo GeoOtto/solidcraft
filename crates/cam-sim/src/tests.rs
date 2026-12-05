@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use solidcraft_cam_model::{
     Axis, AxisKind, Coolant, DrillCycle, EngraveContent, Holder, HolderSegment, Machine, Move, MoveKind, RotaryLimits, Tool, ToolKind, Toolpath,
 };
-use solidcraft_math::{Loop2, Region2, Seg2, Vec2, Vec3};
+use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::*;
 
@@ -855,4 +855,340 @@ fn a_table_ends_at_its_edge_alone_or_with_a_jaw() {
     assert!(r.events.is_empty(), "{:?}", r.events);
     let r = check_part(&p, &flat(10.0), None, Some(&table), &PartCheckOptions::default()).unwrap();
     assert!(r.events.is_empty(), "{:?}", r.events);
+}
+
+// ---- In-process stock ----
+
+use solidcraft_cam_model::{Setup, Stock as SetupStockKind, Wcs, WorkOffset};
+
+fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStockKind) -> Setup {
+    Setup {
+        id: id.into(),
+        name: id.into(),
+        op_number: None,
+        machine: None,
+        wcs: Wcs { origin, x_axis: x, z_axis: z, offset: WorkOffset::G54 },
+        stock,
+        fixture_bodies: Vec::new(),
+        part_bodies: Vec::new(),
+        operations: Vec::new(),
+    }
+}
+
+/// A flat 10 slot along X at y = `y`, its tip at `z`, in its toolpath's frame.
+fn slot(op: &str, y: f64, z: f64) -> Toolpath {
+    let mut p = path(vec![rapid([-10.0, y, 30.0]), rapid([-10.0, y, z]), line([110.0, y, z]), rapid([110.0, y, 30.0])]);
+    p.operation = op.into();
+    p
+}
+
+/// The volume a mesh closes, by the divergence theorem.
+fn mesh_volume(m: &StockMesh) -> f64 {
+    let v = |k: u32| m.positions.get(k as usize).map_or(Vec3::ZERO, |p| Vec3::new(p[0], p[1], p[2]));
+    m.triangles.iter().map(|t| v(t[0]).dot(v(t[1]).cross(v(t[2])))).sum::<f64>() / 6.0
+}
+
+fn in_regions(rs: &[Region2], x: f64, y: f64) -> bool {
+    let crosses = |l: &Loop2| {
+        let mut c = false;
+        for s in &l.segs {
+            if let Seg2::Line { a, b } = s
+                && (a.y > y) != (b.y > y)
+                && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)
+            {
+                c = !c;
+            }
+        }
+        c
+    };
+    rs.iter().any(|r| crosses(&r.outer) && !r.holes.iter().any(crosses))
+}
+
+#[test]
+fn a_stock_mesh_closes_the_stocks_volume_and_a_line_finds_its_material() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let m = s.mesh();
+    assert!(near(mesh_volume(&m), s.volume(), 1e-6 * s.volume()), "{} vs {}", mesh_volume(&m), s.volume());
+    // Along Y at x = 50, z = 17.5: material from y 0 to 15 and from 25 to 40 (the slot is 10
+    // wide, columns at 0.25 + 0.5 k decide to half a cell).
+    let iv = s.line(Vec3::new(50.0, -5.0, 17.5), Vec3::new(0.0, 1.0, 0.0));
+    assert_eq!(iv.len(), 2, "{iv:?}");
+    assert!(near(iv[0].0, 5.0, 1e-9) && near(iv[0].1, 20.0, 0.5) && near(iv[1].0, 30.0, 0.5) && near(iv[1].1, 45.0, 1e-9), "{iv:?}");
+    // Down through the slot's middle: the 15 left under it, then nothing; a tilted line enters
+    // the block's side at x = 0 and leaves its top at z = 20.
+    let iv = s.line(Vec3::new(50.0, 20.0, 30.0), Vec3::new(0.0, 0.0, -1.0));
+    assert!(iv.len() == 1 && near(iv[0].0, 15.0, 1e-9) && near(iv[0].1, 30.0, 1e-9), "{iv:?}");
+    let iv = s.line(Vec3::new(-10.0, 5.0, 0.0), Vec3::new(1.0, 0.0, 1.0));
+    assert!(iv.len() == 1 && near(iv[0].0, 10.0, 1e-9) && near(iv[0].1, 20.0, 1e-9), "{iv:?}");
+    assert!(s.contains(Vec3::new(50.0, 5.0, 17.5)) && !s.contains(Vec3::new(50.0, 20.0, 17.5)));
+}
+
+#[test]
+fn a_flipped_setup_cuts_what_the_first_left_from_below() {
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0] });
+    // Flipped about X: WCS x = x, y = 40 − y, z = −z (its origin at design (0, 40, 0)).
+    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into() });
+    let tool = flat(10.0);
+    let (a, b) = (slot("slot-top", 20.0, 15.0), slot("slot-bottom", 20.0, -5.0));
+    let runs = [
+        SetupRun { setup: &top, operations: vec![OperationRun { toolpath: &a, tool: &tool }] },
+        SetupRun { setup: &flip, operations: vec![OperationRun { toolpath: &b, tool: &tool }] },
+    ];
+    let p = process::run(&runs, &[], &opts, &|| false).unwrap();
+    assert!(p.complete);
+    // 100 × 40 × 20, less two 100 × 10 × 5 slots (to the grid: a 10 wide slot takes 20 columns).
+    let start = p.start("op1").unwrap().volume();
+    assert!(near(start, 80_000.0, 1e-6));
+    let after_top = p.after("op1", "slot-top").unwrap().volume();
+    let end = p.after_setup("op2").unwrap().volume();
+    assert!(near(start - after_top, 5_000.0, 100.0), "{}", start - after_top);
+    assert!(near(after_top - end, 5_000.0, 100.0), "{}", after_top - end);
+    assert_eq!(p.before("op2", "slot-bottom").unwrap(), p.after_setup("op1").unwrap());
+    assert!(p.operation("op2", "slot-bottom").unwrap().report.is_ok());
+    // Read in the design: the top slot, solid middle, the bottom slot.
+    let design = p.after_setup("op2").unwrap().view(&Rigid3::IDENTITY);
+    assert!(!design.contains(Vec3::new(50.0, 20.0, 17.5)) && design.contains(Vec3::new(50.0, 20.0, 10.0)));
+    assert!(!design.contains(Vec3::new(50.0, 20.0, 2.5)) && design.contains(Vec3::new(50.0, 5.0, 2.5)));
+    // The display mesh is in the design too and closes the same volume.
+    let m = p.after_setup("op2").unwrap().mesh();
+    assert!(near(mesh_volume(&m), end, 1e-6 * end));
+    assert!(m.positions.iter().all(|q| (-1e-9..=100.0 + 1e-9).contains(&q[0]) && (-1e-9..=20.0 + 1e-9).contains(&q[2])));
+    // Read in the flipped WCS, where the bottom slot is at the top: its section at z = −2.5 has
+    // a gap at y_wcs = 20; at −10 it is whole.
+    let flipped = process::wcs_frame(&flip.wcs).unwrap();
+    let v = p.after_setup("op2").unwrap().view(&flipped);
+    assert!(!v.contains(Vec3::new(50.0, 20.0, -2.5)) && v.contains(Vec3::new(50.0, 20.0, -10.0)));
+    assert!(near(v.top().unwrap(), 0.0, 1.5) && v.top().unwrap() >= 0.0);
+}
+
+#[test]
+fn a_3_2_toolpath_cuts_along_its_work_plane() {
+    let opts = ProcessOptions { cell: Some(0.25), ..ProcessOptions::default() };
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0] });
+    // On the x = 100 face, as in the drill test: plane (u, v, w) is design (100 + w, 20 + u, 10 + v).
+    let mut plunge = path(vec![rapid([0.0, 0.0, 10.0]), line([0.0, 0.0, -5.0]), rapid([0.0, 0.0, 10.0])]);
+    plunge.operation = "side".into();
+    plunge.work_plane = Some(([100.0, 20.0, 10.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let tool = flat(10.0);
+    let p =
+        process::run(&[SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &plunge, tool: &tool }] }], &[], &opts, &|| false).unwrap();
+    // A round hole 10 across and 5 deep: π · 5² · 5.
+    let removed = 80_000.0 - p.after_setup("op1").unwrap().volume();
+    assert!(near(removed, PI * 25.0 * 5.0, 0.05 * PI * 125.0), "{removed}");
+    let d = p.after_setup("op1").unwrap().view(&Rigid3::IDENTITY);
+    assert!(!d.contains(Vec3::new(97.5, 20.0, 10.0)) && d.contains(Vec3::new(94.0, 20.0, 10.0)));
+    // Read in the work plane: material starts 5 down the plane's Z along its axis, and the hole's
+    // section at w = −2.5 is a hole 10 across in the face.
+    let plane = process::toolpath_frame(&s.wcs, &plunge).unwrap();
+    let v = p.after_setup("op1").unwrap().view(&plane);
+    let iv = v.line(Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, -1.0));
+    assert!(near(iv.first().unwrap().0, 15.0, 0.3), "{iv:?}");
+    let sec = v.section_at(-2.5, 0.5).unwrap();
+    assert!(!in_regions(&sec, 0.0, 0.0) && in_regions(&sec, 8.0, 0.0) && in_regions(&sec, 0.0, -8.0));
+    assert!(sec.iter().any(|r| !r.holes.is_empty()), "the face around the hole is one region with a hole");
+}
+
+#[test]
+fn a_section_holds_all_the_models_material_and_little_else() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    // In the design, and in a frame turned 30° about Z and flipped.
+    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let turned = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
+    for frame in [Rigid3::IDENTITY, turned] {
+        let v = stock.view(&frame);
+        let up = frame.inverse();
+        for zs in [17.5, 10.0] {
+            // The section plane at design height zs, in the view.
+            let z = up.point(Vec3::new(0.0, 0.0, zs)).z;
+            let tol = 0.5;
+            let sec = v.section_at(z, tol).unwrap();
+            // Superset: every material point the model holds on the plane is inside.
+            for i in 0..=200 {
+                for j in 0..=80 {
+                    let p = Vec3::new(i as f64 * 0.5, j as f64 * 0.5, zs);
+                    if stock.dexels.contains(p) {
+                        let q = up.point(p);
+                        assert!(in_regions(&sec, q.x, q.y), "material at {p:?} outside the section");
+                    }
+                }
+            }
+            // And little else: the middle of the slot at 17.5 (5 from its sides, more than the
+            // grown cell and a square) is out; a point 3 mm off the block is out.
+            let gap = up.point(Vec3::new(50.0, 20.0, zs));
+            assert_eq!(in_regions(&sec, gap.x, gap.y), zs < 15.0, "slot middle at {zs}");
+            let off = up.point(Vec3::new(50.0, -3.0, zs));
+            assert!(!in_regions(&sec, off.x, off.y));
+        }
+        // Above everything nothing; the top is over the block's and within the growth.
+        let t = v.top().unwrap();
+        assert!(v.section_at(t + 0.1, 0.5).unwrap().is_empty());
+    }
+    let v = stock.view(&Rigid3::IDENTITY);
+    assert!(v.top().unwrap() >= 20.0 && v.top().unwrap() <= 20.0 + 0.5 + 1e-9);
+    assert!(matches!(v.section_at(10.0, 1e-4), Err(SimError::TooMuchWork(_))));
+    assert!(v.section_at(10.0, f64::NAN).is_err());
+}
+
+#[test]
+fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
+    // A cylinder body of radius 20, 30 tall, as the stock of a setup whose WCS is the design's.
+    let bar = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 20.0, z_min: 0.0, z_max: 30.0 };
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into() });
+    let tool = flat(10.0);
+    let (a, b) = (slot("a", 0.0, 25.0), slot("b", 0.0, 20.0));
+    let runs = [SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let p = process::run(&runs, &[("bar", &bar)], &opts, &|| false).unwrap();
+    let v = p.start("op1").unwrap().volume();
+    assert!(near(v, PI * 400.0 * 30.0, 0.01 * PI * 400.0 * 30.0), "{v}");
+    // Cancelled after one operation: the first is there, the second is not, and it says so.
+    let calls = std::cell::Cell::new(0);
+    let p = process::run(&runs, &[("bar", &bar)], &opts, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() > 2
+    })
+    .unwrap();
+    assert!(!p.complete);
+    assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
+    // A body with no solid, and stock from a setup that has not run, are refused by name.
+    assert!(process::run(&runs, &[], &opts, &|| false).unwrap_err().to_string().contains("op1"));
+    let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into() });
+    assert!(process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).is_err());
+}
+
+#[test]
+fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let v = stock.view(&Rigid3::IDENTITY);
+    // Beside the slot: the block's top 20, grown by a cell; in its middle (5 from its sides):
+    // its floor 15; off the block, beyond the growth: nothing.
+    let t = v.top_at(50.0, 5.0).unwrap().unwrap();
+    assert!((20.0..=20.5 + 1e-9).contains(&t), "{t}");
+    let t = v.top_at(50.0, 20.0).unwrap().unwrap();
+    assert!((15.0..=15.5 + 1e-9).contains(&t), "{t}");
+    assert_eq!(v.top_at(50.0, -3.0).unwrap(), None);
+    // Flipped (seen from below, z = −z): the block's bottom at 0 is the top, at 0.
+    let flip = Rigid3::frame(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)).unwrap();
+    let t = stock.view(&flip).top_at(50.0, -5.0).unwrap().unwrap();
+    assert!((0.0..=0.5 + 1e-9).contains(&t), "{t}");
+    // Every column's top is under the answer at its centre.
+    for i in (0..200).step_by(7) {
+        for j in 0..80 {
+            let (x, y) = stock.dexels.center(i, j);
+            if let Some(&(_, b)) = stock.dexels.column(i, j).last() {
+                assert!(v.top_at(x, y).unwrap().unwrap() >= b);
+            }
+        }
+    }
+    // A tilted view is told to read sections.
+    let tilted = Rigid3::frame(Vec3::ZERO, Vec3::new(0.8, 0.0, -0.6), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    assert!(stock.view(&tilted).top_at(0.0, 0.0).is_err());
+}
+
+#[test]
+fn eroded_flutes_are_the_tools_exact_inward_offset() {
+    let d = 1.0;
+    // A flat end mill 10 across: radius 4 from 1 up the axis to 1 below the flute top (20).
+    let c = Cutter::eroded_flutes(&flat(10.0), d).unwrap().unwrap();
+    assert!(c.pieces().iter().all(|(k, _)| *k == ToolPart::Flutes));
+    assert!(near(c.flute_radius_at(1.0), 4.0, 1e-12) && near(c.flute_radius_at(19.0), 4.0, 1e-12));
+    assert!(near(c.flute_bottom(0.0).unwrap(), 1.0, 1e-12) && near(c.flute_length(), 19.0, 1e-12));
+    // A ball 10 across: radius 4 about the same centre (5 up), so its tip is 1 up.
+    let ball = tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0);
+    let c = Cutter::eroded_flutes(&ball, d).unwrap().unwrap();
+    assert!(near(c.flute_bottom(0.0).unwrap(), 1.0, 1e-12) && near(c.flute_radius_at(5.0), 4.0, 1e-12));
+    assert!(near(c.flute_radius_at(3.0), (16.0_f64 - 4.0).sqrt(), 1e-9));
+    // A bull nose 10 across with a 2 corner: radius 4, corner 1 (centre circle unchanged at
+    // radius 3, height 2), tip 1 up; its flat is radius 3.
+    let bull = tool(ToolKind::BullNoseEndMill, 10.0, 2.0, 20.0, 30.0, 10.0);
+    let c = Cutter::eroded_flutes(&bull, d).unwrap().unwrap();
+    assert!(near(c.flute_bottom(0.0).unwrap(), 1.0, 1e-12) && near(c.flute_bottom(3.0).unwrap(), 1.0, 1e-9));
+    assert!(near(c.flute_radius_at(2.0), 4.0, 2e-3) && near(c.flute_radius_at(5.0), 4.0, 1e-12));
+    // A corner smaller than the erosion leaves a sharp flat end.
+    let small = tool(ToolKind::BullNoseEndMill, 10.0, 0.5, 20.0, 30.0, 10.0);
+    let c = Cutter::eroded_flutes(&small, d).unwrap().unwrap();
+    assert!(near(c.flute_bottom(3.999).unwrap(), 1.0, 1e-12));
+    // A 90° spot drill 10 across: the cone moves up by 1 / sin 45° and keeps its angle.
+    let mut spot = tool(ToolKind::SpotDrill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    spot.tip_angle = Some(PI / 2.0);
+    let c = Cutter::eroded_flutes(&spot, d).unwrap().unwrap();
+    let s = 2.0_f64.sqrt();
+    assert!(near(c.flute_bottom(0.0).unwrap(), s, 1e-12) && near(c.flute_radius_at(s + 2.0), 2.0, 1e-12));
+    assert!(near(c.flute_radius_at(15.0), 4.0, 1e-12));
+    // Every point of an eroded tool is at least δ inside the tool: its surface at a radius ρ and
+    // height h, pushed out by δ, is still within the whole flutes.
+    let full = Cutter::from_tool(&bull).unwrap();
+    let e = Cutter::eroded_flutes(&bull, d).unwrap().unwrap();
+    for k in 0..=200 {
+        let h = 1.0 + 18.0 * k as f64 / 200.0;
+        let rho = e.flute_radius_at(h);
+        for m in 0..=16 {
+            let a = PI * m as f64 / 16.0;
+            let (ph, pr) = (h + d * a.cos(), rho + d * a.sin());
+            assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
+        }
+    }
+    // Nothing left.
+    assert!(Cutter::eroded_flutes(&flat(1.5), d).unwrap().is_none());
+    assert!(Cutter::eroded_flutes(&flat(10.0), f64::NAN).is_err());
+}
+
+/// Two 10 mm slots 10 deep along X leave a fin 0.4 thick (y 20.55 to 20.95) between them, which
+/// no column centre of a 1 mm grid falls in.
+fn fin_runs(model: StockModel) -> ProcessStock {
+    let opts = ProcessOptions { cell: Some(1.0), model, ..ProcessOptions::default() };
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0] });
+    let (a, b) = (slot("a", 15.55, 10.0), slot("b", 25.95, 10.0));
+    let tool = flat(10.0);
+    let ops = vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }];
+    process::run(&[SetupRun { setup: &s, operations: ops }], &[], &opts, &|| false).unwrap()
+}
+
+#[test]
+fn a_fin_thinner_than_a_cell_is_kept_by_the_conservative_stock() {
+    let real = |y: f64, z: f64| z < 10.0 || !((10.55..=20.55).contains(&y) || (20.95..=30.95).contains(&y));
+    // The centre copy loses the fin: no column centre is in it, and the columns either side
+    // are cut, so even the grown section misses it.
+    let centre = fin_runs(StockModel::Centre);
+    let v = centre.after_setup("op1").unwrap().view(&Rigid3::IDENTITY);
+    assert!(!in_regions(&v.section_at(15.0, 0.5).unwrap(), 50.0, 20.75));
+    // The conservative copy keeps it, keeps every point of the real material, and still shows
+    // the slots open.
+    let cons = fin_runs(StockModel::Conservative);
+    let end = cons.after_setup("op1").unwrap();
+    let v = end.view(&Rigid3::IDENTITY);
+    let sec = v.section_at(15.0, 0.5).unwrap();
+    assert!(in_regions(&sec, 50.0, 20.75), "the fin is in the conservative section");
+    assert!(!in_regions(&sec, 50.0, 15.55) && !in_regions(&sec, 50.0, 25.95), "the slots stay open");
+    let mut checked = 0;
+    for i in 0..=330 {
+        let x = 0.05 + 0.3 * i as f64;
+        for j in 0..=130 {
+            let y = 0.05 + 0.307 * j as f64;
+            for k in 0..=27 {
+                let z = 0.05 + 0.7 * k as f64;
+                let off = |a: f64, b: f64| (a - b).abs() < 1e-6;
+                if off(y, 10.55) || off(y, 20.55) || off(y, 20.95) || off(y, 30.95) || off(z, 10.0) || !real(y, z) {
+                    continue;
+                }
+                checked += 1;
+                assert!(v.contains(Vec3::new(x, y, z)), "real material at ({x}, {y}, {z}) is missing");
+            }
+        }
+    }
+    assert!(checked > 500_000, "{checked}");
+    // It keeps more than the real 60 000 mm³ (80 000 less two 100 × 10 × 10 slots), and not
+    // much more: about a cell on each of the four walls and δ on the two floors.
+    let vol = end.volume();
+    let centre_vol = centre.after_setup("op1").unwrap().volume();
+    assert!(vol >= 60_000.0 && vol >= centre_vol, "{vol} {centre_vol}");
+    assert!(vol < 60_000.0 + 4.0 * 1000.0 + 2.0 * 1000.0, "{vol}");
+    // The findings are still made, with the whole tool.
+    assert!(cons.operation("op1", "b").unwrap().report.is_ok());
 }
