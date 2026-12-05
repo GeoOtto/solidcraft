@@ -1013,6 +1013,11 @@ fn hostile_params_never_panic() {
         let _ = adaptive::adaptive(&K, &r, c, &passes(0.0, -1.0, 1.0, 1.0), x, &feeds(), Stop::NEVER);
         let _ = adaptive::adaptive(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), 0.3, &feeds(), Stop::NEVER);
         let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x }], DrillCycle::Peck { peck: x }, x, x, x);
+        let path = [Seg2::Line { a: v(x, 0.0), b: v(1.0, x) }];
+        let _ = engagement::engagement_after(&K, &r, &[], &path, v(x, 1.0), x, v(x, 0.0));
+        let _ = engagement::engagement_after(&K, &r, &r, &path, v(5.0, 5.0), 1.0, v(1.0, x));
+        let _ = engagement::uncut_area(&K, &r, &[], &path, v(x, x), x);
+        let _ = adaptive::bound_area(x, x);
     }
     let free =
         [Region2 { outer: Loop2 { segs: vec![Seg2::Cubic { p0: v(0.0, 0.0), p1: v(1.0, 1.0), p2: v(2.0, 1.0), p3: v(0.0, 0.0) }] }, holes: vec![] }];

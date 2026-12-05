@@ -232,6 +232,11 @@ impl<'a, K: Regions> Material<'a, K> {
         if !(centre.x.is_finite() && centre.y.is_finite()) {
             return Err(ToolpathError::Parameter { name: "tool centre", value: f64::NAN });
         }
+        check_regions(floor)?;
+        check_regions(removed)?;
+        if swept.iter().any(|s| !matches!(s, Seg2::Line { .. } | Seg2::Arc { .. })) {
+            return Err(ToolpathError::FreeForm);
+        }
         // Only a segment within two radii of the centre can sweep any of the tool's disc.
         let near = swept.iter().filter(|s| s.distance_to(centre) < 2.0 * radius + 1e-9).collect();
         Ok(Material { kernel, floor, removed, near, radius })

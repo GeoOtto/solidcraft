@@ -28,8 +28,11 @@
 //!   come down from the floor of the level above.
 //!
 //! The fronts end at the piece's wall, so the floor the tool can reach (the piece grown by `r`)
-//! is cleared, as the pocket's is. Engagement is measured exactly by [`measure`]; holding it under
-//! a limit (small loops where a front meets a corner) is the plan's next step, not done here.
+//! is cleared, as the pocket's is, and a finish ring runs once round the piece's wall offset.
+//! Each front's width is solved so a front concave towards the material holds the limit
+//! `acos(1 - ae / r)`. Where a front meets a wall at a shallow angle, and in inside corners, the
+//! engagement is over the limit: those places are cut and named as findings ([`findings`]); the
+//! wall fix (fronts that run along a wall) is a later, separately planned step.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, Passes};
