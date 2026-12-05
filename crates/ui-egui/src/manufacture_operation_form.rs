@@ -228,8 +228,13 @@ fn program_of(program: &Value) -> Manufacture {
     serde_json::from_value(program.clone()).unwrap_or_default()
 }
 
+/// A feed (mm/min) as the number typed in its box: per minute in the design's unit, which the
+/// row's label names, so the box holds no unit of its own (a length unit there read as a length).
+/// A unit typed into the box still counts (`15 in` is 381 mm/min).
 fn mm_per_min(doc: &Document, v: f64) -> String {
-    length_input::shown(doc, v)
+    let shown = length_input::shown(doc, v);
+    let unit = length_input::unit(doc);
+    shown.strip_suffix(unit).map(str::trim_end).unwrap_or(&shown).to_string()
 }
 
 impl OperationForm {
