@@ -30,8 +30,8 @@ pub struct Wcs {
     /// Unit X and Z axes of the WCS in design coordinates (Y = Z x X).
     pub x_axis: Vec3,
     pub z_axis: Vec3,
-    /// The work offset posted (54 for G54, 154.1 style extended offsets as 1541 and so on).
-    pub offset: u32,
+    /// The work offset register the post calls.
+    pub offset: WorkOffset,
 }
 
 /// The stock the setup starts from.
@@ -46,4 +46,33 @@ pub enum Stock {
     Body { body: String },
     /// What the named earlier setup left behind, from simulation.
     FromSetup { setup: String },
+}
+
+/// A work offset register. Decided 2026-12-05 (integrator): an enum, not an encoded number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkOffset {
+    /// G54 to G59: `number` is 54 to 59.
+    Standard { number: u8 },
+    /// Extended offsets, Haas G154 P1 to P99: `p` is 1 to 99.
+    Extended { p: u8 },
+}
+
+impl WorkOffset {
+    /// G54, the default.
+    pub const G54: WorkOffset = WorkOffset::Standard { number: 54 };
+
+    /// Whether the register exists on a control with G54-G59 and P1-P99 extended offsets.
+    pub fn is_valid(self) -> bool {
+        match self {
+            WorkOffset::Standard { number } => (54..=59).contains(&number),
+            WorkOffset::Extended { p } => (1..=99).contains(&p),
+        }
+    }
+}
+
+impl Default for WorkOffset {
+    fn default() -> Self {
+        WorkOffset::G54
+    }
 }

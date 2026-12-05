@@ -58,3 +58,4 @@ the crate's own area files, and the pull request says what was verified and how.
 
 - 2026-12-05: `MoveKind::Cycle` - `to` is the hole top, `depth` a positive distance below it along the tool axis, `retract` the absolute Z of the R plane in the toolpath frame (not a distance). PR #3 already does this; PR #4 changes to it.
 - 2026-12-05: a PR that changes `cam-model` fixes every crate already merged on `cam` that it breaks (for example a new `MoveKind` arm), so `cam` always builds. Crates still on unmerged branches add the arm when they rebase. When two PRs both add to an exhaustive match, the one that lands second adds the other's arm.
+- 2026-12-05: `Wcs.offset` is a `WorkOffset` enum (`Standard { number: 54..=59 }`, `Extended { p: 1..=99 }` for Haas G154 Pn), not an encoded number. `Operation.compensation` (`Computer`, `Control`, `Wear`, `InverseWear`; default `Computer`) and `Tool.manual_tool_change` (default false) are added for the post and the setup sheet.
