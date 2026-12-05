@@ -299,6 +299,7 @@ fn machine() -> Machine {
         tcpc: true,
         dynamic_work_offset: true,
         models: Vec::new(),
+        pivot_measured: false,
     }
 }
 
