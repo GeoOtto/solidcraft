@@ -31,9 +31,8 @@ use solidcraft_math::prelude::*;
 
 use crate::build::Path;
 use crate::geom2::{check_regions, restart_loop, split_full_circles};
-use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until};
+use crate::offset::offset_regions_until;
 use crate::{Feeds, Stop, ToolpathError};
-use solidcraft_kernel_api::BoolOp;
 
 /// How much farther than the centre offset (mm) an edge may be from the tool's path before it
 /// counts as unreached: rounding, not geometry.
