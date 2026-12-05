@@ -12,10 +12,10 @@ What George sees, in the Manufacture workspace (stream G draws it with SolidCraf
 - **Entry**: helix diameter and ramp angle (from `Passes.ramp_angle`), or "from outside the stock" when the region is open to the stock edge.
 - The toolpath preview shows cutting moves and the stay-down links in different theme colours (G's call how).
 
-Questions for George (sent to the coordinator as card text, my pick first):
+Decided (coordinator, 2026-12-05, going with these picks; George told and can change either):
 
-1. *What should this strategy be called in the menu?* "Constant-engagement clearing" (my pick: a generic description, no other product's name), "2D adaptive" (what the shared model calls it), or "Dynamic clearing".
-2. *What default radial width of cut?* 10% of the tool diameter (my pick; a common starting point in tool makers' high-efficiency milling guidance, to be checked against the shop's own tool catalogue values), or a value per tool from its preset (`Preset.stepover`) when the preset has one.
+1. The menu name is **"2D adaptive"**, as the shared model calls it.
+2. The default radial width of cut is the tool preset's stepover (`Preset.stepover`) when it has one, otherwise 10% of the tool diameter.
 
 ## 2. Read first
 

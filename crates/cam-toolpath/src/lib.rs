@@ -28,6 +28,7 @@ mod build;
 pub mod chamfer;
 pub mod contour;
 pub mod drill;
+pub mod engagement;
 mod error;
 pub mod face;
 mod geom2;
