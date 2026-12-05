@@ -67,6 +67,8 @@ pub const TABLE: &[(&str, Class)] = &[
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
     ("cam-kinematics", Class::Layer(1)),
     ("sketch", Class::Layer(1)),
+    // CAM tool library files: read, check and write cam-model libraries, compare a re-import by tool id
+    ("cam-library", Class::Layer(1)),
     // one crate a feature area: SolidCraft's own code on plain values and the shared maths, reaching the
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
