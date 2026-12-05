@@ -542,6 +542,7 @@ fn adaptive_clears_a_square_a_round_pocket_an_island_an_l_and_two_pockets() {
         ("two", vec![region(rect(0.0, 0.0, 30.0, 30.0), vec![]), region(rect(50.0, 0.0, 80.0, 30.0), vec![])]),
     ];
     for (name, floor) in &parts {
+        eprintln!("part {name}");
         let moves = check_adaptive(floor, 1.0);
         eprintln!("{name}: {} moves", moves.len());
     }
@@ -549,28 +550,27 @@ fn adaptive_clears_a_square_a_round_pocket_an_island_an_l_and_two_pockets() {
 
 #[test]
 fn adaptive_engagement_is_measured_exactly_along_every_front() {
-    // Reported, not yet limited (the limiter is the plan's next step): the measure itself is
-    // checked against the hand value on the first front of a round pocket. The helix leaves a
-    // disk of centres of radius 2.5 round (0, 0); the first front is the circle of radius 3.5,
-    // cut counter-clockwise against material outside radius 7.5. A tool at radius 3.5 reaches
-    // out to 8.5, so its circle meets the material boundary where |c + 5 u| = 7.5.
+    // The first front grows from the helix (centre-path radius 2.5 round (0, 0), cleared out to
+    // 7.5) by the width `concave_width` solves, so that a tool at radius a = 2.5 + w meets the
+    // cleared circle R = 7.5 exactly at the straight-cut angle: by hand, the crossing angle from
+    // the outward normal is acos((R^2 - a^2 - r^2) / (2 a r)), and it must equal acos(1 - 1/5).
     let floor = [region(circle(v(0.0, 0.0), 20.0), vec![])];
     let pieces = adaptive::plan(&K, &floor, Cutter { radius: 5.0 }, 0.0, 1.0, Stop::NEVER).unwrap();
     assert_eq!(pieces.len(), 1);
     let piece = &pieces[0];
     assert!(piece.centre.len() < 1e-6 && (piece.helix - 2.5).abs() < 1e-12, "{:?} {}", piece.centre, piece.helix);
+    let w = piece.fronts[0].width;
+    let (a, r, big_r) = (2.5 + w, 5.0f64, 7.5f64);
+    let hand = ((big_r * big_r - a * a - r * r) / (2.0 * a * r)).acos();
+    assert!((hand - engagement::side_cut_angle(1.0, 5.0)).abs() < 1e-12, "w {w}: {hand}");
+    assert!(w < 1.0 && (w - adaptive::concave_width(2.5, 5.0, 1.0)).abs() < 1e-12);
     let samples = adaptive::measure(&K, &floor, piece, 5.0, 1.0, Stop::NEVER).unwrap();
-    // Tool at distance a = 3.5 from the centre, circle radius r = 5, material outside R = 7.5:
-    // the crossing angle from the outward normal is acos((R^2 - a^2 - r^2) / (2 a r)).
-    let (a, r, big_r) = (3.5f64, 5.0f64, 7.5f64);
-    let half = ((big_r * big_r - a * a - r * r) / (2.0 * a * r)).acos();
     let first: Vec<_> = samples.iter().filter(|s| s.front == 0).collect();
     assert!(!first.is_empty());
     // Midway round the first front the sweep so far has cleared everything behind the tool,
-    // so only the front half of the arc in material counts: from the outward normal to the
-    // crossing ahead.
+    // so only the front half of the arc in material counts.
     let mid = first[first.len() / 2];
-    assert!((mid.angle - half).abs() < 1e-6, "{} vs {half}", mid.angle);
+    assert!((mid.angle - hand).abs() < 1e-6, "{} vs {hand}", mid.angle);
     let limit = engagement::side_cut_angle(1.0, 5.0);
     let mut worst = (0.0f64, v(0.0, 0.0));
     for s in &samples {
@@ -585,7 +585,8 @@ fn adaptive_engagement_is_measured_exactly_along_every_front() {
         worst.1,
         samples.len()
     );
-    assert!(worst.0 <= PI + 1e-9);
+    // Fronts in a round pocket are all concentric arcs: the solved widths hold the limit everywhere.
+    assert!(worst.0 <= limit + 1e-6, "{} > {}", worst.0.to_degrees(), limit.to_degrees());
 }
 
 #[test]

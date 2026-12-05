@@ -50,8 +50,9 @@ pub const HELIX_RADII: [f64; 2] = [0.5, 0.25];
 /// Chains of new front shorter than this (mm) are rounding where two boundaries meet, not front.
 const MIN_CHAIN: f64 = 1e-3;
 
-/// A front's growth below this area (mm²) is rounding: the fronts have reached the wall.
-const MIN_GROWTH: f64 = 1e-6;
+/// A chain no farther than this (mm) from the region it grew from is rounding where the fronts
+/// meet the wall, not front.
+const MIN_FRONT_WIDTH: f64 = 1e-4;
 
 /// One cut of a front: a closed loop, or an open chain whose ends lie on cut floor.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +67,8 @@ pub struct Chain {
 pub struct Front {
     pub region: Vec<Region2>,
     pub chains: Vec<Chain>,
+    /// How far this front lies beyond the one before (mm, at most the radial width of cut).
+    pub width: f64,
 }
 
 /// The plan of one piece of the tool-centre region.
@@ -124,28 +127,67 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, stop: Sto
     let (centre, helix) = entry(kernel, &piece, r, stop)?;
     let mut prev = vec![disk(centre, helix)];
     let mut pos = centre + Vec2::new(helix, 0.0);
-    let mut fronts = Vec::new();
+    let mut fronts: Vec<Front> = Vec::new();
     let convex = is_convex(&piece);
+    let helix_arc = [Seg2::Arc { center: centre, radius: helix, start: 0.0, sweep: std::f64::consts::TAU }];
+    let mut reach = helix;
     for _ in 0..MAX_LEVELS {
         stop.check()?;
+        let grows_from = fronts.last().map(|f| f.chains.iter().flat_map(|c| c.segs.iter()).copied().collect::<Vec<_>>());
+        let w = front_width(grows_from.as_deref().unwrap_or(&helix_arc), r, ae);
         let (next, chains) = if convex {
             // In a convex piece every point is reached from the helix's disk in a straight line,
-            // so the k-th front region is that disk grown by k widths, clipped to the piece: the
-            // same region, one boolean instead of a union of bands.
-            let disk_k = [disk(centre, helix + ae * (fronts.len() + 1) as f64)];
-            front_from(kernel, &disk_k, &prev, &piece)?
+            // so a front region is that disk grown by the sum of the widths so far, clipped to
+            // the piece: the same region, one boolean instead of a union of bands.
+            reach += w;
+            front_from(kernel, &[disk(centre, reach)], &prev, &piece)?
         } else {
-            let last = fronts.last().map(|f: &Front| f.chains.as_slice());
-            next_front(kernel, &prev, last, &piece, ae, stop)?
+            let last = fronts.last().map(|f| f.chains.as_slice());
+            next_front(kernel, &prev, last, &piece, w, stop)?
         };
         if chains.is_empty() {
             return Ok(Piece { region: piece, centre, helix, fronts });
         }
         let chains = order(chains, &mut pos);
-        fronts.push(Front { region: next.clone(), chains });
+        fronts.push(Front { region: next.clone(), chains, width: w });
         prev = next;
     }
     Err(ToolpathError::TooManyPasses)
+}
+
+/// The width of the front that grows from the tool-centre path `from`: `ae`, or less where an
+/// arc of it turns counter-clockwise (climb milling: material outside the arc, wrapping the tool,
+/// as when a bore is opened), never below a tenth of `ae`. See [`concave_width`].
+pub fn front_width(from: &[Seg2], r: f64, ae: f64) -> f64 {
+    let mut w = ae;
+    for s in from {
+        if let Seg2::Arc { radius, sweep, .. } = *s
+            && sweep > 0.0
+        {
+            w = w.min(concave_width(radius, r, ae));
+        }
+    }
+    w.max(MIN_WIDTH_FRACTION * ae)
+}
+
+/// The smallest front width as a fraction of `ae`: where a concave cut needs less, the corner
+/// loops take the load.
+pub const MIN_WIDTH_FRACTION: f64 = 0.1;
+
+/// The width `w` at which a tool of radius `r` whose centre runs on the circle of radius
+/// `rho0 + w`, round cleared material out to radius `rho0 + r` (the previous centre circle of
+/// radius `rho0` grown by `r`), has exactly the engagement of a straight side cut of width `ae`,
+/// `L = acos(1 - ae / r)`.
+///
+/// The tool circle (centre at distance `s` from the middle) meets the cleared edge (radius `R1`)
+/// where the angle from the outward direction is `acos((R1² - s² - r²) / (2 s r))`, so the
+/// engagement equals `L` when `R1² = s² + r² + 2 s r cos L`. With `R1 = rho0 + r` this is a
+/// quadratic in `s`: `s = -r cos L + sqrt(r² cos² L + (rho0 + r)² - r²)`, and `w = s - rho0`. It
+/// tends to `ae` as `rho0` grows (a straight wall) and is at most `ae`.
+pub fn concave_width(rho0: f64, r: f64, ae: f64) -> f64 {
+    let c = 1.0 - ae / r;
+    let s = -r * c + (r * r * c * c + (rho0 + r) * (rho0 + r) - r * r).max(0.0).sqrt();
+    (s - rho0).clamp(0.0, ae)
 }
 
 /// The front after the centre region `prev` in `piece`: the region `(prev grown by ae) ∩ piece`
@@ -167,27 +209,43 @@ pub fn next_front<K: Regions>(
 ) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
     let grown = match cut {
         None => offset_regions_until(kernel, prev, ae, stop)?,
-        Some(chains) => {
-            let mut bands = Vec::new();
-            for c in chains {
-                bands.extend(chain_band(c, ae)?);
-            }
-            let bands = union_all(kernel, bands, stop)?;
-            if bands.is_empty() {
-                prev.to_vec()
-            } else {
-                kernel.region_boolean(prev, &bands, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-            }
-        }
+        Some(chains) => match grow_by_chains(kernel, prev, chains, ae, stop) {
+            // The kernel refuses a few unions of near-tangent bands; the whole offset is the same
+            // region, built from every boundary segment instead.
+            Err(ToolpathError::Kernel(_)) => offset_regions_until(kernel, prev, ae, stop)?,
+            other => other?,
+        },
     };
     front_from(kernel, &grown, prev, piece)
+}
+
+/// `prev` united with the radius-`ae` bands round `chains`.
+fn grow_by_chains<K: Regions>(kernel: &K, prev: &[Region2], chains: &[Chain], ae: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+    let mut bands = Vec::new();
+    for c in chains {
+        bands.extend(chain_band(c, ae)?);
+    }
+    let bands = union_all(kernel, bands, stop)?;
+    if bands.is_empty() {
+        return Ok(prev.to_vec());
+    }
+    kernel.region_boolean(prev, &bands, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
 }
 
 /// The front region `grown ∩ piece` after `prev`, and its new chains.
 fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &Region2) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
     let next = kernel.region_boolean(grown, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-    let chains = if area(&next) - area(prev) > MIN_GROWTH { new_chains(kernel, &next, prev)? } else { Vec::new() };
+    let chains = new_chains(kernel, &next, prev)?.into_iter().filter(|c| chain_width(c, prev) >= MIN_FRONT_WIDTH).collect();
     Ok((next, chains))
+}
+
+/// How far `chain` lies from the boundary of `prev` at its widest, judged at every segment's
+/// ends and middle, so a chain thin in one place and wide in another is kept.
+fn chain_width(chain: &Chain, prev: &[Region2]) -> f64 {
+    let dist = |p: Vec2| {
+        prev.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min)
+    };
+    chain.segs.iter().flat_map(|s| [s.start(), s.mid(), s.end()]).map(dist).fold(0.0, f64::max)
 }
 
 /// Whether `piece` is convex: no hole, every arc counter-clockwise, and every joint turning left.
@@ -611,8 +669,4 @@ fn cut<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Regio
 
 fn disk(c: Vec2, r: f64) -> Region2 {
     Region2 { outer: Loop2::circle(c, r), holes: Vec::new() }
-}
-
-fn area(regions: &[Region2]) -> f64 {
-    regions.iter().map(|r| r.area()).sum()
 }
