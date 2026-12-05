@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Toolpath};
+use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Stock, Toolpath};
 
 use super::*;
 use crate::Session;
@@ -68,6 +68,7 @@ fn hand_path(op: &str) -> Toolpath {
         spindle_rpm: 9000.0,
         coolant: Coolant::Flood,
         work_plane: None,
+        findings: Vec::new(),
         moves: vec![
             mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0),
             mv(MoveKind::Linear, [0.0, 0.0, 0.0], 600.0),
@@ -240,4 +241,146 @@ fn the_op_number_comes_from_the_setup_then_its_name_then_the_job() {
 fn toolpaths_come_back_whole_from_their_shared_copies() {
     let p = hand_path("op-1");
     assert_eq!(owned(vec![("op-1".into(), Arc::new(p.clone()))]), vec![p]);
+}
+
+#[test]
+fn the_sheet_is_stamped_in_utc() {
+    assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
+    // 2000-02-29 12:34:56 UTC, a leap day in a century leap year.
+    assert_eq!(iso_utc(951_827_696), "2000-02-29T12:34:56Z");
+    assert_eq!(iso_utc(1_796_428_800), "2026-12-05T00:00:00Z");
+}
+
+/// A Haas VF-2SS as the post's own tests describe it (three linear axes, `haas-ngc`).
+fn vf2() -> solidcraft_doc::manufacture::model::Machine {
+    use solidcraft_doc::manufacture::model::{Axis, AxisKind, Machine, RotaryLimits};
+    let axis = |address, direction| Axis {
+        address,
+        kind: AxisKind::Linear,
+        direction,
+        pivot: [0.0; 3],
+        limits: RotaryLimits { min: None, max: None },
+        model: None,
+    };
+    Machine {
+        id: "vf2ss".into(),
+        name: "Haas VF-2SS".into(),
+        post: "haas-ngc".into(),
+        head_axes: vec![],
+        table_axes: vec![axis('X', [1.0, 0.0, 0.0]), axis('Y', [0.0, 1.0, 0.0]), axis('Z', [0.0, 0.0, 1.0])],
+        max_spindle_rpm: 12_000.0,
+        max_feed: 25_400.0,
+        rapid_feed: 35_560.0,
+        tool_change_position: None,
+        tcpc: false,
+        dynamic_work_offset: false,
+        models: vec![],
+        pivot_measured: false,
+    }
+}
+
+#[test]
+fn simulating_finds_a_rapid_through_the_stock() {
+    let (s, setup, op) = session_with_setup("OP20");
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    // A 40 x 30 x 20 box of stock from the origin up; the hand path rapids to Z 10 and then feeds.
+    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0] };
+    let fine = vec![hand_path(&op)];
+    let mut through = hand_path(&op);
+    // A rapid straight across the stock 5 mm below its top.
+    through.moves.push(mv(MoveKind::Rapid, [30.0, 20.0, 15.0], 0.0));
+    let (issues, warnings) = check_toolpaths(&s.doc.manufacture, &setup, &[through]).unwrap();
+    assert!(issues.iter().any(|i| i.kind == "rapid_into_stock" && i.operation == op), "{issues:?}");
+    assert!(warnings.iter().any(|w| w.contains("not checked")), "{warnings:?}");
+    // The feed moves alone cut what they meet and report nothing about rapids.
+    let (issues, _) = check_toolpaths(&s.doc.manufacture, &setup, &fine).unwrap();
+    assert!(issues.iter().all(|i| i.kind != "rapid_into_stock"), "{issues:?}");
+    // No toolpath, or a stock that can't be simulated: nothing is claimed checked.
+    assert!(check_toolpaths(&s.doc.manufacture, &setup, &[]).is_err());
+    setup.stock = Stock::Body { body: "Part".into() };
+    assert!(check_toolpaths(&s.doc.manufacture, &setup, &fine).is_err());
+}
+
+#[test]
+fn posting_writes_a_haas_program_for_the_setups_machine() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let paths = vec![hand_path(&op)];
+    // No machine on the setup: refused, saying how to fix it.
+    let e = post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap_err();
+    assert!(e.contains("no machine"), "{e}");
+    setup.machine = Some("vf2ss".into());
+    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20 ACME-1234", &paths).unwrap();
+    assert_eq!(programs.len(), 1);
+    let text = &programs[0].text;
+    assert!(text.contains("O00020"), "{text}");
+    assert!(text.contains("T1") && text.contains("M06"), "{text}");
+    assert!(text.contains("G54"), "{text}");
+    // A post the program doesn't have is refused by name.
+    let mut other = vf2();
+    other.id = "x".into();
+    other.post = "nope".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(other);
+    setup.machine = Some("x".into());
+    assert!(post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap_err().contains("nope"));
+}
+
+#[test]
+fn a_setup_without_toolpaths_writes_the_sheet_and_no_program() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "machine": "vf2ss"}));
+    let dir = scratch("no-paths");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    assert_eq!(r["program"], Value::Null);
+    assert_eq!(r["programs"], json!([]));
+    assert!(r["warnings"][0].as_str().unwrap().contains("Face 1"), "{r}");
+    assert!(!dir.join("a.nc").exists());
+    assert!(dir.join("a.sheet.json").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The hand path turned onto the stock's +X face: plane X along WCS +Y, plane Z along WCS +X,
+/// origin on that face (X 45) halfway up the stock; it rapids 5 mm off the face and feeds 1 mm in.
+fn side_path(op: &str) -> Toolpath {
+    let mut t = hand_path(op);
+    // Within the UMC's 8,100 rpm (the post refuses more).
+    t.spindle_rpm = 6000.0;
+    t.work_plane = Some(([45.0, 0.0, 10.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    t.moves = vec![
+        mv(MoveKind::Rapid, [15.0, 0.0, 5.0], 0.0),
+        mv(MoveKind::Linear, [15.0, 0.0, -1.0], 300.0),
+        mv(MoveKind::Linear, [25.0, 0.0, -1.0], 300.0),
+    ];
+    t
+}
+
+#[test]
+fn a_tilted_setup_posts_through_dwo_on_the_umc_and_simulates_in_its_plane() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(solidcraft_cam_kinematics::umc_750());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("haas-umc-750".into());
+    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0] };
+    let paths = vec![side_path(&op)];
+    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap();
+    let text = &programs[0].text;
+    // The table turns B a quarter turn (its sign is the machine's B direction), then G254 runs the
+    // plane's program in machine-aligned axes, and G255 cancels it before the rotaries go home.
+    assert!(text.contains("G254") && text.contains("G255"), "{text}");
+    assert!(text.contains("B90.") || text.contains("B-90."), "{text}");
+    // Simulated in its plane: the 1 mm cut into the face is a cut, not a rapid into the stock.
+    let (issues, _) = check_toolpaths(&s.doc.manufacture, &setup, &paths).unwrap();
+    assert!(issues.iter().all(|i| i.kind != "rapid_into_stock"), "{issues:?}");
+}
+
+#[test]
+fn a_tilted_setup_on_a_vertical_is_refused_in_plain_words() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("vf2ss".into());
+    let e = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[side_path(&op)]).unwrap_err();
+    assert_eq!(e, "Haas VF-2SS has no rotary axes, so it cannot tilt the tool for Face 1 (3+2 or 5-axis): post this setup for a 5-axis machine");
 }

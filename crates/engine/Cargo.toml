@@ -81,7 +81,10 @@ solidcraft-geom = { workspace = true }
 solidcraft-sketch = { workspace = true }
 solidcraft-kernel = { workspace = true }
 solidcraft-feature-cam = { workspace = true }
+solidcraft-cam-kinematics = { workspace = true }
+solidcraft-cam-post = { workspace = true }
 solidcraft-cam-sheet = { workspace = true }
+solidcraft-cam-sim = { workspace = true }
 solidcraft-doc = { workspace = true }
 solidcraft-dynamics = { workspace = true }
 solidcraft-io = { workspace = true }

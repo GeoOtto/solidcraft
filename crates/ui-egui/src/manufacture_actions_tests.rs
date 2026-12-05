@@ -60,3 +60,10 @@ fn hostile_answers_never_panic() {
         let _ = posted("s", &v);
     }
 }
+
+#[test]
+fn a_refused_post_shows_the_refusal_itself_as_an_error() {
+    let why = "Haas VF-2SS has no rotary axes, so it cannot tilt the tool for Face 1 (3+2 or 5-axis): post this setup for a 5-axis machine";
+    let o = failed("setup-1", why.to_string());
+    assert_eq!((o.text.as_str(), o.tone), (why, Tone::Error));
+}

@@ -2,10 +2,11 @@
 //! program with the setup sheet beside it (`cam.post`), and the shop job the design was opened for
 //! (`cam.job`, `cam.job.set`), which names the files and the folder they are filed in.
 //!
-//! The engines plug in at two seams, each one function: [`check_toolpaths`] (the collision and
-//! gouge checks, `crates/cam-sim`) and [`post_program`] (the NC program, `crates/cam-post`). Until
-//! those crates are in `cam`, simulation reports times and distances only, and a post writes the
-//! setup sheet only; both say so in `warnings`, never silently.
+//! Simulate runs `crates/cam-sim` on the setup's stock ([`check_toolpaths`]); Post runs the
+//! machine's post from `crates/cam-post` ([`post_program`]). The toolpaths come from
+//! [`setup_toolpaths`], a stand-in until the toolpath command is in `cam`: until then no
+//! operation has one, Simulate reports nothing checked and Post writes the setup sheet only, and
+//! both say so in `warnings`, never silently.
 //!
 //! Filing (George, GeoOtto/proshop-project issue #8): the job's sheet folder is the part's
 //! `G-Code` folder, and each setup's program and sheet go in its `OP<n>` folder inside it, which
@@ -18,7 +19,10 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
-use model::{Setup, Toolpath};
+use model::{Setup, Stock, Toolpath};
+use solidcraft_cam_kinematics as cam_kinematics;
+use solidcraft_cam_post as cam_post;
+use solidcraft_cam_sim as cam_sim;
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -83,23 +87,133 @@ fn setup_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(String, Arc<Tool
     Ok(Vec::new())
 }
 
-/// The collision and gouge checks on `setup`'s toolpaths: `None` when nothing could be checked
-/// (with why), else what was found.
+/// The most dexel columns a simulated stock is cut into; a larger stock gets coarser columns.
+const SIM_COLUMNS: f64 = 1_000_000.0;
+/// The finest dexel column, mm.
+const SIM_CELL: f64 = 0.25;
+
+/// The column size for `stock`: [`SIM_CELL`], or coarser so the stock has at most
+/// [`SIM_COLUMNS`] columns.
+fn stock_cell(stock: &Stock) -> f64 {
+    let area = match stock {
+        Stock::Box { min, max } => (max[0] - min[0]).abs() * (max[1] - min[1]).abs(),
+        Stock::Cylinder { radius, .. } => 4.0 * radius * radius,
+        _ => 0.0,
+    };
+    let cell = if area.is_finite() { (area / SIM_COLUMNS).sqrt() } else { SIM_CELL };
+    cell.max(SIM_CELL)
+}
+
+/// What an event is called in `cam.simulate`'s `issues`, and in words.
+fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent) -> SimulationIssue {
+    use cam_sim::{EventKind as K, ToolPart};
+    let part = |p: ToolPart| match p {
+        ToolPart::Flutes => "the flutes",
+        ToolPart::Shank => "the shank",
+        ToolPart::Holder => "the holder",
+    };
+    let (kind, what) = match e.kind {
+        K::RapidIntoStock { part: p } => ("rapid_into_stock", format!("a rapid move takes {} through material", part(p))),
+        K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
+        K::Gouge => ("gouge", "the tool cuts into the part".to_string()),
+        K::PartCollision { part: p } => ("part_collision", format!("{} hits the part", part(p))),
+        K::FixtureCollision { part: p } => ("fixture", format!("{} hits a fixture", part(p))),
+        K::OutOfTravel { axis, value } => ("travel", format!("axis {axis} goes past its travel ({value:.3})")),
+        K::Unreachable => ("unreachable", "the machine cannot reach the tool's position".to_string()),
+    };
+    SimulationIssue {
+        operation: operation.into(),
+        kind: kind.into(),
+        message: format!("{name}, move {}: {what}, {:.3} mm deep", e.move_index + 1, e.depth),
+        at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
+    }
+}
+
+/// The checks `crates/cam-sim` makes on `setup`'s toolpaths, in order on one stock: rapids
+/// through material, and the shank or holder in material on a feed move. Returns what was found
+/// and what was not checked; `Err` when nothing could be checked, with why.
 ///
-/// Seam for `crates/cam-sim` (PR #5): its `simulate` (stock against rapids, shank and holder),
-/// `check_part` (part and fixtures as exact solids) and `check_travel` (axis limits) fill this.
-fn check_toolpaths(_m: &Manufacture, _setup: &Setup, toolpaths: &[Toolpath]) -> std::result::Result<Vec<SimulationIssue>, String> {
+/// The part and fixtures need their exact solids as `cam_sim::Obstacle`s and the travel check a
+/// probed work offset; neither is given yet, and the warnings say so.
+fn check_toolpaths(m: &Manufacture, setup: &Setup, toolpaths: &[Toolpath]) -> std::result::Result<(Vec<SimulationIssue>, Vec<String>), String> {
     if toolpaths.is_empty() {
         return Err("no operation has a toolpath yet, so nothing was checked".into());
     }
-    Err("collision and gouge checks come with the simulation engine; only times and distances were worked out".into())
+    let mut stock =
+        cam_sim::DexelStock::from_stock(&setup.stock, stock_cell(&setup.stock)).map_err(|e| format!("the stock could not be simulated: {e}"))?;
+    let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    let mut issues = Vec::new();
+    let mut warnings = Vec::new();
+    for path in toolpaths {
+        let name = name_of(&path.operation);
+        let tool = m.tool(&path.tool).ok_or_else(|| format!("{name} uses tool {:?}, which is not in the program", path.tool))?;
+        let report =
+            cam_sim::simulate(path, tool, &mut stock, &cam_sim::SimOptions::default()).map_err(|e| format!("{name} could not be simulated: {e}"))?;
+        issues.extend(report.events.iter().map(|e| issue_of(&path.operation, &name, e)));
+        if report.truncated {
+            warnings.push(format!("{name} has more problems than are listed"));
+        }
+    }
+    warnings.push("the part and the fixtures are not checked for gouges and collisions yet, only the stock".into());
+    Ok((issues, warnings))
 }
 
-/// The program text for `setup`, posted for `machine`: `Ok(None)` when no post can write it yet.
-///
-/// Seam for `crates/cam-post` (PR #6): its `post(&PostJob)` with the machine's own post.
-fn post_program(_m: &Manufacture, _setup: &Setup, _program_number: u32, _toolpaths: &[Toolpath]) -> std::result::Result<Option<String>, String> {
-    Ok(None)
+/// The programs for `setup`, posted with its machine's own post (`crates/cam-post`): one, or
+/// more when a tool is loaded by hand (each such tool gets a program of its own).
+fn post_program(
+    m: &Manufacture,
+    setup: &Setup,
+    program_number: u32,
+    comment: &str,
+    toolpaths: &[Toolpath],
+) -> std::result::Result<Vec<cam_post::Program>, String> {
+    let id = setup.machine.as_deref().ok_or("the setup has no machine: give it one (or `machine`) to post")?;
+    let machine = m.machines.iter().find(|x| x.id == id).ok_or_else(|| format!("machine {id:?} is not in the program"))?;
+    // Rotary axes need the machine's kinematics to tilt the tool; a machine the kinematics crate
+    // cannot model posts without, and the post refuses any toolpath that would need it.
+    let rotary = machine.head_axes.iter().chain(&machine.table_axes).any(|a| a.kind == model::AxisKind::Rotary);
+    let tilted = |t: &Toolpath| t.work_plane.is_some() || t.moves.iter().any(|mv| mv.axis[0].abs() > 1e-9 || mv.axis[1].abs() > 1e-9);
+    if !rotary && let Some(t) = toolpaths.iter().find(|t| tilted(t)) {
+        let name = setup.operations.iter().find(|o| o.id == t.operation).map_or(t.operation.as_str(), |o| o.name.as_str());
+        return Err(format!(
+            "{} has no rotary axes, so it cannot tilt the tool for {name} (3+2 or 5-axis): post this setup for a 5-axis machine",
+            machine.name
+        ));
+    }
+    let kinematics = rotary.then(|| cam_kinematics::TableTable::new(machine, cam_kinematics::table_table::WorkOffset::default()).ok()).flatten();
+    let job = cam_post::PostJob {
+        program_number,
+        comment: comment.to_string(),
+        machine,
+        tools: &m.tools,
+        setups: vec![cam_post::PostSetup { setup, toolpaths }],
+        kinematics: kinematics.as_ref().map(|k| k as &dyn cam_post::RotaryKinematics),
+        options: cam_post::PostOptions::default(),
+    };
+    cam_post::post_programs(&job).map_err(|e| e.to_string())
+}
+
+/// `seconds` after 1970-01-01 as ISO 8601 UTC (`2026-12-05T21:30:00Z`); the civil date from the
+/// day count is the proleptic Gregorian one (H. Hinnant's `civil_from_days`).
+pub(crate) fn iso_utc(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, (rest / 60) % 60, rest % 60)
+}
+
+/// Now, for the sheet's `created`; `None` when the clock is before 1970.
+fn utc_now() -> Option<String> {
+    let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).ok()?;
+    Some(iso_utc(since.as_secs()))
 }
 
 fn display_units(s: &Session) -> DisplayUnits {
@@ -114,7 +228,10 @@ fn generator() -> String {
 fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let pictures = std::collections::BTreeMap::new();
+    let no_extras = std::collections::BTreeMap::new();
+    let no_pictures = std::collections::BTreeMap::new();
+    let order: Vec<String> = m.setups.iter().map(|x| x.id.clone()).collect();
+    let created = utc_now();
     let design = (!s.doc.name.trim().is_empty()).then_some(s.doc.name.as_str());
     sheet::build(&SheetInput {
         generator: &generator,
@@ -126,7 +243,10 @@ fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Opti
         tools: &m.tools,
         toolpaths,
         machines: &m.machines,
-        pictures: &pictures,
+        created: created.as_deref(),
+        setup_order: &order,
+        extras: &no_extras,
+        tool_pictures: &no_pictures,
     })
 }
 
@@ -166,9 +286,10 @@ pub(crate) fn report(m: &Manufacture, setup: &Setup, sheet: &SetupSheet, toolpat
         });
     }
     match check_toolpaths(m, setup, toolpaths) {
-        Ok(found) => {
+        Ok((found, notes)) => {
             out.checked = true;
             out.issues.extend(found);
+            out.warnings.extend(notes);
         }
         Err(why) => out.warnings.push(why),
     }
@@ -282,42 +403,52 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     let stem = named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string();
     let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem)?;
     let mut warnings = Vec::new();
-    let program = post_program(&s.doc.manufacture, &setup, number, &toolpaths).map_err(|e| bad(CMD, e))?;
-    if program.is_none() {
-        warnings.push(if toolpaths.is_empty() {
-            "no operation has a toolpath yet, so no program was written; the setup sheet was".to_string()
-        } else {
-            "posting comes with the Haas post engine; only the setup sheet was written".to_string()
-        });
-    }
-    let file_name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+    // Every operation to cut must have its toolpath, or the program would leave one out.
+    let missing: Vec<&str> =
+        setup.operations.iter().filter(|o| !o.suppressed && !toolpaths.iter().any(|t| t.operation == o.id)).map(|o| o.name.as_str()).collect();
+    let programs = if missing.is_empty() {
+        post_program(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?
+    } else {
+        warnings.push(format!("no program was written, only the setup sheet: {} has no toolpath yet", missing.join(", ")));
+        Vec::new()
+    };
+    // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
+    // named with its program number.
+    let ext = file.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| PROGRAM_EXT.to_string());
+    let file_stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| stem.clone());
+    let files: Vec<PathBuf> = programs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| if i == 0 { file.clone() } else { folder.join(format!("{file_stem} O{}.{ext}", p.number)) })
+        .collect();
     let program_record = sheet::Program {
         number: Some(number),
-        file: program.as_ref().and(file_name),
-        post: program
-            .as_ref()
-            .and(setup.machine.as_ref())
-            .and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id))
-            .map(|m| m.post.clone()),
+        comment: (!programs.is_empty()).then(|| stem.clone()),
+        file: files.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()),
+        post: (!programs.is_empty())
+            .then(|| setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id)).map(|m| m.post.clone()))
+            .flatten(),
     };
     let built = build_sheet(s, &setup, &toolpaths, Some(&program_record));
     warnings.extend(built.warnings.iter().cloned());
-    let sheet_stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(stem);
-    let sheet_path = folder.join(format!("{sheet_stem}{}", sheet::SHEET_FILE_SUFFIX));
+    let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
     let mut lines = 0;
-    let mut program_path = None;
-    if let Some(text) = &program {
-        write_file(&file, text.as_bytes())?;
-        lines = text.lines().count();
-        program_path = Some(file.to_string_lossy().into_owned());
+    for (path, program) in files.iter().zip(&programs) {
+        write_file(path, program.text.as_bytes())?;
+        lines += program.text.lines().count();
+        if let Some(t) = program.hand_loaded_tool {
+            warnings.push(format!("T{t} is loaded by hand: its program is {}", path.display()));
+        }
     }
     write_file(&sheet_path, json.as_bytes())?;
+    let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
     let out = PostResult {
         setup: setup.id,
         folder: folder.to_string_lossy().into_owned(),
-        program: program_path,
+        program: written.first().cloned(),
+        programs: written,
         sheet: sheet_path.to_string_lossy().into_owned(),
         lines,
         warnings,

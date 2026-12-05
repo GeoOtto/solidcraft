@@ -95,6 +95,9 @@ pub struct PostResult {
     pub folder: String,
     /// The program file written; `null` when no program could be written yet (`warnings` says why).
     pub program: Option<String>,
+    /// Every program file written, `program` first: a tool loaded by hand gets a program of its
+    /// own, named with its program number.
+    pub programs: Vec<String>,
     /// The setup sheet file written beside it (`crates/cam-sheet/SCHEMA.md`).
     pub sheet: String,
     /// Lines in the program.
