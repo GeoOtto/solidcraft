@@ -8,8 +8,8 @@ use solidcraft_cam_model::{
     Coolant, DrillCycle, Machine, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs,
 };
 use solidcraft_cam_sheet::{
-    DisplayUnits, JobContext, Program, SHEET_FORMAT, SHEET_VERSION, SheetInput, build, file_name, from_json, motion, op_number_in, take_job_args,
-    to_json,
+    BoxWcs, DisplayUnits, JobContext, Program, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput, build, file_name, from_json, motion,
+    op_number_in, take_job_args, to_json,
 };
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -324,8 +324,14 @@ fn a_setup_sheet_from_a_document() {
         op_number: None,
         sheet_folder: None,
     };
-    let program = Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()) };
-    let pictures = BTreeMap::from([("s1".to_string(), "OP50.png".to_string())]);
+    let program =
+        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()) };
+    let extras = BTreeMap::from([(
+        "s1".to_string(),
+        SetupExtras { picture: Some("OP50.png".into()), plan_picture: Some("OP50 plan.png".into()), ..SetupExtras::default() },
+    )]);
+    let tool_pictures = BTreeMap::from([("t2".to_string(), "T2.png".to_string())]);
+    let order = ["s0".to_string(), "s1".to_string()];
     let sheet = build(&SheetInput {
         generator: "SolidCraft test",
         display_units: DisplayUnits::Inches,
@@ -336,7 +342,10 @@ fn a_setup_sheet_from_a_document() {
         tools: &tools,
         toolpaths: &paths,
         machines: &machines,
-        pictures: &pictures,
+        created: Some("2026-12-05T16:00:00Z"),
+        setup_order: &order,
+        extras: &extras,
+        tool_pictures: &tool_pictures,
     });
 
     assert_eq!(sheet.format, SHEET_FORMAT);
@@ -347,6 +356,12 @@ fn a_setup_sheet_from_a_document() {
     assert_eq!(s.work_offset_code.as_deref(), Some("G54"));
     assert_eq!(s.stock_size, Some([102.0, 52.0, 11.0]));
     assert_eq!(s.picture.as_deref(), Some("OP50.png"));
+    assert_eq!(s.plan_picture.as_deref(), Some("OP50 plan.png"));
+    assert_eq!((s.index, s.first), (1, false), "second in the design's order");
+    assert_eq!(s.stock_box, Some(BoxWcs { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0] }));
+    assert_eq!(sheet.created.as_deref(), Some("2026-12-05T16:00:00Z"));
+    assert_eq!(s.tools[1].picture.as_deref(), Some("T2.png"));
+    assert_eq!(s.tools[0].picture, None);
     assert_eq!((s.min_z, s.max_z), (Some(-9.0), Some(10.0)));
     // Cuts: face 10 + 60, pocket 16 + 60, contour 19 + 60 = 225 mm at 600 mm/min = 22.5 s.
     assert!(close(s.cutting_distance, 225.0) && close(s.feed_time, 22.5));
@@ -387,7 +402,10 @@ fn suppressed_operations_and_unknown_machines() {
         tools: &tools,
         toolpaths: &paths,
         machines: &[],
-        pictures: &BTreeMap::new(),
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
     });
     let s = &sheet.setups[0];
     assert_eq!(s.op_number, Some(60), "the setup's own number wins over its name");
@@ -397,6 +415,43 @@ fn suppressed_operations_and_unknown_machines() {
     assert_eq!(s.cycle_time, None);
     assert!(sheet.warnings.iter().any(|w| w.contains("not in the document")));
     assert_eq!(file_name(&sheet), "OP60.sheet.json");
+}
+
+/// A cylinder's box is worked out (its coordinates are WCS); a body stock takes the caller's box;
+/// with no order given the first setup is first.
+#[test]
+fn stock_boxes_for_every_kind() {
+    let (mut setups, tools, paths, machines) = sample();
+    setups[0].stock = Stock::Cylinder { center: [10.0, 20.0, 0.0], radius: 15.0, z_min: -40.0, z_max: 2.0 };
+    let none = BTreeMap::new();
+    let input = |setups: &[Setup], extras: &BTreeMap<String, SetupExtras>| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Millimetres,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras,
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let s = input(&setups, &none).setups.remove(0);
+    assert_eq!(s.stock_box, Some(BoxWcs { min: [-5.0, 5.0, -40.0], max: [25.0, 35.0, 2.0] }));
+    assert_eq!(s.stock_size, Some([30.0, 30.0, 42.0]));
+    assert!(s.first && s.index == 0);
+
+    setups[0].stock = Stock::Body { body: "casting".into() };
+    assert_eq!(input(&setups, &none).setups[0].stock_box, None);
+    let given = BoxWcs { min: [0.0; 3], max: [80.0, 40.0, 25.0] };
+    let extras = BTreeMap::from([("s1".to_string(), SetupExtras { stock_box: Some(given), ..SetupExtras::default() })]);
+    let s = input(&setups, &extras).setups.remove(0);
+    assert_eq!((s.stock_box, s.stock_size), (Some(given), Some([80.0, 40.0, 25.0])));
 }
 
 /// A tool with NaN sizes reaches the sheet as "unknown", and the JSON still reads back.
@@ -416,7 +471,10 @@ fn non_finite_tool_sizes_are_left_out() {
         tools: &tools,
         toolpaths: &paths,
         machines: &machines,
-        pictures: &BTreeMap::new(),
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
     });
     assert_eq!(sheet.setups[0].tools[0].diameter, None);
     assert_eq!(sheet.setups[0].tools[0].tip_angle, None);
@@ -470,7 +528,10 @@ fn file_names_are_safe_on_windows() {
         tools: &tools,
         toolpaths: &paths,
         machines: &machines,
-        pictures: &BTreeMap::new(),
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
     });
     assert_eq!(file_name(&sheet), "OP50 A-B--C-D-E-F-.sheet.json");
 
@@ -487,7 +548,10 @@ fn file_names_are_safe_on_windows() {
         tools: &tools,
         toolpaths: &paths,
         machines: &machines,
-        pictures: &BTreeMap::new(),
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
     });
     assert_eq!(file_name(&sheet), "setup con.sheet.json");
 }
@@ -522,6 +586,8 @@ fn job_options_are_taken_from_the_command_line() {
     let (slashed, _) = take_job_args(args(&["--part", "1234/5678-A", "--op", "Op50"])).unwrap_or_default();
     assert_eq!(slashed.part_number.as_deref(), Some("1234/5678-A"), "customer part numbers may hold a slash");
     assert_eq!(slashed.op_number, Some(50));
+
+    assert_eq!(solidcraft_cam_sheet::op_folder("/jobs/ACME-1234/G-Code", 50), std::path::Path::new("/jobs/ACME-1234/G-Code/OP50"));
 
     let (none, rest) = take_job_args(args(&["design.sc"])).unwrap_or_default();
     assert!(none.is_empty() && none.title().is_none());
