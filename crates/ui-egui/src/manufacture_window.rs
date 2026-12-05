@@ -341,6 +341,9 @@ fn program_view(
             None => {}
         }
     });
+    if let Some(setup) = &target {
+        crate::manufacture_actions::show(app, ui, setup);
+    }
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), true, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));

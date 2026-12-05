@@ -231,10 +231,14 @@ fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(format!("{}: {e}", path.display()))
 }
 
-/// Makes the `OP<n>` folder when it is missing; its parent (the sheet folder) must exist.
-fn ensure_folder(cmd: &str, folder: &Path) -> Result<()> {
+/// Makes the `OP<n>` folder when it is missing (`make`); its parent (the sheet folder) must
+/// exist. A folder the caller named in `path` is never made.
+fn ensure_folder(cmd: &str, folder: &Path, make: bool) -> Result<()> {
     if cfg!(target_arch = "wasm32") || folder.as_os_str().is_empty() || folder.is_dir() {
         return Ok(());
+    }
+    if !make {
+        return Err(bad(cmd, format!("the folder {} does not exist", folder.display())));
     }
     match folder.parent() {
         Some(parent) if !parent.as_os_str().is_empty() && !parent.is_dir() => {
@@ -297,7 +301,7 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     let sheet_stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(stem);
     let sheet_path = folder.join(format!("{sheet_stem}{}", sheet::SHEET_FILE_SUFFIX));
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
-    ensure_folder(CMD, &folder)?;
+    ensure_folder(CMD, &folder, r.path.is_none())?;
     let mut lines = 0;
     let mut program_path = None;
     if let Some(text) = &program {

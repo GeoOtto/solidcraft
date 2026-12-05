@@ -174,6 +174,10 @@ fn posting_to_a_path_writes_beside_it() {
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": file.to_string_lossy(), "program_number": 1234}));
     assert_eq!(r["sheet"], json!(dir.join("first try.sheet.json").to_string_lossy()));
     assert!(dir.join("first try.sheet.json").is_file());
+    // A folder named in `path` is never made.
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("new").join("a.nc").to_string_lossy(), "program_number": 1}));
+    assert!(e.contains("does not exist"), "{e}");
+    assert!(!dir.join("new").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -6216,6 +6216,7 @@ dependencies = [
  "smed-client",
  "solidcraft-3dx-client",
  "solidcraft-bookmarks",
+ "solidcraft-cam-sheet",
  "solidcraft-cli",
  "solidcraft-control",
  "solidcraft-engine",
