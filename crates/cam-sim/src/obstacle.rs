@@ -208,30 +208,58 @@ impl Obstacle for CylinderSolid {
     }
 }
 
-/// The half-space behind a plane: material where `(p − origin)·normal ≤ 0` (`normal` unit,
-/// pointing out of the material). A machine table, for example. Its bounds are the box given.
+/// The half-space behind a plane, clipped to a box: material where `(p − origin)·normal ≤ 0`
+/// (`normal` unit, pointing out of the material) inside `extent`. A machine table, for example:
+/// past its edge there is no table. Its distance is the larger of the plane's and the box's,
+/// exact in sign and 1-Lipschitz like every solid's, and its bounds are the box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HalfSpace {
     pub origin: Vec3,
     pub normal: Vec3,
-    /// What a caller should treat as the solid's extent (a half-space has none of its own).
+    /// The box the half-space is clipped to.
     pub extent: (Vec3, Vec3),
+}
+
+impl HalfSpace {
+    fn plane(&self, p: Vec3) -> f64 {
+        (p - self.origin).dot(self.normal)
+    }
+    fn clip(&self) -> BoxSolid {
+        BoxSolid { min: self.extent.0, max: self.extent.1 }
+    }
 }
 
 impl Obstacle for HalfSpace {
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
-        Ok((p - self.origin).dot(self.normal))
+        Ok(self.plane(p).max(self.clip().signed_distance(p)?))
     }
     fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
-        // Linear: least at the rim, where the disc goes furthest against the plane's normal.
+        // The plane alone is linear: least at the rim point furthest against the plane's normal
+        // (anywhere when the disc is parallel to the plane). The clipped solid is never nearer
+        // than the plane, so where the box is no further than the plane at that point, its
+        // value there is the least; otherwise this does not say.
         let along = self.normal.dot(normal);
-        Some(Ok((center - self.origin).dot(self.normal) - radius * (1.0 - along * along).max(0.0).sqrt()))
+        let across = self.normal - normal * along;
+        let q = match across.normalized() {
+            Some(u) if across.len() > 1e-12 => center - u * radius,
+            _ => center,
+        };
+        let least = self.plane(q);
+        match self.clip().signed_distance(q) {
+            // (Within rounding: a box level with the plane there, as a table's top is.)
+            Ok(b) if b <= least + 1e-9 => Some(Ok(least)),
+            Ok(_) => None,
+            Err(e) => Some(Err(e)),
+        }
     }
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
-        let d = ((min + max) / 2.0 - self.origin).dot(self.normal);
+        let d = self.plane((min + max) / 2.0);
         let h = (max - min) / 2.0;
         let spread = (self.normal.x * h.x).abs() + (self.normal.y * h.y).abs() + (self.normal.z * h.z).abs();
-        Some(Ok((d - spread, d + spread)))
+        match self.clip().box_bounds(min, max)? {
+            Ok((lo, hi)) => Some(Ok(((d - spread).max(lo), (d + spread).max(hi)))),
+            Err(e) => Some(Err(e)),
+        }
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         self.extent

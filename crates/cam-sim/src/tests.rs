@@ -631,9 +631,13 @@ fn solids_answer_a_flat_disc_exactly_or_not_at_all() {
     assert_eq!(at(&b, [-2.0, 5.0, 8.0], up, 3.0), None);
     // A tilted disc is not answered by a box.
     assert_eq!(at(&b, [5.0, 5.0, 12.0], Vec3::new(0.6, 0.0, 0.8), 3.0), None);
-    // A half-space answers any tilt: the rim dips r·sin(tilt) = 5 · 0.6 below a centre 5 up.
-    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-1.0, -1.0, -1.0), Vec3::ZERO) };
+    // A half-space answers any tilt over its extent: the rim dips r·sin(tilt) = 5 · 0.6 below a
+    // centre 5 up, at (4, 0, 2), over the table. Clipped to a 1 mm box, that point is off the
+    // table (√(4² + 2²) from the box, not 2), and the answer is not exact, so none.
+    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-100.0, -100.0, -10.0), Vec3::new(100.0, 100.0, 0.0)) };
     assert!(near(at(&table, [0.0, 0.0, 5.0], Vec3::new(0.6, 0.0, 0.8), 5.0).unwrap(), 2.0, 1e-12));
+    let corner = HalfSpace { extent: (Vec3::new(-1.0, -1.0, -1.0), Vec3::ZERO), ..table };
+    assert_eq!(at(&corner, [0.0, 0.0, 5.0], Vec3::new(0.6, 0.0, 0.8), 5.0), None);
     // A cylinder of radius 10, a disc of radius 3 centred 15 out at its top's height: 2.
     let c = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 10.0 };
     assert!(near(at(&c, [15.0, 0.0, 10.0], up, 3.0).unwrap(), 2.0, 1e-12));
@@ -829,4 +833,26 @@ fn a_finish_pass_along_a_pocket_wall_on_its_floor_is_checked_with_bounded_work()
     let r = check_part(&pass(15.0, 9.95), &flat(10.0), Some(&part), None, &opts).unwrap();
     assert!((0.05 - opts.resolution..=0.05 + 1e-9).contains(&r.first_gouge().unwrap().depth));
     assert!(r.cells_searched < 200_000, "{} cells", r.cells_searched);
+}
+
+#[test]
+fn a_table_ends_at_its_edge_alone_or_with_a_jaw() {
+    // A table top at z = 0 over −50..50 in X and Y, and a jaw on it.
+    let table = HalfSpace { origin: Vec3::ZERO, normal: Vec3::Z, extent: (Vec3::new(-50.0, -50.0, -10.0), Vec3::new(50.0, 50.0, 0.0)) };
+    let jaw = BoxSolid { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 20.0) };
+    let both = Union(vec![Box::new(jaw), Box::new(table)]);
+    // 5 below the plane but 30 past the table's edge: 30 from the table, alone or not.
+    let past = Vec3::new(80.0, 0.0, -5.0);
+    assert!(near(table.signed_distance(past).unwrap(), 30.0, 1e-12));
+    assert!(near(both.signed_distance(past).unwrap(), 30.0, 1e-12));
+    // 5 inside the table, under its top: −5 both ways.
+    let inside = Vec3::new(0.0, 20.0, -5.0);
+    assert!(near(table.signed_distance(inside).unwrap(), -5.0, 1e-12));
+    assert!(near(both.signed_distance(inside).unwrap(), -5.0, 1e-12));
+    // A tool past the edge, below the top, collides with neither.
+    let p = path(vec![rapid([80.0, 0.0, -5.0]), rapid([90.0, 0.0, -5.0])]);
+    let r = check_part(&p, &flat(10.0), None, Some(&both), &PartCheckOptions::default()).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&p, &flat(10.0), None, Some(&table), &PartCheckOptions::default()).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
 }
