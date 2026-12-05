@@ -250,7 +250,6 @@ fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
         spindle_rpm: 1000.0,
         coolant: Coolant::Off,
         work_plane: None,
-        findings: Vec::new(),
         moves: vec![mv(MoveKind::Rapid, [0.0, 0.0, 5.0]), mv(MoveKind::Linear, [10.0, 0.0, 5.0])],
         findings: vec![Finding { at: [2.0, 0.0, 5.0], kind: FindingKind::Unreached }],
     };
