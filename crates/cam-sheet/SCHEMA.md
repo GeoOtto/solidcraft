@@ -43,8 +43,8 @@ are the definition.
 | `id`, `name` | string | The setup's id and name in the design |
 | `op_number` | integer or null | The shop's op: the setup's own, else the `OP<n>` in its name (`OP50`, `Op 50`, `op-50`, `OP050`; not `Top 10`) |
 | `machine` | string or null | The machine's name |
-| `work_offset` | integer | The offset register: 54 for G54 |
-| `work_offset_code` | string or null | `"G54"` to `"G59"`; null for an extended offset |
+| `work_offset` | object | The offset register: `{"kind":"standard","number":54}` for G54, `{"kind":"extended","p":1}` for G154 P1 |
+| `work_offset_code` | string or null | `"G54"` to `"G59"`, or `"G154 P1"` to `"G154 P99"`; null for a register no control has |
 | `stock` | object | `{"kind":"box","min":[x,y,z],"max":[x,y,z]}`, `{"kind":"cylinder","center":[x,y,z],"radius":r,"z_min":a,"z_max":b}`, `{"kind":"body","body":id}` or `{"kind":"from_setup","setup":id}` |
 | `stock_size` | `[x, y, z]` or null | Box or cylinder size along the WCS axes |
 | `min_z`, `max_z` | number or null | Lowest and highest tool tip over the setup |
