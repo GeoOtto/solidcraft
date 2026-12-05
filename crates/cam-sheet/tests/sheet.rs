@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
-    Coolant, DrillCycle, Machine, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs,
+    Compensation, Coolant, DrillCycle, Machine, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, ToolKind, Toolpath,
+    Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
@@ -51,6 +52,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         cutting_feed: 600.0,
         plunge_feed: 200.0,
         coolant: Coolant::Flood,
+        compensation: Compensation::Computer,
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
     }
@@ -78,6 +80,7 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         thread_pitch: None,
         material: None,
         coolant: Coolant::Flood,
+        manual_tool_change: false,
         holder: None,
         presets: Vec::new(),
         extra: BTreeMap::new(),
@@ -274,7 +277,7 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         name: name.into(),
         op_number: None,
         machine: Some("umc".into()),
-        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset: 54 },
+        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset: WorkOffset::G54 },
         stock: Stock::Box { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0] },
         fixture_bodies: Vec::new(),
         part_bodies: Vec::new(),
@@ -296,6 +299,7 @@ fn machine() -> Machine {
         tcpc: true,
         dynamic_work_offset: true,
         models: Vec::new(),
+        pivot_measured: false,
     }
 }
 
@@ -316,7 +320,9 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
 
 #[test]
 fn a_setup_sheet_from_a_document() {
-    let (setups, tools, paths, machines) = sample();
+    let (mut setups, mut tools, paths, machines) = sample();
+    setups[0].operations[2].compensation = Compensation::Wear;
+    tools[1].manual_tool_change = true;
     let job = JobContext {
         work_order: Some("26-1177".into()),
         part_number: Some("ACME-1234".into()),
@@ -374,6 +380,9 @@ fn a_setup_sheet_from_a_document() {
     assert_eq!(s.tools[1].operations, ["Pocket", "Profile"]);
     assert_eq!(s.tools[1].min_z, Some(-9.0));
     assert_eq!(s.tools[1].stick_out, Some(30.0));
+    assert!(s.tools[1].manual_tool_change && !s.tools[0].manual_tool_change);
+    assert_eq!(s.operations[2].compensation, Compensation::Wear);
+    assert_eq!(s.operations[1].compensation, Compensation::Computer);
     assert_eq!(s.operations.len(), 4);
     assert_eq!(s.operations[3].strategy, "Drill (peck)");
     assert!(!s.operations[3].generated && s.operations[3].tool_number.is_none());
@@ -390,7 +399,7 @@ fn suppressed_operations_and_unknown_machines() {
     let (mut setups, tools, paths, _) = sample();
     setups[0].operations[1].suppressed = true;
     setups[0].op_number = Some(60);
-    setups[0].wcs.offset = 1541;
+    setups[0].wcs.offset = WorkOffset::Extended { p: 1 };
     let job = JobContext::default();
     let sheet = build(&SheetInput {
         generator: "t",
@@ -409,7 +418,7 @@ fn suppressed_operations_and_unknown_machines() {
     });
     let s = &sheet.setups[0];
     assert_eq!(s.op_number, Some(60), "the setup's own number wins over its name");
-    assert_eq!(s.work_offset_code, None);
+    assert_eq!(s.work_offset_code.as_deref(), Some("G154 P1"));
     assert_eq!(s.operations.len(), 3);
     assert_eq!(s.rapid_time, None);
     assert_eq!(s.cycle_time, None);

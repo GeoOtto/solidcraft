@@ -49,8 +49,8 @@ are the definition.
 | `first` | boolean | True for the design's first setup (its zero is described against the stock; later setups' against the part) |
 | `op_number` | integer or null | The shop's op: the setup's own, else the `OP<n>` in its name (`OP50`, `Op 50`, `op-50`, `OP050`; not `Top 10`) |
 | `machine` | string or null | The machine's name |
-| `work_offset` | integer | The offset register: 54 for G54 |
-| `work_offset_code` | string or null | `"G54"` to `"G59"`; null for an extended offset |
+| `work_offset` | object | The offset register: `{"kind":"standard","number":54}` for G54, `{"kind":"extended","p":1}` for G154 P1 |
+| `work_offset_code` | string or null | `"G54"` to `"G59"`, or `"G154 P1"` to `"G154 P99"`; null for a register no control has |
 | `stock` | object | `{"kind":"box","min":[x,y,z],"max":[x,y,z]}`, `{"kind":"cylinder","center":[x,y,z],"radius":r,"z_min":a,"z_max":b}`, `{"kind":"body","body":id}` or `{"kind":"from_setup","setup":id}` |
 | `stock_size` | `[x, y, z]` or null | The stock's size along the WCS axes |
 | `stock_box` | `{"min":[x,y,z],"max":[x,y,z]}` or null | The stock's bounding box in the WCS, for every stock kind (a `body` or `from_setup` stock's comes from the model) |
@@ -76,7 +76,7 @@ are the definition.
 `vendor`, `product_id`, `diameter`, `corner_radius`, `tip_angle` (degrees), `flutes`,
 `flute_length`, `stick_out` (the length from the holder face to the tip: the "body length" a
 setup sheet shows), `overall_length`, `holder`,
-`holder_product_id`, `picture` (a file beside this one), `min_z` (lowest tip in this setup), `max_spindle_rpm`, `max_feed`,
+`holder_product_id`, `manual_tool_change` (true: loaded by hand), `picture` (a file beside this one), `min_z` (lowest tip in this setup), `max_spindle_rpm`, `max_feed`,
 `cutting_distance`, `rapid_distance`, `operations` (names of the operations that use it).
 
 ### `operations[]`
@@ -85,7 +85,7 @@ setup sheet shows), `overall_length`, `holder`,
 `2D chamfer`, `Drill`, `Drill (peck)`, `Drill (chip break)`, `Tap`, `Bore`, `Thread mill`,
 `3D adaptive`, `Parallel`, `Scallop`, `Pencil`, `3D contour`, `Swarf`, `Multi-axis contour`,
 `Flow`), `orientation` (`3-axis`, `3+2`, `simultaneous`), `tool_number`, `tool_id`,
-`spindle_rpm`, `cutting_feed`, `coolant` (`off`, `flood`, `mist`, `through_tool`, `air`),
+`compensation` (`computer`, `control`, `wear`, `inverse_wear`), `spindle_rpm`, `cutting_feed`, `coolant` (`off`, `flood`, `mist`, `through_tool`, `air`),
 `min_z`, `max_z`, `cutting_distance`, `rapid_distance`, `feed_time`, `rapid_time`, `generated`
 (false: no toolpath yet, numbers are zero).
 

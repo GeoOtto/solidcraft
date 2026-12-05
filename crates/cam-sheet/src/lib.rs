@@ -20,7 +20,9 @@ pub mod motion;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::{Coolant, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3};
+use solidcraft_cam_model::{
+    Compensation, Coolant, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3, WorkOffset,
+};
 
 pub use job::{JobContext, op_folder, take_job_args};
 pub use motion::Motion;
@@ -154,10 +156,10 @@ pub struct SheetSetup {
     pub op_number: Option<u32>,
     /// The machine's name, when the setup names one in the document.
     pub machine: Option<String>,
-    /// The work offset register (54 for G54).
-    pub work_offset: u32,
-    /// `G54` to `G59` for the six standard offsets; `None` for an extended one, whose code is the
-    /// post's to choose.
+    /// The work offset register.
+    pub work_offset: WorkOffset,
+    /// How the register reads on the sheet: `G54` to `G59`, or `G154 P1` to `G154 P99` for an
+    /// extended one; `None` for a register no control has.
     pub work_offset_code: Option<String>,
     pub stock: Stock,
     /// The stock's size along the WCS X, Y and Z, mm.
@@ -217,6 +219,9 @@ pub struct SheetTool {
     pub overall_length: Option<f64>,
     pub holder: Option<String>,
     pub holder_product_id: Option<String>,
+    /// The operator loads this tool by hand (it has no pocket in the changer).
+    #[serde(default)]
+    pub manual_tool_change: bool,
     /// A picture of the tool written beside this file, when there is one.
     #[serde(default)]
     pub picture: Option<String>,
@@ -242,6 +247,9 @@ pub struct SheetOperation {
     pub orientation: String,
     pub tool_number: Option<u32>,
     pub tool_id: String,
+    /// Where cutter radius compensation is done: `computer`, `control`, `wear` or `inverse_wear`.
+    #[serde(default)]
+    pub compensation: Compensation,
     pub spindle_rpm: Option<f64>,
     pub cutting_feed: Option<f64>,
     pub coolant: Coolant,
@@ -366,6 +374,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             orientation: orientation_words(op).to_string(),
             tool_number: tool.map(|t| t.number),
             tool_id: tool_id.to_string(),
+            compensation: op.compensation,
             spindle_rpm: spindle,
             cutting_feed: feed,
             coolant: path.map_or(op.coolant, |t| t.coolant),
@@ -390,7 +399,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         op_number: setup.op_number.or_else(|| op_number_in(&setup.name)),
         machine: machine.map(|m| m.name.clone()),
         work_offset: setup.wcs.offset,
-        work_offset_code: (54..=59).contains(&setup.wcs.offset).then(|| format!("G{}", setup.wcs.offset)),
+        work_offset_code: work_offset_code(setup.wcs.offset),
         stock: setup.stock.clone(),
         stock_size: stock_size(&setup.stock).or_else(|| extras.stock_box.and_then(box_size)),
         stock_box: stock_box(&setup.stock).or(extras.stock_box.filter(|b| box_size(*b).is_some())),
@@ -479,6 +488,16 @@ fn clean_extras(setup: &str, mut e: SetupExtras, warnings: &mut Vec<String>) -> 
     e
 }
 
+fn work_offset_code(offset: WorkOffset) -> Option<String> {
+    if !offset.is_valid() {
+        return None;
+    }
+    Some(match offset {
+        WorkOffset::Standard { number } => format!("G{number}"),
+        WorkOffset::Extended { p } => format!("G154 P{p}"),
+    })
+}
+
 fn sheet_tool(t: &Tool) -> SheetTool {
     SheetTool {
         id: t.id.clone(),
@@ -498,6 +517,7 @@ fn sheet_tool(t: &Tool) -> SheetTool {
         overall_length: finite(t.overall_length),
         holder: t.holder.as_ref().map(|h| h.description.clone()),
         holder_product_id: t.holder.as_ref().and_then(|h| h.product_id.clone()),
+        manual_tool_change: t.manual_tool_change,
         picture: None,
         min_z: None,
         max_spindle_rpm: None,

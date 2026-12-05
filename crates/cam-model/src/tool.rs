@@ -45,6 +45,10 @@ pub struct Tool {
     pub thread_pitch: Option<f64>,
     pub material: Option<String>,
     pub coolant: crate::toolpath::Coolant,
+    /// The operator loads this tool by hand (too big or heavy for the changer): the post stops
+    /// the program with a message before it. Decided 2026-12-05 (integrator).
+    #[serde(default)]
+    pub manual_tool_change: bool,
     pub holder: Option<Holder>,
     pub presets: Vec<Preset>,
     /// Fields we read but do not model yet, kept so an export can round-trip them.
