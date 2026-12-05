@@ -19,10 +19,13 @@ fn end_mill() -> Tool {
         body_length: 30.0,
         overall_length: 72.0,
         shaft_diameter: 10.0,
+        neck_diameter: None,
+        taper_angle: None,
         flutes: 3,
         thread_pitch: None,
         material: None,
         coolant: Coolant::Flood,
+        manual_tool_change: false,
         holder: Some(Holder {
             description: "holder".into(),
             product_id: None,
@@ -109,6 +112,20 @@ fn a_tip_angle_must_be_between_0_and_a_half_turn() {
     assert_eq!(fields(&t, Severity::Error), Vec::<String>::new());
     t.tip_angle = None;
     assert_eq!(fields(&t, Severity::Warning), vec!["tip_angle"]);
+}
+
+#[test]
+fn a_neck_and_a_taper_must_be_possible() {
+    let mut t = end_mill();
+    t.neck_diameter = Some(0.0);
+    t.taper_angle = Some(std::f64::consts::FRAC_PI_2);
+    assert_eq!(fields(&t, Severity::Error), vec!["neck_diameter", "taper_angle"]);
+    t.neck_diameter = Some(6.0);
+    t.taper_angle = Some(3f64.to_radians());
+    assert_eq!(check_tool(0, &t), vec![]);
+    t.kind = ToolKind::TaperedMill;
+    t.taper_angle = None;
+    assert_eq!(fields(&t, Severity::Warning), vec!["taper_angle"]);
 }
 
 #[test]

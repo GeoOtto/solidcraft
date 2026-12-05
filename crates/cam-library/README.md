@@ -40,9 +40,9 @@ radians, feeds in mm/min, speeds in rpm**. An inch tool is converted by the expo
 A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.rs`). Required:
 `id`, `number`, `length_offset`, `diameter_offset`, `kind`, `description`, `diameter`,
 `corner_radius`, `flute_length`, `shoulder_length`, `body_length`, `overall_length`,
-`shaft_diameter`, `flutes`, `coolant` and `presets` (which may be `[]`). Optional, left out or
+`shaft_diameter`, `flutes` and `coolant`. Optional, left out or
 `null` when the tool has none: `vendor`, `product_id`, `tip_angle`, `thread_pitch`, `material`,
-`holder`, `extra`.
+`neck_diameter`, `taper_angle`, `manual_tool_change` (false), `holder`, `presets` (empty), `extra`.
 
 - `id` is the exporter's stable id for the tool. A re-import matches tools by it, so it must not
   change when the tool is renumbered or edited, and it must be unique in the library.
@@ -52,6 +52,9 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
   `tap`, `probe`, `other`.
 - `coolant` (on the tool and on each preset) is one of `off`, `flood`, `mist`, `through_tool`,
   `air`.
+- `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
+  angle of a point.
+- `manual_tool_change` marks a tool the operator loads by hand; the post stops for it.
 - `holder.segments` run from the gauge line down, bottom segment first, each
   `{ "height", "lower_diameter", "upper_diameter" }`.
 - `extra` is text to text: anything the exporter wants back on a round trip that the model does
@@ -61,12 +64,12 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 
 Errors leave the tool out of a read library and stop a library being written: a number that is
 not finite, a negative length or feed, a diameter or thread pitch of 0, a corner radius over half
-the diameter, a tip angle outside (0, π], an empty id, an id used twice (the first use is kept),
+the diameter, a tip angle outside (0, π], a taper angle outside [0, π/2), a neck of 0, an empty id, an id used twice (the first use is kept),
 text over 4096 bytes, more than 1000 presets, 256 holder segments or 256 `extra` fields.
 
 Warnings are shown and the tool is kept: number 0, a number used twice, a ball end mill whose
 corner radius isn't half its diameter, a flat end mill with a corner radius, a pointed tool with
-no tip angle, a tap or thread mill with no pitch, flutes longer than the body, a body longer than
+no tip angle, a tap or thread mill with no pitch, a tapered mill with no taper angle, flutes longer than the body, a body longer than
 the tool, no flutes, a preset at 0 rpm.
 
 A file is at most 64 MiB and 20,000 tools.

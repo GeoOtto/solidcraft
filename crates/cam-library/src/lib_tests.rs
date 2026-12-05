@@ -74,8 +74,16 @@ fn inch_tools_are_stored_in_millimetres_and_radians() {
     // 1/4-20: 20 threads per inch.
     let tap = tool(&lib, "inch-006");
     assert!((tap.thread_pitch.unwrap_or(0.0) - MM_PER_INCH / 20.0).abs() < 1e-9);
+    assert!(tool(&lib, "inch-007").manual_tool_change);
     assert_eq!(end_mill.holder.as_ref().map(|h| h.segments.len()), Some(4));
     assert_eq!(tool(&lib, "inch-003").holder.as_ref().map(|h| h.segments.len()), Some(3));
+}
+
+#[test]
+fn a_neck_and_a_taper_are_kept() {
+    let lib = read_ok(METRIC).library;
+    assert_eq!(tool(&lib, "mm-011").neck_diameter, Some(3.5));
+    assert!((tool(&lib, "mm-012").taper_angle.unwrap_or(0.0) - 3f64.to_radians()).abs() < 1e-9);
 }
 
 #[test]

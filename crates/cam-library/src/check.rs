@@ -3,7 +3,7 @@
 //! a read library and stop a library being written; warnings are shown and the tool is kept.
 
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use serde_json::Value;
 use solidcraft_cam_model::{Tool, ToolKind, ToolLibrary};
@@ -195,6 +195,16 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     c.length("body_length", tool.body_length);
     c.length("overall_length", tool.overall_length);
     c.length("shaft_diameter", tool.shaft_diameter);
+    if let Some(neck) = tool.neck_diameter {
+        c.positive("neck_diameter", neck);
+    }
+    match tool.taper_angle {
+        Some(angle) if !(angle.is_finite() && (0.0..FRAC_PI_2).contains(&angle)) => {
+            c.error("taper_angle", format!("{angle} rad is not from 0 up to a quarter turn"))
+        }
+        None if tool.kind == ToolKind::TaperedMill => c.warning("taper_angle", "is missing on a tapered mill"),
+        _ => {}
+    }
     if diameter_ok && corner_ok && tool.corner_radius > tool.diameter / 2.0 + LENGTH_TOLERANCE {
         c.error("corner_radius", format!("{} mm is more than half the diameter, {} mm", tool.corner_radius, tool.diameter));
     }
