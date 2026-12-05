@@ -193,6 +193,7 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
     let stock = Stock::Box {
         min: [min[0] - around.side, min[1] - around.side, min[2] - around.bottom],
         max: [max[0] + around.side, max[1] + around.side, max[2] + around.top],
+        tenon: None,
     };
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok(stock)
@@ -249,8 +250,19 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         None => stock_around(CMD, s, &wcs, &part_bodies, r.stock_around.unwrap_or_default())?,
     };
     let id = new_id(s, "setup")?;
-    let setup =
-        Setup { id: id.clone(), name, op_number: r.op_number, machine: r.machine, wcs, stock, stock_rule: None, fixture_bodies, part_bodies, operations: Vec::new() };
+    let setup = Setup {
+        id: id.clone(),
+        name,
+        op_number: r.op_number,
+        machine: r.machine,
+        wcs,
+        stock,
+        stock_rule: None,
+        fixture_bodies,
+        workholding: Vec::new(),
+        part_bodies,
+        operations: Vec::new(),
+    };
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }

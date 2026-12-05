@@ -312,9 +312,10 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         op_number: None,
         machine: Some("umc".into()),
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset: WorkOffset::G54 },
-        stock: Stock::Box { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0] },
+        stock: Stock::Box { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: ops,
     }

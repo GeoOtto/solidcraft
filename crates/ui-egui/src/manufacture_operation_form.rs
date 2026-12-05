@@ -218,7 +218,7 @@ pub struct OperationForm {
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
 fn stock_z(setup: &Setup) -> Option<(f64, f64)> {
     match setup.stock {
-        Stock::Box { min, max } => Some((min[2], max[2])),
+        Stock::Box { min, max, .. } => Some((min[2], max[2])),
         Stock::Cylinder { z_min, z_max, .. } | Stock::Tube { z_min, z_max, .. } => Some((z_min, z_max)),
         Stock::Body { .. } | Stock::FromSetup { .. } => None,
     }
