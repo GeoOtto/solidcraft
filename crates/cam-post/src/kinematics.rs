@@ -1,0 +1,18 @@
+//! The rotary kinematics a post needs, as a trait so the post does not own the maths.
+//!
+//! `solidcraft-cam-kinematics` (workstream D) implements it for table-table machines such as the
+//! Haas UMC B/C trunnions. The angles are radians, one per rotary axis of the machine, head axes
+//! first and then table axes, in the order `Machine` lists them (B then C on a UMC).
+
+/// Tool axis to rotary angles, and the table's rotation.
+pub trait RotaryKinematics {
+    /// The rotary angles that bring `tool_axis_wcs` (unit, tip to shank, in the setup's WCS)
+    /// parallel to the spindle. `previous` is the last angles posted, for picking between the
+    /// two solutions and unwinding a continuous axis. `Err` when no solution is inside the limits.
+    fn solve(&self, tool_axis_wcs: [f64; 3], previous: Option<&[f64]>) -> Result<Vec<f64>, String>;
+
+    /// Where `v`, fixed to the table at all-zero rotaries, is once the table turns to `angles`,
+    /// in machine-aligned axes. A rotation about the WCS origin only: under Haas DWO and TCPC the
+    /// control adds the pivot offsets. `is_point` is false for a direction.
+    fn table_rotate(&self, angles: &[f64], v: [f64; 3], is_point: bool) -> [f64; 3];
+}

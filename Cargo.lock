@@ -6277,6 +6277,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-post"
+version = "0.56.0"
+dependencies = [
+ "cad-values",
+ "solidcraft-cam-model",
+ "solidcraft-math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcraft-cli"
 version = "0.56.0"
 dependencies = [

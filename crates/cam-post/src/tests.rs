@@ -1,0 +1,447 @@
+//! Posts tested on toolpaths whose output is worked out by hand: every expected word below comes
+//! from the toolpath's own numbers (millimetres / 25.4, degrees from the test kinematics' closed
+//! form) and the rules in Haas's mill programming manual, never from another product's output.
+
+use std::collections::BTreeMap;
+
+use solidcraft_cam_model::{Axis, AxisKind, Coolant, DrillCycle, Machine, Move, MoveKind, RotaryLimits, Setup, Stock, Tool, ToolKind, Toolpath, Wcs};
+
+use crate::format::{comment_text, num};
+use crate::{PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Smoothing, Units, post};
+
+const IN: f64 = 25.4;
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+
+fn axis(address: char, kind: AxisKind, direction: [f64; 3]) -> Axis {
+    Axis { address, kind, direction, pivot: [0.0; 3], limits: RotaryLimits { min: None, max: None } }
+}
+
+fn vf2() -> Machine {
+    Machine {
+        id: "vf2ss".into(),
+        name: "Haas VF-2SS".into(),
+        post: "haas-ngc".into(),
+        head_axes: vec![],
+        table_axes: vec![
+            axis('X', AxisKind::Linear, [1.0, 0.0, 0.0]),
+            axis('Y', AxisKind::Linear, [0.0, 1.0, 0.0]),
+            axis('Z', AxisKind::Linear, [0.0, 0.0, 1.0]),
+        ],
+        max_spindle_rpm: 12_000.0,
+        max_feed: 1000.0 * IN,
+        rapid_feed: 1400.0 * IN,
+        tool_change_position: None,
+        tcpc: false,
+        dynamic_work_offset: false,
+        models: vec![],
+    }
+}
+
+fn umc() -> Machine {
+    let mut m = vf2();
+    m.id = "umc750".into();
+    m.name = "Haas UMC-750".into();
+    m.table_axes.push(axis('B', AxisKind::Rotary, [0.0, 1.0, 0.0]));
+    m.table_axes.push(axis('C', AxisKind::Rotary, [0.0, 0.0, 1.0]));
+    m.tcpc = true;
+    m.dynamic_work_offset = true;
+    m
+}
+
+/// A B/C table for the tests: C turns the part about Z, then B tilts it about Y. In closed form,
+/// for a unit axis (ax, ay, az): C = -atan2(ay, ax), B = -atan2(hypot(ax, ay), az), and a point
+/// turns by R_y(B) R_z(C).
+struct TestTable;
+
+impl RotaryKinematics for TestTable {
+    fn solve(&self, a: [f64; 3], previous: Option<&[f64]>) -> Result<Vec<f64>, String> {
+        let rho = a[0].hypot(a[1]);
+        let c = if rho < 1.0e-12 { previous.and_then(|p| p.get(1).copied()).unwrap_or(0.0) } else { -a[1].atan2(a[0]) };
+        let b = -rho.atan2(a[2]);
+        if b < -120f64.to_radians() {
+            return Err("B would pass -120 degrees".into());
+        }
+        Ok(vec![b, c])
+    }
+    fn table_rotate(&self, angles: &[f64], v: [f64; 3], _is_point: bool) -> [f64; 3] {
+        let b = angles.first().copied().unwrap_or(0.0);
+        let c = angles.get(1).copied().unwrap_or(0.0);
+        let (x, y, z) = (v[0] * c.cos() - v[1] * c.sin(), v[0] * c.sin() + v[1] * c.cos(), v[2]);
+        [x * b.cos() + z * b.sin(), y, -x * b.sin() + z * b.cos()]
+    }
+}
+
+fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str) -> Tool {
+    Tool {
+        id: id.into(),
+        number,
+        length_offset: number,
+        diameter_offset: number,
+        kind,
+        description: description.into(),
+        vendor: None,
+        product_id: None,
+        diameter,
+        corner_radius: 0.0,
+        tip_angle: None,
+        flute_length: 25.4,
+        shoulder_length: 25.4,
+        body_length: 38.1,
+        overall_length: 76.2,
+        shaft_diameter: diameter,
+        flutes: 3,
+        thread_pitch: None,
+        material: None,
+        coolant: Coolant::Flood,
+        holder: None,
+        presets: vec![],
+        extra: BTreeMap::new(),
+    }
+}
+
+fn tools() -> Vec<Tool> {
+    let mut tap = tool("tap", 3, ToolKind::Tap, 6.35, "1/4-20 TAP");
+    tap.thread_pitch = Some(IN / 20.0);
+    vec![tool("em", 1, ToolKind::FlatEndMill, 0.5 * IN, "1/2 FLAT EM"), tool("drill", 2, ToolKind::Drill, 0.201 * IN, "#7 DRILL"), tap]
+}
+
+fn setup(offset: u32) -> Setup {
+    Setup {
+        id: "s1".into(),
+        name: "Top".into(),
+        op_number: Some(10),
+        machine: None,
+        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset },
+        stock: Stock::Box { min: [0.0; 3], max: [IN; 3] },
+        fixture_bodies: vec![],
+        part_bodies: vec![],
+        operations: vec![],
+    }
+}
+
+/// A point in inches.
+fn p(x: f64, y: f64, z: f64) -> [f64; 3] {
+    [x * IN, y * IN, z * IN]
+}
+fn rapid(to: [f64; 3]) -> Move {
+    Move { kind: MoveKind::Rapid, to, axis: UP, feed: 0.0 }
+}
+fn line(to: [f64; 3], ipm: f64) -> Move {
+    Move { kind: MoveKind::Linear, to, axis: UP, feed: ipm * IN }
+}
+fn arc(to: [f64; 3], center: [f64; 3], normal: [f64; 3], ccw: bool, ipm: f64) -> Move {
+    Move { kind: MoveKind::Arc { center, normal, ccw }, to, axis: UP, feed: ipm * IN }
+}
+fn cycle(to: [f64; 3], cycle: DrillCycle, depth_in: f64, retract_in: f64, ipm: f64) -> Move {
+    Move { kind: MoveKind::Cycle { cycle, depth: depth_in * IN, retract: retract_in * IN }, to, axis: UP, feed: ipm * IN }
+}
+fn section(name: &str, finishing: bool) -> Move {
+    Move { kind: MoveKind::Section { name: name.into(), finishing }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 }
+}
+fn path(op: &str, tool: &str, rpm: f64, moves: Vec<Move>) -> Toolpath {
+    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: rpm, coolant: Coolant::Flood, work_plane: None, moves }
+}
+
+fn run_with(
+    machine: &Machine,
+    offset: u32,
+    paths: &[Toolpath],
+    options: PostOptions,
+    kin: Option<&dyn RotaryKinematics>,
+) -> Result<String, PostError> {
+    let s = setup(offset);
+    let t = tools();
+    post(&PostJob {
+        program_number: 1001,
+        comment: "Test (part)".into(),
+        machine,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: paths }],
+        kinematics: kin,
+        options,
+    })
+}
+
+fn run(machine: &Machine, paths: &[Toolpath]) -> String {
+    match run_with(machine, 54, paths, PostOptions::default(), Some(&TestTable)) {
+        Ok(s) => s,
+        Err(e) => panic!("post failed: {e}"),
+    }
+}
+
+/// `expected` appears in `text` as consecutive lines.
+#[track_caller]
+fn assert_block(text: &str, expected: &[&str]) {
+    let lines: Vec<&str> = text.lines().collect();
+    let found = lines.windows(expected.len()).any(|w| w == expected);
+    assert!(found, "expected these lines together:\n{}\n\nin:\n{text}", expected.join("\n"));
+}
+
+#[test]
+fn numbers_always_carry_a_decimal_point_and_never_a_negative_zero() {
+    assert_eq!(num(1.5, 4), "1.5");
+    assert_eq!(num(2.0, 4), "2.");
+    assert_eq!(num(0.0, 4), "0.");
+    assert_eq!(num(-0.00001, 4), "0.");
+    assert_eq!(num(-0.0625, 4), "-0.0625");
+    assert_eq!(num(0.12345, 4), "0.1235");
+    assert_eq!(num(-90.0, 3), "-90.");
+    assert_eq!(comment_text("Pocket (rough)\n op"), "POCKET [ROUGH] OP");
+}
+
+#[test]
+fn a_contour_posts_a_whole_three_axis_program() {
+    let moves = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        rapid(p(0.0, 0.0, 0.1)),
+        line(p(0.0, 0.0, -0.1), 10.0),
+        line(p(1.0, 0.0, -0.1), 20.0),
+        // A quarter turn counter-clockwise about (1, 1): from straight below the centre to its right.
+        arc(p(2.0, 1.0, -0.1), p(1.0, 1.0, -0.1), UP, true, 20.0),
+        rapid(p(2.0, 1.0, 1.0)),
+    ];
+    let text = run(&vf2(), &[path("Contour", "em", 5000.0, moves)]);
+    let expected = "%
+O01001 (TEST [PART])
+(HAAS VF-2SS)
+(T1 D=0.5 CR=0. - 1/2 FLAT EM)
+G20
+G00 G17 G40 G49 G80 G90 G94 G98
+(OP10 - TOP)
+G00 G53 Z0.
+T1 M06
+(1/2 FLAT EM)
+(CONTOUR)
+G00 G90 G54 X0. Y0. S5000 M03
+G43 H1 Z1. M08
+Z0.1
+G01 Z-0.1 F10.
+X1. F20.
+G03 X2. Y1. I0. J1.
+G00 Z1.
+M09
+M05
+G00 G53 Z0.
+M30
+%
+";
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn arcs_pick_their_plane_and_direction_from_the_normal() {
+    let moves = vec![
+        rapid(p(0.0, 0.0, 0.0)),
+        // Half turns in ZX about +Y (G18) and about -Y, then in YZ about +X (G19).
+        arc(p(2.0, 0.0, 0.0), p(1.0, 0.0, 0.0), [0.0, 1.0, 0.0], true, 10.0),
+        arc(p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0), [0.0, -1.0, 0.0], true, 10.0),
+        arc(p(0.0, 2.0, 0.0), p(0.0, 1.0, 0.0), [1.0, 0.0, 0.0], false, 10.0),
+        // One clockwise helical turn about the origin in XY, dropping 0.1.
+        rapid(p(1.0, 0.0, 0.0)),
+        arc(p(1.0, 0.0, -0.1), p(0.0, 0.0, 0.0), UP, false, 10.0),
+    ];
+    let text = run(&vf2(), &[path("Arcs", "em", 5000.0, moves)]);
+    assert_block(&text, &["G18 G03 X2. I1. K0. F10.", "G02 X0. I-1. K0."]);
+    assert_block(&text, &["G19 G02 Y2. J1. K0."]);
+    assert_block(&text, &["G00 X1. Y0.", "G17 G02 Z-0.1 I-1. J0."]);
+}
+
+#[test]
+fn an_arc_split_by_sweep_posts_one_block_per_quarter() {
+    let moves = vec![rapid(p(1.0, 0.0, 0.0)), arc(p(1.0, 0.0, 0.0), p(0.0, 0.0, 0.0), UP, true, 10.0)];
+    let options = PostOptions { max_arc_sweep: Some(std::f64::consts::FRAC_PI_2), ..PostOptions::default() };
+    let text = run_with(&vf2(), 54, &[path("Circle", "em", 5000.0, moves)], options, None).unwrap_or_default();
+    assert_block(&text, &["G03 X0. Y1. I-1. J0. F10.", "G03 X-1. Y0. I0. J-1.", "G03 X0. Y-1. I1. J0.", "G03 X1. Y0. I0. J1."]);
+}
+
+#[test]
+fn an_arc_off_the_main_planes_becomes_lines_within_the_tolerance() {
+    // A half turn of radius 1" about a normal tilted 45 degrees between Y and Z.
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let moves = vec![rapid(p(1.0, 0.0, 0.0)), arc(p(-1.0, 0.0, 0.0), [0.0; 3], [0.0, s, s], true, 10.0)];
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let text = run_with(&vf2(), 54, &[path("Tilted", "em", 5000.0, moves)], options, None).unwrap_or_default();
+    assert!(!text.contains("G02") && !text.contains("G03"), "{text}");
+    // 25.4 mm radius, 0.002 mm chords: 2 acos(1 - 0.002 / 25.4) is the largest step.
+    let step = 2.0 * (1.0 - 0.002 / IN).acos();
+    let lines = text.lines().filter(|l| l.starts_with('X') || l.starts_with("G01")).count();
+    assert_eq!(lines, (std::f64::consts::PI / step).ceil() as usize, "{text}");
+}
+
+#[test]
+fn drilling_cycles_post_once_and_repeat_with_xy_only() {
+    let peck = DrillCycle::Peck { peck: 0.1 * IN };
+    let drill = vec![cycle(p(0.0, 0.0, 0.0), peck, 0.5, 0.1, 5.0), cycle(p(1.0, 0.0, 0.0), peck, 0.5, 0.1, 5.0)];
+    let tap = vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Tap { rigid: true }, 0.4, 0.2, 1.0)];
+    let text = run(&vf2(), &[path("Drill", "drill", 2000.0, drill), path("Tap", "tap", 500.0, tap)]);
+    assert_block(
+        &text,
+        &[
+            "T2 M06",
+            "(#7 DRILL)",
+            "T3",
+            "(DRILL)",
+            "G00 G90 G54 X0. Y0. S2000 M03",
+            "G43 H2 Z0.1 M08",
+            "G98 G83 X0. Y0. Z-0.5 R0.1 Q0.1 F5.",
+            "X1. Y0.",
+            "G80",
+            "M09",
+            "G00 G53 Z0.",
+            "T3 M06",
+        ],
+    );
+    // 20 threads per inch at 500 rpm: 0.05" x 500 = 25 inches a minute.
+    assert_block(&text, &["G43 H3 Z0.2 M08", "G98 G84 X0. Y0. Z-0.4 R0.2 F25."]);
+}
+
+#[test]
+fn three_plus_two_turns_the_table_then_invokes_dwo_and_posts_turned_coordinates() {
+    // The part's +X side face: plane Z along WCS +X, plane X along WCS +Y, origin 1" out, 0.5"
+    // down. A point (x, y, z) on the table at B-90 C0 sits at (-z, y, x), so the hole's top at
+    // WCS (1, 0, -0.5) posts at X0.5 Y0. Z1., its bottom 0.25" in at Z0.75, R 0.1" out at Z1.1.
+    let mut tp = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+    tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let text = run(&umc(), &[tp]);
+    assert_block(
+        &text,
+        &[
+            "(SIDE HOLE)",
+            "G00 G90 G54 B-90. C0.",
+            "G254",
+            "X0.5 Y0. S3000 M03",
+            "G43 H2 Z1.1 M08",
+            "G98 G81 X0.5 Y0. Z0.75 R1.1 F5.",
+            "G80",
+            "M09",
+            "M05",
+            "G255",
+            "G00 G53 Z0.",
+            "G00 G90 B0. C0.",
+            "M30",
+        ],
+    );
+}
+
+#[test]
+fn a_three_axis_toolpath_on_the_umc_sets_the_rotaries_to_zero_without_dwo() {
+    let text = run(&umc(), &[path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)])]);
+    assert_block(&text, &["G00 G90 G54 B0. C0.", "X0. Y0. S5000 M03", "G43 H1 Z1. M08", "G01 X1. F30."]);
+    assert!(!text.contains("G254"), "{text}");
+}
+
+#[test]
+fn five_axis_moves_post_tool_tip_positions_under_tcpc() {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let tilt_x = [s, 0.0, s]; // B-45 C0
+    let tilt_y = [0.0, s, s]; // B-45 C-90
+    let moves = vec![
+        rapid(p(0.0, 0.0, 2.0)),
+        Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt_x, feed: 0.0 },
+        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt_x, feed: 10.0 * IN },
+        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 0.5), axis: tilt_y, feed: 10.0 * IN },
+        Move { kind: MoveKind::Rapid, to: p(0.5, 0.0, 2.0), axis: tilt_y, feed: 0.0 },
+    ];
+    let text = run(&umc(), &[path("Swarf", "em", 8000.0, moves)]);
+    assert_block(
+        &text,
+        &[
+            "(SWARF)",
+            "G00 G90 G54 B0. C0.",
+            "X0. Y0. S8000 M03",
+            "G234 H1",
+            "G00 X0. Y0. Z2. M08",
+            // A rapid that turns a rotary is a feed move at the machine's top feed (1000 ipm).
+            "G01 Z1. B-45. F1000.",
+            "X0.5 F10.",
+            "Z0.5 C-90.",
+            "G00 Z2.",
+            "G49",
+            "G00 G53 Z0.",
+            "M09",
+            "M05",
+            "G00 G90 B0. C0.",
+            "M30",
+        ],
+    );
+}
+
+#[test]
+fn smoothing_and_block_numbers_follow_the_options() {
+    let moves =
+        vec![section("Rough", false), rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.1), 20.0), section("Finish", true), line(p(2.0, 0.0, 0.1), 20.0)];
+    let options =
+        PostOptions { sequence_numbers: Some(10), smoothing: Some(Smoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let text = run_with(&vf2(), 1543, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
+    assert_block(&text, &["N10 G20", "N20 G00 G17 G40 G49 G80 G90 G94 G98", "(OP10 - TOP)", "N30 G00 G53 Z0.", "N40 T1 M06"]);
+    assert_block(&text, &["N50 G00 G90 G154 P3 X0. Y0. S5000 M03", "N60 G187 P2", "N70 G43 H1 Z0.1 M08"]);
+    assert_block(&text, &["(FINISH)", "N90 G187 P3", "N100 X2."]);
+}
+
+#[test]
+fn metric_output_writes_millimetres() {
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let moves = vec![rapid([0.0, 0.0, 10.0]), Move { kind: MoveKind::Linear, to: [12.5, 0.0, 10.0], axis: UP, feed: 500.0 }];
+    let text = run_with(&vf2(), 55, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
+    assert_block(&text, &["G21"]);
+    assert_block(&text, &["G00 G90 G55 X0. Y0. S5000 M03", "G43 H1 Z10. M08", "G01 X12.5 F500."]);
+}
+
+#[test]
+fn what_the_machine_cannot_do_is_refused_with_its_reason() {
+    let ok = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let err = |m: &Machine, tp: Toolpath, kin: Option<&dyn RotaryKinematics>| {
+        run_with(m, 54, &[tp], PostOptions::default(), kin).err().map(|e| e.to_string()).unwrap_or_default()
+    };
+    let mut mist = path("Mist", "em", 5000.0, ok());
+    mist.coolant = Coolant::Mist;
+    assert!(err(&vf2(), mist, None).contains("no mist"));
+    assert!(err(&vf2(), path("Fast", "em", 15000.0, ok()), None).contains("above the machine's 12000"));
+    assert!(err(&vf2(), path("Missing", "nope", 5000.0, ok()), None).contains("not in the document's tools"));
+    assert!(err(&vf2(), path("Plunge", "em", 5000.0, vec![line(p(0.0, 0.0, 0.0), 10.0)]), None).contains("start with a rapid"));
+    let tilted = vec![rapid(p(0.0, 0.0, 1.0)), Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [1.0, 0.0, 0.0], feed: 10.0 }];
+    assert!(err(&vf2(), path("Tilt", "em", 5000.0, tilted.clone()), None).contains("no tool center point control"));
+    assert!(err(&umc(), path("Tilt", "em", 5000.0, tilted.clone()), None).contains("no rotary kinematics"));
+    // The test table stops at B-120: a tool axis pointing down needs B-180.
+    let under = vec![rapid(p(0.0, 0.0, 1.0)), Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [0.0, 0.0, -1.0], feed: 10.0 }];
+    assert!(err(&umc(), path("Under", "em", 5000.0, under), Some(&TestTable)).contains("cannot reach"));
+    let mut side = path("Side", "em", 5000.0, ok());
+    side.work_plane = Some(([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let mut no_dwo = umc();
+    no_dwo.dynamic_work_offset = false;
+    assert!(err(&no_dwo, side, Some(&TestTable)).contains("dynamic work offset"));
+    assert_eq!(run_with(&vf2(), 60, &[path("A", "em", 5000.0, ok())], PostOptions::default(), None), Err(PostError::WorkOffset(60)));
+    let mut other = vf2();
+    other.post = "fanuc".into();
+    assert!(matches!(run_with(&other, 54, &[], PostOptions::default(), None), Err(PostError::UnknownPost(_))));
+}
+
+#[test]
+fn hostile_toolpaths_never_panic() {
+    let junk = [f64::NAN, f64::INFINITY, -f64::INFINITY, 0.0, -1.0, 1.0e300, -1.0e-300, 1.0];
+    for (i, &v) in junk.iter().enumerate() {
+        let w = junk.get((i + 3) % junk.len()).copied().unwrap_or(0.0);
+        let cycles = [
+            DrillCycle::Drill { dwell_s: v },
+            DrillCycle::Peck { peck: v },
+            DrillCycle::ChipBreak { peck: w },
+            DrillCycle::Tap { rigid: false },
+            DrillCycle::Bore { dwell_s: w },
+        ];
+        for c in cycles {
+            let moves = vec![
+                section("x", v > 0.0),
+                Move { kind: MoveKind::Rapid, to: [v, w, v], axis: [w, v, 1.0], feed: v },
+                Move { kind: MoveKind::Arc { center: [w, v, 0.0], normal: [v, w, v], ccw: v > 0.0 }, to: [v, 0.0, w], axis: UP, feed: w },
+                Move { kind: MoveKind::Cycle { cycle: c, depth: v, retract: w }, to: [w, w, w], axis: UP, feed: v },
+                Move { kind: MoveKind::Linear, to: [1.0, 2.0, 3.0], axis: [v, 0.0, w], feed: w },
+            ];
+            let mut tp = path("Junk", "tap", v, moves);
+            tp.work_plane = Some(([v, 0.0, 0.0], [w, 1.0, 0.0], [v, w, 1.0]));
+            let options = PostOptions { max_arc_sweep: Some(v), chord_tolerance: w, ..PostOptions::default() };
+            for m in [vf2(), umc()] {
+                let _ = run_with(&m, 54, std::slice::from_ref(&tp), options.clone(), Some(&TestTable));
+            }
+        }
+    }
+}
