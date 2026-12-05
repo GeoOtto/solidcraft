@@ -1,0 +1,572 @@
+//! Certified lower bounds of the distance from a point to one face.
+//!
+//! A face lies on its surface and inside its box (the kernel's loose face box), so its
+//! distance from a point is at least the larger of the point's distance to the whole untrimmed
+//! surface and its distance to the box. Both are measured here without a solve:
+//! - planes, cylinders, cones, spheres and tori (and the sphere a ball patch lies on) in
+//!   closed form;
+//! - B-spline and NURBS surfaces (and every face the kernel parameterises on a B-spline form) by
+//!   branch and bound over the control hulls of their Bézier patches: a patch lies in the box of
+//!   its control points (weights above zero), so the least box gap over the patches still open
+//!   never exceeds the distance, and patches are split until they are smaller than the
+//!   tolerance;
+//! - any other surface by the box alone.
+
+use solidcraft_kernel::api::record::brep::Surface;
+use solidcraft_math::{Vec3, Vec3Geom};
+
+/// How a face's surface is bounded.
+#[derive(Clone, Debug)]
+pub(crate) enum SurfaceBound {
+    /// `|n · (p − o)|`.
+    Plane { origin: Vec3, normal: Vec3 },
+    /// A surface of revolution about `axis` through `origin`, by its meridian profile: points
+    /// (ρ, h) at distance ρ from the axis and height h along it.
+    Revolved { origin: Vec3, axis: Vec3, profile: Profile },
+    /// Bézier patches (homogeneous control points, weights above zero), with their boxes.
+    Patches(Vec<Patch>),
+    /// Nothing but the face's box.
+    BoxOnly,
+}
+
+/// A meridian profile.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Profile {
+    /// The line ρ = r0 + h·slope, both of its sheets (ρ negative is the other side of the axis).
+    Line { r0: f64, slope: f64 },
+    /// The circle of `radius` about (ρ, h) = (±centre, 0): a sphere (centre 0) or a torus.
+    Circle { centre: f64, radius: f64 },
+}
+
+/// A rational Bézier patch: `net[i][j]` homogeneous `[wx, wy, wz, w]`, i along u.
+#[derive(Clone, Debug)]
+pub(crate) struct Patch {
+    net: Vec<Vec<[f64; 4]>>,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+fn v(a: [f64; 3]) -> Vec3 {
+    Vec3::new(a[0], a[1], a[2])
+}
+
+/// How far `p` is outside the box `lo..hi` (0 inside it).
+pub(crate) fn box_gap(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
+    let g = |x: f64, a: f64, b: f64| (a - x).max(x - b).max(0.0);
+    let (x, y, z) = (g(p.x, lo.x, hi.x), g(p.y, lo.y, hi.y), g(p.z, lo.z, hi.z));
+    (x * x + y * y + z * z).sqrt()
+}
+
+/// The most control points one surface may expand to (beyond it the face is bounded by its box).
+const MAX_NET: usize = 200_000;
+
+impl SurfaceBound {
+    /// The bound for a face on `surface`, or on `form` when the kernel parameterises the face on
+    /// that B-spline. A plane, cylinder or sphere held as a rational B-spline is that surface
+    /// exactly (the form only gives it the kernel's parameters), so it is bounded in closed form;
+    /// a cone or torus that carries a form has the form as its geometry (the record's rule for a
+    /// cone narrower than 10⁻¹² and a tube that reaches the axis), and so does every other
+    /// surface.
+    pub(crate) fn of(surface: &Surface, form: Option<&Surface>) -> SurfaceBound {
+        let exact_held = matches!(
+            surface,
+            Surface::Plane { .. } | Surface::PlaneThrough { .. } | Surface::Cylinder { .. } | Surface::Sphere { .. } | Surface::BallPatch { .. }
+        );
+        if exact_held && let Some(b) = analytic(surface) {
+            return b;
+        }
+        if let Some(f) = form
+            && let Some(b) = spline_bound(f)
+        {
+            return b;
+        }
+        if form.is_some() {
+            return SurfaceBound::BoxOnly;
+        }
+        analytic(surface).or_else(|| spline_bound(surface)).unwrap_or(SurfaceBound::BoxOnly)
+    }
+
+    /// A lower bound of the distance from `p` to the surface, as far as it lies in `lo..hi`;
+    /// patches are split until under `tol` across, at most `budget` splits.
+    pub(crate) fn lower(&self, p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize) -> f64 {
+        match self {
+            SurfaceBound::Plane { origin, normal } => normal.dot(p - *origin).abs(),
+            SurfaceBound::Revolved { origin, axis, profile } => {
+                let w = p - *origin;
+                let h = w.dot(*axis);
+                let rho = (w.len2() - h * h).max(0.0).sqrt();
+                profile.distance(rho, h)
+            }
+            SurfaceBound::Patches(patches) => patches_lower(patches, p, lo, hi, tol, budget),
+            SurfaceBound::BoxOnly => 0.0,
+        }
+    }
+
+    /// Whether the bound is the box alone.
+    pub(crate) fn box_only(&self) -> bool {
+        matches!(self, SurfaceBound::BoxOnly)
+    }
+}
+
+impl Profile {
+    /// The distance from the meridian point (ρ ≥ 0, h) to the revolved profile: the nearest
+    /// profile point at the same longitude, exact for the untrimmed surface.
+    fn distance(&self, rho: f64, h: f64) -> f64 {
+        match *self {
+            Profile::Line { r0, slope } => {
+                // Both sheets: ρ' = ±(r0 + h' slope).
+                let n = (1.0 + slope * slope).sqrt();
+                let a = (rho - r0 - slope * h).abs() / n;
+                let b = (rho + r0 + slope * h).abs() / n;
+                a.min(b)
+            }
+            Profile::Circle { centre, radius } => {
+                let a = ((rho - centre).hypot(h) - radius).abs();
+                let b = ((rho + centre).hypot(h) - radius).abs();
+                a.min(b)
+            }
+        }
+    }
+}
+
+fn unit(a: Vec3) -> Option<Vec3> {
+    let l = a.len();
+    (l.is_finite() && l > 1e-300).then(|| a * (1.0 / l))
+}
+
+fn analytic(s: &Surface) -> Option<SurfaceBound> {
+    let frame_axes = |f: &solidcraft_kernel::api::record::brep::Frame| {
+        let (x, y) = (v(f.x_axis), v(f.y_axis));
+        Some((v(f.origin), unit(x.cross(y))?))
+    };
+    let finite = |x: f64| x.is_finite();
+    Some(match s {
+        Surface::Plane { origin, u_axis, v_axis } => SurfaceBound::Plane { origin: v(*origin), normal: unit(v(*u_axis).cross(v(*v_axis)))? },
+        Surface::PlaneThrough { origin, u_point, v_point } => {
+            let o = v(*origin);
+            SurfaceBound::Plane { origin: o, normal: unit((v(*u_point) - o).cross(v(*v_point) - o))? }
+        }
+        Surface::Cylinder { frame, radius } if finite(*radius) => {
+            let (origin, axis) = frame_axes(frame)?;
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0: radius.abs(), slope: 0.0 } }
+        }
+        Surface::Cone { frame, radius_at_origin, half_angle } if finite(*radius_at_origin) && finite(*half_angle) => {
+            let (origin, axis) = frame_axes(frame)?;
+            let slope = half_angle.tan();
+            if !slope.is_finite() {
+                return None;
+            }
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0: *radius_at_origin, slope } }
+        }
+        Surface::Sphere { frame, radius } if finite(*radius) => {
+            let (origin, axis) = frame_axes(frame)?;
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Circle { centre: 0.0, radius: radius.abs() } }
+        }
+        Surface::Torus { frame, major_radius, minor_radius, .. } if finite(*major_radius) && finite(*minor_radius) => {
+            let (origin, axis) = frame_axes(frame)?;
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Circle { centre: *major_radius, radius: minor_radius.abs() } }
+        }
+        Surface::BallPatch { center, radius } if finite(*radius) => {
+            SurfaceBound::Revolved { origin: v(*center), axis: Vec3::Z, profile: Profile::Circle { centre: 0.0, radius: radius.abs() } }
+        }
+        _ => return None,
+    })
+}
+
+/// The Bézier patches of a B-spline or NURBS surface, or `None` for another surface, a net that
+/// is malformed or too large, or a weight not above zero.
+fn spline_bound(s: &Surface) -> Option<SurfaceBound> {
+    let (uk, vk, net): (&[f64], &[f64], Vec<Vec<[f64; 4]>>) = match s {
+        Surface::Spline { u_knots, v_knots, points } => {
+            (u_knots, v_knots, points.iter().map(|row| row.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect()).collect())
+        }
+        Surface::RationalSpline { u_knots, v_knots, homogeneous } => (u_knots, v_knots, homogeneous.clone()),
+        _ => return None,
+    };
+    let nu = net.len();
+    let nv = net.first()?.len();
+    if nu == 0 || nv == 0 || net.iter().any(|r| r.len() != nv) || nu * nv > MAX_NET {
+        return None;
+    }
+    if net.iter().flatten().any(|h| !(h.iter().all(|x| x.is_finite()) && h[3] > 0.0)) {
+        return None;
+    }
+    let pu = uk.len().checked_sub(nu + 1)?;
+    let pv = vk.len().checked_sub(nv + 1)?;
+    if pu == 0 || pv == 0 || pu > 30 || pv > 30 || !sorted(uk) || !sorted(vk) {
+        return None;
+    }
+    // Rows along u for each v: extract along u first (net[i][j], i along u).
+    let columns: Vec<Vec<[f64; 4]>> = (0..nv).map(|j| net.iter().filter_map(|r| r.get(j).copied()).collect()).collect();
+    let mut u_segments: Vec<Vec<Vec<[f64; 4]>>> = Vec::new(); // [segment][j][i]
+    for col in &columns {
+        let segs = bezier_segments(uk, pu, col)?;
+        if u_segments.is_empty() {
+            u_segments = segs.into_iter().map(|s| vec![s]).collect();
+        } else {
+            if segs.len() != u_segments.len() {
+                return None;
+            }
+            for (k, s) in segs.into_iter().enumerate() {
+                u_segments.get_mut(k)?.push(s);
+            }
+        }
+    }
+    let mut patches = Vec::new();
+    for seg in &u_segments {
+        // seg[j][a]: a along u (pu + 1 points), j along v (nv points). Extract along v for each a.
+        let mut per_a: Vec<Vec<Vec<[f64; 4]>>> = Vec::new(); // [a][vseg][b]
+        for a in 0..=pu {
+            let row: Vec<[f64; 4]> = seg.iter().filter_map(|c| c.get(a).copied()).collect();
+            per_a.push(bezier_segments(vk, pv, &row)?);
+        }
+        let count = per_a.first()?.len();
+        for k in 0..count {
+            let net: Vec<Vec<[f64; 4]>> = per_a.iter().map(|segs| segs.get(k).cloned().unwrap_or_default()).collect();
+            if net.iter().any(|r| r.len() != pv + 1) {
+                return None;
+            }
+            patches.push(Patch::new(net)?);
+        }
+        if patches.len() > MAX_NET {
+            return None;
+        }
+    }
+    (!patches.is_empty()).then_some(SurfaceBound::Patches(patches))
+}
+
+fn sorted(k: &[f64]) -> bool {
+    k.iter().all(|x| x.is_finite()) && k.windows(2).all(|w| w.first() <= w.get(1))
+}
+
+/// The Bézier control points of each non-empty span of the B-spline curve of degree `p` on the
+/// full knot vector `knots` with homogeneous `points`, over its domain `knots[p]..knots[n]`.
+fn bezier_segments(knots: &[f64], p: usize, points: &[[f64; 4]]) -> Option<Vec<Vec<[f64; 4]>>> {
+    let n = points.len();
+    let (a, b) = (*knots.get(p)?, *knots.get(n)?);
+    if !(a < b) {
+        return None;
+    }
+    let mut k = knots.to_vec();
+    let mut pts = points.to_vec();
+    // Every distinct knot in [a, b] to multiplicity p (inserting at most p at each).
+    let mut distinct: Vec<f64> = k.iter().copied().filter(|x| *x >= a && *x <= b).collect();
+    distinct.dedup();
+    for u in distinct {
+        let mult = k.iter().filter(|x| **x == u).count();
+        for _ in mult..p {
+            insert_knot(&mut k, &mut pts, p, u)?;
+        }
+    }
+    // Spans [k_i, k_{i+1}] inside [a, b] with k_i < k_{i+1}: their points are P[i-p..=i].
+    let mut out = Vec::new();
+    for i in p..k.len().saturating_sub(p + 1) {
+        let (k0, k1) = (*k.get(i)?, *k.get(i + 1)?);
+        if k0 < k1 && k0 >= a && k1 <= b {
+            out.push(pts.get(i.checked_sub(p)?..=i)?.to_vec());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Boehm's insertion of the knot `u` once (homogeneous points).
+fn insert_knot(k: &mut Vec<f64>, pts: &mut Vec<[f64; 4]>, p: usize, u: f64) -> Option<()> {
+    // The span: k[s] ≤ u < k[s+1], taking the last such s with k[s] ≤ u (u at a knot: after it).
+    let s = k.iter().rposition(|x| *x <= u)?;
+    let s = s.min(pts.len().checked_sub(1)?).max(p);
+    let mut new = Vec::with_capacity(pts.len() + 1);
+    for i in 0..=pts.len() {
+        let q = if i + p <= s {
+            *pts.get(i)?
+        } else if i > s {
+            *pts.get(i - 1)?
+        } else {
+            let (ki, kip) = (*k.get(i)?, *k.get(i + p)?);
+            let alpha = if kip > ki { (u - ki) / (kip - ki) } else { 0.0 };
+            let (a, b) = (*pts.get(i - 1)?, *pts.get(i)?);
+            [0, 1, 2, 3].map(|c| (1.0 - alpha) * a[c] + alpha * b[c])
+        };
+        new.push(q);
+    }
+    k.insert(s + 1, u);
+    *pts = new;
+    Some(())
+}
+
+impl Patch {
+    fn new(net: Vec<Vec<[f64; 4]>>) -> Option<Patch> {
+        let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut hi = -lo;
+        for h in net.iter().flatten() {
+            if !(h[3] > 0.0) {
+                return None;
+            }
+            let q = Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+            if !q.is_finite() {
+                return None;
+            }
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+        Some(Patch { net, lo, hi })
+    }
+
+    /// The patch split at the middle of both parameters.
+    fn split(&self) -> Option<[Patch; 4]> {
+        let (left, right): (Vec<_>, Vec<_>) = self.net.iter().map(|col| halves(col)).collect::<Option<Vec<_>>>()?.into_iter().unzip();
+        // left[i][j] etc. are halves along v (each row i of net is along v). Now split along u.
+        let along_u = |half: &Vec<Vec<[f64; 4]>>| -> Option<(Vec<Vec<[f64; 4]>>, Vec<Vec<[f64; 4]>>)> {
+            let nv = half.first()?.len();
+            let mut a = vec![Vec::new(); half.len()];
+            let mut b = vec![Vec::new(); half.len()];
+            for j in 0..nv {
+                let col: Vec<[f64; 4]> = half.iter().filter_map(|r| r.get(j).copied()).collect();
+                let (x, y) = halves(&col)?;
+                for (i, (p, q)) in x.into_iter().zip(y).enumerate() {
+                    a.get_mut(i)?.push(p);
+                    b.get_mut(i)?.push(q);
+                }
+            }
+            Some((a, b))
+        };
+        let (ll, rl) = along_u(&left)?;
+        let (lr, rr) = along_u(&right)?;
+        Some([Patch::new(ll)?, Patch::new(rl)?, Patch::new(lr)?, Patch::new(rr)?])
+    }
+
+    fn size(&self) -> f64 {
+        (self.hi - self.lo).len()
+    }
+}
+
+/// De Casteljau at ½: the two halves of a Bézier polygon.
+fn halves(points: &[[f64; 4]]) -> Option<(Vec<[f64; 4]>, Vec<[f64; 4]>)> {
+    let n = points.len();
+    let mut work = points.to_vec();
+    let mut left = Vec::with_capacity(n);
+    let mut right = Vec::with_capacity(n);
+    left.push(*work.first()?);
+    right.push(*work.last()?);
+    for r in 1..n {
+        for i in 0..n - r {
+            let (a, b) = (*work.get(i)?, *work.get(i + 1)?);
+            *work.get_mut(i)? = [0, 1, 2, 3].map(|c| 0.5 * (a[c] + b[c]));
+        }
+        left.push(*work.first()?);
+        right.push(*work.get(n - r - 1)?);
+    }
+    right.reverse();
+    Some((left, right))
+}
+
+/// The least distance from `p` to the patches, as far as they lie in `lo..hi`, from below:
+/// best first, each patch's box (clipped to `lo..hi`) its bound, until the nearest open patch is
+/// under `tol` across or `budget` patches have been split.
+fn patches_lower(patches: &[Patch], p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize) -> f64 {
+    use std::cmp::Ordering;
+    use std::collections::BinaryHeap;
+    struct Open(f64, Patch);
+    impl PartialEq for Open {
+        fn eq(&self, o: &Self) -> bool {
+            self.0 == o.0
+        }
+    }
+    impl Eq for Open {}
+    impl PartialOrd for Open {
+        fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+            Some(self.cmp(o))
+        }
+    }
+    impl Ord for Open {
+        fn cmp(&self, o: &Self) -> Ordering {
+            o.0.total_cmp(&self.0)
+        }
+    }
+    // A patch's bound: its box clipped to the face's box (empty: the patch holds none of the
+    // face, so it is dropped).
+    let bound = |q: &Patch| -> Option<f64> {
+        let (a, b) = (q.lo.max(lo), q.hi.min(hi));
+        (a.x <= b.x && a.y <= b.y && a.z <= b.z).then(|| box_gap(p, a, b))
+    };
+    let mut heap: BinaryHeap<Open> = patches.iter().filter_map(|q| bound(q).map(|d| Open(d, q.clone()))).collect();
+    let mut splits = 0;
+    while let Some(Open(d, q)) = heap.pop() {
+        if q.size() <= tol || splits >= budget {
+            return d;
+        }
+        splits += 1;
+        match q.split() {
+            Some(children) => {
+                for c in children {
+                    if let Some(dc) = bound(&c) {
+                        // A child's box lies in its parent's hull box only up to rounding: never
+                        // let a bound rise above the parent's, which is already proved.
+                        heap.push(Open(dc.max(d), c));
+                    }
+                }
+            }
+            None => return d,
+        }
+    }
+    // Every patch dropped: none of the surface lies in the face's box, so the box bound stands.
+    box_gap(p, lo, hi)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BIG: f64 = 1.0e6;
+    fn everywhere() -> (Vec3, Vec3) {
+        (Vec3::new(-BIG, -BIG, -BIG), Vec3::new(BIG, BIG, BIG))
+    }
+
+    /// y(x) = (x² − 1)² + 0.3 x on x ∈ [−2, 2] as a quartic Bézier in u (x = 4u − 2), swept
+    /// along z from 0 to 10 (linear in v): two valleys, the right one lower.
+    fn w_curve(x: f64) -> f64 {
+        (x * x - 1.0).powi(2) + 0.3 * x
+    }
+
+    fn w_surface() -> Surface {
+        // The power form of y in u, then its Bézier ordinates: with x = 4u − 2,
+        // y(u) = Σ c_k u^k; Bézier b_i = Σ_{k ≤ i} C(i,k)/C(4,k) c_k.
+        let c = poly_in_u();
+        let choose = |n: usize, k: usize| -> f64 { (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64) };
+        let b: Vec<f64> = (0..=4).map(|i| (0..=i).map(|k| choose(i, k) / choose(4, k) * c[k]).sum()).collect();
+        let points: Vec<Vec<[f64; 3]>> = (0..=4).map(|i| [0.0, 10.0].iter().map(|z| [-2.0 + i as f64, b[i], *z]).collect()).collect();
+        Surface::Spline { u_knots: vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0], v_knots: vec![0.0, 0.0, 1.0, 1.0], points }
+    }
+
+    /// The coefficients of y(4u − 2) in powers of u.
+    fn poly_in_u() -> [f64; 5] {
+        // x = 4u − 2: x² = 16u² − 16u + 4; x² − 1 = 16u² − 16u + 3;
+        // (x² − 1)² = 256u⁴ − 512u³ + 352u² − 96u + 9; + 0.3x = 1.2u − 0.6.
+        [9.0 - 0.6, -96.0 + 1.2, 352.0, -512.0, 256.0]
+    }
+
+    /// The distance from (px, py) to the curve, by dense sampling and a golden-section polish:
+    /// the reference.
+    fn true_distance(px: f64, py: f64) -> f64 {
+        let d = |x: f64| (x - px).hypot(w_curve(x) - py);
+        let n = 200_000;
+        let mut best = (f64::INFINITY, 0.0);
+        for i in 0..=n {
+            let x = -2.0 + 4.0 * i as f64 / n as f64;
+            let v = d(x);
+            if v < best.0 {
+                best = (v, x);
+            }
+        }
+        let (mut a, mut b) = ((best.1 - 4.0 / n as f64).max(-2.0), (best.1 + 4.0 / n as f64).min(2.0));
+        for _ in 0..100 {
+            let (m1, m2) = (a + (b - a) * 0.382, a + (b - a) * 0.618);
+            if d(m1) < d(m2) { b = m2 } else { a = m1 }
+        }
+        d(0.5 * (a + b)).min(best.0)
+    }
+
+    #[test]
+    fn the_bezier_form_is_the_curve() {
+        // The Bézier ordinates evaluate to the polynomial (checks the test's own surface).
+        let Surface::Spline { points, .. } = w_surface() else { return };
+        let b: Vec<f64> = points.iter().map(|r| r[0][1]).collect();
+        for k in 0..=20 {
+            let u = k as f64 / 20.0;
+            let mut w = b.clone();
+            for r in 1..5 {
+                for i in 0..5 - r {
+                    w[i] = (1.0 - u) * w[i] + u * w[i + 1];
+                }
+            }
+            assert!((w[0] - w_curve(4.0 * u - 2.0)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_spline_with_two_nearest_valleys_is_bounded_from_below_to_tolerance() {
+        let s = SurfaceBound::of(&w_surface(), None);
+        assert!(matches!(s, SurfaceBound::Patches(_)));
+        let (lo, hi) = everywhere();
+        let tol = 0.005;
+        // Points between the two valleys, and above, below and beside the curve; z within the
+        // sweep (the distance is then the curve's in the plane).
+        for (px, py) in [(0.0, -0.4), (0.1, -1.0), (-0.2, -0.3), (0.0, 2.0), (-1.0, -0.6), (1.5, 3.0), (-3.0, 1.0)] {
+            let truth = true_distance(px, py);
+            let lower = s.lower(Vec3::new(px, py, 5.0), lo, hi, tol, 100_000);
+            assert!(lower <= truth + 1e-9, "({px}, {py}): {lower} above the true {truth}");
+            assert!(lower >= truth - 2.0 * tol, "({px}, {py}): {lower} far under the true {truth}");
+        }
+        // Off the sweep's end the distance grows: still bounded from below.
+        let truth = true_distance(0.0, -0.4).hypot(3.0);
+        let lower = s.lower(Vec3::new(0.0, -0.4, 13.0), lo, hi, tol, 100_000);
+        assert!(lower <= truth + 1e-9 && lower >= truth - 2.0 * tol, "{lower} vs {truth}");
+    }
+
+    #[test]
+    fn a_clipped_and_cut_short_search_still_bounds_from_below() {
+        let s = SurfaceBound::of(&w_surface(), None);
+        let p = Vec3::new(0.0, -0.4, 5.0);
+        let truth = true_distance(0.0, -0.4);
+        // A budget of a few splits gives a looser bound, never a higher one.
+        for budget in [0, 1, 3, 10, 30] {
+            let (lo, hi) = everywhere();
+            assert!(s.lower(p, lo, hi, 0.001, budget) <= truth + 1e-9);
+        }
+        // A face box holding only the left valley: the bound is the distance to that part.
+        let (lo, hi) = (Vec3::new(-2.0, -BIG, -BIG), Vec3::new(0.0, BIG, BIG));
+        let left = {
+            let d = |x: f64| x.hypot(w_curve(x) + 0.4);
+            (0..=200_000).map(|i| d(-2.0 + 2.0 * i as f64 / 200_000.0)).fold(f64::INFINITY, f64::min)
+        };
+        let lower = s.lower(p, lo, hi, 0.005, 100_000);
+        assert!(lower <= left + 1e-9 && lower >= left - 0.01, "{lower}: left valley {left}, whole {truth}");
+    }
+
+    #[test]
+    fn a_knot_vector_with_inner_knots_extracts_the_same_surface() {
+        // The same quartic with an extra knot at u = 0.5 (Boehm by hand through insert_knot),
+        // as an unclamped net would come: the bound is unchanged to tolerance.
+        let Surface::Spline { u_knots, v_knots, points } = w_surface() else { return };
+        let mut cols: Vec<Vec<[f64; 4]>> = Vec::new();
+        for j in 0..2 {
+            let mut k = u_knots.clone();
+            let mut pts: Vec<[f64; 4]> = points.iter().map(|r| [r[j][0], r[j][1], r[j][2], 1.0]).collect();
+            insert_knot(&mut k, &mut pts, 4, 0.5).unwrap_or_default();
+            insert_knot(&mut k, &mut pts, 4, 0.25).unwrap_or_default();
+            cols.push(pts);
+            if j == 1 {
+                let net: Vec<Vec<[f64; 3]>> =
+                    (0..cols[0].len()).map(|i| (0..2).map(|jj| [cols[jj][i][0], cols[jj][i][1], cols[jj][i][2]]).collect()).collect();
+                let refined = Surface::Spline { u_knots: k, v_knots: v_knots.clone(), points: net };
+                let s = SurfaceBound::of(&refined, None);
+                let (lo, hi) = everywhere();
+                for (px, py) in [(0.0, -0.4), (0.0, 2.0), (1.5, 3.0)] {
+                    let truth = true_distance(px, py);
+                    let lower = s.lower(Vec3::new(px, py, 5.0), lo, hi, 0.005, 100_000);
+                    assert!(lower <= truth + 1e-9 && lower >= truth - 0.01, "({px}, {py}): {lower} vs {truth}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn analytic_surfaces_are_their_exact_distances() {
+        use solidcraft_kernel::api::record::brep::Frame;
+        let frame = Frame { origin: [1.0, 2.0, 3.0], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] };
+        let (lo, hi) = everywhere();
+        let at = |s: &Surface, p: [f64; 3]| SurfaceBound::of(s, None).lower(v(p), lo, hi, 0.01, 10);
+        let cyl = Surface::Cylinder { frame: frame.clone(), radius: 2.0 };
+        assert!((at(&cyl, [6.0, 2.0, 50.0]) - 3.0).abs() < 1e-12 && (at(&cyl, [1.5, 2.0, 0.0]) - 1.5).abs() < 1e-12);
+        let sph = Surface::Sphere { frame: frame.clone(), radius: 2.0 };
+        assert!((at(&sph, [1.0, 2.0, 8.0]) - 3.0).abs() < 1e-12);
+        // A torus of ring 5 and tube 1: from its centre 4, from above the ring at height 3, 2.
+        let tor = Surface::Torus { frame: frame.clone(), major_radius: 5.0, minor_radius: 1.0, tube_start: 0.0 };
+        assert!((at(&tor, [1.0, 2.0, 3.0]) - 4.0).abs() < 1e-12 && (at(&tor, [6.0, 2.0, 6.0]) - 2.0).abs() < 1e-12);
+        // A 45° cone with radius 1 at the origin: the point on its axis 1 below the origin is at
+        // the apex... a point (ρ, h) = (5, 0) is (5 − 1)/√2 from the side.
+        let cone = Surface::Cone { frame, radius_at_origin: 1.0, half_angle: std::f64::consts::FRAC_PI_4 };
+        assert!((at(&cone, [6.0, 2.0, 3.0]) - 4.0 / 2.0_f64.sqrt()).abs() < 1e-12);
+        let plane = Surface::Plane { origin: [0.0, 0.0, 1.0], u_axis: [1.0, 0.0, 0.0], v_axis: [0.0, 1.0, 0.0] };
+        assert!((at(&plane, [7.0, -3.0, -2.0]) - 3.0).abs() < 1e-12);
+    }
+}

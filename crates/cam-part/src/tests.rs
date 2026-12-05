@@ -5,7 +5,7 @@ use solidcraft_cam_sim::{BoxSolid, CylinderSolid, Obstacle, PartCheckOptions, ch
 use solidcraft_kernel::build::{box_solid, cylinder};
 use solidcraft_math::{Vec2, Vec3, Vec3Geom};
 
-use crate::PartSolid;
+use crate::{PartSolid, SPLINE_TOLERANCE};
 
 fn block() -> PartSolid {
     PartSolid::new(vec![box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(50.0, 30.0, 20.0)).unwrap()]).unwrap()
@@ -43,7 +43,9 @@ fn a_round_body_measures_as_the_analytic_cylinder_and_bodies_join() {
     for p in [[100.0, 0.0, 15.0], [104.0, 3.0, 29.0], [113.0, 4.0, 15.0], [100.0, 0.0, 33.0], [112.0, 0.0, 32.0]] {
         let p = Vec3::new(p[0], p[1], p[2]);
         let (got, want) = (both.signed_distance(p).unwrap(), exact.signed_distance(p).unwrap());
-        assert!((got - want).abs() < 1e-6, "{p:?}: {got} vs {want}");
+        // Never above the truth; outside a round face held as a spline, under it by at most the
+        // spline tolerance.
+        assert!(got <= want + 1e-6 && got >= want - SPLINE_TOLERANCE - 1e-6, "{p:?}: {got} vs {want}");
     }
     // Between the two, nearer the block: the block's 5.
     assert!((both.signed_distance(Vec3::new(55.0, 15.0, 10.0)).unwrap() - 5.0).abs() < 1e-6);
@@ -61,7 +63,10 @@ fn far_away_the_distance_is_the_boxs_and_never_more_than_the_truth() {
     assert!((got - gap).abs() < 1e-9 && got <= want, "{got} {want}");
     // Reaching further, it is exact again.
     let wide = bar.with_exact_within(50.0);
-    assert!((wide.signed_distance(p).unwrap() - want).abs() < 1e-6);
+    // Reaching further, it is measured on the faces: never above the truth, and at least the
+    // box's (here the caps' loose boxes, 13.9 across where the disc is 10, hold it under).
+    let got = wide.signed_distance(p).unwrap();
+    assert!(got <= want + 1e-9 && got >= gap - 1e-9, "{got} {want}");
 }
 
 fn flat(d: f64) -> Tool {
@@ -136,4 +141,31 @@ fn box_bounds_hold_without_asking_the_kernel() {
     assert!((b.0 - 3.0).abs() < 1e-9 && b.1 == f64::INFINITY);
     let b = part.box_bounds(Vec3::new(40.0, 0.0, 0.0), Vec3::new(60.0, 10.0, 10.0)).unwrap().unwrap();
     assert!(b.0 == f64::NEG_INFINITY);
+}
+
+#[test]
+fn outside_the_value_is_never_above_the_true_distance() {
+    // A block and a bar, sampled all round (in, out, near edges and rims): never above the
+    // analytic signed distance anywhere, so a check that prunes by it never misses a gouge.
+    let part = PartSolid::new(vec![
+        box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(),
+        cylinder(Vec3::new(80.0, 15.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap(),
+    ])
+    .unwrap();
+    let block = BoxSolid { min: Vec3::ZERO, max: Vec3::new(50.0, 30.0, 20.0) };
+    let bar = CylinderSolid { center: Vec2::new(80.0, 15.0), radius: 10.0, z_min: 0.0, z_max: 30.0 };
+    let mut n = 0;
+    for i in 0..=12 {
+        for j in 0..=6 {
+            for k in 0..=6 {
+                let p = Vec3::new(-6.0 + 9.0 * i as f64 + 0.37, -6.0 + 7.0 * j as f64 + 0.21, -4.0 + 6.0 * k as f64 + 0.13);
+                let want = block.signed_distance(p).unwrap().min(bar.signed_distance(p).unwrap());
+                let got = part.signed_distance(p).unwrap();
+                assert!(got <= want + 1e-6, "{p:?}: {got} above the true {want}");
+                assert!((got < 0.0) == (want < 0.0) || want.abs() < 1e-6, "{p:?}: the sign of {got} is not that of {want}");
+                n += 1;
+            }
+        }
+    }
+    assert!(n > 600);
 }

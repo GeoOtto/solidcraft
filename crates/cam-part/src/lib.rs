@@ -2,24 +2,29 @@
 //!
 //! [`PartSolid`] is a cam-sim [`Obstacle`] made from kernel [`Body`]s: the part, so a gouge
 //! check measures the real model, and fixtures, so a collision check measures the real vise.
-//! Its signed distance is the kernel's, on the exact geometry:
+//! Its signed distance is never more than the true one, so a check that prunes by it never
+//! misses a gouge:
 //! - **the sign** is the kernel's point classification (inside, outside, or on the boundary
-//!   within the body's tolerance, which counts as 0);
-//! - **the size** is the distance to the nearest point of the body's faces (as trimmed), by the
-//!   kernel's minimum-distance solve.
+//!   within the body's tolerance, which counts as 0), exact;
+//! - **outside**, the size is a certified lower bound, never a solve: for each face, the larger
+//!   of the distance to its box (the kernel's own box the face lies in) and the distance to its
+//!   untrimmed surface, in closed form for planes, cylinders, cones, spheres and tori, and by
+//!   branch and bound over the control hulls for B-spline and NURBS surfaces (to
+//!   [`PartSolid::spline_tolerance`]); the least over the faces. A face on any other surface is
+//!   bounded by its box alone ([`PartSolid::box_only_faces`] counts them: a check against such a
+//!   part reports clearances near them low, never high);
+//! - **inside**, the size is the kernel's minimum-distance solve to the faces. A solve gives a
+//!   point it found, so its distance is never less than the true depth: a gouge is never
+//!   reported shallower than it is.
 //!
 //! Far from a body (further than [`PartSolid::exact_within`] outside its exact box) the distance
-//! to that box is given instead. It is never more than the true distance, so the check still
-//! never misses anything and stays cheap where nothing is near; a clearance that far is past
-//! what a check reports anyway (its `clearance_limit`).
+//! to that box is given instead, a lower bound too, so the check stays cheap where nothing is
+//! near; a clearance that far is past what a check reports anyway (its `clearance_limit`).
 //!
 //! Taken away from another solid ([`solidcraft_cam_sim::Difference`] with this second), a
-//! point more than `exact_within` from these bodies keeps its sign, and a depth deeper than
-//! `exact_within` may be given as only that deep: still a gouge, never a miss.
-//!
-//! What it rests on: the kernel's minimum-distance solve is a solve, not a certified bound. A
-//! solve that stopped at a point that is not the nearest would give a distance too large, and a
-//! gouge shallower by that much. The tests here measure it against analytic distances.
+//! point outside the other solid but inside these bodies is reported by its depth here, which
+//! errs deep: such a value is no lower bound of the difference's distance there. Use a
+//! `PartSolid` as a part or fixture of its own, not as the second of a `Difference`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -28,6 +33,9 @@ use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 
+use crate::bound::{SurfaceBound, box_gap};
+
+mod bound;
 #[cfg(test)]
 mod tests;
 
@@ -35,10 +43,26 @@ mod tests;
 /// `clearance_limit` of 5 mm, so every clearance a default check reports is exact.
 pub const EXACT_WITHIN: f64 = 5.0;
 
+/// The default size B-spline patches are split down to, mm: a clearance near a spline face is
+/// reported at most this much below the truth.
+pub const SPLINE_TOLERANCE: f64 = 0.005;
+
+/// The most patch splits one spline face's bound takes at one point; past it the bound so far
+/// (lower, still sound) is used.
+const SPLIT_BUDGET: usize = 4000;
+
+/// One face: its box and its surface's bound.
+struct FaceBound {
+    lo: Vec3,
+    hi: Vec3,
+    surface: SurfaceBound,
+}
+
 /// One body and what is measured of it once.
 struct Member {
     body: Body,
     faces: Vec<usize>,
+    bounds: Vec<FaceBound>,
     lo: Vec3,
     hi: Vec3,
 }
@@ -49,19 +73,13 @@ pub struct PartSolid {
     lo: Vec3,
     hi: Vec3,
     exact_within: f64,
+    spline_tolerance: f64,
 }
 
 impl std::fmt::Debug for PartSolid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PartSolid").field("bodies", &self.members.len()).field("lo", &self.lo).field("hi", &self.hi).finish()
     }
-}
-
-/// How far `p` is outside the box `lo..hi` (0 inside it).
-fn box_gap(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
-    let g = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
-    let (x, y, z) = (g(p.x, lo.x, hi.x), g(p.y, lo.y, hi.y), g(p.z, lo.z, hi.z));
-    (x * x + y * y + z * z).sqrt()
 }
 
 fn failed(what: &str, e: impl std::fmt::Display) -> ObstacleError {
@@ -89,10 +107,23 @@ impl PartSolid {
             }
             lo = lo.min(blo);
             hi = hi.max(bhi);
-            let faces = (0..body.face_count()).collect();
-            members.push(Member { body, faces, lo: blo, hi: bhi });
+            let faces: Vec<usize> = (0..body.face_count()).collect();
+            let boxes = body.face_boxes().map_err(|e| failed("the faces' boxes", e))?;
+            if boxes.len() != faces.len() {
+                return Err(ObstacleError::Failed(format!("the kernel gave {} face boxes for {} faces", boxes.len(), faces.len())));
+            }
+            let mut bounds = Vec::with_capacity(faces.len());
+            for (f, b) in boxes.iter().enumerate() {
+                let (flo, fhi) = (Vec3::new(b.min.x, b.min.y, b.min.z), Vec3::new(b.max.x, b.max.y, b.max.z));
+                if !(flo.is_finite() && fhi.is_finite() && flo.x <= fhi.x && flo.y <= fhi.y && flo.z <= fhi.z) {
+                    return Err(ObstacleError::Failed(format!("face {f}'s box is not a box")));
+                }
+                let surface = body.face_exact(f).map_or(SurfaceBound::BoxOnly, |e| SurfaceBound::of(&e.surface, e.form.as_ref()));
+                bounds.push(FaceBound { lo: flo, hi: fhi, surface });
+            }
+            members.push(Member { body, faces, bounds, lo: blo, hi: bhi });
         }
-        Ok(PartSolid { members, lo, hi, exact_within: EXACT_WITHIN })
+        Ok(PartSolid { members, lo, hi, exact_within: EXACT_WITHIN, spline_tolerance: SPLINE_TOLERANCE })
     }
 
     /// How far outside a body's box the exact measure reaches, mm; further out the distance to
@@ -112,18 +143,61 @@ impl PartSolid {
         self
     }
 
-    /// One body's signed distance at `p`, exactly.
+    /// How finely spline faces are bounded, mm.
+    #[must_use]
+    pub fn spline_tolerance(&self) -> f64 {
+        self.spline_tolerance
+    }
+
+    /// The same solid with spline faces bounded to `mm` (above zero; finer is slower).
+    #[must_use]
+    pub fn with_spline_tolerance(mut self, mm: f64) -> PartSolid {
+        if mm.is_finite() && mm > 0.0 {
+            self.spline_tolerance = mm;
+        }
+        self
+    }
+
+    /// How many faces are on a surface bounded only by the face's box (neither analytic nor a
+    /// B-spline): near them a clearance is reported lower than it is, down to 0. A caller should
+    /// say so beside a check's findings when this is not 0.
+    #[must_use]
+    pub fn box_only_faces(&self) -> usize {
+        self.members.iter().flat_map(|m| &m.bounds).filter(|f| f.surface.box_only()).count()
+    }
+
+    /// One body's signed distance at `p`: exact sign, a lower bound outside, a solve's depth
+    /// (never shallower) inside.
     fn exact(&self, m: &Member, p: Vec3) -> Result<f64, ObstacleError> {
         let class = m.body.classify_point(p).map_err(|e| failed("point classification", e))?;
         if class == PointClass::OnBoundary {
             return Ok(0.0);
+        }
+        if class == PointClass::Outside {
+            return Ok(self.outside(m, p).max(box_gap(p, m.lo, m.hi)));
         }
         let near = m.body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))?;
         let d = near.map(|c| c.distance).ok_or_else(|| ObstacleError::Failed(format!("the kernel found no nearest point to {p:?}")))?;
         if !(d.is_finite() && d >= 0.0) {
             return Err(ObstacleError::Failed(format!("the kernel's distance {d} at {p:?}")));
         }
-        Ok(if class == PointClass::Inside { -d } else { d })
+        Ok(-d)
+    }
+
+    /// A lower bound of the distance from `p` (outside) to the body's faces: the least over the
+    /// faces of the larger of the box gap and the surface bound.
+    fn outside(&self, m: &Member, p: Vec3) -> f64 {
+        let mut order: Vec<(f64, &FaceBound)> = m.bounds.iter().map(|f| (box_gap(p, f.lo, f.hi), f)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best = f64::INFINITY;
+        for (gap, f) in order {
+            if gap >= best {
+                break;
+            }
+            let d = gap.max(f.surface.lower(p, f.lo, f.hi, self.spline_tolerance, SPLIT_BUDGET));
+            best = best.min(d);
+        }
+        if best.is_finite() { best } else { 0.0 }
     }
 }
 
