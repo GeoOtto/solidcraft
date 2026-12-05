@@ -20,9 +20,12 @@ pub mod motion;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::{Coolant, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath};
+use solidcraft_cam_model::{
+    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3,
+    WorkOffset,
+};
 
-pub use job::{JobContext, take_job_args};
+pub use job::{JobContext, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -55,6 +58,10 @@ pub struct SetupSheet {
     pub display_units: DisplayUnits,
     #[serde(default)]
     pub job: JobContext,
+    /// When the sheet was written, ISO 8601 in UTC (`2026-12-05T16:00:00Z`), as the caller gives
+    /// it; this crate reads no clock.
+    #[serde(default)]
+    pub created: Option<String>,
     /// The design file's name (no folder), when it has been saved.
     pub design: Option<String>,
     pub program: Option<Program>,
@@ -74,6 +81,65 @@ pub struct Program {
     pub file: Option<String>,
     /// The post that wrote it, such as `haas-ngc`.
     pub post: Option<String>,
+    /// The program's comment (the text the post puts after the O number).
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+/// An axis-aligned box in a setup's WCS, mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoxWcs {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// The part as the sheet needs it to describe the zero: its box, its flat faces and its round
+/// features, all in the setup's WCS. Measured by the caller on the exact model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartGeometry {
+    pub bounds: Option<BoxWcs>,
+    #[serde(default)]
+    pub flats: Vec<Flat>,
+    #[serde(default)]
+    pub rounds: Vec<Round>,
+}
+
+/// A flat face: a point on it and its outward unit normal.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Flat {
+    pub point: Vec3,
+    pub normal: Vec3,
+}
+
+/// A cylindrical feature (a bore or a boss): a point on its axis, the unit axis and its diameter.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Round {
+    pub center: Vec3,
+    pub axis: Vec3,
+    pub diameter: f64,
+    /// True for a hole, false for a boss.
+    pub internal: bool,
+}
+
+/// A fixture body (vise, riser, plate): its name, box and the heights of its faces that point up
+/// the WCS Z, so a sheet can say what the part sits on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureGeometry {
+    pub name: String,
+    pub bounds: BoxWcs,
+    #[serde(default)]
+    pub top_faces: Vec<f64>,
+}
+
+/// What a caller adds to a setup that only the model or the screen knows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetupExtras {
+    pub picture: Option<String>,
+    pub plan_picture: Option<String>,
+    /// The stock's box when the stock is a body or an earlier setup's result.
+    pub stock_box: Option<BoxWcs>,
+    pub part: Option<PartGeometry>,
+    pub fixtures: Vec<FixtureGeometry>,
 }
 
 /// One setup (one clamping of the part).
@@ -81,18 +147,34 @@ pub struct Program {
 pub struct SheetSetup {
     pub id: String,
     pub name: String,
+    /// This setup's place among all the design's setups, from 0. The first setup's zero is
+    /// described against the stock, later ones against the part.
+    #[serde(default)]
+    pub index: u32,
+    #[serde(default)]
+    pub first: bool,
     /// The shop's op number: the setup's own, else the `OP<n>` in its name.
     pub op_number: Option<u32>,
     /// The machine's name, when the setup names one in the document.
     pub machine: Option<String>,
-    /// The work offset register (54 for G54).
-    pub work_offset: u32,
-    /// `G54` to `G59` for the six standard offsets; `None` for an extended one, whose code is the
-    /// post's to choose.
+    /// The work offset register.
+    pub work_offset: WorkOffset,
+    /// How the register reads on the sheet: `G54` to `G59`, or `G154 P1` to `G154 P99` for an
+    /// extended one; `None` for a register no control has.
     pub work_offset_code: Option<String>,
     pub stock: Stock,
-    /// The stock's size along the WCS X, Y and Z, mm, for a box or cylinder.
+    /// The stock's size along the WCS X, Y and Z, mm.
     pub stock_size: Option<[f64; 3]>,
+    /// The stock's bounding box in this setup's WCS, for every kind of stock: worked out for a
+    /// box or cylinder (their coordinates are WCS already), given by the caller for a body or what
+    /// an earlier setup left.
+    #[serde(default)]
+    pub stock_box: Option<BoxWcs>,
+    /// The part and the fixtures, in this setup's WCS, when the caller measured them.
+    #[serde(default)]
+    pub part: Option<PartGeometry>,
+    #[serde(default)]
+    pub fixtures: Vec<FixtureGeometry>,
     /// Lowest and highest tool tip, mm, in this setup's WCS.
     pub min_z: Option<f64>,
     pub max_z: Option<f64>,
@@ -107,6 +189,9 @@ pub struct SheetSetup {
     pub tool_changes: u32,
     /// A picture of the setup written beside this file (a file name, no folder), when there is one.
     pub picture: Option<String>,
+    /// A second picture straight down the WCS Z (plan view), when there is one.
+    #[serde(default)]
+    pub plan_picture: Option<String>,
     /// The tools in the order they are first used.
     pub tools: Vec<SheetTool>,
     /// The operations in machining order (suppressed ones left out).
@@ -135,6 +220,12 @@ pub struct SheetTool {
     pub overall_length: Option<f64>,
     pub holder: Option<String>,
     pub holder_product_id: Option<String>,
+    /// The operator loads this tool by hand (it has no pocket in the changer).
+    #[serde(default)]
+    pub manual_tool_change: bool,
+    /// A picture of the tool written beside this file, when there is one.
+    #[serde(default)]
+    pub picture: Option<String>,
     /// Lowest tool tip over this setup, mm, WCS.
     pub min_z: Option<f64>,
     /// Highest spindle speed and cutting feed its operations ask for.
@@ -157,6 +248,9 @@ pub struct SheetOperation {
     pub orientation: String,
     pub tool_number: Option<u32>,
     pub tool_id: String,
+    /// Where cutter radius compensation is done: `computer`, `control`, `wear` or `inverse_wear`.
+    #[serde(default)]
+    pub compensation: Compensation,
     pub spindle_rpm: Option<f64>,
     pub cutting_feed: Option<f64>,
     pub coolant: Coolant,
@@ -168,6 +262,25 @@ pub struct SheetOperation {
     pub rapid_time: Option<f64>,
     /// False when the operation has no toolpath yet; its numbers are then zero.
     pub generated: bool,
+    /// How many problem spots the strategy reported (the length of `findings`).
+    #[serde(default)]
+    pub finding_count: u32,
+    /// Each place the toolpath could not hold a limit or left uncut, in the strategy's order.
+    #[serde(default)]
+    pub findings: Vec<SheetFinding>,
+}
+
+/// One problem spot a strategy reported about its toolpath, for the person at the machine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetFinding {
+    /// The strategy's kind (`corner_engagement`, `engagement_over_limit`, `no_entry`,
+    /// `unreached`, `too_narrow`), or `other` for a kind this build does not know.
+    pub kind: String,
+    /// Where, in the setup's WCS, mm; `None` when the strategy gave no usable point.
+    pub at: Option<Vec3>,
+    /// The spot in plain shop words, in the sheet's display units, ready to print:
+    /// `Heavier bite in corner at X12.700 Y3.175 Z-6.350 (94°)`.
+    pub text: String,
 }
 
 /// Everything a sheet is built from.
@@ -187,21 +300,29 @@ pub struct SheetInput<'a> {
     pub toolpaths: &'a [Toolpath],
     /// The document's machines.
     pub machines: &'a [Machine],
-    /// Pictures already written beside the sheet: setup id to file name.
-    pub pictures: &'a BTreeMap<String, String>,
+    /// When the sheet is written, ISO 8601 UTC, from the caller's clock.
+    pub created: Option<&'a str>,
+    /// Ids of every setup in the design, in order, so each sheet setup knows its place; empty
+    /// means the order of `setups`.
+    pub setup_order: &'a [String],
+    /// Per setup id: pictures, stock box and geometry the caller measured.
+    pub extras: &'a BTreeMap<String, SetupExtras>,
+    /// Per tool id: a picture already written beside the sheet.
+    pub tool_pictures: &'a BTreeMap<String, String>,
 }
 
 /// Builds a sheet. Nothing in the input makes it fail: what cannot be worked out is left empty
 /// and said in `warnings`.
 pub fn build(input: &SheetInput<'_>) -> SetupSheet {
     let mut warnings = Vec::new();
-    let setups = input.setups.iter().map(|s| build_setup(input, s, &mut warnings)).collect();
+    let setups = input.setups.iter().enumerate().map(|(i, s)| build_setup(input, i, s, &mut warnings)).collect();
     SetupSheet {
         format: SHEET_FORMAT.to_string(),
         version: SHEET_VERSION,
         generator: input.generator.to_string(),
         display_units: input.display_units,
         job: input.job.clone(),
+        created: input.created.map(str::to_string),
         design: input.design.map(str::to_string),
         program: input.program.cloned(),
         setups,
@@ -209,7 +330,13 @@ pub fn build(input: &SheetInput<'_>) -> SetupSheet {
     }
 }
 
-fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>) -> SheetSetup {
+fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings: &mut Vec<String>) -> SheetSetup {
+    let index = if input.setup_order.is_empty() { Some(position) } else { input.setup_order.iter().position(|id| *id == setup.id) };
+    if index.is_none() {
+        warnings.push(format!("{}: not in the design's list of setups", setup.name));
+    }
+    let index = u32::try_from(index.unwrap_or(position)).unwrap_or(u32::MAX);
+    let extras = clean_extras(&setup.name, input.extras.get(&setup.id).cloned().unwrap_or_default(), warnings);
     let machine = setup.machine.as_ref().and_then(|id| input.machines.iter().find(|m| &m.id == id));
     if let (Some(id), None) = (&setup.machine, machine) {
         warnings.push(format!("{}: machine {id:?} is not in the document", setup.name));
@@ -245,7 +372,9 @@ fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>
             let entry = match tools.iter().position(|x| x.id == t.id) {
                 Some(i) => tools.get_mut(i),
                 None => {
-                    tools.push(sheet_tool(t));
+                    let mut entry = sheet_tool(t);
+                    entry.picture = input.tool_pictures.get(&t.id).and_then(|n| plain_file_name(&setup.name, n, warnings));
+                    tools.push(entry);
                     tools.last_mut()
                 }
             };
@@ -265,6 +394,7 @@ fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>
             orientation: orientation_words(op).to_string(),
             tool_number: tool.map(|t| t.number),
             tool_id: tool_id.to_string(),
+            compensation: op.compensation,
             spindle_rpm: spindle,
             cutting_feed: feed,
             coolant: path.map_or(op.coolant, |t| t.coolant),
@@ -275,6 +405,8 @@ fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>
             feed_time: m.feed_time,
             rapid_time: m.rapid_time(rapid),
             generated: path.is_some(),
+            finding_count: path.map_or(0, |t| u32::try_from(t.findings.len()).unwrap_or(u32::MAX)),
+            findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.display_units)).collect()).unwrap_or_default(),
         });
     }
     let rapid_time = total.rapid_time(rapid);
@@ -284,12 +416,17 @@ fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>
     SheetSetup {
         id: setup.id.clone(),
         name: setup.name.clone(),
+        index,
+        first: index == 0,
         op_number: setup.op_number.or_else(|| op_number_in(&setup.name)),
         machine: machine.map(|m| m.name.clone()),
         work_offset: setup.wcs.offset,
-        work_offset_code: (54..=59).contains(&setup.wcs.offset).then(|| format!("G{}", setup.wcs.offset)),
+        work_offset_code: work_offset_code(setup.wcs.offset),
         stock: setup.stock.clone(),
-        stock_size: stock_size(&setup.stock),
+        stock_size: stock_size(&setup.stock).or_else(|| extras.stock_box.and_then(box_size)),
+        stock_box: stock_box(&setup.stock).or(extras.stock_box.filter(|b| box_size(*b).is_some())),
+        part: extras.part,
+        fixtures: extras.fixtures,
         min_z: total.z_range.map(|r| r.0),
         max_z: total.z_range.map(|r| r.1),
         cutting_distance: total.cutting_distance,
@@ -298,10 +435,130 @@ fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>
         rapid_time,
         cycle_time: rapid_time.map(|r| r + total.feed_time),
         tool_changes,
-        picture: input.pictures.get(&setup.id).cloned(),
+        picture: extras.picture,
+        plan_picture: extras.plan_picture,
         tools,
         operations,
     }
+}
+
+/// The longest picture file name kept, in characters.
+pub const MAX_PICTURE_NAME_LEN: usize = 128;
+
+/// A picture's name as given, kept only when it is a plain file name beside the sheet: no folder
+/// separators, no drive, not `.` or `..`, no control characters, not over the length limit. The
+/// reader opens it beside the sheet, so anything else could reach outside the job's folder.
+fn plain_file_name(setup: &str, name: &str, warnings: &mut Vec<String>) -> Option<String> {
+    let ok = !name.is_empty()
+        && name.chars().count() <= MAX_PICTURE_NAME_LEN
+        && name != "."
+        && name != ".."
+        && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'));
+    if !ok {
+        warnings.push(format!("{setup}: picture {name:?} is not a plain file name, so it was left out"));
+    }
+    ok.then(|| name.to_string())
+}
+
+fn finite3(v: &Vec3) -> bool {
+    v.iter().all(|c| c.is_finite())
+}
+
+fn finite_box(b: &BoxWcs) -> bool {
+    finite3(&b.min) && finite3(&b.max)
+}
+
+/// Drops whatever the caller measured that is not all finite numbers (a NaN would be written as
+/// `null` and make the whole sheet unreadable) and any picture that is not a plain file name,
+/// each with a warning.
+fn clean_extras(setup: &str, mut e: SetupExtras, warnings: &mut Vec<String>) -> SetupExtras {
+    let dropped = |what: &str, warnings: &mut Vec<String>| warnings.push(format!("{setup}: a {what} with a number that is not finite was left out"));
+    if e.stock_box.is_some_and(|b| !finite_box(&b)) {
+        e.stock_box = None;
+        dropped("stock box", warnings);
+    }
+    if let Some(part) = e.part.as_mut() {
+        if part.bounds.is_some_and(|b| !finite_box(&b)) {
+            part.bounds = None;
+            dropped("part box", warnings);
+        }
+        let n = part.flats.len();
+        part.flats.retain(|f| finite3(&f.point) && finite3(&f.normal));
+        if part.flats.len() != n {
+            dropped("flat face", warnings);
+        }
+        let n = part.rounds.len();
+        part.rounds.retain(|r| finite3(&r.center) && finite3(&r.axis) && r.diameter.is_finite());
+        if part.rounds.len() != n {
+            dropped("round feature", warnings);
+        }
+    }
+    let n = e.fixtures.len();
+    e.fixtures.retain(|f| finite_box(&f.bounds));
+    if e.fixtures.len() != n {
+        dropped("fixture", warnings);
+    }
+    for f in &mut e.fixtures {
+        let n = f.top_faces.len();
+        f.top_faces.retain(|z| z.is_finite());
+        if f.top_faces.len() != n {
+            dropped("fixture top face", warnings);
+        }
+    }
+    e.picture = e.picture.and_then(|n| plain_file_name(setup, &n, warnings));
+    e.plan_picture = e.plan_picture.and_then(|n| plain_file_name(setup, &n, warnings));
+    e
+}
+
+fn work_offset_code(offset: WorkOffset) -> Option<String> {
+    if !offset.is_valid() {
+        return None;
+    }
+    Some(match offset {
+        WorkOffset::Standard { number } => format!("G{number}"),
+        WorkOffset::Extended { p } => format!("G154 P{p}"),
+    })
+}
+
+/// A finding in shop words. Every kind is shown, an unknown one as a plain warning, and a point
+/// that is not finite is said to be unknown rather than the finding being dropped.
+fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> SheetFinding {
+    let at = Some(motion::to_wcs(toolpath, f.at)).filter(|p| p.iter().all(|c| c.is_finite()));
+    let place = match at {
+        Some(p) => format!("at X{} Y{} Z{}", length(p[0], units, false), length(p[1], units, false), length(p[2], units, false)),
+        None => "(place not known)".to_string(),
+    };
+    let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
+    let (kind, text) = match &f.kind {
+        FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
+        FindingKind::EngagementOverLimit { angle, limit, length: run } => {
+            ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))
+        }
+        FindingKind::NoEntry { helix_diameter } => {
+            ("no_entry", format!("Not cut: no room to helix in {place} (needs a {} hole)", length(*helix_diameter, units, true)))
+        }
+        FindingKind::Unreached => ("unreached", format!("Not cut: the tool could not reach this floor {place}")),
+        FindingKind::TooNarrow { needs } => {
+            ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
+        }
+        FindingKind::Other => ("other", format!("Warning {place}")),
+    };
+    SheetFinding { kind: kind.to_string(), at, text }
+}
+
+/// A length in mm written in the sheet's display units (3 places in mm, 4 in inches), with the
+/// unit when `unit` is set.
+fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
+    if !mm.is_finite() {
+        return "?".to_string();
+    }
+    let (v, places, name) = match units {
+        DisplayUnits::Millimetres => (mm, 3, " mm"),
+        DisplayUnits::Inches => (mm / 25.4, 4, "\""),
+    };
+    // No "-0.000".
+    let v = if (v * 10f64.powi(places)).round() == 0.0 { 0.0 } else { v };
+    format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
 }
 
 fn sheet_tool(t: &Tool) -> SheetTool {
@@ -323,6 +580,8 @@ fn sheet_tool(t: &Tool) -> SheetTool {
         overall_length: finite(t.overall_length),
         holder: t.holder.as_ref().map(|h| h.description.clone()),
         holder_product_id: t.holder.as_ref().and_then(|h| h.product_id.clone()),
+        manual_tool_change: t.manual_tool_change,
+        picture: None,
         min_z: None,
         max_spindle_rpm: None,
         max_feed: None,
@@ -349,11 +608,23 @@ fn max_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 }
 
 fn stock_size(stock: &Stock) -> Option<[f64; 3]> {
-    let size = match stock {
-        Stock::Box { min, max } => [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
-        Stock::Cylinder { radius, z_min, z_max, .. } => [2.0 * radius, 2.0 * radius, z_max - z_min],
+    stock_box(stock).and_then(box_size)
+}
+
+/// A box or cylinder stock's bounding box; its coordinates are the setup's WCS already.
+fn stock_box(stock: &Stock) -> Option<BoxWcs> {
+    let b = match stock {
+        Stock::Box { min, max } => BoxWcs { min: *min, max: *max },
+        Stock::Cylinder { center, radius, z_min, z_max } => {
+            BoxWcs { min: [center[0] - radius, center[1] - radius, *z_min], max: [center[0] + radius, center[1] + radius, *z_max] }
+        }
         Stock::Body { .. } | Stock::FromSetup { .. } => return None,
     };
+    box_size(b).map(|_| b)
+}
+
+fn box_size(b: BoxWcs) -> Option<[f64; 3]> {
+    let size = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
     size.iter().all(|v| v.is_finite() && *v >= 0.0).then_some(size)
 }
 
@@ -398,6 +669,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Scallop3d { .. } => "Scallop",
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
+        Strategy::Engrave(_) => "Engrave",
     }
     .to_string()
 }

@@ -24,10 +24,10 @@ pub mod tool;
 pub mod toolpath;
 
 pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
-pub use operation::{DrillCycle, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy};
-pub use setup::{Setup, Stock, Wcs};
+pub use operation::{Compensation, DrillCycle, Engrave, EngraveContent, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy};
+pub use setup::{Setup, Stock, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
-pub use toolpath::{Coolant, Move, MoveKind, Toolpath};
+pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};
 
 /// The model's version, written into every saved CAM document. Bump it on any breaking change.
 pub const MODEL_VERSION: u32 = 1;

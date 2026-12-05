@@ -66,6 +66,12 @@ impl Frame {
         Frame { origin, x, y, z }
     }
 
+    /// A point given in this frame, in the WCS.
+    fn wcs_point(&self, p: Vec3) -> Vec3 {
+        let c = |i: usize| self.origin[i] + self.x[i] * p[0] + self.y[i] * p[1] + self.z[i] * p[2];
+        [c(0), c(1), c(2)]
+    }
+
     /// Height in the WCS of a point given in this frame.
     fn wcs_z(&self, p: Vec3) -> f64 {
         self.origin[2] + self.x[2] * p[0] + self.y[2] * p[1] + self.z[2] * p[2]
@@ -75,6 +81,12 @@ impl Frame {
     fn wcs_dz(&self, d: Vec3) -> f64 {
         self.x[2] * d[0] + self.y[2] * d[1] + self.z[2] * d[2]
     }
+}
+
+/// A point given in a toolpath's own frame (its 3+2 work plane, when it has one), in the setup's
+/// WCS.
+pub fn to_wcs(toolpath: &Toolpath, p: Vec3) -> Vec3 {
+    Frame::of(toolpath).wcs_point(p)
 }
 
 /// Adds up one toolpath. The first move only sets where the tool is; it has no length (the post
@@ -97,6 +109,22 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                 m.rapid_distance += dist(from, r_point);
             }
             at = Some(r_point);
+            continue;
+        }
+        // Engraved text: its strokes, in this move's frame, hold only rapids and lines
+        // (`cam-model`'s contract; anything else is skipped). A control's own engraving cycle
+        // draws its own font, so this is close to what it cuts, not exact.
+        if let MoveKind::TextEngrave { strokes, .. } = &mv.kind {
+            for s in strokes.iter().filter(|s| finite3(s.to)) {
+                match (&s.kind, at) {
+                    (MoveKind::Rapid, Some(from)) => m.rapid_distance += dist(from, s.to),
+                    (MoveKind::Linear, Some(from)) => feed_move(&mut m, dist(from, s.to), s.feed),
+                    (MoveKind::Rapid | MoveKind::Linear, None) => {}
+                    _ => continue,
+                }
+                note_z(&mut m, frame.wcs_z(s.to));
+                at = Some(s.to);
+            }
             continue;
         }
         let Some(from) = at else {
@@ -129,7 +157,7 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     note_z(&mut m, frame.wcs_z(mv.to));
                 }
             },
-            MoveKind::Cycle { .. } | MoveKind::Section { .. } => {}
+            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
         }
         at = Some(mv.to);
     }

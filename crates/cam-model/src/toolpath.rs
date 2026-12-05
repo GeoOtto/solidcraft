@@ -15,6 +15,54 @@ pub struct Toolpath {
     /// For a 3+2 operation: the tilted plane (origin, X, Z in WCS). Moves are then in that plane.
     pub work_plane: Option<(Vec3, Vec3, Vec3)>,
     pub moves: Vec<Move>,
+    /// What the strategy found while planning that a person should see: places it could not hold
+    /// a limit it was given, or left uncut. Empty when there is nothing to say. A reader that
+    /// shows the toolpath shows these with it (the workspace, the setup sheet). A reader that does
+    /// not know a finding's kind shows it as it is (its kind and point) rather than dropping it.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+}
+
+/// Something a strategy reports about its own toolpath, at a point in the toolpath's frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub at: Vec3,
+    #[serde(flatten)]
+    pub kind: FindingKind,
+}
+
+/// The kinds of finding. A strategy cuts everything it safely can and names each place it could
+/// not as a finding, rather than refusing the whole toolpath (George, 2026-12-05); it refuses
+/// only when nothing at all can be made. More kinds will come; a reader keeps and shows a kind it
+/// does not know.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FindingKind {
+    /// At a sharp inside corner, the cutter's engagement is above the operation's limit, and the
+    /// toolpath cuts it anyway. No toolpath can avoid it there (a corner of angle `a` engages any
+    /// tool that fills it by at least `pi - a`), so the strategy also reports the uncut area: `at`
+    /// is the corner as the tool's centre reaches it, `angle` the worst engagement near it
+    /// (radians), `area` the most uncut floor inside the tool's disc there before that pass
+    /// (mm²), and `bound_area` the area a straight side cut at the limit has in the disc
+    /// (`r² acos(1 - ae/r) - (r - ae) sqrt(2 r ae - ae²)`).
+    CornerEngagement { angle: f64, area: f64, bound_area: f64 },
+    /// Away from any corner (mostly where a front meets a wall at a shallow angle), the engagement
+    /// is above the operation's limit along a stretch of the path, and the toolpath cuts it
+    /// anyway: `at` is the worst point, `angle` its engagement and `limit` the limit (radians),
+    /// `length` the stretch's length along the path (mm, to the nearest sample).
+    EngagementOverLimit { angle: f64, limit: f64, length: f64 },
+    /// A separate pocket (or piece of one) with no room for the entry helix: it is left uncut.
+    /// `helix_diameter` is the hole the smallest helix tried would cut (mm).
+    NoEntry { helix_diameter: f64 },
+    /// Floor near `at` that the clearing could not reach: it is left uncut.
+    Unreached,
+    /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
+    /// edge is left uncut.
+    TooNarrow { needs: f64 },
+    /// A kind this build does not know, read from a newer file: kept, with its point, so that
+    /// it is shown rather than the whole toolpath failing to read.
+    #[serde(other)]
+    Other,
 }
 
 /// One move of the tool tip. `axis` is the unit tool axis (tip to shank) in the toolpath's frame;
@@ -48,6 +96,27 @@ pub enum MoveKind {
         cycle: crate::operation::DrillCycle,
         depth: f64,
         retract: f64,
+    },
+    /// Engraved text at `to` (the lower left of the first letter, on the baseline, at the face's
+    /// Z); `feed` is the engraving feed. A post whose control has an engraving cycle emits that
+    /// cycle (Haas G47) and ignores `strokes`; any other post posts `strokes`, which hold the
+    /// same text in SolidCraft's single-line font as plain rapid and linear moves, and refuses a
+    /// serial number, which only a control can count. Simulation and previews show
+    /// `strokes`, which are close to, not the same as, a control's own font. `strokes` holds only
+    /// `Rapid` and `Linear` moves (never another `TextEngrave` or a `Cycle`; a reader may reject
+    /// anything else), in the same frame as this move.
+    TextEngrave {
+        content: crate::operation::EngraveContent,
+        /// Capital letter height (mm) and baseline angle from +X (radians, counter-clockwise).
+        height: f64,
+        angle: f64,
+        /// Depth below `to`'s Z (positive) and the absolute Z of the retract (R) plane.
+        depth: f64,
+        retract: f64,
+        /// Feed going down into each stroke, mm/min.
+        plunge_feed: f64,
+        sharp_corners: bool,
+        strokes: Vec<Move>,
     },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {
