@@ -114,6 +114,10 @@ pub enum PostError {
     UnknownPost(String),
     #[error("program number {0} is outside 1 to 99999")]
     ProgramNumber(u32),
+    #[error("this job makes {0} programs (a hand-loaded tool gets its own); post it with post_programs")]
+    SeveralPrograms(usize),
+    #[error("tools `{0}` and `{1}` both have number T{2}; one program cannot tell them apart. Renumber one.")]
+    DuplicateToolNumber(String, String, u32),
     #[error("toolpath `{operation}` uses tool `{tool}`, which is not in the document's tools")]
     MissingTool { operation: String, tool: String },
     #[error("work offset {0} does not exist on the control: use G54 to G59, or extended P1 to P99 (G154)")]
@@ -136,7 +140,29 @@ pub fn supports_text_engraving(post: &str) -> bool {
     post == "haas-ngc"
 }
 
-/// Post `job` with the post its machine names (`Machine::post`).
+/// One program of a job: what [`post_programs`] returns for each file to send to the machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    /// The program number (`O` word).
+    pub number: u32,
+    /// The name on its `O` line.
+    pub name: String,
+    pub text: String,
+    /// The tool the operator loads by hand before running it, for a hand-loaded tool's program.
+    pub hand_loaded_tool: Option<u32>,
+}
+
+/// Post `job` as one or more programs with the post its machine names: a tool marked
+/// `manual_tool_change` gets a program of its own (see [`haas::post_programs`]).
+pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<Program>, PostError> {
+    match job.machine.post.as_str() {
+        "haas-ngc" => haas::post_programs(job),
+        other => Err(PostError::UnknownPost(other.to_string())),
+    }
+}
+
+/// Post `job` with the post its machine names (`Machine::post`), as one program; a job with a
+/// hand-loaded tool needs [`post_programs`].
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
     match job.machine.post.as_str() {
         "haas-ngc" => haas::post(job),
