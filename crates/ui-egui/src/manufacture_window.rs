@@ -297,6 +297,13 @@ fn program_view(
                 if tree_row(ui, &oid, &operation_line(program, op), picked, op["suppressed"] == true, indent) {
                     w.pick = Some(Pick::Operation(oid.clone()));
                 }
+                let found = crate::manufacture_toolpath_view::findings_count(app, &oid);
+                if found > 0 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(indent * 2.0);
+                        ui_kit::text(ui, &tr!("ui.cam.findings_count", count = &found.to_string()), ui_kit::Text::Report(&format!("cam_findings_{oid}"), true));
+                    });
+                }
                 if let Some(error) = crate::manufacture_toolpath_view::failure(ui.ctx(), &oid) {
                     ui.horizontal(|ui| {
                         ui.add_space(indent * 2.0);
@@ -310,6 +317,9 @@ fn program_view(
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
     };
+    if let Some(op) = &picked_operation {
+        crate::manufacture_toolpath_view::findings_list(app, ui, op);
+    }
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
     // The setup a new operation goes in: the picked one, or the picked operation's.
     let target = match &w.pick {

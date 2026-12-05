@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Toolpath};
+use solidcraft_doc::manufacture::model::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};
 use solidcraft_kernel::FaceSurface;
 
 use super::*;
@@ -118,6 +118,7 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(g["generated"][0]["reused"], json!(false));
     let stats = &g["generated"][0]["stats"];
+    assert_eq!(g["generated"][0]["findings"], json!([]), "a plain pocket reports nothing");
     assert!((stats["z_min"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.0);
     // The 10 mm tool's centre stays 5 mm inside the 20 x 20 floor (10..30): 15..25 in X and Y,
@@ -150,7 +151,7 @@ fn a_drill_reads_the_hole_top_and_depth_from_its_wall() {
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let cycles: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
     assert_eq!(cycles.len(), 1);
-    let MoveKind::Cycle { depth, retract, .. } = cycles[0].kind else { unreachable!() };
+    let MoveKind::Cycle { depth, retract, .. } = cycles[0].kind else { panic!("not a cycle") };
     assert!(
         (cycles[0].to[0] - 45.0).abs() < 1e-9 && (cycles[0].to[1] - 20.0).abs() < 1e-9 && (cycles[0].to[2] - 20.0).abs() < 1e-9,
         "{:?}",
@@ -250,11 +251,20 @@ fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
         coolant: Coolant::Off,
         work_plane: None,
         moves: vec![mv(MoveKind::Rapid, [0.0, 0.0, 5.0]), mv(MoveKind::Linear, [10.0, 0.0, 5.0])],
+        findings: vec![Finding { at: [2.0, 0.0, 5.0], kind: FindingKind::Unreached }],
     };
     let paths = display_paths(&wcs, &t);
     assert_eq!(paths.len(), 1);
     let p = &paths[0].points;
     assert_eq!((p[1].x, p[1].y, p[1].z), (100.0, 10.0, 5.0));
+    // A finding is placed like the moves.
+    let f = placed_findings(&wcs, &t);
+    assert_eq!((f[0].at.x, f[0].at.y, f[0].at.z, &f[0].kind), (100.0, 2.0, 5.0, &FindingKind::Unreached));
+    // In a work plane (its X the WCS X, its Z the WCS -Y, so its Y is the WCS Z) the finding at
+    // (1, 2, 3) is WCS (1, -3, 2), the design's (103, 1, 2).
+    let tilted = Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0])), findings: vec![Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::TooNarrow { needs: 4.0 } }], ..t };
+    let f = placed_findings(&wcs, &tilted);
+    assert!((f[0].at.x - 103.0).abs() < 1e-12 && (f[0].at.y - 1.0).abs() < 1e-12 && (f[0].at.z - 2.0).abs() < 1e-12, "{:?}", f[0].at);
 }
 
 #[test]
@@ -354,7 +364,7 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Cycle { .. })).unwrap();
     // In the plane: the hole is at (30, 10), its top (the front face) at 0, 8 deep.
     assert!((cycle.to[0] - 30.0).abs() < 1e-9 && (cycle.to[1] - 10.0).abs() < 1e-9 && cycle.to[2].abs() < 1e-9, "{cycle:?}");
-    let MoveKind::Cycle { depth, .. } = cycle.kind else { unreachable!() };
+    let MoveKind::Cycle { depth, .. } = cycle.kind else { panic!("not a cycle") };
     assert!((depth - 8.0).abs() < 1e-9);
     // Drawn on the part: the hole's bottom is at (30, 8, 10) in the design, and the tool axis
     // points out of the front face (-Y).

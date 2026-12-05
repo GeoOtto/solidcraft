@@ -102,3 +102,17 @@ fn the_last_generate_marks_the_operations_it_could_not_make() {
     assert_eq!(failure(&ctx, "op-2"), None);
     assert!(failure(&ctx, "op-1").is_some());
 }
+
+#[test]
+fn every_kind_of_finding_reads_in_words_with_its_numbers() {
+    use solidcraft_engine::doc::manufacture::model::FindingKind;
+    // Angles in whole degrees, lengths in millimetres to two places.
+    let corner = finding_text(&FindingKind::CornerEngagement { angle: std::f64::consts::FRAC_PI_2, area: 1.0, bound_area: 0.5 });
+    assert_eq!(corner, tr!("ui.cam.finding.corner_engagement", angle = "90").to_string());
+    let over = finding_text(&FindingKind::EngagementOverLimit { angle: std::f64::consts::FRAC_PI_3, limit: std::f64::consts::FRAC_PI_6, length: 2.5 });
+    assert_eq!(over, tr!("ui.cam.finding.engagement_over_limit", angle = "60", limit = "30", length = "2.50").to_string());
+    assert_eq!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }), tr!("ui.cam.finding.no_entry", diameter = "3.00").to_string());
+    assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
+    assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
+    assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
+}
