@@ -954,3 +954,21 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     with_preset.preset = Some(3);
     assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));
 }
+
+#[test]
+fn adaptive_refuses_entry_settings_it_does_not_honour_yet() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
+    let p = passes(0.0, -5.0, 5.0, 4.0);
+    let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true };
+    assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    for bad in [f64::NAN, 10.0, 4.0] {
+        let mut q = p.clone();
+        q.helix_diameter = Some(bad);
+        let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
+        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Parameter { .. })), "{bad}");
+    }
+    let mut q = p;
+    q.helix_diameter = Some(16.0);
+    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
+    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+}

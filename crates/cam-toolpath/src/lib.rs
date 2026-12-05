@@ -188,7 +188,17 @@ pub fn generate_until<K: Regions>(
             };
             chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?
         }
-        Strategy::Adaptive2d { passes, optimal_load, .. } => {
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, .. } => {
+            // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
+            if *from_outside {
+                return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
+            }
+            if let Some(d) = passes.helix_diameter {
+                if !(d.is_finite() && d > tool.diameter) {
+                    return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
+                }
+                return Err(ToolpathError::Unsupported("a set helix diameter on 2D adaptive"));
+            }
             adaptive::adaptive(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, stop)?
         }
         Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),

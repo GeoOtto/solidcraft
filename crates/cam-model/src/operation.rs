@@ -170,9 +170,11 @@ pub struct Passes {
     /// Ramp angle, radians; None plunges.
     pub ramp_angle: Option<f64>,
     pub lead_radius: f64,
-    /// Diameter of a helical entry (mm), measured at the tool centre; `None` lets the strategy
+    /// Diameter of the hole a helical entry cuts (mm): the tool centre's helix diameter plus the
+    /// tool diameter, so it must be finite and above the tool diameter. Read only by strategies
+    /// that enter on a helix, and only when `ramp_angle` is `Some`. `None` lets the strategy
     /// choose, and it refuses with a reason rather than plunge when nothing fits. Decided
-    /// 2026-12-05 (integrator, for Toolpath Theo).
+    /// 2026-12-05 (integrator, with Verify Vera).
     #[serde(default)]
     pub helix_diameter: Option<f64>,
 }
