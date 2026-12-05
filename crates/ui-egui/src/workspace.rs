@@ -373,6 +373,7 @@ pub const TAB_ACCENTS: TabTable = TabTable::new(&[
     tab_style("FORM", AccentRamp::Form, Some("form")),
     tab_style("SHEET METAL", AccentRamp::Sheet, None),
     tab_style("WELDMENTS", AccentRamp::Main, None),
+    tab_style("MANUFACTURE", AccentRamp::Main, None),
     tab_style("ASSEMBLE", AccentRamp::Main, None),
     tab_style("INSERT", AccentRamp::Main, None),
     tab_style("INSPECT", AccentRamp::Main, None),
@@ -1054,6 +1055,9 @@ pub const SECTIONS: &[Section] = &[
     },
     Section { tab: "WELDMENTS", panel: "MODIFY", promoted: 1, ids: &["frame.rotate_member", "frame.trim"] },
     Section { tab: "WELDMENTS", panel: "CONFIGURE", promoted: 2, ids: CONFIGURE },
+    // The machining program: its window (setups and operations), a new setup, the tools.
+    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 2, ids: &["cam.program", "cam.setup.create"] },
+    Section { tab: "MANUFACTURE", panel: "TOOLS", promoted: 1, ids: &["cam.tools.import"] },
 ];
 
 const LEGACY_SURFACE_CREATE: Section =
@@ -1423,7 +1427,7 @@ pub struct SpecialtyTab {
 }
 
 pub const SPECIALTY_TABS: &[SpecialtyTab] =
-    &[SpecialtyTab { tab: "SHEET METAL", icon: "sheet" }, SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" }];
+    &[SpecialtyTab { tab: "SHEET METAL", icon: "sheet" }, SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" }, SpecialtyTab { tab: "MANUFACTURE", icon: "list" }];
 
 /// A tab's row in the toolbar menu: the icon of the command that leads the tab (Model › Create ›
 /// Extrude, Inspect › Measure, View › Views and so on).

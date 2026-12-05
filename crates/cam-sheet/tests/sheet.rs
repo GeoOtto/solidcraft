@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Machine, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy,
-    Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, Move, MoveKind, Operation, OperationKind, Passes,
+    Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
@@ -747,4 +747,88 @@ fn bad_job_options_are_refused() {
     ] {
         assert!(take_job_args(args(bad)).is_err(), "{bad:?}");
     }
+}
+
+/// Every finding reaches the sheet under its operation, in shop words with its place in the WCS:
+/// none is dropped, an unknown kind is a plain warning, and a point that is not finite is said to
+/// be unknown. Angles in degrees, lengths in the display units.
+#[test]
+fn findings_are_listed_in_shop_words() {
+    let (setups, tools, mut paths, machines) = sample();
+    let deg = |d: f64| d.to_radians();
+    paths[1].findings = vec![
+        Finding { at: [12.7, 3.175, -6.35], kind: FindingKind::CornerEngagement { angle: deg(94.0), area: 2.0, bound_area: 2.5 } },
+        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 } },
+        Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
+        Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
+        Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
+    ];
+    // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
+    // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).
+    paths[2].work_plane = Some(([0.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]));
+    paths[2].findings = serde_json::from_str(r#"[{"at":[0.0,3.0,-4.0],"kind":"something_new","x":1}]"#).unwrap_or_default();
+    let build_in = |units| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: units,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups: &setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let sheet = build_in(DisplayUnits::Millimetres);
+    let ops = &sheet.setups[0].operations;
+    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 5, 1, 0));
+    let texts: Vec<&str> = ops[1].findings.iter().map(|f| f.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Heavier bite in corner at X12.700 Y3.175 Z-6.350 (94°)",
+            "Heavier bite for 4.000 mm at X0.000 Y0.000 Z-3.000 (69°, limit 34°)",
+            "Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)",
+            "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
+            "Not cut: the tool could not reach this floor (place not known)",
+        ]
+    );
+    assert_eq!(ops[1].findings[4].at, None);
+    assert_eq!(ops[1].findings[0].kind, "corner_engagement");
+    assert_eq!(ops[2].findings[0].kind, "other");
+    assert_eq!(ops[2].findings[0].at, Some([0.0, 4.0, 13.0]));
+    assert_eq!(ops[2].findings[0].text, "Warning at X0.000 Y4.000 Z13.000");
+
+    // A work plane whose X is not square to its Z is no frame: the place is unknown, never a
+    // point in the wrong frame.
+    let mut skewed = paths.clone();
+    skewed[2].work_plane = Some(([0.0, 0.0, 10.0], [1.0, 0.0, 0.5], [0.0, 0.0, 1.0]));
+    let sheet_skewed = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &skewed,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
+    });
+    assert_eq!(sheet_skewed.setups[0].operations[2].findings[0].text, "Warning (place not known)");
+
+    let inch = build_in(DisplayUnits::Inches);
+    assert_eq!(inch.setups[0].operations[1].findings[0].text, "Heavier bite in corner at X0.5000 Y0.1250 Z-0.2500 (94°)");
+    assert_eq!(inch.setups[0].operations[1].findings[2].text, "Not cut: no room to helix in at X0.1969 Y0.2362 Z-0.1181 (needs a 0.4724\" hole)");
+
+    let text = to_json(&sheet).unwrap_or_default();
+    assert_eq!(from_json(&text), Ok(sheet.clone()));
 }
