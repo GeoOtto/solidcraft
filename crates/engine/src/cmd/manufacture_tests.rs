@@ -73,7 +73,7 @@ fn a_setup_takes_the_visible_bodies_and_a_box_around_them() {
     assert_eq!(setup["name"], "OP20");
     assert_eq!(setup["op_number"], json!(20));
     assert_eq!(setup["part_bodies"], json!(["Part"]));
-    assert_eq!(setup["wcs"]["offset"], json!(54));
+    assert_eq!(setup["wcs"]["offset"], json!({"kind": "standard", "number": 54}));
     // The box is the part's exact 40 x 30 x 20 box, grown by 2 on each side, 1 on top and 0.5
     // below.
     let (min, max) = stock_box(&mut s, 0);
@@ -87,7 +87,9 @@ fn a_turned_wcs_measures_the_stock_in_its_own_axes() {
     run(&mut s, "cam.setup.create", json!({"wcs": {"x_axis": [0.0, 1.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": 55}}));
     let (min, max) = stock_box(&mut s, 0);
     assert!(close([max[0] - min[0], max[1] - min[1], max[2] - min[2]], [30.0, 40.0, 20.0]), "{min:?} {max:?}");
-    assert_eq!(program(&mut s)["setups"][0]["wcs"]["offset"], json!(55));
+    assert_eq!(program(&mut s)["setups"][0]["wcs"]["offset"], json!({"kind": "standard", "number": 55}));
+    run(&mut s, "cam.setup.create", json!({"wcs": {"offset": {"kind": "extended", "p": 7}}}));
+    assert_eq!(program(&mut s)["setups"][1]["wcs"]["offset"], json!({"kind": "extended", "p": 7}));
 }
 
 #[test]
@@ -196,6 +198,12 @@ fn hostile_calls_are_refused_and_change_nothing() {
         ("cam.setup.create", json!({"wcs": {"z_axis": [0.0, 0.0, 0.0]}})),
         ("cam.setup.create", json!({"wcs": {"x_axis": [1.0, 0.0, 1.0]}})),
         ("cam.setup.create", json!({"wcs": {"offset": 0}})),
+        ("cam.setup.create", json!({"wcs": {"offset": 60}})),
+        ("cam.setup.create", json!({"wcs": {"offset": {"kind": "extended", "p": 100}}})),
+        (
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "engrave", "content": {"content": "text", "text": "  "}, "start": [0, 0], "top": 0, "face": null, "height": 3, "depth": 0.1, "angle": 0, "clearance": 2, "sharp_corners": true}}),
+        ),
         ("cam.setup.create", json!({"part_bodies": ["Nope"]})),
         ("cam.setup.create", json!({"part_bodies": []})),
         ("cam.setup.create", json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [1e300, 1, 1]}})),

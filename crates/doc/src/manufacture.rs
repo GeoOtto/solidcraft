@@ -128,8 +128,8 @@ pub fn check_wcs(wcs: &mut Wcs) -> Result<(), Refusal> {
     if dot(&wcs.x_axis, &wcs.z_axis).abs() > 1e-6 {
         return Err("`wcs.x_axis` and `wcs.z_axis` must be at right angles".into());
     }
-    if wcs.offset == 0 {
-        return Err("`wcs.offset` must be a work offset number such as 54".into());
+    if !wcs.offset.is_valid() {
+        return Err("`wcs.offset` must be G54 to G59, or G154 P1 to P99".into());
     }
     Ok(())
 }
@@ -234,7 +234,34 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("faces", faces)?;
             non_negative_length("stepdown", *stepdown)
         }
+        Strategy::Engrave(e) => check_engrave(e),
     }
+}
+
+/// Longest engraved text, characters.
+pub const MAX_ENGRAVE_CHARS: usize = 200;
+
+fn check_engrave(e: &solidcraft_cam_model::Engrave) -> Result<(), Refusal> {
+    use solidcraft_cam_model::EngraveContent;
+    match &e.content {
+        EngraveContent::Text { text } if text.trim().is_empty() || text.chars().count() > MAX_ENGRAVE_CHARS => {
+            return Err(format!("the engraved text must not be empty and must be at most {MAX_ENGRAVE_CHARS} characters"));
+        }
+        EngraveContent::SerialNumber { digits } if !(1..=9).contains(digits) => return Err("a serial number has 1 to 9 digits".into()),
+        _ => {}
+    }
+    e.start.iter().try_for_each(|&c| length("start", c))?;
+    length("top", e.top)?;
+    non_negative_length("height", e.height)?;
+    non_negative_length("depth", e.depth)?;
+    non_negative_length("clearance", e.clearance)?;
+    if e.height <= 0.0 || e.depth <= 0.0 {
+        return Err("an engraving needs a height and a depth above 0".into());
+    }
+    if e.face.as_ref().is_some_and(|f| f.trim().is_empty()) {
+        return Err("`face` must name a face".into());
+    }
+    finite("angle", e.angle)
 }
 
 fn check_cycle(c: &solidcraft_cam_model::DrillCycle) -> Result<(), Refusal> {
@@ -353,7 +380,7 @@ mod tests {
     use super::*;
 
     fn wcs() -> Wcs {
-        Wcs { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], z_axis: [0.0, 0.0, 3.0], offset: 54 }
+        Wcs { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], z_axis: [0.0, 0.0, 3.0], offset: solidcraft_cam_model::WorkOffset::G54 }
     }
 
     #[test]
@@ -368,7 +395,7 @@ mod tests {
         assert!(check_wcs(&mut zero).is_err());
         let mut nan = Wcs { origin: [f64::NAN, 0.0, 0.0], ..wcs() };
         assert!(check_wcs(&mut nan).is_err());
-        let mut no_offset = Wcs { offset: 0, ..wcs() };
+        let mut no_offset = Wcs { offset: solidcraft_cam_model::WorkOffset::Standard { number: 60 }, ..wcs() };
         assert!(check_wcs(&mut no_offset).is_err());
     }
 
