@@ -17,12 +17,14 @@
 //!   carry the same JSON.
 #![forbid(unsafe_code)]
 
+pub mod edit;
 pub mod machine;
 pub mod operation;
 pub mod setup;
 pub mod tool;
 pub mod toolpath;
 
+pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
 pub use operation::{Compensation, DrillCycle, Engrave, EngraveContent, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy};
 pub use setup::{Setup, Stock, Wcs, WorkOffset};
