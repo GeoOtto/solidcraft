@@ -10,7 +10,7 @@ fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
 }
 
 fn toolpath(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "T1".into(), spindle_rpm: 1000.0, coolant: Coolant::Off, work_plane: None, moves }
+    Toolpath { operation: "op".into(), tool: "T1".into(), spindle_rpm: 1000.0, coolant: Coolant::Off, work_plane: None, moves, findings: Vec::new() }
 }
 
 fn arc(ccw: bool) -> MoveKind {
