@@ -20,7 +20,7 @@ pub mod motion;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::{Coolant, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath};
+use solidcraft_cam_model::{Coolant, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, WorkOffset};
 
 pub use job::{JobContext, take_job_args};
 pub use motion::Motion;
@@ -85,10 +85,10 @@ pub struct SheetSetup {
     pub op_number: Option<u32>,
     /// The machine's name, when the setup names one in the document.
     pub machine: Option<String>,
-    /// The work offset register (54 for G54).
-    pub work_offset: u32,
-    /// `G54` to `G59` for the six standard offsets; `None` for an extended one, whose code is the
-    /// post's to choose.
+    /// The work offset register.
+    pub work_offset: WorkOffset,
+    /// How the register reads on the sheet: `G54` to `G59`, or `G154 P1` to `G154 P99` for an
+    /// extended one; `None` for a register no control has.
     pub work_offset_code: Option<String>,
     pub stock: Stock,
     /// The stock's size along the WCS X, Y and Z, mm, for a box or cylinder.
@@ -287,7 +287,7 @@ fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>
         op_number: setup.op_number.or_else(|| op_number_in(&setup.name)),
         machine: machine.map(|m| m.name.clone()),
         work_offset: setup.wcs.offset,
-        work_offset_code: (54..=59).contains(&setup.wcs.offset).then(|| format!("G{}", setup.wcs.offset)),
+        work_offset_code: work_offset_code(setup.wcs.offset),
         stock: setup.stock.clone(),
         stock_size: stock_size(&setup.stock),
         min_z: total.z_range.map(|r| r.0),
@@ -302,6 +302,16 @@ fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>
         tools,
         operations,
     }
+}
+
+fn work_offset_code(offset: WorkOffset) -> Option<String> {
+    if !offset.is_valid() {
+        return None;
+    }
+    Some(match offset {
+        WorkOffset::Standard { number } => format!("G{number}"),
+        WorkOffset::Extended { p } => format!("G154 P{p}"),
+    })
 }
 
 fn sheet_tool(t: &Tool) -> SheetTool {

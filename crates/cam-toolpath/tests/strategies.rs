@@ -4,7 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Coolant, DrillCycle, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs,
+    Compensation, Coolant, DrillCycle, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs,
+    WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -667,10 +668,13 @@ fn tool() -> Tool {
         body_length: 40.0,
         overall_length: 75.0,
         shaft_diameter: 10.0,
+        neck_diameter: None,
+        taper_angle: None,
         flutes: 3,
         thread_pitch: None,
         material: None,
         coolant: Coolant::Flood,
+        manual_tool_change: false,
         holder: None,
         presets: vec![],
         extra: Default::default(),
@@ -687,6 +691,7 @@ fn op(strategy: Strategy) -> Operation {
         cutting_feed: 1000.0,
         plunge_feed: 300.0,
         coolant: Coolant::Flood,
+        compensation: Compensation::Computer,
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
     }
@@ -698,7 +703,7 @@ fn setup() -> Setup {
         name: "OP1".into(),
         op_number: Some(1),
         machine: None,
-        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: 54 },
+        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
         stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0] },
         fixture_bodies: vec![],
         part_bodies: vec![],
