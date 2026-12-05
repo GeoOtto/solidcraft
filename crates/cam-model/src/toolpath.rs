@@ -39,7 +39,11 @@ pub enum MoveKind {
         normal: Vec3,
         ccw: bool,
     },
-    /// A canned cycle at `to` (the hole's top); the post expands or emits it.
+    /// A canned cycle for one hole; the post emits it as the control's cycle or expands it.
+    /// `to` is the hole's top on its axis. `depth` is how far the tip goes below `to` along the
+    /// tool axis (mm, positive). `retract` is the absolute Z of the R plane in the toolpath's
+    /// frame (mm, at or above `to`): the cycle starts there and returns there between holes.
+    /// Decided 2026-12-05 (integrator, with Verify Vera); the clearance height is the move before.
     Cycle {
         cycle: crate::operation::DrillCycle,
         depth: f64,
