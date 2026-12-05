@@ -1,8 +1,8 @@
 //! How workholding and dovetail stock are written and read.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole, QuarterTurn, Seat,
-    Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole, QuarterTurn,
+    Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
 };
 
 fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
@@ -40,7 +40,14 @@ fn vise() -> FixtureDef {
         stations: vec![],
         min_grip: Some(3.0),
         dovetail: None,
-        configs: vec![FixtureConfig { name: "soft, 90".into(), jaw_set: Some("soft".into()), opening: Opening::ToStock, grip: Some(10.0), turn: QuarterTurn::R90, on: None }],
+        configs: vec![FixtureConfig {
+            name: "soft, 90".into(),
+            jaw_set: Some("soft".into()),
+            opening: Opening::ToStock,
+            grip: Some(10.0),
+            turn: QuarterTurn::R90,
+            on: None,
+        }],
     }
 }
 
@@ -80,7 +87,18 @@ fn workholding_and_a_tenon_round_trip() {
     let s = setup(
         Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: Some(tenon) },
         vec![
-            FixtureUse { def: plate, config: FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::Value { mm: 0.0 }, grip: None, turn: QuarterTurn::R0, on: None }, at: Some(Frame::IDENTITY) },
+            FixtureUse {
+                def: plate,
+                config: FixtureConfig {
+                    name: String::new(),
+                    jaw_set: None,
+                    opening: Opening::Value { mm: 0.0 },
+                    grip: None,
+                    turn: QuarterTurn::R0,
+                    on: None,
+                },
+                at: Some(Frame::IDENTITY),
+            },
             FixtureUse { def: vise(), config, at: None },
         ],
     );
