@@ -151,7 +151,7 @@ fn files_that_are_not_tool_libraries_are_refused() {
     let cases: &[(&str, &str)] = &[
         ("", "not a tool library"),
         ("[1,2]", "not a SolidCraft tool library"),
-        ("{}", "no format"),
+        ("{}", "no `name`"),
         (r#"{"format":"solidcraft/3","name":"x","tools":[]}"#, "format `solidcraft/3`"),
         (r#"{"format":"solidcraft-tool-library/0","name":"x","tools":[]}"#, "format 0"),
         (r#"{"format":"solidcraft-tool-library/1","tools":[]}"#, "no `name`"),
@@ -166,6 +166,15 @@ fn files_that_are_not_tool_libraries_are_refused() {
             Ok(_) => panic!("{text} read"),
         }
     }
+}
+
+#[test]
+fn a_library_with_no_format_tag_reads_as_format_1() {
+    let text = INCH.replacen(r#""format": "solidcraft-tool-library/1","#, "", 1);
+    assert!(!text.contains("\"format\""));
+    let imported = read_ok(&text);
+    assert_eq!(imported.library, read_ok(INCH).library);
+    assert!(imported.newer.is_none());
 }
 
 #[test]

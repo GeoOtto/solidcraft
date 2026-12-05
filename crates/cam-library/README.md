@@ -29,7 +29,10 @@ SolidCraft through the shop's own exporter writing this file (`cam-plan/INTERFAC
 }
 ```
 
-Units are SolidCraft's whatever units the tools were made in: **lengths in millimetres, angles in
+A file with no `format` reads as format 1 (a bare `ToolLibrary`); an exporter should still write
+the tag.
+
+Units are always SolidCraft's, whatever units the tools were made in: **lengths in millimetres, angles in
 radians, feeds in mm/min, speeds in rpm**. An inch tool is converted by the exporter
 (0.5 in is `12.7`; 90 in/min is `2286`; 118° is `2.0594885173533086`; a 1/4-20 tap's
 `thread_pitch` is `1.27`).

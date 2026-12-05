@@ -38,7 +38,9 @@ pub const FAMILY: Family<'static, LibraryError> = Family {
     noun: "tool library",
     prefix: "solidcraft-tool-library/",
     legacy_prefix: None,
-    untagged: None,
+    // A bare `ToolLibrary` with no tag (another SolidCraft tool's, or a hand-written one) reads as
+    // format 1, which it is.
+    untagged: Some(1),
     aliases: &[],
     formats: Formats { hand: &[], folded: &[], pending: &[] },
 };
