@@ -67,10 +67,14 @@ pub const TABLE: &[(&str, Class)] = &[
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
     ("cam-kinematics", Class::Layer(1)),
     ("sketch", Class::Layer(1)),
+    // CAM tool library files: read, check and write cam-model libraries, compare a re-import by tool id
+    ("cam-library", Class::Layer(1)),
     // one crate a feature area: SolidCraft's own code on plain values and the shared maths, reaching the
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
     ("feature-cam", Class::Layer(1)),
+    // CAM: posts, toolpaths to machine program text on plain values and the shared maths (no kernel)
+    ("cam-post", Class::Layer(1)),
     // CAM: stock removal, gouge, collision and travel checks, cycle time (cam-model and math only)
     ("cam-sim", Class::Layer(1)),
     // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
@@ -167,6 +171,8 @@ pub const TABLE: &[(&str, Class)] = &[
 /// the kernel adapter.
 pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["math", "geom"],
+    // the post asks the kinematics for rotary angles
+    &["cam-kinematics", "cam-post"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],
