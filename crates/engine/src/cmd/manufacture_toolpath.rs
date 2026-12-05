@@ -80,13 +80,13 @@ pub fn format_geometry_ref(body: &str, name: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RefKind {
+pub(crate) enum RefKind {
     Face,
     Edge,
 }
 
 /// The body and the face or edge index a reference names. Bare names are looked up on `bodies`.
-fn locate<'a>(st: &'a ModelState, bodies: &[String], reference: &str, kind: RefKind) -> std::result::Result<(&'a ModelBody, usize), String> {
+pub(crate) fn locate<'a>(st: &'a ModelState, bodies: &[String], reference: &str, kind: RefKind) -> std::result::Result<(&'a ModelBody, usize), String> {
     let (body, name) = parse_geometry_ref(reference);
     if name.is_empty() {
         return Err(format!("`{reference}` names no face or edge"));
@@ -157,15 +157,15 @@ fn arr(v: Vec3) -> [f64; 3] {
 
 /// An orthonormal frame in design coordinates: the setup's WCS, or a 3+2 work plane in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Frame {
-    origin: [f64; 3],
-    x: [f64; 3],
-    y: [f64; 3],
-    z: [f64; 3],
+pub(crate) struct Frame {
+    pub(crate) origin: [f64; 3],
+    pub(crate) x: [f64; 3],
+    pub(crate) y: [f64; 3],
+    pub(crate) z: [f64; 3],
 }
 
 impl Frame {
-    fn new(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> std::result::Result<Frame, String> {
+    pub(crate) fn new(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> std::result::Result<Frame, String> {
         let z = unit(z).ok_or("the frame's Z axis has no length")?;
         let x = unit(x).ok_or("the frame's X axis has no length")?;
         if dot(x, z).abs() > 1e-6 || origin.iter().any(|c| !c.is_finite()) {
@@ -174,7 +174,7 @@ impl Frame {
         Ok(Frame { origin, x, y: cross(z, x), z })
     }
 
-    fn of_wcs(w: &Wcs) -> std::result::Result<Frame, String> {
+    pub(crate) fn of_wcs(w: &Wcs) -> std::result::Result<Frame, String> {
         Frame::new(w.origin, w.x_axis, w.z_axis)
     }
 
@@ -190,17 +190,17 @@ impl Frame {
     }
 
     /// A design point in this frame's coordinates.
-    fn point_in(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn point_in(&self, p: [f64; 3]) -> [f64; 3] {
         let d = sub(p, self.origin);
         [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
     }
 
     /// A point in this frame's coordinates in design coordinates.
-    fn point_out(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn point_out(&self, p: [f64; 3]) -> [f64; 3] {
         add(self.origin, self.dir_out(p))
     }
 
-    fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
         add(add(scale(self.x, d[0]), scale(self.y, d[1])), scale(self.z, d[2]))
     }
 

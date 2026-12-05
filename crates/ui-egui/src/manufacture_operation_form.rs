@@ -9,6 +9,12 @@
 //! the design's unit (feeds per minute); the program keeps millimetres. Heights are absolute Z in
 //! the setup's work coordinate system, filled from the exact geometry through
 //! `cam.geometry.measure` when it is there, else from the setup's stock box.
+//!
+//! Tool orientation: the setup's WCS (3-axis), or a 3+2 work plane square to a picked flat face
+//! (`cam.work_plane` makes it and checks the setup's machine reaches it), with X along a picked
+//! edge or from the WCS, and a flip. The operation is then `OperationKind::Positional` and its
+//! heights, picks and engraving start are in that plane. The plane's maths is the engine's
+//! (`cmd::manufacture_plane`); the form only stores what it answers.
 
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
@@ -18,6 +24,8 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{
     Coolant, DrillCycle, Engrave, EngraveContent, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
 };
+
+use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level};
 
 use crate::SolveApp;
 use crate::length_input;
@@ -156,8 +164,20 @@ pub struct OperationForm {
     /// The operation's kind when it has no form here (a 3D or multi-axis strategy): kept as it
     /// is, and only the name, tool, speeds and feeds are edited.
     pub kept_kind: Option<OperationKind>,
-    /// A 3+2 operation's work plane, kept around the strategy the form edits.
-    pub work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    /// Tool orientation: 0 the setup's WCS, 1 a work plane from a picked face.
+    pub orientation: usize,
+    /// A 3+2 operation's work plane (origin, X, Z in the WCS), kept around the strategy the form
+    /// edits. `None` with `orientation` 1 until a face is picked.
+    pub work_plane: Option<Plane>,
+    /// The face the work plane was made from (none for a saved plane read back).
+    pub plane_face: Option<String>,
+    /// The edge X runs along (else X comes from the WCS).
+    pub plane_x_edge: Option<String>,
+    pub plane_flip: bool,
+    /// What `cam.work_plane` said of the plane: the rotary positions, or what it did not check.
+    pub plane_info: Option<String>,
+    /// Why the last face or edge pick for the plane did not go through.
+    pub plane_note: Option<String>,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -245,7 +265,13 @@ impl OperationForm {
             setup: setup.to_string(),
             editing: None,
             kept_kind: None,
+            orientation: 0,
             work_plane: None,
+            plane_face: None,
+            plane_x_edge: None,
+            plane_flip: false,
+            plane_info: None,
+            plane_note: None,
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -313,6 +339,7 @@ impl OperationForm {
             OperationKind::ThreeAxis(s) => Some(s),
             OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
                 form.work_plane = Some((*origin, *x_axis, *z_axis));
+                form.orientation = 1;
                 Some(strategy)
             }
             OperationKind::MultiAxis(_) => None,
@@ -325,6 +352,7 @@ impl OperationForm {
             None => {
                 form.kept_kind = Some(o.kind.clone());
                 form.work_plane = None;
+                form.orientation = 0;
             }
         }
         Some(form)
@@ -540,9 +568,10 @@ impl OperationForm {
                 Strategy::Drill { holes: geometry, cycle }
             }
         };
-        let kind = match self.work_plane {
-            Some((origin, x_axis, z_axis)) => OperationKind::Positional { origin, x_axis, z_axis, strategy },
-            None => OperationKind::ThreeAxis(strategy),
+        let kind = match (self.orientation, self.work_plane) {
+            (0, _) => OperationKind::ThreeAxis(strategy),
+            (_, Some((origin, x_axis, z_axis))) => OperationKind::Positional { origin, x_axis, z_axis, strategy },
+            (_, None) => return Err(tr!("ui.cam_op_plane_none").to_string()),
         };
         serde_json::to_value(kind).map_err(|e| e.to_string())
     }
@@ -596,6 +625,43 @@ impl OperationForm {
             why.push(tr!("ui.cam_op_engrave_tall", height = &length_input::shown(doc, e.height), limit = &length_input::shown(doc, ENGRAVE_TALL)));
         }
         if why.is_empty() { None } else { Some(tr!("ui.cam_op_ask_again", why = &why.join(" "))) }
+    }
+
+    /// The work plane the geometry, heights and engraving start are in: `None` for the setup's
+    /// WCS.
+    pub(crate) fn plane(&self) -> Option<&Plane> {
+        if self.orientation == 0 { None } else { self.work_plane.as_ref() }
+    }
+
+    /// Change the tool orientation to `orientation` with `plane` (`None` for the WCS). Picks
+    /// made for another tool axis no longer fit, so they are cleared, and the heights start from
+    /// the plane (its origin is on the picked face) until they are measured again.
+    pub(crate) fn take_plane(&mut self, doc: &Document, orientation: usize, plane: Option<Plane>) {
+        let before = self.plane().copied();
+        self.orientation = orientation;
+        self.work_plane = if orientation == 0 { None } else { plane };
+        if orientation == 0 {
+            self.plane_face = None;
+            self.plane_x_edge = None;
+            self.plane_flip = false;
+            self.plane_info = None;
+            self.plane_note = None;
+        }
+        let after = self.plane().copied();
+        if before == after {
+            return;
+        }
+        if !self.geometry.is_empty() {
+            self.geometry.clear();
+            self.note = Some(tr!("ui.cam_op_plane_picks_cleared").to_string());
+        }
+        if after.is_some() {
+            let len = |mm: f64| length_input::shown(doc, mm);
+            self.top = len(0.0);
+            self.engrave_top = len(0.0);
+            self.clearance = len(CLEARANCE_ABOVE);
+            self.retract = len(RETRACT_ABOVE);
+        }
     }
 
     /// The command and parameters OK runs: `cam.operation.create` for a new operation, else
@@ -682,23 +748,35 @@ pub(crate) struct Picked {
     pub skipped: usize,
 }
 
-/// The references `selection` gives a strategy taking `want`: edges by their edge names, flat
-/// faces (pocket floors) and round faces (holes' walls) by their face names, each on its body.
-/// The face's kind comes from its exact surface.
-pub(crate) fn refs_from_selection(st: &solidcraft_engine::doc::ModelState, selection: &[Sel], want: Geometry) -> Picked {
+/// Where picks are judged: the session, its model, the setup and the tool orientation's work
+/// plane (`None` = the setup's WCS).
+pub(crate) struct Level<'a> {
+    pub session: &'a solidcraft_engine::Session,
+    pub state: &'a solidcraft_engine::doc::ModelState,
+    pub setup: &'a str,
+    pub plane: Option<&'a Plane>,
+}
+
+/// The references `selection` gives a strategy taking `want`, level to the tool orientation:
+/// edges at one height along the tool axis by their edge names, flat faces facing up the tool
+/// axis (pocket floors, an engraving's face) and round faces along it (holes' walls) by their
+/// face names, each on its body. How a face sits comes from its exact surface (the engine's).
+pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry) -> Picked {
     use solidcraft_engine::doc::naming;
-    use solidcraft_engine::kernel::FaceSurface;
+    let st = at.state;
     let mut out = Picked::default();
     for item in selection {
         let named = match (item, want) {
-            (Sel::Edge { body, index, .. }, Geometry::Edges) => {
-                st.body(body).and_then(|b| naming::edge_names(b).get(*index).cloned()).map(|n| format_geometry_ref(body, &n))
-            }
+            (Sel::Edge { body, index, .. }, Geometry::Edges) => st
+                .body(body)
+                .filter(|_| edge_is_level(st, at.session, at.setup, at.plane, body, *index))
+                .and_then(|b| naming::edge_names(b).get(*index).cloned())
+                .map(|n| format_geometry_ref(body, &n)),
             (Sel::Face { body, index, .. }, Geometry::Floors | Geometry::Holes | Geometry::Surface) => st.body(body).and_then(|b| {
-                let surface = solidcraft_engine::kernel::face_surface(&b.body, *index);
+                let level = face_level(st, at.session, at.setup, at.plane, body, *index);
                 let fits = match want {
-                    Geometry::Floors | Geometry::Surface => matches!(surface, Some(FaceSurface::Plane { .. })),
-                    _ => matches!(surface, Some(FaceSurface::Cylinder { .. })),
+                    Geometry::Floors | Geometry::Surface => level == FaceLevel::Facing,
+                    _ => level == FaceLevel::Along,
                 };
                 if fits { naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)) } else { None }
             }),
@@ -765,6 +843,10 @@ pub(crate) fn show(
         form.measured = true;
         measure(app, form);
     }
+    // A saved plane read back: check it against the setup's machine once.
+    if form.kept_kind.is_none() && form.plane().is_some() && form.plane_info.is_none() && form.plane_note.is_none() {
+        pick_plane(app, form, PlaneChange::Check);
+    }
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_op_form"));
     let press = draw(app, ui, program, form);
@@ -796,6 +878,12 @@ pub(crate) fn show(
                 form.take_tool(&app.session.doc, tool);
             }
         }
+        Press::Orientation(o) => {
+            form.plane_note = None;
+            form.take_plane(&app.session.doc, o, None);
+            measure(app, form);
+        }
+        Press::Plane(change) => pick_plane(app, form, change),
         Press::Strategy(choice) => {
             if choice != form.strategy {
                 form.strategy = choice;
@@ -814,7 +902,8 @@ pub(crate) fn show(
 /// Take the shared selection into the form's geometry, then its heights from the geometry.
 pub(crate) fn use_selection(app: &mut SolveApp, form: &mut OperationForm) {
     let Ok(st) = app.session.world_state() else { return };
-    let picked = refs_from_selection(&st, &app.session.selection, form.strategy.geometry());
+    let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
+    let picked = refs_from_selection(&at, &app.session.selection, form.strategy.geometry());
     form.note = match (picked.refs.is_empty(), picked.skipped) {
         (true, _) => Some(match form.strategy.geometry() {
             Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
@@ -838,13 +927,133 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
     if !wants || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return;
     }
-    if let Ok(answer) = app.run("cam.geometry.measure", json!({"setup": form.setup, "refs": form.geometry})) {
+    let mut params = json!({"setup": form.setup, "refs": form.geometry});
+    if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
+        o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
+    }
+    if let Ok(answer) = app.run("cam.geometry.measure", params) {
         form.take_heights(&app.session.doc, &answer);
+    }
+}
+
+/// What a Tool orientation button asks of the work plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaneChange {
+    /// Make it from the selected flat face.
+    Face,
+    /// Lay X along the selected edge.
+    Edge,
+    /// Take X from the WCS again.
+    WcsX,
+    Flip,
+    /// Check the plane as it is against the setup's machine.
+    Check,
+}
+
+/// The first face (or edge) in `selection`, by reference.
+fn first_pick(st: &solidcraft_engine::doc::ModelState, selection: &[Sel], edge: bool) -> Option<String> {
+    use solidcraft_engine::doc::naming;
+    selection.iter().find_map(|item| match (item, edge) {
+        (Sel::Face { body, index, .. }, false) => st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n))),
+        (Sel::Edge { body, index, .. }, true) => st.body(body).and_then(|b| naming::edge_names(b).get(*index).map(|n| format_geometry_ref(body, n))),
+        _ => None,
+    })
+}
+
+fn three(v: &Value) -> Option<[f64; 3]> {
+    let a = v.as_array()?;
+    match a.as_slice() {
+        [x, y, z] => Some([x.as_f64()?, y.as_f64()?, z.as_f64()?]),
+        _ => None,
+    }
+}
+
+/// What `cam.work_plane` answered, for the form: the rotary positions, else what it did not check.
+pub(crate) fn plane_info(answer: &Value) -> String {
+    let turns: Vec<String> = answer
+        .get("rotary")
+        .and_then(Value::as_array)
+        .map(|r| {
+            r.iter()
+                .filter_map(|p| Some(format!("{}{}", p.get("address")?.as_str()?, trim_number(p.get("degrees")?.as_f64()?))))
+                .collect()
+        })
+        .unwrap_or_default();
+    match answer.get("note").and_then(Value::as_str) {
+        Some(note) => note.to_string(),
+        None if turns.is_empty() => tr!("ui.cam_op_plane_no_turn").to_string(),
+        None => tr!("ui.cam_op_plane_rotary", angles = &turns.join(" ")),
+    }
+}
+
+/// Make, change or check the form's work plane through `cam.work_plane`. A refusal (not a flat
+/// face, an edge along the tool axis, out of the machine's reach) is kept in `plane_note` and
+/// the plane stays as it was.
+pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: PlaneChange) {
+    let Ok(st) = app.session.world_state() else { return };
+    let (mut face, mut edge, mut flip) = (form.plane_face.clone(), form.plane_x_edge.clone(), form.plane_flip);
+    match change {
+        PlaneChange::Face => match first_pick(&st, &app.session.selection, false) {
+            Some(f) => {
+                face = Some(f);
+                edge = None;
+                flip = false;
+            }
+            None => {
+                form.plane_note = Some(tr!("ui.cam_op_plane_need_face").to_string());
+                return;
+            }
+        },
+        PlaneChange::Edge => match first_pick(&st, &app.session.selection, true) {
+            Some(e) => edge = Some(e),
+            None => {
+                form.plane_note = Some(tr!("ui.cam_op_plane_need_edge").to_string());
+                return;
+            }
+        },
+        PlaneChange::WcsX => edge = None,
+        PlaneChange::Flip => flip = !flip,
+        PlaneChange::Check => {}
+    }
+    let params = match (&face, form.work_plane) {
+        (Some(f), _) if change != PlaneChange::Check => json!({"setup": form.setup, "face": f, "x_edge": edge, "flip": flip}),
+        (_, Some((origin, x_axis, z_axis))) => {
+            // A saved plane (no face to make it from again): flip X in place, keep the rest.
+            let x_axis = if change == PlaneChange::Flip { x_axis.map(|c| -c) } else { x_axis };
+            if change == PlaneChange::Edge || change == PlaneChange::WcsX {
+                form.plane_note = Some(tr!("ui.cam_op_plane_face_first").to_string());
+                return;
+            }
+            json!({"setup": form.setup, "plane": {"origin": origin, "x_axis": x_axis, "z_axis": z_axis}})
+        }
+        (_, None) => {
+            let note = if change == PlaneChange::Face { tr!("ui.cam_op_plane_need_face") } else { tr!("ui.cam_op_plane_face_first") };
+            form.plane_note = Some(note.to_string());
+            return;
+        }
+    };
+    match app.run("cam.work_plane", params) {
+        Ok(answer) => {
+            let plane = (three(&answer["origin"]), three(&answer["x_axis"]), three(&answer["z_axis"]));
+            let (Some(o), Some(x), Some(z)) = plane else { return };
+            form.plane_face = face;
+            form.plane_x_edge = edge;
+            form.plane_flip = flip;
+            form.plane_info = Some(plane_info(&answer));
+            form.plane_note = None;
+            form.take_plane(&app.session.doc, 1, Some((o, x, z)));
+            if change != PlaneChange::Check {
+                measure(app, form);
+            }
+        }
+        Err(e) => form.plane_note = Some(e),
     }
 }
 
 enum Press {
     None,
+    Orientation(usize),
+    Plane(PlaneChange),
     UseSelection,
     Clear,
     Show,
@@ -907,6 +1116,42 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     if form.kept_kind.is_some() {
         return press;
+    }
+
+    // Tool orientation.
+    let orientations = [tr!("ui.cam_op_orientation_wcs"), tr!("ui.cam_op_orientation_face")];
+    let mut orientation = form.orientation.min(1);
+    ui_kit::choice_row(ui, tr!("ui.cam_op_orientation"), "cam_op_orientation", &mut orientation, &orientations);
+    if orientation != form.orientation {
+        press = Press::Orientation(orientation);
+    }
+    if form.orientation == 1 {
+        let face = match (&form.plane_face, &form.work_plane) {
+            (Some(f), _) => parse_geometry_ref(f).1.to_string(),
+            (None, Some(_)) => tr!("ui.cam_op_plane_saved").to_string(),
+            (None, None) => tr!("ui.cam_op_plane_no_face").to_string(),
+        };
+        ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face);
+        if ui_kit::action_row(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face")) {
+            press = Press::Plane(PlaneChange::Face);
+        }
+        let x = if form.plane_x_edge.is_some() { tr!("ui.cam_op_plane_x_edge") } else { tr!("ui.cam_op_plane_x_wcs") };
+        ui_kit::value_row(ui, tr!("ui.cam_op_plane_x"), x);
+        if ui_kit::action_row(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge")) {
+            press = Press::Plane(PlaneChange::Edge);
+        }
+        if form.plane_x_edge.is_some() && ui_kit::action_row(ui, "cam_op_plane_wcs_x", tr!("ui.cam_op_plane_wcs_x")) {
+            press = Press::Plane(PlaneChange::WcsX);
+        }
+        if form.work_plane.is_some() && ui_kit::action_row(ui, "cam_op_plane_flip", tr!("ui.cam_op_plane_flip")) {
+            press = Press::Plane(PlaneChange::Flip);
+        }
+        if let Some(info) = &form.plane_info {
+            ui_kit::status_line(ui, info, ui_kit::StatusTone::Dim);
+        }
+        if let Some(note) = &form.plane_note {
+            ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
+        }
     }
 
     // Geometry.

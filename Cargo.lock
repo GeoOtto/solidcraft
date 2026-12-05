@@ -6484,6 +6484,7 @@ dependencies = [
  "solidcore-record",
  "solidcraft-bookmarks",
  "solidcraft-cam-engrave",
+ "solidcraft-cam-kinematics",
  "solidcraft-cam-toolpath",
  "solidcraft-color",
  "solidcraft-control",
