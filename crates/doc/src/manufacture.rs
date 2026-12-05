@@ -181,7 +181,41 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
     {
         return Err("`passes.ramp_angle` must be above 0 and at most a right angle (radians)".into());
     }
+    if let Some(d) = p.helix_diameter {
+        non_negative_length("passes.helix_diameter", d)?;
+        if d <= 0.0 {
+            return Err("`passes.helix_diameter` must be above 0".into());
+        }
+    }
     non_negative_length("passes.lead_radius", p.lead_radius)
+}
+
+/// The passes an operation cuts with, when its strategy has them.
+fn passes_of(kind: &OperationKind) -> Option<&Passes> {
+    let strategy = match kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::MultiAxis(solidcraft_cam_model::MultiAxisStrategy::Swarf { passes, .. }) => return Some(passes),
+        OperationKind::MultiAxis(_) => return None,
+    };
+    match strategy {
+        Strategy::Face { passes }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. }
+        | Strategy::Adaptive3d { passes, .. } => Some(passes),
+        _ => None,
+    }
+}
+
+/// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
+pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
+    if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
+        && d <= tool.diameter
+    {
+        return Err(format!("`passes.helix_diameter` must be wider than tool {}'s {} mm diameter", tool.id, tool.diameter));
+    }
+    Ok(())
 }
 
 fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
@@ -346,6 +380,15 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     }
     if let Some(p) = t.thread_pitch {
         non_negative_length("thread_pitch", p).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    if let Some(n) = t.neck_diameter {
+        non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    // Never negative: the tool's kind gives the taper's direction.
+    if let Some(a) = t.taper_angle
+        && !(a.is_finite() && (0.0..std::f64::consts::FRAC_PI_2).contains(&a))
+    {
+        return Err(format!("tool {id}: `taper_angle` must be at least 0 and below a right angle (radians)"));
     }
     if t.presets.len() > 1000 {
         return Err(format!("tool {id}: too many presets"));

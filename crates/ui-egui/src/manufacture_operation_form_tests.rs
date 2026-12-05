@@ -2,10 +2,10 @@
 //! design's unit, and a saved operation read back into the form.
 
 use serde_json::{Value, json};
-use solidcraft_kernel::api::record::Vec3;
 use solidcraft_engine::Sel;
 use solidcraft_engine::Session;
 use solidcraft_engine::kernel::FaceSurface;
+use solidcraft_kernel::api::record::Vec3;
 
 use crate::manufacture_operation_form::*;
 use crate::{Services, SolveApp};
@@ -144,7 +144,7 @@ fn a_new_pocket_is_made_from_the_form_and_reads_back_the_same() {
     // The first tool and its preset; heights from the stock (20 mm part, 1 mm over).
     assert_eq!(form.tool, "em10");
     assert_eq!(form.spindle_rpm, "9000");
-    assert_eq!(form.cutting_feed, "2000 mm");
+    assert_eq!(form.cutting_feed, "2000", "per minute, the unit in the label");
     assert_eq!(form.stepover, "4 mm", "40% of the diameter");
     assert_eq!(form.top, "21 mm");
     assert_eq!(form.clearance, "31 mm");
@@ -191,7 +191,7 @@ fn feeds_and_lengths_are_typed_in_the_design_unit() {
     run(&mut app, "document.units", json!({"units": "in"}));
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
-    assert!(form.cutting_feed.ends_with(" in"), "{}", form.cutting_feed);
+    assert_eq!(form.cutting_feed, "78.740157", "2000 mm/min in in/min");
     form.cutting_feed = "20".into();
     form.plunge_feed = "5".into();
     form.top = "0.8".into();
@@ -313,7 +313,7 @@ fn an_engraving_starts_from_the_shops_defaults_and_reads_back() {
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Engrave);
     // 0.125 in letters, 0.005 in deep, R 0.1 in above, F15 E10.
     assert_eq!((form.letter_height.as_str(), form.depth.as_str(), form.engrave_clearance.as_str()), ("3.175 mm", "0.127 mm", "2.54 mm"));
-    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("381 mm", "254 mm"));
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("381", "254"), "F15 E10 in/min, shown per minute in mm");
     assert_eq!(form.engrave_top, "21 mm", "the stock top until a face is picked");
     assert!(form.command(&app.session.doc).is_err(), "no text yet");
 

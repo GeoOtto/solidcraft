@@ -55,15 +55,27 @@ impl Frame {
     const WCS: Frame = Frame { origin: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
 
     fn of(toolpath: &Toolpath) -> Frame {
-        let Some((origin, x, z)) = toolpath.work_plane else { return Frame::WCS };
-        let (Some(x), Some(z)) = (unit(x), unit(z)) else { return Frame::WCS };
-        // Y = Z x X, as `Wcs` defines it; a plane whose X is not square to Z falls back to the WCS
-        // rather than reporting heights in a skewed frame.
-        let Some(y) = unit(cross(z, x)) else { return Frame::WCS };
-        if dot(x, z).abs() > 1e-6 {
-            return Frame::WCS;
+        Frame::checked(toolpath).unwrap_or(Frame::WCS)
+    }
+
+    /// The toolpath's frame, or `None` for a work plane that is not a usable frame (an axis of
+    /// zero length, or X not square to Z). Heights then fall back to the WCS; a point's place is
+    /// reported as unknown.
+    fn checked(toolpath: &Toolpath) -> Option<Frame> {
+        let Some((origin, x, z)) = toolpath.work_plane else { return Some(Frame::WCS) };
+        let (x, z) = (unit(x)?, unit(z)?);
+        // Y = Z x X, as `Wcs` defines it.
+        let y = unit(cross(z, x))?;
+        if !(dot(x, z).abs() <= 1e-6) || !finite3(origin) {
+            return None;
         }
-        Frame { origin, x, y, z }
+        Some(Frame { origin, x, y, z })
+    }
+
+    /// A point given in this frame, in the WCS.
+    fn wcs_point(&self, p: Vec3) -> Vec3 {
+        let c = |i: usize| self.origin[i] + self.x[i] * p[0] + self.y[i] * p[1] + self.z[i] * p[2];
+        [c(0), c(1), c(2)]
     }
 
     /// Height in the WCS of a point given in this frame.
@@ -75,6 +87,12 @@ impl Frame {
     fn wcs_dz(&self, d: Vec3) -> f64 {
         self.x[2] * d[0] + self.y[2] * d[1] + self.z[2] * d[2]
     }
+}
+
+/// A point given in a toolpath's own frame (its 3+2 work plane, when it has one), in the setup's
+/// WCS; `None` when the work plane is not a usable frame or the point is not finite.
+pub fn to_wcs(toolpath: &Toolpath, p: Vec3) -> Option<Vec3> {
+    Some(Frame::checked(toolpath)?.wcs_point(p)).filter(|q| finite3(*q))
 }
 
 /// Adds up one toolpath. The first move only sets where the tool is; it has no length (the post

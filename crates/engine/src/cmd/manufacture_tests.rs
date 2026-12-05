@@ -240,7 +240,36 @@ fn hostile_calls_are_refused_and_change_nothing() {
     let mut bad_radius = end_mill("c", 3);
     bad_radius["corner_radius"] = json!(6.0);
     assert!(s.execute("cam.tools.add", &json!({"tools": [bad_radius]})).is_err());
+    // A taper is never negative (the kind gives its direction) and stays below a right angle; a neck
+    // is a length.
+    for (field, v) in [
+        ("taper_angle", -0.1),
+        ("taper_angle", std::f64::consts::FRAC_PI_2),
+        ("taper_angle", 1e300),
+        ("neck_diameter", -1.0),
+        ("neck_diameter", 1e300),
+    ] {
+        let mut t = end_mill("d", 4);
+        t[field] = json!(v);
+        assert!(s.execute("cam.tools.add", &json!({"tools": [t]})).is_err(), "{field} {v} was accepted");
+    }
     assert_eq!(s.doc.manufacture, before);
+    // A set helix is a positive length and cuts a hole wider than the tool (10 mm here).
+    let helix = |d: f64| {
+        let mut p = passes();
+        p["ramp_angle"] = json!(0.05);
+        p["helix_diameter"] = json!(d);
+        json!({"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part/face-1"], "passes": p})
+    };
+    for d in [-1.0, 0.0, 1e300, 10.0, 8.0] {
+        assert!(s.execute("cam.operation.create", &json!({"setup": setup, "tool": "em10", "kind": helix(d)})).is_err(), "helix {d} was accepted");
+    }
+    assert_eq!(s.doc.manufacture, before);
+    let op =
+        run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": helix(16.0)}))["operation"].as_str().unwrap().to_string();
+    let made = s.doc.manufacture.clone();
+    assert!(s.execute("cam.operation.update", &json!({"operation": op, "kind": helix(9.0)})).is_err());
+    assert_eq!(s.doc.manufacture, made);
 }
 
 #[test]

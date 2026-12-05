@@ -226,5 +226,6 @@ pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
         coolant: op.coolant,
         work_plane,
         moves: engrave(e, op.cutting_feed, op.plunge_feed)?,
+        findings: vec![],
     })
 }
