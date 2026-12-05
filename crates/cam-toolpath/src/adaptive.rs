@@ -133,18 +133,19 @@ pub fn plan<K: Regions>(
     helix: Option<f64>,
     stop: Stop,
 ) -> Result<Plan, ToolpathError> {
-    plan_with(kernel, regions, cutter, radial_stock, ae, helix, FrontStyle::Rounded, stop)
+    plan_with(kernel, regions, cutter, radial_stock, ae, helix, FrontStyle::default(), stop)
 }
 
-/// How the fronts meet the walls. `Rounded` (the default) keeps the engagement there within the
-/// limit; `Sharp` is the fronts before the rounded-fronts plan: each front the last grown by the
-/// width, meeting a wall at a sharp turn (shorter path, engagement up to the limit plus that
-/// turn, reported as findings).
+/// How the fronts meet the walls. `Sharp` (the default, George's pick 2026-12-05: the fast path,
+/// with the engagement fixed only where it needs to be, which is the next plan): each front the
+/// last grown by the width, meeting a wall at a sharp turn, the engagement there up to the limit
+/// plus that turn, reported as findings. `Rounded` keeps the engagement at the walls within the
+/// limit everywhere, at 55 to 155% more path on the reference pockets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrontStyle {
     #[default]
-    Rounded,
     Sharp,
+    Rounded,
 }
 
 /// [`plan`] with the fronts' style chosen.
@@ -898,7 +899,7 @@ pub fn adaptive<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    adaptive_with(kernel, regions, cutter, passes, ae, feeds, FrontStyle::Rounded, stop)
+    adaptive_with(kernel, regions, cutter, passes, ae, feeds, FrontStyle::default(), stop)
 }
 
 /// [`adaptive`] with the fronts' style chosen ([`FrontStyle`]).
