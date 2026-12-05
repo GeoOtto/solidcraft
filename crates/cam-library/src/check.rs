@@ -195,8 +195,12 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     c.length("body_length", tool.body_length);
     c.length("overall_length", tool.overall_length);
     c.length("shaft_diameter", tool.shaft_diameter);
-    if let Some(neck) = tool.neck_diameter {
-        c.positive("neck_diameter", neck);
+    if let Some(neck) = tool.neck_diameter
+        && c.positive("neck_diameter", neck)
+        && diameter_ok
+        && neck > tool.diameter + LENGTH_TOLERANCE
+    {
+        c.warning("neck_diameter", "is larger than the cutting diameter");
     }
     match tool.taper_angle {
         Some(angle) if !(angle.is_finite() && (0.0..FRAC_PI_2).contains(&angle)) => {

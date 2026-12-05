@@ -123,6 +123,9 @@ fn a_neck_and_a_taper_must_be_possible() {
     t.neck_diameter = Some(6.0);
     t.taper_angle = Some(3f64.to_radians());
     assert_eq!(check_tool(0, &t), vec![]);
+    t.neck_diameter = Some(12.0);
+    assert_eq!(fields(&t, Severity::Warning), vec!["neck_diameter"]);
+    t.neck_diameter = None;
     t.kind = ToolKind::TaperedMill;
     t.taper_angle = None;
     assert_eq!(fields(&t, Severity::Warning), vec!["taper_angle"]);

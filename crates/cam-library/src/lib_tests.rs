@@ -83,6 +83,9 @@ fn inch_tools_are_stored_in_millimetres_and_radians() {
 fn a_neck_and_a_taper_are_kept() {
     let lib = read_ok(METRIC).library;
     assert_eq!(tool(&lib, "mm-011").neck_diameter, Some(3.5));
+    let dovetail = tool(&lib, "mm-013");
+    assert_eq!(dovetail.tip_angle, None);
+    assert!((dovetail.taper_angle.unwrap_or(0.0) - 30f64.to_radians()).abs() < 1e-9);
     assert!((tool(&lib, "mm-012").taper_angle.unwrap_or(0.0) - 3f64.to_radians()).abs() < 1e-9);
 }
 
