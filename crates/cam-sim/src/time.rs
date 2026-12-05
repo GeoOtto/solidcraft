@@ -1,6 +1,8 @@
 //! Cycle-time estimate: feed moves at their feed (arcs and helices by their true length), rapids
 //! with every linear axis at the machine's rapid rate independently (the slowest axis sets the
-//! time), canned cycles as the control runs them. Acceleration, tool changes and rotary-axis
+//! time), canned cycles as the control runs them. A 3+2 toolpath is timed in its work plane, where
+//! its moves are given: with the table tilted so the plane faces the spindle, those are the
+//! directions the linear axes move in. Acceleration, tool changes and rotary-axis
 //! rapids are not counted.
 
 use serde::{Deserialize, Serialize};
