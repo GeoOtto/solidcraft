@@ -1,0 +1,50 @@
+{
+  "en": {
+    "cmd.cam.operation.generate": "Generate Toolpath",
+    "cmd.cam.toolpath": "Toolpath",
+    "cmd.cam.geometry.measure": "Measure Machining Geometry",
+    "help.cam.operation.generate": "Makes the toolpaths of an operation, or of every operation in a setup, from the faces, edges and holes it names. Toolpaths show in the view: rapids dashed, cutting moves solid."
+  },
+  "ar": {
+    "cmd.cam.operation.generate": "توليد مسار الأداة",
+    "cmd.cam.toolpath": "مسار الأداة",
+    "cmd.cam.geometry.measure": "قياس هندسة التشغيل",
+    "help.cam.operation.generate": "ينشئ مسارات الأداة لعملية، أو لكل عمليات الإعداد، من الوجوه والحواف والثقوب التي تسميها. تظهر المسارات في العرض: الحركات السريعة متقطعة وحركات القطع متصلة."
+  },
+  "de": {
+    "cmd.cam.operation.generate": "Werkzeugweg erzeugen",
+    "cmd.cam.toolpath": "Werkzeugweg",
+    "cmd.cam.geometry.measure": "Bearbeitungsgeometrie messen",
+    "help.cam.operation.generate": "Erzeugt die Werkzeugwege einer Operation oder aller Operationen einer Aufspannung aus den Flächen, Kanten und Bohrungen, die sie nennt. Die Wege erscheinen in der Ansicht: Eilgänge gestrichelt, Schnittbewegungen durchgezogen."
+  },
+  "he": {
+    "cmd.cam.operation.generate": "יצירת מסלול כלי",
+    "cmd.cam.toolpath": "מסלול כלי",
+    "cmd.cam.geometry.measure": "מדידת גאומטריית עיבוד",
+    "help.cam.operation.generate": "יוצר את מסלולי הכלי של פעולה, או של כל הפעולות בהעמדה, מהפאות, הקצוות והחורים שהיא מציינת. המסלולים מוצגים בתצוגה: תנועות מהירות מקווקוות ותנועות חיתוך רציפות."
+  },
+  "ja": {
+    "cmd.cam.operation.generate": "ツールパスを生成",
+    "cmd.cam.toolpath": "ツールパス",
+    "cmd.cam.geometry.measure": "加工形状を測定",
+    "help.cam.operation.generate": "操作、またはセットアップ内のすべての操作のツールパスを、指定した面・エッジ・穴から作成します。ツールパスはビューに表示されます: 早送りは破線、切削は実線です。"
+  },
+  "ko": {
+    "cmd.cam.operation.generate": "공구 경로 생성",
+    "cmd.cam.toolpath": "공구 경로",
+    "cmd.cam.geometry.measure": "가공 형상 측정",
+    "help.cam.operation.generate": "작업 또는 셋업의 모든 작업에 대한 공구 경로를 지정한 면, 모서리, 구멍으로 만듭니다. 공구 경로는 뷰에 표시됩니다: 급속 이송은 점선, 절삭 이동은 실선입니다."
+  },
+  "vi": {
+    "cmd.cam.operation.generate": "Tạo đường chạy dao",
+    "cmd.cam.toolpath": "Đường chạy dao",
+    "cmd.cam.geometry.measure": "Đo hình học gia công",
+    "help.cam.operation.generate": "Tạo đường chạy dao của một nguyên công, hoặc của mọi nguyên công trong một lần gá, từ các mặt, cạnh và lỗ mà nó chỉ định. Đường chạy dao hiện trong khung nhìn: chạy nhanh là nét đứt, cắt là nét liền."
+  },
+  "zh": {
+    "cmd.cam.operation.generate": "生成刀具路径",
+    "cmd.cam.toolpath": "刀具路径",
+    "cmd.cam.geometry.measure": "测量加工几何",
+    "help.cam.operation.generate": "根据操作指定的面、边和孔，生成该操作或某个设置中所有操作的刀具路径。刀具路径显示在视图中：快速移动为虚线，切削移动为实线。"
+  }
+}

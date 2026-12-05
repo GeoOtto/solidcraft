@@ -1,0 +1,297 @@
+//! Toolpath commands: geometry read from the design's exact faces, the session's toolpaths kept
+//! until what they depend on changes, figures worked out by hand.
+
+use std::f64::consts::PI;
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Toolpath};
+use solidcraft_kernel::FaceSurface;
+
+use super::*;
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, &params) {
+        Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// A 10 mm flat end mill, in the CAM model's JSON.
+fn end_mill(id: &str) -> Value {
+    json!({
+        "id": id, "number": 1, "length_offset": 1, "diameter_offset": 1,
+        "kind": "flat_end_mill", "description": "10 mm 3 flute", "vendor": null, "product_id": null,
+        "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+        "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": []
+    })
+}
+
+fn passes(top: f64, bottom: f64) -> Value {
+    json!({"top": top, "bottom": bottom, "stepdown": 2.5, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+           "axial_stock_to_leave": 0.0, "clearance_height": top + 15.0, "retract_height": top + 5.0, "ramp_angle": null, "lead_radius": 0.0})
+}
+
+/// A 60 x 40 x 20 plate from the origin up, with a 20 x 20 pocket 5 deep at (10..30, 10..30) and
+/// a 6 mm hole 10 deep at (45, 20). One setup with stock 1 mm above it, and one end mill.
+fn plate() -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 5, "corner": [10, 10, 15], "operation": "cut", "targets": ["Part"]}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 3, "height": 10, "base": [45, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    (s, setup)
+}
+
+/// The name of the face of Part that `pick` chooses by its exact surface.
+fn face_named(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let i = (0..names.len()).find(|i| solidcraft_kernel::face_surface(&b.body, *i).is_some_and(|f| pick(&f))).expect("face");
+    format_geometry_ref("Part", &names[i])
+}
+
+fn floor_face(s: &Session) -> String {
+    face_named(s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 15.0).abs() < 1e-9))
+}
+
+fn hole_face(s: &Session) -> String {
+    face_named(s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 3.0).abs() < 1e-9))
+}
+
+/// The edge along the plate's front bottom (y = 0, z = 0).
+fn front_bottom_edge(s: &Session) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| p.z.abs() < 1e-9 && p.y.abs() < 1e-9)).expect("edge");
+    format_geometry_ref("Part", &names[i])
+}
+
+fn add_op(s: &mut Session, setup: &str, kind: Value) -> String {
+    run(
+        s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn moves_of(s: &mut Session, op: &str) -> Vec<Move> {
+    let t = run(s, "cam.toolpath", json!({"operation": op}));
+    serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap()
+}
+
+#[test]
+fn references_split_at_the_last_double_colon() {
+    assert_eq!(parse_geometry_ref("Part::F5:top"), (Some("Part"), "F5:top"));
+    assert_eq!(parse_geometry_ref("A::B::F5:top"), (Some("A::B"), "F5:top"));
+    assert_eq!(parse_geometry_ref("F5:top"), (None, "F5:top"));
+    let r = format_geometry_ref("A::B", "F1|F2");
+    assert_eq!(parse_geometry_ref(&r), (Some("A::B"), "F1|F2"));
+}
+
+#[test]
+fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_changes() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["reused"], json!(false));
+    let stats = &g["generated"][0]["stats"];
+    assert!((stats["z_min"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{stats}");
+    assert!(stats["cutting_length"].as_f64().unwrap() > 0.0);
+    // The 10 mm tool's centre stays 5 mm inside the 20 x 20 floor (10..30): 15..25 in X and Y,
+    // wherever it is below the top.
+    for m in moves_of(&mut s, &op) {
+        if m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }) {
+            assert!((15.0 - 1e-6..=25.0 + 1e-6).contains(&m.to[0]) && (15.0 - 1e-6..=25.0 + 1e-6).contains(&m.to[1]), "{m:?}");
+        }
+    }
+    // Asked again with nothing changed: the same toolpath, not made again.
+    let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(again["generated"][0]["reused"], json!(true));
+    // An unrelated change to the design leaves the body's shape, so the toolpath stays.
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"], json!(true));
+    // Changing the operation makes its toolpath out of date until it is generated again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": op})).contains("generate it first"));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"], json!(false));
+    // Undo brings back the toolpath made before the edit.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"], json!(true));
+}
+
+#[test]
+fn a_drill_reads_the_hole_top_and_depth_from_its_wall() {
+    let (mut s, setup) = plate();
+    let hole = hole_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "peck", "peck": 2.0}}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let cycles: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
+    assert_eq!(cycles.len(), 1);
+    let MoveKind::Cycle { depth, retract, .. } = cycles[0].kind else { unreachable!() };
+    assert!(
+        (cycles[0].to[0] - 45.0).abs() < 1e-9 && (cycles[0].to[1] - 20.0).abs() < 1e-9 && (cycles[0].to[2] - 20.0).abs() < 1e-9,
+        "{:?}",
+        cycles[0]
+    );
+    assert!((depth - 10.0).abs() < 1e-9, "{depth}");
+    assert!(retract > 20.0);
+    let stats = &run(&mut s, "cam.toolpath", json!({"operation": op, "moves": false}))["stats"];
+    assert_eq!(stats["holes"], json!(1));
+    assert!((stats["z_min"].as_f64().unwrap() - 10.0).abs() < 1e-9, "{stats}");
+}
+
+#[test]
+fn an_outside_contour_follows_the_loop_of_a_picked_edge_a_radius_away() {
+    let (mut s, setup) = plate();
+    let edge = front_bottom_edge(&s);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"}),
+    );
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let mut at_bottom = 0;
+    for m in moves_of(&mut s, &op) {
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2].abs() < 1e-9 {
+            // Distance outside the 60 x 40 rectangle: the tool radius.
+            let dx = (-m.to[0]).max(m.to[0] - 60.0).max(0.0);
+            let dy = (-m.to[1]).max(m.to[1] - 40.0).max(0.0);
+            assert!(((dx * dx + dy * dy).sqrt() - 5.0).abs() < 1e-6, "{m:?}");
+            at_bottom += 1;
+        }
+    }
+    assert!(at_bottom >= 4, "{at_bottom}");
+}
+
+#[test]
+fn measure_gives_heights_in_the_setup_wcs() {
+    let (mut s, setup) = plate();
+    let (floor, hole, edge) = (floor_face(&s), hole_face(&s), front_bottom_edge(&s));
+    // A bare name is found on the setup's part bodies.
+    let bare = parse_geometry_ref(&floor).1.to_string();
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": [floor, hole, edge, bare]}));
+    let items = m["items"].as_array().unwrap();
+    let z = |i: usize, k: &str| items[i][k].as_f64().unwrap();
+    assert_eq!(items[0]["kind"], "plane");
+    assert!((z(0, "z_min") - 15.0).abs() < 1e-9 && (z(0, "z_max") - 15.0).abs() < 1e-9);
+    assert_eq!(items[1]["kind"], "cylinder");
+    assert!((z(1, "z_min") - 10.0).abs() < 1e-9 && (z(1, "z_max") - 20.0).abs() < 1e-9);
+    assert!((items[1]["diameter"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+    assert_eq!(items[2]["kind"], "edge");
+    assert!(z(2, "z_min").abs() < 1e-9 && z(2, "z_max").abs() < 1e-9);
+    assert_eq!(items[3]["kind"], "plane");
+    assert!((m["part_top"].as_f64().unwrap() - 20.0).abs() < 1e-9);
+    assert!((m["stock_top"].as_f64().unwrap() - 21.0).abs() < 1e-9);
+    assert!(m["stock_bottom"].as_f64().unwrap().abs() < 1e-9);
+    assert!(refused(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": ["Part::no such face"]})).contains("no such face"));
+    assert!(refused(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": ["Nobody::F1"]})).contains("Nobody"));
+}
+
+#[test]
+fn failures_name_the_operation_and_a_setup_reports_each() {
+    let (mut s, setup) = plate();
+    let hole = hole_face(&s);
+    // A pocket on a hole wall is not a floor.
+    let bad = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [hole], "passes": passes(20.0, 15.0)}));
+    let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": bad})).contains("not a flat face"));
+    let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(g["failed"][0]["operation"], json!(bad));
+    assert_eq!(g["generated"][0]["operation"], json!(face));
+    assert!(refused(&mut s, "cam.operation.generate", json!({})).contains("exactly one"));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face, "setup": setup})).contains("exactly one"));
+    // The post and simulation get the first failure by name.
+    let e = setup_toolpaths(&mut s, &setup).unwrap_err().to_string();
+    assert!(e.contains("Pocket") || e.contains("not a flat face"), "{e}");
+    // Suppressing it leaves the setup's toolpaths, in order.
+    run(&mut s, "cam.operation.update", json!({"operation": bad, "suppressed": true}));
+    let all = setup_toolpaths(&mut s, &setup).unwrap();
+    assert_eq!(all.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), vec![face.clone()]);
+    let shown = shown_toolpaths(&s);
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].paths.iter().any(|p| p.rapid) && shown[0].paths.iter().any(|p| !p.rapid));
+}
+
+fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
+    Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
+}
+
+#[test]
+fn arc_and_helix_lengths_and_feed_time_are_worked_out_exactly() {
+    let arc = |ccw| MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw };
+    let t = Toolpath {
+        operation: "op".into(),
+        tool: "T1".into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves: vec![
+            mv(MoveKind::Rapid, [5.0, 0.0, 10.0]),
+            mv(MoveKind::Rapid, [5.0, 0.0, 0.0]),
+            // A whole turn of radius 5: 10π.
+            mv(arc(true), [5.0, 0.0, 0.0]),
+            // A quarter turn clockwise from (5, 0) to (0, -5): 2.5π.
+            mv(arc(false), [0.0, -5.0, 0.0]),
+            // A helix: a half turn counter-clockwise from (0, -5) to (0, 5) dropping 3.
+            mv(arc(true), [0.0, 5.0, -3.0]),
+        ],
+    };
+    let st = stats_of(&t);
+    let helix = ((5.0 * PI).powi(2) + 9.0).sqrt();
+    assert!((st.rapid_length - 10.0).abs() < 1e-12);
+    assert!((st.cutting_length - (10.0 * PI + 2.5 * PI + helix)).abs() < 1e-9, "{st:?}");
+    assert!((st.feed_time_s - st.cutting_length / 600.0 * 60.0).abs() < 1e-9);
+    assert_eq!((st.z_min, st.z_max), (-3.0, 10.0));
+    // Drawn: the rapids dashed, then one polyline at feed ending exactly where the helix ends.
+    let wcs = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let paths = display_paths(&wcs, &t);
+    assert!(paths[0].rapid);
+    let cut = paths.iter().find(|p| !p.rapid).unwrap();
+    let end = cut.points.last().unwrap();
+    assert_eq!((end.x, end.y, end.z), (0.0, 5.0, -3.0));
+    // Every drawn point of the first turn is 5 from the centre.
+    assert!(cut.points.iter().take(20).all(|p| ((p.x * p.x + p.y * p.y).sqrt() - 5.0).abs() < 1e-9));
+}
+
+#[test]
+fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
+    // WCS at (100, 0, 0) turned a quarter turn about Z: its X is the design's Y.
+    let wcs = Frame::new([100.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let t = Toolpath {
+        operation: "op".into(),
+        tool: "T1".into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves: vec![mv(MoveKind::Rapid, [0.0, 0.0, 5.0]), mv(MoveKind::Linear, [10.0, 0.0, 5.0])],
+    };
+    let paths = display_paths(&wcs, &t);
+    assert_eq!(paths.len(), 1);
+    let p = &paths[0].points;
+    assert_eq!((p[1].x, p[1].y, p[1].z), (100.0, 10.0, 5.0));
+}

@@ -1,0 +1,114 @@
+//! Generated toolpaths drawn over the model, in the viewport's overlay pass (no camera of its
+//! own: [`Proj`] is the one `navigation::handle` drives). Rapids are dashed, moves at feed solid;
+//! the operation picked in the Manufacture window is drawn in the selection colour and the others
+//! dimmed. The engine gives the paths already placed in the design (`shown_toolpaths`): nothing
+//! here measures or decides geometry.
+
+use egui::{Color32, Pos2, Stroke};
+
+use crate::SolveApp;
+use crate::viewport::Proj;
+use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, shown_toolpaths};
+use solidcraft_theme::Tokens;
+
+/// Points drawn for all toolpaths in one frame at most; past it the rest waits for a closer look.
+const MAX_POINTS_PER_FRAME: usize = 400_000;
+
+fn picked_id() -> egui::Id {
+    egui::Id::new("manufacture_toolpath_view.picked")
+}
+
+fn hidden_id() -> egui::Id {
+    egui::Id::new("manufacture_toolpath_view.hidden")
+}
+
+/// The operation to draw highlighted (the Manufacture window's pick), or none.
+pub(crate) fn set_picked(ctx: &egui::Context, operation: Option<String>) {
+    ctx.data_mut(|d| match operation {
+        Some(op) => d.insert_temp(picked_id(), op),
+        None => d.remove::<String>(picked_id()),
+    });
+}
+
+pub(crate) fn picked(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|d| d.get_temp::<String>(picked_id()))
+}
+
+/// Shows or hides every toolpath (shown by default).
+pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
+    ctx.data_mut(|d| d.insert_temp(hidden_id(), !shown));
+}
+
+pub(crate) fn shown(ctx: &egui::Context) -> bool {
+    !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
+}
+
+/// The colours and widths an operation's moves are drawn with.
+struct Look {
+    cut: Stroke,
+    rapid: Stroke,
+}
+
+fn look(t: &Tokens, picked: Option<&str>, operation: &str) -> Look {
+    match picked {
+        Some(p) if p == operation => Look { cut: Stroke::new(2.0, t.sel_edge), rapid: Stroke::new(1.5, t.sel_edge) },
+        Some(_) => Look { cut: Stroke::new(1.0, faded(t.accent)), rapid: Stroke::new(1.0, faded(t.warning)) },
+        None => Look { cut: Stroke::new(1.5, t.accent), rapid: Stroke::new(1.0, t.warning) },
+    }
+}
+
+fn faded(c: Color32) -> Color32 {
+    c.gamma_multiply(0.35)
+}
+
+/// Draws the current toolpaths of the open design.
+pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
+    if !shown(painter.ctx()) {
+        return;
+    }
+    let toolpaths = shown_toolpaths(&app.session);
+    if toolpaths.is_empty() {
+        return;
+    }
+    let t = Tokens::get();
+    let picked = picked(painter.ctx());
+    let mut budget = MAX_POINTS_PER_FRAME;
+    // The picked operation last, so it is drawn on top of the others.
+    let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
+    for tp in rest.into_iter().chain(on_top) {
+        let look = look(&t, picked.as_deref(), &tp.operation);
+        for path in tp.paths.iter() {
+            if budget < path.points.len() {
+                return;
+            }
+            budget -= path.points.len();
+            draw(painter, proj, path, &look);
+        }
+    }
+}
+
+fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, look: &Look) {
+    // A point behind the eye breaks the line there.
+    let mut run: Vec<Pos2> = Vec::with_capacity(path.points.len());
+    let mut flush = |run: &mut Vec<Pos2>| {
+        if run.len() >= 2 {
+            if path.rapid {
+                painter.extend(egui::Shape::dashed_line(run, look.rapid, 6.0, 4.0));
+            } else {
+                painter.add(egui::Shape::line(std::mem::take(run), look.cut));
+            }
+        }
+        run.clear();
+    };
+    for p in &path.points {
+        match proj.to_screen(*p) {
+            Some(s) => run.push(s),
+            None => flush(&mut run),
+        }
+    }
+    flush(&mut run);
+}
+
+#[cfg(test)]
+#[path = "manufacture_toolpath_view_tests.rs"]
+mod tests;
