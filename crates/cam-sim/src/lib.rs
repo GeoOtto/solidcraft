@@ -14,6 +14,9 @@
 //!   [`Prism`], [`HalfSpace`], [`Union`], [`Difference`]) serve tests and simple fixtures.
 //! - **Travel**: every pose turned into machine joints through [`MachineKinematics`] and checked
 //!   against the [`Machine`](solidcraft_cam_model::Machine)'s axis limits ([`check_travel`]).
+//! - **In-process stock**: every setup simulated in order, the stock kept before and after each
+//!   operation and carried into later setups (flips, 3+2), with a display mesh and a view a
+//!   toolpath strategy reads to machine only what is left ([`process`]).
 //! - **Cycle time** from the moves' lengths, feeds and the machine's rapid rate ([`cycle_time`]).
 //!
 //! Conventions are the model's: millimetres, radians, mm/min, Z up, tool axis from tip to shank,
@@ -30,6 +33,7 @@ pub mod cutter;
 pub mod kinematics;
 pub mod motion;
 pub mod obstacle;
+pub mod process;
 pub mod sim;
 pub mod stock;
 pub mod time;
@@ -41,8 +45,9 @@ pub use cutter::{Cutter, Piece, ToolPart};
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{Pose, poses};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, HalfSpace, Obstacle, ObstacleError, Prism, Union};
+pub use process::{InProcessStock, OperationRun, OperationStock, ProcessOptions, ProcessStock, SetupRun, SetupStock, StockView};
 pub use sim::{EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, simulate};
-pub use stock::DexelStock;
+pub use stock::{DexelStock, StockMesh};
 pub use time::{CycleTime, cycle_time};
 
 /// Why a simulation was refused. Every variant says what to fix.
