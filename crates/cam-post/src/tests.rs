@@ -4,7 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use solidcraft_cam_model::{Axis, AxisKind, Coolant, DrillCycle, Machine, Move, MoveKind, RotaryLimits, Setup, Stock, Tool, ToolKind, Toolpath, Wcs};
+use solidcraft_cam_model::{
+    Axis, AxisKind, Compensation, Coolant, DrillCycle, Machine, Move, MoveKind, Operation, OperationKind, Passes, RotaryLimits, Setup, Stock,
+    Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+};
 
 use crate::format::{comment_text, num};
 use crate::{PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Smoothing, Units, post};
@@ -13,7 +16,7 @@ const IN: f64 = 25.4;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn axis(address: char, kind: AxisKind, direction: [f64; 3]) -> Axis {
-    Axis { address, kind, direction, pivot: [0.0; 3], limits: RotaryLimits { min: None, max: None } }
+    Axis { address, kind, direction, pivot: [0.0; 3], limits: RotaryLimits { min: None, max: None }, model: None }
 }
 
 fn vf2() -> Machine {
@@ -34,6 +37,7 @@ fn vf2() -> Machine {
         tcpc: false,
         dynamic_work_offset: false,
         models: vec![],
+        pivot_measured: false,
     }
 }
 
@@ -91,6 +95,7 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         shaft_diameter: diameter,
         flutes: 3,
         thread_pitch: None,
+        manual_tool_change: false,
         material: None,
         coolant: Coolant::Flood,
         holder: None,
@@ -105,7 +110,18 @@ fn tools() -> Vec<Tool> {
     vec![tool("em", 1, ToolKind::FlatEndMill, 0.5 * IN, "1/2 FLAT EM"), tool("drill", 2, ToolKind::Drill, 0.201 * IN, "#7 DRILL"), tap]
 }
 
+/// A test's work offset: 54 to 59 (and any other small number, to test a refusal) as G54-G59,
+/// 1541 and up as extended P1 and up.
+fn offset_of(n: u32) -> WorkOffset {
+    if n > 1540 {
+        WorkOffset::Extended { p: u8::try_from(n - 1540).unwrap_or(u8::MAX) }
+    } else {
+        WorkOffset::Standard { number: u8::try_from(n).unwrap_or(u8::MAX) }
+    }
+}
+
 fn setup(offset: u32) -> Setup {
+    let offset = offset_of(offset);
     Setup {
         id: "s1".into(),
         name: "Top".into(),
@@ -150,14 +166,23 @@ fn run_with(
     options: PostOptions,
     kin: Option<&dyn RotaryKinematics>,
 ) -> Result<String, PostError> {
-    let s = setup(offset);
-    let t = tools();
+    run_setup(machine, &setup(offset), &tools(), paths, options, kin)
+}
+
+fn run_setup(
+    machine: &Machine,
+    s: &Setup,
+    t: &[Tool],
+    paths: &[Toolpath],
+    options: PostOptions,
+    kin: Option<&dyn RotaryKinematics>,
+) -> Result<String, PostError> {
     post(&PostJob {
         program_number: 1001,
         comment: "Test (part)".into(),
         machine,
-        tools: &t,
-        setups: vec![PostSetup { setup: &s, toolpaths: paths }],
+        tools: t,
+        setups: vec![PostSetup { setup: s, toolpaths: paths }],
         kinematics: kin,
         options,
     })
@@ -412,7 +437,10 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
     let mut no_dwo = umc();
     no_dwo.dynamic_work_offset = false;
     assert!(err(&no_dwo, side, Some(&TestTable)).contains("dynamic work offset"));
-    assert_eq!(run_with(&vf2(), 60, &[path("A", "em", 5000.0, ok())], PostOptions::default(), None), Err(PostError::WorkOffset(60)));
+    assert_eq!(
+        run_with(&vf2(), 60, &[path("A", "em", 5000.0, ok())], PostOptions::default(), None),
+        Err(PostError::WorkOffset("Standard { number: 60 }".into()))
+    );
     let mut other = vf2();
     other.post = "fanuc".into();
     assert!(matches!(run_with(&other, 54, &[], PostOptions::default(), None), Err(PostError::UnknownPost(_))));
@@ -521,4 +549,70 @@ fn the_real_umc_750_kinematics_turn_a_side_face_to_b90() {
         Err(e) => panic!("post failed: {e}"),
     };
     assert_block(&text, &["G00 G90 G54 B90. C0.", "G254", "X0.5 Y0. S3000 M03", "G43 H2 Z1.1 M08", "G98 G81 X0.5 Y0. Z0.75 R1.1 F5."]);
+}
+
+fn operation(id: &str, compensation: Compensation) -> Operation {
+    let passes = Passes {
+        top: 0.0,
+        bottom: -2.54,
+        stepdown: 1.0,
+        stepover: 5.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: 25.4,
+        retract_height: 2.54,
+        ramp_angle: None,
+        lead_radius: 0.0,
+    };
+    Operation {
+        id: id.into(),
+        name: format!("{id} name"),
+        tool: "em".into(),
+        preset: None,
+        spindle_rpm: 5000.0,
+        cutting_feed: 500.0,
+        plunge_feed: 250.0,
+        coolant: Coolant::Flood,
+        compensation,
+        kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
+        suppressed: false,
+    }
+}
+
+#[test]
+fn compensation_at_the_control_is_refused_and_computer_is_posted() {
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    for comp in [Compensation::Control, Compensation::Wear, Compensation::InverseWear] {
+        let mut s = setup(54);
+        s.operations = vec![operation("Contour", comp)];
+        let r = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None);
+        assert!(matches!(&r, Err(PostError::Compensation(name, _)) if name == "Contour name"), "{comp:?}: {r:?}");
+    }
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", Compensation::Computer)];
+    let text = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("G01 X1. F10.") && !text.contains("G41") && !text.contains("G42"), "{text}");
+}
+
+#[test]
+fn a_hand_loaded_tool_stops_the_program_and_is_never_staged() {
+    let mut t = tools();
+    if let Some(drill) = t.iter_mut().find(|t| t.id == "drill") {
+        drill.manual_tool_change = true;
+    }
+    let paths = [
+        path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]),
+        path("Drill", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]),
+    ];
+    let text = run_setup(&vf2(), &setup(54), &t, &paths, PostOptions::default(), None).unwrap_or_default();
+    assert_block(&text, &["T1 M06", "(1/2 FLAT EM)", "(FACE)"]);
+    assert_block(&text, &["G00 G53 Z0.", "(LOAD T2 BY HAND - #7 DRILL)", "M00", "T2 M06"]);
+}
+
+#[test]
+fn an_extended_work_offset_posts_g154_p() {
+    let text =
+        run_with(&vf2(), 1540 + 42, &[path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0))])], PostOptions::default(), None).unwrap_or_default();
+    assert_block(&text, &["G00 G90 G154 P42 X0. Y0. S5000 M03"]);
+    assert!(matches!(run_with(&vf2(), 1540 + 100, &[], PostOptions::default(), None), Err(PostError::WorkOffset(_))));
 }

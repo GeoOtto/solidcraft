@@ -116,8 +116,12 @@ pub enum PostError {
     ProgramNumber(u32),
     #[error("toolpath `{operation}` uses tool `{tool}`, which is not in the document's tools")]
     MissingTool { operation: String, tool: String },
-    #[error("work offset {0} has no Haas code: use 54 to 59, 110 to 129, or 1541 to 15499 for G154 P1 to P99")]
-    WorkOffset(u32),
+    #[error("work offset {0} does not exist on the control: use G54 to G59, or extended P1 to P99 (G154)")]
+    WorkOffset(String),
+    #[error(
+        "operation `{0}` asks for cutter compensation `{1}` at the control (G41/G42); its toolpath is already offset by the computer, so posting it would cut a whole tool radius too much. Set it to Computer."
+    )]
+    Compensation(String, String),
     #[error("toolpath `{0}`: {1}")]
     Toolpath(String, String),
     #[error("toolpath `{0}` tilts the tool, and no rotary kinematics was given for machine `{1}`")]

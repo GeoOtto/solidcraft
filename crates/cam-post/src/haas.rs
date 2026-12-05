@@ -29,7 +29,7 @@
 //! - Contour smoothing `G187 P<level>` per section when [`PostOptions::smoothing`] is set.
 
 use cad_values::Vec3;
-use solidcraft_cam_model::{AxisKind, Coolant, DrillCycle, Machine, Move, MoveKind, Tool, Toolpath};
+use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
 use solidcraft_math::Vec3Geom;
 
 use crate::arc::Arc;
@@ -260,6 +260,13 @@ impl<'a> Haas<'a> {
             work_offset(s.setup.wcs.offset)?;
             for tp in s.toolpaths {
                 order.push(find_tool(job.tools, tp)?);
+                // Every toolpath is offset by the computer until its strategy honours another
+                // choice (cam-plan/INTERFACES.md), so G41/G42 is never posted.
+                if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
+                    && op.compensation != Compensation::Computer
+                {
+                    return Err(PostError::Compensation(op.name.clone(), format!("{:?}", op.compensation)));
+                }
             }
         }
 
@@ -296,7 +303,8 @@ impl<'a> Haas<'a> {
             let offset = work_offset(s.setup.wcs.offset)?;
             for tp in s.toolpaths {
                 let tool = order.get(index).copied().ok_or_else(|| PostError::Toolpath(tp.operation.clone(), "no tool".into()))?;
-                let next = order.iter().skip(index + 1).map(|t| t.number).find(|n| *n != tool.number);
+                // The next tool is staged only if the changer holds it.
+                let next = order.iter().skip(index + 1).find(|t| t.number != tool.number).filter(|t| !t.manual_tool_change).map(|t| t.number);
                 index += 1;
                 self.toolpath(tp, tool, next, &offset)?;
             }
@@ -478,6 +486,11 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
+        if tool.manual_tool_change {
+            // Too big or heavy for the changer: stop so the operator can load it by hand.
+            self.w.comment(&format!("LOAD T{} BY HAND - {}", tool.number, tool.description));
+            self.w.block(&["M00"]);
+        }
         self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
         self.w.comment(&tool.description);
         if self.job.options.prestage_next_tool
@@ -784,9 +797,10 @@ impl<'a> Haas<'a> {
         let mut blocks: Vec<[bool; 3]> = Vec::new();
         if xy_moves && z_moves {
             let cur = self.lin[2].as_deref().and_then(|s| s.parse::<f64>().ok());
+            // An unknown Z follows only a G53 Z0., the highest the tool can be: across first.
             let rising = match (cur, z.parse::<f64>().ok()) {
                 (Some(c), Some(n)) => n > c,
-                _ => true,
+                _ => false,
             };
             if rising {
                 blocks.push([false, false, true]);
@@ -898,15 +912,15 @@ fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
 }
 
-/// The words that select a work offset: `G54`-`G59`, `G110`-`G129`, or `G154 P1`-`P99` written
-/// in the model as 1541 to 15499.
-fn work_offset(offset: u32) -> Result<Vec<String>, PostError> {
-    match offset {
-        54..=59 | 110..=129 => Ok(vec![format!("G{offset}")]),
-        1541..=1549 => Ok(vec!["G154".into(), format!("P{}", offset - 1540)]),
-        15410..=15499 => Ok(vec!["G154".into(), format!("P{}", offset - 15400)]),
-        _ => Err(PostError::WorkOffset(offset)),
+/// The words that select a work offset: `G54`-`G59`, or `G154 P1`-`P99` for the extended ones.
+fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
+    if !offset.is_valid() {
+        return Err(PostError::WorkOffset(format!("{offset:?}")));
     }
+    Ok(match offset {
+        WorkOffset::Standard { number } => vec![format!("G{number}")],
+        WorkOffset::Extended { p } => vec!["G154".into(), format!("P{p}")],
+    })
 }
 
 /// Haas M-codes to turn a coolant on and off.
