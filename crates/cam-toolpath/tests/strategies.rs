@@ -775,11 +775,11 @@ fn holes_are_drilled_nearest_first_with_one_cycle_each() {
         Hole { at: v(100.0, 0.0), top: 0.0, depth: 10.0 },
         Hole { at: v(10.0, 0.0), top: -5.0, depth: 8.0 },
     ];
-    let moves = drill::drill(&holes, DrillCycle::Peck { peck: 2.0 }, 15.0, 2.5).unwrap();
+    let moves = drill::drill(&holes, DrillCycle::Peck { peck: 2.0 }, 15.0, 2.5, 300.0).unwrap();
     let cycles: Vec<&Move> = moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
     assert_eq!(cycles.iter().map(|m| m.to[0]).collect::<Vec<_>>(), vec![0.0, 10.0, 100.0]);
     let MoveKind::Cycle { depth, retract, .. } = cycles[1].kind else { unreachable!() };
-    assert_eq!((depth, retract, cycles[1].to[2]), (8.0, -2.5, -5.0));
+    assert_eq!((depth, retract, cycles[1].to[2], cycles[1].feed), (8.0, -2.5, -5.0, 300.0));
     assert!(moves.iter().filter(|m| m.kind == MoveKind::Rapid).all(|m| m.to[2] == 15.0));
 }
 
@@ -798,8 +798,14 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
     for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
         assert!(m.to[2] >= 0.0 + drill::DEFAULT_CLEARANCE_ABOVE - 1e-9, "{:?}", m.to);
     }
+    // Every cycle carries the operation's plunge feed (a post refuses a cycle with none).
+    let cycles: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
+    assert_eq!(cycles.len(), 2);
+    assert!(cycles.iter().all(|m| m.feed == 300.0), "{cycles:?}");
+    let e = drill::drill(&geo.holes, DrillCycle::Drill { dwell_s: 0.0 }, 15.0, 2.5, 0.0).unwrap_err();
+    assert_eq!(e, ToolpathError::Parameter { name: "drilling feed", value: 0.0 });
     // A clearance below a hole's R plane is refused.
-    assert!(drill::drill(&geo.holes, DrillCycle::Drill { dwell_s: 0.0 }, -29.0, 2.5).is_err());
+    assert!(drill::drill(&geo.holes, DrillCycle::Drill { dwell_s: 0.0 }, -29.0, 2.5, 300.0).is_err());
 }
 
 #[test]
@@ -840,7 +846,7 @@ fn hostile_params_never_panic() {
         let _ = chamfer::chamfer_geometry(x, x, x, x);
         let _ = adaptive::adaptive(&K, &r, c, &passes(0.0, -1.0, 1.0, 1.0), x, &feeds(), Stop::NEVER);
         let _ = adaptive::adaptive(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), 0.3, &feeds(), Stop::NEVER);
-        let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x }], DrillCycle::Peck { peck: x }, x, x);
+        let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x }], DrillCycle::Peck { peck: x }, x, x, x);
     }
     let free =
         [Region2 { outer: Loop2 { segs: vec![Seg2::Cubic { p0: v(0.0, 0.0), p1: v(1.0, 1.0), p2: v(2.0, 1.0), p3: v(0.0, 0.0) }] }, holes: vec![] }];
