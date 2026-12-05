@@ -80,6 +80,11 @@ pub struct Generated {
     /// Taken from the session's toolpaths unchanged (nothing it depends on changed).
     pub reused: bool,
     pub stats: ToolpathStats,
+    /// What the strategy reported about the toolpath (places over a limit it was given, or left
+    /// uncut), each at a point in the toolpath's frame like its moves. Empty when there is
+    /// nothing to say. The toolpath is made either way.
+    #[schemars(with = "Vec<serde_json::Value>")]
+    pub findings: Vec<solidcraft_doc::manufacture::model::Finding>,
 }
 
 /// An operation whose toolpath could not be made, and why.
