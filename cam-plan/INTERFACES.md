@@ -65,3 +65,7 @@ below it, `retract` the absolute Z of the R plane. Each reader:
 ## Done means
 `cargo xtask ci` passes for what the change touches, no unwrap/expect/panic outside tests, tests in
 the crate's own area files, and the pull request says what was verified and how.
+
+## Decisions
+
+- 2026-12-05: `MoveKind::Cycle` - `to` is the hole top, `depth` a positive distance below it along the tool axis, `retract` the absolute Z of the R plane in the toolpath frame (not a distance). PR #3 already does this; PR #4 changes to it.

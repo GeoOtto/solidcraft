@@ -69,6 +69,8 @@ pub const TABLE: &[(&str, Class)] = &[
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
     ("feature-cam", Class::Layer(1)),
+    // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
+    ("cam-sheet", Class::Layer(1)),
     ("feature-cell-grid", Class::Layer(1)),
     ("feature-drawing", Class::Layer(1)),
     ("feature-fabrication", Class::Layer(1)),
