@@ -44,6 +44,53 @@ pub trait Obstacle {
     fn min_over_disc(&self, _center: Vec3, _normal: Vec3, _radius: f64) -> Option<Result<f64, ObstacleError>> {
         None
     }
+
+    /// Bounds (least, greatest) on the signed distance over the axis-aligned box `min..max`, or
+    /// `None` for the plain bounds (the distance at the box's centre, ∓ half its diagonal).
+    /// Tighter bounds let a search of the tool's surface prune where the solid is level over a
+    /// whole cell: a flat of the tool on a pocket's floor, or the side of the tool along a wall,
+    /// where every point is about 0 away and the plain bounds never prune. Every value in the box
+    /// must lie within them.
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn box_bounds(&self, _min: Vec3, _max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        None
+    }
+}
+
+/// The range of `|v − c| − h` for `v` in `lo..hi`.
+fn abs_range(lo: f64, hi: f64, c: f64, h: f64) -> (f64, f64) {
+    let near = if lo <= c && c <= hi { 0.0 } else { (lo - c).abs().min((hi - c).abs()) };
+    let far = (lo - c).abs().max((hi - c).abs());
+    (near - h, far - h)
+}
+
+/// Bounds over a box of a Z-prism's distance `box_distance([sd2, qz])`, from the ranges of `sd2`
+/// over the box's XY rectangle and of `qz` over its Z range: the distance never decreases as
+/// either does not.
+fn slab_bounds(sd2: (f64, f64), qz: (f64, f64)) -> (f64, f64) {
+    (box_distance(&[sd2.0, qz.0]), box_distance(&[sd2.1, qz.1]))
+}
+
+/// The plain bounds over a box: the distance at its centre ∓ half its diagonal.
+fn plain_bounds(o: &dyn Obstacle, min: Vec3, max: Vec3) -> Result<(f64, f64), ObstacleError> {
+    let d = o.signed_distance((min + max) / 2.0)?;
+    let r = (max - min).len() / 2.0;
+    Ok((d - r, d + r))
+}
+
+/// How far apart two boxes are (0 when they touch or overlap): no point of a solid inside the
+/// second is nearer than this to any point of the first.
+fn box_gap(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
+    let gap = |lo0: f64, hi0: f64, lo1: f64, hi1: f64| (lo1 - hi0).max(lo0 - hi1).max(0.0);
+    let (x, y, z) = (gap(a.0.x, a.1.x, b.0.x, b.1.x), gap(a.0.y, a.1.y, b.0.y, b.1.y), gap(a.0.z, a.1.z, b.0.z, b.1.z));
+    (x * x + y * y + z * z).sqrt()
+}
+
+/// A member's bounds, its own or the plain ones.
+fn member_bounds(o: &dyn Obstacle, min: Vec3, max: Vec3) -> Result<(f64, f64), ObstacleError> {
+    o.box_bounds(min, max).unwrap_or_else(|| plain_bounds(o, min, max))
 }
 
 /// The least of a Z-prism's signed distance over a horizontal disc of `radius` centred at `c`,
@@ -101,6 +148,12 @@ impl Obstacle for BoxSolid {
         let h = (self.max - self.min) / 2.0;
         Ok(box_distance(&[(p.x - c.x).abs() - h.x, (p.y - c.y).abs() - h.y, (p.z - c.z).abs() - h.z]))
     }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        let c = (self.min + self.max) / 2.0;
+        let h = (self.max - self.min) / 2.0;
+        let (x, y, z) = (abs_range(min.x, max.x, c.x, h.x), abs_range(min.y, max.y, c.y, h.y), abs_range(min.z, max.z, c.z, h.z));
+        Some(Ok((box_distance(&[x.0, y.0, z.0]), box_distance(&[x.1, y.1, z.1]))))
+    }
     fn bounds(&self) -> (Vec3, Vec3) {
         (self.min, self.max)
     }
@@ -138,6 +191,17 @@ impl Obstacle for CylinderSolid {
         let sd2 = |p: Vec2| p.dist(self.center) - self.radius;
         slab_disc(sd2, Vec2::new(center.x, center.y), radius, (center.z - zc).abs() - hz).map(Ok)
     }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
+        // The nearest and furthest of the XY rectangle from the axis.
+        let near = Vec2::new(self.center.x.clamp(min.x, max.x), self.center.y.clamp(min.y, max.y)).dist(self.center);
+        let far = Vec2::new(
+            (min.x - self.center.x).abs().max((max.x - self.center.x).abs()),
+            (min.y - self.center.y).abs().max((max.y - self.center.y).abs()),
+        )
+        .len();
+        Some(Ok(slab_bounds((near - self.radius, far - self.radius), abs_range(min.z, max.z, zc, hz))))
+    }
     fn bounds(&self) -> (Vec3, Vec3) {
         let r = self.radius;
         (Vec3::new(self.center.x - r, self.center.y - r, self.z_min), Vec3::new(self.center.x + r, self.center.y + r, self.z_max))
@@ -162,6 +226,12 @@ impl Obstacle for HalfSpace {
         // Linear: least at the rim, where the disc goes furthest against the plane's normal.
         let along = self.normal.dot(normal);
         Some(Ok((center - self.origin).dot(self.normal) - radius * (1.0 - along * along).max(0.0).sqrt()))
+    }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        let d = ((min + max) / 2.0 - self.origin).dot(self.normal);
+        let h = (max - min) / 2.0;
+        let spread = (self.normal.x * h.x).abs() + (self.normal.y * h.y).abs() + (self.normal.z * h.z).abs();
+        Some(Ok((d - spread, d + spread)))
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         self.extent
@@ -273,18 +343,30 @@ impl Obstacle for Prism {
         let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
         slab_disc(|p| self.distance_2d(p), Vec2::new(center.x, center.y), radius, (center.z - zc).abs() - hz).map(Ok)
     }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
+        let sd2 = self.distance_2d(Vec2::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0));
+        let r = (max.x - min.x).hypot(max.y - min.y) / 2.0;
+        Some(Ok(slab_bounds((sd2 - r, sd2 + r), abs_range(min.z, max.z, zc, hz))))
+    }
     fn bounds(&self) -> (Vec3, Vec3) {
         (Vec3::new(self.lo.x, self.lo.y, self.z_min), Vec3::new(self.hi.x, self.hi.y, self.z_max))
     }
 }
 
-/// Several solids as one (a part made of bodies, a vise of two jaws).
+/// Several solids as one (a part made of bodies, a vise of two jaws). Each member's
+/// [`Obstacle::bounds`] is taken as its extent, as [`crate::check_part`] takes it: a member whose
+/// box is further away than the nearest found so far is not measured.
 pub struct Union(pub Vec<Box<dyn Obstacle>>);
 
 impl Obstacle for Union {
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
         let mut d = f64::INFINITY;
         for o in &self.0 {
+            // A member whose box is no nearer than the best so far cannot lower it.
+            if box_gap((p, p), o.bounds()) >= d {
+                continue;
+            }
             d = d.min(o.signed_distance(p)?);
         }
         Ok(d)
@@ -299,6 +381,22 @@ impl Obstacle for Union {
         }
         Some(Ok(d))
     }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        // The least of the members: bounded by the least of their bounds.
+        let (mut lo, mut hi) = (f64::INFINITY, f64::INFINITY);
+        for o in &self.0 {
+            // A member whose box is no nearer than the least so far changes neither bound that
+            // is relied on (the upper bound only grows, and stays one).
+            if box_gap((min, max), o.bounds()) >= lo {
+                continue;
+            }
+            match member_bounds(o.as_ref(), min, max) {
+                Ok((l, h)) => (lo, hi) = (lo.min(l), hi.min(h)),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        Some(Ok((lo, hi)))
+    }
     fn bounds(&self) -> (Vec3, Vec3) {
         let mut it = self.0.iter().map(|o| o.bounds());
         let first = it.next().unwrap_or((Vec3::ZERO, Vec3::ZERO));
@@ -312,6 +410,18 @@ pub struct Difference(pub Box<dyn Obstacle>, pub Box<dyn Obstacle>);
 impl Obstacle for Difference {
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
         Ok(self.0.signed_distance(p)?.max(-self.1.signed_distance(p)?))
+    }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        // max(a, −b), through the members' bounds.
+        let a = match member_bounds(self.0.as_ref(), min, max) {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        };
+        let b = match member_bounds(self.1.as_ref(), min, max) {
+            Ok(b) => b,
+            Err(e) => return Some(Err(e)),
+        };
+        Some(Ok((a.0.max(-b.1), a.1.max(-b.0))))
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         self.0.bounds()
