@@ -147,11 +147,13 @@ pub struct JawSet {
     pub seat: Option<Seat>,
 }
 
-/// Where the stock sits. The frame's origin is on the fixed jaw's face at the floor of the jaws (or
-/// a dovetail's floor), its Z up out of the seat, its X along the jaw face. The stock's side lies
-/// against the fixed jaw face (the plane through the origin normal to the slide axis), and its
-/// bottom on a plane parallel to the XY plane, `jaw_height - grip` above it (parallels under the
-/// stock), or on the XY plane at full grip.
+/// Where the stock sits. The frame's origin is on the fixed jaw's face, at the floor of the jaws (or
+/// a dovetail's floor) and the middle of the jaw's width; its Z points up out of the seat, its X
+/// along the jaw face, so the slide axis is its +Y or -Y. The stock lies centred on the origin
+/// along X, its side against the fixed jaw face (the plane through the origin normal to the slide
+/// axis), and its bottom on a plane parallel to the XY plane, `jaw_height - grip` above it
+/// (parallels under the stock), or on the XY plane at full grip. A dovetail fixture grips the
+/// tenon's flanks: the fixed jaw face meets the tenon at its top, where it is `width` wide.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Seat {
     pub frame: Frame,
