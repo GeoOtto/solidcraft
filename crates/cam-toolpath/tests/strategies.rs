@@ -55,6 +55,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         retract_height: top + 5.0,
         ramp_angle: None,
         lead_radius: 0.0,
+        helix_diameter: None,
     }
 }
 
@@ -923,7 +924,9 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert!(matches!(tp.moves[1].kind, MoveKind::Section { .. }));
     let face = generate(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) }), &tool(), &Geometry::default()).unwrap();
     assert_eq!(face.moves[0].kind, MoveKind::Rapid);
-    let tp = generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0 }), &tool(), &geo).unwrap();
+    let tp =
+        generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false }), &tool(), &geo)
+            .unwrap();
     assert_eq!(tp.moves[0].kind, MoveKind::Rapid);
     let e = generate(&K, &setup(), &op(Strategy::ThreadMill { holes: vec![], internal: true, pitch: 1.5 }), &tool(), &geo).unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("thread milling"));
@@ -951,4 +954,22 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });
     with_preset.preset = Some(3);
     assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));
+}
+
+#[test]
+fn adaptive_refuses_entry_settings_it_does_not_honour_yet() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
+    let p = passes(0.0, -5.0, 5.0, 4.0);
+    let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true };
+    assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    for bad in [f64::NAN, 10.0, 4.0] {
+        let mut q = p.clone();
+        q.helix_diameter = Some(bad);
+        let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
+        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Parameter { .. })), "{bad}");
+    }
+    let mut q = p;
+    q.helix_diameter = Some(16.0);
+    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
+    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }

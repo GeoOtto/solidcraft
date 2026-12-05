@@ -688,6 +688,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         retract_height: 2.54,
         ramp_angle: None,
         lead_radius: 0.0,
+        helix_diameter: None,
     };
     Operation {
         id: id.into(),

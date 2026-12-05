@@ -41,19 +41,66 @@ pub enum OperationKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum Strategy {
-    Face { passes: Passes },
-    Contour2d { edges: Vec<String>, passes: Passes, side: Side },
-    Pocket2d { faces: Vec<String>, passes: Passes },
-    Adaptive2d { faces: Vec<String>, passes: Passes, optimal_load: f64 },
-    Slot { edges: Vec<String>, passes: Passes },
-    Chamfer2d { edges: Vec<String>, width: f64, tip_offset: f64 },
-    Drill { holes: Vec<String>, cycle: DrillCycle },
-    ThreadMill { holes: Vec<String>, internal: bool, pitch: f64 },
-    Adaptive3d { faces: Vec<String>, passes: Passes, optimal_load: f64 },
-    Parallel3d { faces: Vec<String>, stepover: f64, angle: f64 },
-    Scallop3d { faces: Vec<String>, stepover: f64 },
-    Pencil3d { faces: Vec<String> },
-    Contour3d { faces: Vec<String>, stepdown: f64 },
+    Face {
+        passes: Passes,
+    },
+    Contour2d {
+        edges: Vec<String>,
+        passes: Passes,
+        side: Side,
+    },
+    Pocket2d {
+        faces: Vec<String>,
+        passes: Passes,
+    },
+    /// `from_outside`: enter from outside the stock (the setup's `Stock`) at full depth where the
+    /// tool fits there, instead of helixing down inside the part. Decided 2026-12-05 (integrator).
+    Adaptive2d {
+        faces: Vec<String>,
+        passes: Passes,
+        optimal_load: f64,
+        #[serde(default)]
+        from_outside: bool,
+    },
+    Slot {
+        edges: Vec<String>,
+        passes: Passes,
+    },
+    Chamfer2d {
+        edges: Vec<String>,
+        width: f64,
+        tip_offset: f64,
+    },
+    Drill {
+        holes: Vec<String>,
+        cycle: DrillCycle,
+    },
+    ThreadMill {
+        holes: Vec<String>,
+        internal: bool,
+        pitch: f64,
+    },
+    Adaptive3d {
+        faces: Vec<String>,
+        passes: Passes,
+        optimal_load: f64,
+    },
+    Parallel3d {
+        faces: Vec<String>,
+        stepover: f64,
+        angle: f64,
+    },
+    Scallop3d {
+        faces: Vec<String>,
+        stepover: f64,
+    },
+    Pencil3d {
+        faces: Vec<String>,
+    },
+    Contour3d {
+        faces: Vec<String>,
+        stepdown: f64,
+    },
     Engrave(Engrave),
 }
 
@@ -123,6 +170,13 @@ pub struct Passes {
     /// Ramp angle, radians; None plunges.
     pub ramp_angle: Option<f64>,
     pub lead_radius: f64,
+    /// Diameter of the hole a helical entry cuts (mm): the tool centre's helix diameter plus the
+    /// tool diameter, so it must be finite and above the tool diameter. Read only by strategies
+    /// that enter on a helix, and only when `ramp_angle` is `Some`. `None` lets the strategy
+    /// choose, and it refuses with a reason rather than plunge when nothing fits. Decided
+    /// 2026-12-05 (integrator, with Verify Vera).
+    #[serde(default)]
+    pub helix_diameter: Option<f64>,
 }
 
 /// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is
