@@ -597,7 +597,7 @@ fn compensation_at_the_control_is_refused_and_computer_is_posted() {
 }
 
 #[test]
-fn a_hand_loaded_tool_stops_the_program_and_is_never_staged() {
+fn a_hand_loaded_tool_is_refused_until_the_shop_says_how_it_loads_one() {
     let mut t = tools();
     if let Some(drill) = t.iter_mut().find(|t| t.id == "drill") {
         drill.manual_tool_change = true;
@@ -606,9 +606,8 @@ fn a_hand_loaded_tool_stops_the_program_and_is_never_staged() {
         path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]),
         path("Drill", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]),
     ];
-    let text = run_setup(&vf2(), &setup(54), &t, &paths, PostOptions::default(), None).unwrap_or_default();
-    assert_block(&text, &["T1 M06", "(1/2 FLAT EM)", "(FACE)"]);
-    assert_block(&text, &["G00 G53 Z0.", "(LOAD T2 BY HAND - #7 DRILL)", "M00", "T2 M06"]);
+    let r = run_setup(&vf2(), &setup(54), &t, &paths, PostOptions::default(), None);
+    assert!(r.err().map(|e| e.to_string()).unwrap_or_default().contains("doesn't post hand-loaded tools yet"));
 }
 
 #[test]

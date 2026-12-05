@@ -259,7 +259,17 @@ impl<'a> Haas<'a> {
             }
             work_offset(s.setup.wcs.offset)?;
             for tp in s.toolpaths {
-                order.push(find_tool(job.tools, tp)?);
+                let tool = find_tool(job.tools, tp)?;
+                // No Haas source gives a hand-load sequence: an M00 before M06 would leave the
+                // control believing the old tool is in the spindle. Refused until the shop says
+                // how it loads such a tool.
+                if tool.manual_tool_change {
+                    return Err(PostError::Toolpath(
+                        tp.operation.clone(),
+                        format!("tool T{} is loaded by hand, and this post doesn't post hand-loaded tools yet", tool.number),
+                    ));
+                }
+                order.push(tool);
                 // Every toolpath is offset by the computer until its strategy honours another
                 // choice (cam-plan/INTERFACES.md), so G41/G42 is never posted.
                 if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
@@ -486,11 +496,6 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
-        if tool.manual_tool_change {
-            // Too big or heavy for the changer: stop so the operator can load it by hand.
-            self.w.comment(&format!("LOAD T{} BY HAND - {}", tool.number, tool.description));
-            self.w.block(&["M00"]);
-        }
         self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
         self.w.comment(&tool.description);
         if self.job.options.prestage_next_tool
