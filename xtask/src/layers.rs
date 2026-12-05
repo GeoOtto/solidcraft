@@ -62,7 +62,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("profile", Class::Standalone),
     // a saved design's picture and summary for file browsers, read without the kernel (no workspace dependencies)
     ("design-preview", Class::Standalone),
-    // CAM: the shared data model every CAM workstream talks through (serde only; cam-plan/INTERFACES.md)
+    // machining (CAM): the shared plain-data model every CAM crate talks through (serde only)
     ("cam-model", Class::Standalone),
     ("sketch", Class::Layer(1)),
     // one crate a feature area: SolidCraft's own code on plain values and the shared maths, reaching the
