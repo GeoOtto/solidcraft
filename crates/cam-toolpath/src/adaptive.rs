@@ -187,10 +187,22 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
     let convex = is_convex(&piece);
     let helix_arc = [Seg2::Arc { center: centre, radius: helix, start: 0.0, sweep: std::f64::consts::TAU }];
     let mut reach = helix;
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+    let rho_max = env("ADAPTIVE_RHOMAX").unwrap_or(0.0) * r;
+    let rho_min = env("ADAPTIVE_RHOMIN").unwrap_or(corner_zone(ae));
+    let mut rho = if rho_max > 0.0 { helix.min(rho_max) } else { 0.0 };
+    let mut disk_phase = true;
     for _ in 0..MAX_LEVELS {
         stop.check()?;
+        if disk_phase && rho > 0.0 {
+            rho = rho_max.min(reach);
+        }
+        let open = rho;
         let grows_from = fronts.last().map(|f| f.chains.iter().flat_map(|c| c.segs.iter()).copied().collect::<Vec<_>>());
-        let w0 = front_width(grows_from.as_deref().unwrap_or(&helix_arc), r, ae);
+        let mut w0 = front_width(grows_from.as_deref().unwrap_or(&helix_arc), r, ae);
+        if open > 0.0 {
+            w0 = w0.min(concave_width(open, r, ae).max(MIN_WIDTH_FRACTION * ae));
+        }
         // Where two fronts close round an island they can meet at a point, and the kernel
         // refuses some booleans with edges that touch to rounding. A front a hair narrower
         // (never wider: the floor-coverage proof needs w <= ae) moves the meeting off that point.
@@ -198,14 +210,14 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
         let mut last_err = None;
         for shrink in [1.0, 1.0 - 1e-3, 0.97, 0.9, 0.75] {
             let w = w0 * shrink;
-            let attempt = if convex {
+            let attempt = if convex && open == 0.0 {
                 // In a convex piece every point is reached from the helix's disk in a straight
                 // line, so a front region is that disk grown by the sum of the widths so far,
                 // clipped to the piece: the same region, one boolean instead of a union of bands.
-                front_from(kernel, &[disk(centre, reach + w)], &prev, &piece)
+                front_from(kernel, &[disk(centre, reach + w)], &prev, &piece, 0.0)
             } else {
                 let last = fronts.last().map(|f| f.chains.as_slice());
-                next_front(kernel, &prev, last, &piece, w, stop)
+                next_front(kernel, &prev, last, &piece, w, open, stop)
             };
             match attempt {
                 Ok(front) => {
@@ -220,6 +232,14 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
             return Err(last_err.unwrap_or(ToolpathError::NoGeometry));
         };
         reach += w;
+        if disk_phase && !(chains.len() == 1 && chains[0].closed && chains[0].segs.iter().all(|s| matches!(s, Seg2::Arc { center, .. } if center.dist(centre) < 1e-9))) {
+            disk_phase = false;
+        }
+        if chains.is_empty() && rho > 0.0 {
+            disk_phase = false;
+            rho = if rho > rho_min + 1e-9 { (rho - 2.4 * w).max(rho_min) } else { 0.0 };
+            continue;
+        }
         if chains.is_empty() {
             let unreached = reached_the_wall(kernel, &piece, &prev, stop)?;
             // The ring runs only where the fronts reached everything: along unreached floor it
@@ -308,6 +328,7 @@ pub fn next_front<K: Regions>(
     cut: Option<&[Chain]>,
     piece: &Region2,
     ae: f64,
+    open: f64,
     stop: Stop,
 ) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
     let grown = match cut {
@@ -322,7 +343,7 @@ pub fn next_front<K: Regions>(
             other => other?,
         },
     };
-    front_from(kernel, &grown, prev, piece)
+    front_from(kernel, &grown, prev, piece, open)
 }
 
 /// `prev` united with the radius-`ae` bands round `chains`.
@@ -339,8 +360,13 @@ fn grow_by_chains<K: Regions>(kernel: &K, prev: &[Region2], chains: &[Chain], ae
 }
 
 /// The front region `grown ∩ piece` after `prev`, and its new chains.
-fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &Region2) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
-    let next = kernel.region_boolean(grown, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &Region2, open: f64) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
+    let mut next = kernel.region_boolean(grown, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    if open > 0.0 {
+        let shrunk = offset_regions_until(kernel, &next, -open, Stop::NEVER)?;
+        let opened = offset_regions_until(kernel, &shrunk, open, Stop::NEVER)?;
+        next = if opened.is_empty() { prev.to_vec() } else { kernel.region_boolean(&opened, prev, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
+    }
     // A boolean keeps every boundary a piece of an input boundary, so a loop gathers runs of arcs
     // on one circle (or lines on one line) from fronts before; joined back into one, the next
     // offset has fewer bands and the kernel fewer near-coincident ends.

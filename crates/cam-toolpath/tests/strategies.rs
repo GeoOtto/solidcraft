@@ -422,7 +422,7 @@ fn an_adaptive_front_is_one_width_of_cut_beyond_the_centres_so_a_straight_one_cu
     let floor = [region(rect(0.0, 0.0, 100.0, 40.0), vec![])];
     let piece = region(rect(5.0, 5.0, 95.0, 35.0), vec![]);
     let prev = [region(rect(10.0, 5.0, 20.0, 35.0), vec![])];
-    let (next, chains) = adaptive::next_front(&K, &prev, None, &piece, 1.0, Stop::NEVER).unwrap();
+    let (next, chains) = adaptive::next_front(&K, &prev, None, &piece, 1.0, 0.0, Stop::NEVER).unwrap();
     assert!((area(&next) - 12.0 * 30.0).abs() < 1e-6, "{}", area(&next));
     assert_eq!(chains.len(), 2, "{chains:?}");
     for c in &chains {
