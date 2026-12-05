@@ -55,6 +55,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         retract_height: top + 5.0,
         ramp_angle: None,
         lead_radius: 0.0,
+        helix_diameter: None,
     }
 }
 
@@ -723,7 +724,8 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert!(matches!(tp.moves[1].kind, MoveKind::Section { .. }));
     let face = generate(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) }), &tool(), &Geometry::default()).unwrap();
     assert_eq!(face.moves[0].kind, MoveKind::Rapid);
-    let e = generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0 }), &tool(), &geo).unwrap_err();
+    let e = generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0, from_outside: false }), &tool(), &geo)
+        .unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("2D adaptive"));
     let engrave = Engrave {
         content: EngraveContent::Text { text: "A".into() },
