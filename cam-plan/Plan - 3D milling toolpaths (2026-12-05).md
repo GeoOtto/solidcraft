@@ -6,11 +6,13 @@ Builder: the thread "Build 3D milling toolpaths" (Toolpath Theo's role, stream C
 
 George asked for "the 3D toolpaths I use" (2026-12-05). The shop does mold work and a lot of 3+2 on the UMC-750/500. Which Fusion 3D strategies the shop uses is not counted yet (GeoOtto/proshop-project #6 waits on George picking a time; #11 asks the 3D question on its own). Until an answer comes, the plan builds a general core set in this order:
 
-1. **Parallel** (raster finishing at an angle, ball/bull/flat).
-2. **Contour** (waterline: constant Z levels round steep walls).
-3. **Steep and shallow** (contour on steep areas, parallel on shallow, by a slope angle).
-4. **3D adaptive** (roughing level by level with the 2D adaptive clearing, from the stock).
-5. **Rest machining** for 3D adaptive and contour (start from the in-process stock).
+**George picked 3D adaptive roughing first (card, 2026-12-05 22:35 UTC).** So:
+
+1. **3D adaptive** (roughing level by level with the 2D adaptive clearing, from the stock), on the exact drop-cutter core and its waterline levels.
+2. **Rest machining** for 3D adaptive (start from the in-process stock).
+3. **Parallel** (raster finishing at an angle, ball/bull/flat).
+4. **Contour** (waterline finishing round steep walls; its level loops are already built for step 1).
+5. **Steep and shallow** (contour on steep areas, parallel on shallow, by a slope angle).
 6. **Scallop** (constant cusp height, offsets across the surface).
 7. **Pencil** (along concave creases where the tool touches two faces).
 
@@ -45,14 +47,14 @@ New crate `crates/cam-surface` (`solidcraft-cam-surface`), Layer 1, deps `cam-mo
 - **Segment bound (what makes a linear move gouge-free, not just its ends):** the highest the tool must be anywhere along a move of length L is at most the drop of the same cutter widened by L/2 at the move's midpoint (a ball widened by d is a bull with a flat of d; a bull (R, r) becomes (R+d, r)). A move is accepted when that bound is within `tol` of both its ends' heights; otherwise it is split. So every straight move is above the part along its whole length, with a proof, not only at sample points.
 - **Results** in `cam-surface`: `Part3d::read(kernel, bodies, frame)`, `Part3d::drop(cutter, xy)`, `Part3d::drop_segment(cutter, a, b)`, all taking `Stop`.
 
-### Step 2: Parallel (PR 2)
+### Step 2: Parallel (PR 5, after 3D adaptive)
 Lines at `angle` across the machining area (the stock outline in the frame, or a chosen boundary), `stepover` apart, each sampled by drop and refined by the segment bound until within `tol`; zigzag or one-way links that stay down only where the link is proved clear, else retract. Writes `Strategy::Parallel3d` toolpaths; stepover default from the tool's preset, else 10% of D (as 2D adaptive does). Findings: a stretch where the tool stack (shank or holder), not the flutes, set the height is left high and named (`HolderLimited`, new kind), never cut into.
 
 ### Step 3: Contour (waterline) and steep and shallow (PR 3, PR 4)
 - Contour at each Z: the closed curves where the dropped height equals Z, found by bisection along a grid of drops and joined into loops, each loop point within `tol` and each move checked by the segment bound. Climb direction; ramps between levels down the surface; levels also at every flat found (so flats are not left with a full stepdown of stock).
 - Steep and shallow: the slope at each contact (the contact normal's angle) splits the area; contour where steeper than the threshold, parallel (or scallop when built) where shallower, with an overlap.
 
-### Step 4: 3D adaptive and rest machining (PR 5, PR 6)
+### Step 4: 3D adaptive and rest machining (PR 3, PR 4: built first, George's pick)
 Per level Z from the stock top down: the region to clear = (stock material at Z) minus (where the drop is above Z + axial stock), as `Region2` built from the waterline loops (arcs and lines fitted within `tol`, inside the forbidden region so the tool never cuts into it), then **`cam_toolpath::adaptive`** clears it as the 2D adaptive thread builds it (no second adaptive). Stock at Z comes from the in-process stock thread's model ("Show in-process stock between operations"): I read it through a small trait (`material_top(x, y)` and `section(z) -> regions`) agreed with that thread, so rest machining is "stock = what earlier operations left". Until that lands, stock is `Setup.stock` (box, cylinder, tube, body).
 
 ### Step 5: Scallop and Pencil (PR 7, PR 8)
@@ -89,7 +91,7 @@ Per level Z from the stock top down: the region to clear = (stock material at Z)
 
 ## 7. Release
 
-PR 0 (integrator: crate row, `cam-model` fields and `HolderLimited`), then PR 1 core, PR 2 parallel, PR 3 contour, PR 4 steep and shallow, PR 5 3D adaptive (after the 2D adaptive walls PR merges), PR 6 rest machining (after in-process stock lands), PR 7 scallop, PR 8 pencil. Each PR goes to Vera with its head sha, what changed, what was tested, what I'm unsure of. The forms and display threads add the form fields once PR 2 merges. The first cut of a 3D toolpath on a machine is George's call (single block, feed held, air first); nothing here reaches a machine without him.
+PR 1 core (drop-cutter, segment bound, waterline loops at one Z; with the crate row, workspace member, WORKSTREAMS stream J and INTERFACES row, integrator's go 2026-12-05), PR 2 the `cam-model` diff (to the integrator first), PR 3 3D adaptive (calls the 2D adaptive thread's region entry; can land before its walls fix and improve with it), PR 4 rest machining (after in-process stock lands), PR 5 parallel, PR 6 contour, PR 7 steep and shallow, PR 8 scallop, PR 9 pencil. Each PR goes to Vera with its head sha, what changed, what was tested, what I'm unsure of. The forms and display threads add the form fields once PR 2 merges. The first cut of a 3D toolpath on a machine is George's call (single block, feed held, air first); nothing here reaches a machine without him.
 
 ## Open questions for other threads
 
