@@ -1148,6 +1148,7 @@ fn setup() -> Setup {
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
         stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0] },
+        stock_rule: None,
         fixture_bodies: vec![],
         part_bodies: vec![],
         operations: vec![],

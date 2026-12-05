@@ -338,6 +338,56 @@ fn stock_that_cannot_be_modelled_is_refused() {
     assert!((c.volume() - PI * 100.0).abs() / (PI * 100.0) < 0.01, "{}", c.volume());
 }
 
+#[test]
+fn a_tube_is_material_between_its_radii() {
+    use solidcraft_cam_model::Stock;
+    // Outer 10, inner 6, 2 mm long at 0.1: π·(100 - 36)·2 within 1%, nothing at the centre.
+    let t = DexelStock::from_stock(&Stock::Tube { center: [5.0, -3.0, 0.0], outer_radius: 10.0, inner_radius: 6.0, z_min: -2.0, z_max: 0.0 }, 0.1)
+        .unwrap();
+    let want = PI * 64.0 * 2.0;
+    assert!((t.volume() - want).abs() / want < 0.01, "{}", t.volume());
+    let (nx, ny) = t.dims();
+    let mid = (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).min_by(|a, b| {
+        let d = |(i, j): (usize, usize)| {
+            let (x, y) = t.center(i, j);
+            (x - 5.0).hypot(y + 3.0)
+        };
+        d(*a).total_cmp(&d(*b))
+    });
+    let (i, j) = mid.unwrap();
+    assert!(t.column(i, j).is_empty());
+    assert_eq!(t.top(), 0.0);
+    // A cylinder keeps its centre column.
+    let c = DexelStock::cylinder([0.0; 3], 1.0, 0.0, 1.0, 0.5).unwrap();
+    assert!(c.volume() > 0.0);
+    for (outer, inner) in [(10.0, 0.0), (10.0, 10.0), (6.0, 10.0), (10.0, f64::NAN)] {
+        assert!(DexelStock::tube([0.0; 3], outer, inner, 0.0, 1.0, 0.5).is_err(), "{outer} {inner}");
+    }
+}
+
+#[test]
+fn a_stock_from_columns_joins_and_sorts_each_columns_material() {
+    // A 10 x 10 plate 0..5 with a 2 mm ledge 8..10 above its left half, given out of order and
+    // overlapping, plus junk intervals that are dropped.
+    let s = DexelStock::from_columns([0.0, 0.0], [10.0, 10.0], 0.5, |x, _y| {
+        let mut v = vec![(f64::NAN, 1.0), (3.0, 3.0), (2.0, 5.0), (0.0, 2.5)];
+        if x < 5.0 {
+            v.insert(0, (8.0, 10.0));
+        }
+        v
+    })
+    .unwrap();
+    assert!((s.volume() - (10.0 * 10.0 * 5.0 + 5.0 * 10.0 * 2.0)).abs() < 1e-9, "{}", s.volume());
+    assert_eq!(s.top(), 10.0);
+    assert_eq!(s.column(0, 0), &[(0.0, 5.0), (8.0, 10.0)]);
+    assert_eq!(s.column(19, 0), &[(0.0, 5.0)]);
+    // A box made column by column is the box.
+    let b = DexelStock::from_columns([0.0, 0.0], [4.0, 2.0], 0.5, |_, _| vec![(-1.0, 3.0)]).unwrap();
+    assert_eq!(b.volume(), DexelStock::boxed([0.0, 0.0, -1.0], [4.0, 2.0, 3.0], 0.5).unwrap().volume());
+    assert!(DexelStock::from_columns([0.0, 0.0], [4.0, 2.0], 0.5, |_, _| Vec::new()).is_err());
+    assert!(DexelStock::from_columns([0.0, 0.0], [0.0, 2.0], 0.5, |_, _| vec![(0.0, 1.0)]).is_err());
+}
+
 // ---- Collisions with the stock ----
 
 #[test]

@@ -131,6 +131,7 @@ fn setup(offset: u32) -> Setup {
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset },
         stock: Stock::Box { min: [0.0; 3], max: [IN; 3] },
+        stock_rule: None,
         fixture_bodies: vec![],
         part_bodies: vec![],
         operations: vec![],

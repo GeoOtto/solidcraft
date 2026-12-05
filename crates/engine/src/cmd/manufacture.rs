@@ -250,7 +250,7 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let id = new_id(s, "setup")?;
     let setup =
-        Setup { id: id.clone(), name, op_number: r.op_number, machine: r.machine, wcs, stock, fixture_bodies, part_bodies, operations: Vec::new() };
+        Setup { id: id.clone(), name, op_number: r.op_number, machine: r.machine, wcs, stock, stock_rule: None, fixture_bodies, part_bodies, operations: Vec::new() };
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }

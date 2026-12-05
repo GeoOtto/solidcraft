@@ -16,6 +16,11 @@ pub struct Setup {
     pub machine: Option<String>,
     pub wcs: Wcs,
     pub stock: Stock,
+    /// How `stock` was sized, so it can be sized again when the part changes and the setup form
+    /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
+    /// `stock`, never this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_rule: Option<StockRule>,
     /// Bodies of the design that are fixtures (vise jaws, plates); used for collision checks.
     pub fixture_bodies: Vec<String>,
     /// Bodies of the design that are the part to cut.
@@ -42,10 +47,40 @@ pub enum Stock {
     Box { min: Vec3, max: Vec3 },
     /// A cylinder along the WCS Z axis.
     Cylinder { center: Vec3, radius: f64, z_min: f64, z_max: f64 },
+    /// A tube along the WCS Z axis: material between the two radii (`0 < inner_radius <
+    /// outer_radius`).
+    Tube { center: Vec3, outer_radius: f64, inner_radius: f64, z_min: f64, z_max: f64 },
     /// A body of the design (a casting, or the previous setup's result).
     Body { body: String },
     /// What the named earlier setup left behind, from simulation.
     FromSetup { setup: String },
+}
+
+/// How the setup form sized a setup's stock from its part bodies, so the form reopens as it was
+/// made and its "update stock" can size it again. `Setup.stock` is the stock; every reader ignores
+/// this. All lengths mm, offsets finite and at least 0.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StockRule {
+    /// A box around the part bodies' exact bounds in the WCS: `side` added on X and Y, `top`
+    /// above, `bottom` below; each size rounded up to a whole `round_to` when set.
+    RelativeBox {
+        side: f64,
+        top: f64,
+        bottom: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round_to: Option<f64>,
+    },
+    /// A cylinder (or a tube, which keeps its inner radius) along the WCS Z about the centre of
+    /// the bounds in X and Y: radius half the bounds' XY diagonal plus `side`, `top` above,
+    /// `bottom` below; the diameter and length rounded up to a whole `round_to` when set.
+    RelativeCylinder {
+        side: f64,
+        top: f64,
+        bottom: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round_to: Option<f64>,
+    },
 }
 
 /// A work offset register. Decided 2026-12-05 (integrator): an enum, not an encoded number.
