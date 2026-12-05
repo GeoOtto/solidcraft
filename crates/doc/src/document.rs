@@ -6591,6 +6591,10 @@ pub struct Document {
     /// copies the design does not copy a plugin's large files.
     #[serde(default, skip_serializing, deserialize_with = "crate::plugin_data::deserialize")]
     pub plugin_data: std::collections::BTreeMap<String, crate::blob::Blob>,
+    /// The machining program: setups, operations, tools and machines (the Manufacture workspace,
+    /// `cam.*` commands). Shared, so an undo step that didn't touch it doesn't copy it.
+    #[serde(default, skip_serializing_if = "crate::manufacture::Manufacture::is_empty")]
+    pub manufacture: std::sync::Arc<crate::manufacture::Manufacture>,
 }
 
 /// The browser's view of a design: items and folders hidden or shown, sketch profiles and
@@ -6971,6 +6975,7 @@ impl Document {
             visibility: Visibility::default(),
             drawings: Vec::new(),
             plugin_data: Default::default(),
+            manufacture: Default::default(),
         }
     }
 
