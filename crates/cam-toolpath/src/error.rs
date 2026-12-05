@@ -16,6 +16,9 @@ pub enum ToolpathError {
     /// circular arcs.
     #[error("the geometry has a free-form curve; 2.5D toolpaths take lines and arcs")]
     FreeForm,
+    /// A tapered tool: the 2.5D strategies model straight tools only.
+    #[error("tool {number} ({tool}) is tapered; 2.5D toolpaths take straight tools only")]
+    TaperedTool { tool: String, number: u32 },
     /// The operation has nothing to cut on.
     #[error("there is no geometry to cut")]
     NoGeometry,
