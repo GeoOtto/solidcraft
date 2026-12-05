@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{MoveKind, Toolpath};
-use solidcraft_math::{Vec3, Vec3Geom};
+use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::{MAX_POSES, SimError};
 
@@ -75,7 +75,12 @@ fn unit(index: usize, v: [f64; 3]) -> Result<Vec3, SimError> {
 /// [`SimError::Move`] for an axis that never rises in Z, or an R plane below the hole top.
 pub(crate) fn r_point(index: usize, to: Vec3, axis: Vec3, r_plane: f64) -> Result<Vec3, SimError> {
     if !(axis.z > 1e-9) {
-        return Err(SimError::Move { index, why: format!("a cycle's tool axis must rise in Z to reach its R plane, not {axis:?}") });
+        return Err(SimError::Move {
+            index,
+            why: format!(
+                "a cycle's tool axis must rise in Z to reach its R plane, not {axis:?}: give a 3+2 cycle in its work plane (Toolpath.work_plane), where the axis is +Z"
+            ),
+        });
     }
     if r_plane < to.z - 1e-9 {
         return Err(SimError::Move { index, why: format!("the R plane Z {r_plane} is below the hole top Z {}", to.z) });
@@ -83,14 +88,40 @@ pub(crate) fn r_point(index: usize, to: Vec3, axis: Vec3, r_plane: f64) -> Resul
     Ok(to + axis * ((r_plane - to.z) / axis.z))
 }
 
-/// The toolpath as straight spans. `start` is where the tool is before the first move (a pose with
-/// axis +Z); without one the first move's end is taken as the start and that move sweeps nothing.
+/// The toolpath as straight spans in its setup's WCS. `start` is where the tool is before the first
+/// move (a pose with axis +Z), in the toolpath's own frame; without one the first move's end is
+/// taken as the start and that move sweeps nothing.
+///
+/// A 3+2 toolpath (`work_plane` set) is followed in its work plane, where its moves and its
+/// cycles' R plane are given, and every span is then placed in the WCS by the plane's frame
+/// (origin, X, Z; Y = Z × X): a rigid motion, so the spans stay straight and exact.
 ///
 /// # Errors
 /// [`SimError::Move`] for a non-finite point, a zero axis, a degenerate arc or a negative cycle
-/// depth; [`SimError::Option`] for a bad `chord_tol`; [`SimError::TooMuchWork`] past
-/// [`MAX_POSES`] spans.
+/// depth; [`SimError::Option`] for a bad `chord_tol` or a work plane whose axes are not unit and
+/// square; [`SimError::TooMuchWork`] past [`MAX_POSES`] spans.
 pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<Vec<Span>, SimError> {
+    let mut out = spans_in_frame(toolpath, start, chord_tol)?;
+    if let Some((o, x, z)) = toolpath.work_plane {
+        let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+        let (o, x, z) = (v(o), v(x), v(z));
+        let y = z.cross(x);
+        let frame = Rigid3::frame(o, x, y).ok_or_else(|| SimError::Option {
+            name: "work_plane",
+            why: format!("its X {x:?} and Z {z:?} are not unit vectors square to each other"),
+        })?;
+        for s in &mut out {
+            s.from = frame.point(s.from);
+            s.to = frame.point(s.to);
+            s.axis_from = frame.vector(s.axis_from);
+            s.axis_to = frame.vector(s.axis_to);
+        }
+    }
+    Ok(out)
+}
+
+/// [`spans`] in the toolpath's own frame (its work plane for a 3+2 toolpath).
+fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<Vec<Span>, SimError> {
     let chord_tol = crate::positive("chord_tol", chord_tol)?;
     let mut out: Vec<Span> = Vec::new();
     let mut at: Option<(Vec3, Vec3)> = match start {

@@ -11,6 +11,7 @@ The table is in `cam-plan/README.md`. The **coordinator** (the project chat's Cl
 - He owns the shop and is not a coder. Plain words, "you", what he will see and press. No code, file names, shas or ids in replies unless he must go there. Short replies, American spelling.
 - His call: what the screen shows, which machine or job a trial uses, any shop rule, anything that reaches a real machine. Yours: how it is built and how it is proved.
 - Every default is measured, from a published source (a Haas manual, a tool maker's catalogue), or his word. Say which.
+- **Toolpaths default to a toolpath** (George, 2026-12-05: "As a rule of thumb I would always like the tool paths to default to create a toolpath"). A strategy makes the toolpath for everything it can cut safely, and names each problem spot as a finding on the result, for example a corner over the engagement limit, a hole too small for the chamfer, or a piece with no room to enter, which is left uncut. It refuses only when it can make nothing at all, or when a value is invalid. This does not relax the safety refusals in the post and simulation. Details are in INTERFACES.
 - Roles do not post decision cards themselves unless their thread has the card tool. Otherwise send the card text to the coordinator: the question, two to four options each with one consequence, your pick first with its reason.
 
 ## Upstream's rules still hold
