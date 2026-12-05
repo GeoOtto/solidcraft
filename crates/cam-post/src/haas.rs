@@ -501,7 +501,7 @@ impl<'a> Haas<'a> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         let start = match &first.kind {
             MoveKind::Rapid => Vec3::from(first.to),
-            MoveKind::Cycle { retract, .. } => Vec3::from(first.to) + Vec3::new(0.0, 0.0, *retract),
+            MoveKind::Cycle { retract, .. } => Vec3::new(first.to[0], first.to[1], *retract),
             _ => return Err(err("a toolpath must start with a rapid move (or a drilling cycle)".into())),
         };
         if self.dwo {
@@ -701,12 +701,13 @@ impl<'a> Haas<'a> {
                 if !(depth.is_finite() && *depth > 0.0) {
                     return Err(err(format!("a drilling cycle's depth {depth} is not a positive number")));
                 }
-                if !(retract.is_finite() && *retract >= 0.0) {
-                    return Err(err(format!("a drilling cycle's retract height {retract} is negative")));
+                // `retract` is the R plane's Z in the toolpath's frame; it must clear the bottom.
+                if !(retract.is_finite() && *retract > to.z - depth) {
+                    return Err(err(format!("a drilling cycle's R plane {retract} is not above the hole's bottom")));
                 }
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
-                let r = self.map_point(frame, to + Vec3::new(0.0, 0.0, *retract));
+                let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));
                 let (code, extra, feed) = match cycle {
                     DrillCycle::Drill { dwell_s } if *dwell_s > 0.0 => ("G82", format!("P{}", num(*dwell_s, 3)), m.feed),
                     DrillCycle::Drill { .. } => ("G81", String::new(), m.feed),

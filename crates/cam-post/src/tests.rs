@@ -132,8 +132,9 @@ fn line(to: [f64; 3], ipm: f64) -> Move {
 fn arc(to: [f64; 3], center: [f64; 3], normal: [f64; 3], ccw: bool, ipm: f64) -> Move {
     Move { kind: MoveKind::Arc { center, normal, ccw }, to, axis: UP, feed: ipm * IN }
 }
-fn cycle(to: [f64; 3], cycle: DrillCycle, depth_in: f64, retract_in: f64, ipm: f64) -> Move {
-    Move { kind: MoveKind::Cycle { cycle, depth: depth_in * IN, retract: retract_in * IN }, to, axis: UP, feed: ipm * IN }
+/// A hole `depth_in` deep below `to`, its R plane at Z `r_in` (absolute, the toolpath's frame).
+fn cycle(to: [f64; 3], cycle: DrillCycle, depth_in: f64, r_in: f64, ipm: f64) -> Move {
+    Move { kind: MoveKind::Cycle { cycle, depth: depth_in * IN, retract: r_in * IN }, to, axis: UP, feed: ipm * IN }
 }
 fn section(name: &str, finishing: bool) -> Move {
     Move { kind: MoveKind::Section { name: name.into(), finishing }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 }
@@ -299,7 +300,7 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
 fn three_plus_two_turns_the_table_then_invokes_dwo_and_posts_turned_coordinates() {
     // The part's +X side face: plane Z along WCS +X, plane X along WCS +Y, origin 1" out, 0.5"
     // down. A point (x, y, z) on the table at B-90 C0 sits at (-z, y, x), so the hole's top at
-    // WCS (1, 0, -0.5) posts at X0.5 Y0. Z1., its bottom 0.25" in at Z0.75, R 0.1" out at Z1.1.
+    // WCS (1, 0, -0.5) posts at X0.5 Y0. Z1., its bottom 0.25" in at Z0.75, R at plane Z 0.1 at Z1.1.
     let mut tp = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
     tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
     let text = run(&umc(), &[tp]);
@@ -444,4 +445,16 @@ fn hostile_toolpaths_never_panic() {
             }
         }
     }
+}
+
+#[test]
+fn a_cycle_r_plane_is_an_absolute_height_not_one_above_the_hole() {
+    // A hole whose top is 0.25" down: 0.5" deep puts the bottom at Z-0.75; the R plane stays at
+    // Z0.1. An R plane at the bottom is refused.
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    let text = run(&vf2(), &[path("Step hole", "drill", 2000.0, vec![rapid(p(0.0, 0.0, 1.0)), cycle(p(0.0, 0.0, -0.25), drill, 0.5, 0.1, 5.0)])]);
+    assert_block(&text, &["G43 H2 Z1. M08", "G98 G81 X0. Y0. Z-0.75 R0.1 F5."]);
+    let bad =
+        run_with(&vf2(), 54, &[path("Bad", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), drill, 0.5, -0.5, 5.0)])], PostOptions::default(), None);
+    assert!(bad.err().map(|e| e.to_string()).unwrap_or_default().contains("not above the hole's bottom"));
 }
