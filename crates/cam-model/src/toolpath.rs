@@ -45,6 +45,25 @@ pub enum MoveKind {
         depth: f64,
         retract: f64,
     },
+    /// Engraved text at `to` (the lower left of the first letter, on the baseline, at the face's
+    /// Z); `feed` is the engraving feed. A post whose control has an engraving cycle emits that
+    /// cycle (Haas G47) and ignores `strokes`; any other post posts `strokes`, which hold the
+    /// same text in SolidCraft's single-line font as plain rapid and linear moves, and refuses a
+    /// serial number or date, which only a control can fill in. Simulation and previews show
+    /// `strokes`, which are close to, not the same as, a control's own font.
+    TextEngrave {
+        content: crate::operation::EngraveContent,
+        /// Capital letter height (mm) and baseline angle from +X (radians, counter-clockwise).
+        height: f64,
+        angle: f64,
+        /// Depth below `to`'s Z (positive) and the absolute Z of the retract (R) plane.
+        depth: f64,
+        retract: f64,
+        /// Feed going down into each stroke, mm/min.
+        plunge_feed: f64,
+        sharp_corners: bool,
+        strokes: Vec<Move>,
+    },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {
         name: String,

@@ -24,6 +24,18 @@ Plain serde data, no geometry code, no dependencies but serde. The one language 
 Fixed conventions (from AGENTS.md and the crate docs): millimetres and radians internally, Z up,
 right-handed, tool axis from tip to shank, toolpaths in their setup's WCS (or work plane for 3+2).
 
+## Engraving (added 2026-12-05, thread "Add built-in engraving operation")
+`Strategy::Engrave` is text on a flat face; its toolpath holds one `MoveKind::TextEngrave` move,
+the same shape as a drilling `Cycle`: `to` at the start of the text on the face, `depth` positive
+below it, `retract` the absolute Z of the R plane. Each reader:
+- Posts (B): a control with a text engraving cycle emits it (Haas NGC: `G47`, P0 text, P1 serial
+  number, P2 date and time, then `G80`; `G187 E` around it when `sharp_corners`). Any other
+  control posts the move's `strokes` (plain rapids and lines) and refuses a serial number or
+  date, which only a control can fill in.
+- Simulation (E) and the workspace preview (G) use `strokes`: SolidCraft's single-line font,
+  close to a control's own font, not the same.
+- The strategy and the font are `crates/cam-engrave` (stream H).
+
 ## Crate boundaries (AGENTS.md layers rule)
 - Strategy maths: `crates/cam-toolpath` (stream C). Uses `crates/math`; reaches B-rep faces and
   edges only through `kernel-api`.
