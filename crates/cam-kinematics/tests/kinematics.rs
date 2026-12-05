@@ -58,6 +58,14 @@ fn travel_checks_say_they_are_nominal_until_the_mrzp_is_set() {
     assert!(TableTable::new(&umc_500(), WorkOffset::default()).unwrap().pivot_is_nominal());
     let measured = with_mrzp(umc_750(), -381.2, -254.3, -600.1);
     assert!(!TableTable::new(&measured, WorkOffset::default()).unwrap().pivot_is_nominal());
+    // The flag decides, not the id or the numbers: a UMC saved under the shop's own id, or with a
+    // hand-typed pivot, stays nominal until it says it is measured.
+    let mut renamed = umc_750();
+    renamed.id = "5X-01".into();
+    renamed.table_axes[0].pivot = [-380.0, -250.0, -600.0];
+    assert!(TableTable::new(&renamed, WorkOffset::default()).unwrap().pivot_is_nominal());
+    renamed.pivot_measured = true;
+    assert!(!TableTable::new(&renamed, WorkOffset::default()).unwrap().pivot_is_nominal());
 }
 
 #[test]

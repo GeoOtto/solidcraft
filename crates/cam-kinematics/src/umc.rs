@@ -105,15 +105,12 @@ fn nominal_pivot(travel_mm: Vec3, nose_min_mm: f64) -> Vec3 {
     [-x / 2.0, -y / 2.0, -z - nose_min_mm]
 }
 
-/// True when `machine` is one of these UMCs and its rotary pivot is still the nominal placeholder
-/// (no [`with_mrzp`] yet). False for any other machine, whose pivot is taken as given.
+/// True while `machine`'s rotary pivots are nominal, not its measured MRZP: the model's
+/// `pivot_measured` flag, set by [`with_mrzp`] or by whoever enters the settings. Any machine, under
+/// any id, counts as nominal until it says otherwise.
 #[must_use]
 pub fn pivot_is_nominal(machine: &Machine) -> bool {
-    let travels: Vec3 =
-        ['X', 'Y', 'Z'].map(|c| machine.head_axes.iter().find(|a| a.address == c).and_then(|a| a.limits.min).map_or(f64::NAN, |m| -m));
-    let is_umc = machine.id == "haas-umc-750" || machine.id == "haas-umc-500";
-    let nominal = nominal_pivot(travels, NOSE_MIN_IN * INCH);
-    is_umc && machine.table_axes.iter().any(|a| a.kind == AxisKind::Rotary && a.pivot == nominal)
+    !machine.pivot_measured
 }
 
 /// `machine` with its B/C pivot from the control's MRZP settings, in millimetres (a machine
@@ -127,5 +124,6 @@ pub fn with_mrzp(mut machine: Machine, setting_255: f64, setting_256: f64, setti
             axis.pivot = pivot;
         }
     }
+    machine.pivot_measured = true;
     machine
 }
