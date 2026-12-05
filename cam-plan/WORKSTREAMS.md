@@ -78,6 +78,16 @@ in the design file through a new format-pending entry. Every action a `cam.*` co
 schemas, UI strings in `assets/locales/pending/`, theme colours only, original icons only.
 Interfaces: owns persistence of `Setup`/`Operation`; calls C, E, B through their crate APIs.
 
+## K. Toolpath editing (`cam-toolpath-edit`, crate `crates/cam-edit`)
+Hand edits of a generated toolpath (George, 2026-12-05: "Editing toolpaths is also very important,
+trimming and adjusting them after generation is good"): trim by a boundary (keep inside or
+outside), delete passes or a stretch of one, split, reverse, move a pass, links, then leads. Edits
+live on `Operation.edits`, run again after every generation, and one that no longer fits is
+skipped and named (`EditSkipped`). Every motion an edit adds is checked by `cam-sim` before use.
+Plan: `cam-plan/Plan - Toolpath editing (2026-12-05).md`. Thread "Add toolpath editing and
+trimming". Interfaces: reads and writes `Toolpath`; the engine hook sits in the toolpaths UI's
+`toolpath_of`; the Edits panel in the Manufacture window.
+
 ## Order and dependencies
 - Start now, independently: A, B (with stub toolpaths), C, D, E (with hand-made toolpaths), G
   (with stub generate), F (sheet JSON and CLI open).
