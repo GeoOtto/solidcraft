@@ -73,6 +73,8 @@ pub const TABLE: &[(&str, Class)] = &[
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
     ("feature-cam", Class::Layer(1)),
+    // CAM: engraved text (a control's own engraving cycle, SolidCraft's single-line font as the fallback) on the model alone
+    ("cam-engrave", Class::Layer(1)),
     // CAM: posts, toolpaths to machine program text on plain values and the shared maths (no kernel)
     ("cam-post", Class::Layer(1)),
     // CAM: stock removal, gouge, collision and travel checks, cycle time (cam-model and math only)

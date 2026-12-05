@@ -1,0 +1,16 @@
+[package]
+name = "solidcraft-cam-engrave"
+description = "SolidCraft CAM: engraved text (a control's own engraving cycle such as Haas G47, with SolidCraft's single-line font as the plain-moves fallback)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-cam-model = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
