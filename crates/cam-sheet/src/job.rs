@@ -5,8 +5,8 @@
 //! solidcraft --work-order 26-1177 --part "ACME-1234" --rev B --op 50 --sheet-folder "K:\...\OP50" part.step
 //! ```
 //!
-//! Every value is checked as hostile input: a value with a control character, a path separator
-//! where none belongs, or over its length limit is refused with a message, never trusted.
+//! Every value is checked as hostile input: a value with a control character or over its length
+//! limit is refused with a message, never trusted.
 
 use serde::{Deserialize, Serialize};
 
@@ -88,7 +88,10 @@ fn set(job: &mut JobContext, name: &str, value: &str) -> Result<(), String> {
         "--rev" => put(&mut job.revision, id(name, value)?).ok_or_else(twice),
         "--op" => {
             let digits = value.trim();
-            let digits = digits.strip_prefix("OP").or_else(|| digits.strip_prefix("op")).unwrap_or(digits);
+            let digits = match digits.get(..2) {
+                Some(head) if head.eq_ignore_ascii_case("op") => digits.get(2..).unwrap_or_default(),
+                _ => digits,
+            };
             let n: u32 = digits.trim().parse().map_err(|_| format!("{name} must be a whole op number, such as 50 (got {value:?})"))?;
             put(&mut job.op_number, n).ok_or_else(twice)
         }
@@ -106,7 +109,8 @@ fn put<T>(slot: &mut Option<T>, v: T) -> Option<()> {
     Some(())
 }
 
-/// A Work Order, part number or revision: printable, no path separators, trimmed, not empty.
+/// A Work Order, part number or revision: printable, trimmed, not empty. A `/` or `\\` is kept
+/// (some customer part numbers carry one); a file name made from it maps them to `-`.
 fn id(name: &str, value: &str) -> Result<String, String> {
     let v = value.trim();
     if v.is_empty() {
@@ -115,7 +119,7 @@ fn id(name: &str, value: &str) -> Result<String, String> {
     if v.chars().count() > MAX_ID_LEN {
         return Err(format!("{name} is longer than {MAX_ID_LEN} characters"));
     }
-    if let Some(c) = v.chars().find(|c| c.is_control() || matches!(c, '/' | '\\' | '\0')) {
+    if let Some(c) = v.chars().find(|c| c.is_control()) {
         return Err(format!("{name} holds a character it cannot ({c:?})"));
     }
     Ok(v.to_string())

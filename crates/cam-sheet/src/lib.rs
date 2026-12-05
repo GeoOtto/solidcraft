@@ -457,6 +457,13 @@ pub fn from_json(text: &str) -> Result<SetupSheet, String> {
     serde_json::from_str(text).map_err(|e| format!("the setup sheet is damaged: {e}"))
 }
 
+/// Names Windows keeps for devices, with or without an extension (`CON`, `nul.txt`, `COM1`).
+fn windows_reserved(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.chars().last().is_some_and(|c| c.is_ascii_digit()))
+}
+
 /// The file name for a sheet: `OP50 ACME-1234 26-1177.sheet.json` from what is known, falling
 /// back to the first setup's name, then `setup`. Characters Windows refuses in a name become `-`.
 pub fn file_name(sheet: &SetupSheet) -> String {
@@ -472,6 +479,6 @@ pub fn file_name(sheet: &SetupSheet) -> String {
     }
     let stem: String = parts.join(" ").chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
     let stem = stem.trim().trim_end_matches('.').chars().take(120).collect::<String>();
-    let stem = if stem.is_empty() { "setup".to_string() } else { stem };
+    let stem = if stem.is_empty() || windows_reserved(&stem) { format!("setup {stem}").trim().to_string() } else { stem };
     format!("{stem}{SHEET_FILE_SUFFIX}")
 }

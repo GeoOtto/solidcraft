@@ -196,34 +196,44 @@ fn tilted_helix_extremes() {
     assert!(close(lo, -5.0) && close(hi, 5.0), "{lo} {hi}");
 }
 
-/// A peck cycle 10 deep with 4 mm pecks is three pecks; between them the tool goes out and back
-/// over 4 then 8 mm (24 mm), then out of the 10 mm hole and up 2 mm to the retract plane.
+/// A peck cycle at a hole whose top is at Z 50, R plane at absolute Z 52.5, 10 deep with 4 mm
+/// pecks (three pecks), from the clearance plane at Z 60. Rapid down to R: 7.5. Feed from R to
+/// the bottom: 12.5. Between pecks out to R and back: 2 (4 + 2.5) + 2 (8 + 2.5) = 34. Out of the
+/// hole to R: 12.5.
 #[test]
-fn peck_cycle_distances() {
+fn peck_cycle_returns_to_the_r_plane() {
     let p = path(
         "o",
         "t",
         vec![
-            mv(MoveKind::Rapid, [0.0, 0.0, 2.0], 0.0),
-            mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 4.0 }, depth: 10.0, retract: 2.0 }, [0.0, 0.0, 0.0], 120.0),
+            mv(MoveKind::Rapid, [0.0, 0.0, 60.0], 0.0),
+            mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 4.0 }, depth: 10.0, retract: 52.5 }, [0.0, 0.0, 50.0], 120.0),
         ],
     );
     let m = motion::of_toolpath(&p);
-    assert!(close(m.cutting_distance, 10.0));
-    assert!(close(m.feed_time, 10.0 / 120.0 * 60.0));
-    // 2 mm from Z 2 to the hole's top, then 24 + 10 + 2.
-    assert!(close(m.rapid_distance, 2.0 + 36.0));
-    assert_eq!(m.z_range, Some((-10.0, 2.0)));
+    assert!(close(m.cutting_distance, 12.5));
+    assert!(close(m.feed_time, 12.5 / 120.0 * 60.0));
+    assert!(close(m.rapid_distance, 7.5 + 34.0 + 12.5), "{}", m.rapid_distance);
+    assert_eq!(m.z_range, Some((40.0, 60.0)));
 }
 
-/// A tap feeds in and out; a dwell adds its seconds to a plain drill.
+/// A hole whose top is below the WCS zero (top Z -5, R at Z -2.5, 6 deep): a drill with a 0.5 s
+/// dwell feeds 8.5 in and rapids 8.5 out; a tap feeds both ways. The next move starts from R.
 #[test]
-fn tap_and_dwell() {
-    let one = |cycle| motion::of_toolpath(&path("o", "t", vec![mv(MoveKind::Cycle { cycle, depth: 6.0, retract: 1.0 }, [0.0; 3], 60.0)]));
-    let tap = one(DrillCycle::Tap { rigid: true });
-    assert!(close(tap.cutting_distance, 12.0) && close(tap.rapid_distance, 1.0));
+fn cycles_below_zero_and_the_move_after() {
+    let one = |cycle| {
+        motion::of_toolpath(&path(
+            "o",
+            "t",
+            vec![mv(MoveKind::Cycle { cycle, depth: 6.0, retract: -2.5 }, [0.0, 0.0, -5.0], 60.0), mv(MoveKind::Rapid, [10.0, 0.0, -2.5], 0.0)],
+        ))
+    };
     let drill = one(DrillCycle::Drill { dwell_s: 0.5 });
-    assert!(close(drill.feed_time, 6.0 + 0.5) && close(drill.rapid_distance, 7.0));
+    assert!(close(drill.cutting_distance, 8.5) && close(drill.feed_time, 8.5 + 0.5));
+    assert!(close(drill.rapid_distance, 8.5 + 10.0), "{}", drill.rapid_distance);
+    assert_eq!(drill.z_range, Some((-11.0, -2.5)));
+    let tap = one(DrillCycle::Tap { rigid: true });
+    assert!(close(tap.cutting_distance, 17.0) && close(tap.rapid_distance, 10.0));
 }
 
 /// A 3+2 toolpath's heights are reported in the setup's WCS: the plane at Z 10 whose own Z
@@ -463,6 +473,23 @@ fn file_names_are_safe_on_windows() {
         pictures: &BTreeMap::new(),
     });
     assert_eq!(file_name(&sheet), "OP50 A-B--C-D-E-F-.sheet.json");
+
+    // Only a setup name known, and it is a name Windows keeps for a device.
+    let mut setups = setups;
+    setups[0].name = "con".into();
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        pictures: &BTreeMap::new(),
+    });
+    assert_eq!(file_name(&sheet), "setup con.sheet.json");
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -492,6 +519,10 @@ fn job_options_are_taken_from_the_command_line() {
     assert_eq!(job.sheet_folder.as_deref(), Some(r"K:\Jobs\ACME\OP50"));
     assert_eq!(job.title().as_deref(), Some("WO 26-1177 · ACME 1234 rev B · OP50"));
 
+    let (slashed, _) = take_job_args(args(&["--part", "1234/5678-A", "--op", "Op50"])).unwrap_or_default();
+    assert_eq!(slashed.part_number.as_deref(), Some("1234/5678-A"), "customer part numbers may hold a slash");
+    assert_eq!(slashed.op_number, Some(50));
+
     let (none, rest) = take_job_args(args(&["design.sc"])).unwrap_or_default();
     assert!(none.is_empty() && none.title().is_none());
     assert_eq!(rest, ["design.sc"]);
@@ -503,8 +534,6 @@ fn bad_job_options_are_refused() {
         &["--work-order"][..],
         &["--work-order", ""],
         &["--work-order", "1", "--work-order", "2"],
-        &["--part", "../../etc"],
-        &["--part", "a\\b"],
         &["--part", "line\nbreak"],
         &["--op", "fifty"],
         &["--op", "-5"],

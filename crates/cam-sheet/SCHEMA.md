@@ -84,8 +84,10 @@ are the definition.
   chords. The lowest and highest Z of an arc in any plane are found exactly.
 - A toolpath's first move only places the tool and adds no distance; how the tool gets there
   after a tool change is the post's.
-- A canned cycle at a hole: down `depth` at feed; a drill comes out at rapid, a tap or bore feeds
-  out, a peck goes out to the hole's top and back between pecks; then up to the retract plane.
+- A canned cycle at a hole, the way a Haas control runs it (mill programming manual, canned
+  cycles): in at rapid to the R plane, feed from R to the bottom; out to R at rapid for a drill
+  (G81/G82) or at feed for a tap (G84) or bore (G85/G89); a peck (G83) also goes out to R and
+  back down to the depth reached between pecks. A chip break's small back-offs are not counted.
 - Rapid time is rapid distance at the machine's rapid rate along the straight line, which is a
   lower bound when the control moves the axes one after another.
 
@@ -100,5 +102,5 @@ solidcraft --work-order 26-1177 --part ACME-1234 --rev B --op 50 --sheet-folder 
 ```
 
 Each option is optional and also accepted as `--name=value`. Values are checked: no control
-characters, no `/` or `\` in a Work Order, part number or revision, at most 64 characters (1024 for
+characters, at most 64 characters in a Work Order, part number or revision (1024 for
 the folder). A bad value stops the start with a message naming the option.

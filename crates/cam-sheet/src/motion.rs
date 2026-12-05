@@ -90,12 +90,18 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
         if let MoveKind::Section { .. } = mv.kind {
             continue;
         }
+        // A canned cycle is reached at its R plane, and ends there.
+        if let MoveKind::Cycle { cycle, depth, retract } = &mv.kind {
+            let Some(r_point) = cycle_motion(&mut m, &frame, mv, *cycle, *depth, *retract) else { continue };
+            if let Some(from) = at {
+                m.rapid_distance += dist(from, r_point);
+            }
+            at = Some(r_point);
+            continue;
+        }
         let Some(from) = at else {
             at = Some(mv.to);
             note_z(&mut m, frame.wcs_z(mv.to));
-            if let MoveKind::Cycle { cycle, depth, retract } = &mv.kind {
-                cycle_motion(&mut m, &frame, mv, *cycle, *depth, *retract);
-            }
             continue;
         };
         match &mv.kind {
@@ -123,48 +129,52 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     note_z(&mut m, frame.wcs_z(mv.to));
                 }
             },
-            MoveKind::Cycle { cycle, depth, retract } => {
-                m.rapid_distance += dist(from, mv.to);
-                note_z(&mut m, frame.wcs_z(mv.to));
-                cycle_motion(&mut m, &frame, mv, *cycle, *depth, *retract);
-            }
-            MoveKind::Section { .. } => {}
+            MoveKind::Cycle { .. } | MoveKind::Section { .. } => {}
         }
         at = Some(mv.to);
     }
     m
 }
 
-/// A canned cycle at `mv.to` (the hole's top): `depth` below it and back up to `retract` above it,
-/// both along the move's tool axis. Pecks retract to the hole's top between pecks; the extra
-/// travel is counted as rapid, the way the control runs it.
-fn cycle_motion(m: &mut Motion, frame: &Frame, mv: &Move, cycle: DrillCycle, depth: f64, retract: f64) {
-    let (Some(axis), true, true) = (unit(mv.axis), depth.is_finite() && depth > 0.0, retract.is_finite()) else { return };
-    let retract = retract.max(0.0);
-    let bottom = [mv.to[0] - axis[0] * depth, mv.to[1] - axis[1] * depth, mv.to[2] - axis[2] * depth];
-    note_z(m, frame.wcs_z(bottom));
-    note_z(m, frame.wcs_z(mv.to) + frame.wcs_dz(axis) * retract);
-    // Down to the bottom at feed.
-    feed_move(m, depth, mv.feed);
+/// A canned cycle at `mv.to`, the hole's top (`cam-model`'s contract): `depth` is how deep the
+/// hole goes below the top, and `retract` is the R plane, as the height along the tool axis in
+/// the toolpath's frame (the absolute Z of R for a plain +Z axis). Counted the way a Haas control
+/// runs its cycles (Haas mill programming manual, canned cycles G81 to G89): the tool comes in at
+/// rapid to R, feeds from R to the bottom, and leaves back to R: at rapid for a drill (G81/G82)
+/// and a peck (G83, which also rapids out to R and back down between pecks), at feed for a tap
+/// (G84, the spindle reversed) and a bore (G85/G89). A chip break (G73) backs off only a little
+/// between pecks, which is not counted. Returns where the tool ends, the point on R above the
+/// hole, or `None` for a cycle that cannot be read.
+fn cycle_motion(m: &mut Motion, frame: &Frame, mv: &Move, cycle: DrillCycle, depth: f64, retract: f64) -> Option<Vec3> {
+    let axis = unit(mv.axis)?;
+    if !(depth.is_finite() && depth > 0.0 && retract.is_finite()) {
+        return None;
+    }
+    let along = |d: f64| [mv.to[0] + axis[0] * d, mv.to[1] + axis[1] * d, mv.to[2] + axis[2] * d];
+    // R's height above the hole top along the axis; R below the top is fed from as if at the top.
+    let r_above = retract - dot(mv.to, axis);
+    if !r_above.is_finite() {
+        return None;
+    }
+    let r_point = along(r_above);
+    note_z(m, frame.wcs_z(along(-depth)));
+    note_z(m, frame.wcs_z(r_point));
+    note_z(m, frame.wcs_z(mv.to));
+    let approach = r_above.max(0.0);
+    let stroke = depth + approach;
+    feed_move(m, stroke, mv.feed);
     match cycle {
-        // Feed out again (tap reverses, bore feeds out), then back to the retract plane.
-        DrillCycle::Tap { .. } | DrillCycle::Bore { .. } => {
-            feed_move(m, depth, mv.feed);
-            m.rapid_distance += retract;
-        }
-        DrillCycle::Drill { .. } => m.rapid_distance += depth + retract,
-        DrillCycle::Peck { peck } | DrillCycle::ChipBreak { peck } => {
+        DrillCycle::Tap { .. } | DrillCycle::Bore { .. } => feed_move(m, stroke, mv.feed),
+        DrillCycle::Drill { .. } | DrillCycle::ChipBreak { .. } => m.rapid_distance += stroke,
+        DrillCycle::Peck { peck } => {
             let pecks = if peck.is_finite() && peck > 0.0 { (depth / peck).ceil().min(10_000.0) } else { 1.0 };
-            // Each peck but the last goes back out and in again over the depth reached so far.
-            let mut extra = 0.0;
-            if matches!(cycle, DrillCycle::Peck { .. }) {
-                let mut reached = 0.0;
-                for _ in 1..(pecks as u32) {
-                    reached += peck;
-                    extra += 2.0 * reached;
-                }
+            // After each peck but the last: out to R and back down to the depth reached.
+            let mut reached = 0.0;
+            for _ in 1..(pecks as u32) {
+                reached += peck;
+                m.rapid_distance += 2.0 * (reached + approach);
             }
-            m.rapid_distance += extra + depth + retract;
+            m.rapid_distance += stroke;
         }
     }
     let dwell = match cycle {
@@ -174,6 +184,7 @@ fn cycle_motion(m: &mut Motion, frame: &Frame, mv: &Move, cycle: DrillCycle, dep
     if dwell.is_finite() && dwell > 0.0 {
         m.feed_time += dwell;
     }
+    Some(r_point)
 }
 
 fn feed_move(m: &mut Motion, len: f64, feed: f64) {
