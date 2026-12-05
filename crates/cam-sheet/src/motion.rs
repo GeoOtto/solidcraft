@@ -1,0 +1,299 @@
+//! What a toolpath's moves add up to: distances, time at the programmed feeds and the lowest and
+//! highest tool tip, all exact (arcs as arcs, never as chords).
+//!
+//! A toolpath's moves are in its setup's WCS, or in its 3+2 work plane when it has one; every Z
+//! reported here is in the setup's WCS, so the sheet's min Z is the one the operator touches off.
+
+use solidcraft_cam_model::{DrillCycle, Move, MoveKind, Toolpath, Vec3};
+
+/// Totals for one toolpath (or several added together).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motion {
+    /// Length cut at feed, mm.
+    pub cutting_distance: f64,
+    /// Length moved at rapid, mm.
+    pub rapid_distance: f64,
+    /// Time at the programmed feeds, s.
+    pub feed_time: f64,
+    /// Lowest and highest tool tip Z in the setup's WCS, mm; `None` before any move.
+    pub z_range: Option<(f64, f64)>,
+}
+
+impl Motion {
+    /// Adds another toolpath's totals to these.
+    pub fn add(&mut self, other: &Motion) {
+        self.cutting_distance += other.cutting_distance;
+        self.rapid_distance += other.rapid_distance;
+        self.feed_time += other.feed_time;
+        self.z_range = merge_range(self.z_range, other.z_range);
+    }
+
+    /// Time at rapid for `rapid_feed` mm/min; `None` when no usable rapid rate is known.
+    pub fn rapid_time(&self, rapid_feed: Option<f64>) -> Option<f64> {
+        let rate = rapid_feed.filter(|r| r.is_finite() && *r > 0.0)?;
+        Some(self.rapid_distance / rate * 60.0)
+    }
+}
+
+fn merge_range(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    match (a, b) {
+        (Some((a0, a1)), Some((b0, b1))) => Some((a0.min(b0), a1.max(b1))),
+        (x, None) | (None, x) => x,
+    }
+}
+
+/// The frame a toolpath's moves are written in, as seen from the setup's WCS.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    origin: Vec3,
+    x: Vec3,
+    y: Vec3,
+    z: Vec3,
+}
+
+impl Frame {
+    const WCS: Frame = Frame { origin: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+
+    fn of(toolpath: &Toolpath) -> Frame {
+        let Some((origin, x, z)) = toolpath.work_plane else { return Frame::WCS };
+        let (Some(x), Some(z)) = (unit(x), unit(z)) else { return Frame::WCS };
+        // Y = Z x X, as `Wcs` defines it; a plane whose X is not square to Z falls back to the WCS
+        // rather than reporting heights in a skewed frame.
+        let Some(y) = unit(cross(z, x)) else { return Frame::WCS };
+        if dot(x, z).abs() > 1e-6 {
+            return Frame::WCS;
+        }
+        Frame { origin, x, y, z }
+    }
+
+    /// Height in the WCS of a point given in this frame.
+    fn wcs_z(&self, p: Vec3) -> f64 {
+        self.origin[2] + self.x[2] * p[0] + self.y[2] * p[1] + self.z[2] * p[2]
+    }
+
+    /// The WCS Z component of a direction given in this frame.
+    fn wcs_dz(&self, d: Vec3) -> f64 {
+        self.x[2] * d[0] + self.y[2] * d[1] + self.z[2] * d[2]
+    }
+}
+
+/// Adds up one toolpath. The first move only sets where the tool is; it has no length (the post
+/// decides how the tool gets there from the tool change).
+pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
+    let frame = Frame::of(toolpath);
+    let mut m = Motion::default();
+    let mut at: Option<Vec3> = None;
+    for mv in &toolpath.moves {
+        if !finite3(mv.to) {
+            continue;
+        }
+        if let MoveKind::Section { .. } = mv.kind {
+            continue;
+        }
+        let Some(from) = at else {
+            at = Some(mv.to);
+            note_z(&mut m, frame.wcs_z(mv.to));
+            if let MoveKind::Cycle { cycle, depth, retract } = &mv.kind {
+                cycle_motion(&mut m, &frame, mv, *cycle, *depth, *retract);
+            }
+            continue;
+        };
+        match &mv.kind {
+            MoveKind::Rapid => {
+                m.rapid_distance += dist(from, mv.to);
+                note_z(&mut m, frame.wcs_z(mv.to));
+            }
+            MoveKind::Linear => {
+                let len = dist(from, mv.to);
+                feed_move(&mut m, len, mv.feed);
+                note_z(&mut m, frame.wcs_z(mv.to));
+            }
+            MoveKind::Arc { center, normal, ccw } => match arc(from, mv.to, *center, *normal, *ccw) {
+                Some(a) => {
+                    feed_move(&mut m, a.length(), mv.feed);
+                    let (lo, hi) = a.z_range(&frame);
+                    note_z(&mut m, lo);
+                    note_z(&mut m, hi);
+                }
+                // Not a real arc (a zero radius, a bad normal): the straight line is the honest
+                // fallback for a length, and both ends still count for height.
+                None => {
+                    feed_move(&mut m, dist(from, mv.to), mv.feed);
+                    note_z(&mut m, frame.wcs_z(from));
+                    note_z(&mut m, frame.wcs_z(mv.to));
+                }
+            },
+            MoveKind::Cycle { cycle, depth, retract } => {
+                m.rapid_distance += dist(from, mv.to);
+                note_z(&mut m, frame.wcs_z(mv.to));
+                cycle_motion(&mut m, &frame, mv, *cycle, *depth, *retract);
+            }
+            MoveKind::Section { .. } => {}
+        }
+        at = Some(mv.to);
+    }
+    m
+}
+
+/// A canned cycle at `mv.to` (the hole's top): `depth` below it and back up to `retract` above it,
+/// both along the move's tool axis. Pecks retract to the hole's top between pecks; the extra
+/// travel is counted as rapid, the way the control runs it.
+fn cycle_motion(m: &mut Motion, frame: &Frame, mv: &Move, cycle: DrillCycle, depth: f64, retract: f64) {
+    let (Some(axis), true, true) = (unit(mv.axis), depth.is_finite() && depth > 0.0, retract.is_finite()) else { return };
+    let retract = retract.max(0.0);
+    let bottom = [mv.to[0] - axis[0] * depth, mv.to[1] - axis[1] * depth, mv.to[2] - axis[2] * depth];
+    note_z(m, frame.wcs_z(bottom));
+    note_z(m, frame.wcs_z(mv.to) + frame.wcs_dz(axis) * retract);
+    // Down to the bottom at feed.
+    feed_move(m, depth, mv.feed);
+    match cycle {
+        // Feed out again (tap reverses, bore feeds out), then back to the retract plane.
+        DrillCycle::Tap { .. } | DrillCycle::Bore { .. } => {
+            feed_move(m, depth, mv.feed);
+            m.rapid_distance += retract;
+        }
+        DrillCycle::Drill { .. } => m.rapid_distance += depth + retract,
+        DrillCycle::Peck { peck } | DrillCycle::ChipBreak { peck } => {
+            let pecks = if peck.is_finite() && peck > 0.0 { (depth / peck).ceil().min(10_000.0) } else { 1.0 };
+            // Each peck but the last goes back out and in again over the depth reached so far.
+            let mut extra = 0.0;
+            if matches!(cycle, DrillCycle::Peck { .. }) {
+                let mut reached = 0.0;
+                for _ in 1..(pecks as u32) {
+                    reached += peck;
+                    extra += 2.0 * reached;
+                }
+            }
+            m.rapid_distance += extra + depth + retract;
+        }
+    }
+    let dwell = match cycle {
+        DrillCycle::Drill { dwell_s } | DrillCycle::Bore { dwell_s } => dwell_s,
+        _ => 0.0,
+    };
+    if dwell.is_finite() && dwell > 0.0 {
+        m.feed_time += dwell;
+    }
+}
+
+fn feed_move(m: &mut Motion, len: f64, feed: f64) {
+    if !len.is_finite() {
+        return;
+    }
+    m.cutting_distance += len;
+    if feed.is_finite() && feed > 0.0 {
+        m.feed_time += len / feed * 60.0;
+    }
+}
+
+fn note_z(m: &mut Motion, z: f64) {
+    if z.is_finite() {
+        m.z_range = merge_range(m.z_range, Some((z, z)));
+    }
+}
+
+/// A circular (or helical) arc: centre, in-plane unit vectors from the centre to the start (`u`)
+/// and a quarter turn on (`v`, in the direction of travel), radius, swept angle and the rise
+/// along the normal.
+struct Arc {
+    center: Vec3,
+    u: Vec3,
+    v: Vec3,
+    n: Vec3,
+    radius: f64,
+    sweep: f64,
+    rise: f64,
+    start_offset: f64,
+}
+
+/// The arc from `from` to `to` about `center` and `normal`; a start that equals the end is a full
+/// circle. The end's distance along the normal makes it a helix.
+fn arc(from: Vec3, to: Vec3, center: Vec3, normal: Vec3, ccw: bool) -> Option<Arc> {
+    let n = unit(normal)?;
+    let n = if ccw { n } else { scale(n, -1.0) };
+    let rs = sub(from, center);
+    let re = sub(to, center);
+    let start_offset = dot(rs, n);
+    let rise = dot(re, n) - start_offset;
+    let ps = sub(rs, scale(n, start_offset));
+    let pe = sub(re, scale(n, dot(re, n)));
+    let radius = norm(ps);
+    if !(radius > 1e-9) {
+        return None;
+    }
+    let u = scale(ps, 1.0 / radius);
+    let v = cross(n, u);
+    let mut sweep = dot(pe, v).atan2(dot(pe, u));
+    if sweep <= 1e-12 {
+        sweep += std::f64::consts::TAU;
+    }
+    Some(Arc { center, u, v, n, radius, sweep, rise, start_offset })
+}
+
+impl Arc {
+    fn length(&self) -> f64 {
+        (self.radius * self.sweep).hypot(self.rise)
+    }
+
+    /// Lowest and highest WCS Z over the arc (or helix): the ends, plus every turning point of
+    /// the height that falls inside the sweep, found in closed form.
+    fn z_range(&self, frame: &Frame) -> (f64, f64) {
+        let at = |t: f64| {
+            let k = self.start_offset + self.rise * (t / self.sweep);
+            let p = [
+                self.center[0] + self.radius * (self.u[0] * t.cos() + self.v[0] * t.sin()) + self.n[0] * k,
+                self.center[1] + self.radius * (self.u[1] * t.cos() + self.v[1] * t.sin()) + self.n[1] * k,
+                self.center[2] + self.radius * (self.u[2] * t.cos() + self.v[2] * t.sin()) + self.n[2] * k,
+            ];
+            frame.wcs_z(p)
+        };
+        let mut lo = at(0.0).min(at(self.sweep));
+        let mut hi = at(0.0).max(at(self.sweep));
+        // z(t) = A cos t + B sin t + C t + const, so z'(t) = 0 where sin(t - t0) = C / R.
+        let a = self.radius * frame.wcs_dz(self.u);
+        let b = self.radius * frame.wcs_dz(self.v);
+        let c = frame.wcs_dz(self.n) * self.rise / self.sweep;
+        let r = a.hypot(b);
+        if r > 1e-12 && (c / r).abs() <= 1.0 {
+            let t0 = b.atan2(a);
+            let s = (c / r).asin();
+            for base in [t0 + s, t0 + std::f64::consts::PI - s] {
+                for k in -2..=2 {
+                    let t = base + f64::from(k) * std::f64::consts::TAU;
+                    if t > 0.0 && t < self.sweep {
+                        let z = at(t);
+                        lo = lo.min(z);
+                        hi = hi.max(z);
+                    }
+                }
+            }
+        }
+        (lo, hi)
+    }
+}
+
+fn finite3(v: Vec3) -> bool {
+    v.iter().all(|c| c.is_finite())
+}
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: Vec3, s: f64) -> Vec3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn norm(a: Vec3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn dist(a: Vec3, b: Vec3) -> f64 {
+    norm(sub(a, b))
+}
+fn unit(a: Vec3) -> Option<Vec3> {
+    let l = norm(a);
+    (l.is_finite() && l > 1e-12).then(|| scale(a, 1.0 / l))
+}

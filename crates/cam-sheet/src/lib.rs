@@ -1,0 +1,477 @@
+//! SolidCraft CAM: the setup sheet data file.
+//!
+//! `cam.post` writes, beside the program, one JSON file per post that says what the operator
+//! needs at the machine: the job, each setup with its op number, work offset, stock and Z range,
+//! the tools with their offsets, sizes and stick-out, the operations in order, and the times and
+//! distances. A shop's own tooling turns it into the sheet it files (Millennium Mold & Tool's
+//! ProShop helper does this); SolidCraft draws no sheet layout of its own here.
+//!
+//! The format is ours, versioned by [`SHEET_FORMAT`] and [`SHEET_VERSION`], and described for
+//! readers outside Rust in `crates/cam-sheet/SCHEMA.md`. It copies no other CAM product's setup
+//! sheet data or layout (AGENTS.md ground rules).
+//!
+//! Units in the file are fixed, whatever the design shows: millimetres, degrees, seconds,
+//! mm/min and rpm. `display_units` says which the shop's sheet should print in.
+#![forbid(unsafe_code)]
+
+pub mod job;
+pub mod motion;
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use solidcraft_cam_model::{Coolant, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath};
+
+pub use job::{JobContext, take_job_args};
+pub use motion::Motion;
+
+/// The `format` every sheet file carries, so a reader can tell it from any other JSON.
+pub const SHEET_FORMAT: &str = "solidcraft-setup-sheet";
+/// The sheet format's version. A reader refuses a newer one; a field added without breaking old
+/// readers does not bump it.
+pub const SHEET_VERSION: u32 = 1;
+/// The ending of a sheet file's name.
+pub const SHEET_FILE_SUFFIX: &str = ".sheet.json";
+
+/// Which units the shop's sheet should print. The file's own numbers are always millimetres.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayUnits {
+    #[default]
+    #[serde(rename = "mm")]
+    Millimetres,
+    #[serde(rename = "in")]
+    Inches,
+}
+
+/// One setup sheet file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetupSheet {
+    /// Always [`SHEET_FORMAT`].
+    pub format: String,
+    /// [`SHEET_VERSION`] when written.
+    pub version: u32,
+    /// What wrote it, such as `SolidCraft 0.9.0`.
+    pub generator: String,
+    pub display_units: DisplayUnits,
+    #[serde(default)]
+    pub job: JobContext,
+    /// The design file's name (no folder), when it has been saved.
+    pub design: Option<String>,
+    pub program: Option<Program>,
+    pub setups: Vec<SheetSetup>,
+    /// Things the reader should show the programmer: an operation with no toolpath, a tool that
+    /// is not in the library, a time that could not be worked out.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// The posted program this sheet belongs to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    /// The program number (Haas `O` number), when the post gave one.
+    pub number: Option<u32>,
+    /// The program file's name (no folder), written beside this sheet.
+    pub file: Option<String>,
+    /// The post that wrote it, such as `haas-ngc`.
+    pub post: Option<String>,
+}
+
+/// One setup (one clamping of the part).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetSetup {
+    pub id: String,
+    pub name: String,
+    /// The shop's op number: the setup's own, else the `OP<n>` in its name.
+    pub op_number: Option<u32>,
+    /// The machine's name, when the setup names one in the document.
+    pub machine: Option<String>,
+    /// The work offset register (54 for G54).
+    pub work_offset: u32,
+    /// `G54` to `G59` for the six standard offsets; `None` for an extended one, whose code is the
+    /// post's to choose.
+    pub work_offset_code: Option<String>,
+    pub stock: Stock,
+    /// The stock's size along the WCS X, Y and Z, mm, for a box or cylinder.
+    pub stock_size: Option<[f64; 3]>,
+    /// Lowest and highest tool tip, mm, in this setup's WCS.
+    pub min_z: Option<f64>,
+    pub max_z: Option<f64>,
+    pub cutting_distance: f64,
+    pub rapid_distance: f64,
+    /// Time at the programmed feeds, s.
+    pub feed_time: f64,
+    /// Time at rapid, s, from the machine's rapid rate; `None` when no machine is known.
+    pub rapid_time: Option<f64>,
+    /// `feed_time + rapid_time`; tool changes are not counted. `None` without a rapid time.
+    pub cycle_time: Option<f64>,
+    pub tool_changes: u32,
+    /// A picture of the setup written beside this file (a file name, no folder), when there is one.
+    pub picture: Option<String>,
+    /// The tools in the order they are first used.
+    pub tools: Vec<SheetTool>,
+    /// The operations in machining order (suppressed ones left out).
+    pub operations: Vec<SheetOperation>,
+}
+
+/// One tool, as used in one setup.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetTool {
+    pub id: String,
+    pub number: u32,
+    pub length_offset: u32,
+    pub diameter_offset: u32,
+    pub kind: ToolKind,
+    pub description: String,
+    pub vendor: Option<String>,
+    pub product_id: Option<String>,
+    pub diameter: Option<f64>,
+    pub corner_radius: Option<f64>,
+    /// Included tip angle, degrees.
+    pub tip_angle: Option<f64>,
+    pub flutes: u32,
+    pub flute_length: Option<f64>,
+    /// Stick-out from the holder face, mm.
+    pub stick_out: Option<f64>,
+    pub overall_length: Option<f64>,
+    pub holder: Option<String>,
+    pub holder_product_id: Option<String>,
+    /// Lowest tool tip over this setup, mm, WCS.
+    pub min_z: Option<f64>,
+    /// Highest spindle speed and cutting feed its operations ask for.
+    pub max_spindle_rpm: Option<f64>,
+    pub max_feed: Option<f64>,
+    pub cutting_distance: f64,
+    pub rapid_distance: f64,
+    /// The names of the operations that use it, in order.
+    pub operations: Vec<String>,
+}
+
+/// One operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetOperation {
+    pub id: String,
+    pub name: String,
+    /// The strategy in plain words, such as `2D pocket` or `Drill (peck)`.
+    pub strategy: String,
+    /// `3-axis`, `3+2` or `simultaneous`.
+    pub orientation: String,
+    pub tool_number: Option<u32>,
+    pub tool_id: String,
+    pub spindle_rpm: Option<f64>,
+    pub cutting_feed: Option<f64>,
+    pub coolant: Coolant,
+    pub min_z: Option<f64>,
+    pub max_z: Option<f64>,
+    pub cutting_distance: f64,
+    pub rapid_distance: f64,
+    pub feed_time: f64,
+    pub rapid_time: Option<f64>,
+    /// False when the operation has no toolpath yet; its numbers are then zero.
+    pub generated: bool,
+}
+
+/// Everything a sheet is built from.
+#[derive(Clone, Copy, Debug)]
+pub struct SheetInput<'a> {
+    /// What wrote it, such as `SolidCraft 0.9.0`.
+    pub generator: &'a str,
+    pub display_units: DisplayUnits,
+    pub job: &'a JobContext,
+    pub design: Option<&'a str>,
+    pub program: Option<&'a Program>,
+    /// The setups to put on this sheet, in order.
+    pub setups: &'a [Setup],
+    /// The document's tools.
+    pub tools: &'a [Tool],
+    /// The generated toolpaths (any order; matched to operations by id).
+    pub toolpaths: &'a [Toolpath],
+    /// The document's machines.
+    pub machines: &'a [Machine],
+    /// Pictures already written beside the sheet: setup id to file name.
+    pub pictures: &'a BTreeMap<String, String>,
+}
+
+/// Builds a sheet. Nothing in the input makes it fail: what cannot be worked out is left empty
+/// and said in `warnings`.
+pub fn build(input: &SheetInput<'_>) -> SetupSheet {
+    let mut warnings = Vec::new();
+    let setups = input.setups.iter().map(|s| build_setup(input, s, &mut warnings)).collect();
+    SetupSheet {
+        format: SHEET_FORMAT.to_string(),
+        version: SHEET_VERSION,
+        generator: input.generator.to_string(),
+        display_units: input.display_units,
+        job: input.job.clone(),
+        design: input.design.map(str::to_string),
+        program: input.program.cloned(),
+        setups,
+        warnings,
+    }
+}
+
+fn build_setup(input: &SheetInput<'_>, setup: &Setup, warnings: &mut Vec<String>) -> SheetSetup {
+    let machine = setup.machine.as_ref().and_then(|id| input.machines.iter().find(|m| &m.id == id));
+    if let (Some(id), None) = (&setup.machine, machine) {
+        warnings.push(format!("{}: machine {id:?} is not in the document", setup.name));
+    }
+    let rapid = machine.map(|m| m.rapid_feed);
+    let mut total = Motion::default();
+    let mut operations = Vec::new();
+    let mut tools: Vec<SheetTool> = Vec::new();
+    let mut last_tool: Option<String> = None;
+    let mut tool_changes = 0u32;
+    for op in setup.operations.iter().filter(|o| !o.suppressed) {
+        let path = input.toolpaths.iter().find(|t| t.operation == op.id);
+        if path.is_none() {
+            warnings.push(format!("{}: {} has no toolpath yet", setup.name, op.name));
+        }
+        let tool_id = path.map_or(op.tool.as_str(), |t| t.tool.as_str());
+        let tool = input.tools.iter().find(|t| t.id == tool_id);
+        if tool.is_none() {
+            warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
+        }
+        let m = path.map(motion::of_toolpath).unwrap_or_default();
+        total.add(&m);
+        let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
+        let spindle = finite(spindle).filter(|v| *v > 0.0);
+        let feed = finite(op.cutting_feed).filter(|v| *v > 0.0);
+        if path.is_some() && last_tool.as_deref() != Some(tool_id) {
+            if last_tool.is_some() {
+                tool_changes += 1;
+            }
+            last_tool = Some(tool_id.to_string());
+        }
+        if let Some(t) = tool {
+            let entry = match tools.iter().position(|x| x.id == t.id) {
+                Some(i) => tools.get_mut(i),
+                None => {
+                    tools.push(sheet_tool(t));
+                    tools.last_mut()
+                }
+            };
+            if let Some(entry) = entry {
+                entry.operations.push(op.name.clone());
+                entry.cutting_distance += m.cutting_distance;
+                entry.rapid_distance += m.rapid_distance;
+                entry.min_z = min_opt(entry.min_z, m.z_range.map(|r| r.0));
+                entry.max_spindle_rpm = max_opt(entry.max_spindle_rpm, spindle);
+                entry.max_feed = max_opt(entry.max_feed, feed);
+            }
+        }
+        operations.push(SheetOperation {
+            id: op.id.clone(),
+            name: op.name.clone(),
+            strategy: strategy_words(op),
+            orientation: orientation_words(op).to_string(),
+            tool_number: tool.map(|t| t.number),
+            tool_id: tool_id.to_string(),
+            spindle_rpm: spindle,
+            cutting_feed: feed,
+            coolant: path.map_or(op.coolant, |t| t.coolant),
+            min_z: m.z_range.map(|r| r.0),
+            max_z: m.z_range.map(|r| r.1),
+            cutting_distance: m.cutting_distance,
+            rapid_distance: m.rapid_distance,
+            feed_time: m.feed_time,
+            rapid_time: m.rapid_time(rapid),
+            generated: path.is_some(),
+        });
+    }
+    let rapid_time = total.rapid_time(rapid);
+    if machine.is_some() && rapid_time.is_none() {
+        warnings.push(format!("{}: the machine has no rapid rate, so there is no cycle time", setup.name));
+    }
+    SheetSetup {
+        id: setup.id.clone(),
+        name: setup.name.clone(),
+        op_number: setup.op_number.or_else(|| op_number_in(&setup.name)),
+        machine: machine.map(|m| m.name.clone()),
+        work_offset: setup.wcs.offset,
+        work_offset_code: (54..=59).contains(&setup.wcs.offset).then(|| format!("G{}", setup.wcs.offset)),
+        stock: setup.stock.clone(),
+        stock_size: stock_size(&setup.stock),
+        min_z: total.z_range.map(|r| r.0),
+        max_z: total.z_range.map(|r| r.1),
+        cutting_distance: total.cutting_distance,
+        rapid_distance: total.rapid_distance,
+        feed_time: total.feed_time,
+        rapid_time,
+        cycle_time: rapid_time.map(|r| r + total.feed_time),
+        tool_changes,
+        picture: input.pictures.get(&setup.id).cloned(),
+        tools,
+        operations,
+    }
+}
+
+fn sheet_tool(t: &Tool) -> SheetTool {
+    SheetTool {
+        id: t.id.clone(),
+        number: t.number,
+        length_offset: t.length_offset,
+        diameter_offset: t.diameter_offset,
+        kind: t.kind,
+        description: t.description.clone(),
+        vendor: t.vendor.clone(),
+        product_id: t.product_id.clone(),
+        diameter: finite(t.diameter),
+        corner_radius: finite(t.corner_radius),
+        tip_angle: t.tip_angle.and_then(finite).map(f64::to_degrees),
+        flutes: t.flutes,
+        flute_length: finite(t.flute_length),
+        stick_out: finite(t.body_length),
+        overall_length: finite(t.overall_length),
+        holder: t.holder.as_ref().map(|h| h.description.clone()),
+        holder_product_id: t.holder.as_ref().and_then(|h| h.product_id.clone()),
+        min_z: None,
+        max_spindle_rpm: None,
+        max_feed: None,
+        cutting_distance: 0.0,
+        rapid_distance: 0.0,
+        operations: Vec::new(),
+    }
+}
+
+fn finite(v: f64) -> Option<f64> {
+    v.is_finite().then_some(v)
+}
+fn min_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (x, None) | (None, x) => x,
+    }
+}
+fn max_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (x, None) | (None, x) => x,
+    }
+}
+
+fn stock_size(stock: &Stock) -> Option<[f64; 3]> {
+    let size = match stock {
+        Stock::Box { min, max } => [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
+        Stock::Cylinder { radius, z_min, z_max, .. } => [2.0 * radius, 2.0 * radius, z_max - z_min],
+        Stock::Body { .. } | Stock::FromSetup { .. } => return None,
+    };
+    size.iter().all(|v| v.is_finite() && *v >= 0.0).then_some(size)
+}
+
+fn orientation_words(op: &Operation) -> &'static str {
+    match op.kind {
+        OperationKind::ThreeAxis(_) => "3-axis",
+        OperationKind::Positional { .. } => "3+2",
+        OperationKind::MultiAxis(_) => "simultaneous",
+    }
+}
+
+fn strategy_words(op: &Operation) -> String {
+    use solidcraft_cam_model::{DrillCycle, MultiAxisStrategy};
+    let s = match &op.kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::MultiAxis(m) => {
+            return match m {
+                MultiAxisStrategy::Swarf { .. } => "Swarf",
+                MultiAxisStrategy::MultiAxisContour { .. } => "Multi-axis contour",
+                MultiAxisStrategy::Flow { .. } => "Flow",
+            }
+            .to_string();
+        }
+    };
+    match s {
+        Strategy::Face { .. } => "Face",
+        Strategy::Contour2d { .. } => "2D contour",
+        Strategy::Pocket2d { .. } => "2D pocket",
+        Strategy::Adaptive2d { .. } => "2D adaptive",
+        Strategy::Slot { .. } => "Slot",
+        Strategy::Chamfer2d { .. } => "2D chamfer",
+        Strategy::Drill { cycle, .. } => match cycle {
+            DrillCycle::Drill { .. } => "Drill",
+            DrillCycle::Peck { .. } => "Drill (peck)",
+            DrillCycle::ChipBreak { .. } => "Drill (chip break)",
+            DrillCycle::Tap { .. } => "Tap",
+            DrillCycle::Bore { .. } => "Bore",
+        },
+        Strategy::ThreadMill { .. } => "Thread mill",
+        Strategy::Adaptive3d { .. } => "3D adaptive",
+        Strategy::Parallel3d { .. } => "Parallel",
+        Strategy::Scallop3d { .. } => "Scallop",
+        Strategy::Pencil3d { .. } => "Pencil",
+        Strategy::Contour3d { .. } => "3D contour",
+    }
+    .to_string()
+}
+
+/// The shop's op number in a setup's name: `OP` (any case), then an optional space, `_` or `-`,
+/// then digits, with no letter or digit glued on either side. `Op50 rough`, `OP 30`, `op-30`
+/// and `OP010` (10) read; `Top 10` and `K4743OP50` do not.
+pub fn op_number_in(name: &str) -> Option<u32> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut i = 0;
+    while i + 1 < chars.len() {
+        let here = chars.get(i).copied().unwrap_or(' ');
+        let next = chars.get(i + 1).copied().unwrap_or(' ');
+        let before_ok = i == 0 || !chars.get(i - 1).is_some_and(|c| c.is_ascii_alphanumeric());
+        if here.eq_ignore_ascii_case(&'o') && next.eq_ignore_ascii_case(&'p') && before_ok {
+            let mut j = i + 2;
+            if chars.get(j).is_some_and(|c| matches!(c, ' ' | '_' | '-')) {
+                j += 1;
+            }
+            let start = j;
+            while chars.get(j).is_some_and(char::is_ascii_digit) {
+                j += 1;
+            }
+            if j > start && !chars.get(j).is_some_and(char::is_ascii_digit) {
+                let digits: String = chars.get(start..j).map(|d| d.iter().collect()).unwrap_or_default();
+                if let Ok(n) = digits.parse::<u32>() {
+                    return Some(n);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The sheet as pretty-printed JSON.
+pub fn to_json(sheet: &SetupSheet) -> Result<String, String> {
+    serde_json::to_string_pretty(sheet).map_err(|e| format!("could not write the setup sheet: {e}"))
+}
+
+/// Reads a sheet, refusing anything that is not one or is newer than this reader.
+pub fn from_json(text: &str) -> Result<SetupSheet, String> {
+    #[derive(Deserialize)]
+    struct Head {
+        format: Option<String>,
+        version: Option<u32>,
+    }
+    let head: Head = serde_json::from_str(text).map_err(|e| format!("not a setup sheet: {e}"))?;
+    if head.format.as_deref() != Some(SHEET_FORMAT) {
+        return Err(format!("not a setup sheet (format is not {SHEET_FORMAT:?})"));
+    }
+    match head.version {
+        Some(v) if v <= SHEET_VERSION => {}
+        Some(v) => return Err(format!("this setup sheet is version {v}; this SolidCraft reads up to {SHEET_VERSION}")),
+        None => return Err("the setup sheet has no version".to_string()),
+    }
+    serde_json::from_str(text).map_err(|e| format!("the setup sheet is damaged: {e}"))
+}
+
+/// The file name for a sheet: `OP50 ACME-1234 26-1177.sheet.json` from what is known, falling
+/// back to the first setup's name, then `setup`. Characters Windows refuses in a name become `-`.
+pub fn file_name(sheet: &SetupSheet) -> String {
+    let op = sheet.job.op_number.or_else(|| sheet.setups.first().and_then(|s| s.op_number));
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(op) = op {
+        parts.push(format!("OP{op}"));
+    }
+    parts.extend(sheet.job.part_number.iter().cloned());
+    parts.extend(sheet.job.work_order.iter().cloned());
+    if parts.is_empty() {
+        parts.extend(sheet.setups.first().map(|s| s.name.clone()));
+    }
+    let stem: String = parts.join(" ").chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
+    let stem = stem.trim().trim_end_matches('.').chars().take(120).collect::<String>();
+    let stem = if stem.is_empty() { "setup".to_string() } else { stem };
+    format!("{stem}{SHEET_FILE_SUFFIX}")
+}
