@@ -296,7 +296,7 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
         file: program.as_ref().and(file_name),
         post: program
             .as_ref()
-            .and_then(|_| setup.machine.as_ref())
+            .and(setup.machine.as_ref())
             .and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id))
             .map(|m| m.post.clone()),
     };
