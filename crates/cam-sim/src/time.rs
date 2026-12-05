@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{DrillCycle, MoveKind, Toolpath};
+use solidcraft_math::Vec3;
 
 use crate::SimError;
 
@@ -109,13 +110,16 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
                     return Err(SimError::Move { index, why: "a cycle needs a tool axis, a depth and a retract".into() });
                 }
                 let a = [m.axis[0] / axis_len, m.axis[1] / axis_len, m.axis[2] / axis_len];
-                let r_plane = add_scaled(m.to, a, *retract);
+                let r = crate::motion::r_point(index, Vec3::new(m.to[0], m.to[1], m.to[2]), Vec3::new(a[0], a[1], a[2]), *retract)?;
+                let r_plane = [r.x, r.y, r.z];
+                // From the R point down to the hole top, along the axis.
+                let clear = len(sub(r_plane, m.to));
                 // Across, square to the axis, then along it to the retract plane.
                 let d = sub(r_plane, from);
                 let across = add_scaled(r_plane, a, -dot(d, a));
                 rapid(&mut t, from, across);
                 rapid(&mut t, across, r_plane);
-                let stroke = retract + depth;
+                let stroke = clear + depth;
                 let f = feed()?;
                 let rapid_axis = |t: &mut CycleTime, l: f64| {
                     let l = l.max(0.0);
@@ -139,7 +143,7 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
                             let pecks = (depth / peck).ceil().clamp(1.0, 1.0e6) as usize;
                             // Out to the retract plane and back down after every peck but the last.
                             for i in 1..pecks {
-                                rapid_axis(&mut t, 2.0 * (retract + i as f64 * peck));
+                                rapid_axis(&mut t, 2.0 * (clear + i as f64 * peck));
                             }
                         }
                         rapid_axis(&mut t, stroke);

@@ -4,7 +4,8 @@
 //! canned cycle becomes what the control does: a rapid across to above the hole (moving square to
 //! the tool axis first, then along it) to the retract plane, a feed to the bottom, a rapid back to
 //! the retract plane. A cycle's `to` is the hole's top, its `depth` the distance below `to` along
-//! the tool axis and its `retract` the distance of the retract plane above `to`.
+//! the tool axis and its `retract` the absolute Z of the R plane in the toolpath's frame (the
+//! cycle runs along the tool axis through `to`, so the R point is where that line reaches it).
 //! The tool axis turns between two moves' axes by normalised interpolation.
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,20 @@ fn point(index: usize, v: [f64; 3]) -> Result<Vec3, SimError> {
 
 fn unit(index: usize, v: [f64; 3]) -> Result<Vec3, SimError> {
     point(index, v)?.normalized().ok_or_else(|| SimError::Move { index, why: format!("the tool axis {v:?} has no direction") })
+}
+
+/// Where a cycle along `axis` through the hole top `to` meets the R plane at Z `r_plane`.
+///
+/// # Errors
+/// [`SimError::Move`] for an axis that never rises in Z, or an R plane below the hole top.
+pub(crate) fn r_point(index: usize, to: Vec3, axis: Vec3, r_plane: f64) -> Result<Vec3, SimError> {
+    if !(axis.z > 1e-9) {
+        return Err(SimError::Move { index, why: format!("a cycle's tool axis must rise in Z to reach its R plane, not {axis:?}") });
+    }
+    if r_plane < to.z - 1e-9 {
+        return Err(SimError::Move { index, why: format!("the R plane Z {r_plane} is below the hole top Z {}", to.z) });
+    }
+    Ok(to + axis * ((r_plane - to.z) / axis.z))
 }
 
 /// The toolpath as straight spans. `start` is where the tool is before the first move (a pose with
@@ -151,9 +166,9 @@ pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Re
             }
             MoveKind::Cycle { depth, retract, .. } => {
                 if !(depth.is_finite() && *depth >= 0.0 && retract.is_finite()) {
-                    return Err(SimError::Move { index, why: format!("cycle depth {depth} and retract {retract} are not lengths") });
+                    return Err(SimError::Move { index, why: format!("cycle depth {depth} and R plane {retract} are not lengths") });
                 }
-                let r_plane = to + axis * *retract;
+                let r_plane = r_point(index, to, axis, *retract)?;
                 let bottom = to - axis * *depth;
                 // Across, square to the axis, then down to the retract plane.
                 let across = from + (r_plane - from) - axis * (r_plane - from).dot(axis);

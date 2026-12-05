@@ -163,7 +163,7 @@ fn arcs_follow_their_direction_and_cycles_go_down_and_back() {
         mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 2.0 }, [5.0, 0.0, 0.0], 100.0),
     ]);
     let s = motion::spans(&drill, None, 0.01).unwrap();
-    // Across at Z50, down to R = 2, feed to −10, back to 2.
+    // Across at Z50, down to the R plane at Z2, feed to −10, back to Z2.
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
     assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0]]);
     assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true]);
@@ -179,6 +179,19 @@ fn bad_moves_are_refused() {
     let off_circle = path(vec![rapid([10.0, 0.0, 0.0]), mv(MoveKind::Arc { center: [0.0; 3], normal: Z, ccw: true }, [0.0, 20.0, 0.0], 500.0)]);
     assert!(motion::spans(&off_circle, None, 0.01).is_err());
     assert!(motion::spans(&off_circle, None, 0.0).is_err());
+    // A cycle's R plane is an absolute Z: below the hole top, or on an axis that never rises to
+    // it, is refused.
+    let cycle = |retract: f64, axis: [f64; 3]| {
+        let mut m = mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 5.0, retract }, [0.0, 0.0, 10.0], 100.0);
+        m.axis = axis;
+        path(vec![rapid([0.0, 0.0, 50.0]), m])
+    };
+    assert!(motion::spans(&cycle(5.0, Z), None, 0.01).is_err());
+    assert!(motion::spans(&cycle(12.0, [1.0, 0.0, 0.0]), None, 0.01).is_err());
+    // Tilted 3-4-5: the R plane 4 above the hole top is 5 along the axis, at (3, 0, 14).
+    let s = motion::spans(&cycle(14.0, [0.6, 0.0, 0.8]), None, 0.01).unwrap();
+    let r = s[1].to;
+    assert!(near(r.x, 3.0, 1e-12) && near(r.y, 0.0, 1e-12) && near(r.z, 14.0, 1e-12), "{r:?}");
 }
 
 // ---- Stock removal ----
@@ -252,7 +265,7 @@ fn a_drill_cycle_removes_a_hole_with_a_cone_bottom() {
     let drill = tool(ToolKind::Drill, 10.0, 0.0, 40.0, 50.0, 10.0);
     let p = path(vec![
         rapid([20.0, 20.0, 40.0]),
-        mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 3.0 }, depth: 10.0, retract: 2.0 }, [20.0, 20.0, 20.0], 200.0),
+        mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 3.0 }, depth: 10.0, retract: 22.0 }, [20.0, 20.0, 20.0], 200.0),
     ]);
     let r = simulate(&p, &drill, &mut s, &SimOptions::default()).unwrap();
     let h = 5.0 / 59f64.to_radians().tan();
