@@ -870,6 +870,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         wcs: Wcs { origin, x_axis: x, z_axis: z, offset: WorkOffset::G54 },
         stock,
         fixture_bodies: Vec::new(),
+        workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
     }
@@ -927,7 +928,7 @@ fn a_stock_mesh_closes_the_stocks_volume_and_a_line_finds_its_material() {
 #[test]
 fn a_flipped_setup_cuts_what_the_first_left_from_below() {
     let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
-    let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0] });
+    let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     // Flipped about X: WCS x = x, y = 40 − y, z = −z (its origin at design (0, 40, 0)).
     let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into() });
     let tool = flat(10.0);
@@ -966,7 +967,7 @@ fn a_flipped_setup_cuts_what_the_first_left_from_below() {
 #[test]
 fn a_3_2_toolpath_cuts_along_its_work_plane() {
     let opts = ProcessOptions { cell: Some(0.25), ..ProcessOptions::default() };
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0] });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     // On the x = 100 face, as in the drill test: plane (u, v, w) is design (100 + w, 20 + u, 10 + v).
     let mut plunge = path(vec![rapid([0.0, 0.0, 10.0]), line([0.0, 0.0, -5.0]), rapid([0.0, 0.0, 10.0])]);
     plunge.operation = "side".into();
@@ -1143,7 +1144,7 @@ fn eroded_flutes_are_the_tools_exact_inward_offset() {
 /// no column centre of a 1 mm grid falls in.
 fn fin_runs(model: StockModel) -> ProcessStock {
     let opts = ProcessOptions { cell: Some(1.0), model, ..ProcessOptions::default() };
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0] });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     let (a, b) = (slot("a", 15.55, 10.0), slot("b", 25.95, 10.0));
     let tool = flat(10.0);
     let ops = vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }];
