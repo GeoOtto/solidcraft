@@ -1,0 +1,254 @@
+//! SolidCraft CAM: 2.5D milling toolpath strategies.
+//!
+//! A strategy turns one [`Operation`] and its [`Tool`] into a
+//! [`Toolpath`] (`crates/cam-model`), in the setup's WCS (or the operation's work plane for 3+2).
+//! The geometry it cuts is given as exact planar regions ([`Region2`]: lines and circular arcs)
+//! in that frame's XY plane; [`resolve`] reads them from a body through the kernel interface.
+//!
+//! Every decision about where the tool may go is made on exact geometry, through `kernel-api`'s
+//! [`Regions`]: the tool-centre region of a cutter of
+//! radius `r` in a region `R` is `R` minus the union of the radius-`r` bands round every boundary
+//! line and arc ([`offset`]), a boolean of regions whose boundaries are lines and arcs, never a
+//! polygon or a mesh. Toolpaths are therefore gouge-free by construction; the tests check that
+//! analytically, and the simulation crate checks it again independently in 3D.
+//!
+//! Strategies here: [`face`], [`contour`] (outside, inside, on; lead arcs; ramps), [`pocket`]
+//! (offset clearing with islands, stay-down links where the link stays inside the cleared
+//! region), [`slot`] (along a centreline, back and forth), [`chamfer`] (a pointed tool round
+//! top edges) and [`drill`] (canned cycles, nearest-hole order). [`generate`] dispatches an
+//! operation to its strategy.
+//!
+//! Conventions (`crates/cam-model`): millimetres, radians, mm/min, Z up, tool axis +Z. Heights in
+//! [`Passes`] are absolute Z in the toolpath's frame. Cutting is climb milling for a
+//! right-hand (M03) cutter.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+#![forbid(unsafe_code)]
+
+mod build;
+pub mod chamfer;
+pub mod contour;
+pub mod drill;
+mod error;
+pub mod face;
+mod geom2;
+pub mod offset;
+pub mod pocket;
+pub mod resolve;
+pub mod slot;
+
+pub use cad_values::{Loop2, Region2, Seg2, Vec2};
+pub use drill::Hole;
+pub use error::ToolpathError;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use solidcraft_cam_model::{Coolant, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_kernel_api::regions::Regions;
+
+/// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Geometry {
+    /// Planar regions in the frame's XY plane: the pocket floor for a pocket, the area enclosed
+    /// by the chosen edges for a contour, the area to face for a face (empty = the stock's
+    /// outline).
+    pub regions: Vec<Region2>,
+    /// Holes for a drill operation.
+    pub holes: Vec<Hole>,
+    /// Open chains of lines and arcs, each end to end: a slot's centreline.
+    pub paths: Vec<Vec<Seg2>>,
+    /// The Z of the face the chosen edges are on, for a 2D chamfer (`None`: the stock's top).
+    pub top: Option<f64>,
+}
+
+/// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Feeds {
+    pub spindle_rpm: f64,
+    pub cutting: f64,
+    pub plunge: f64,
+    /// Feed for ramps (helical or along the profile).
+    pub ramp: f64,
+    pub coolant: Coolant,
+}
+
+impl Feeds {
+    /// The operation's feeds, or the tool preset it names.
+    pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
+        let feeds = match op.preset {
+            None => {
+                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant }
+            }
+            Some(i) => {
+                let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
+                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant }
+            }
+        };
+        for (name, v) in
+            [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
+        {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(ToolpathError::Parameter { name, value: v });
+            }
+        }
+        Ok(feeds)
+    }
+}
+
+/// The cutter as the 2.5D strategies see it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cutter {
+    /// Cutting radius, mm.
+    pub radius: f64,
+}
+
+impl Cutter {
+    pub fn of(tool: &Tool) -> Result<Cutter, ToolpathError> {
+        let r = tool.diameter / 2.0;
+        if !(r.is_finite() && r > 0.0) {
+            return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
+        }
+        Ok(Cutter { radius: r })
+    }
+}
+
+/// A request to stop a long generation, set from another thread (the workspace's Cancel). The
+/// strategies look at it between region operations and return [`ToolpathError::Cancelled`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stop<'a>(Option<&'a AtomicBool>);
+
+impl<'a> Stop<'a> {
+    /// Never stops.
+    pub const NEVER: Stop<'static> = Stop(None);
+
+    /// Stops once `flag` is set.
+    pub fn on(flag: &'a AtomicBool) -> Stop<'a> {
+        Stop(Some(flag))
+    }
+
+    pub(crate) fn check(&self) -> Result<(), ToolpathError> {
+        match self.0 {
+            Some(f) if f.load(Ordering::Relaxed) => Err(ToolpathError::Cancelled),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// [`generate_until`] that never stops early.
+pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
+    generate_until(kernel, setup, op, tool, geometry, Stop::NEVER)
+}
+
+/// Generates the toolpath of `op` (which must be one of `setup`'s operations or use its frame)
+/// with `tool`, on `geometry`. `kernel` is any kernel's planar-region operations.
+/// Stops with [`ToolpathError::Cancelled`] once `stop` is set.
+pub fn generate_until<K: Regions>(
+    kernel: &K,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    geometry: &Geometry,
+    stop: Stop,
+) -> Result<Toolpath, ToolpathError> {
+    let (strategy, work_plane) = match &op.kind {
+        OperationKind::ThreeAxis(s) => (s, None),
+        OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
+        OperationKind::MultiAxis(_) => return Err(ToolpathError::Unsupported("simultaneous multi-axis strategies")),
+    };
+    let feeds = Feeds::of(op, tool)?;
+    let cutter = Cutter::of(tool)?;
+    let moves = match strategy {
+        Strategy::Face { passes } => {
+            let area = if geometry.regions.is_empty() { face::stock_outline(&setup.stock)? } else { face::regions_bounds(&geometry.regions)? };
+            face::face(area, cutter, passes, &feeds)?
+        }
+        Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
+        Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
+        Strategy::Drill { cycle, .. } => {
+            // The model carries no drill heights yet: rapids between holes run above the stock.
+            let top = face::stock_top(&setup.stock)?;
+            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE)?
+        }
+        Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
+        Strategy::Chamfer2d { width, tip_offset, .. } => {
+            let stock_top = face::stock_top(&setup.stock)?;
+            let heights = chamfer::ChamferHeights {
+                top: geometry.top.unwrap_or(stock_top),
+                retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
+                clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
+            };
+            chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?
+        }
+        Strategy::Adaptive2d { .. } => return Err(ToolpathError::Unsupported("2D adaptive")),
+        Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),
+        Strategy::Adaptive3d { .. }
+        | Strategy::Parallel3d { .. }
+        | Strategy::Scallop3d { .. }
+        | Strategy::Pencil3d { .. }
+        | Strategy::Contour3d { .. } => {
+            return Err(ToolpathError::Unsupported("3D strategies"));
+        }
+    };
+    Ok(Toolpath { operation: op.id.clone(), tool: tool.id.clone(), spindle_rpm: feeds.spindle_rpm, coolant: feeds.coolant, work_plane, moves })
+}
+
+/// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
+/// apart, ending at `bottom + axial_stock_to_leave`. Errors for a hostile or impossible set.
+pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
+    check_passes(passes)?;
+    let last = passes.bottom + passes.axial_stock_to_leave;
+    let span = passes.top - last;
+    if span < -solidcraft_math::EPS {
+        return Err(ToolpathError::Parameter { name: "bottom height (above the top)", value: passes.bottom });
+    }
+    if span <= solidcraft_math::EPS {
+        return Ok(vec![last]);
+    }
+    let n = (span / passes.stepdown - 1e-9).ceil().max(1.0);
+    if n > MAX_LEVELS as f64 {
+        return Err(ToolpathError::TooManyPasses);
+    }
+    let n = n as usize;
+    Ok((1..=n).map(|i| if i == n { last } else { passes.top - span * i as f64 / n as f64 }).collect())
+}
+
+/// The shortest arc a toolpath holds (chord and length, mm): a shorter one is written as a line,
+/// since a post rounding its ends to one point would make a full circle of it.
+pub const MIN_ARC_CHORD: f64 = 0.005;
+
+/// The most depth levels, rings or rows one operation makes before it is refused.
+pub const MAX_LEVELS: usize = 10_000;
+
+pub(crate) fn check_passes(p: &Passes) -> Result<(), ToolpathError> {
+    let finite = [
+        ("top height", p.top),
+        ("bottom height", p.bottom),
+        ("clearance height", p.clearance_height),
+        ("retract height", p.retract_height),
+        ("radial stock to leave", p.radial_stock_to_leave),
+        ("axial stock to leave", p.axial_stock_to_leave),
+        ("lead radius", p.lead_radius),
+    ];
+    for (name, value) in finite {
+        if !value.is_finite() {
+            return Err(ToolpathError::Parameter { name, value });
+        }
+    }
+    if !(p.stepdown.is_finite() && p.stepdown > 0.0) {
+        return Err(ToolpathError::Parameter { name: "stepdown", value: p.stepdown });
+    }
+    if p.lead_radius < 0.0 {
+        return Err(ToolpathError::Parameter { name: "lead radius", value: p.lead_radius });
+    }
+    if p.retract_height < p.top {
+        return Err(ToolpathError::Parameter { name: "retract height (below the top)", value: p.retract_height });
+    }
+    if p.clearance_height < p.retract_height {
+        return Err(ToolpathError::Parameter { name: "clearance height (below the retract height)", value: p.clearance_height });
+    }
+    if let Some(a) = p.ramp_angle
+        && !(a.is_finite() && a > 0.0 && a <= std::f64::consts::FRAC_PI_2)
+    {
+        return Err(ToolpathError::Parameter { name: "ramp angle", value: a });
+    }
+    Ok(())
+}

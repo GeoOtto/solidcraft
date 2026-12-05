@@ -17,6 +17,9 @@ pub struct Operation {
     pub cutting_feed: f64,
     pub plunge_feed: f64,
     pub coolant: crate::Coolant,
+    /// Where cutter radius compensation is done; most strategies use `Computer`.
+    #[serde(default)]
+    pub compensation: Compensation,
     pub kind: OperationKind,
     pub suppressed: bool,
 }
@@ -76,6 +79,21 @@ pub struct Passes {
     /// Ramp angle, radians; None plunges.
     pub ramp_angle: Option<f64>,
     pub lead_radius: f64,
+}
+
+/// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is
+/// already offset and no G41/G42 is posted. `Control`: the path is the part edge and the control
+/// offsets it by the full radius from its D register. `Wear`: the path is offset and G41/G42 is
+/// posted so the operator can adjust a small wear value. `InverseWear`: as `Wear` with the
+/// opposite side code. Decided 2026-12-05 (integrator).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Compensation {
+    #[default]
+    Computer,
+    Control,
+    Wear,
+    InverseWear,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
