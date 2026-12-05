@@ -4,7 +4,7 @@
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
-    Axis, AxisKind, Coolant, DrillCycle, Holder, HolderSegment, Machine, Move, MoveKind, RotaryLimits, Tool, ToolKind, Toolpath,
+    Axis, AxisKind, Coolant, DrillCycle, EngraveContent, Holder, HolderSegment, Machine, Move, MoveKind, RotaryLimits, Tool, ToolKind, Toolpath,
 };
 use solidcraft_math::{Loop2, Region2, Seg2, Vec2, Vec3};
 
@@ -177,6 +177,49 @@ fn arcs_follow_their_direction_and_cycles_go_down_and_back() {
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
     assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0]]);
     assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true]);
+}
+
+/// Engraved text runs as its strokes: from Z 10 over (1, 0) at R 2, down 2.5 at 100, along 6 at
+/// 400, up, then on to (5, 6, 2). At a 6000 mm/min rapid rate the rapids take their longest axis:
+/// 8 + 2.5 + 4 = 14.5 mm, 0.145 s; the feeds 2.5 / 100 + 6 / 400 minutes, 2.4 s.
+#[test]
+fn engraved_text_runs_as_its_strokes() {
+    let text = |strokes: Vec<Move>| {
+        mv(
+            MoveKind::TextEngrave {
+                content: EngraveContent::Text { text: "I".into() },
+                height: 6.0,
+                angle: 0.0,
+                depth: 0.5,
+                retract: 2.0,
+                plunge_feed: 100.0,
+                sharp_corners: true,
+                strokes,
+            },
+            [0.0, 0.0, 0.0],
+            400.0,
+        )
+    };
+    let strokes = vec![
+        rapid([1.0, 0.0, 2.0]),
+        mv(MoveKind::Linear, [1.0, 0.0, -0.5], 100.0),
+        mv(MoveKind::Linear, [1.0, 6.0, -0.5], 400.0),
+        rapid([1.0, 6.0, 2.0]),
+    ];
+    let p = path(vec![rapid([0.0, 0.0, 10.0]), text(strokes), rapid([5.0, 6.0, 2.0])]);
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    assert_eq!(ends, vec![[1.0, 0.0, 2.0], [1.0, 0.0, -0.5], [1.0, 6.0, -0.5], [1.0, 6.0, 2.0], [5.0, 6.0, 2.0]]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, false, true, true]);
+    assert_eq!((s[1].feed, s[2].feed), (100.0, 400.0));
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.feed_length, 8.5, 1e-12) && near(t.feed_s, 2.4, 1e-12), "{t:?}");
+    assert!(near(t.rapid_s, 0.145, 1e-12), "{t:?}");
+    // Strokes hold only rapids and lines.
+    let arc = mv(MoveKind::Arc { center: [0.0; 3], normal: Z, ccw: true }, [0.0, 1.0, 0.0], 100.0);
+    let bad = path(vec![rapid([1.0, 0.0, 0.0]), text(vec![rapid([1.0, 0.0, 0.0]), arc])]);
+    assert!(motion::spans(&bad, None, 0.01).is_err());
+    assert!(cycle_time(&bad, 6000.0, None).is_err());
 }
 
 #[test]

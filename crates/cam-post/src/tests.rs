@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use solidcraft_cam_model::{
-    Axis, AxisKind, Compensation, Coolant, DrillCycle, Machine, Move, MoveKind, Operation, OperationKind, Passes, RotaryLimits, Setup, Stock,
-    Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Axis, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Operation, OperationKind, Passes, RotaryLimits,
+    Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 
 use crate::format::{comment_text, num};
@@ -446,6 +446,29 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
     let mut other = vf2();
     other.post = "fanuc".into();
     assert!(matches!(run_with(&other, 54, &[], PostOptions::default(), None), Err(PostError::UnknownPost(_))));
+}
+
+/// Engraved text is refused, naming the operation, until the Haas G47 lines land (cam-model's
+/// Engraving contract); it is never posted as something else.
+#[test]
+fn engraved_text_is_refused_by_name_until_its_lines_land() {
+    let text = Move {
+        kind: MoveKind::TextEngrave {
+            content: EngraveContent::Text { text: "MMT".into() },
+            height: 0.125 * IN,
+            angle: 0.0,
+            depth: 0.005 * IN,
+            retract: 0.1 * IN,
+            plunge_feed: 10.0 * IN,
+            sharp_corners: true,
+            strokes: vec![rapid(p(0.0, 0.0, 0.1)), line(p(0.0, 0.0, -0.005), 10.0)],
+        },
+        to: p(0.0, 0.0, 0.0),
+        axis: UP,
+        feed: 15.0 * IN,
+    };
+    let e = run_with(&vf2(), 54, &[path("Engrave part number", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), text])], PostOptions::default(), None);
+    assert_eq!(e, Err(PostError::Toolpath("Engrave part number".into(), "engraved text is not posted yet".into())));
 }
 
 #[test]

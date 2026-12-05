@@ -793,6 +793,9 @@ impl<'a> Haas<'a> {
         let to = Vec3::from(m.to);
         match &m.kind {
             MoveKind::Section { name, finishing } => self.section(name, *finishing),
+            // The Haas G47 lines for engraved text come in their own change (cam-model's
+            // Engraving contract); until then the post says so rather than guess.
+            MoveKind::TextEngrave { .. } => return Err(err("engraved text is not posted yet".into())),
             MoveKind::Rapid => {
                 self.cancel_cycle();
                 let p = self.map_point(frame, to);
@@ -986,12 +989,15 @@ impl<'a> Haas<'a> {
             MoveKind::Cycle { .. } => {
                 return Err(err("drilling cycles cannot run under tool center point control; post them as a 3+2 toolpath".into()));
             }
+            MoveKind::TextEngrave { .. } => {
+                return Err(err("engraved text cannot run under tool center point control; engrave in a 3-axis or 3+2 toolpath".into()));
+            }
             _ => {}
         }
         let axis_end =
             Frame::plane_to_wcs(plane, Vec3::from(m.axis), false).normalized().ok_or_else(|| err("a move's tool axis has no direction".into()))?;
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::Cycle { .. } => {}
+            MoveKind::Section { .. } | MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => {}
             MoveKind::Rapid | MoveKind::Linear => {
                 let p = Frame::plane_to_wcs(plane, to, true);
                 let angles = self.solve(kin, tp, axis_end)?;
