@@ -1,0 +1,16 @@
+[package]
+name = "solidcraft-cam-kinematics"
+description = "SolidCraft CAM: machine definitions and table-table 5-axis kinematics (forward, inverse, 3+2 planes, limits)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+solidcraft-cam-model = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
