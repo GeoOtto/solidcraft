@@ -147,6 +147,44 @@ impl Path {
         }
     }
 
+    /// Ramps along the open chain `segs` (starting at the current point) from `z_from` down to
+    /// `z_to` at `angle`; once `z_to` is reached the rest of the chain runs at `z_to`. Returns the
+    /// height reached at the chain's end.
+    pub fn ramp_open(&mut self, segs: &[Seg2], z_from: f64, z_to: f64, angle: f64) -> f64 {
+        let drop = z_from - z_to;
+        if drop <= TOL {
+            self.segs_at(segs, z_to);
+            return z_to;
+        }
+        let run = drop / angle.tan();
+        let f = self.feeds.ramp;
+        let cut = self.feeds.cutting;
+        let mut done = 0.0;
+        let mut z_now = z_from;
+        for s in segs {
+            let len = s.length();
+            if z_now <= z_to + TOL {
+                self.seg(s, z_to, z_to, cut);
+                continue;
+            }
+            if done + len >= run - TOL {
+                let t = if len > TOL { ((run - done) / len).clamp(0.0, 1.0) } else { 1.0 };
+                let (a, b) = s.split_at(t);
+                self.seg(&a, z_now, z_to, f);
+                if t < 1.0 - 1e-12 {
+                    self.seg(&b, z_to, z_to, cut);
+                }
+                z_now = z_to;
+            } else {
+                done += len;
+                let z1 = z_from - drop * done / run;
+                self.seg(s, z_now, z1, f);
+                z_now = z1;
+            }
+        }
+        z_now
+    }
+
     pub fn finish(mut self, clearance: f64) -> Vec<Move> {
         if let Some(p) = self.pos {
             self.rapid([p[0], p[1], clearance.max(p[2])]);
