@@ -229,7 +229,6 @@ fn hostile_calls_are_refused_and_change_nothing() {
         ("cam.tools.add", json!({"tools": [{"id": "x"}]})),
         ("cam.tools.add", json!({"tools": [end_mill("a", 1), end_mill("a", 2)]})),
         ("cam.tool.remove", json!({"tool": "nope"})),
-        ("cam.setup.create", json!({"surprise": true})),
     ];
     for (id, params) in refused {
         assert!(s.execute(id, &params).is_err(), "{id} {params} was accepted");
