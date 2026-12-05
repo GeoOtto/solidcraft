@@ -51,7 +51,7 @@ fn failures_id() -> egui::Id {
 /// and its answer: a setup's answer lists them, a single operation's failure is the error.
 pub(crate) fn note_generate(ctx: &egui::Context, params: &serde_json::Value, result: &Result<serde_json::Value, String>) {
     let mut failures: Vec<(String, String)> = ctx.data(|d| d.get_temp(failures_id())).unwrap_or_default();
-    let mut forget = |op: &str, failures: &mut Vec<(String, String)>| failures.retain(|(o, _)| o != op);
+    let forget = |op: &str, failures: &mut Vec<(String, String)>| failures.retain(|(o, _)| o != op);
     match result {
         Ok(v) => {
             for g in v["generated"].as_array().into_iter().flatten() {
