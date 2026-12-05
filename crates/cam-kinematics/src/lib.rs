@@ -17,4 +17,4 @@ pub use frame::{Mat3, Pose, Vec3};
 pub use table_table::{
     DEFAULT_SINGULAR_TOLERANCE, KinematicsError, LimitViolation, RotarySolution, TableTable, TiltPreference, TiltedPlane, WorkOffset,
 };
-pub use umc::{umc_500, umc_750, with_mrzp};
+pub use umc::{pivot_is_nominal, umc_500, umc_750, with_mrzp};

@@ -167,6 +167,7 @@ pub struct TableTable {
     tool_length: f64,
     preference: TiltPreference,
     singular_tolerance: f64,
+    nominal_pivot: bool,
 }
 
 impl TableTable {
@@ -209,6 +210,7 @@ impl TableTable {
             tool_length: 0.0,
             preference: TiltPreference::default(),
             singular_tolerance: DEFAULT_SINGULAR_TOLERANCE,
+            nominal_pivot: crate::umc::pivot_is_nominal(machine),
         })
     }
 
@@ -235,6 +237,14 @@ impl TableTable {
         }
         self.singular_tolerance = tolerance;
         Ok(self)
+    }
+
+    /// True while the rotary pivot is a placeholder, not the machine's measured MRZP (see
+    /// [`crate::umc::with_mrzp`]). Travel checks and machine simulation are then nominal: say so
+    /// wherever they are shown, and never report them as a pass.
+    #[must_use]
+    pub fn pivot_is_nominal(&self) -> bool {
+        self.nominal_pivot
     }
 
     #[must_use]
@@ -307,6 +317,12 @@ impl TableTable {
     /// given in the WCS onto the spindle, inside the limits. `previous` (rotary angles) picks the
     /// solution nearest to it and unwinds a continuous axis to the nearest turn; without it the
     /// [`TiltPreference`] decides. At the singularity (tool axis along C) C keeps `previous`.
+    ///
+    /// Wind-up: a continuous axis is kept on the turn nearest `previous` with no bound, so over a
+    /// long simultaneous program C can run to many turns. That is the true motion; how it is
+    /// posted (Haas rotary rollover, shortest-path or wrapped output) is the post's decision.
+    /// Near the singularity but outside the tolerance, C still turns fast for a small change of
+    /// tool axis; simultaneous strategies must smooth there.
     pub fn solve(&self, tool_axis_wcs: Vec3, previous: Option<&[f64]>) -> Result<Vec<f64>, KinematicsError> {
         let solutions = self.rotary_solutions(tool_axis_wcs, previous)?;
         let prev = rotary_previous(previous)?;
@@ -333,13 +349,12 @@ impl TableTable {
         self.table_pose(angles).compose(&self.work.pose())
     }
 
-    /// Where a point (`is_point`) or direction fixed to the table, given in the WCS at the all-zero
-    /// pose, ends up in machine-aligned axes after the table turns to `angles`, turning about the
-    /// WCS origin only (the pivot's shift is the control's job under DWO and TCPC). For a point
-    /// and a direction this is the same linear map; the flag records the caller's meaning.
+    /// Where a point or direction fixed to the table, given in the WCS at the all-zero pose, ends
+    /// up in machine-aligned axes after the table turns to `angles`, turning about the WCS origin
+    /// only (the pivot's shift is the control's job under DWO and TCPC). About the WCS origin a
+    /// point and a direction move by the same linear map, so one function serves both.
     #[must_use]
-    pub fn table_rotate(&self, angles: &[f64], v: Vec3, is_point: bool) -> Vec3 {
-        let _ = is_point;
+    pub fn table_rotate(&self, angles: &[f64], v: Vec3) -> Vec3 {
         let r = mat_mul(&self.table_pose(angles).rotation, &self.work.rotation);
         mat_vec(&r, v)
     }
@@ -353,8 +368,8 @@ impl TableTable {
         let (x, z) = orthonormal_xz(x_axis, z_axis)?;
         let angles = self.solve(z, previous)?;
         let y = cross(z, x);
-        let rotation = from_columns(self.table_rotate(&angles, x, false), self.table_rotate(&angles, y, false), self.table_rotate(&angles, z, false));
-        let origin = self.table_rotate(&angles, origin, true);
+        let rotation = from_columns(self.table_rotate(&angles, x), self.table_rotate(&angles, y), self.table_rotate(&angles, z));
+        let origin = self.table_rotate(&angles, origin);
         Ok(TiltedPlane { angles, rotation, origin })
     }
 
@@ -409,7 +424,8 @@ impl TableTable {
         Ok(out)
     }
 
-    /// Every joint outside its axis's travel.
+    /// Every joint outside its axis's travel. Linear joints depend on the pivot: while
+    /// [`TableTable::pivot_is_nominal`] the answer is nominal, not a real travel check.
     #[must_use]
     pub fn limit_violations(&self, joints: &[f64]) -> Vec<LimitViolation> {
         let limits = self.head.iter().map(|a| (a.address, a.limits)).chain(self.rotary.iter().map(|r| (r.address, r.limits)));

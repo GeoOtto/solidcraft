@@ -53,6 +53,14 @@ fn machines_are_table_table_with_the_published_ranges() {
 }
 
 #[test]
+fn travel_checks_say_they_are_nominal_until_the_mrzp_is_set() {
+    assert!(umc().pivot_is_nominal());
+    assert!(TableTable::new(&umc_500(), WorkOffset::default()).unwrap().pivot_is_nominal());
+    let measured = with_mrzp(umc_750(), -381.2, -254.3, -600.1);
+    assert!(!TableTable::new(&measured, WorkOffset::default()).unwrap().pivot_is_nominal());
+}
+
+#[test]
 fn machine_json_round_trips() {
     let m = umc_750();
     let json = serde_json::to_string(&m).unwrap();
@@ -150,7 +158,7 @@ fn table_rotate_turns_the_tool_axis_onto_the_spindle() {
     for _ in 0..500 {
         let a = axis(rng.next() * 120f64.to_radians(), rng.next() * 8.0 - 4.0);
         let angles = k.solve(a, None).unwrap();
-        assert!(close3(k.table_rotate(&angles, a, false), [0.0, 0.0, 1.0]), "{a:?} {angles:?}");
+        assert!(close3(k.table_rotate(&angles, a), [0.0, 0.0, 1.0]), "{a:?} {angles:?}");
     }
 }
 
@@ -245,7 +253,7 @@ fn hostile_input_is_an_error_not_a_crash() {
     assert!(umc().with_tool_length(f64::NAN).is_err());
     assert!(umc().with_singular_tolerance(-1.0).is_err());
     assert!(k.tilted_plane([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], None).is_err());
-    let _ = k.table_rotate(&[], [1.0, 0.0, 0.0], true);
+    let _ = k.table_rotate(&[], [1.0, 0.0, 0.0]);
     let _ = k.limit_violations(&[]);
 
     let mut m = umc_750();
