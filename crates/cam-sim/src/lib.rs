@@ -38,7 +38,7 @@ pub mod time;
 mod tests;
 
 pub use cutter::{Cutter, Piece, ToolPart};
-pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, check_travel};
+pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{Pose, poses};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, HalfSpace, Obstacle, ObstacleError, Prism, Union};
 pub use sim::{EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, simulate};

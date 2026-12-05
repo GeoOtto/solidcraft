@@ -5,7 +5,7 @@
 //! serves a plain vertical mill.
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::Machine;
+use solidcraft_cam_model::{AxisKind, Machine};
 
 use crate::motion::Pose;
 use crate::sim::{EventKind, SimEvent};
@@ -83,12 +83,23 @@ impl MachineKinematics for ThreeAxis {
     }
 }
 
+/// What [`check_travel`] found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TravelReport {
+    /// One per move and axis, at the pose furthest past the limit.
+    pub events: Vec<SimEvent>,
+    /// The machine's rotary pivots are nominal, not its measured ones
+    /// ([`Machine::pivot_measured`] is false on a machine with a rotary axis): every joint value,
+    /// and so every travel finding, may be off by the pivots' error. Say so wherever this is shown.
+    pub nominal: bool,
+}
+
 /// Every pose whose joints leave an axis's travel, or that the machine cannot reach, as events:
 /// one per move and axis, at the pose furthest past the limit, with how far (mm or radians).
 ///
 /// # Errors
 /// [`KinematicsError::Machine`] when the joints do not match the machine's axes.
-pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses: &[Pose]) -> Result<Vec<SimEvent>, KinematicsError> {
+pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses: &[Pose]) -> Result<TravelReport, KinematicsError> {
     let axes: Vec<_> = machine.head_axes.iter().chain(&machine.table_axes).collect();
     let mut found: std::collections::BTreeMap<(usize, char), SimEvent> = std::collections::BTreeMap::new();
     let mut previous: Option<Vec<f64>> = None;
@@ -131,5 +142,7 @@ pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses
         }
         previous = Some(joints);
     }
-    Ok(found.into_values().collect())
+    // A machine with no rotary axis has no pivots to measure.
+    let nominal = !machine.pivot_measured && axes.iter().any(|a| a.kind == AxisKind::Rotary);
+    Ok(TravelReport { events: found.into_values().collect(), nominal })
 }

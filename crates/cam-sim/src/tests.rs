@@ -33,6 +33,7 @@ fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick: f64, shaf
         material: None,
         coolant: Coolant::Flood,
         holder: None,
+        manual_tool_change: false,
         presets: Vec::new(),
         extra: Default::default(),
     }
@@ -433,6 +434,7 @@ fn three_axis_machine() -> Machine {
         direction,
         pivot: [0.0; 3],
         limits: RotaryLimits { min: Some(min), max: Some(max) },
+        model: None,
     };
     Machine {
         id: "m".into(),
@@ -447,6 +449,7 @@ fn three_axis_machine() -> Machine {
         tcpc: false,
         dynamic_work_offset: false,
         models: vec![],
+        pivot_measured: false,
     }
 }
 
@@ -455,7 +458,10 @@ fn a_pose_past_an_axis_end_is_out_of_travel() {
     let k = ThreeAxis { work_offset: [-400.0, -200.0, -450.0], tool_length: 100.0 };
     let p = path(vec![rapid([0.0, 0.0, 100.0]), line([500.0, 0.0, 100.0])]);
     let poses = motion::poses(&p, None, 1.0, 0.01, 0.0).unwrap();
-    let ev = check_travel(&three_axis_machine(), &k, &poses).unwrap();
+    let report = check_travel(&three_axis_machine(), &k, &poses).unwrap();
+    // Three linear axes have no pivots, so the check is not nominal.
+    assert!(!report.nominal);
+    let ev = report.events;
     // Machine X = −400 + 500 = 100, 100 past the X end at 0; machine Z = −450 + 100 + 100 = −250
     // is inside.
     assert_eq!(ev.len(), 1, "{ev:?}");
@@ -464,7 +470,7 @@ fn a_pose_past_an_axis_end_is_out_of_travel() {
     // A tilted axis is beyond a three-axis machine.
     let mut tilted = p.clone();
     tilted.moves[1].axis = [0.6, 0.0, 0.8];
-    let ev = check_travel(&three_axis_machine(), &k, &motion::poses(&tilted, None, 1.0, 0.01, 0.0).unwrap()).unwrap();
+    let ev = check_travel(&three_axis_machine(), &k, &motion::poses(&tilted, None, 1.0, 0.01, 0.0).unwrap()).unwrap().events;
     assert!(ev.iter().any(|e| e.kind == EventKind::Unreachable));
 }
 
@@ -624,4 +630,35 @@ fn a_face_mill_across_a_face_is_checked_with_bounded_work() {
     let depth = r.first_gouge().unwrap().depth;
     assert!(near(depth, 0.03, 1e-9), "{depth}");
     assert!(r.cells_searched < 5_000_000, "{} cells", r.cells_searched);
+}
+
+#[test]
+fn travel_on_a_machine_with_unmeasured_pivots_is_nominal() {
+    // A continuous C (no limits) added to the mill: its pivot is nominal until measured.
+    let mut m = three_axis_machine();
+    m.table_axes.push(Axis {
+        address: 'C',
+        kind: AxisKind::Rotary,
+        direction: [0.0, 0.0, 1.0],
+        pivot: [0.0; 3],
+        limits: RotaryLimits { min: None, max: None },
+        model: None,
+    });
+    struct WithC(ThreeAxis);
+    impl MachineKinematics for WithC {
+        fn joints(&self, tip: [f64; 3], axis: [f64; 3], previous: Option<&[f64]>) -> Result<Vec<f64>, KinematicsError> {
+            let mut j = self.0.joints(tip, axis, previous)?;
+            j.push(0.0);
+            Ok(j)
+        }
+        fn body_transforms(&self, joints: &[f64]) -> Result<Vec<RigidPose>, KinematicsError> {
+            self.0.body_transforms(joints.get(..3).unwrap_or(&[]))
+        }
+    }
+    let k = WithC(ThreeAxis { work_offset: [-400.0, -200.0, -450.0], tool_length: 100.0 });
+    let poses = motion::poses(&path(vec![rapid([0.0, 0.0, 100.0]), line([10.0, 0.0, 100.0])]), None, 1.0, 0.01, 0.0).unwrap();
+    let report = check_travel(&m, &k, &poses).unwrap();
+    assert!(report.nominal && report.events.is_empty(), "{report:?}");
+    m.pivot_measured = true;
+    assert!(!check_travel(&m, &k, &poses).unwrap().nominal);
 }
