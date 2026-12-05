@@ -167,27 +167,34 @@ pub fn generate_until<K: Regions>(
     };
     let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
+    let mut findings = Vec::new();
     let moves = match strategy {
         Strategy::Face { passes } => {
-            let area = if geometry.regions.is_empty() { face::stock_outline(&setup.stock)? } else { face::regions_bounds(&geometry.regions)? };
+            let area = if geometry.regions.is_empty() {
+                face::stock_outline(&setup.stock, work_plane.as_ref())?
+            } else {
+                face::regions_bounds(&geometry.regions)?
+            };
             face::face(area, cutter, passes, &feeds)?
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
-            let top = face::stock_top(&setup.stock)?;
+            let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
         Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         Strategy::Chamfer2d { width, tip_offset, .. } => {
-            let stock_top = face::stock_top(&setup.stock)?;
+            let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let heights = chamfer::ChamferHeights {
                 top: geometry.top.unwrap_or(stock_top),
                 retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
                 clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
             };
-            chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?
+            let (moves, found) = chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?;
+            findings = found;
+            moves
         }
         Strategy::Adaptive2d { passes, optimal_load, from_outside, .. } => {
             // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
@@ -202,7 +209,9 @@ pub fn generate_until<K: Regions>(
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
             }
-            adaptive::adaptive(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, stop)?
+            let (moves, found) = adaptive::adaptive(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, stop)?;
+            findings = found;
+            moves
         }
         Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
@@ -216,7 +225,15 @@ pub fn generate_until<K: Regions>(
             return Err(ToolpathError::Unsupported("3D strategies"));
         }
     };
-    Ok(Toolpath { operation: op.id.clone(), tool: tool.id.clone(), spindle_rpm: feeds.spindle_rpm, coolant: feeds.coolant, work_plane, moves })
+    Ok(Toolpath {
+        operation: op.id.clone(),
+        tool: tool.id.clone(),
+        spindle_rpm: feeds.spindle_rpm,
+        coolant: feeds.coolant,
+        work_plane,
+        moves,
+        findings,
+    })
 }
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
