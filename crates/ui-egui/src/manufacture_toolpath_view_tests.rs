@@ -1,0 +1,105 @@
+use egui::{Pos2, Rect, vec2};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::scenario::Harness;
+
+fn tool() -> Value {
+    json!({
+        "id": "T1", "number": 1, "length_offset": 1, "diameter_offset": 1,
+        "kind": "flat_end_mill", "description": "10 mm", "vendor": null, "product_id": null,
+        "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+        "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": []
+    })
+}
+
+/// A face operation on a 40 x 30 box, generated: its id.
+fn generated(h: &mut Harness) -> String {
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.run("cam.tools.add", json!({"tools": [tool()]})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let op = h
+        .app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "T1", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes}, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap()["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
+    op
+}
+
+/// Stroke colours of what `paint` draws, through a camera looking at the box.
+fn painted(h: &Harness) -> Vec<Color32> {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let mut cam = solidcraft_viewport::Camera::default();
+    cam.target = solidcraft_kernel::api::Vec3::new(20.0, 15.0, 20.0);
+    let proj = Proj { cam, vp: cam.view_proj(4.0 / 3.0, 200.0), rect, bounds: None };
+    let out = h.ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+        let painter = ui.painter().clone();
+        paint(&h.app, &painter, &proj);
+    });
+    let mut colours = Vec::new();
+    fn walk(s: &egui::Shape, out: &mut Vec<Color32>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Path(p) => out.push(match p.stroke.color {
+                egui::epaint::ColorMode::Solid(c) => c,
+                _ => Color32::TRANSPARENT,
+            }),
+            egui::Shape::LineSegment { stroke, .. } => out.push(stroke.color),
+            _ => {}
+        }
+    }
+    out.shapes.iter().for_each(|s| walk(&s.shape, &mut colours));
+    colours
+}
+
+#[test]
+fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
+    let mut h = Harness::new();
+    assert!(painted(&h).is_empty(), "nothing generated, nothing drawn");
+    let op = generated(&mut h);
+    let t = Tokens::get();
+    let colours = painted(&h);
+    assert!(colours.contains(&t.accent), "cuts in the accent colour");
+    assert!(colours.contains(&t.warning), "rapids in the warning colour");
+    set_picked(&h.ctx, Some(op.clone()));
+    assert_eq!(picked(&h.ctx), Some(op.clone()));
+    let colours = painted(&h);
+    assert!(colours.iter().all(|c| *c == t.sel_edge), "the picked operation in the selection colour");
+    set_picked(&h.ctx, None);
+    set_shown(&h.ctx, false);
+    assert!(painted(&h).is_empty());
+    set_shown(&h.ctx, true);
+    assert!(!painted(&h).is_empty());
+    // Editing the operation leaves its old toolpath undrawn until it is generated again.
+    h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
+    assert!(painted(&h).is_empty());
+    h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
+    assert!(!painted(&h).is_empty());
+}
+
+#[test]
+fn the_last_generate_marks_the_operations_it_could_not_make() {
+    let ctx = egui::Context::default();
+    let failed = Ok(json!({"generated": [{"operation": "op-1"}], "failed": [{"operation": "op-2", "error": "pick the holes"}]}));
+    note_generate(&ctx, &json!({"setup": "setup-1"}), &failed);
+    assert_eq!(failure(&ctx, "op-2").as_deref(), Some("pick the holes"));
+    assert_eq!(failure(&ctx, "op-1"), None);
+    note_generate(&ctx, &json!({"operation": "op-1"}), &Err("its tool is not in the program".into()));
+    assert_eq!(failure(&ctx, "op-1").as_deref(), Some("its tool is not in the program"));
+    note_generate(&ctx, &json!({"operation": "op-2"}), &Ok(json!({"generated": [{"operation": "op-2"}], "failed": []})));
+    assert_eq!(failure(&ctx, "op-2"), None);
+    assert!(failure(&ctx, "op-1").is_some());
+}
