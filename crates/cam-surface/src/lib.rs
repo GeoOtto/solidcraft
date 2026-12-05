@@ -24,6 +24,7 @@ pub mod path;
 pub mod search;
 pub mod stack;
 pub mod trim;
+pub mod waterline;
 
 pub use boxes::{Box3, sweep_reach};
 pub use error::SurfaceError;
