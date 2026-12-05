@@ -308,7 +308,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         warnings.push(format!("{}: not in the design's list of setups", setup.name));
     }
     let index = u32::try_from(index.unwrap_or(position)).unwrap_or(u32::MAX);
-    let extras = input.extras.get(&setup.id).cloned().unwrap_or_default();
+    let extras = clean_extras(&setup.name, input.extras.get(&setup.id).cloned().unwrap_or_default(), warnings);
     let machine = setup.machine.as_ref().and_then(|id| input.machines.iter().find(|m| &m.id == id));
     if let (Some(id), None) = (&setup.machine, machine) {
         warnings.push(format!("{}: machine {id:?} is not in the document", setup.name));
@@ -345,7 +345,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
                 Some(i) => tools.get_mut(i),
                 None => {
                     let mut entry = sheet_tool(t);
-                    entry.picture = input.tool_pictures.get(&t.id).cloned();
+                    entry.picture = input.tool_pictures.get(&t.id).and_then(|n| plain_file_name(&setup.name, n, warnings));
                     tools.push(entry);
                     tools.last_mut()
                 }
@@ -409,6 +409,74 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         tools,
         operations,
     }
+}
+
+/// The longest picture file name kept, in characters.
+pub const MAX_PICTURE_NAME_LEN: usize = 128;
+
+/// A picture's name as given, kept only when it is a plain file name beside the sheet: no folder
+/// separators, no drive, not `.` or `..`, no control characters, not over the length limit. The
+/// reader opens it beside the sheet, so anything else could reach outside the job's folder.
+fn plain_file_name(setup: &str, name: &str, warnings: &mut Vec<String>) -> Option<String> {
+    let ok = !name.is_empty()
+        && name.chars().count() <= MAX_PICTURE_NAME_LEN
+        && name != "."
+        && name != ".."
+        && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'));
+    if !ok {
+        warnings.push(format!("{setup}: picture {name:?} is not a plain file name, so it was left out"));
+    }
+    ok.then(|| name.to_string())
+}
+
+fn finite3(v: &Vec3) -> bool {
+    v.iter().all(|c| c.is_finite())
+}
+
+fn finite_box(b: &BoxWcs) -> bool {
+    finite3(&b.min) && finite3(&b.max)
+}
+
+/// Drops whatever the caller measured that is not all finite numbers (a NaN would be written as
+/// `null` and make the whole sheet unreadable) and any picture that is not a plain file name,
+/// each with a warning.
+fn clean_extras(setup: &str, mut e: SetupExtras, warnings: &mut Vec<String>) -> SetupExtras {
+    let dropped = |what: &str, warnings: &mut Vec<String>| warnings.push(format!("{setup}: a {what} with a number that is not finite was left out"));
+    if e.stock_box.is_some_and(|b| !finite_box(&b)) {
+        e.stock_box = None;
+        dropped("stock box", warnings);
+    }
+    if let Some(part) = e.part.as_mut() {
+        if part.bounds.is_some_and(|b| !finite_box(&b)) {
+            part.bounds = None;
+            dropped("part box", warnings);
+        }
+        let n = part.flats.len();
+        part.flats.retain(|f| finite3(&f.point) && finite3(&f.normal));
+        if part.flats.len() != n {
+            dropped("flat face", warnings);
+        }
+        let n = part.rounds.len();
+        part.rounds.retain(|r| finite3(&r.center) && finite3(&r.axis) && r.diameter.is_finite());
+        if part.rounds.len() != n {
+            dropped("round feature", warnings);
+        }
+    }
+    let n = e.fixtures.len();
+    e.fixtures.retain(|f| finite_box(&f.bounds));
+    if e.fixtures.len() != n {
+        dropped("fixture", warnings);
+    }
+    for f in &mut e.fixtures {
+        let n = f.top_faces.len();
+        f.top_faces.retain(|z| z.is_finite());
+        if f.top_faces.len() != n {
+            dropped("fixture top face", warnings);
+        }
+    }
+    e.picture = e.picture.and_then(|n| plain_file_name(setup, &n, warnings));
+    e.plan_picture = e.plan_picture.and_then(|n| plain_file_name(setup, &n, warnings));
+    e
 }
 
 fn sheet_tool(t: &Tool) -> SheetTool {

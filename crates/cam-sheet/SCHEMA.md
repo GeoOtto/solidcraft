@@ -16,6 +16,9 @@ are the definition.
 - A value that is not known is `null`, never a guess. Every coordinate (stock, part, fixtures,
   Z values) is in that setup's work coordinate system; Z values of tools are the tool tip.
 - Text (names, descriptions, warnings) is typed by people. Escape it before putting it in HTML.
+- A picture field is a plain file name in the sheet's folder (no folder, drive, `..` or control
+  characters, at most 128 characters); the writer leaves out any other name, and any measured
+  box, face, round or fixture with a non-finite number, with a warning.
 
 ## Top level
 

@@ -8,8 +8,8 @@ use solidcraft_cam_model::{
     Coolant, DrillCycle, Machine, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs,
 };
 use solidcraft_cam_sheet::{
-    BoxWcs, DisplayUnits, JobContext, Program, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput, build, file_name, from_json, motion,
-    op_number_in, take_job_args, to_json,
+    BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
+    build, file_name, from_json, motion, op_number_in, take_job_args, to_json,
 };
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -452,6 +452,64 @@ fn stock_boxes_for_every_kind() {
     let extras = BTreeMap::from([("s1".to_string(), SetupExtras { stock_box: Some(given), ..SetupExtras::default() })]);
     let s = input(&setups, &extras).setups.remove(0);
     assert_eq!((s.stock_box, s.stock_size), (Some(given), Some([80.0, 40.0, 25.0])));
+}
+
+/// The caller's geometry with a NaN anywhere, and pictures that are not plain file names, are
+/// left out with a warning; the sheet still reads back.
+#[test]
+fn caller_extras_are_checked() {
+    let (setups, tools, paths, machines) = sample();
+    let nan = f64::NAN;
+    let good = BoxWcs { min: [0.0; 3], max: [1.0; 3] };
+    let bad = BoxWcs { min: [nan, 0.0, 0.0], max: [1.0; 3] };
+    let extras = BTreeMap::from([(
+        "s1".to_string(),
+        SetupExtras {
+            picture: Some("../../evil.png".into()),
+            plan_picture: Some("plan.png".into()),
+            stock_box: Some(bad),
+            part: Some(PartGeometry {
+                bounds: Some(bad),
+                flats: vec![Flat { point: [0.0; 3], normal: [0.0, 0.0, 1.0] }, Flat { point: [nan; 3], normal: [0.0, 0.0, 1.0] }],
+                rounds: vec![Round { center: [0.0; 3], axis: [0.0, 0.0, 1.0], diameter: nan, internal: true }],
+            }),
+            fixtures: vec![
+                FixtureGeometry { name: "vise".into(), bounds: good, top_faces: vec![1.0, f64::INFINITY] },
+                FixtureGeometry { name: "riser".into(), bounds: bad, top_faces: vec![] },
+            ],
+        },
+    )]);
+    let tool_pictures = BTreeMap::from([("t1".to_string(), r"C:\x.png".to_string()), ("t2".to_string(), "T2.png".to_string())]);
+    let mut stock_body = setups.clone();
+    stock_body[0].stock = Stock::Body { body: "casting".into() };
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &stock_body,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &extras,
+        tool_pictures: &tool_pictures,
+    });
+    let s = &sheet.setups[0];
+    assert_eq!(s.picture, None);
+    assert_eq!(s.plan_picture.as_deref(), Some("plan.png"));
+    assert_eq!(s.stock_box, None);
+    let part = s.part.clone().unwrap_or_default();
+    assert_eq!((part.bounds, part.flats.len(), part.rounds.len()), (None, 1, 0));
+    assert_eq!(s.fixtures.len(), 1);
+    assert_eq!(s.fixtures[0].top_faces, [1.0]);
+    assert_eq!(s.tools[0].picture, None);
+    assert_eq!(s.tools[1].picture.as_deref(), Some("T2.png"));
+    assert!(sheet.warnings.len() >= 8, "{:?}", sheet.warnings);
+    let text = to_json(&sheet).unwrap_or_default();
+    assert_eq!(from_json(&text), Ok(sheet.clone()));
 }
 
 /// A tool with NaN sizes reaches the sheet as "unknown", and the JSON still reads back.
