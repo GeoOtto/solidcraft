@@ -6270,6 +6270,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-library"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-format",
+]
+
+[[package]]
 name = "solidcraft-cam-model"
 version = "0.56.0"
 dependencies = [
