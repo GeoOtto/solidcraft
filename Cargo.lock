@@ -6432,6 +6432,7 @@ dependencies = [
  "sha2 0.10.9",
  "solidcore-record",
  "solidcraft-bookmarks",
+ "solidcraft-cam-sheet",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-derive",

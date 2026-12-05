@@ -1,0 +1,239 @@
+//! Simulate, post and the job: what they report, where they file, and hostile input.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Toolpath};
+
+use super::*;
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, &params) {
+        Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn end_mill() -> Value {
+    json!({
+        "id": "em10", "number": 1, "length_offset": 1, "diameter_offset": 1,
+        "kind": "flat_end_mill", "description": "10 mm 3 flute", "vendor": null, "product_id": null,
+        "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+        "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": []
+    })
+}
+
+fn face() -> Value {
+    json!({"kind": "three_axis", "strategy": "face", "passes": {"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 7.0,
+        "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0,
+        "ramp_angle": null, "lead_radius": 1.0}})
+}
+
+/// A 40 x 30 x 20 mm part, one setup named `name` with one face operation; returns the
+/// setup's and the operation's ids.
+fn session_with_setup(name: &str) -> (Session, String, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"name": name}))["setup"].as_str().unwrap().to_string();
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "kind": face(), "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (s, setup, op)
+}
+
+fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
+    Move { kind, to, axis: [0.0, 0.0, 1.0], feed }
+}
+
+/// Rapid to (0,0,10), feed down 10 mm to (0,0,0), then 30 mm along X, both at 600 mm/min.
+fn hand_path(op: &str) -> Toolpath {
+    Toolpath {
+        operation: op.into(),
+        tool: "em10".into(),
+        spindle_rpm: 9000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves: vec![
+            mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0),
+            mv(MoveKind::Linear, [0.0, 0.0, 0.0], 600.0),
+            mv(MoveKind::Linear, [30.0, 0.0, 0.0], 600.0),
+        ],
+    }
+}
+
+/// A folder of its own under the system's temp folder, empty.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("solidcraft-cam-post-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn the_job_is_set_read_and_checked_like_the_command_line() {
+    let (mut s, _, _) = session_with_setup("OP20");
+    assert_eq!(run(&mut s, "cam.job", json!({}))["title"], Value::Null);
+    let set = run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "rev": "B", "op": 20, "sheet_folder": "K:/parts/G-Code"}));
+    assert_eq!(set["title"], json!("WO 26-1177 · ACME-1234 rev B · OP20"));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["sheet_folder"], json!("K:/parts/G-Code"));
+    // A control character or an over-long value is refused and the job is kept.
+    let e = refused(&mut s, "cam.job.set", json!({"work_order": "26-1177\u{7}"}));
+    assert!(e.contains("work-order"), "{e}");
+    refused(&mut s, "cam.job.set", json!({"part": "x".repeat(200)}));
+    refused(&mut s, "cam.job.set", json!({"colour": "red"}));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], json!("26-1177"));
+    // Fields left out are cleared.
+    assert_eq!(run(&mut s, "cam.job.set", json!({}))["title"], Value::Null);
+}
+
+#[test]
+fn the_job_stays_when_another_design_is_opened() {
+    let (mut s, _, _) = session_with_setup("OP20");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177"}));
+    run(&mut s, "file.new", json!({}));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], json!("26-1177"));
+}
+
+#[test]
+fn simulating_reports_each_operation_and_says_what_was_not_checked() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert_eq!(r["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(r["operations"][0]["operation"], json!(op));
+    assert_eq!(r["operations"][0]["generated"], json!(false));
+    assert_eq!(r["checked"], json!(false));
+    assert_eq!(r["issues"][0]["kind"], json!("not_generated"));
+    assert!(!r["warnings"].as_array().unwrap().is_empty());
+    let e = refused(&mut s, "cam.simulate", json!({"setup": "nope"}));
+    assert!(e.contains("no setup"), "{e}");
+    refused(&mut s, "cam.simulate", json!({}));
+}
+
+#[test]
+fn a_report_adds_up_a_toolpath_exactly() {
+    let (s, setup, op) = session_with_setup("OP20");
+    let setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let paths = vec![hand_path(&op)];
+    let sheet = build_sheet(&s, &setup, &paths, None);
+    let r = report(&s.doc.manufacture, &setup, &sheet, &paths);
+    let o = &r.operations[0];
+    assert!(o.generated);
+    // The first rapid only places the tool; then 10 mm down and 30 mm across at 600 mm/min = 4 s.
+    assert!((o.cutting_distance - 40.0).abs() < 1e-9, "{o:?}");
+    assert!(o.rapid_distance.abs() < 1e-9, "{o:?}");
+    assert!((o.feed_time - 4.0).abs() < 1e-9, "{o:?}");
+    assert_eq!((o.min_z, o.max_z), (Some(0.0), Some(10.0)));
+    assert!((r.feed_time - 4.0).abs() < 1e-9);
+    assert!(r.issues.iter().all(|i| i.kind != "not_generated"));
+    // No machine on the setup: no rapid or cycle time, and the report says so.
+    assert_eq!(r.cycle_time, None);
+    assert!(r.warnings.iter().any(|w| w.contains("no machine")), "{:?}", r.warnings);
+}
+
+#[test]
+fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
+    let (mut s, setup, _) = session_with_setup("OP20 rough");
+    let gcode = scratch("op-folder");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    let folder = gcode.join("OP20");
+    assert!(folder.is_dir(), "the OP folder is made");
+    let sheet = folder.join("OP20 ACME-1234 26-1177.sheet.json");
+    assert_eq!(r["sheet"], json!(sheet.to_string_lossy()));
+    assert_eq!(r["folder"], json!(folder.to_string_lossy()));
+    // No toolpaths and no post yet: the sheet is written, the program is not, and it says so.
+    assert_eq!(r["program"], Value::Null);
+    assert!(!r["warnings"].as_array().unwrap().is_empty());
+    let read = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(&sheet).unwrap()).unwrap();
+    assert_eq!(read.job.work_order.as_deref(), Some("26-1177"));
+    assert_eq!(read.program.and_then(|p| p.number), Some(20), "the op number is the program number by default");
+    assert_eq!(read.setups.len(), 1);
+    let _ = std::fs::remove_dir_all(&gcode);
+}
+
+#[test]
+fn posting_to_a_path_writes_beside_it() {
+    let (mut s, setup, _) = session_with_setup("Setup 1");
+    let dir = scratch("path");
+    let file = dir.join("first try.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": file.to_string_lossy(), "program_number": 1234}));
+    assert_eq!(r["sheet"], json!(dir.join("first try.sheet.json").to_string_lossy()));
+    assert!(dir.join("first try.sheet.json").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn posting_refuses_what_it_cannot_file() {
+    let (mut s, setup, _) = session_with_setup("Setup 1");
+    // No sheet folder and no path.
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": 1}));
+    assert!(e.contains("sheet folder"), "{e}");
+    // A sheet folder but no op number anywhere.
+    let gcode = scratch("no-op");
+    run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": 1}));
+    assert!(e.contains("op number"), "{e}");
+    // A sheet folder that does not exist is never made.
+    let missing = gcode.join("not here");
+    run(&mut s, "cam.job.set", json!({"sheet_folder": missing.to_string_lossy(), "op": 30}));
+    let e = refused(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(e.contains("does not exist"), "{e}");
+    assert!(!missing.exists());
+    // Hostile numbers and paths.
+    for n in [0u32, 100_000] {
+        let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": n}));
+        assert!(e.contains("program_number"), "{e}");
+    }
+    refused(&mut s, "cam.post", json!({"setup": setup, "path": "a\u{0}b.nc"}));
+    refused(&mut s, "cam.post", json!({"setup": setup, "path": ""}));
+    refused(&mut s, "cam.post", json!({"setup": setup, "path": gcode.join("x.sheet.json").to_string_lossy()}));
+    refused(&mut s, "cam.post", json!({"setup": setup, "machine": "nope", "path": gcode.join("x.nc").to_string_lossy()}));
+    refused(&mut s, "cam.post", json!({"setup": "nope"}));
+    let _ = std::fs::remove_dir_all(&gcode);
+}
+
+#[test]
+fn a_setup_with_nothing_to_cut_is_not_posted() {
+    let (mut s, setup, op) = session_with_setup("OP10");
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
+    let dir = scratch("suppressed");
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    assert!(e.contains("no operations"), "{e}");
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_op_number_comes_from_the_setup_then_its_name_then_the_job() {
+    let (s, setup, _) = session_with_setup("Op50 finish");
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let job = JobContext { op_number: Some(70), ..JobContext::default() };
+    assert_eq!(op_number(&setup, &job), Some(50));
+    setup.op_number = Some(40);
+    assert_eq!(op_number(&setup, &job), Some(40));
+    setup.op_number = None;
+    setup.name = "Rough".into();
+    assert_eq!(op_number(&setup, &job), Some(70));
+    assert_eq!(op_number(&setup, &JobContext::default()), None);
+}
+
+#[test]
+fn toolpaths_come_back_whole_from_their_shared_copies() {
+    let p = hand_path("op-1");
+    assert_eq!(owned(vec![("op-1".into(), Arc::new(p.clone()))]), vec![p]);
+}
