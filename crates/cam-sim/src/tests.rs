@@ -1144,7 +1144,7 @@ fn eroded_flutes_are_the_tools_exact_inward_offset() {
 /// no column centre of a 1 mm grid falls in.
 fn fin_runs(model: StockModel) -> ProcessStock {
     let opts = ProcessOptions { cell: Some(1.0), model, ..ProcessOptions::default() };
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0] });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     let (a, b) = (slot("a", 15.55, 10.0), slot("b", 25.95, 10.0));
     let tool = flat(10.0);
     let ops = vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }];
