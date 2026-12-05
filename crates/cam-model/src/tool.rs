@@ -1,0 +1,114 @@
+//! Cutting tools, holders and feeds-and-speeds presets. A shop's existing libraries reach
+//! SolidCraft as files in this model's own JSON, written by the shop's own export tooling outside
+//! this repository; SolidCraft reads no other CAM product's format.
+
+use serde::{Deserialize, Serialize};
+
+/// A named library of tools.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolLibrary {
+    pub name: String,
+    /// Where it came from (free text from the exporter), so a re-import can match it.
+    pub source: Option<String>,
+    pub tools: Vec<Tool>,
+}
+
+/// One cutting tool with its holder and presets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tool {
+    /// Stable id across re-imports, chosen by the exporter.
+    pub id: String,
+    /// The pocket / T number posted to the machine.
+    pub number: u32,
+    /// Length (H) and diameter (D) offset registers; usually equal to `number`.
+    pub length_offset: u32,
+    pub diameter_offset: u32,
+    pub kind: ToolKind,
+    pub description: String,
+    pub vendor: Option<String>,
+    pub product_id: Option<String>,
+    /// Cutting diameter, mm.
+    pub diameter: f64,
+    /// Corner radius, mm (0 for a flat end mill, diameter / 2 for a ball).
+    pub corner_radius: f64,
+    /// Included tip angle, radians (drills, chamfer mills, spot drills); None when not relevant.
+    pub tip_angle: Option<f64>,
+    pub flute_length: f64,
+    /// Shoulder length (reach before the neck), mm.
+    pub shoulder_length: f64,
+    /// Stick-out from the holder face, mm.
+    pub body_length: f64,
+    pub overall_length: f64,
+    pub shaft_diameter: f64,
+    pub flutes: u32,
+    /// Thread pitch, mm, for taps and thread mills.
+    pub thread_pitch: Option<f64>,
+    pub material: Option<String>,
+    pub coolant: crate::toolpath::Coolant,
+    pub holder: Option<Holder>,
+    pub presets: Vec<Preset>,
+    /// Fields we read but do not model yet, kept so an export can round-trip them.
+    #[serde(default)]
+    pub extra: std::collections::BTreeMap<String, String>,
+}
+
+/// Tool types, in general machining terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    FlatEndMill,
+    BallEndMill,
+    BullNoseEndMill,
+    ChamferMill,
+    FaceMill,
+    SlotMill,
+    LollipopMill,
+    TaperedMill,
+    DovetailMill,
+    ThreadMill,
+    Drill,
+    SpotDrill,
+    CenterDrill,
+    CounterSink,
+    CounterBore,
+    Reamer,
+    BoringBar,
+    Tap,
+    Probe,
+    /// Anything else, kept so an import never drops a tool.
+    Other,
+}
+
+/// A tool holder as a stack of revolved segments from the gauge line down.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Holder {
+    pub description: String,
+    pub product_id: Option<String>,
+    /// (height, lower diameter, upper diameter) per segment, mm, bottom segment first.
+    pub segments: Vec<HolderSegment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HolderSegment {
+    pub height: f64,
+    pub lower_diameter: f64,
+    pub upper_diameter: f64,
+}
+
+/// A feeds-and-speeds preset; a tool may carry several, for example one per material.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub material: Option<String>,
+    pub spindle_rpm: f64,
+    pub ramp_spindle_rpm: Option<f64>,
+    pub cutting_feed: f64,
+    pub entry_feed: f64,
+    pub exit_feed: f64,
+    pub ramp_feed: f64,
+    pub plunge_feed: f64,
+    pub feed_per_tooth: Option<f64>,
+    pub stepdown: Option<f64>,
+    pub stepover: Option<f64>,
+    pub coolant: crate::toolpath::Coolant,
+}

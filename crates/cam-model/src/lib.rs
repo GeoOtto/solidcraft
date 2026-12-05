@@ -1,0 +1,36 @@
+//! SolidCraft CAM: the shared data model.
+//!
+//! Every CAM workstream (tool library import, toolpath strategies, posts, kinematics, simulation,
+//! the Manufacture workspace and the ProShop link) talks through these types and nothing else.
+//! Changes here are owned by the CAM integrator (see `cam-plan/INTERFACES.md`): propose them in a
+//! pull request to the `cam` branch, never change them inside a workstream branch.
+//!
+//! Conventions, fixed for every module:
+//! - Lengths are millimetres, angles are radians (SolidCraft's internal units), feeds are mm/min,
+//!   speeds are rpm. Inch and degree output is the post's job, never the model's.
+//! - Coordinates are right-handed. A toolpath is in its setup's WCS. The tool axis points from
+//!   the tool tip up the shank (+Z for a plain 3-axis cut).
+//! - Independence (AGENTS.md ground rules): nothing here, and no fixture, comes from a commercial
+//!   CAD or CAM product. Formats and behaviour come from public documentation (for example Haas
+//!   programming manuals) and general machining practice.
+//! - Everything is plain data with serde, so a design file, a test fixture and an MCP call all
+//!   carry the same JSON.
+#![forbid(unsafe_code)]
+
+pub mod machine;
+pub mod operation;
+pub mod setup;
+pub mod tool;
+pub mod toolpath;
+
+pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
+pub use operation::{DrillCycle, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy};
+pub use setup::{Setup, Stock, Wcs};
+pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
+pub use toolpath::{Coolant, Move, MoveKind, Toolpath};
+
+/// The model's version, written into every saved CAM document. Bump it on any breaking change.
+pub const MODEL_VERSION: u32 = 1;
+
+/// A point or vector in millimetres.
+pub type Vec3 = [f64; 3];

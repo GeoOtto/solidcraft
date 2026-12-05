@@ -1,0 +1,12 @@
+[package]
+name = "solidcraft-cam-model"
+description = "SolidCraft CAM: the shared data model (tools, setups, operations, toolpaths, machines) every CAM workstream builds on"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }

@@ -6270,6 +6270,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-model"
+version = "0.56.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "solidcraft-cli"
 version = "0.56.0"
 dependencies = [
