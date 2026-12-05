@@ -22,7 +22,7 @@ In SolidCraft, George sees each as a strategy in the Manufacture workspace's ope
 
 **George's calls** (card text to the coordinator, my pick first):
 - Q1. *Which 3D toolpath first, while the shop's count is pending?* (a) Parallel finishing first, then contour and steep-and-shallow, then 3D adaptive (pick: it builds the exact surface core every other strategy uses, and 3D adaptive needs the 2D adaptive finished first). (b) 3D adaptive roughing first (waits on 2D adaptive's wall fix). (c) Wait for the count.
-- Q2. *Default surface tolerance for 3D toolpaths?* (a) 0.0004 in (0.01 mm) for finishing, 0.004 in (0.1 mm) for roughing (pick: common practice for mold work; George's word makes it the default). (b) He gives his own numbers.
+- Q2 ANSWERED (George's card, 2026-12-05 22:35 UTC): default tolerance 0.0004 in (0.01016 mm) for finishing, 0.004 in (0.1016 mm) for roughing, changeable per toolpath. Was: *Default surface tolerance for 3D toolpaths?* (a) 0.0004 in (0.01 mm) for finishing, 0.004 in (0.1 mm) for roughing (pick: common practice for mold work; George's word makes it the default). (b) He gives his own numbers.
 
 ## 2. Read first
 
