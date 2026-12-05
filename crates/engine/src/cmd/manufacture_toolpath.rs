@@ -334,7 +334,10 @@ fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) ->
     let along = sub(e, a);
     let l = len(along);
     if !(l > 1e-9) {
-        return Err(format!("`{reference}` is a closed or zero-length edge: a slot follows a straight edge"));
+        if pts.iter().any(|p| len(sub(*p, a)) > 1e-6) {
+            return Err(format!("`{reference}` is a closed curved edge: slots along curved edges are not wired up yet"));
+        }
+        return Err(format!("`{reference}` is a zero-length edge: a slot follows a straight edge"));
     }
     if pts.iter().any(|p| (p[2] - a[2]).abs() > 1e-6 || len(cross(sub(*p, a), along)) / l > 1e-6) {
         return Err(format!("`{reference}` is not a straight, level edge: slots along curved edges are not wired up yet"));
@@ -429,6 +432,16 @@ pub struct ShownToolpath {
     /// Where the tool starts and its axis there (tip to shank, unit), in design coordinates: a
     /// tilted (3+2) operation's axis is its work plane's Z.
     pub axis: Option<(Vec3, Vec3)>,
+    /// What the strategy reported about this toolpath (the toolpath's findings), each placed in
+    /// design coordinates.
+    pub findings: Arc<Vec<ShownFinding>>,
+}
+
+/// One of a toolpath's findings, at its point in design coordinates.
+#[derive(Clone, Debug)]
+pub struct ShownFinding {
+    pub at: Vec3,
+    pub kind: solidcraft_doc::manufacture::model::FindingKind,
 }
 
 struct Entry {
@@ -445,6 +458,7 @@ struct Entry {
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
     axis: Option<(Vec3, Vec3)>,
+    findings: Arc<Vec<ShownFinding>>,
 }
 
 /// Toolpaths kept, for every open design together; the oldest go first.
@@ -500,7 +514,7 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
         if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e) {
             continue;
         }
-        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis }));
+        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis, findings: e.findings.clone() }));
     }
     out.sort_by_key(|(i, _)| *i);
     out.into_iter().map(|(_, t)| t).collect()
@@ -538,6 +552,7 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
+    let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let stats = stats_of(&toolpath);
     let toolpath = Arc::new(toolpath);
     used.extend(setup.part_bodies.iter().cloned());
@@ -562,6 +577,7 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
             stats: stats.clone(),
             paths,
             axis,
+            findings,
         });
     }
     Ok((toolpath, stats, false))
@@ -621,6 +637,18 @@ fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
     Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))
 }
 
+/// The toolpath's findings, each at its point in design coordinates.
+fn placed_findings(wcs: &Frame, t: &Toolpath) -> Vec<ShownFinding> {
+    let frame = toolpath_frame(wcs, t);
+    t.findings
+        .iter()
+        .map(|f| {
+            let d = frame.point_out(f.at);
+            ShownFinding { at: Vec3::new(d[0], d[1], d[2]), kind: f.kind.clone() }
+        })
+        .collect()
+}
+
 fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
     let frame = toolpath_frame(wcs, t);
     solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
@@ -673,8 +701,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(op), None) => {
             let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
             let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
-            let (_, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(json!({ "generated": [Generated { operation: op, reused, stats }], "failed": [] }))
+            let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
+            Ok(json!({ "generated": [Generated { operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }))
         }
         (None, Some(setup)) => {
             let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
@@ -683,7 +711,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             let mut failed = Vec::new();
             for op in ops {
                 match toolpath_of(s, &st, &op) {
-                    Ok((_, stats, reused)) => generated.push(Generated { operation: op, reused, stats }),
+                    Ok((t, stats, reused)) => generated.push(Generated { operation: op, reused, stats, findings: t.findings.clone() }),
                     Err(error) => failed.push(GenerateFailure { operation: op, error }),
                 }
             }

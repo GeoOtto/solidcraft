@@ -102,3 +102,18 @@ fn the_last_generate_marks_the_operations_it_could_not_make() {
     assert_eq!(failure(&ctx, "op-2"), None);
     assert!(failure(&ctx, "op-1").is_some());
 }
+
+#[test]
+fn every_kind_of_finding_reads_in_words_with_its_numbers() {
+    use solidcraft_engine::doc::manufacture::model::FindingKind;
+    let corner = finding_text(&FindingKind::CornerEngagement { angle: std::f64::consts::FRAC_PI_2, area: 1.0, bound_area: 0.5 });
+    assert!(corner.contains("90"), "{corner}");
+    let over = finding_text(&FindingKind::EngagementOverLimit { angle: std::f64::consts::FRAC_PI_3, limit: std::f64::consts::FRAC_PI_6, length: 2.5 });
+    assert!(over.contains("60") && over.contains("30") && over.contains("2.50"), "{over}");
+    assert!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }).contains("3.00"));
+    assert!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }).contains("6.00"));
+    for kind in [FindingKind::Unreached, FindingKind::Other] {
+        let words = finding_text(&kind);
+        assert!(!words.is_empty() && !words.starts_with("ui."), "{words}");
+    }
+}
