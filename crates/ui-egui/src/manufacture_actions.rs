@@ -155,7 +155,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         }
     });
     if !has_operations {
-        ui_kit::status_line(ui, &tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
+        ui_kit::status_line(ui, tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
         return;
     }
     if let Some(job) = app.session.cam_job.title() {
