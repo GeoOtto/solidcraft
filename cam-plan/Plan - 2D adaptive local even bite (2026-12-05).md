@@ -30,6 +30,12 @@ Away from walls the fronts are today's fast ones, full width, one closed chain e
 
 Tests, as in #37: walls within tolerance on the four pockets; every front holds the last and lies within its width (booleans, distance where the kernel refuses); the repaired spans are named in a debug count per front so the PR can say how much of the path was repaired. If the target isn't met I report the numbers and stop before making it the default.
 
-## 5. Not in this plan
+## 5. Vera's conditions (review of #37, 2026-12-05)
+
+1. A repair the kernel refuses leaves the front as the unrepaired `G` and its span is reported, never an `Err`.
+2. The PR states the boolean count per repaired front.
+3. The narrowing's sector is about the old arc's centre, and the repaired chains are measured again with the same closed form against `Fk`, which repairs never change.
+
+## 6. Not in this plan
 
 Linking that stays down inside the cleared area (next PR). In-process stock (`Remaining`) and `adaptive::clear_level` for 3D adaptive (after linking, agreed with the integrator).

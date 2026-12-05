@@ -25,6 +25,18 @@ pub(crate) fn grow_exactly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> 
     if !(d.is_finite() && d > 0.0) {
         return None;
     }
+    // An island inside another region's hole can grow round that hole as it shrinks, and no
+    // loops cross, yet the regions then overlap: leave any such nesting to the booleans.
+    for (i, a) in regions.iter().enumerate() {
+        for (j, b) in regions.iter().enumerate() {
+            if i != j
+                && let Some(seg) = b.outer.segs.first()
+                && a.holes.iter().any(|h| h.contains(seg.start()))
+            {
+                return None;
+            }
+        }
+    }
     let mut out = Vec::with_capacity(regions.len());
     for region in regions {
         if region.outer.signed_area() <= 0.0 || region.holes.iter().any(|h| h.signed_area() >= 0.0) {
@@ -256,6 +268,17 @@ mod tests {
             }
         }
         assert!(quick >= 12, "{quick}");
+    }
+
+    #[test]
+    fn an_island_in_another_regions_hole_is_left_to_the_booleans() {
+        // Vera's probe: the hole r5 shrinks to r3 and the island r4 grows to r6 round it, with
+        // no loops crossing; the regions would overlap.
+        let c = Vec2::new(20.0, 20.0);
+        let plate = Region2 { outer: square(40.0).outer, holes: vec![Loop2::circle(c, 5.0).reversed()] };
+        let island = Region2 { outer: Loop2::circle(c, 4.0), holes: Vec::new() };
+        assert!(grow_exactly(&[plate.clone(), island.clone()], 2.0).is_none());
+        assert!(grow_exactly(&[island, plate], 0.3).is_none());
     }
 
     #[test]
