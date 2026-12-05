@@ -20,6 +20,7 @@ use crate::{Result, Session};
 const SETUP_CREATE: TypedContract<SetupCreateParams> = TypedContract::new();
 const SETUP_UPDATE: TypedContract<SetupUpdateParams> = TypedContract::new();
 const SETUP_DELETE: TypedContract<SetupRef> = TypedContract::new();
+const SETUP_REFIT: TypedContract<SetupRef> = TypedContract::new();
 const OP_CREATE: TypedContract<OperationCreateParams> = TypedContract::new();
 const OP_UPDATE: TypedContract<OperationUpdateParams> = TypedContract::new();
 const OP_DELETE: TypedContract<OperationRef> = TypedContract::new();
@@ -34,11 +35,15 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("box")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
-        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, x_axis?, z_axis?, offset?} (design origin and G54 by default); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock; stock_around?: {side, top, bottom} mm (a box around the part bodies by default) → setup: id"),
+        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, x_axis?, z_axis?, offset?} (design origin and G54 by default); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies → setup: id"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupId>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around? → setup: id"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three) → setup: id"),
+    CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
+        .contract(&SETUP_REFIT)
+        .output(output_schema_for::<SetupId>)
+        .params("setup: id (its stock sized around the part bodies again, by the rule it was made with; refused for fixed sizes) → setup: id"),
     CommandSpec::new("cam.setup.delete", "Delete Setup", crate::checked!("cam.setup.delete", setup_delete))
         .contract(&SETUP_DELETE)
         .output(output_schema_for::<Deleted>)
@@ -159,17 +164,11 @@ pub(crate) fn to_wcs(w: &Wcs, p: [f64; 3]) -> [f64; 3] {
     [dot(d, w.x_axis), dot(d, y), dot(d, w.z_axis)]
 }
 
-/// A box in WCS coordinates around the bodies' exact boxes, grown by `around`. The exact box of
-/// each body (not its display mesh) decides the size, so a stock never changes with the mesh
-/// quality.
-fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<Stock> {
-    for (name, v) in [("stock_around.side", around.side), ("stock_around.top", around.top), ("stock_around.bottom", around.bottom)] {
-        if !(v.is_finite() && (0.0..=mfg::MAX_LENGTH).contains(&v)) {
-            return Err(bad(cmd, format!("`{name}` must be between 0 and {} mm", mfg::MAX_LENGTH)));
-        }
-    }
+/// The part bodies' exact bounds in WCS coordinates: the corners of each body's exact box (not its
+/// display mesh), so a stock never changes with the mesh quality.
+fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) -> Result<([f64; 3], [f64; 3])> {
     if bodies.is_empty() {
-        return Err(bad(cmd, "there are no part bodies to put stock around: give `part_bodies` or `stock`"));
+        return Err(bad(cmd, "there are no part bodies to size the stock on: give `part_bodies` or `stock`"));
     }
     let st = s.world_state()?;
     let mut min = [f64::INFINITY; 3];
@@ -190,12 +189,186 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
             }
         }
     }
-    let stock = Stock::Box {
-        min: [min[0] - around.side, min[1] - around.side, min[2] - around.bottom],
-        max: [max[0] + around.side, max[1] + around.side, max[2] + around.top],
+    Ok((min, max))
+}
+
+/// `size` rounded up to a whole number of `step` (unchanged without one). A size already a whole
+/// number of steps, within a micron, stays as it is.
+fn round_up(size: f64, step: Option<f64>) -> f64 {
+    match step {
+        Some(step) if step > 0.0 => (((size - 1e-3) / step).ceil() * step).max(step),
+        _ => size,
+    }
+}
+
+/// A box, cylinder or tube sized on the part bounds by `rule`: centred on them in X and Y, the
+/// top `top` above theirs, and any rounding added evenly on the sides and below. `inner` is a
+/// tube's inner radius (a cylinder without one).
+fn sized_stock(rule: &model::StockRule, (min, max): ([f64; 3], [f64; 3]), inner: Option<f64>) -> Stock {
+    use model::StockRule as R;
+    let (cx, cy) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0);
+    match *rule {
+        R::RelativeBox { side, top, bottom, round_to } => {
+            let w = round_up(max[0] - min[0] + 2.0 * side, round_to);
+            let d = round_up(max[1] - min[1] + 2.0 * side, round_to);
+            let z_max = max[2] + top;
+            let h = round_up(z_max - (min[2] - bottom), round_to);
+            Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_max - h], max: [cx + w / 2.0, cy + d / 2.0, z_max] }
+        }
+        R::RelativeCylinder { side, top, bottom, round_to } => {
+            let reach = (max[0] - min[0]).hypot(max[1] - min[1]) / 2.0;
+            let radius = round_up(2.0 * (reach + side), round_to) / 2.0;
+            let z_max = max[2] + top;
+            let z_min = z_max - round_up(z_max - (min[2] - bottom), round_to);
+            let center = [cx, cy, 0.0];
+            match inner {
+                Some(inner_radius) => Stock::Tube { center, outer_radius: radius, inner_radius, z_min, z_max },
+                None => Stock::Cylinder { center, radius, z_min, z_max },
+            }
+        }
+    }
+}
+
+/// The stock `around` asks for, with the rule the setup keeps.
+fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
+    let StockAround { shape, side, top, bottom, inner_diameter, round_to } = around;
+    let rule = match shape {
+        StockShape::Box => model::StockRule::RelativeBox { side, top, bottom, round_to },
+        StockShape::Cylinder | StockShape::Tube => model::StockRule::RelativeCylinder { side, top, bottom, round_to },
     };
+    mfg::check_stock_rule(&rule).map_err(|e| bad(cmd, e.replace("stock_rule.", "stock_around.")))?;
+    let inner = match (shape, inner_diameter) {
+        (StockShape::Tube, Some(d)) => Some(d / 2.0),
+        (StockShape::Tube, None) => return Err(bad(cmd, "a tube stock needs `stock_around.inner_diameter`")),
+        (_, Some(_)) => return Err(bad(cmd, "`stock_around.inner_diameter` is only for a tube")),
+        (_, None) => None,
+    };
+    let stock = sized_stock(&rule, part_bounds(cmd, s, wcs, bodies)?, inner);
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
+    Ok((stock, rule))
+}
+
+/// The stock `fixed` asks for, centred on the part bodies.
+fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: StockFixed) -> Result<Stock> {
+    let StockFixed { shape, size, diameter, length, inner_diameter, top } = fixed;
+    let wrong = |what: &str| {
+        bad(
+            cmd,
+            format!(
+                "`stock_fixed.{what}` is not for a {}",
+                match shape {
+                    StockShape::Box => "box",
+                    StockShape::Cylinder => "cylinder",
+                    StockShape::Tube => "tube",
+                }
+            ),
+        )
+    };
+    if !(top.is_finite() && top.abs() <= mfg::MAX_LENGTH) {
+        return Err(bad(cmd, "`stock_fixed.top` must be a finite length"));
+    }
+    let (min, max) = part_bounds(cmd, s, wcs, bodies)?;
+    let (cx, cy, z_max) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, max[2] + top);
+    let stock = match shape {
+        StockShape::Box => {
+            if diameter.is_some() || length.is_some() || inner_diameter.is_some() {
+                return Err(wrong("diameter, length and inner_diameter"));
+            }
+            let [w, d, h] = size.ok_or_else(|| bad(cmd, "a fixed box stock needs `stock_fixed.size`"))?;
+            Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_max - h], max: [cx + w / 2.0, cy + d / 2.0, z_max] }
+        }
+        StockShape::Cylinder | StockShape::Tube => {
+            if size.is_some() {
+                return Err(wrong("size"));
+            }
+            let (Some(diameter), Some(length)) = (diameter, length) else {
+                return Err(bad(cmd, "a fixed round stock needs `stock_fixed.diameter` and `stock_fixed.length`"));
+            };
+            let center = [cx, cy, 0.0];
+            let (radius, z_min) = (diameter / 2.0, z_max - length);
+            match (shape, inner_diameter) {
+                (StockShape::Tube, Some(d)) => Stock::Tube { center, outer_radius: radius, inner_radius: d / 2.0, z_min, z_max },
+                (StockShape::Tube, None) => return Err(bad(cmd, "a tube stock needs `stock_fixed.inner_diameter`")),
+                (_, Some(_)) => return Err(wrong("inner_diameter")),
+                (_, None) => Stock::Cylinder { center, radius, z_min, z_max },
+            }
+        }
+    };
+    mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     Ok(stock)
+}
+
+/// The setup's stock and rule from whichever of `stock`, `stock_around` and `stock_fixed` was
+/// given; `None` when none was.
+fn stock_from(
+    cmd: &str,
+    s: &Session,
+    (wcs, bodies, own): (&Wcs, &[String], Option<&str>),
+    stock: Option<&Value>,
+    around: Option<StockAround>,
+    fixed: Option<StockFixed>,
+) -> Result<Option<(Stock, Option<model::StockRule>)>> {
+    match (stock, around, fixed) {
+        (None, None, None) => Ok(None),
+        (Some(v), None, None) => Ok(Some((read_stock(cmd, s, v, own)?, None))),
+        (None, Some(a), None) => stock_around(cmd, s, wcs, bodies, a).map(|(st, rule)| Some((st, Some(rule)))),
+        (None, None, Some(f)) => Ok(Some((stock_fixed(cmd, s, wcs, bodies, f)?, None))),
+        _ => Err(bad(cmd, "give one of `stock`, `stock_around` and `stock_fixed`")),
+    }
+}
+
+/// A stock that is a design body, as the simulation needs it: its exact bounds in the setup's WCS
+/// and, for each vertical line of the WCS, the Z spans of its material
+/// (`cam_sim::DexelStock::from_columns` takes [`BodyStock::column`]). The Simulate command is its
+/// user; until it lands only the tests call it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct BodyStock {
+    state: Arc<solidcraft_doc::ModelState>,
+    body: String,
+    wcs: Wcs,
+    /// Lowest and highest X, Y and Z of the body in the WCS.
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl BodyStock {
+    /// The body named `body`, measured in `wcs`.
+    pub(crate) fn new(s: &Session, wcs: &Wcs, body: &str) -> Result<BodyStock> {
+        const CMD: &str = "stock from a body";
+        let (min, max) = part_bounds(CMD, s, wcs, &[body.to_string()])?;
+        Ok(BodyStock { state: s.world_state()?, body: body.to_string(), wcs: wcs.clone(), min, max })
+    }
+
+    /// The Z spans of material on the WCS's vertical line through `(x, y)`, lowest first, from
+    /// the body's exact faces: a ray down from above the body, and each piece between two hits
+    /// kept when its middle is inside the material. Where the body can't be measured the whole
+    /// height counts as material, so a simulation only ever sees more stock than there is.
+    pub(crate) fn column(&self, x: f64, y: f64) -> Vec<(f64, f64)> {
+        let full = vec![(self.min[2], self.max[2])];
+        let Some(b) = self.state.body(&self.body) else { return full };
+        let w = &self.wcs;
+        let yw = cross(w.z_axis, w.x_axis);
+        let at = |z: f64| -> [f64; 3] { std::array::from_fn(|i| w.origin[i] + x * w.x_axis[i] + y * yw[i] + z * w.z_axis[i]) };
+        let start = self.max[2] + 1.0;
+        let down = [-w.z_axis[0], -w.z_axis[1], -w.z_axis[2]];
+        let Ok(hits) = b.body.face_hits_by_ray(at(start), down) else { return full };
+        let mut ts: Vec<f64> = hits.iter().map(|h| h.distance).collect();
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        let mut spans = Vec::new();
+        for pair in ts.windows(2) {
+            let (t0, t1) = (pair[0], pair[1]);
+            let mid = at(start - (t0 + t1) / 2.0);
+            match b.body.classify_point(solidcore_record::Vec3::new(mid[0], mid[1], mid[2])) {
+                Ok(solidcraft_kernel::PointClass::Inside) => spans.push((start - t1, start - t0)),
+                Ok(_) => {}
+                Err(_) => return full,
+            }
+        }
+        spans.reverse();
+        spans
+    }
 }
 
 fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Result<Stock> {
@@ -244,13 +417,23 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => known.iter().filter(|b| s.body_visible(b) && !fixture_bodies.contains(b)).cloned().collect(),
     };
-    let stock = match &r.stock {
-        Some(v) => read_stock(CMD, s, v, None)?,
-        None => stock_around(CMD, s, &wcs, &part_bodies, r.stock_around.unwrap_or_default())?,
+    let (stock, stock_rule) = match stock_from(CMD, s, (&wcs, &part_bodies, None), r.stock.as_ref(), r.stock_around, r.stock_fixed)? {
+        Some(made) => made,
+        None => stock_around(CMD, s, &wcs, &part_bodies, StockAround::default()).map(|(st, rule)| (st, Some(rule)))?,
     };
     let id = new_id(s, "setup")?;
-    let setup =
-        Setup { id: id.clone(), name, op_number: r.op_number, machine: r.machine, wcs, stock, stock_rule: None, fixture_bodies, part_bodies, operations: Vec::new() };
+    let setup = Setup {
+        id: id.clone(),
+        name,
+        op_number: r.op_number,
+        machine: r.machine,
+        wcs,
+        stock,
+        stock_rule,
+        fixture_bodies,
+        part_bodies,
+        operations: Vec::new(),
+    };
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }
@@ -289,17 +472,37 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         check_bodies(CMD, "fixture_bodies", &b, &known)?;
         setup.fixture_bodies = b;
     }
-    match (&r.stock, r.stock_around) {
-        (Some(_), Some(_)) => return Err(bad(CMD, "give `stock` or `stock_around`, not both")),
-        (Some(v), None) => setup.stock = read_stock(CMD, s, v, Some(&setup.id))?,
-        (None, Some(around)) => setup.stock = stock_around(CMD, s, &setup.wcs, &setup.part_bodies, around)?,
-        (None, None) => {}
+    if let Some((stock, rule)) =
+        stock_from(CMD, s, (&setup.wcs, &setup.part_bodies, Some(&setup.id)), r.stock.as_ref(), r.stock_around, r.stock_fixed)?
+    {
+        setup.stock = stock;
+        setup.stock_rule = rule;
     }
     if setup == before {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
     let id = setup.id.clone();
     manufacture(s).setups[i] = setup;
+    Ok(json!({ "setup": id }))
+}
+
+fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.refit_stock";
+    let r: SetupRef = crate::schema::read(CMD, p)?;
+    let i = setup_index(CMD, s, &r.setup)?;
+    let setup = &s.doc.manufacture.setups[i];
+    let rule = setup.stock_rule.ok_or_else(|| bad(CMD, "this setup's stock has fixed sizes: there is nothing to size again"))?;
+    let inner = match setup.stock {
+        Stock::Tube { inner_radius, .. } => Some(inner_radius),
+        _ => None,
+    };
+    let stock = sized_stock(&rule, part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner);
+    mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
+    if stock == setup.stock {
+        return Err(bad(CMD, "the stock already fits the part"));
+    }
+    let id = setup.id.clone();
+    manufacture(s).setups[i].stock = stock;
     Ok(json!({ "setup": id }))
 }
 

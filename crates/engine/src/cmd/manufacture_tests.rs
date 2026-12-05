@@ -3,6 +3,7 @@
 use serde_json::Value;
 use solidcraft_derive::json;
 
+use super::{Wcs, WorkOffset};
 use crate::Session;
 
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
@@ -288,4 +289,126 @@ fn a_tool_library_file_is_imported_and_a_bad_one_changes_nothing() {
     assert!(s.execute("cam.tools.import", &json!({"path": dir.join("missing.json").to_string_lossy()})).is_err());
     assert_eq!(s.doc.manufacture, before);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn stock_of(s: &mut Session, setup: usize) -> Value {
+    program(s)["setups"][setup]["stock"].clone()
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or(f64::NAN)
+}
+
+#[test]
+fn round_stock_sits_around_the_part_and_rounds_up() {
+    // The part is 0..40 x 0..30 x 0..20: its XY diagonal is 50, so the circle round it has radius
+    // 25 about (20, 15).
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "cylinder", "side": 1.0, "top": 1.0}}));
+    let st = stock_of(&mut s, 0);
+    assert_eq!(st["kind"], "cylinder");
+    assert!((num(&st["radius"]) - 26.0).abs() < 1e-9, "{st}");
+    assert!(close([num(&st["center"][0]), num(&st["center"][1]), num(&st["z_min"])], [20.0, 15.0, 0.0]), "{st}");
+    assert!((num(&st["z_max"]) - 21.0).abs() < 1e-9);
+    assert_eq!(program(&mut s)["setups"][0]["stock_rule"], json!({"kind": "relative_cylinder", "side": 1.0, "top": 1.0, "bottom": 0.0}));
+    // A tube rounded up to 5 mm: OD 52 -> 55, length 21 -> 25 (the extra below the part), ID 10.
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "tube", "side": 1.0, "top": 1.0, "inner_diameter": 10.0, "round_to": 5.0}}));
+    let st = stock_of(&mut s, 1);
+    assert_eq!(st["kind"], "tube");
+    assert!(close([num(&st["outer_radius"]), num(&st["inner_radius"]), num(&st["z_min"])], [27.5, 5.0, -4.0]), "{st}");
+    assert!((num(&st["z_max"]) - 21.0).abs() < 1e-9);
+    // A box rounded up to 5 mm: 44 x 34 x 21.5 -> 45 x 35 x 25, centred, top kept.
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5, "round_to": 5.0}}));
+    let (min, max) = stock_box(&mut s, 2);
+    assert!(close(min, [-2.5, -2.5, -4.0]) && close(max, [42.5, 32.5, 21.0]), "{min:?} {max:?}");
+}
+
+#[test]
+fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "top": 2.0}}));
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(min, [-5.0, -10.0, -8.0]) && close(max, [45.0, 40.0, 22.0]), "{min:?} {max:?}");
+    assert!(program(&mut s)["setups"][0].get("stock_rule").is_none());
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"shape": "tube", "diameter": 60.0, "length": 25.0, "inner_diameter": 20.0, "top": 1.0}}));
+    let st = stock_of(&mut s, 1);
+    assert_eq!(st["kind"], "tube");
+    assert!(close([num(&st["outer_radius"]), num(&st["inner_radius"]), num(&st["z_min"])], [30.0, 10.0, -4.0]), "{st}");
+    // Fixed sizes are not sized again.
+    let id = program(&mut s)["setups"][1]["id"].clone();
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err());
+}
+
+#[test]
+fn stock_from_a_solid_and_updating_a_relative_stock() {
+    let mut s = session_with_part();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}));
+    assert_eq!(stock_of(&mut s, 0), json!({"kind": "body", "body": "Blank"}));
+    // A relative box follows the part only on "update stock".
+    let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0}}))["setup"].clone();
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err(), "nothing changed, so nothing to update");
+    run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));
+    let (_, max) = stock_box(&mut s, 1);
+    assert!(close(max, [41.0, 31.0, 20.0]), "the stock stays until it is updated: {max:?}");
+    run(&mut s, "cam.setup.refit_stock", json!({"setup": id}));
+    let (min, max) = stock_box(&mut s, 1);
+    assert!(close(min, [-1.0, -1.0, 0.0]) && close(max, [61.0, 51.0, 30.0]), "{min:?} {max:?}");
+    run(&mut s, "edit.undo", json!({}));
+    let (_, max) = stock_box(&mut s, 1);
+    assert!(close(max, [41.0, 31.0, 20.0]));
+}
+
+#[test]
+fn bad_stock_sizes_are_refused_and_change_nothing() {
+    let mut s = session_with_part();
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].clone();
+    let before = s.doc.manufacture.clone();
+    let refused = [
+        json!({"stock_around": {"shape": "tube", "side": 1.0}}),
+        json!({"stock_around": {"shape": "box", "inner_diameter": 5.0}}),
+        json!({"stock_around": {"shape": "tube", "inner_diameter": 200.0}}),
+        json!({"stock_around": {"shape": "tube", "inner_diameter": -2.0}}),
+        json!({"stock_around": {"side": -1.0}}),
+        json!({"stock_around": {"top": 1e300}}),
+        json!({"stock_around": {"round_to": 0.0}}),
+        json!({"stock_around": {"round_to": -5.0}}),
+        json!({"stock_around": {"shape": "sphere"}}),
+        json!({"stock_fixed": {}}),
+        json!({"stock_fixed": {"size": [10.0, 0.0, 10.0]}}),
+        json!({"stock_fixed": {"size": [10.0, 10.0, 10.0], "diameter": 5.0}}),
+        json!({"stock_fixed": {"shape": "cylinder", "size": [10.0, 10.0, 10.0]}}),
+        json!({"stock_fixed": {"shape": "cylinder", "diameter": 20.0}}),
+        json!({"stock_fixed": {"shape": "cylinder", "diameter": 20.0, "length": 10.0, "inner_diameter": 5.0}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 20.0, "length": 10.0}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 20.0, "length": 10.0, "inner_diameter": 30.0}}),
+        json!({"stock_fixed": {"size": [10.0, 10.0, 10.0], "top": 1e300}}),
+        json!({"stock": {"kind": "tube", "center": [0, 0, 0], "outer_radius": 5.0, "inner_radius": 5.0, "z_min": 0.0, "z_max": 1.0}}),
+        json!({"stock": {"kind": "body", "body": "Nope"}}),
+        json!({"stock_around": {}, "stock_fixed": {"size": [10.0, 10.0, 10.0]}}),
+    ];
+    for extra in refused {
+        let mut create = extra.clone();
+        assert!(s.execute("cam.setup.create", &create).is_err(), "create {extra} was accepted");
+        create["setup"] = setup.clone();
+        assert!(s.execute("cam.setup.update", &create).is_err(), "update {extra} was accepted");
+        assert_eq!(s.doc.manufacture, before, "{extra} changed the program");
+    }
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": "setup-999"})).is_err());
+}
+
+#[test]
+fn a_body_stock_gives_its_material_column_by_column() {
+    let mut s = session_with_part();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
+    // Turned: WCS X along design Y, origin at the box's top corner, so the blank is 50 x 60 in
+    // the WCS and 30 deep below its origin.
+    let wcs = Wcs { origin: [0.0, 0.0, 30.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 };
+    let b = super::BodyStock::new(&s, &wcs, "Blank").unwrap();
+    assert!(close(b.min, [0.0, -60.0, -30.0]) && close(b.max, [50.0, 0.0, 0.0]), "{:?} {:?}", b.min, b.max);
+    let col = b.column(10.0, -10.0);
+    assert_eq!(col.len(), 1, "{col:?}");
+    assert!((col[0].0 + 30.0).abs() < 1e-6 && col[0].1.abs() < 1e-6, "{col:?}");
+    assert!(b.column(70.0, -10.0).is_empty());
+    assert!(super::BodyStock::new(&s, &wcs, "Nope").is_err());
 }

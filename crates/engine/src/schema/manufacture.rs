@@ -28,11 +28,25 @@ pub struct WcsParams {
     pub offset: Option<Value>,
 }
 
-/// Stock made as a box around the part bodies, grown by these amounts (mm).
+/// The shape of a stock made from sizes: a box, or a cylinder or tube along the WCS Z.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StockShape {
+    #[default]
+    Box,
+    Cylinder,
+    Tube,
+}
+
+/// Stock sized around the part bodies' exact bounds in the WCS (mm). The setup remembers the rule,
+/// so `cam.setup.refit_stock` can size it again after the part changes.
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct StockAround {
-    /// Added on each side (X and Y in the WCS).
+    /// `box` (the default), `cylinder` or `tube`, along the WCS Z.
+    #[serde(default)]
+    pub shape: StockShape,
+    /// Added on each side: X and Y for a box, the radius for a cylinder or tube.
     #[serde(default)]
     pub side: f64,
     /// Added above the part (WCS +Z).
@@ -41,6 +55,38 @@ pub struct StockAround {
     /// Added below the part (WCS -Z).
     #[serde(default)]
     pub bottom: f64,
+    /// A tube's inner diameter; only for a tube, which needs it.
+    #[serde(default)]
+    pub inner_diameter: Option<f64>,
+    /// Round each size (a round stock's diameter and length) up to a whole number of this; the
+    /// extra goes evenly on the sides and below the part.
+    #[serde(default)]
+    pub round_to: Option<f64>,
+}
+
+/// Stock of fixed sizes, centred on the part bodies in X and Y with its top `top` above theirs
+/// (mm, WCS).
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StockFixed {
+    /// `box` (the default), `cylinder` or `tube`, along the WCS Z.
+    #[serde(default)]
+    pub shape: StockShape,
+    /// A box's X, Y and Z sizes.
+    #[serde(default)]
+    pub size: Option<[f64; 3]>,
+    /// A cylinder's or tube's outer diameter.
+    #[serde(default)]
+    pub diameter: Option<f64>,
+    /// A cylinder's or tube's length along Z.
+    #[serde(default)]
+    pub length: Option<f64>,
+    /// A tube's inner diameter.
+    #[serde(default)]
+    pub inner_diameter: Option<f64>,
+    /// How far the stock's top is above the part's top (may be 0).
+    #[serde(default)]
+    pub top: f64,
 }
 
 /// Make a setup: one clamping of the part.
@@ -67,14 +113,19 @@ pub struct SetupCreateParams {
     pub fixture_bodies: Option<Vec<String>>,
     /// The stock, in the CAM model's form: `{"kind": "box", "min": [x,y,z], "max": [x,y,z]}`
     /// (WCS, mm), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
-    /// `{"kind": "body", "body"}` or `{"kind": "from_setup", "setup"}`. Without it: a box around
-    /// the part bodies, grown by `stock_around`.
+    /// `{"kind": "tube", "center", "outer_radius", "inner_radius", "z_min", "z_max"}`,
+    /// `{"kind": "body", "body"}` (a design body, such as a casting) or
+    /// `{"kind": "from_setup", "setup"}`. Give one of `stock`, `stock_around` and `stock_fixed`.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub stock: Option<Value>,
-    /// How much a box stock made around the part bodies is grown (mm); ignored with `stock`.
+    /// Stock sized around the part bodies: a box, cylinder or tube grown by these amounts (mm).
+    /// Without `stock`, `stock_around` or `stock_fixed`: a box around the part bodies.
     #[serde(default)]
     pub stock_around: Option<StockAround>,
+    /// Stock of fixed sizes placed on the part bodies.
+    #[serde(default)]
+    pub stock_fixed: Option<StockFixed>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -102,9 +153,12 @@ pub struct SetupUpdateParams {
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub stock: Option<Value>,
-    /// Remake a box stock around the part bodies, grown by these amounts (mm).
+    /// Remake the stock around the part bodies (see `cam.setup.create`).
     #[serde(default)]
     pub stock_around: Option<StockAround>,
+    /// Make the stock of fixed sizes, placed on the part bodies.
+    #[serde(default)]
+    pub stock_fixed: Option<StockFixed>,
 }
 
 /// Name one setup.
