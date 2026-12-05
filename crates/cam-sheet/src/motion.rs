@@ -66,6 +66,12 @@ impl Frame {
         Frame { origin, x, y, z }
     }
 
+    /// A point given in this frame, in the WCS.
+    fn wcs_point(&self, p: Vec3) -> Vec3 {
+        let c = |i: usize| self.origin[i] + self.x[i] * p[0] + self.y[i] * p[1] + self.z[i] * p[2];
+        [c(0), c(1), c(2)]
+    }
+
     /// Height in the WCS of a point given in this frame.
     fn wcs_z(&self, p: Vec3) -> f64 {
         self.origin[2] + self.x[2] * p[0] + self.y[2] * p[1] + self.z[2] * p[2]
@@ -75,6 +81,12 @@ impl Frame {
     fn wcs_dz(&self, d: Vec3) -> f64 {
         self.x[2] * d[0] + self.y[2] * d[1] + self.z[2] * d[2]
     }
+}
+
+/// A point given in a toolpath's own frame (its 3+2 work plane, when it has one), in the setup's
+/// WCS.
+pub fn to_wcs(toolpath: &Toolpath, p: Vec3) -> Vec3 {
+    Frame::of(toolpath).wcs_point(p)
 }
 
 /// Adds up one toolpath. The first move only sets where the tool is; it has no length (the post
