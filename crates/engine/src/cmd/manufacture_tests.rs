@@ -328,7 +328,7 @@ fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
     let mut s = session_with_part();
     run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "top": 2.0}}));
     let (min, max) = stock_box(&mut s, 0);
-    assert!(close(min, [-5.0, -10.0, -8.0]) && close(max, [45.0, 40.0, 22.0]), "{min:?} {max:?}");
+    assert!(close(min, [-5.0, -5.0, -8.0]) && close(max, [45.0, 35.0, 22.0]), "{min:?} {max:?}");
     assert!(program(&mut s)["setups"][0].get("stock_rule").is_none());
     run(&mut s, "cam.setup.create", json!({"stock_fixed": {"shape": "tube", "diameter": 60.0, "length": 25.0, "inner_diameter": 20.0, "top": 1.0}}));
     let st = stock_of(&mut s, 1);
