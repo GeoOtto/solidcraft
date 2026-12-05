@@ -29,6 +29,14 @@ pub enum ToolpathError {
     /// there; its edge would be left uncut.
     #[error("a hole or notch near ({x:.3}, {y:.3}) is narrower than the {needs:.3} mm the tool needs; its edge would be left uncut")]
     TooNarrow { x: f64, y: f64, needs: f64 },
+    /// No room near `(x, y)` (a point of that piece of the tool-centre region) for an entry
+    /// helix: the piece would need a helix of `helix_diameter` (mm, the hole the helix cuts) to fit.
+    #[error("no room near ({x:.3}, {y:.3}) for an entry helix; the piece needs room for a {helix_diameter:.3} mm helix")]
+    NoEntry { x: f64, y: f64, helix_diameter: f64 },
+    /// The 2D adaptive fronts stopped short of the wall near `(x, y)`: floor there would be left
+    /// uncut, so the toolpath is refused rather than made.
+    #[error("the clearing fronts stopped short of the wall near ({x:.3}, {y:.3}); floor there would be left uncut")]
+    Unreached { x: f64, y: f64 },
     /// More depth levels, rings or rows than [`crate::MAX_LEVELS`].
     #[error("the operation would make too many passes")]
     TooManyPasses,

@@ -14,7 +14,7 @@
 //!
 //! Strategies here: [`face`], [`contour`] (outside, inside, on; lead arcs; ramps), [`pocket`]
 //! (offset clearing with islands, stay-down links where the link stays inside the cleared
-//! region), [`slot`] (along a centreline, back and forth), [`chamfer`] (a pointed tool round
+//! region), [`adaptive`] (2D adaptive clearing: fronts one radial width of cut apart), [`slot`] (along a centreline, back and forth), [`chamfer`] (a pointed tool round
 //! top edges) and [`drill`] (canned cycles, nearest-hole order). [`generate`] dispatches an
 //! operation to its strategy.
 //!
@@ -24,6 +24,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod adaptive;
 mod build;
 pub mod chamfer;
 pub mod contour;
@@ -175,7 +176,7 @@ pub fn generate_until<K: Regions>(
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock)?;
-            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE)?
+            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
         Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         Strategy::Chamfer2d { width, tip_offset, .. } => {
@@ -187,7 +188,21 @@ pub fn generate_until<K: Regions>(
             };
             chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?
         }
-        Strategy::Adaptive2d { .. } => return Err(ToolpathError::Unsupported("2D adaptive")),
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, .. } => {
+            // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
+            if *from_outside {
+                return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
+            }
+            // INTERFACES: the helix diameter is read only with a ramp angle (without one the
+            // entry plunges), so only then is it checked.
+            if let Some(d) = passes.helix_diameter
+                && passes.ramp_angle.is_some()
+                && !(d.is_finite() && d > tool.diameter)
+            {
+                return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
+            }
+            adaptive::adaptive(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, stop)?
+        }
         Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
         // control's engraving cycle), not here.
