@@ -1,0 +1,612 @@
+//! Setup sheet tests. Every expected value is worked out by hand from the moves (lengths of
+//! lines, arcs and helices, feed times as length / feed), never taken from another program.
+
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+
+use solidcraft_cam_model::{
+    Coolant, DrillCycle, Engrave, EngraveContent, Machine, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, ToolKind,
+    Toolpath, Wcs,
+};
+use solidcraft_cam_sheet::{
+    DisplayUnits, JobContext, Program, SHEET_FORMAT, SHEET_VERSION, SheetInput, build, file_name, from_json, motion, op_number_in, take_job_args,
+    to_json,
+};
+
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9 * (1.0 + b.abs())
+}
+
+fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
+    Move { kind, to, axis: UP, feed }
+}
+
+fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
+    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves }
+}
+
+fn passes() -> Passes {
+    Passes {
+        top: 0.0,
+        bottom: -5.0,
+        stepdown: 1.0,
+        stepover: 2.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: 25.0,
+        retract_height: 5.0,
+        ramp_angle: None,
+        lead_radius: 1.0,
+    }
+}
+
+fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
+    Operation {
+        id: id.into(),
+        name: name.into(),
+        tool: tool.into(),
+        preset: None,
+        spindle_rpm: 8000.0,
+        cutting_feed: 600.0,
+        plunge_feed: 200.0,
+        coolant: Coolant::Flood,
+        kind: OperationKind::ThreeAxis(strategy),
+        suppressed: false,
+    }
+}
+
+fn tool(id: &str, number: u32, diameter: f64) -> Tool {
+    Tool {
+        id: id.into(),
+        number,
+        length_offset: number,
+        diameter_offset: number,
+        kind: ToolKind::FlatEndMill,
+        description: format!("{diameter} mm flat"),
+        vendor: None,
+        product_id: None,
+        diameter,
+        corner_radius: 0.0,
+        tip_angle: None,
+        flute_length: 20.0,
+        shoulder_length: 25.0,
+        body_length: 30.0,
+        overall_length: 60.0,
+        shaft_diameter: diameter,
+        flutes: 3,
+        thread_pitch: None,
+        material: None,
+        coolant: Coolant::Flood,
+        holder: None,
+        presets: Vec::new(),
+        extra: BTreeMap::new(),
+    }
+}
+
+/// A 10 mm square at Z = -2 and feed 600 mm/min: 40 mm cut in 4 s; the rapid down from Z 25
+/// to Z 5 is 20 mm; the plunge to -2 is 7 mm more cut at the same feed.
+#[test]
+fn lines_add_up_exactly() {
+    let p = path(
+        "o1",
+        "t1",
+        vec![
+            mv(MoveKind::Rapid, [0.0, 0.0, 25.0], 0.0),
+            mv(MoveKind::Rapid, [0.0, 0.0, 5.0], 0.0),
+            mv(MoveKind::Linear, [0.0, 0.0, -2.0], 600.0),
+            mv(MoveKind::Linear, [10.0, 0.0, -2.0], 600.0),
+            mv(MoveKind::Linear, [10.0, 10.0, -2.0], 600.0),
+            mv(MoveKind::Linear, [0.0, 10.0, -2.0], 600.0),
+            mv(MoveKind::Linear, [0.0, 0.0, -2.0], 600.0),
+            mv(MoveKind::Section { name: "done".into(), finishing: true }, [99.0, 99.0, -99.0], 0.0),
+        ],
+    );
+    let m = motion::of_toolpath(&p);
+    assert!(close(m.cutting_distance, 47.0));
+    assert!(close(m.rapid_distance, 20.0));
+    assert!(close(m.feed_time, 47.0 / 600.0 * 60.0));
+    assert_eq!(m.z_range, Some((-2.0, 25.0)), "a section marker is not a move");
+    // 20 mm at 10,000 mm/min is 0.12 s.
+    assert!(m.rapid_time(Some(10_000.0)).is_some_and(|t| close(t, 0.12)));
+    assert_eq!(m.rapid_time(None), None);
+    assert_eq!(m.rapid_time(Some(0.0)), None);
+}
+
+/// A full circle (start equals end) of radius 5 is 10 pi long.
+#[test]
+fn full_circle_is_two_pi_r() {
+    let p = path(
+        "o",
+        "t",
+        vec![mv(MoveKind::Rapid, [5.0, 0.0, 0.0], 0.0), mv(MoveKind::Arc { center: [0.0; 3], normal: UP, ccw: true }, [5.0, 0.0, 0.0], 300.0)],
+    );
+    let m = motion::of_toolpath(&p);
+    assert!(close(m.cutting_distance, 10.0 * PI));
+    assert!(close(m.feed_time, 10.0 * PI / 300.0 * 60.0));
+    assert_eq!(m.z_range, Some((0.0, 0.0)));
+}
+
+/// A quarter turn clockwise in XY: from +X to -Y about the origin, 2.5 pi; counter-clockwise the
+/// same two points are three quarters, 7.5 pi.
+#[test]
+fn arc_direction_sets_the_sweep() {
+    let quarter = |ccw| {
+        let p = path(
+            "o",
+            "t",
+            vec![mv(MoveKind::Rapid, [5.0, 0.0, 0.0], 0.0), mv(MoveKind::Arc { center: [0.0; 3], normal: UP, ccw }, [0.0, -5.0, 0.0], 300.0)],
+        );
+        motion::of_toolpath(&p).cutting_distance
+    };
+    assert!(close(quarter(false), 2.5 * PI));
+    assert!(close(quarter(true), 7.5 * PI));
+}
+
+/// A half circle in the XZ plane from +X to -X: about +Y counter-clockwise it turns +X towards
+/// -Z, so the tip dips to Z = -5 between two ends at Z = 0; the other way it rises to +5.
+#[test]
+fn arc_in_a_vertical_plane_reaches_its_lowest_point() {
+    let half = |ccw| {
+        let p = path(
+            "o",
+            "t",
+            vec![
+                mv(MoveKind::Rapid, [5.0, 0.0, 0.0], 0.0),
+                mv(MoveKind::Arc { center: [0.0; 3], normal: [0.0, 1.0, 0.0], ccw }, [-5.0, 0.0, 0.0], 300.0),
+            ],
+        );
+        motion::of_toolpath(&p)
+    };
+    let down = half(true);
+    let (lo, hi) = down.z_range.unwrap_or((f64::NAN, f64::NAN));
+    assert!(close(lo, -5.0) && close(hi, 0.0), "{lo} {hi}");
+    assert!(close(down.cutting_distance, 5.0 * PI));
+    let (lo, hi) = half(false).z_range.unwrap_or((f64::NAN, f64::NAN));
+    assert!(close(lo, 0.0) && close(hi, 5.0), "{lo} {hi}");
+}
+
+/// One helical turn of radius 5 dropping 2 mm: length hypot(10 pi, 2), Z from 0 to -2.
+#[test]
+fn helix_counts_its_rise() {
+    let p = path(
+        "o",
+        "t",
+        vec![mv(MoveKind::Rapid, [5.0, 0.0, 0.0], 0.0), mv(MoveKind::Arc { center: [0.0; 3], normal: UP, ccw: true }, [5.0, 0.0, -2.0], 300.0)],
+    );
+    let m = motion::of_toolpath(&p);
+    assert!(close(m.cutting_distance, (10.0 * PI).hypot(2.0)));
+    let (lo, hi) = m.z_range.unwrap_or((f64::NAN, f64::NAN));
+    assert!(close(lo, -2.0) && close(hi, 0.0));
+}
+
+/// A tilted helix (axis along X, one turn of radius 5 rising 2 along X) still finds its lowest
+/// and highest Z: the circle's own extremes, -5 and +5.
+#[test]
+fn tilted_helix_extremes() {
+    let p = path(
+        "o",
+        "t",
+        vec![
+            mv(MoveKind::Rapid, [0.0, 0.0, 5.0], 0.0),
+            mv(MoveKind::Arc { center: [0.0; 3], normal: [1.0, 0.0, 0.0], ccw: true }, [2.0, 0.0, 5.0], 300.0),
+        ],
+    );
+    let (lo, hi) = motion::of_toolpath(&p).z_range.unwrap_or((f64::NAN, f64::NAN));
+    assert!(close(lo, -5.0) && close(hi, 5.0), "{lo} {hi}");
+}
+
+/// A peck cycle at a hole whose top is at Z 50, R plane at absolute Z 52.5, 10 deep with 4 mm
+/// pecks (three pecks), from the clearance plane at Z 60. Rapid down to R: 7.5. Feed from R to
+/// the bottom: 12.5. Between pecks out to R and back: 2 (4 + 2.5) + 2 (8 + 2.5) = 34. Out of the
+/// hole to R: 12.5.
+#[test]
+fn peck_cycle_returns_to_the_r_plane() {
+    let p = path(
+        "o",
+        "t",
+        vec![
+            mv(MoveKind::Rapid, [0.0, 0.0, 60.0], 0.0),
+            mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 4.0 }, depth: 10.0, retract: 52.5 }, [0.0, 0.0, 50.0], 120.0),
+        ],
+    );
+    let m = motion::of_toolpath(&p);
+    assert!(close(m.cutting_distance, 12.5));
+    assert!(close(m.feed_time, 12.5 / 120.0 * 60.0));
+    assert!(close(m.rapid_distance, 7.5 + 34.0 + 12.5), "{}", m.rapid_distance);
+    assert_eq!(m.z_range, Some((40.0, 60.0)));
+}
+
+/// A hole whose top is below the WCS zero (top Z -5, R at Z -2.5, 6 deep): a drill with a 0.5 s
+/// dwell feeds 8.5 in and rapids 8.5 out; a tap feeds both ways. The next move starts from R.
+#[test]
+fn cycles_below_zero_and_the_move_after() {
+    let one = |cycle| {
+        motion::of_toolpath(&path(
+            "o",
+            "t",
+            vec![mv(MoveKind::Cycle { cycle, depth: 6.0, retract: -2.5 }, [0.0, 0.0, -5.0], 60.0), mv(MoveKind::Rapid, [10.0, 0.0, -2.5], 0.0)],
+        ))
+    };
+    let drill = one(DrillCycle::Drill { dwell_s: 0.5 });
+    assert!(close(drill.cutting_distance, 8.5) && close(drill.feed_time, 8.5 + 0.5));
+    assert!(close(drill.rapid_distance, 8.5 + 10.0), "{}", drill.rapid_distance);
+    assert_eq!(drill.z_range, Some((-11.0, -2.5)));
+    let tap = one(DrillCycle::Tap { rigid: true });
+    assert!(close(tap.cutting_distance, 17.0) && close(tap.rapid_distance, 10.0));
+}
+
+/// Engraved text is counted from its strokes: from Z 10 rapid over the stroke (1, 0) at R 2
+/// (sqrt(1 + 64)), feed down 2.5 at 100, along 6 at 400, rapid up 2.5; an arc in the strokes,
+/// which the contract leaves out, is skipped; the next move starts where the strokes ended.
+#[test]
+fn engraved_text_counts_its_strokes() {
+    let strokes = vec![
+        mv(MoveKind::Rapid, [1.0, 0.0, 2.0], 0.0),
+        mv(MoveKind::Linear, [1.0, 0.0, -0.5], 100.0),
+        mv(MoveKind::Linear, [1.0, 6.0, -0.5], 400.0),
+        mv(MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: UP, ccw: true }, [9.0, 9.0, -9.0], 400.0),
+        mv(MoveKind::Rapid, [1.0, 6.0, 2.0], 0.0),
+    ];
+    let text = MoveKind::TextEngrave {
+        content: EngraveContent::Text { text: "I".into() },
+        height: 6.0,
+        angle: 0.0,
+        depth: 0.5,
+        retract: 2.0,
+        plunge_feed: 100.0,
+        sharp_corners: true,
+        strokes,
+    };
+    let p =
+        path("o", "t", vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(text, [0.0, 0.0, 0.0], 400.0), mv(MoveKind::Rapid, [5.0, 6.0, 2.0], 0.0)]);
+    let m = motion::of_toolpath(&p);
+    assert!(close(m.cutting_distance, 8.5), "{}", m.cutting_distance);
+    assert!(close(m.feed_time, 2.5 / 100.0 * 60.0 + 6.0 / 400.0 * 60.0), "{}", m.feed_time);
+    assert!(close(m.rapid_distance, 65f64.sqrt() + 2.5 + 4.0), "{}", m.rapid_distance);
+    assert_eq!(m.z_range, Some((-0.5, 10.0)));
+}
+
+/// A 3+2 toolpath's heights are reported in the setup's WCS: the plane at Z 10 whose own Z
+/// points along -Y has its Y along +Z, so the plane point (0, 3, -4) is at WCS Z 13.
+#[test]
+fn work_plane_heights_are_in_the_wcs() {
+    let mut p = path("o", "t", vec![mv(MoveKind::Rapid, [0.0, 3.0, -4.0], 0.0)]);
+    p.work_plane = Some(([0.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]));
+    assert_eq!(motion::of_toolpath(&p).z_range, Some((13.0, 13.0)));
+}
+
+/// Hostile numbers never panic and never reach the sheet as NaN.
+#[test]
+fn hostile_moves_never_panic() {
+    let bad = [f64::NAN, f64::INFINITY, -f64::INFINITY, 0.0, -1.0, 1e308];
+    let mut moves = Vec::new();
+    for &x in &bad {
+        moves.push(mv(MoveKind::Linear, [x, 0.0, x], x));
+        moves.push(mv(MoveKind::Arc { center: [x, x, 0.0], normal: [x, 0.0, x], ccw: true }, [1.0, x, 0.0], x));
+        moves.push(mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: x }, depth: x, retract: x }, [0.0, 0.0, 1.0], x));
+        moves.push(Move {
+            kind: MoveKind::Cycle { cycle: DrillCycle::ChipBreak { peck: x }, depth: 5.0, retract: 1.0 },
+            to: [0.0; 3],
+            axis: [x, x, x],
+            feed: 10.0,
+        });
+    }
+    let m = motion::of_toolpath(&path("o", "t", moves));
+    assert!(!m.cutting_distance.is_nan() && !m.feed_time.is_nan() && !m.rapid_distance.is_nan());
+    if let Some((lo, hi)) = m.z_range {
+        assert!(lo.is_finite() && hi.is_finite());
+    }
+}
+
+fn setup(name: &str, ops: Vec<Operation>) -> Setup {
+    Setup {
+        id: "s1".into(),
+        name: name.into(),
+        op_number: None,
+        machine: Some("umc".into()),
+        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset: 54 },
+        stock: Stock::Box { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0] },
+        fixture_bodies: Vec::new(),
+        part_bodies: Vec::new(),
+        operations: ops,
+    }
+}
+
+fn machine() -> Machine {
+    Machine {
+        id: "umc".into(),
+        name: "Haas UMC-750".into(),
+        post: "haas-ngc".into(),
+        head_axes: Vec::new(),
+        table_axes: Vec::new(),
+        max_spindle_rpm: 8100.0,
+        max_feed: 12_700.0,
+        rapid_feed: 6000.0,
+        tool_change_position: None,
+        tcpc: true,
+        dynamic_work_offset: true,
+        models: Vec::new(),
+    }
+}
+
+/// A setup with a face (T1), a pocket (T2), a contour (T2 again) and an op not generated yet.
+fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
+    let ops = vec![
+        op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
+        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes() }),
+        op("contour", "Profile", "t2", Strategy::Contour2d { edges: vec!["e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside }),
+        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 } }),
+    ];
+    let line = |z: f64| {
+        vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]
+    };
+    let paths = vec![path("face", "t1", line(0.0)), path("pocket", "t2", line(-6.0)), path("contour", "t2", line(-9.0))];
+    (vec![setup("OP50 first side", ops)], vec![tool("t1", 1, 50.0), tool("t2", 2, 10.0)], paths, vec![machine()])
+}
+
+#[test]
+fn a_setup_sheet_from_a_document() {
+    let (setups, tools, paths, machines) = sample();
+    let job = JobContext {
+        work_order: Some("26-1177".into()),
+        part_number: Some("ACME-1234".into()),
+        revision: Some("B".into()),
+        op_number: None,
+        sheet_folder: None,
+    };
+    let program = Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()) };
+    let pictures = BTreeMap::from([("s1".to_string(), "OP50.png".to_string())]);
+    let sheet = build(&SheetInput {
+        generator: "SolidCraft test",
+        display_units: DisplayUnits::Inches,
+        job: &job,
+        design: Some("part.sc"),
+        program: Some(&program),
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        pictures: &pictures,
+    });
+
+    assert_eq!(sheet.format, SHEET_FORMAT);
+    assert_eq!(sheet.version, SHEET_VERSION);
+    let s = &sheet.setups[0];
+    assert_eq!(s.op_number, Some(50), "read from the setup's name");
+    assert_eq!(s.machine.as_deref(), Some("Haas UMC-750"));
+    assert_eq!(s.work_offset_code.as_deref(), Some("G54"));
+    assert_eq!(s.stock_size, Some([102.0, 52.0, 11.0]));
+    assert_eq!(s.picture.as_deref(), Some("OP50.png"));
+    assert_eq!((s.min_z, s.max_z), (Some(-9.0), Some(10.0)));
+    // Cuts: face 10 + 60, pocket 16 + 60, contour 19 + 60 = 225 mm at 600 mm/min = 22.5 s.
+    assert!(close(s.cutting_distance, 225.0) && close(s.feed_time, 22.5));
+    // Each toolpath's first move only places the tool, so no rapid is counted: 0 s.
+    assert_eq!(s.rapid_time, Some(0.0));
+    assert_eq!(s.cycle_time, Some(22.5));
+    assert_eq!(s.tool_changes, 1, "T1 then T2, the contour stays on T2");
+    let numbers: Vec<u32> = s.tools.iter().map(|t| t.number).collect();
+    assert_eq!(numbers, [1, 2]);
+    assert_eq!(s.tools[1].operations, ["Pocket", "Profile"]);
+    assert_eq!(s.tools[1].min_z, Some(-9.0));
+    assert_eq!(s.tools[1].stick_out, Some(30.0));
+    assert_eq!(s.operations.len(), 4);
+    assert_eq!(s.operations[3].strategy, "Drill (peck)");
+    assert!(!s.operations[3].generated && s.operations[3].tool_number.is_none());
+    assert_eq!(sheet.warnings.len(), 2, "{:?}", sheet.warnings);
+
+    let text = to_json(&sheet).unwrap_or_default();
+    assert_eq!(from_json(&text), Ok(sheet.clone()));
+    assert!(text.contains("\"display_units\": \"in\""));
+    assert_eq!(file_name(&sheet), "OP50 ACME-1234 26-1177.sheet.json");
+}
+
+#[test]
+fn an_engraving_is_named_on_the_sheet() {
+    let (mut setups, tools, paths, _) = sample();
+    setups[0].operations.push(op(
+        "engrave",
+        "Part number",
+        "t9",
+        Strategy::Engrave(Engrave {
+            content: EngraveContent::SerialNumber { digits: 4 },
+            start: [5.0, 5.0],
+            top: 0.0,
+            face: None,
+            height: 3.175,
+            depth: 0.127,
+            angle: 0.0,
+            clearance: 2.54,
+            sharp_corners: true,
+        }),
+    ));
+    let job = JobContext::default();
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &[],
+        pictures: &BTreeMap::new(),
+    });
+    assert_eq!(sheet.setups[0].operations.last().map(|o| o.strategy.as_str()), Some("Engrave"));
+}
+
+#[test]
+fn suppressed_operations_and_unknown_machines() {
+    let (mut setups, tools, paths, _) = sample();
+    setups[0].operations[1].suppressed = true;
+    setups[0].op_number = Some(60);
+    setups[0].wcs.offset = 1541;
+    let job = JobContext::default();
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &[],
+        pictures: &BTreeMap::new(),
+    });
+    let s = &sheet.setups[0];
+    assert_eq!(s.op_number, Some(60), "the setup's own number wins over its name");
+    assert_eq!(s.work_offset_code, None);
+    assert_eq!(s.operations.len(), 3);
+    assert_eq!(s.rapid_time, None);
+    assert_eq!(s.cycle_time, None);
+    assert!(sheet.warnings.iter().any(|w| w.contains("not in the document")));
+    assert_eq!(file_name(&sheet), "OP60.sheet.json");
+}
+
+/// A tool with NaN sizes reaches the sheet as "unknown", and the JSON still reads back.
+#[test]
+fn non_finite_tool_sizes_are_left_out() {
+    let (setups, mut tools, paths, machines) = sample();
+    tools[0].diameter = f64::NAN;
+    tools[0].tip_angle = Some(f64::INFINITY);
+    let job = JobContext::default();
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        pictures: &BTreeMap::new(),
+    });
+    assert_eq!(sheet.setups[0].tools[0].diameter, None);
+    assert_eq!(sheet.setups[0].tools[0].tip_angle, None);
+    let text = to_json(&sheet).unwrap_or_default();
+    assert!(from_json(&text).is_ok());
+}
+
+#[test]
+fn reader_refuses_other_files_and_newer_versions() {
+    assert!(from_json("{}").is_err());
+    assert!(from_json("not json").is_err());
+    assert!(from_json(r#"{"format":"something-else","version":1}"#).is_err());
+    let newer = format!(r#"{{"format":"{SHEET_FORMAT}","version":{}}}"#, SHEET_VERSION + 1);
+    assert!(from_json(&newer).is_err_and(|e| e.contains("version")));
+}
+
+#[test]
+fn op_numbers_in_setup_names() {
+    for (name, want) in [
+        ("OP50 first side", Some(50)),
+        ("Op50", Some(50)),
+        ("op-30", Some(30)),
+        ("OP 30", Some(30)),
+        ("OP_70", Some(70)),
+        ("OP010", Some(10)),
+        ("OP70-b1_024", Some(70)),
+        (" op50 P-3533", Some(50)),
+        ("Top 10 chamfer", None),
+        ("Stop 2", None),
+        ("K4743OP50", None),
+        ("S0 Fixture cut", None),
+        ("OP", None),
+        ("", None),
+        ("OP99999999999", None),
+    ] {
+        assert_eq!(op_number_in(name), want, "{name:?}");
+    }
+}
+
+#[test]
+fn file_names_are_safe_on_windows() {
+    let (setups, tools, paths, machines) = sample();
+    let job = JobContext { part_number: Some("A<B>:C|D?E*F\"".into()), ..JobContext::default() };
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        pictures: &BTreeMap::new(),
+    });
+    assert_eq!(file_name(&sheet), "OP50 A-B--C-D-E-F-.sheet.json");
+
+    // Only a setup name known, and it is a name Windows keeps for a device.
+    let mut setups = setups;
+    setups[0].name = "con".into();
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        pictures: &BTreeMap::new(),
+    });
+    assert_eq!(file_name(&sheet), "setup con.sheet.json");
+}
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn job_options_are_taken_from_the_command_line() {
+    let (job, rest) = take_job_args(args(&[
+        "--sample",
+        "--work-order",
+        "26-1177",
+        "--part=ACME 1234",
+        "--rev",
+        "B",
+        "--op",
+        "OP50",
+        "--sheet-folder",
+        r"K:\Jobs\ACME\OP50",
+        "part.step",
+    ]))
+    .unwrap_or_default();
+    assert_eq!(rest, ["--sample", "part.step"]);
+    assert_eq!(job.work_order.as_deref(), Some("26-1177"));
+    assert_eq!(job.part_number.as_deref(), Some("ACME 1234"));
+    assert_eq!(job.op_number, Some(50));
+    assert_eq!(job.sheet_folder.as_deref(), Some(r"K:\Jobs\ACME\OP50"));
+    assert_eq!(job.title().as_deref(), Some("WO 26-1177 · ACME 1234 rev B · OP50"));
+
+    let (slashed, _) = take_job_args(args(&["--part", "1234/5678-A", "--op", "Op50"])).unwrap_or_default();
+    assert_eq!(slashed.part_number.as_deref(), Some("1234/5678-A"), "customer part numbers may hold a slash");
+    assert_eq!(slashed.op_number, Some(50));
+
+    let (none, rest) = take_job_args(args(&["design.sc"])).unwrap_or_default();
+    assert!(none.is_empty() && none.title().is_none());
+    assert_eq!(rest, ["design.sc"]);
+}
+
+#[test]
+fn bad_job_options_are_refused() {
+    for bad in [
+        &["--work-order"][..],
+        &["--work-order", ""],
+        &["--work-order", "1", "--work-order", "2"],
+        &["--part", "line\nbreak"],
+        &["--op", "fifty"],
+        &["--op", "-5"],
+        &["--sheet-folder", "x\u{7}y"],
+        &["--rev", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+    ] {
+        assert!(take_job_args(args(bad)).is_err(), "{bad:?}");
+    }
+}

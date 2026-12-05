@@ -72,25 +72,29 @@ pub struct Engrave {
     pub depth: f64,
     /// Turn of the baseline from the plane's +X, counter-clockwise seen from +Z, radians.
     pub angle: f64,
-    /// Height of the retract plane above `top` (positive): the tool lifts there between strokes.
+    /// Height of the retract plane RELATIVE to `top` (a distance above the face, positive), as
+    /// in `Passes`; the toolpath's `TextEngrave::retract` is the absolute Z it gives. The tool
+    /// lifts there between strokes.
     pub clearance: f64,
     /// Ask the control for a tight corner tolerance while engraving (Haas: G187 E), so small
     /// letters keep their corners.
     pub sharp_corners: bool,
 }
 
-/// What an engraving cuts. Serial numbers and the date are filled in by the control as the
-/// program runs, so they need a control with an engraving cycle that can do it (Haas G47 P1, P2).
+/// What an engraving cuts, as Haas documents its G47 text engraving cycle (Haas mill programming
+/// manual, G-codes, "G47 Text Engraving (Group 00)"): P0 engraves the comment's text as written,
+/// P1 a serial number that counts up by one each part, its digit count set by one `#` per digit
+/// and the next number kept in macro variable #599. Other modes (for example a date) join here
+/// once a Haas manual page for them is cited.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "content", rename_all = "snake_case")]
 pub enum EngraveContent {
     /// The text as typed (Haas G47 P0).
     Text { text: String },
     /// A serial number the control counts up by one each part, with this many digits (Haas G47
-    /// P1; the next number is kept on the control).
+    /// P1; the next number is kept on the control). Only a control with an engraving cycle can
+    /// cut it.
     SerialNumber { digits: u8 },
-    /// The control's date and time when the line runs (Haas G47 P2).
-    DateTime,
 }
 
 /// Simultaneous 5-axis strategies (Stage 5).
