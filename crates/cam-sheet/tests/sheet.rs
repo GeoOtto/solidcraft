@@ -76,6 +76,8 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         body_length: 30.0,
         overall_length: 60.0,
         shaft_diameter: diameter,
+        neck_diameter: None,
+        taper_angle: None,
         flutes: 3,
         thread_pitch: None,
         material: None,

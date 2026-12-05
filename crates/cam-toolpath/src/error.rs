@@ -22,6 +22,10 @@ pub enum ToolpathError {
     /// The tool does not fit anywhere in the region.
     #[error("the tool does not fit in the region")]
     ToolDoesNotFit,
+    /// A hole or notch near `(x, y)` is narrower than `needs` (mm), the room the tool centre needs
+    /// there; its edge would be left uncut.
+    #[error("a hole or notch near ({x:.3}, {y:.3}) is narrower than the {needs:.3} mm the tool needs; its edge would be left uncut")]
+    TooNarrow { x: f64, y: f64, needs: f64 },
     /// More depth levels, rings or rows than [`crate::MAX_LEVELS`].
     #[error("the operation would make too many passes")]
     TooManyPasses,
