@@ -24,7 +24,7 @@ pub struct Operation {
     pub suppressed: bool,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<crate::edit::ToolpathEdit>,
 }
 

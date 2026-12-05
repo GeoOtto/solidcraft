@@ -362,6 +362,22 @@ fn pass_ref(name: &str, p: &solidcraft_cam_model::PassRef) -> Result<(), Refusal
     non_negative_length(name, p.length)
 }
 
+fn seg_start(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
+    match *s {
+        solidcraft_cam_model::BoundarySeg::Line { a, .. } => a,
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => [center[0] + radius * start.cos(), center[1] + radius * start.sin()],
+    }
+}
+
+fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
+    match *s {
+        solidcraft_cam_model::BoundarySeg::Line { b, .. } => b,
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, sweep } => {
+            [center[0] + radius * (start + sweep).cos(), center[1] + radius * (start + sweep).sin()]
+        }
+    }
+}
+
 /// Checks an operation's hand edits ([`solidcraft_cam_model::edit`]): ids unique and not blank,
 /// every number finite and in range, lists capped. It cannot know whether an edit still fits
 /// the toolpath; one that does not is skipped and named when the toolpath is made.
@@ -412,6 +428,17 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
                         }
                     }
                 }
+                if let Boundary::Drawn { loops } = boundary {
+                    for l in loops {
+                        let closed = l.iter().zip(l.iter().cycle().skip(1)).all(|(a, b)| {
+                            let (e, s) = (seg_end(a), seg_start(b));
+                            (e[0] - s[0]).hypot(e[1] - s[1]) <= 1e-6
+                        });
+                        if !closed {
+                            return Err("each loop of a drawn trim boundary must be closed: every piece ends where the next starts, the last where the first starts".into());
+                        }
+                    }
+                }
                 if let Some(z) = z_min {
                     length("z_min", *z)?;
                 }
@@ -452,6 +479,8 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
                     length("z", *z)?;
                 }
             }
+            // A kind from a newer file: kept as it is, skipped when the toolpath is made.
+            EditKind::Other => {}
             EditKind::Lead { pass, lead_in, lead_out } => {
                 pass_ref("pass", pass)?;
                 for lead in [lead_in, lead_out].into_iter().flatten() {
@@ -593,7 +622,16 @@ mod tests {
         use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Keep, Lead, PassRef, ToolpathEdit};
         let pass = PassRef { index: 0, start: [0.0; 3], end: [1.0, 0.0, 0.0], z: 0.0, length: 1.0 };
         let edit = |id: &str, kind: EditKind| ToolpathEdit { id: id.into(), on: true, kind };
-        let square = Boundary::Drawn { loops: vec![vec![BoundarySeg::Line { a: [0.0, 0.0], b: [1.0, 0.0] }]] };
+        let line = |a: [f64; 2], b: [f64; 2]| BoundarySeg::Line { a, b };
+        let square = Boundary::Drawn {
+            loops: vec![vec![line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [1.0, 1.0]), line([1.0, 1.0], [0.0, 1.0]), line([0.0, 1.0], [0.0, 0.0])]],
+        };
+        let open = Boundary::Drawn { loops: vec![vec![line([0.0, 0.0], [1.0, 0.0])]] };
+        assert!(check_edits(&[edit("o", EditKind::Trim { boundary: open, keep: Keep::Inside, z_min: None, z_max: None })]).is_err());
+        let circle =
+            Boundary::Drawn { loops: vec![vec![BoundarySeg::Arc { center: [0.0, 0.0], radius: 2.0, start: 0.5, sweep: std::f64::consts::TAU }]] };
+        assert!(check_edits(&[edit("c", EditKind::Trim { boundary: circle, keep: Keep::Inside, z_min: None, z_max: None })]).is_ok());
+        assert!(check_edits(&[edit("x", EditKind::Other)]).is_ok());
         let ok = vec![
             edit("a", EditKind::Trim { boundary: square.clone(), keep: Keep::Inside, z_min: Some(-1.0), z_max: Some(0.0) }),
             edit("b", EditKind::Reverse { pass: pass.clone() }),

@@ -64,6 +64,10 @@ pub enum EditKind {
         #[serde(default)]
         lead_out: Option<Lead>,
     },
+    /// An edit of a kind this build does not know, read from a newer file: kept in the list so
+    /// the program still reads and saves, and skipped (named) when the toolpath is made.
+    #[serde(other)]
+    Other,
 }
 
 /// Which side of a trim boundary is kept.
