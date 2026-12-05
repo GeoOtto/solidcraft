@@ -205,7 +205,7 @@ fn part_of<K: Regions>(kernel: &K, parts: &[Region2], region: &Region2) -> Resul
 /// Whether the straight move `a`-`b` stays inside the tool-centre region `allowed` (so the tool
 /// stays down for it without touching a wall): it crosses no loop of it and its points between
 /// are inside.
-fn link_inside<K: Regions>(kernel: &K, allowed: &[Region2], a: Vec2, b: Vec2) -> Result<bool, ToolpathError> {
+pub(crate) fn link_inside<K: Regions>(kernel: &K, allowed: &[Region2], a: Vec2, b: Vec2) -> Result<bool, ToolpathError> {
     if a.dist(b) <= TOL {
         return Ok(true);
     }
