@@ -725,6 +725,14 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert_eq!(face.moves[0].kind, MoveKind::Rapid);
     let e = generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0 }), &tool(), &geo).unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("2D adaptive"));
+    // A tapered tool is refused, naming it; a taper of exactly 0 is a straight tool.
+    let mut tapered = tool();
+    tapered.taper_angle = Some(1f64.to_radians());
+    let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0) }), &tapered, &geo).unwrap_err();
+    assert_eq!(e, ToolpathError::TaperedTool { tool: "t1".into(), number: 1 });
+    assert!(e.to_string().contains("tool 1 (t1)"));
+    tapered.taper_angle = Some(0.0);
+    assert!(generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0) }), &tapered, &geo).is_ok());
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });
     with_preset.preset = Some(3);
     assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));

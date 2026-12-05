@@ -103,7 +103,15 @@ pub struct Cutter {
 }
 
 impl Cutter {
+    /// A straight tool's cutter. A tapered tool (`taper_angle` not 0) is refused, naming it:
+    /// these strategies offset by one radius, which under-reports a taper's reach
+    /// (`cam-plan/INTERFACES.md`, 2026-12-05).
     pub fn of(tool: &Tool) -> Result<Cutter, ToolpathError> {
+        if let Some(a) = tool.taper_angle
+            && a != 0.0
+        {
+            return Err(ToolpathError::TaperedTool { tool: tool.id.clone(), number: tool.number });
+        }
         let r = tool.diameter / 2.0;
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
