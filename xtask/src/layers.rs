@@ -78,6 +78,10 @@ pub const TABLE: &[(&str, Class)] = &[
     ("feature-plastic", Class::Layer(1)),
     // weld symbols and their drawing, on geom's shapes
     ("feature-weld", Class::Layer(1)),
+    // CAM: the shared data model every CAM workstream talks through (cam-plan/INTERFACES.md); serde only
+    ("cam-model", Class::Layer(0)),
+    // CAM: 2.5D milling toolpath strategies on exact planar regions, through kernel-api
+    ("cam-toolpath", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend
@@ -153,7 +157,8 @@ pub const TABLE: &[(&str, Class)] = &[
 /// Explicit orderings *within* a layer (earlier may be used by later).
 /// geom uses math and the kernel services. The GPU crate is used by the UI and the MCP server. The
 /// kernel adapter uses `step` and is used by sketch and by every feature crate. io is used by the
-/// exchange snapshot and uses cadmpeg. holes is used by fabrication, and sheet metal by plastic.
+/// exchange snapshot and uses cadmpeg. holes is used by fabrication, and sheet metal by plastic. cam-toolpath's tests run on
+/// the kernel adapter.
 pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["math", "geom"],
     &["kernel-services", "geom"],
@@ -171,6 +176,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["kernel", "feature-mesh-fit"],
     &["kernel", "feature-plastic"],
     &["kernel", "feature-shaft-spline"],
+    // cam-toolpath reaches the kernel through kernel-api; it runs its tests on the adapter (a dev-dependency)
+    &["kernel", "cam-toolpath"],
     &["kernel", "feature-sheet-metal"],
     &["feature-holes", "feature-fabrication"],
     &["feature-sheet-metal", "feature-plastic"],

@@ -1,0 +1,95 @@
+//! Drilling: one canned cycle per hole, holes visited nearest-first. The post expands or emits
+//! each cycle (G81, G83, G84, ...).
+
+use cad_values::Vec2;
+use solidcraft_cam_model::{DrillCycle, Move, MoveKind};
+use solidcraft_math::prelude::*;
+
+use crate::ToolpathError;
+
+/// A hole to drill: its axis position in the frame's XY plane, the Z of its top and how deep it
+/// goes below that (mm, positive).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hole {
+    pub at: Vec2,
+    pub top: f64,
+    pub depth: f64,
+}
+
+/// Clearance plane above the highest hole top when the operation names none (mm).
+pub const DEFAULT_CLEARANCE_ABOVE: f64 = 15.0;
+/// Retract (R) plane above each hole's top when the operation names none (mm).
+pub const DEFAULT_RETRACT_ABOVE: f64 = 2.5;
+
+/// The moves for `holes` with `cycle`: rapid at the clearance plane (`clearance_above` the
+/// highest top) to each hole, then one [`MoveKind::Cycle`] whose `to` is the hole's top,
+/// `depth` the depth below it and `retract` the absolute Z of the R plane
+/// (`retract_above` the top).
+pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance_above: f64, retract_above: f64) -> Result<Vec<Move>, ToolpathError> {
+    if holes.is_empty() {
+        return Err(ToolpathError::NoGeometry);
+    }
+    if !(retract_above.is_finite() && retract_above > 0.0) {
+        return Err(ToolpathError::Parameter { name: "retract height above the hole", value: retract_above });
+    }
+    if !(clearance_above.is_finite() && clearance_above >= retract_above) {
+        return Err(ToolpathError::Parameter { name: "clearance height above the hole", value: clearance_above });
+    }
+    check_cycle(cycle)?;
+    for h in holes {
+        if !(h.at.x.is_finite() && h.at.y.is_finite() && h.top.is_finite()) {
+            return Err(ToolpathError::Parameter { name: "hole position", value: f64::NAN });
+        }
+        if !(h.depth.is_finite() && h.depth > 0.0) {
+            return Err(ToolpathError::Parameter { name: "hole depth", value: h.depth });
+        }
+    }
+    let clearance = holes.iter().map(|h| h.top).fold(f64::NEG_INFINITY, f64::max) + clearance_above;
+    let axis = [0.0, 0.0, 1.0];
+    let mut moves = Vec::with_capacity(holes.len() * 2 + 1);
+    for h in nearest_order(holes) {
+        moves.push(Move { kind: MoveKind::Rapid, to: [h.at.x, h.at.y, clearance], axis, feed: 0.0 });
+        moves.push(Move {
+            kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.top + retract_above },
+            to: [h.at.x, h.at.y, h.top],
+            axis,
+            feed: 0.0,
+        });
+    }
+    Ok(moves)
+}
+
+fn check_cycle(cycle: DrillCycle) -> Result<(), ToolpathError> {
+    let (name, v, positive) = match cycle {
+        DrillCycle::Drill { dwell_s } | DrillCycle::Bore { dwell_s } => ("dwell", dwell_s, false),
+        DrillCycle::Peck { peck } | DrillCycle::ChipBreak { peck } => ("peck depth", peck, true),
+        DrillCycle::Tap { .. } => return Ok(()),
+    };
+    if !v.is_finite() || v < 0.0 || (positive && v == 0.0) {
+        return Err(ToolpathError::Parameter { name, value: v });
+    }
+    Ok(())
+}
+
+/// `holes` from the first, each next one the nearest not yet visited.
+pub fn nearest_order(holes: &[Hole]) -> Vec<Hole> {
+    let mut left: Vec<Hole> = holes.to_vec();
+    let mut out = Vec::with_capacity(left.len());
+    let mut at = match left.first() {
+        Some(h) => h.at,
+        None => return out,
+    };
+    while !left.is_empty() {
+        let mut best = (0, f64::INFINITY);
+        for (i, h) in left.iter().enumerate() {
+            let d = h.at.dist(at);
+            if d < best.1 {
+                best = (i, d);
+            }
+        }
+        let h = left.swap_remove(best.0);
+        at = h.at;
+        out.push(h);
+    }
+    out
+}
