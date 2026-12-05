@@ -804,6 +804,27 @@ fn findings_are_listed_in_shop_words() {
     assert_eq!(ops[2].findings[0].at, Some([0.0, 4.0, 13.0]));
     assert_eq!(ops[2].findings[0].text, "Warning at X0.000 Y4.000 Z13.000");
 
+    // A work plane whose X is not square to its Z is no frame: the place is unknown, never a
+    // point in the wrong frame.
+    let mut skewed = paths.clone();
+    skewed[2].work_plane = Some(([0.0, 0.0, 10.0], [1.0, 0.0, 0.5], [0.0, 0.0, 1.0]));
+    let sheet_skewed = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &skewed,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
+    });
+    assert_eq!(sheet_skewed.setups[0].operations[2].findings[0].text, "Warning (place not known)");
+
     let inch = build_in(DisplayUnits::Inches);
     assert_eq!(inch.setups[0].operations[1].findings[0].text, "Heavier bite in corner at X0.5000 Y0.1250 Z-0.2500 (94°)");
     assert_eq!(inch.setups[0].operations[1].findings[2].text, "Not cut: no room to helix in at X0.1969 Y0.2362 Z-0.1181 (needs a 0.4724\" hole)");
