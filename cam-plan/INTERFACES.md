@@ -6,7 +6,7 @@ integrator merges. Roadmap: https://claude.ai/artifact/P8enKK6r651eznQwkAfk5V
 
 ## Branches
 - `cam` is the integration branch on GeoOtto/solidcraft. Nobody pushes to it directly except the
-  integrator; workstreams open pull requests from `cam/<stream>` into `cam`.
+  integrator; workstreams open pull requests from `cam-<stream>` into `cam`.
 - Rebase on `cam` often. Keep each pull request to one topic.
 - Upstream `main` is merged into `cam` by the integrator only.
 
@@ -53,3 +53,8 @@ right-handed, tool axis from tip to shank, toolpaths in their setup's WCS (or wo
 ## Done means
 `cargo xtask ci` passes for what the change touches, no unwrap/expect/panic outside tests, tests in
 the crate's own area files, and the pull request says what was verified and how.
+
+## Decisions
+
+- 2026-12-05: `MoveKind::Cycle` - `to` is the hole top, `depth` a positive distance below it along the tool axis, `retract` the absolute Z of the R plane in the toolpath frame (not a distance). PR #3 already does this; PR #4 changes to it.
+- 2026-12-05: a PR that changes `cam-model` fixes every crate already merged on `cam` that it breaks (for example a new `MoveKind` arm), so `cam` always builds. Crates still on unmerged branches add the arm when they rebase. When two PRs both add to an exhaustive match, the one that lands second adds the other's arm.

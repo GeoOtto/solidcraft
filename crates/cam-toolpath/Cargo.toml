@@ -1,0 +1,20 @@
+[package]
+name = "solidcraft-cam-toolpath"
+description = "SolidCraft CAM: 2.5D milling toolpath strategies (face, contour, pocket, drill) on exact planar regions, read through the kernel interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cad-values = { workspace = true }
+solidcraft-cam-model = { workspace = true }
+solidcraft-kernel-api = { workspace = true }
+solidcraft-math = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# solidcore's adapter, the kernel the tests run the strategies on
+solidcraft-kernel = { workspace = true }
