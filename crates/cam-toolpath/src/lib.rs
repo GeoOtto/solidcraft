@@ -169,19 +169,23 @@ pub fn generate_until<K: Regions>(
     let mut findings = Vec::new();
     let moves = match strategy {
         Strategy::Face { passes } => {
-            let area = if geometry.regions.is_empty() { face::stock_outline(&setup.stock)? } else { face::regions_bounds(&geometry.regions)? };
+            let area = if geometry.regions.is_empty() {
+                face::stock_outline(&setup.stock, work_plane.as_ref())?
+            } else {
+                face::regions_bounds(&geometry.regions)?
+            };
             face::face(area, cutter, passes, &feeds)?
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
-            let top = face::stock_top(&setup.stock)?;
+            let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
         Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         Strategy::Chamfer2d { width, tip_offset, .. } => {
-            let stock_top = face::stock_top(&setup.stock)?;
+            let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let heights = chamfer::ChamferHeights {
                 top: geometry.top.unwrap_or(stock_top),
                 retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,

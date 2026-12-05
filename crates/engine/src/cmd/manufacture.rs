@@ -1,0 +1,596 @@
+//! Manufacture commands (`cam.*`): the machining program saved with the design. Setups (one
+//! clamping each, with its work coordinate system and stock), the operations in them in order, and
+//! the tools they cut with. Everything lives in the document, so the program is saved and undone
+//! like any other design change. Toolpaths, simulation and posts read the program; they are
+//! separate commands once their crates land (cam-plan/WORKSTREAMS.md).
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use model::{Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
+use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
+
+use super::CommandSpec;
+use crate::params::bad;
+use crate::schema::manufacture::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+const SETUP_CREATE: TypedContract<SetupCreateParams> = TypedContract::new();
+const SETUP_UPDATE: TypedContract<SetupUpdateParams> = TypedContract::new();
+const SETUP_DELETE: TypedContract<SetupRef> = TypedContract::new();
+const OP_CREATE: TypedContract<OperationCreateParams> = TypedContract::new();
+const OP_UPDATE: TypedContract<OperationUpdateParams> = TypedContract::new();
+const OP_DELETE: TypedContract<OperationRef> = TypedContract::new();
+const OP_MOVE: TypedContract<OperationMoveParams> = TypedContract::new();
+const TOOLS_ADD: TypedContract<ToolsAddParams> = TypedContract::new();
+const TOOLS_IMPORT: TypedContract<ToolsImportParams> = TypedContract::new();
+const TOOL_REMOVE: TypedContract<ToolRef> = TypedContract::new();
+const PROGRAM: TypedContract<ProgramParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.setup.create", "New Setup", crate::checked!("cam.setup.create", setup_create))
+        .icon("box")
+        .contract(&SETUP_CREATE)
+        .output(output_schema_for::<SetupId>)
+        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, x_axis?, z_axis?, offset?} (design origin and G54 by default); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock; stock_around?: {side, top, bottom} mm (a box around the part bodies by default) → setup: id"),
+    CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
+        .contract(&SETUP_UPDATE)
+        .output(output_schema_for::<SetupId>)
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around? → setup: id"),
+    CommandSpec::new("cam.setup.delete", "Delete Setup", crate::checked!("cam.setup.delete", setup_delete))
+        .contract(&SETUP_DELETE)
+        .output(output_schema_for::<Deleted>)
+        .params("setup: id (with its operations; refused while another setup's stock comes from it) → deleted: id"),
+    CommandSpec::new("cam.operation.create", "New Operation", crate::checked!("cam.operation.create", operation_create))
+        .contract(&OP_CREATE)
+        .output(output_schema_for::<OperationId>)
+        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before?: operation id → operation: id"),
+    CommandSpec::new("cam.operation.update", "Edit Operation", crate::checked!("cam.operation.update", operation_update))
+        .contract(&OP_UPDATE)
+        .output(output_schema_for::<OperationId>)
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed? → operation: id"),
+    CommandSpec::new("cam.operation.delete", "Delete Operation", crate::checked!("cam.operation.delete", operation_delete))
+        .contract(&OP_DELETE)
+        .output(output_schema_for::<Deleted>)
+        .params("operation: id → deleted: id"),
+    CommandSpec::new("cam.operation.move", "Move Operation", crate::checked!("cam.operation.move", operation_move))
+        .contract(&OP_MOVE)
+        .output(output_schema_for::<OperationId>)
+        .params("operation: id; setup?: id (its own by default); before?: operation id (the end by default) → operation: id"),
+    CommandSpec::new("cam.tools.add", "Add Tools", crate::checked!("cam.tools.add", tools_add))
+        .contract(&TOOLS_ADD)
+        .output(output_schema_for::<ToolsAdded>)
+        .params("tools: [CAM-model tool] (a tool with an id already in the program replaces it) → added, replaced"),
+    CommandSpec::new("cam.tools.import", "Import Tools", crate::checked!("cam.tools.import", tools_import))
+        .icon("import")
+        .contract(&TOOLS_IMPORT)
+        .output(output_schema_for::<ToolsAdded>)
+        .params("path: a tool library file in the CAM model's JSON ({name, source, tools}) → added, replaced"),
+    CommandSpec::new("cam.tool.remove", "Remove Tool", crate::checked!("cam.tool.remove", tool_remove))
+        .contract(&TOOL_REMOVE)
+        .output(output_schema_for::<Deleted>)
+        .params("tool: id (refused while an operation uses it) → deleted: id"),
+    CommandSpec::new("cam.program", "Machining Program", crate::checked!("cam.program", program))
+        .icon("list")
+        .contract(&PROGRAM)
+        .output(output_schema_for::<Program>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("→ program: {model_version, tools, machines, setups} in the CAM model's form"),
+];
+
+fn manufacture(s: &mut Session) -> &mut Manufacture {
+    Arc::make_mut(&mut s.doc_mut().manufacture)
+}
+
+fn new_id(s: &mut Session, prefix: &str) -> Result<String> {
+    Ok(format!("{prefix}-{}", s.doc_mut().allocate_id()?))
+}
+
+fn check_name(cmd: &str, name: &str) -> Result<String> {
+    if mfg::name_is_valid(name) {
+        Ok(name.trim().to_string())
+    } else {
+        Err(bad(cmd, format!("`name` must not be empty and must be at most {} characters", mfg::MAX_NAME_CHARS)))
+    }
+}
+
+/// The names of the design's bodies as they stand now.
+fn body_names(s: &Session) -> Result<Vec<String>> {
+    Ok(s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect())
+}
+
+fn check_bodies(cmd: &str, field: &str, names: &[String], known: &[String]) -> Result<()> {
+    if names.len() > 10_000 {
+        return Err(bad(cmd, format!("`{field}` names too many bodies")));
+    }
+    match names.iter().find(|n| !known.contains(n)) {
+        Some(missing) => Err(bad(cmd, format!("`{field}`: no body named {missing:?}"))),
+        None => Ok(()),
+    }
+}
+
+fn wcs_from(cmd: &str, p: Option<&WcsParams>, base: Wcs) -> Result<Wcs> {
+    let mut w = base;
+    if let Some(p) = p {
+        w.origin = p.origin.unwrap_or(w.origin);
+        w.x_axis = p.x_axis.unwrap_or(w.x_axis);
+        w.z_axis = p.z_axis.unwrap_or(w.z_axis);
+        if let Some(v) = &p.offset {
+            w.offset = read_offset(cmd, v)?;
+        }
+    }
+    mfg::check_wcs(&mut w).map_err(|e| bad(cmd, e))?;
+    Ok(w)
+}
+
+/// A work offset: a number 54 to 59, or the CAM model's form.
+fn read_offset(cmd: &str, v: &Value) -> Result<WorkOffset> {
+    let offset = match v.as_u64() {
+        Some(n) => WorkOffset::Standard { number: u8::try_from(n).unwrap_or(0) },
+        None => serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`wcs.offset`: {e}")))?,
+    };
+    if offset.is_valid() { Ok(offset) } else { Err(bad(cmd, "`wcs.offset` must be G54 to G59, or G154 P1 to P99")) }
+}
+
+fn default_wcs() -> Wcs {
+    Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 }
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// A design point in the WCS's coordinates.
+pub(crate) fn to_wcs(w: &Wcs, p: [f64; 3]) -> [f64; 3] {
+    let d = sub(p, w.origin);
+    let y = cross(w.z_axis, w.x_axis);
+    [dot(d, w.x_axis), dot(d, y), dot(d, w.z_axis)]
+}
+
+/// A box in WCS coordinates around the bodies' exact boxes, grown by `around`. The exact box of
+/// each body (not its display mesh) decides the size, so a stock never changes with the mesh
+/// quality.
+fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<Stock> {
+    for (name, v) in [("stock_around.side", around.side), ("stock_around.top", around.top), ("stock_around.bottom", around.bottom)] {
+        if !(v.is_finite() && (0.0..=mfg::MAX_LENGTH).contains(&v)) {
+            return Err(bad(cmd, format!("`{name}` must be between 0 and {} mm", mfg::MAX_LENGTH)));
+        }
+    }
+    if bodies.is_empty() {
+        return Err(bad(cmd, "there are no part bodies to put stock around: give `part_bodies` or `stock`"));
+    }
+    let st = s.world_state()?;
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for name in bodies {
+        let body = st.body(name).ok_or_else(|| bad(cmd, format!("no body named {name:?}")))?;
+        let b = body.body.exact_bounds().map_err(|e| bad(cmd, format!("can't measure body {name:?}: {e}")))?;
+        for corner in 0..8 {
+            let p = [
+                if corner & 1 == 0 { b.min.x } else { b.max.x },
+                if corner & 2 == 0 { b.min.y } else { b.max.y },
+                if corner & 4 == 0 { b.min.z } else { b.max.z },
+            ];
+            let q = to_wcs(wcs, p);
+            for i in 0..3 {
+                min[i] = min[i].min(q[i]);
+                max[i] = max[i].max(q[i]);
+            }
+        }
+    }
+    let stock = Stock::Box {
+        min: [min[0] - around.side, min[1] - around.side, min[2] - around.bottom],
+        max: [max[0] + around.side, max[1] + around.side, max[2] + around.top],
+        tenon: None,
+    };
+    mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
+    Ok(stock)
+}
+
+fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Result<Stock> {
+    let stock: Stock = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`stock`: {e}")))?;
+    mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
+    match &stock {
+        Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
+        Stock::FromSetup { setup } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
+        Stock::FromSetup { setup } if s.doc.manufacture.setup(setup).is_none() => return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}"))),
+        _ => {}
+    }
+    Ok(stock)
+}
+
+fn check_machine(cmd: &str, s: &Session, machine: &str) -> Result<()> {
+    if s.doc.manufacture.machines.iter().any(|m| m.id == machine) {
+        Ok(())
+    } else {
+        Err(bad(cmd, format!("`machine`: no machine {machine:?} in the program")))
+    }
+}
+
+fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.create";
+    let r: SetupCreateParams = crate::schema::read(CMD, p)?;
+    if s.doc.manufacture.setups.len() >= mfg::MAX_SETUPS {
+        return Err(bad(CMD, "too many setups"));
+    }
+    let n = s.doc.manufacture.setups.len() + 1;
+    let name = match (&r.name, r.op_number) {
+        (Some(name), _) => check_name(CMD, name)?,
+        (None, Some(op)) => format!("OP{op}"),
+        (None, None) => format!("Setup {n}"),
+    };
+    if let Some(m) = &r.machine {
+        check_machine(CMD, s, m)?;
+    }
+    let wcs = wcs_from(CMD, r.wcs.as_ref(), default_wcs())?;
+    let known = body_names(s)?;
+    let fixture_bodies = r.fixture_bodies.unwrap_or_default();
+    check_bodies(CMD, "fixture_bodies", &fixture_bodies, &known)?;
+    let part_bodies = match r.part_bodies {
+        Some(b) => {
+            check_bodies(CMD, "part_bodies", &b, &known)?;
+            b
+        }
+        None => known.iter().filter(|b| s.body_visible(b) && !fixture_bodies.contains(b)).cloned().collect(),
+    };
+    let stock = match &r.stock {
+        Some(v) => read_stock(CMD, s, v, None)?,
+        None => stock_around(CMD, s, &wcs, &part_bodies, r.stock_around.unwrap_or_default())?,
+    };
+    let id = new_id(s, "setup")?;
+    let setup = Setup {
+        id: id.clone(),
+        name,
+        op_number: r.op_number,
+        machine: r.machine,
+        wcs,
+        stock,
+        fixture_bodies,
+        workholding: Vec::new(),
+        part_bodies,
+        operations: Vec::new(),
+    };
+    manufacture(s).setups.push(setup);
+    Ok(json!({ "setup": id }))
+}
+
+fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
+    s.doc.manufacture.setups.iter().position(|x| x.id == id).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+}
+
+fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.update";
+    let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
+    let i = setup_index(CMD, s, &r.setup)?;
+    let mut setup = s.doc.manufacture.setups[i].clone();
+    let before = setup.clone();
+    if let Some(name) = &r.name {
+        setup.name = check_name(CMD, name)?;
+    }
+    if let Some(op) = r.op_number {
+        setup.op_number = (op != 0).then_some(op);
+    }
+    if let Some(m) = &r.machine {
+        if m.is_empty() {
+            setup.machine = None;
+        } else {
+            check_machine(CMD, s, m)?;
+            setup.machine = Some(m.clone());
+        }
+    }
+    setup.wcs = wcs_from(CMD, r.wcs.as_ref(), setup.wcs)?;
+    let known = body_names(s)?;
+    if let Some(b) = r.part_bodies {
+        check_bodies(CMD, "part_bodies", &b, &known)?;
+        setup.part_bodies = b;
+    }
+    if let Some(b) = r.fixture_bodies {
+        check_bodies(CMD, "fixture_bodies", &b, &known)?;
+        setup.fixture_bodies = b;
+    }
+    match (&r.stock, r.stock_around) {
+        (Some(_), Some(_)) => return Err(bad(CMD, "give `stock` or `stock_around`, not both")),
+        (Some(v), None) => setup.stock = read_stock(CMD, s, v, Some(&setup.id))?,
+        (None, Some(around)) => setup.stock = stock_around(CMD, s, &setup.wcs, &setup.part_bodies, around)?,
+        (None, None) => {}
+    }
+    if setup == before {
+        return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+    }
+    let id = setup.id.clone();
+    manufacture(s).setups[i] = setup;
+    Ok(json!({ "setup": id }))
+}
+
+fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.delete";
+    let r: SetupRef = crate::schema::read(CMD, p)?;
+    let i = setup_index(CMD, s, &r.setup)?;
+    if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup } if *setup == r.setup)) {
+        return Err(bad(CMD, format!("setup {:?} takes its stock from this one: change its stock first", user.name)));
+    }
+    let gone = manufacture(s).setups.remove(i);
+    Ok(json!({ "deleted": gone.id }))
+}
+
+fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
+    serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`kind`: {e}")))
+}
+
+fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool or air"))
+}
+
+/// A short name for what an operation does, for default operation names.
+pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
+    use model::{MultiAxisStrategy as M, Strategy as S};
+    let s = match kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::MultiAxis(M::Swarf { .. }) => return "Swarf",
+        OperationKind::MultiAxis(M::MultiAxisContour { .. }) => return "Multi-Axis Contour",
+        OperationKind::MultiAxis(M::Flow { .. }) => return "Flow",
+    };
+    match s {
+        S::Face { .. } => "Face",
+        S::Contour2d { .. } => "2D Contour",
+        S::Pocket2d { .. } => "2D Pocket",
+        S::Adaptive2d { .. } => "2D Adaptive",
+        S::Slot { .. } => "Slot",
+        S::Chamfer2d { .. } => "2D Chamfer",
+        S::Drill { .. } => "Drill",
+        S::ThreadMill { .. } => "Thread Mill",
+        S::Adaptive3d { .. } => "Adaptive Clearing",
+        S::Parallel3d { .. } => "Parallel",
+        S::Scallop3d { .. } => "Scallop",
+        S::Pencil3d { .. } => "Pencil",
+        S::Contour3d { .. } => "Contour",
+        S::Engrave(_) => "Engrave",
+    }
+}
+
+/// Speeds and feeds from a tool's preset; zero when the tool has none, for the caller to fill in.
+fn preset_values(cmd: &str, tool: &Tool, preset: Option<usize>) -> Result<(Option<usize>, f64, f64, f64, Coolant)> {
+    match preset {
+        Some(i) => {
+            let p = tool.presets.get(i).ok_or_else(|| bad(cmd, format!("tool {:?} has no preset {i}", tool.id)))?;
+            Ok((Some(i), p.spindle_rpm, p.cutting_feed, p.plunge_feed, p.coolant))
+        }
+        None => match tool.presets.first() {
+            Some(p) => Ok((Some(0), p.spindle_rpm, p.cutting_feed, p.plunge_feed, p.coolant)),
+            None => Ok((None, 0.0, 0.0, 0.0, tool.coolant)),
+        },
+    }
+}
+
+fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.create";
+    let r: OperationCreateParams = crate::schema::read(CMD, p)?;
+    let si = setup_index(CMD, s, &r.setup)?;
+    if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(CMD, "too many operations in this setup"));
+    }
+    let tool = s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?;
+    let (preset, rpm, feed, plunge, coolant) = preset_values(CMD, tool, r.preset)?;
+    let kind = read_kind(CMD, &r.kind)?;
+    let n = s.doc.manufacture.setups.iter().map(|x| x.operations.len()).sum::<usize>() + 1;
+    let name = match &r.name {
+        Some(name) => check_name(CMD, name)?,
+        None => format!("{} {n}", strategy_name(&kind)),
+    };
+    let at = match &r.before {
+        Some(b) => s.doc.manufacture.setups[si]
+            .operations
+            .iter()
+            .position(|o| o.id == *b)
+            .ok_or_else(|| bad(CMD, format!("`before`: no operation {b:?} in this setup")))?,
+        None => s.doc.manufacture.setups[si].operations.len(),
+    };
+    // A speed or feed typed in makes the operation's own values the ones that count: a strategy
+    // reads the preset's instead whenever the operation names one.
+    let own = r.spindle_rpm.is_some() || r.cutting_feed.is_some() || r.plunge_feed.is_some() || r.coolant.is_some();
+    let mut op = Operation {
+        id: String::new(),
+        name,
+        tool: r.tool,
+        preset: if own { None } else { preset },
+        spindle_rpm: r.spindle_rpm.unwrap_or(rpm),
+        cutting_feed: r.cutting_feed.unwrap_or(feed),
+        plunge_feed: r.plunge_feed.unwrap_or(plunge),
+        coolant: match &r.coolant {
+            Some(v) => read_coolant(CMD, v)?,
+            None => coolant,
+        },
+        compensation: Default::default(),
+        kind,
+        suppressed: false,
+    };
+    mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
+    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    op.id = new_id(s, "op")?;
+    let id = op.id.clone();
+    manufacture(s).setups[si].operations.insert(at, op);
+    Ok(json!({ "operation": id }))
+}
+
+fn find_operation(cmd: &str, s: &Session, id: &str) -> Result<(usize, usize)> {
+    s.doc.manufacture.find_operation(id).ok_or_else(|| bad(cmd, format!("no operation {id:?}")))
+}
+
+fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.update";
+    let r: OperationUpdateParams = crate::schema::read(CMD, p)?;
+    let (si, oi) = find_operation(CMD, s, &r.operation)?;
+    let mut op = s.doc.manufacture.setups[si].operations[oi].clone();
+    let before = op.clone();
+    if let Some(name) = &r.name {
+        op.name = check_name(CMD, name)?;
+    }
+    if let Some(t) = &r.tool {
+        s.doc.manufacture.tool(t).ok_or_else(|| bad(CMD, format!("no tool {t:?} in the program")))?;
+        op.tool = t.clone();
+    }
+    // A new tool or preset brings its speeds and feeds; values given beside it win.
+    if r.tool.is_some() || r.preset.is_some() {
+        let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
+        let (preset, rpm, feed, plunge, coolant) = preset_values(CMD, tool, r.preset)?;
+        if preset.is_some() {
+            op.preset = preset;
+            op.spindle_rpm = rpm;
+            op.cutting_feed = feed;
+            op.plunge_feed = plunge;
+            op.coolant = coolant;
+        }
+    }
+    if r.spindle_rpm.is_some() || r.cutting_feed.is_some() || r.plunge_feed.is_some() || r.coolant.is_some() {
+        op.preset = None;
+    }
+    if let Some(v) = r.spindle_rpm {
+        op.spindle_rpm = v;
+    }
+    if let Some(v) = r.cutting_feed {
+        op.cutting_feed = v;
+    }
+    if let Some(v) = r.plunge_feed {
+        op.plunge_feed = v;
+    }
+    if let Some(v) = &r.coolant {
+        op.coolant = read_coolant(CMD, v)?;
+    }
+    if let Some(v) = &r.kind {
+        op.kind = read_kind(CMD, v)?;
+    }
+    if let Some(v) = r.suppressed {
+        op.suppressed = v;
+    }
+    mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
+    let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
+    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    if op == before {
+        return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+    }
+    let id = op.id.clone();
+    manufacture(s).setups[si].operations[oi] = op;
+    Ok(json!({ "operation": id }))
+}
+
+fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.delete";
+    let r: OperationRef = crate::schema::read(CMD, p)?;
+    let (si, oi) = find_operation(CMD, s, &r.operation)?;
+    let gone = manufacture(s).setups[si].operations.remove(oi);
+    Ok(json!({ "deleted": gone.id }))
+}
+
+fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.move";
+    let r: OperationMoveParams = crate::schema::read(CMD, p)?;
+    let (si, oi) = find_operation(CMD, s, &r.operation)?;
+    let to = match &r.setup {
+        Some(id) => setup_index(CMD, s, id)?,
+        None => si,
+    };
+    if r.before.as_deref() == Some(r.operation.as_str()) {
+        return Err(bad(CMD, "an operation can't move before itself"));
+    }
+    if to != si && s.doc.manufacture.setups[to].operations.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(CMD, "too many operations in that setup"));
+    }
+    if let Some(b) = &r.before
+        && !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == *b)
+    {
+        return Err(bad(CMD, format!("`before`: no operation {b:?} in that setup")));
+    }
+    let m = manufacture(s);
+    let op = m.setups[si].operations.remove(oi);
+    let ops = &mut m.setups[to].operations;
+    let at = r.before.as_ref().and_then(|b| ops.iter().position(|o| o.id == *b)).unwrap_or(ops.len());
+    let id = op.id.clone();
+    ops.insert(at, op);
+    Ok(json!({ "operation": id }))
+}
+
+/// Largest tool library file read, bytes.
+const MAX_LIBRARY_BYTES: u64 = 64 << 20;
+
+fn tools_import(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.tools.import";
+    let r: ToolsImportParams = crate::schema::read(CMD, p)?;
+    let bytes = crate::slicer_icon::read_capped(std::path::Path::new(&r.path), MAX_LIBRARY_BYTES)
+        .ok_or_else(|| bad(CMD, format!("can't read {:?} (missing, unreadable or over {} MB)", r.path, MAX_LIBRARY_BYTES >> 20)))?;
+    let library: Value = serde_json::from_slice(&bytes).map_err(|e| bad(CMD, format!("not a tool library: {e}")))?;
+    let tools = library.get("tools").and_then(Value::as_array).cloned().ok_or_else(|| bad(CMD, "not a tool library: it has no `tools` list"))?;
+    add_tools(CMD, s, tools)
+}
+
+fn tools_add(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.tools.add";
+    let r: ToolsAddParams = crate::schema::read(CMD, p)?;
+    add_tools(CMD, s, r.tools)
+}
+
+/// Check every tool, then add them, replacing tools with the same id; nothing changes when one
+/// is refused.
+fn add_tools(cmd: &str, s: &mut Session, values: Vec<Value>) -> Result<Value> {
+    if values.is_empty() {
+        return Err(bad(cmd, "`tools` is empty"));
+    }
+    if values.len() > mfg::MAX_TOOLS {
+        return Err(bad(cmd, "too many tools"));
+    }
+    let mut tools = Vec::with_capacity(values.len());
+    for (i, v) in values.iter().enumerate() {
+        let t: Tool = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`tools[{i}]`: {e}")))?;
+        mfg::check_tool(&t).map_err(|e| bad(cmd, e))?;
+        if tools.iter().any(|x: &Tool| x.id == t.id) {
+            return Err(bad(cmd, format!("tool id {:?} is given twice", t.id)));
+        }
+        tools.push(t);
+    }
+    let existing = &s.doc.manufacture.tools;
+    let replaced = tools.iter().filter(|t| existing.iter().any(|x| x.id == t.id)).count();
+    if existing.len() + tools.len() - replaced > mfg::MAX_TOOLS {
+        return Err(bad(cmd, "too many tools in the program"));
+    }
+    let added = tools.len() - replaced;
+    let m = manufacture(s);
+    for t in tools {
+        match m.tools.iter_mut().find(|x| x.id == t.id) {
+            Some(slot) => *slot = t,
+            None => m.tools.push(t),
+        }
+    }
+    Ok(json!({ "added": added, "replaced": replaced }))
+}
+
+fn tool_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.tool.remove";
+    let r: ToolRef = crate::schema::read(CMD, p)?;
+    let i = s.doc.manufacture.tools.iter().position(|t| t.id == r.tool).ok_or_else(|| bad(CMD, format!("no tool {:?}", r.tool)))?;
+    let users = s.doc.manufacture.operations_using_tool(&r.tool);
+    if !users.is_empty() {
+        return Err(bad(CMD, format!("operations still use this tool: {}", users.join(", "))));
+    }
+    let gone = manufacture(s).tools.remove(i);
+    Ok(json!({ "deleted": gone.id }))
+}
+
+fn program(s: &mut Session, _p: &Value) -> Result<Value> {
+    let program = serde_json::to_value(&*s.doc.manufacture).map_err(|e| bad("cam.program", e.to_string()))?;
+    Ok(json!({ "program": program }))
+}
+
+#[cfg(test)]
+#[path = "manufacture_tests.rs"]
+mod tests;

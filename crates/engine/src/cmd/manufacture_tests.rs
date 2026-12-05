@@ -1,0 +1,311 @@
+//! Manufacture commands: setups, operations and tools; saving, undo and hostile input.
+
+use serde_json::Value;
+use solidcraft_derive::json;
+
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// A 10 mm flat end mill with one preset, in the CAM model's JSON.
+fn end_mill(id: &str, number: u32) -> Value {
+    json!({
+        "id": id, "number": number, "length_offset": number, "diameter_offset": number,
+        "kind": "flat_end_mill", "description": "10 mm 3 flute", "vendor": null, "product_id": null,
+        "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+        "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": [{
+            "name": "Aluminium", "material": "aluminium", "spindle_rpm": 9000.0, "ramp_spindle_rpm": null,
+            "cutting_feed": 2000.0, "entry_feed": 1000.0, "exit_feed": 2000.0, "ramp_feed": 800.0,
+            "plunge_feed": 500.0, "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"
+        }]
+    })
+}
+
+fn passes() -> Value {
+    json!({"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+           "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0})
+}
+
+fn face() -> Value {
+    json!({"kind": "three_axis", "strategy": "face", "passes": passes()})
+}
+
+/// A 40 x 30 x 20 mm box named Part, from the origin up.
+fn session_with_part() -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    s
+}
+
+fn program(s: &mut Session) -> Value {
+    run(s, "cam.program", json!({}))["program"].clone()
+}
+
+fn stock_box(s: &mut Session, setup: usize) -> ([f64; 3], [f64; 3]) {
+    let p = program(s);
+    let st = &p["setups"][setup]["stock"];
+    assert_eq!(st["kind"], "box");
+    let v = |k: &str| -> [f64; 3] {
+        let a = st[k].as_array().unwrap();
+        [a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap()]
+    };
+    (v("min"), v("max"))
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+}
+
+#[test]
+fn a_setup_takes_the_visible_bodies_and_a_box_around_them() {
+    let mut s = session_with_part();
+    let id = run(&mut s, "cam.setup.create", json!({"op_number": 20, "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let p = program(&mut s);
+    let setup = &p["setups"][0];
+    assert_eq!(setup["id"], json!(id));
+    assert_eq!(setup["name"], "OP20");
+    assert_eq!(setup["op_number"], json!(20));
+    assert_eq!(setup["part_bodies"], json!(["Part"]));
+    assert_eq!(setup["wcs"]["offset"], json!({"kind": "standard", "number": 54}));
+    // The box is the part's exact 40 x 30 x 20 box, grown by 2 on each side, 1 on top and 0.5
+    // below.
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close([max[0] - min[0], max[1] - min[1], max[2] - min[2]], [44.0, 34.0, 21.5]), "{min:?} {max:?}");
+}
+
+#[test]
+fn a_turned_wcs_measures_the_stock_in_its_own_axes() {
+    let mut s = session_with_part();
+    // X along design Y, Z up: the part's 30 mm side lies along the WCS X axis.
+    run(&mut s, "cam.setup.create", json!({"wcs": {"x_axis": [0.0, 1.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": 55}}));
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close([max[0] - min[0], max[1] - min[1], max[2] - min[2]], [30.0, 40.0, 20.0]), "{min:?} {max:?}");
+    assert_eq!(program(&mut s)["setups"][0]["wcs"]["offset"], json!({"kind": "standard", "number": 55}));
+    run(&mut s, "cam.setup.create", json!({"wcs": {"offset": {"kind": "extended", "p": 7}}}));
+    assert_eq!(program(&mut s)["setups"][1]["wcs"]["offset"], json!({"kind": "extended", "p": 7}));
+}
+
+#[test]
+fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
+    let mut s = session_with_part();
+    assert_eq!(run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]})), json!({"added": 1, "replaced": 0}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let a = run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
+    let b = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "kind": face(), "name": "Finish face", "spindle_rpm": 10000.0, "before": a}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let p = program(&mut s);
+    let ops = p["setups"][0]["operations"].as_array().unwrap();
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[0]["id"], json!(b));
+    assert_eq!(ops[0]["name"], "Finish face");
+    assert_eq!(ops[0]["spindle_rpm"], json!(10000.0));
+    assert_eq!(ops[0]["preset"], Value::Null, "a typed speed replaces the preset's");
+    assert_eq!(ops[0]["cutting_feed"], json!(2000.0), "the rest are copied from it");
+    assert_eq!(ops[1]["name"], "Face 1");
+    assert_eq!(ops[1]["spindle_rpm"], json!(9000.0));
+    assert_eq!(ops[1]["cutting_feed"], json!(2000.0));
+    assert_eq!(ops[1]["coolant"], "flood");
+    assert_eq!(ops[1]["preset"], json!(0));
+
+    run(&mut s, "cam.operation.move", json!({"operation": b}));
+    let p = program(&mut s);
+    assert_eq!(p["setups"][0]["operations"][1]["id"], json!(b));
+
+    run(&mut s, "cam.operation.update", json!({"operation": a, "suppressed": true, "cutting_feed": 1500.0}));
+    let p = program(&mut s);
+    assert_eq!(p["setups"][0]["operations"][0]["suppressed"], json!(true));
+    assert_eq!(p["setups"][0]["operations"][0]["cutting_feed"], json!(1500.0));
+
+    // A tool in use can't be removed; once its operations are gone it can.
+    assert!(s.execute("cam.tool.remove", &json!({"tool": "em10"})).is_err());
+    run(&mut s, "cam.operation.delete", json!({"operation": a}));
+    run(&mut s, "cam.operation.delete", json!({"operation": b}));
+    assert_eq!(run(&mut s, "cam.tool.remove", json!({"tool": "em10"})), json!({"deleted": "em10"}));
+}
+
+#[test]
+fn an_operation_moves_to_another_setup() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let one = run(&mut s, "cam.setup.create", json!({"op_number": 20}))["setup"].as_str().unwrap().to_string();
+    let two = run(&mut s, "cam.setup.create", json!({"op_number": 30}))["setup"].as_str().unwrap().to_string();
+    let op = run(&mut s, "cam.operation.create", json!({"setup": one, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
+    run(&mut s, "cam.operation.move", json!({"operation": op, "setup": two}));
+    let p = program(&mut s);
+    assert!(p["setups"][0]["operations"].as_array().unwrap().is_empty());
+    assert_eq!(p["setups"][1]["operations"][0]["id"], json!(op));
+}
+
+#[test]
+fn the_program_survives_a_save_and_reopen_and_an_empty_one_is_not_saved() {
+    let mut s = session_with_part();
+    let saved = serde_json::to_value(&*s.doc).unwrap();
+    assert!(saved.get("manufacture").is_none());
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"name": "Vise, first side"}))["setup"].as_str().unwrap().to_string();
+    run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": face()}));
+    let saved = serde_json::to_string(&*s.doc).unwrap();
+    let reopened = Session::new(serde_json::from_str(&saved).unwrap());
+    assert_eq!(reopened.doc.manufacture, s.doc.manufacture);
+    assert_eq!(reopened.doc.manufacture.setups[0].name, "Vise, first side");
+}
+
+#[test]
+fn undo_undoes_program_changes() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"name": "first"}));
+    run(&mut s, "cam.setup.create", json!({"name": "second"}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.manufacture.setups.len(), 1);
+    let id = s.doc.manufacture.setups[0].id.clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "name": "renamed"}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.manufacture.setups[0].name, "first");
+}
+
+#[test]
+fn a_setup_used_as_stock_is_kept() {
+    let mut s = session_with_part();
+    let one = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let two = run(&mut s, "cam.setup.create", json!({"stock": {"kind": "from_setup", "setup": one}}))["setup"].as_str().unwrap().to_string();
+    assert!(s.execute("cam.setup.delete", &json!({"setup": one})).is_err());
+    assert!(s.execute("cam.setup.update", &json!({"setup": two, "stock": {"kind": "from_setup", "setup": two}})).is_err());
+    run(&mut s, "cam.setup.delete", json!({"setup": two}));
+    run(&mut s, "cam.setup.delete", json!({"setup": one}));
+    assert!(s.doc.manufacture.is_empty());
+}
+
+#[test]
+fn hostile_calls_are_refused_and_change_nothing() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let before = s.doc.manufacture.clone();
+    let refused = [
+        ("cam.setup.create", json!({"wcs": {"z_axis": [0.0, 0.0, 0.0]}})),
+        ("cam.setup.create", json!({"wcs": {"x_axis": [1.0, 0.0, 1.0]}})),
+        ("cam.setup.create", json!({"wcs": {"offset": 0}})),
+        ("cam.setup.create", json!({"wcs": {"offset": 60}})),
+        ("cam.setup.create", json!({"wcs": {"offset": {"kind": "extended", "p": 100}}})),
+        (
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "engrave", "content": {"content": "text", "text": "  "}, "start": [0, 0], "top": 0, "face": null, "height": 3, "depth": 0.1, "angle": 0, "clearance": 2, "sharp_corners": true}}),
+        ),
+        ("cam.setup.create", json!({"part_bodies": ["Nope"]})),
+        ("cam.setup.create", json!({"part_bodies": []})),
+        ("cam.setup.create", json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [1e300, 1, 1]}})),
+        ("cam.setup.create", json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [0, 1, 1]}})),
+        ("cam.setup.create", json!({"stock": {"kind": "sphere"}})),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 4, "angle": 2.0, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 70, "height": 4, "angle": 0.35, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 40, "angle": 0.35, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 4, "angle": 0.35, "along": "z"}}}),
+        ),
+        (
+            "cam.setup.update",
+            json!({"setup": setup, "stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": -1, "height": 4, "angle": 0.35, "along": "x"}}}),
+        ),
+        ("cam.setup.create", json!({"stock_around": {"side": -1.0}})),
+        ("cam.setup.create", json!({"name": "  "})),
+        ("cam.setup.create", json!({"machine": "umc-750"})),
+        ("cam.setup.update", json!({"setup": setup})),
+        ("cam.setup.update", json!({"setup": "setup-999", "name": "x"})),
+        ("cam.operation.create", json!({"setup": setup, "tool": "nope", "kind": face()})),
+        ("cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "teleport"}})),
+        ("cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": face(), "spindle_rpm": -5.0})),
+        ("cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": face(), "preset": 7})),
+        ("cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": face(), "coolant": "lava"})),
+        ("cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": face(), "before": "op-1"})),
+        (
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "positional", "origin": [0,0,0], "x_axis": [1,0,0], "z_axis": [1,0,0], "strategy": "face", "passes": passes()}}),
+        ),
+        ("cam.operation.update", json!({"operation": "op-999", "name": "x"})),
+        ("cam.tools.add", json!({"tools": []})),
+        ("cam.tools.add", json!({"tools": [{"id": "x"}]})),
+        ("cam.tools.add", json!({"tools": [end_mill("a", 1), end_mill("a", 2)]})),
+        ("cam.tool.remove", json!({"tool": "nope"})),
+    ];
+    for (id, params) in refused {
+        assert!(s.execute(id, &params).is_err(), "{id} {params} was accepted");
+        assert_eq!(s.doc.manufacture, before, "{id} {params} changed the program");
+    }
+    let mut bad_tool = end_mill("b", 2);
+    bad_tool["diameter"] = json!(0.0);
+    assert!(s.execute("cam.tools.add", &json!({"tools": [bad_tool]})).is_err());
+    let mut bad_radius = end_mill("c", 3);
+    bad_radius["corner_radius"] = json!(6.0);
+    assert!(s.execute("cam.tools.add", &json!({"tools": [bad_radius]})).is_err());
+    // A taper is never negative (the kind gives its direction) and stays below a right angle; a neck
+    // is a length.
+    for (field, v) in [
+        ("taper_angle", -0.1),
+        ("taper_angle", std::f64::consts::FRAC_PI_2),
+        ("taper_angle", 1e300),
+        ("neck_diameter", -1.0),
+        ("neck_diameter", 1e300),
+    ] {
+        let mut t = end_mill("d", 4);
+        t[field] = json!(v);
+        assert!(s.execute("cam.tools.add", &json!({"tools": [t]})).is_err(), "{field} {v} was accepted");
+    }
+    assert_eq!(s.doc.manufacture, before);
+    // A set helix is a positive length and cuts a hole wider than the tool (10 mm here).
+    let helix = |d: f64| {
+        let mut p = passes();
+        p["ramp_angle"] = json!(0.05);
+        p["helix_diameter"] = json!(d);
+        json!({"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part/face-1"], "passes": p})
+    };
+    for d in [-1.0, 0.0, 1e300, 10.0, 8.0] {
+        assert!(s.execute("cam.operation.create", &json!({"setup": setup, "tool": "em10", "kind": helix(d)})).is_err(), "helix {d} was accepted");
+    }
+    assert_eq!(s.doc.manufacture, before);
+    let op =
+        run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": helix(16.0)}))["operation"].as_str().unwrap().to_string();
+    let made = s.doc.manufacture.clone();
+    assert!(s.execute("cam.operation.update", &json!({"operation": op, "kind": helix(9.0)})).is_err());
+    assert_eq!(s.doc.manufacture, made);
+}
+
+#[test]
+fn a_tool_library_file_is_imported_and_a_bad_one_changes_nothing() {
+    let mut s = Session::default();
+    let dir = std::env::temp_dir().join(format!("solidcraft-cam-tools-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("library.json");
+    std::fs::write(&good, json!({"name": "Shop mills", "source": null, "tools": [end_mill("em10", 1), end_mill("em6", 2)]}).to_string()).unwrap();
+    let bad = dir.join("bad.json");
+    std::fs::write(&bad, "{\"tools\": [{\"id\": \"broken\"}]}").unwrap();
+    assert_eq!(run(&mut s, "cam.tools.import", json!({"path": good.to_string_lossy()})), json!({"added": 2, "replaced": 0}));
+    assert_eq!(run(&mut s, "cam.tools.import", json!({"path": good.to_string_lossy()})), json!({"added": 0, "replaced": 2}));
+    let before = s.doc.manufacture.clone();
+    assert!(s.execute("cam.tools.import", &json!({"path": bad.to_string_lossy()})).is_err());
+    assert!(s.execute("cam.tools.import", &json!({"path": dir.join("missing.json").to_string_lossy()})).is_err());
+    assert_eq!(s.doc.manufacture, before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

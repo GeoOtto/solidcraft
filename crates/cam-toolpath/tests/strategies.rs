@@ -975,6 +975,72 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
 }
 
 #[test]
+fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
+    // Box stock 100 x 50 x 40 (WCS Z -40 to 0). A side plane on its right face: origin
+    // (100, 0, -40), X = WCS Y, Z = WCS X out of the face, so Y = Z x X = WCS Z. Seen from that
+    // plane the stock spans X 0..50 (WCS Y), Y 0..40 (WCS Z from -40), Z -100..0: its top is the
+    // right face at Z 0, not the WCS top.
+    let stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0], tenon: None };
+    let plane = ([100.0, 0.0, -40.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(face::stock_extent(&stock, Some(&plane)).unwrap(), ([0.0, 0.0, -100.0], [50.0, 40.0, 0.0]));
+    assert_eq!(face::stock_outline(&stock, Some(&plane)).unwrap(), ([0.0, 0.0], [50.0, 40.0]));
+    assert_eq!(face::stock_top(&stock, Some(&plane)).unwrap(), 0.0);
+    assert_eq!(face::stock_top(&stock, None).unwrap(), 0.0);
+    // The same plane moved 10 out from the face: the top is 10 below it.
+    let out = ([110.0, 0.0, -40.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(face::stock_top(&stock, Some(&out)).unwrap(), -10.0);
+    // A cylinder r 10 along WCS Z from -20 to 0, seen from a side plane through its axis: X (WCS
+    // Y) -10..10, Y (WCS Z) -20..0, Z (WCS X) -10..10. Tilted 45 degrees about WCS Y instead,
+    // the top along (1, 0, 1)/sqrt 2 is the rim's far point: (0 + 0) / sqrt 2 + 10 / sqrt 2.
+    let cyl = Stock::Cylinder { center: [0.0, 0.0, 0.0], radius: 10.0, z_min: -20.0, z_max: 0.0 };
+    let side = ([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let (lo, hi) = face::stock_extent(&cyl, Some(&side)).unwrap();
+    for (a, b) in lo.iter().zip([-10.0, -20.0, -10.0]).chain(hi.iter().zip([10.0, 0.0, 10.0])) {
+        assert!((a - b).abs() < 1e-12, "{lo:?} {hi:?}");
+    }
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let tilted = ([0.0; 3], [h, 0.0, -h], [h, 0.0, h]);
+    assert!((face::stock_top(&cyl, Some(&tilted)).unwrap() - 10.0 * h).abs() < 1e-12);
+    // Axes not at right angles, or zero, are refused.
+    assert!(face::stock_top(&stock, Some(&([0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]))).is_err());
+    assert!(face::stock_top(&stock, Some(&([0.0; 3], [0.0; 3], [0.0, 0.0, 1.0]))).is_err());
+
+    // Through generate: facing with no area faces the right face's outline, and drilling's
+    // rapids clear the right face, both in the plane's frame.
+    let mut s = setup();
+    s.stock = stock;
+    let positional = |strategy| {
+        let mut o = op(strategy);
+        o.kind = OperationKind::Positional {
+            origin: plane.0,
+            x_axis: plane.1,
+            z_axis: plane.2,
+            strategy: match o.kind {
+                OperationKind::ThreeAxis(st) => st,
+                _ => unreachable!(),
+            },
+        };
+        o
+    };
+    let face_op = positional(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 8.0) });
+    let tp = generate(&K, &s, &face_op, &tool(), &Geometry::default()).unwrap();
+    assert_eq!(tp.work_plane, Some(plane));
+    let rows: Vec<&Move> = tp.moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] == -1.0).collect();
+    assert!(!rows.is_empty());
+    // Rows run along X past 0..50 and lie between Y 0 and 40 (a WCS outline would give 0..50 by 0..100).
+    assert!(rows.iter().all(|m| (0.0..=40.0 + 5.0).contains(&m.to[1])), "{rows:?}");
+    assert!(rows.iter().any(|m| m.to[0] > 50.0) && rows.iter().all(|m| m.to[0] < 50.0 + 5.0 + face::RUN_OUT + 1e-9));
+    let geo = Geometry { holes: vec![Hole { at: v(25.0, 20.0), top: 0.0, depth: 5.0 }], ..Default::default() };
+    let tp = generate(&K, &s, &positional(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } }), &tool(), &geo).unwrap();
+    let rapid_z: Vec<f64> = tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid).map(|m| m.to[2]).collect();
+    assert!(
+        rapid_z.iter().all(|z| *z >= drill::DEFAULT_CLEARANCE_ABOVE - 1e-9)
+            && rapid_z.iter().any(|z| (*z - drill::DEFAULT_CLEARANCE_ABOVE).abs() < 1e-9),
+        "{rapid_z:?}"
+    );
+}
+
+#[test]
 fn a_stop_request_ends_generation() {
     let flag = std::sync::atomic::AtomicBool::new(true);
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };

@@ -1,0 +1,518 @@
+//! A design's machining program: the Manufacture workspace's setups and operations, the tools they
+//! use and the machines they run on, saved with the design in the shared CAM model's JSON
+//! (`solidcraft-cam-model`). The `cam.*` commands make and edit it; toolpaths, simulation and posts
+//! read it. Nothing here is geometry: bodies, faces and edges are named, and the strategy crates
+//! resolve them.
+
+use serde::{Deserialize, Serialize};
+
+pub use solidcraft_cam_model as model;
+use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Wcs};
+
+/// Setups a design may hold.
+pub const MAX_SETUPS: usize = 200;
+/// Operations one setup may hold.
+pub const MAX_OPERATIONS: usize = 500;
+/// Tools a design's program may hold.
+pub const MAX_TOOLS: usize = 5000;
+/// Machines a design's program may hold.
+pub const MAX_MACHINES: usize = 100;
+/// Longest name (setup, operation) in characters.
+pub const MAX_NAME_CHARS: usize = 200;
+/// Largest length any CAM value may have, mm (100 m): bounds hostile input, never a real part.
+pub const MAX_LENGTH: f64 = 100_000.0;
+/// Fastest spindle or feed a value may hold (rpm, mm/min).
+pub const MAX_RATE: f64 = 1_000_000.0;
+
+/// The design's machining program. Empty in a design that has none, and then not saved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Manufacture {
+    /// The CAM model version it was saved with ([`solidcraft_cam_model::MODEL_VERSION`]).
+    #[serde(default = "model_version")]
+    pub model_version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<Machine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setups: Vec<Setup>,
+}
+
+fn model_version() -> u32 {
+    solidcraft_cam_model::MODEL_VERSION
+}
+
+impl Manufacture {
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty()
+    }
+
+    pub fn setup(&self, id: &str) -> Option<&Setup> {
+        self.setups.iter().find(|s| s.id == id)
+    }
+
+    pub fn setup_mut(&mut self, id: &str) -> Option<&mut Setup> {
+        self.setups.iter_mut().find(|s| s.id == id)
+    }
+
+    /// The setup holding operation `id`, and the operation's index in it.
+    pub fn find_operation(&self, id: &str) -> Option<(usize, usize)> {
+        self.setups.iter().enumerate().find_map(|(si, s)| s.operations.iter().position(|o| o.id == id).map(|oi| (si, oi)))
+    }
+
+    pub fn tool(&self, id: &str) -> Option<&Tool> {
+        self.tools.iter().find(|t| t.id == id)
+    }
+
+    /// Operations that cut with tool `id`, by id.
+    pub fn operations_using_tool(&self, id: &str) -> Vec<String> {
+        self.setups.iter().flat_map(|s| s.operations.iter()).filter(|o| o.tool == id).map(|o| o.id.clone()).collect()
+    }
+}
+
+/// Why a value can't be saved, in words for the person who typed it.
+pub type Refusal = String;
+
+fn finite(name: &str, v: f64) -> Result<(), Refusal> {
+    if v.is_finite() && v.abs() <= MAX_LENGTH.max(MAX_RATE) { Ok(()) } else { Err(format!("`{name}` must be a finite number")) }
+}
+
+fn length(name: &str, v: f64) -> Result<(), Refusal> {
+    if v.is_finite() && v.abs() <= MAX_LENGTH { Ok(()) } else { Err(format!("`{name}` must be a finite length of at most {MAX_LENGTH} mm")) }
+}
+
+fn non_negative_length(name: &str, v: f64) -> Result<(), Refusal> {
+    length(name, v)?;
+    if v < 0.0 { Err(format!("`{name}` must not be negative")) } else { Ok(()) }
+}
+
+fn rate(name: &str, v: f64) -> Result<(), Refusal> {
+    if v.is_finite() && (0.0..=MAX_RATE).contains(&v) { Ok(()) } else { Err(format!("`{name}` must be between 0 and {MAX_RATE}")) }
+}
+
+fn point(name: &str, p: &[f64; 3]) -> Result<(), Refusal> {
+    p.iter().try_for_each(|&c| length(name, c))
+}
+
+fn norm(v: &[f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A direction: finite and not zero. Normalised by the caller with [`unit`].
+fn direction(name: &str, v: &[f64; 3]) -> Result<(), Refusal> {
+    if v.iter().all(|c| c.is_finite()) && norm(v) > 1e-9 { Ok(()) } else { Err(format!("`{name}` must be a direction, not zero")) }
+}
+
+/// `v` scaled to length 1; a zero vector stays zero (callers check [`direction`] first).
+pub fn unit(v: [f64; 3]) -> [f64; 3] {
+    let n = norm(&v);
+    if n > 1e-12 { [v[0] / n, v[1] / n, v[2] / n] } else { v }
+}
+
+/// A name a person typed: not blank, not too long.
+pub fn name_is_valid(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= MAX_NAME_CHARS
+}
+
+/// Checks a work coordinate system and makes its axes unit length. X and Z must be at right angles.
+pub fn check_wcs(wcs: &mut Wcs) -> Result<(), Refusal> {
+    point("wcs.origin", &wcs.origin)?;
+    direction("wcs.x_axis", &wcs.x_axis)?;
+    direction("wcs.z_axis", &wcs.z_axis)?;
+    wcs.x_axis = unit(wcs.x_axis);
+    wcs.z_axis = unit(wcs.z_axis);
+    if dot(&wcs.x_axis, &wcs.z_axis).abs() > 1e-6 {
+        return Err("`wcs.x_axis` and `wcs.z_axis` must be at right angles".into());
+    }
+    if !wcs.offset.is_valid() {
+        return Err("`wcs.offset` must be G54 to G59, or G154 P1 to P99".into());
+    }
+    Ok(())
+}
+
+/// Checks a stock definition. Body and setup references are checked by the caller, which knows
+/// the design's bodies and setups.
+pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
+    match stock {
+        Stock::Box { min, max, tenon } => {
+            point("stock.min", min)?;
+            point("stock.max", max)?;
+            if (0..3).any(|i| max[i] - min[i] <= 1e-9) {
+                return Err("`stock.max` must be above `stock.min` on every axis".into());
+            }
+            if let Some(t) = tenon {
+                check_tenon(t, min, max)?;
+            }
+        }
+        Stock::Cylinder { center, radius, z_min, z_max } => {
+            point("stock.center", center)?;
+            non_negative_length("stock.radius", *radius)?;
+            length("stock.z_min", *z_min)?;
+            length("stock.z_max", *z_max)?;
+            if *radius <= 1e-9 || z_max - z_min <= 1e-9 {
+                return Err("a cylinder stock needs a radius and `z_max` above `z_min`".into());
+            }
+        }
+        Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
+        Stock::FromSetup { setup } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
+        Stock::Body { .. } | Stock::FromSetup { .. } => {}
+    }
+    Ok(())
+}
+
+/// A dovetail tenon on box stock: its sizes, and room for it in the box. The tenon is the box's
+/// bottom `height`, `width` wide at its top and widening down at `angle`; its foot must fit across
+/// the box, so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
+fn check_tenon(t: &solidcraft_cam_model::Tenon, min: &[f64; 3], max: &[f64; 3]) -> Result<(), Refusal> {
+    length("stock.tenon.width", t.width)?;
+    length("stock.tenon.height", t.height)?;
+    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
+        return Err("`stock.tenon.angle` must be from 0 up to a right angle (radians)".into());
+    }
+    if t.width <= 1e-9 {
+        return Err("`stock.tenon.width` must be above 0".into());
+    }
+    if t.height <= 1e-9 || t.height > max[2] - min[2] {
+        return Err("`stock.tenon.height` must be above 0 and at most the stock's height".into());
+    }
+    let across = match t.along {
+        solidcraft_cam_model::StockAxis::X => max[1] - min[1],
+        solidcraft_cam_model::StockAxis::Y => max[0] - min[0],
+    };
+    let foot = t.width + 2.0 * t.height * t.angle.tan();
+    if !(foot.is_finite() && foot <= across) {
+        return Err("the dovetail tenon is wider at its foot than the stock across it".into());
+    }
+    Ok(())
+}
+
+fn check_passes(p: &Passes) -> Result<(), Refusal> {
+    length("passes.top", p.top)?;
+    length("passes.bottom", p.bottom)?;
+    if p.bottom > p.top {
+        return Err("`passes.bottom` must not be above `passes.top`".into());
+    }
+    non_negative_length("passes.stepdown", p.stepdown)?;
+    non_negative_length("passes.stepover", p.stepover)?;
+    length("passes.radial_stock_to_leave", p.radial_stock_to_leave)?;
+    length("passes.axial_stock_to_leave", p.axial_stock_to_leave)?;
+    length("passes.clearance_height", p.clearance_height)?;
+    length("passes.retract_height", p.retract_height)?;
+    if p.clearance_height < p.retract_height {
+        return Err("`passes.clearance_height` must not be below `passes.retract_height`".into());
+    }
+    if let Some(a) = p.ramp_angle
+        && !(a.is_finite() && a > 0.0 && a <= std::f64::consts::FRAC_PI_2)
+    {
+        return Err("`passes.ramp_angle` must be above 0 and at most a right angle (radians)".into());
+    }
+    if let Some(d) = p.helix_diameter {
+        non_negative_length("passes.helix_diameter", d)?;
+        if d <= 0.0 {
+            return Err("`passes.helix_diameter` must be above 0".into());
+        }
+    }
+    non_negative_length("passes.lead_radius", p.lead_radius)
+}
+
+/// The passes an operation cuts with, when its strategy has them.
+fn passes_of(kind: &OperationKind) -> Option<&Passes> {
+    let strategy = match kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::MultiAxis(solidcraft_cam_model::MultiAxisStrategy::Swarf { passes, .. }) => return Some(passes),
+        OperationKind::MultiAxis(_) => return None,
+    };
+    match strategy {
+        Strategy::Face { passes }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. }
+        | Strategy::Adaptive3d { passes, .. } => Some(passes),
+        _ => None,
+    }
+}
+
+/// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
+pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
+    if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
+        && d <= tool.diameter
+    {
+        return Err(format!("`passes.helix_diameter` must be wider than tool {}'s {} mm diameter", tool.id, tool.diameter));
+    }
+    Ok(())
+}
+
+fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
+    if items.len() > 100_000 || items.iter().any(|i| i.trim().is_empty()) {
+        return Err(format!("`{name}` must name design items"));
+    }
+    Ok(())
+}
+
+fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
+    match s {
+        Strategy::Face { passes } => check_passes(passes),
+        Strategy::Contour2d { edges, passes, .. } | Strategy::Slot { edges, passes } => {
+            refs("edges", edges)?;
+            check_passes(passes)
+        }
+        Strategy::Pocket2d { faces, passes } => {
+            refs("faces", faces)?;
+            check_passes(passes)
+        }
+        Strategy::Adaptive2d { faces, passes, optimal_load, .. } | Strategy::Adaptive3d { faces, passes, optimal_load } => {
+            refs("faces", faces)?;
+            non_negative_length("optimal_load", *optimal_load)?;
+            check_passes(passes)
+        }
+        Strategy::Chamfer2d { edges, width, tip_offset } => {
+            refs("edges", edges)?;
+            non_negative_length("width", *width)?;
+            non_negative_length("tip_offset", *tip_offset)
+        }
+        Strategy::Drill { holes, cycle } => {
+            refs("holes", holes)?;
+            check_cycle(cycle)
+        }
+        Strategy::ThreadMill { holes, pitch, .. } => {
+            refs("holes", holes)?;
+            non_negative_length("pitch", *pitch)
+        }
+        Strategy::Parallel3d { faces, stepover, angle } => {
+            refs("faces", faces)?;
+            non_negative_length("stepover", *stepover)?;
+            finite("angle", *angle)
+        }
+        Strategy::Scallop3d { faces, stepover } => {
+            refs("faces", faces)?;
+            non_negative_length("stepover", *stepover)
+        }
+        Strategy::Pencil3d { faces } => refs("faces", faces),
+        Strategy::Contour3d { faces, stepdown } => {
+            refs("faces", faces)?;
+            non_negative_length("stepdown", *stepdown)
+        }
+        Strategy::Engrave(e) => check_engrave(e),
+    }
+}
+
+/// Longest engraved text, characters.
+pub const MAX_ENGRAVE_CHARS: usize = 200;
+
+fn check_engrave(e: &solidcraft_cam_model::Engrave) -> Result<(), Refusal> {
+    use solidcraft_cam_model::EngraveContent;
+    match &e.content {
+        EngraveContent::Text { text } if text.trim().is_empty() || text.chars().count() > MAX_ENGRAVE_CHARS => {
+            return Err(format!("the engraved text must not be empty and must be at most {MAX_ENGRAVE_CHARS} characters"));
+        }
+        EngraveContent::SerialNumber { digits } if !(1..=9).contains(digits) => return Err("a serial number has 1 to 9 digits".into()),
+        _ => {}
+    }
+    e.start.iter().try_for_each(|&c| length("start", c))?;
+    length("top", e.top)?;
+    non_negative_length("height", e.height)?;
+    non_negative_length("depth", e.depth)?;
+    non_negative_length("clearance", e.clearance)?;
+    if e.height <= 0.0 || e.depth <= 0.0 {
+        return Err("an engraving needs a height and a depth above 0".into());
+    }
+    if e.face.as_ref().is_some_and(|f| f.trim().is_empty()) {
+        return Err("`face` must name a face".into());
+    }
+    finite("angle", e.angle)
+}
+
+fn check_cycle(c: &solidcraft_cam_model::DrillCycle) -> Result<(), Refusal> {
+    use solidcraft_cam_model::DrillCycle;
+    match c {
+        DrillCycle::Drill { dwell_s } | DrillCycle::Bore { dwell_s } => {
+            if dwell_s.is_finite() && (0.0..=3600.0).contains(dwell_s) {
+                Ok(())
+            } else {
+                Err("`dwell_s` must be between 0 and 3600 seconds".into())
+            }
+        }
+        DrillCycle::Peck { peck } | DrillCycle::ChipBreak { peck } => non_negative_length("peck", *peck),
+        DrillCycle::Tap { .. } => Ok(()),
+    }
+}
+
+/// Checks what an operation asks for (not its tool, which the caller looks up) and makes its
+/// directions unit length.
+pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
+    rate("spindle_rpm", op.spindle_rpm)?;
+    rate("cutting_feed", op.cutting_feed)?;
+    rate("plunge_feed", op.plunge_feed)?;
+    match &mut op.kind {
+        OperationKind::ThreeAxis(s) => check_strategy(s),
+        OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
+            point("origin", origin)?;
+            direction("x_axis", x_axis)?;
+            direction("z_axis", z_axis)?;
+            *x_axis = unit(*x_axis);
+            *z_axis = unit(*z_axis);
+            if dot(x_axis, z_axis).abs() > 1e-6 {
+                return Err("`x_axis` and `z_axis` must be at right angles".into());
+            }
+            check_strategy(strategy)
+        }
+        OperationKind::MultiAxis(m) => {
+            use solidcraft_cam_model::MultiAxisStrategy;
+            match m {
+                MultiAxisStrategy::Swarf { faces, passes } => {
+                    refs("faces", faces)?;
+                    check_passes(passes)
+                }
+                MultiAxisStrategy::MultiAxisContour { edges } => refs("edges", edges),
+                MultiAxisStrategy::Flow { faces, stepover } => {
+                    refs("faces", faces)?;
+                    non_negative_length("stepover", *stepover)
+                }
+            }
+        }
+    }
+}
+
+/// Checks a tool's sizes and presets.
+pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
+    if t.id.trim().is_empty() || t.id.chars().count() > MAX_NAME_CHARS {
+        return Err("a tool needs an `id`".into());
+    }
+    let id = &t.id;
+    let checks = [
+        ("diameter", t.diameter),
+        ("corner_radius", t.corner_radius),
+        ("flute_length", t.flute_length),
+        ("shoulder_length", t.shoulder_length),
+        ("body_length", t.body_length),
+        ("overall_length", t.overall_length),
+        ("shaft_diameter", t.shaft_diameter),
+    ];
+    for (name, v) in checks {
+        non_negative_length(name, v).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    if t.diameter <= 0.0 {
+        return Err(format!("tool {id}: `diameter` must be above 0"));
+    }
+    if t.corner_radius > t.diameter / 2.0 + 1e-9 {
+        return Err(format!("tool {id}: `corner_radius` must be at most half the diameter"));
+    }
+    if let Some(a) = t.tip_angle
+        && !(a.is_finite() && a > 0.0 && a < std::f64::consts::PI)
+    {
+        return Err(format!("tool {id}: `tip_angle` must be between 0 and π radians"));
+    }
+    if let Some(p) = t.thread_pitch {
+        non_negative_length("thread_pitch", p).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    if let Some(n) = t.neck_diameter {
+        non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    // Never negative: the tool's kind gives the taper's direction.
+    if let Some(a) = t.taper_angle
+        && !(a.is_finite() && (0.0..std::f64::consts::FRAC_PI_2).contains(&a))
+    {
+        return Err(format!("tool {id}: `taper_angle` must be at least 0 and below a right angle (radians)"));
+    }
+    if t.presets.len() > 1000 {
+        return Err(format!("tool {id}: too many presets"));
+    }
+    for p in &t.presets {
+        for (name, v) in [
+            ("spindle_rpm", p.spindle_rpm),
+            ("cutting_feed", p.cutting_feed),
+            ("entry_feed", p.entry_feed),
+            ("exit_feed", p.exit_feed),
+            ("ramp_feed", p.ramp_feed),
+            ("plunge_feed", p.plunge_feed),
+        ] {
+            rate(name, v).map_err(|e| format!("tool {id}, preset {}: {e}", p.name))?;
+        }
+    }
+    if let Some(h) = &t.holder {
+        if h.segments.len() > 1000 {
+            return Err(format!("tool {id}: too many holder segments"));
+        }
+        for s in &h.segments {
+            for v in [s.height, s.lower_diameter, s.upper_diameter] {
+                non_negative_length("holder segment", v).map_err(|e| format!("tool {id}: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wcs() -> Wcs {
+        Wcs { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], z_axis: [0.0, 0.0, 3.0], offset: solidcraft_cam_model::WorkOffset::G54 }
+    }
+
+    #[test]
+    fn a_wcs_is_normalised_and_must_be_square() {
+        let mut w = wcs();
+        check_wcs(&mut w).unwrap();
+        assert_eq!(w.x_axis, [1.0, 0.0, 0.0]);
+        assert_eq!(w.z_axis, [0.0, 0.0, 1.0]);
+        let mut skew = Wcs { x_axis: [1.0, 0.0, 1.0], ..wcs() };
+        assert!(check_wcs(&mut skew).is_err());
+        let mut zero = Wcs { z_axis: [0.0; 3], ..wcs() };
+        assert!(check_wcs(&mut zero).is_err());
+        let mut nan = Wcs { origin: [f64::NAN, 0.0, 0.0], ..wcs() };
+        assert!(check_wcs(&mut nan).is_err());
+        let mut no_offset = Wcs { offset: solidcraft_cam_model::WorkOffset::Standard { number: 60 }, ..wcs() };
+        assert!(check_wcs(&mut no_offset).is_err());
+    }
+
+    #[test]
+    fn stock_must_have_volume() {
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 10.0], tenon: None }).is_ok());
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
+        assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
+        assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+    }
+
+    #[test]
+    fn a_dovetail_tenon_must_fit_its_stock() {
+        use solidcraft_cam_model::{StockAxis, Tenon};
+        let boxed = |width: f64, height: f64, deg: f64, along| Stock::Box {
+            min: [0.0, 0.0, -30.0],
+            max: [80.0, 60.0, 0.0],
+            tenon: Some(Tenon { width, height, angle: deg.to_radians(), along }),
+        };
+        assert!(check_stock(&boxed(12.7, 4.0, 20.0, StockAxis::X)).is_ok());
+        // Foot: 50 + 2 * 4 * tan 45° = 58 fits 60 across Y; 54 + 8 = 62 does not.
+        assert!(check_stock(&boxed(50.0, 4.0, 45.0, StockAxis::X)).is_ok());
+        assert!(check_stock(&boxed(54.0, 4.0, 45.0, StockAxis::X)).is_err());
+        // Along Y the width is across X, 80 mm.
+        assert!(check_stock(&boxed(70.0, 4.0, 45.0, StockAxis::Y)).is_ok());
+        for bad in [
+            boxed(0.0, 4.0, 20.0, StockAxis::X),
+            boxed(12.7, 0.0, 20.0, StockAxis::X),
+            boxed(12.7, 31.0, 20.0, StockAxis::X),
+            boxed(12.7, 4.0, 90.0, StockAxis::X),
+            boxed(12.7, 4.0, -1.0, StockAxis::X),
+            boxed(f64::NAN, 4.0, 20.0, StockAxis::X),
+            boxed(12.7, f64::INFINITY, 20.0, StockAxis::X),
+            boxed(12.7, 4.0, f64::NAN, StockAxis::X),
+        ] {
+            assert!(check_stock(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_program_is_not_saved() {
+        let m = Manufacture::default();
+        assert!(m.is_empty());
+        let back: Manufacture = serde_json::from_str("{}").unwrap();
+        assert_eq!(back.model_version, solidcraft_cam_model::MODEL_VERSION);
+    }
+}

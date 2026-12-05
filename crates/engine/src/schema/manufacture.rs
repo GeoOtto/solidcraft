@@ -1,0 +1,270 @@
+//! Typed contracts for the Manufacture commands (`cam.*`): setups, operations and the program's
+//! tools. Stock, operation kinds and tools are the shared CAM model's JSON
+//! (`solidcraft-cam-model`), which the commands read and check themselves.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// A work coordinate system. Every field may be left out: the origin is the design origin, X and Z
+/// the design's, and the work offset 54 (G54).
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct WcsParams {
+    /// The origin `[x, y, z]` in design coordinates (mm).
+    #[serde(default)]
+    pub origin: Option<[f64; 3]>,
+    /// The WCS X direction in design coordinates.
+    #[serde(default)]
+    pub x_axis: Option<[f64; 3]>,
+    /// The WCS Z direction (the spindle axis, pointing away from the part) in design coordinates;
+    /// at right angles to `x_axis`.
+    #[serde(default)]
+    pub z_axis: Option<[f64; 3]>,
+    /// The work offset posted: a number 54 to 59 for G54 to G59, or the CAM model's form
+    /// `{"kind": "standard", "number": 54}` or `{"kind": "extended", "p": 1}` (G154 P1).
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub offset: Option<Value>,
+}
+
+/// Stock made as a box around the part bodies, grown by these amounts (mm).
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StockAround {
+    /// Added on each side (X and Y in the WCS).
+    #[serde(default)]
+    pub side: f64,
+    /// Added above the part (WCS +Z).
+    #[serde(default)]
+    pub top: f64,
+    /// Added below the part (WCS -Z).
+    #[serde(default)]
+    pub bottom: f64,
+}
+
+/// Make a setup: one clamping of the part.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SetupCreateParams {
+    /// The setup's name. Without it: `OP<n>` when `op_number` is given, else `Setup <n>`.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The shop's op number for this setup (the `n` of `OP<n>`), so setup sheets and ProShop line up.
+    #[serde(default)]
+    pub op_number: Option<u32>,
+    /// The id of a machine in the program's machine list.
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// The work coordinate system; the design origin and G54 when left out.
+    #[serde(default)]
+    pub wcs: Option<WcsParams>,
+    /// The bodies to cut, by name. Without it: every visible body that is not a fixture.
+    #[serde(default)]
+    pub part_bodies: Option<Vec<String>>,
+    /// Fixture bodies (vise jaws, plates), by name, for collision checks.
+    #[serde(default)]
+    pub fixture_bodies: Option<Vec<String>>,
+    /// The stock, in the CAM model's form: `{"kind": "box", "min": [x,y,z], "max": [x,y,z]}`
+    /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
+    /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
+    /// `{"kind": "body", "body"}` or `{"kind": "from_setup", "setup"}`. Without it: a box around
+    /// the part bodies, grown by `stock_around`.
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub stock: Option<Value>,
+    /// How much a box stock made around the part bodies is grown (mm); ignored with `stock`.
+    #[serde(default)]
+    pub stock_around: Option<StockAround>,
+}
+
+/// Change a setup. Only the fields given change.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SetupUpdateParams {
+    /// The setup's id.
+    pub setup: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The shop's op number; 0 clears it.
+    #[serde(default)]
+    pub op_number: Option<u32>,
+    /// A machine id; an empty string clears it.
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// The work coordinate system; fields left out keep their value.
+    #[serde(default)]
+    pub wcs: Option<WcsParams>,
+    #[serde(default)]
+    pub part_bodies: Option<Vec<String>>,
+    #[serde(default)]
+    pub fixture_bodies: Option<Vec<String>>,
+    /// The stock, in the CAM model's form (see `cam.setup.create`).
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub stock: Option<Value>,
+    /// Remake a box stock around the part bodies, grown by these amounts (mm).
+    #[serde(default)]
+    pub stock_around: Option<StockAround>,
+}
+
+/// Name one setup.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SetupRef {
+    /// The setup's id.
+    pub setup: String,
+}
+
+/// Add an operation to a setup.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OperationCreateParams {
+    /// The setup's id.
+    pub setup: String,
+    /// The operation's name; the strategy's name and a number when left out.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The id of a tool in the program's tool list (`cam.tools.add`).
+    pub tool: String,
+    /// Which of the tool's presets gives the speeds and feeds (index); the first when left out.
+    #[serde(default)]
+    pub preset: Option<usize>,
+    /// Spindle speed, rpm; the preset's when left out. Giving any speed, feed or coolant makes
+    /// the operation's own values count instead of the preset's (the others copied from it).
+    #[serde(default)]
+    pub spindle_rpm: Option<f64>,
+    /// Cutting feed, mm/min; the preset's when left out.
+    #[serde(default)]
+    pub cutting_feed: Option<f64>,
+    /// Plunge feed, mm/min; the preset's when left out.
+    #[serde(default)]
+    pub plunge_feed: Option<f64>,
+    /// Coolant: off, flood, mist, through_tool or air; the preset's when left out.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub coolant: Option<Value>,
+    /// What to cut, in the CAM model's form, for example
+    /// `{"kind": "three_axis", "strategy": "face", "passes": {...}}`.
+    #[schemars(with = "Value")]
+    pub kind: Value,
+    /// Insert before this operation of the same setup; at the end when left out.
+    #[serde(default)]
+    pub before: Option<String>,
+}
+
+/// Change an operation. Only the fields given change.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OperationUpdateParams {
+    /// The operation's id.
+    pub operation: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub preset: Option<usize>,
+    #[serde(default)]
+    pub spindle_rpm: Option<f64>,
+    #[serde(default)]
+    pub cutting_feed: Option<f64>,
+    #[serde(default)]
+    pub plunge_feed: Option<f64>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub coolant: Option<Value>,
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub kind: Option<Value>,
+    /// Suppressed operations stay in the program but make no toolpath and are not posted.
+    #[serde(default)]
+    pub suppressed: Option<bool>,
+}
+
+/// Name one operation.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OperationRef {
+    /// The operation's id.
+    pub operation: String,
+}
+
+/// Move an operation within its setup or to another setup.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OperationMoveParams {
+    /// The operation's id.
+    pub operation: String,
+    /// The setup to move it to; its own when left out.
+    #[serde(default)]
+    pub setup: Option<String>,
+    /// Put it before this operation; at the end of the setup when left out.
+    #[serde(default)]
+    pub before: Option<String>,
+}
+
+/// Add tools to the program, or replace tools with the same id.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolsAddParams {
+    /// Tools in the CAM model's form, for example a `ToolLibrary`'s `tools`.
+    #[schemars(with = "Vec<Value>")]
+    pub tools: Vec<Value>,
+}
+
+/// Read a tool library file in the CAM model's JSON (`{name, source, tools}`) into the program.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolsImportParams {
+    /// The file's path.
+    pub path: String,
+}
+
+/// Remove a tool no operation uses.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolRef {
+    /// The tool's id.
+    pub tool: String,
+}
+
+/// Read the program (takes nothing).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ProgramParams {}
+
+/// The result of `cam.setup.create` and `cam.setup.update`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SetupId {
+    pub setup: String,
+}
+
+/// The result of the operation commands that make or change one.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OperationId {
+    pub operation: String,
+}
+
+/// The result of a delete: the id that was removed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Deleted {
+    pub deleted: String,
+}
+
+/// The result of `cam.tools.add`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ToolsAdded {
+    /// Tools added.
+    pub added: usize,
+    /// Tools replaced (same id).
+    pub replaced: usize,
+}
+
+/// The result of `cam.program`: the whole program in the CAM model's form.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Program {
+    /// `{model_version, tools, machines, setups}`.
+    #[schemars(with = "Value")]
+    pub program: Value,
+}
