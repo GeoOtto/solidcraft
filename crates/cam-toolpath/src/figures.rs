@@ -1,0 +1,230 @@
+//! A toolpath's figures and its drawn polylines: lengths at feed and at rapid (arcs and helices
+//! measured along the curve), time at feed, holes, the Z reached; and the moves as polylines for
+//! display. Read from a finished [`Toolpath`] alone, in its own frame, so the workspace, the setup
+//! sheet and the simulation all count the same way.
+//!
+//! Moves are taken in order from the first one's end (the tool's place before the toolpath is not
+//! part of it). A canned cycle goes from the move before to its R plane at rapid, down to the
+//! hole's bottom at feed and back to the R plane at rapid, where the next move starts.
+
+use std::f64::consts::TAU;
+
+use solidcraft_cam_model::{MoveKind, Toolpath};
+
+type P = [f64; 3];
+
+fn add(a: P, b: P) -> P {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: P, b: P) -> P {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: P, k: f64) -> P {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn dot(a: P, b: P) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P, b: P) -> P {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn len(a: P) -> f64 {
+    dot(a, a).sqrt()
+}
+fn unit(a: P) -> Option<P> {
+    let l = len(a);
+    (l.is_finite() && l > 1e-12).then(|| scale(a, 1.0 / l))
+}
+
+/// An arc move from `from`, worked out: the angle it sweeps (radians, positive; a move ending
+/// where it starts is a whole turn), its radius in the arc's plane, its rise along the normal,
+/// the start's direction from the axis and the unit normal. `None` for an arc of no radius or a
+/// normal of no length.
+struct Sweep {
+    angle: f64,
+    radius: f64,
+    rise: f64,
+    start: P,
+    normal: P,
+}
+
+fn sweep(from: P, to: P, center: P, normal: P, ccw: bool) -> Option<Sweep> {
+    let n = unit(normal)?;
+    let u = sub(from, center);
+    let v = sub(to, center);
+    let up = sub(u, scale(n, dot(u, n)));
+    let vp = sub(v, scale(n, dot(v, n)));
+    let r = len(up);
+    if !(r.is_finite() && r > 1e-12) {
+        return None;
+    }
+    let mut a = dot(n, cross(up, vp)).atan2(dot(up, vp));
+    if !ccw {
+        a = -a;
+    }
+    if a <= 1e-12 {
+        a += TAU;
+    }
+    Some(Sweep { angle: a, radius: r, rise: dot(sub(to, from), n), start: up, normal: n })
+}
+
+/// A toolpath's figures (mm, seconds).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Figures {
+    /// Moves in the toolpath, sections included.
+    pub moves: usize,
+    /// Length moved at feed, arcs and helices along the curve, cycles down to the bottom.
+    pub cutting_length: f64,
+    /// Length moved at rapid, cycles' returns included.
+    pub rapid_length: f64,
+    /// Holes made by canned cycles.
+    pub holes: usize,
+    /// Time at feed: each move's length over its feed. Rapids are left out (their time depends on
+    /// the machine); a move with no usable feed counts no time.
+    pub feed_time_s: f64,
+    /// The lowest and highest Z the tool tip reaches (0 for a toolpath with no moves).
+    pub z_min: f64,
+    pub z_max: f64,
+}
+
+/// The figures of `t`.
+pub fn figures(t: &Toolpath) -> Figures {
+    let mut f = Figures { moves: t.moves.len(), z_min: f64::INFINITY, z_max: f64::NEG_INFINITY, ..Default::default() };
+    let reach = |f: &mut Figures, z: f64| {
+        if z.is_finite() {
+            f.z_min = f.z_min.min(z);
+            f.z_max = f.z_max.max(z);
+        }
+    };
+    let mut at: Option<P> = None;
+    for m in &t.moves {
+        let time = |l: f64| if m.feed.is_finite() && m.feed > 0.0 { l / m.feed * 60.0 } else { 0.0 };
+        match &m.kind {
+            MoveKind::Section { .. } => continue,
+            MoveKind::Rapid => {
+                if let Some(p) = at {
+                    f.rapid_length += len(sub(m.to, p));
+                }
+            }
+            MoveKind::Linear => {
+                if let Some(p) = at {
+                    let l = len(sub(m.to, p));
+                    f.cutting_length += l;
+                    f.feed_time_s += time(l);
+                }
+            }
+            MoveKind::Arc { center, normal, ccw } => {
+                if let Some(p) = at {
+                    let l = match sweep(p, m.to, *center, *normal, *ccw) {
+                        Some(s) => ((s.radius * s.angle).powi(2) + s.rise * s.rise).sqrt(),
+                        None => len(sub(m.to, p)),
+                    };
+                    f.cutting_length += l;
+                    f.feed_time_s += time(l);
+                }
+            }
+            MoveKind::Cycle { depth, retract, .. } => {
+                let axis = unit(m.axis).unwrap_or([0.0, 0.0, 1.0]);
+                let r_plane = [m.to[0], m.to[1], *retract];
+                if let Some(p) = at {
+                    f.rapid_length += len(sub(r_plane, p));
+                }
+                let bottom = sub(m.to, scale(axis, *depth));
+                let down = len(sub(bottom, r_plane));
+                f.cutting_length += down;
+                f.feed_time_s += time(down);
+                f.rapid_length += down;
+                f.holes += 1;
+                reach(&mut f, bottom[2]);
+                reach(&mut f, *retract);
+                at = Some(r_plane);
+                continue;
+            }
+        }
+        reach(&mut f, m.to[2]);
+        at = Some(m.to);
+    }
+    if !f.z_min.is_finite() {
+        f.z_min = 0.0;
+        f.z_max = 0.0;
+    }
+    f
+}
+
+/// One drawn piece of a toolpath: points in the toolpath's frame (mm).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polyline {
+    /// At rapid (drawn dashed) rather than at feed.
+    pub rapid: bool,
+    pub points: Vec<P>,
+}
+
+/// Pieces of a drawn arc: one per this angle at most (radians).
+const ARC_STEP: f64 = TAU / 72.0;
+/// Most pieces one drawn arc has.
+const MAX_ARC_PIECES: usize = 256;
+
+/// The moves of `t` as polylines for display, rapids apart from moves at feed, consecutive moves
+/// of one kind joined. Arcs are drawn in pieces whose ends lie on the arc; each move ends exactly
+/// at its `to`. Stops adding once `max_points` points are drawn.
+pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
+    let mut out: Vec<Polyline> = Vec::new();
+    let mut drawn = 0usize;
+    let mut push = |out: &mut Vec<Polyline>, rapid: bool, pts: Vec<P>| {
+        if drawn >= max_points || pts.len() < 2 {
+            return;
+        }
+        drawn += pts.len();
+        match out.last_mut() {
+            Some(last) if last.rapid == rapid && last.points.last() == pts.first() => last.points.extend(pts.into_iter().skip(1)),
+            _ => out.push(Polyline { rapid, points: pts }),
+        }
+    };
+    let mut at: Option<P> = None;
+    for m in &t.moves {
+        match &m.kind {
+            MoveKind::Section { .. } => continue,
+            MoveKind::Rapid | MoveKind::Linear => {
+                if let Some(p) = at {
+                    push(&mut out, matches!(m.kind, MoveKind::Rapid), vec![p, m.to]);
+                }
+            }
+            MoveKind::Arc { center, normal, ccw } => {
+                if let Some(p) = at {
+                    match sweep(p, m.to, *center, *normal, *ccw) {
+                        Some(s) => {
+                            let pieces = ((s.angle / ARC_STEP).ceil() as usize).clamp(2, MAX_ARC_PIECES);
+                            let base = add(*center, scale(s.normal, dot(sub(p, *center), s.normal)));
+                            let side = cross(s.normal, s.start);
+                            let sign = if *ccw { 1.0 } else { -1.0 };
+                            let mut pts: Vec<P> = (0..=pieces)
+                                .map(|i| {
+                                    let k = i as f64 / pieces as f64;
+                                    let phi = sign * s.angle * k;
+                                    add(add(base, add(scale(s.start, phi.cos()), scale(side, phi.sin()))), scale(s.normal, s.rise * k))
+                                })
+                                .collect();
+                            if let Some(last) = pts.last_mut() {
+                                *last = m.to;
+                            }
+                            push(&mut out, false, pts);
+                        }
+                        None => push(&mut out, false, vec![p, m.to]),
+                    }
+                }
+            }
+            MoveKind::Cycle { depth, retract, .. } => {
+                let axis = unit(m.axis).unwrap_or([0.0, 0.0, 1.0]);
+                let r_plane = [m.to[0], m.to[1], *retract];
+                if let Some(p) = at {
+                    push(&mut out, true, vec![p, r_plane]);
+                }
+                push(&mut out, false, vec![r_plane, sub(m.to, scale(axis, *depth))]);
+                at = Some(r_plane);
+                continue;
+            }
+        }
+        at = Some(m.to);
+    }
+    out
+}

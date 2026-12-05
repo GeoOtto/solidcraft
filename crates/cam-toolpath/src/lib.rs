@@ -28,6 +28,7 @@ pub mod contour;
 pub mod drill;
 mod error;
 pub mod face;
+pub mod figures;
 mod geom2;
 pub mod offset;
 pub mod pocket;

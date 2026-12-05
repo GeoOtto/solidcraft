@@ -18,18 +18,17 @@
 //! hole is named by its cylindrical wall face.
 
 use std::collections::hash_map::DefaultHasher;
-use std::f64::consts::TAU;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::{MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
-use solidcraft_kernel_api::regions::Regions;
+use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -245,30 +244,6 @@ fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::res
     Ok(regions)
 }
 
-/// Distance from `p` to a line or arc segment; other kinds are measured to their ends.
-fn seg_distance(s: &Seg2, p: Vec2) -> f64 {
-    let d = |a: Vec2, b: Vec2| ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt();
-    match *s {
-        Seg2::Line { a, b } => {
-            let (ux, uy) = (b.x - a.x, b.y - a.y);
-            let l2 = ux * ux + uy * uy;
-            let t = if l2 > 0.0 { (((p.x - a.x) * ux + (p.y - a.y) * uy) / l2).clamp(0.0, 1.0) } else { 0.0 };
-            d(p, Vec2::new(a.x + ux * t, a.y + uy * t))
-        }
-        Seg2::Arc { center, radius, start, sweep } => {
-            let ang = (p.y - center.y).atan2(p.x - center.x);
-            let along = if sweep >= 0.0 { (ang - start).rem_euclid(TAU) } else { (start - ang).rem_euclid(TAU) };
-            if along <= sweep.abs() + 1e-12 {
-                (d(p, center) - radius).abs()
-            } else {
-                let end = |a: f64| Vec2::new(center.x + radius * a.cos(), center.y + radius * a.sin());
-                d(p, end(start)).min(d(p, end(start + sweep)))
-            }
-        }
-        _ => f64::INFINITY,
-    }
-}
-
 fn seg_reversed(s: &Seg2) -> Option<Seg2> {
     match *s {
         Seg2::Line { a, b } => Some(Seg2::Line { a: b, b: a }),
@@ -276,9 +251,6 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
         _ => None,
     }
 }
-
-/// How near (mm) an edge's points must lie to a loop for the edge to be part of it.
-const ON_LOOP: f64 = 1e-5;
 
 /// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
 /// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
@@ -314,28 +286,32 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
         for f in on.iter().filter(|f| f.face == face) {
             for (ri, region) in f.regions.iter().enumerate() {
                 for (li, lp) in std::iter::once(&region.outer).chain(region.holes.iter()).enumerate() {
-                    let holds = local.iter().all(|p| lp.segs.iter().map(|s| seg_distance(s, *p)).fold(f64::INFINITY, f64::min) <= ON_LOOP);
+                    // The area the loop encloses: a hole's loop turned round.
+                    let outer = if li == 0 {
+                        lp.clone()
+                    } else {
+                        match lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() {
+                            Some(segs) => Loop2 { segs },
+                            None => continue,
+                        }
+                    };
+                    let alone = Region2 { outer, holes: Vec::new() };
+                    // The kernel decides exactly whether each of the edge's points lies on this loop.
+                    let holds = local.iter().all(|p| matches!(Solidcore.region_place(&alone, *p), Ok(RegionPlace::Boundary)));
                     if !holds {
                         continue;
                     }
                     hit = true;
                     let key = (b.name.clone(), face, ri, li);
-                    if picked.contains(&key) {
-                        continue;
+                    if !picked.contains(&key) {
+                        picked.push(key);
+                        out.push(alone);
                     }
-                    picked.push(key);
-                    let outer = if li == 0 {
-                        lp.clone()
-                    } else {
-                        let segs: Option<Vec<Seg2>> = lp.segs.iter().rev().map(seg_reversed).collect();
-                        Loop2 { segs: segs.ok_or_else(|| format!("`{reference}` runs round a hole with curves other than lines and arcs"))? }
-                    };
-                    out.push(Region2 { outer, holes: Vec::new() });
                 }
             }
         }
         if !hit {
-            return Err(format!("`{reference}`: no closed outline through the edge was found"));
+            return Err(format!("`{reference}`: no closed outline of lines and arcs runs through the edge"));
         }
         used.push(b.name.clone());
     }
@@ -563,101 +539,23 @@ pub(crate) fn setup_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(Strin
 }
 
 // ---------------------------------------------------------------------------------------------
-// Moves: lengths, times and the drawn paths
+// Figures and the drawn paths (worked out by the toolpath crate, placed in the design here)
 
-/// The swept angle (radians, positive) of an arc from `from` to `to` about `center` and `normal`,
-/// with its plane radius and the rise along the normal. A move ending where it starts is a whole
-/// turn.
-fn arc_sweep(from: [f64; 3], to: [f64; 3], center: [f64; 3], normal: [f64; 3], ccw: bool) -> Option<(f64, f64, f64, [f64; 3], [f64; 3])> {
-    let n = unit(normal)?;
-    let u = sub(from, center);
-    let v = sub(to, center);
-    let up = sub(u, scale(n, dot(u, n)));
-    let vp = sub(v, scale(n, dot(v, n)));
-    let r = len(up);
-    if !(r.is_finite() && r > 1e-12) {
-        return None;
-    }
-    let mut a = dot(n, cross(up, vp)).atan2(dot(up, vp));
-    if !ccw {
-        a = -a;
-    }
-    if a <= 1e-12 {
-        a += TAU;
-    }
-    Some((a, r, dot(sub(to, from), n), up, n))
-}
-
-/// Figures for a toolpath, moves taken in order from the first one's end.
-pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
-    let mut s = ToolpathStats { moves: t.moves.len(), z_min: f64::INFINITY, z_max: f64::NEG_INFINITY, ..Default::default() };
-    let mut at: Option<[f64; 3]> = None;
-    let reach = |s: &mut ToolpathStats, z: f64| {
-        if z.is_finite() {
-            s.z_min = s.z_min.min(z);
-            s.z_max = s.z_max.max(z);
-        }
-    };
-    for m in &t.moves {
-        let feed = if m.feed.is_finite() && m.feed > 0.0 { m.feed } else { f64::INFINITY };
-        match &m.kind {
-            MoveKind::Section { .. } => continue,
-            MoveKind::Rapid => {
-                if let Some(p) = at {
-                    s.rapid_length += len(sub(m.to, p));
-                }
-            }
-            MoveKind::Linear => {
-                if let Some(p) = at {
-                    let l = len(sub(m.to, p));
-                    s.cutting_length += l;
-                    s.feed_time_s += l / feed * 60.0;
-                }
-            }
-            MoveKind::Arc { center, normal, ccw } => {
-                if let Some(p) = at {
-                    let l = match arc_sweep(p, m.to, *center, *normal, *ccw) {
-                        Some((a, r, h, _, _)) => ((r * a).powi(2) + h * h).sqrt(),
-                        None => len(sub(m.to, p)),
-                    };
-                    s.cutting_length += l;
-                    s.feed_time_s += l / feed * 60.0;
-                }
-            }
-            MoveKind::Cycle { depth, retract, .. } => {
-                let axis = unit(m.axis).unwrap_or([0.0, 0.0, 1.0]);
-                let r_plane = [m.to[0], m.to[1], *retract];
-                if let Some(p) = at {
-                    s.rapid_length += len(sub(r_plane, p));
-                }
-                let bottom = sub(m.to, scale(axis, *depth));
-                let down = len(sub(bottom, r_plane));
-                s.cutting_length += down;
-                s.feed_time_s += down / feed * 60.0;
-                s.rapid_length += down;
-                s.holes += 1;
-                reach(&mut s, bottom[2]);
-                reach(&mut s, *retract);
-                at = Some(r_plane);
-                continue;
-            }
-        }
-        reach(&mut s, m.to[2]);
-        at = Some(m.to);
-    }
-    if !s.z_min.is_finite() {
-        s.z_min = 0.0;
-        s.z_max = 0.0;
-    }
-    s
-}
-
-/// Pieces of a drawn arc: one per this angle at most (radians).
-const ARC_STEP: f64 = TAU / 72.0;
-/// Most pieces one drawn arc has.
-const MAX_ARC_PIECES: usize = 256;
-/// Most points drawn for one toolpath; past this the rest is left undrawn.
+/// Points drawn for one toolpath at most; past this the rest is left undrawn.
 const MAX_DRAWN_POINTS: usize = 2_000_000;
+
+pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
+    let f = solidcraft_cam_toolpath::figures::figures(t);
+    ToolpathStats {
+        moves: f.moves,
+        cutting_length: f.cutting_length,
+        rapid_length: f.rapid_length,
+        holes: f.holes,
+        feed_time_s: f.feed_time_s,
+        z_min: f.z_min,
+        z_max: f.z_max,
+    }
+}
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
 fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
@@ -665,71 +563,43 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z)).unwrap_or(*wcs),
         None => *wcs,
     };
-    let out_pt = |p: [f64; 3]| {
-        let q = frame.point_out(p);
-        Vec3::new(q[0], q[1], q[2])
-    };
-    let mut paths: Vec<DisplayPath> = Vec::new();
-    let mut drawn = 0usize;
-    let mut push = |paths: &mut Vec<DisplayPath>, rapid: bool, pts: Vec<[f64; 3]>| {
-        if drawn > MAX_DRAWN_POINTS || pts.len() < 2 {
-            return;
-        }
-        drawn += pts.len();
-        match paths.last_mut() {
-            Some(last) if last.rapid == rapid && last.points.last() == pts.first().map(|p| out_pt(*p)).as_ref() => {
-                last.points.extend(pts.into_iter().skip(1).map(out_pt));
-            }
-            _ => paths.push(DisplayPath { rapid, points: pts.into_iter().map(out_pt).collect() }),
-        }
-    };
-    let mut at: Option<[f64; 3]> = None;
-    for m in &t.moves {
-        match &m.kind {
-            MoveKind::Section { .. } => continue,
-            MoveKind::Rapid | MoveKind::Linear => {
-                if let Some(p) = at {
-                    push(&mut paths, matches!(m.kind, MoveKind::Rapid), vec![p, m.to]);
-                }
-            }
-            MoveKind::Arc { center, normal, ccw } => {
-                if let Some(p) = at {
-                    match arc_sweep(p, m.to, *center, *normal, *ccw) {
-                        Some((a, _, h, up, n)) => {
-                            let pieces = ((a / ARC_STEP).ceil() as usize).clamp(2, MAX_ARC_PIECES);
-                            let base = add(*center, scale(n, dot(sub(p, *center), n)));
-                            let side = cross(n, up);
-                            let sign = if *ccw { 1.0 } else { -1.0 };
-                            let mut pts: Vec<[f64; 3]> = (0..=pieces)
-                                .map(|i| {
-                                    let f = i as f64 / pieces as f64;
-                                    let phi = sign * a * f;
-                                    add(add(base, add(scale(up, phi.cos()), scale(side, phi.sin()))), scale(n, h * f))
-                                })
-                                .collect();
-                            if let Some(last) = pts.last_mut() {
-                                *last = m.to;
-                            }
-                            push(&mut paths, false, pts);
-                        }
-                        None => push(&mut paths, false, vec![p, m.to]),
-                    }
-                }
-            }
-            MoveKind::Cycle { depth, retract, .. } => {
-                let axis = unit(m.axis).unwrap_or([0.0, 0.0, 1.0]);
-                let r_plane = [m.to[0], m.to[1], *retract];
-                if let Some(p) = at {
-                    push(&mut paths, true, vec![p, r_plane]);
-                }
-                push(&mut paths, false, vec![r_plane, sub(m.to, scale(axis, *depth))]);
-                at = Some(r_plane);
-                continue;
-            }
-        }
-        at = Some(m.to);
+    solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
+        .into_iter()
+        .map(|p| DisplayPath {
+            rapid: p.rapid,
+            points: p
+                .points
+                .into_iter()
+                .map(|q| {
+                    let d = frame.point_out(q);
+                    Vec3::new(d[0], d[1], d[2])
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// A point given in `setup`'s WCS, in design coordinates (for drawing CAM marks such as an
+/// engraving's text box). `None` for an unknown setup or a WCS that is not a frame.
+pub fn wcs_to_design(s: &Session, setup: &str, p: [f64; 3]) -> Option<Vec3> {
+    let su = s.doc.manufacture.setup(setup)?;
+    let d = Frame::of_wcs(&su.wcs).ok()?.point_out(p);
+    Some(Vec3::new(d[0], d[1], d[2]))
+}
+
+/// Where a design ray (`origin`, `direction`, as the viewport's pick ray gives it) meets the plane
+/// `Z = z` of `setup`'s WCS, as WCS X and Y (for dragging a CAM mark). `None` for an unknown
+/// setup, a ray along the plane or one that meets it behind its origin.
+pub fn wcs_ray_on_plane(s: &Session, setup: &str, origin: Vec3, direction: Vec3, z: f64) -> Option<[f64; 2]> {
+    let su = s.doc.manufacture.setup(setup)?;
+    let f = Frame::of_wcs(&su.wcs).ok()?;
+    let o = f.point_in(arr(origin));
+    let d = [dot(arr(direction), f.x), dot(arr(direction), f.y), dot(arr(direction), f.z)];
+    if d[2].abs() < 1e-12 || !z.is_finite() {
+        return None;
     }
-    paths
+    let t = (z - o[2]) / d[2];
+    (t.is_finite() && t >= 0.0).then(|| [o[0] + d[0] * t, o[1] + d[1] * t])
 }
 
 // ---------------------------------------------------------------------------------------------

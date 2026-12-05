@@ -1,8 +1,6 @@
 //! Toolpath commands: geometry read from the design's exact faces, the session's toolpaths kept
 //! until what they depend on changes, figures worked out by hand.
 
-use std::f64::consts::PI;
-
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Toolpath};
@@ -242,43 +240,6 @@ fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
 }
 
 #[test]
-fn arc_and_helix_lengths_and_feed_time_are_worked_out_exactly() {
-    let arc = |ccw| MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw };
-    let t = Toolpath {
-        operation: "op".into(),
-        tool: "T1".into(),
-        spindle_rpm: 1000.0,
-        coolant: Coolant::Off,
-        work_plane: None,
-        moves: vec![
-            mv(MoveKind::Rapid, [5.0, 0.0, 10.0]),
-            mv(MoveKind::Rapid, [5.0, 0.0, 0.0]),
-            // A whole turn of radius 5: 10π.
-            mv(arc(true), [5.0, 0.0, 0.0]),
-            // A quarter turn clockwise from (5, 0) to (0, -5): 2.5π.
-            mv(arc(false), [0.0, -5.0, 0.0]),
-            // A helix: a half turn counter-clockwise from (0, -5) to (0, 5) dropping 3.
-            mv(arc(true), [0.0, 5.0, -3.0]),
-        ],
-    };
-    let st = stats_of(&t);
-    let helix = ((5.0 * PI).powi(2) + 9.0).sqrt();
-    assert!((st.rapid_length - 10.0).abs() < 1e-12);
-    assert!((st.cutting_length - (10.0 * PI + 2.5 * PI + helix)).abs() < 1e-9, "{st:?}");
-    assert!((st.feed_time_s - st.cutting_length / 600.0 * 60.0).abs() < 1e-9);
-    assert_eq!((st.z_min, st.z_max), (-3.0, 10.0));
-    // Drawn: the rapids dashed, then one polyline at feed ending exactly where the helix ends.
-    let wcs = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let paths = display_paths(&wcs, &t);
-    assert!(paths[0].rapid);
-    let cut = paths.iter().find(|p| !p.rapid).unwrap();
-    let end = cut.points.last().unwrap();
-    assert_eq!((end.x, end.y, end.z), (0.0, 5.0, -3.0));
-    // Every drawn point of the first turn is 5 from the centre.
-    assert!(cut.points.iter().take(20).all(|p| ((p.x * p.x + p.y * p.y).sqrt() - 5.0).abs() < 1e-9));
-}
-
-#[test]
 fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
     // WCS at (100, 0, 0) turned a quarter turn about Z: its X is the design's Y.
     let wcs = Frame::new([100.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
@@ -294,4 +255,17 @@ fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
     assert_eq!(paths.len(), 1);
     let p = &paths[0].points;
     assert_eq!((p[1].x, p[1].y, p[1].z), (100.0, 10.0, 5.0));
+}
+
+#[test]
+fn wcs_points_and_rays_map_both_ways() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [10.0, 20.0, 5.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}}));
+    let p = wcs_to_design(&s, &setup, [1.0, 2.0, 3.0]).unwrap();
+    // WCS X is the design's Y, WCS Y the design's -X.
+    assert_eq!((p.x, p.y, p.z), (8.0, 21.0, 8.0));
+    let hit = wcs_ray_on_plane(&s, &setup, Vec3::new(8.0, 21.0, 50.0), Vec3::new(0.0, 0.0, -1.0), 3.0).unwrap();
+    assert!((hit[0] - 1.0).abs() < 1e-12 && (hit[1] - 2.0).abs() < 1e-12, "{hit:?}");
+    assert!(wcs_ray_on_plane(&s, &setup, Vec3::new(8.0, 21.0, 50.0), Vec3::new(0.0, 0.0, 1.0), 3.0).is_none());
+    assert!(wcs_to_design(&s, "no such setup", [0.0; 3]).is_none());
 }
