@@ -44,6 +44,8 @@ Decided (coordinator, 2026-12-05, going with these picks; George told and can ch
 ## 4. Budget
 
 - A 100 x 50 mm pocket, 10 mm tool, `ae = 1 mm`: about 25 fronts, each one boolean of `C` with a band and one intersection with `L0`; engagement checks at 0.5 mm along about 3 m of path, each a circle against `C`'s loops: well under a second on one core (the pocket case runs in about 0.1 s per ring today). Measured on that part before the PR and written in it.
+- Measured in PR B (2026-12-05): a region boolean with arcs costs about 3 ms on this kernel, so the first build (a union of bands per front) took 6-9 s on the 100 x 50 part. A convex piece now takes the exact shortcut `Fk = (F0 grown by k ae) ∩ piece` (every point is reached from the helix disk in a straight line): 0.3 s for the 100 x 50 part, one level. Non-convex pieces band only the last front's chains, joined into runs with the redundant joint disks left out.
+- Engagement in PR B, measured with `adaptive::measure` at 0.5 mm, tool r 5, ae 1 (limit 36.9°): square 40 worst 95.9° (87% of samples over limit + 5%), round r 20 worst 57.1° (81%), round island worst 153.3° (63%), L worst 123.7° (70%). Most of the excess is not corners: a front grown from the helix is concave towards the material (a bore being opened), where the arc in material is longer than on a straight wall (by hand: centre at 10 from the middle, cleared to 14, tool r 5: 45°). So PR C's limiter must also vary the spacing of fronts (solve each front's width so the concave cut meets the limit), not only add loops at corners.
 - Memory: the cleared region's loops, linear in the fronts.
 - Runs off the window thread (the workspace calls `generate_until` in a worker), checks `Stop` between fronts and between engagement batches.
 
