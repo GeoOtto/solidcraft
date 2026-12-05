@@ -3,7 +3,9 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use solidcraft_cam_kinematics::{KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, umc_500, umc_750, with_mrzp};
+use solidcraft_cam_kinematics::{
+    KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, pivot_is_nominal, umc_500, umc_750, with_mrzp,
+};
 use solidcraft_cam_model::{AxisKind, Machine};
 
 const EPS: f64 = 1e-9;
@@ -66,6 +68,11 @@ fn travel_checks_say_they_are_nominal_until_the_mrzp_is_set() {
     assert!(TableTable::new(&renamed, WorkOffset::default()).unwrap().pivot_is_nominal());
     renamed.pivot_measured = true;
     assert!(!TableTable::new(&renamed, WorkOffset::default()).unwrap().pivot_is_nominal());
+    // A 3-axis mill (no rotary axis) has no pivot to measure, so it is never nominal.
+    let mut three_axis = umc_750();
+    three_axis.table_axes.clear();
+    assert!(!three_axis.pivot_measured && !pivot_is_nominal(&three_axis));
+    assert!(pivot_is_nominal(&umc_750()));
 }
 
 #[test]

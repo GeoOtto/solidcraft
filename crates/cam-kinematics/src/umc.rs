@@ -105,12 +105,14 @@ fn nominal_pivot(travel_mm: Vec3, nose_min_mm: f64) -> Vec3 {
     [-x / 2.0, -y / 2.0, -z - nose_min_mm]
 }
 
-/// True while `machine`'s rotary pivots are nominal, not its measured MRZP: the model's
-/// `pivot_measured` flag, set by [`with_mrzp`] or by whoever enters the settings. Any machine, under
-/// any id, counts as nominal until it says otherwise.
+/// True while `machine` has a rotary axis (head or table) whose pivot is nominal, not its measured
+/// MRZP: the model's `pivot_measured` flag is false, until [`with_mrzp`] or whoever enters the
+/// settings sets it. Any machine with a rotary axis, under any id, counts as nominal until it says
+/// otherwise. A machine with no rotary axis (a 3-axis mill) has no pivot, so it is never nominal.
 #[must_use]
 pub fn pivot_is_nominal(machine: &Machine) -> bool {
-    !machine.pivot_measured
+    let has_rotary = machine.head_axes.iter().chain(&machine.table_axes).any(|a| a.kind == AxisKind::Rotary);
+    has_rotary && !machine.pivot_measured
 }
 
 /// `machine` with its B/C pivot from the control's MRZP settings, in millimetres (a machine
