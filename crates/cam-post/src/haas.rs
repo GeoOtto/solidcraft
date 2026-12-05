@@ -41,12 +41,120 @@ const MM_PER_INCH: f64 = 25.4;
 /// How far a unit vector may be from another and still count as the same direction.
 const AXIS_TOLERANCE: f64 = 1.0e-7;
 
-/// Post `job` for a Haas NGC mill.
+/// Post `job` for a Haas NGC mill as one program. A job with a hand-loaded tool makes several
+/// programs and is refused here: use [`post_programs`].
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
+    let runs = runs(job)?;
+    if runs.len() > 1 {
+        return Err(PostError::SeveralPrograms(runs.len()));
+    }
+    post_one(job, None)
+}
+
+/// Post `job` for a Haas NGC mill as one or more programs. A tool marked
+/// `manual_tool_change` gets a program of its own, with no tool change in it: the shop loads it
+/// by hand before cycle start (George, 2026-12-05: "We typically post one program per tool in
+/// that case and manually change the tool"). Machining order is kept: the toolpaths are cut into
+/// programs wherever they switch between changer tools and a hand-loaded tool, numbered from
+/// `program_number` up, one apart: the caller checks those numbers are free on the control.
+///
+/// The control still believes its last changer tool is in the spindle while a hand-loaded
+/// program runs, so a hand-loaded program says at its start which tool to put away and at its
+/// end which to put back before the next program; the post does not guess any other procedure.
+pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
+    let runs = runs(job)?;
+    if runs.len() <= 1 {
+        let hand = runs.first().and_then(|r| r.hand_loaded);
+        return Ok(vec![crate::Program {
+            number: job.program_number,
+            name: program_name(&job.comment, hand),
+            text: post_one(job, None)?,
+            hand_loaded_tool: hand,
+        }]);
+    }
+    let mut out = Vec::with_capacity(runs.len());
+    // The changer tool the control believes is in the spindle.
+    let mut in_spindle: Option<u32> = None;
+    for (i, run) in runs.iter().enumerate() {
+        let number = u32::try_from(i).ok().and_then(|i| job.program_number.checked_add(i)).unwrap_or(u32::MAX);
+        if !(1..=99_999).contains(&number) {
+            return Err(PostError::ProgramNumber(number));
+        }
+        let mut setups = Vec::new();
+        for (si, from, to) in &run.ranges {
+            let (Some(s), true) = (job.setups.get(*si), from <= to) else { continue };
+            if let Some(toolpaths) = s.toolpaths.get(*from..*to) {
+                setups.push(crate::PostSetup { setup: s.setup, toolpaths });
+            }
+        }
+        let name = program_name(&job.comment, run.hand_loaded);
+        let sub = PostJob {
+            program_number: number,
+            comment: name.clone(),
+            machine: job.machine,
+            tools: job.tools,
+            setups,
+            kinematics: job.kinematics,
+            options: job.options.clone(),
+        };
+        let text = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None })?;
+        if run.hand_loaded.is_none() {
+            in_spindle = last_tool(job, run).or(in_spindle);
+        }
+        out.push(crate::Program { number, name, text, hand_loaded_tool: run.hand_loaded });
+    }
+    Ok(out)
+}
+
+/// The number of the last tool a run uses.
+fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
+    let (si, _, end) = run.ranges.last()?;
+    let tp = job.setups.get(*si)?.toolpaths.get(end.checked_sub(1)?)?;
+    job.tools.iter().find(|t| t.id == tp.tool).map(|t| t.number)
+}
+
+fn program_name(comment: &str, hand: Option<u32>) -> String {
+    match hand {
+        Some(n) if comment.trim().is_empty() => format!("T{n} BY HAND"),
+        Some(n) => format!("{comment} - T{n} BY HAND"),
+        None => comment.to_string(),
+    }
+}
+
+/// Toolpaths that go in one program: (setup index, first toolpath, one past the last).
+struct Run {
+    hand_loaded: Option<u32>,
+    ranges: Vec<(usize, usize, usize)>,
+}
+
+/// The job's toolpaths in order, cut wherever the tool switches between the changer and a
+/// hand-loaded tool, or between two hand-loaded tools.
+fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (si, s) in job.setups.iter().enumerate() {
+        for (ti, tp) in s.toolpaths.iter().enumerate() {
+            let tool = find_tool(job.tools, tp)?;
+            let key = tool.manual_tool_change.then_some(tool.number);
+            match runs.last_mut() {
+                Some(run) if run.hand_loaded == key => match run.ranges.last_mut() {
+                    Some((last_si, _, end)) if *last_si == si && *end == ti => *end = ti + 1,
+                    _ => run.ranges.push((si, ti, ti + 1)),
+                },
+                _ => runs.push(Run { hand_loaded: key, ranges: vec![(si, ti, ti + 1)] }),
+            }
+        }
+    }
+    Ok(runs)
+}
+
+/// One program. `handover` is `Some` for a hand-loaded tool's program: the changer tool the
+/// control believes is in the spindle, if any.
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<String, PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
     let mut p = Haas::new(job);
+    p.handover = handover.flatten();
     p.program()?;
     Ok(p.w.finish())
 }
@@ -101,6 +209,10 @@ struct Haas<'a> {
     retracted: bool,
     /// This toolpath has already said that a feed was cut to the machine's maximum.
     clamp_noted: bool,
+    /// In a hand-loaded tool's program: the changer tool the control believes is in the spindle.
+    handover: Option<u32>,
+    /// The tool in the spindle was loaded by hand.
+    hand_loaded: Option<u32>,
 }
 
 impl<'a> Haas<'a> {
@@ -135,6 +247,8 @@ impl<'a> Haas<'a> {
             rpm: 0.0,
             retracted: false,
             clamp_noted: false,
+            handover: None,
+            hand_loaded: None,
         }
     }
 
@@ -260,14 +374,9 @@ impl<'a> Haas<'a> {
             work_offset(s.setup.wcs.offset)?;
             for tp in s.toolpaths {
                 let tool = find_tool(job.tools, tp)?;
-                // No Haas source gives a hand-load sequence: an M00 before M06 would leave the
-                // control believing the old tool is in the spindle. Refused until the shop says
-                // how it loads such a tool.
-                if tool.manual_tool_change {
-                    return Err(PostError::Toolpath(
-                        tp.operation.clone(),
-                        format!("tool T{} is loaded by hand, and this post doesn't post hand-loaded tools yet", tool.number),
-                    ));
+                // Tools are told apart by number: two with one number would get no M06 between.
+                if let Some(other) = order.iter().find(|t| t.number == tool.number && t.id != tool.id) {
+                    return Err(PostError::DuplicateToolNumber(other.id.clone(), tool.id.clone(), tool.number));
                 }
                 order.push(tool);
                 // Every toolpath is offset by the computer until its strategy honours another
@@ -340,6 +449,12 @@ impl<'a> Haas<'a> {
         }
         if self.job.options.park_table_forward {
             self.w.block(&["G53", "Y0."]);
+        }
+        if let Some(t) = self.hand_loaded {
+            self.w.comment(&format!("REMOVE T{t} FROM THE SPINDLE"));
+            if let Some(n) = self.handover {
+                self.w.comment(&format!("PUT T{n} BACK BEFORE THE NEXT PROGRAM"));
+            }
         }
         self.w.block(&["M30"]);
         self.w.raw("%");
@@ -496,6 +611,20 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
+        if tool.manual_tool_change {
+            // Its own program (`post_programs`): the operator has put it in the spindle before
+            // cycle start, so no T word and no M06. G43 H still takes its length offset.
+            match self.handover {
+                Some(n) => self.w.comment(&format!("PUT T{n} AWAY, LOAD T{} BY HAND", tool.number)),
+                None => self.w.comment(&format!("LOAD T{} BY HAND", tool.number)),
+            }
+            self.w.comment(&format!("T{} IN THE SPINDLE - {}", tool.number, tool.description));
+            self.hand_loaded = Some(tool.number);
+            self.tool = Some(tool.number);
+            self.lin = [None, None, None];
+            self.pos = None;
+            return;
+        }
         self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
         self.w.comment(&tool.description);
         if self.job.options.prestage_next_tool
