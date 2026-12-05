@@ -342,3 +342,24 @@ fn a_deep_or_tall_engraving_asks_again_and_a_serial_number_takes_digits() {
     let params = form.command(&app.session.doc).unwrap().1;
     run(&mut app, "cam.operation.create", params);
 }
+
+#[test]
+fn editing_keeps_what_the_form_does_not_show() {
+    let (mut app, setup) = job();
+    let passes = json!({"top": 20.0, "bottom": 10.0, "stepdown": 1.0, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+                        "axial_stock_to_leave": 0.0, "clearance_height": 30.0, "retract_height": 25.0, "ramp_angle": 0.05,
+                        "lead_radius": 1.0, "helix_diameter": 14.0});
+    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    let op = run(&mut app, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": face}))["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    form.stepdown = "2 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let saved = &program(&mut app)["setups"][0]["operations"][0]["kind"]["passes"];
+    assert_eq!(saved["stepdown"], 2.0);
+    assert_eq!(saved["helix_diameter"], 14.0, "kept though the form has no box for it");
+    // A new operation has none.
+    let fresh = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    assert_eq!(fresh.command(&app.session.doc).unwrap().1["kind"]["passes"]["helix_diameter"], Value::Null);
+}

@@ -202,7 +202,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("faces", faces)?;
             check_passes(passes)
         }
-        Strategy::Adaptive2d { faces, passes, optimal_load } | Strategy::Adaptive3d { faces, passes, optimal_load } => {
+        Strategy::Adaptive2d { faces, passes, optimal_load, .. } | Strategy::Adaptive3d { faces, passes, optimal_load } => {
             refs("faces", faces)?;
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)

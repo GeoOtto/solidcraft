@@ -202,6 +202,10 @@ pub struct OperationForm {
     /// The R plane above the face.
     pub engrave_clearance: String,
     pub sharp_corners: bool,
+    /// The saved operation's passes, when editing: what the form does not show (a helical
+    /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
+    /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
+    pub saved_passes: Option<Passes>,
     /// The warning Save gave last; a second Save with the same values keeps them.
     pub ask_again: Option<String>,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
@@ -276,6 +280,7 @@ impl OperationForm {
             angle: "0 deg".into(),
             engrave_clearance: len(ENGRAVE_CLEARANCE),
             sharp_corners: true,
+            saved_passes: None,
             ask_again: None,
             measured: false,
             note: None,
@@ -390,6 +395,7 @@ impl OperationForm {
 
     fn read_passes(&mut self, doc: &Document, p: &Passes) {
         let len = |mm: f64| length_input::shown(doc, mm);
+        self.saved_passes = Some(p.clone());
         self.top = len(p.top);
         self.bottom = len(p.bottom);
         self.stepdown = len(p.stepdown);
@@ -485,6 +491,7 @@ impl OperationForm {
             } else {
                 None
             };
+            let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
             Ok(Passes {
                 top: len(&self.top, tr!("ui.cam_op_top").to_string())?,
                 bottom: len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?,
@@ -496,6 +503,7 @@ impl OperationForm {
                 retract_height: len(&self.retract, tr!("ui.cam_op_retract").to_string())?,
                 ramp_angle,
                 lead_radius: len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?,
+                ..base
             })
         };
         let geometry = self.geometry.clone();
@@ -634,6 +642,24 @@ impl OperationForm {
                 Ok(("cam.operation.create", p))
             }
         }
+    }
+}
+
+/// Passes with nothing set, under the form's values for a new operation. Every field is named, so
+/// a field added to the model is a compile error here, never a value silently dropped.
+fn blank_passes() -> Passes {
+    Passes {
+        top: 0.0,
+        bottom: 0.0,
+        stepdown: 0.0,
+        stepover: 0.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: 0.0,
+        retract_height: 0.0,
+        ramp_angle: None,
+        lead_radius: 0.0,
+        helix_diameter: None,
     }
 }
 
