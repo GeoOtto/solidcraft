@@ -1,36 +1,344 @@
-//! The operation form builds `cam.operation.create`'s parameters in millimetres.
+//! The operation form: strategies' parameters, geometry picked from the selection by name, the
+//! design's unit, and a saved operation read back into the form.
 
 use serde_json::{Value, json};
+use solidcore_record::Vec3;
+use solidcraft_engine::Sel;
+use solidcraft_engine::Session;
+use solidcraft_engine::kernel::FaceSurface;
 
-use super::*;
+use crate::manufacture_operation_form::*;
+use crate::{Services, SolveApp};
 
-fn inch_doc() -> solidcraft_engine::doc::Document {
-    solidcraft_engine::doc::Document { units: "in".into(), ..Default::default() }
+fn run(app: &mut SolveApp, id: &str, params: Value) -> Value {
+    app.run(id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// A 10 mm flat end mill with one preset, in the CAM model's JSON.
+fn end_mill() -> Value {
+    json!({
+        "id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3,
+        "kind": "flat_end_mill", "description": "10 mm 3 flute", "vendor": null, "product_id": null,
+        "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+        "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": [{
+            "name": "Aluminium", "material": "aluminium", "spindle_rpm": 9000.0, "ramp_spindle_rpm": null,
+            "cutting_feed": 2000.0, "entry_feed": 1000.0, "exit_feed": 2000.0, "ramp_feed": 800.0,
+            "plunge_feed": 500.0, "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"
+        }]
+    })
+}
+
+/// A 40 x 30 x 20 mm block named Part with an 8 mm hole through it, one tool, and one setup with
+/// stock 1 mm over the top: the app and the setup's id.
+fn job() -> (SolveApp, String) {
+    let mut s = Session::default();
+    let mut go = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    go("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    go("solid.cylinder", json!({"diameter": 8, "height": 20, "base": [20, 15, 0], "operation": "cut", "targets": ["Part"]}));
+    go("cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = go("cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))["setup"].as_str().unwrap().to_string();
+    (SolveApp::new(s, Services::default()), setup)
+}
+
+fn program(app: &mut SolveApp) -> Value {
+    run(app, "cam.program", json!({}))["program"].clone()
+}
+
+/// Every face of Part, as a pick, with its exact surface.
+fn faces(app: &SolveApp) -> Vec<(Sel, Option<FaceSurface>)> {
+    let st = app.session.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let count = solidcraft_engine::doc::naming::face_names(b).len();
+    (0..count)
+        .map(|i| (Sel::Face { body: "Part".into(), index: i, point: Vec3::new(0.0, 0.0, 0.0) }, solidcraft_engine::kernel::face_surface(&b.body, i)))
+        .collect()
 }
 
 #[test]
-fn an_operation_form_sends_lengths_and_feeds_in_millimetres() {
-    let program = json!({"tools": [{"id": "em10", "number": 1}]});
-    let f = OperationForm {
-        setup: "setup-1".into(),
-        top: "0".into(),
-        bottom: "-0.1".into(),
-        stepdown: "0.05".into(),
-        stepover: "0.2".into(),
-        clearance: "0.6".into(),
-        retract: "0.2".into(),
-        feed: "50".into(),
-        ..Default::default()
-    };
-    let p = operation_params(&inch_doc(), &program, &f).unwrap();
-    assert_eq!(p["setup"], "setup-1");
-    assert_eq!(p["tool"], "em10");
-    assert_eq!(p["kind"]["kind"], "three_axis");
-    assert_eq!(p["kind"]["strategy"], "face");
-    let close = |v: &Value, mm: f64| (v.as_f64().unwrap() - mm).abs() < 1e-9;
-    assert!(close(&p["kind"]["passes"]["bottom"], -2.54), "{p}");
-    assert!(close(&p["kind"]["passes"]["clearance_height"], 15.24), "{p}");
-    assert!(close(&p["cutting_feed"], 1270.0), "50 in/min is 1270 mm/min: {p}");
-    assert!(p.get("spindle_rpm").is_none(), "blank speeds come from the tool's preset");
-    assert!(operation_params(&inch_doc(), &json!({"tools": []}), &f).is_err(), "no tool, no operation");
+fn a_reference_splits_at_the_last_separator() {
+    assert_eq!(parse_geometry_ref("Part::F2:top"), (Some("Part"), "F2:top"));
+    assert_eq!(parse_geometry_ref("A::B::F2:side:l1|F2:top"), (Some("A::B"), "F2:side:l1|F2:top"));
+    assert_eq!(parse_geometry_ref("F2:top"), (None, "F2:top"));
+    let r = format_geometry_ref("Plate::1", "F4:top@F6.2");
+    assert_eq!(parse_geometry_ref(&r), (Some("Plate::1"), "F4:top@F6.2"));
+}
+
+#[test]
+fn floors_take_flat_faces_and_holes_take_round_walls_by_name() {
+    let (app, _) = job();
+    let picks = faces(&app);
+    let flat: Vec<Sel> = picks.iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Plane { .. }))).map(|(p, _)| p.clone()).collect();
+    let round: Vec<Sel> = picks.iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).map(|(p, _)| p.clone()).collect();
+    assert_eq!(flat.len(), 6, "a block's six sides");
+    assert!(!round.is_empty(), "the hole's wall");
+    let all: Vec<Sel> = picks.iter().map(|(p, _)| p.clone()).collect();
+    let st = app.session.world_state().unwrap();
+    let names = solidcraft_engine::doc::naming::face_names(st.body("Part").unwrap());
+
+    let floors = refs_from_selection(&st, &all, Geometry::Floors);
+    assert_eq!(floors.refs.len() + floors.skipped, all.len());
+    assert_eq!(floors.skipped, round.len());
+    for r in &floors.refs {
+        let (body, name) = parse_geometry_ref(r);
+        assert_eq!(body, Some("Part"));
+        assert!(names.iter().any(|n| n == name), "{r} is a face name of Part");
+    }
+    let holes = refs_from_selection(&st, &all, Geometry::Holes);
+    assert_eq!(holes.skipped, flat.len());
+    assert!(!holes.refs.is_empty());
+    // Faces are not edges; a pick twice is one reference.
+    assert_eq!(refs_from_selection(&st, &flat, Geometry::Edges).refs.len(), 0);
+    let twice = vec![flat[0].clone(), flat[0].clone()];
+    assert_eq!(refs_from_selection(&st, &twice, Geometry::Floors).refs.len(), 1);
+}
+
+#[test]
+fn edges_are_named_by_the_faces_they_separate() {
+    let (app, _) = job();
+    let st = app.session.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let edge_names = solidcraft_engine::doc::naming::edge_names(b);
+    assert!(!edge_names.is_empty());
+    let picks: Vec<Sel> = (0..edge_names.len()).map(|i| Sel::Edge { body: "Part".into(), index: i, point: Vec3::new(0.0, 0.0, 0.0) }).collect();
+    let got = refs_from_selection(&st, &picks, Geometry::Edges);
+    assert_eq!(got.skipped, 0);
+    // Between two faces `<a>|<b>`; a round face's seam by its face alone.
+    assert!(got.refs.iter().any(|r| parse_geometry_ref(r).1.contains('|')), "{:?}", got.refs);
+    assert!(got.refs.iter().all(|r| parse_geometry_ref(r).0 == Some("Part") && !parse_geometry_ref(r).1.is_empty()), "{:?}", got.refs);
+    // Show finds every one of them again.
+    assert_eq!(selection_of_refs(&st, &got.refs).len(), got.refs.len());
+}
+
+#[test]
+fn a_new_pocket_is_made_from_the_form_and_reads_back_the_same() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    // The first tool and its preset; heights from the stock (20 mm part, 1 mm over).
+    assert_eq!(form.tool, "em10");
+    assert_eq!(form.spindle_rpm, "9000");
+    assert_eq!(form.cutting_feed, "2000 mm");
+    assert_eq!(form.stepover, "4 mm", "40% of the diameter");
+    assert_eq!(form.top, "21 mm");
+    assert_eq!(form.clearance, "31 mm");
+    // No floor yet: refused with what to do.
+    assert!(form.command(&app.session.doc).is_err());
+
+    let st = app.session.world_state().unwrap();
+    let flat: Vec<Sel> = faces(&app).into_iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Plane { .. }))).map(|(p, _)| p).collect();
+    form.geometry = refs_from_selection(&st, &flat[..1], Geometry::Floors).refs;
+    form.bottom = "12 mm".into();
+    form.name = "Pocket the top".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(id, "cam.operation.create");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    let p = program(&mut app);
+    let saved = &p["setups"][0]["operations"][0];
+    assert_eq!(saved["name"], "Pocket the top");
+    assert_eq!(saved["kind"]["strategy"], "pocket2d");
+    assert_eq!(saved["kind"]["passes"]["bottom"], 12.0);
+    assert_eq!(saved["kind"]["faces"], json!(form.geometry));
+    assert_eq!(saved["cutting_feed"], 2000.0);
+    assert_eq!(saved["coolant"], "flood");
+
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(back.strategy, StrategyChoice::Pocket);
+    assert_eq!(back.geometry, form.geometry);
+    assert_eq!((back.top.as_str(), back.bottom.as_str(), back.stepover.as_str()), ("21 mm", "12 mm", "4 mm"));
+    assert_eq!(back.ramp_angle, "3 deg");
+    let mut back = back;
+    back.name = "Pocket 2".into();
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(id, "cam.operation.update");
+    assert_eq!(params["operation"], json!(op));
+    run(&mut app, id, params);
+    let mut renamed = saved.clone();
+    renamed["name"] = json!("Pocket 2");
+    assert_eq!(program(&mut app)["setups"][0]["operations"][0], renamed, "only the name changed");
+}
+
+#[test]
+fn feeds_and_lengths_are_typed_in_the_design_unit() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    assert!(form.cutting_feed.ends_with(" in"), "{}", form.cutting_feed);
+    form.cutting_feed = "20".into();
+    form.plunge_feed = "5".into();
+    form.top = "0.8".into();
+    form.bottom = "0.75".into();
+    form.stepdown = "0.05".into();
+    form.clearance = "1.5".into();
+    form.retract = "1".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert!((params["cutting_feed"].as_f64().unwrap() - 508.0).abs() < 1e-9);
+    assert!((params["plunge_feed"].as_f64().unwrap() - 127.0).abs() < 1e-9);
+    let passes = &params["kind"]["passes"];
+    assert!((passes["top"].as_f64().unwrap() - 20.32).abs() < 1e-9);
+    assert!((passes["bottom"].as_f64().unwrap() - 19.05).abs() < 1e-9);
+    assert!((passes["ramp_angle"].as_f64().unwrap() - 3f64.to_radians()).abs() < 1e-12);
+    run(&mut app, "cam.operation.create", params);
+}
+
+#[test]
+fn every_strategy_makes_an_operation_the_program_takes() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let edge = Sel::Edge { body: "Part".into(), index: 0, point: Vec3::new(0.0, 0.0, 0.0) };
+    for choice in StrategyChoice::ALL {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.bottom = "15 mm".into();
+        form.text = "OP 20".into();
+        form.geometry = match choice.geometry() {
+            Geometry::None => Vec::new(),
+            Geometry::Edges => refs_from_selection(&st, std::slice::from_ref(&edge), Geometry::Edges).refs,
+            Geometry::Surface => Vec::new(),
+            g => refs_from_selection(&st, &all, g).refs,
+        };
+        for cycle in 0..5 {
+            form.cycle = cycle;
+            let (id, params) = form.command(&app.session.doc).unwrap_or_else(|e| panic!("{choice:?}: {e}"));
+            run(&mut app, id, params);
+            if choice != StrategyChoice::Drill {
+                break;
+            }
+        }
+    }
+    let p = program(&mut app);
+    let strategies: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().map(|o| o["kind"]["strategy"].as_str().unwrap()).collect();
+    assert_eq!(strategies, ["face", "contour2d", "pocket2d", "drill", "drill", "drill", "drill", "drill", "slot", "chamfer2d", "engrave"]);
+    let cycles: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().filter_map(|o| o["kind"]["cycle"]["cycle"].as_str()).collect();
+    assert_eq!(cycles, ["drill", "peck", "chip_break", "tap", "bore"]);
+}
+
+#[test]
+fn a_bad_value_is_refused_with_its_field() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.stepdown = "two".into();
+    let e = form.command(&app.session.doc).unwrap_err();
+    assert!(e.starts_with(tr!("ui.cam_op_stepdown")), "{e}");
+    form.stepdown = "1".into();
+    form.tool.clear();
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_tool"));
+}
+
+#[test]
+fn heights_come_from_the_measured_geometry() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let measure = json!({"items": [{"ref": "Part::a", "kind": "plane", "z_min": 12.0, "z_max": 12.0}, {"ref": "Part::b", "kind": "plane", "z_min": 8.0, "z_max": 8.0}],
+                         "part_top": 20.0, "stock_top": 21.0, "stock_bottom": 0.0});
+    let mut pocket = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    pocket.take_heights(doc, &measure);
+    assert_eq!((pocket.top.as_str(), pocket.bottom.as_str(), pocket.retract.as_str()), ("20 mm", "8 mm", "25 mm"));
+    let mut face = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
+    face.take_heights(doc, &measure);
+    assert_eq!((face.top.as_str(), face.bottom.as_str()), ("21 mm", "20 mm"));
+    // A body stock has no stock top: Face starts at the part's.
+    let mut body_stock = measure.clone();
+    body_stock["stock_top"] = Value::Null;
+    face.take_heights(doc, &body_stock);
+    assert_eq!(face.top, "20 mm");
+}
+
+#[test]
+fn an_operation_with_no_form_keeps_its_strategy_and_a_tilted_one_its_plane() {
+    let (mut app, setup) = job();
+    let passes = json!({"top": 20.0, "bottom": 10.0, "stepdown": 1.0, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+                        "axial_stock_to_leave": 0.0, "clearance_height": 30.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 1.0});
+    let adaptive = json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": ["Part::F1:top"], "passes": passes, "optimal_load": 1.0});
+    let tilted = json!({"kind": "positional", "origin": [0.0, 0.0, 20.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 1.0, 0.0],
+                        "strategy": {"strategy": "face", "passes": passes}});
+    let a =
+        run(&mut app, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": adaptive}))["operation"].as_str().unwrap().to_string();
+    let b = run(&mut app, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": tilted}))["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+
+    let mut form = OperationForm::edit(&app.session.doc, &p, &a).unwrap();
+    assert!(form.kept_kind.is_some());
+    form.spindle_rpm = "8000".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"], p["setups"][0]["operations"][0]["kind"]);
+    assert_eq!(params["spindle_rpm"], 8000.0);
+
+    let mut form = OperationForm::edit(&app.session.doc, &p, &b).unwrap();
+    assert_eq!(form.strategy, StrategyChoice::Face);
+    form.stepdown = "2 mm".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["kind"], "positional");
+    assert_eq!(params["kind"]["z_axis"], json!([0.0, 1.0, 0.0]));
+    assert_eq!(params["kind"]["strategy"]["passes"]["stepdown"], 2.0);
+    run(&mut app, "cam.operation.update", params);
+}
+
+#[test]
+fn an_engraving_starts_from_the_shops_defaults_and_reads_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Engrave);
+    // 0.125 in letters, 0.005 in deep, R 0.1 in above, F15 E10.
+    assert_eq!((form.letter_height.as_str(), form.depth.as_str(), form.engrave_clearance.as_str()), ("3.175 mm", "0.127 mm", "2.54 mm"));
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("381 mm", "254 mm"));
+    assert_eq!(form.engrave_top, "21 mm", "the stock top until a face is picked");
+    assert!(form.command(&app.session.doc).is_err(), "no text yet");
+
+    // A face gives the height and is kept by name.
+    let st = app.session.world_state().unwrap();
+    let flat: Vec<Sel> = faces(&app).into_iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Plane { .. }))).map(|(p, _)| p).collect();
+    let one = refs_from_selection(&st, &flat, Geometry::Surface);
+    assert_eq!((one.refs.len(), one.skipped), (1, flat.len() - 1), "one face, the first picked");
+    form.geometry = one.refs;
+    form.engrave_top = "20 mm".into();
+    form.text = "26-1177 REV A".into();
+    form.start_x = "5 mm".into();
+    form.start_y = "4 mm".into();
+    form.angle = "90 deg".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let kind = &p["setups"][0]["operations"][0]["kind"];
+    assert_eq!(kind["strategy"], "engrave");
+    assert_eq!(kind["content"], json!({"content": "text", "text": "26-1177 REV A"}));
+    assert_eq!(kind["start"], json!([5.0, 4.0]));
+    assert_eq!(kind["face"], json!(form.geometry[0]));
+    assert!((kind["angle"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    assert_eq!(kind["sharp_corners"], true);
+
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(back.strategy, StrategyChoice::Engrave);
+    assert_eq!((back.text.as_str(), back.angle.as_str(), back.depth.as_str()), ("26-1177 REV A", "90 deg", "0.127 mm"));
+    assert_eq!(back.geometry, form.geometry);
+}
+
+#[test]
+fn a_deep_or_tall_engraving_asks_again_and_a_serial_number_takes_digits() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Engrave);
+    form.serial = true;
+    form.digits = "5".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["content"], json!({"content": "serial_number", "digits": 5}));
+
+    form.depth = "1 mm".into();
+    let warning = form.engrave_warning(&app.session.doc).unwrap();
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), warning);
+    form.ask_again = Some(warning);
+    assert!(form.command(&app.session.doc).is_ok(), "the same values again are kept");
+    form.letter_height = "30 mm".into();
+    assert!(form.command(&app.session.doc).is_err(), "a new reason asks again");
+    form.depth = "0.5 mm".into();
+    form.letter_height = "20 mm".into();
+    assert_eq!(form.engrave_warning(&app.session.doc), None);
+    let params = form.command(&app.session.doc).unwrap().1;
+    run(&mut app, "cam.operation.create", params);
 }
