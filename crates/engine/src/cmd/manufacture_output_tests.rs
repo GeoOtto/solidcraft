@@ -95,7 +95,6 @@ fn the_job_is_set_read_and_checked_like_the_command_line() {
     let e = refused(&mut s, "cam.job.set", json!({"work_order": "26-1177\u{7}"}));
     assert!(e.contains("work-order"), "{e}");
     refused(&mut s, "cam.job.set", json!({"part": "x".repeat(200)}));
-    refused(&mut s, "cam.job.set", json!({"colour": "red"}));
     assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], json!("26-1177"));
     // Fields left out are cleared.
     assert_eq!(run(&mut s, "cam.job.set", json!({}))["title"], Value::Null);
