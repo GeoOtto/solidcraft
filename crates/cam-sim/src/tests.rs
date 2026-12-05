@@ -28,6 +28,8 @@ fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick: f64, shaf
         body_length: stick,
         overall_length: stick + 20.0,
         shaft_diameter: shaft,
+        neck_diameter: None,
+        taper_angle: None,
         flutes: 3,
         thread_pitch: None,
         material: None,
@@ -140,6 +142,13 @@ fn tools_that_cannot_be_simulated_are_refused() {
     assert!(Cutter::from_tool(&flat(f64::NAN)).is_err());
     assert!(Cutter::from_tool(&flat(-1.0)).is_err());
     assert!(Cutter::from_tool(&tool(ToolKind::FlatEndMill, 10.0, 0.0, 0.0, 30.0, 10.0)).is_err());
+    let mut tapered = flat(10.0);
+    tapered.taper_angle = Some(0.05);
+    assert!(Cutter::from_tool(&tapered).is_err());
+    tapered.taper_angle = Some(f64::NAN);
+    assert!(Cutter::from_tool(&tapered).is_err());
+    tapered.taper_angle = Some(0.0);
+    assert!(Cutter::from_tool(&tapered).is_ok());
     let mut t = flat(10.0);
     t.holder = Some(Holder {
         description: "h".into(),

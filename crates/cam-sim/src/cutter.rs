@@ -5,8 +5,10 @@
 //! included tip angle for drills, spot drills, centre drills, countersinks and chamfer mills; a
 //! lollipop's ball. A bull nose's corner is a torus, kept here as frustums inscribed in it with a
 //! sag of at most [`CORNER_SAG`]; every other piece is exact. Kinds with a shape this module does
-//! not draw yet (tapered and dovetail mills, thread mills, taps, boring bars) are cylinders of the
-//! cutting diameter over the flute length, which is what they sweep in a 2.5D cut.
+//! not draw yet (dovetail mills, thread mills, taps, boring bars) are cylinders of the cutting
+//! diameter over the flute length, which is what they sweep in a 2.5D cut. A tool with a side
+//! taper (`taper_angle`) is refused until the taper is drawn. A reduced neck is drawn at the shank's
+//! diameter, which is never smaller, so collisions with it are found, never missed.
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Tool, ToolKind};
@@ -223,6 +225,12 @@ impl Cutter {
         let bad = |why: String| SimError::Tool { tool: tool.id.clone(), why };
         if tool.kind == ToolKind::Probe {
             return Err(bad("a probe does not cut; it is not simulated".into()));
+        }
+        // A tapered side is not drawn yet; simulating it straight would hide what the taper cuts.
+        if let Some(a) = tool.taper_angle
+            && a != 0.0
+        {
+            return Err(bad(format!("a side taper ({a} rad) is not supported yet")));
         }
         let size = |name: &str, v: f64| if v.is_finite() && v > 0.0 { Ok(v) } else { Err(bad(format!("{name} {v} is not a length above zero"))) };
         let r = size("diameter", tool.diameter)? / 2.0;
