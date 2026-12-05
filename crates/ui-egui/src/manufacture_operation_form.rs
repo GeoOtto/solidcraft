@@ -1,182 +1,1028 @@
-//! The operation form of the Manufacture window: what an operation cuts, with which tool, and its
-//! heights, passes, speeds and feeds, typed in the design's unit (feeds per minute). It builds the
-//! parameters of `cam.operation.create` and `cam.operation.update`; the window runs them.
+//! The Manufacture window's operation form: one form per strategy (Face, 2D Contour, 2D Pocket,
+//! Drill, Slot, 2D Chamfer), the tool and its speeds and feeds, the passes and heights, and the
+//! design geometry the strategy cuts, taken from the shared selection.
+//!
+//! The form only builds parameters: OK runs `cam.operation.create` or `cam.operation.update`.
+//! Geometry is stored by name, `<body>::<persistent name>` (the names `solidcraft_doc::naming`
+//! gives faces and edges), so an upstream edit that renumbers faces does not move an operation to
+//! another face; the toolpath commands resolve the names. Lengths and feeds are shown and typed in
+//! the design's unit (feeds per minute); the program keeps millimetres. Heights are absolute Z in
+//! the setup's work coordinate system, filled from the exact geometry through
+//! `cam.geometry.measure` when it is there, else from the setup's stock box.
 
 use serde_json::{Value, json};
-use solidcraft_engine::doc::expr::Kind;
+use solidcraft_engine::Sel;
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::expr::Kind as ValueKind;
+use solidcraft_engine::doc::manufacture::Manufacture;
+use solidcraft_engine::doc::manufacture::model::{
+    Coolant, DrillCycle, Engrave, EngraveContent, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
+};
 
 use crate::SolveApp;
 use crate::length_input;
-use crate::manufacture_window::{form_buttons, number, text, tool_line};
 use crate::ui_kit;
 
-/// The strategies the operation form offers (cam-model `Strategy` names), in menu order.
-pub const STRATEGIES: [(&str, &str); 4] = [
-    ("face", "ui.cam.strategy_face"),
-    ("contour2d", "ui.cam.strategy_contour"),
-    ("pocket2d", "ui.cam.strategy_pocket"),
-    ("drill", "ui.cam.strategy_drill"),
-];
+/// The strategies with a form, in the order the Strategy list shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrategyChoice {
+    Face,
+    Contour,
+    Pocket,
+    Drill,
+    Slot,
+    Chamfer,
+    Engrave,
+}
 
-/// The operation form's fields, as typed.
-#[derive(Clone, Debug, Default)]
+impl StrategyChoice {
+    pub(crate) const ALL: [StrategyChoice; 7] = [
+        StrategyChoice::Face,
+        StrategyChoice::Contour,
+        StrategyChoice::Pocket,
+        StrategyChoice::Drill,
+        StrategyChoice::Slot,
+        StrategyChoice::Chamfer,
+        StrategyChoice::Engrave,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            StrategyChoice::Face => tr!("ui.cam_op_strategy_face"),
+            StrategyChoice::Contour => tr!("ui.cam_op_strategy_contour"),
+            StrategyChoice::Pocket => tr!("ui.cam_op_strategy_pocket"),
+            StrategyChoice::Drill => tr!("ui.cam_op_strategy_drill"),
+            StrategyChoice::Slot => tr!("ui.cam_op_strategy_slot"),
+            StrategyChoice::Chamfer => tr!("ui.cam_op_strategy_chamfer"),
+            StrategyChoice::Engrave => tr!("ui.cam_op_strategy_engrave"),
+        }
+    }
+
+    /// What the strategy cuts, picked from the model.
+    pub(crate) fn geometry(self) -> Geometry {
+        match self {
+            StrategyChoice::Face => Geometry::None,
+            StrategyChoice::Contour | StrategyChoice::Slot | StrategyChoice::Chamfer => Geometry::Edges,
+            StrategyChoice::Pocket => Geometry::Floors,
+            StrategyChoice::Engrave => Geometry::Surface,
+            StrategyChoice::Drill => Geometry::Holes,
+        }
+    }
+
+    /// Whether the strategy cuts in passes (depths, stepdown, linking).
+    fn has_passes(self) -> bool {
+        !matches!(self, StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave)
+    }
+
+    fn of(s: &Strategy) -> Option<StrategyChoice> {
+        Some(match s {
+            Strategy::Face { .. } => StrategyChoice::Face,
+            Strategy::Contour2d { .. } => StrategyChoice::Contour,
+            Strategy::Pocket2d { .. } => StrategyChoice::Pocket,
+            Strategy::Drill { .. } => StrategyChoice::Drill,
+            Strategy::Slot { .. } => StrategyChoice::Slot,
+            Strategy::Chamfer2d { .. } => StrategyChoice::Chamfer,
+            Strategy::Engrave(_) => StrategyChoice::Engrave,
+            _ => return None,
+        })
+    }
+}
+
+/// The kind of design geometry a strategy takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Geometry {
+    None,
+    /// Model edges (a contour, a slot's centreline, edges to chamfer).
+    Edges,
+    /// Flat faces: pocket floors.
+    Floors,
+    /// Holes, named by their round wall face.
+    Holes,
+    /// At most one flat face, which gives its height (engraved text); none is needed.
+    Surface,
+}
+
+/// The drilling cycles, in the Cycle list's order.
+const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
+/// The coolant choices, in the Coolant list's order.
+const COOLANTS: [Coolant; 5] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
+/// The contour sides, in the Side list's order.
+const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
+
+/// Clearance and retract heights above the top, mm, when nothing else gives them.
+const CLEARANCE_ABOVE: f64 = 10.0;
+const RETRACT_ABOVE: f64 = 5.0;
+
+/// George's engraving defaults (his Fusion add-in Engrave Text (G47), 2026-12-04), mm and mm/min:
+/// 0.125 in letters, 0.005 in deep, the R plane 0.1 in above the face, F15 and E10 in/min.
+const ENGRAVE_HEIGHT: f64 = 3.175;
+const ENGRAVE_DEPTH: f64 = 0.127;
+const ENGRAVE_CLEARANCE: f64 = 2.54;
+const ENGRAVE_FEED: f64 = 381.0;
+const ENGRAVE_PLUNGE: f64 = 254.0;
+/// Past these the form asks again before saving (his add-in's warnings): deeper than 0.03 in, or
+/// letters taller than 1 in.
+const ENGRAVE_DEEP: f64 = 0.762;
+const ENGRAVE_TALL: f64 = 25.4;
+/// Serial number digits offered by default.
+const ENGRAVE_DIGITS: u8 = 4;
+
+/// The separator between a body's name and a face or edge name in a geometry reference.
+const REF_SEPARATOR: &str = "::";
+
+/// A geometry reference as the program stores it: `<body>::<name>`, split at the last `::`
+/// (persistent names never contain one, body names may). A bare name names no body.
+// The toolpath commands own the shared copy (`cmd::manufacture_toolpath`); this one has the
+// same signature until that lands.
+pub(crate) fn parse_geometry_ref(s: &str) -> (Option<&str>, &str) {
+    match s.rfind(REF_SEPARATOR) {
+        Some(at) => (Some(&s[..at]), &s[at + REF_SEPARATOR.len()..]),
+        None => (None, s),
+    }
+}
+
+/// The reference to `name` on the body called `body`.
+pub(crate) fn format_geometry_ref(body: &str, name: &str) -> String {
+    format!("{body}{REF_SEPARATOR}{name}")
+}
+
+/// The form's state: text fields as typed, in the design's unit.
+#[derive(Clone, Debug)]
 pub struct OperationForm {
+    /// The setup the operation is (or goes) in.
     pub setup: String,
-    /// The operation being edited; a new one when `None`.
+    /// The operation being edited; `None` makes a new one.
     pub editing: Option<String>,
+    /// The operation's kind when it has no form here (a 3D or multi-axis strategy): kept as it
+    /// is, and only the name, tool, speeds and feeds are edited.
+    pub kept_kind: Option<OperationKind>,
+    /// A 3+2 operation's work plane, kept around the strategy the form edits.
+    pub work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    pub strategy: StrategyChoice,
     pub name: String,
-    pub tool: usize,
-    pub strategy: usize,
+    /// The tool's id in the program's tool list ("" for none chosen).
+    pub tool: String,
+    pub spindle_rpm: String,
+    pub cutting_feed: String,
+    pub plunge_feed: String,
+    pub coolant: usize,
+    /// The picked geometry, as references.
+    pub geometry: Vec<String>,
     pub top: String,
     pub bottom: String,
     pub stepdown: String,
     pub stepover: String,
+    pub radial_stock: String,
+    pub axial_stock: String,
     pub clearance: String,
     pub retract: String,
-    pub rpm: String,
-    pub feed: String,
-    pub plunge: String,
+    /// Ramp into the cut (else plunge), at this angle.
+    pub ramp: bool,
+    pub ramp_angle: String,
+    pub lead_radius: String,
+    pub side: usize,
+    pub cycle: usize,
+    pub peck: String,
+    pub dwell: String,
+    pub rigid: bool,
+    pub chamfer_width: String,
+    pub tip_offset: String,
+    /// Engrave a serial number the control counts (else the text).
+    pub serial: bool,
+    pub text: String,
+    pub digits: String,
+    /// Start of the text (lower left of the first letter on its baseline), WCS X and Y.
+    pub start_x: String,
+    pub start_y: String,
+    /// The face's Z, where no face is picked.
+    pub engrave_top: String,
+    pub letter_height: String,
+    pub depth: String,
+    pub angle: String,
+    /// The R plane above the face.
+    pub engrave_clearance: String,
+    pub sharp_corners: bool,
+    /// The saved operation's passes, when editing: what the form does not show (a helical
+    /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
+    /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
+    pub saved_passes: Option<Passes>,
+    /// The warning Save gave last; a second Save with the same values keeps them.
+    pub ask_again: Option<String>,
+    /// Whether the heights were filled from the geometry once (a new form does it on its first
+    /// draw).
+    pub measured: bool,
+    /// Why the last Use Selection or OK did not go through.
+    pub note: Option<String>,
 }
 
-/// Defaults for a new operation, in the design's unit; speeds and feeds left blank, so the command
-/// takes the tool's first preset.
-pub(crate) fn new_form(app: &SolveApp, setup: &str) -> OperationForm {
-    let doc = &app.session.doc;
-    OperationForm {
-        setup: setup.to_string(),
-        editing: None,
-        name: String::new(),
-        tool: 0,
-        strategy: 0,
-        top: length_input::shown(doc, 0.0),
-        bottom: length_input::shown(doc, -1.0),
-        stepdown: length_input::shown(doc, 1.0),
-        stepover: length_input::shown(doc, 5.0),
-        clearance: length_input::shown(doc, 15.0),
-        retract: length_input::shown(doc, 5.0),
-        rpm: String::new(),
-        feed: String::new(),
-        plunge: String::new(),
-    }
-}
-
-pub(crate) fn edit_form(app: &SolveApp, program: &Value, setup: &Value, op: &Value) -> OperationForm {
-    let doc = &app.session.doc;
-    let tools = program["tools"].as_array().cloned().unwrap_or_default();
-    let kind = &op["kind"];
-    let strategy = STRATEGIES.iter().position(|(s, _)| kind["strategy"] == *s).unwrap_or(0);
-    let p = &kind["passes"];
-    let len = |v: &Value| length_input::shown(doc, number(v));
-    OperationForm {
-        setup: text(&setup["id"]).to_string(),
-        editing: Some(text(&op["id"]).to_string()),
-        name: text(&op["name"]).to_string(),
-        tool: tools.iter().position(|t| t["id"] == op["tool"]).unwrap_or(0),
-        strategy,
-        top: len(&p["top"]),
-        bottom: len(&p["bottom"]),
-        stepdown: len(&p["stepdown"]),
-        stepover: len(&p["stepover"]),
-        clearance: len(&p["clearance_height"]),
-        retract: len(&p["retract_height"]),
-        rpm: format!("{}", number(&op["spindle_rpm"])),
-        feed: len(&op["cutting_feed"]),
-        plunge: len(&op["plunge_feed"]),
+/// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
+fn stock_z(setup: &Setup) -> Option<(f64, f64)> {
+    match setup.stock {
+        Stock::Box { min, max } => Some((min[2], max[2])),
+        Stock::Cylinder { z_min, z_max, .. } => Some((z_min, z_max)),
+        Stock::Body { .. } | Stock::FromSetup { .. } => None,
     }
 }
 
-/// The parameters an operation form sends, or why it can't.
-pub fn operation_params(doc: &solidcraft_engine::doc::Document, program: &Value, f: &OperationForm) -> Result<Value, String> {
-    let tool = program["tools"].as_array().and_then(|t| t.get(f.tool)).ok_or_else(|| tr!("ui.cam.no_tools").to_string())?;
-    let mm = |v: &String| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
-    let passes = json!({
-        "top": mm(&f.top)?, "bottom": mm(&f.bottom)?, "stepdown": mm(&f.stepdown)?, "stepover": mm(&f.stepover)?,
-        "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
-        "clearance_height": mm(&f.clearance)?, "retract_height": mm(&f.retract)?, "ramp_angle": null, "lead_radius": 0.0
-    });
-    let strategy = STRATEGIES.get(f.strategy).map_or("face", |(s, _)| s);
-    let mut kind = match strategy {
-        "contour2d" => json!({"strategy": "contour2d", "edges": [], "passes": passes, "side": "outside"}),
-        "pocket2d" => json!({"strategy": "pocket2d", "faces": [], "passes": passes}),
-        "drill" => json!({"strategy": "drill", "holes": [], "cycle": {"cycle": "peck", "peck": mm(&f.stepdown)?}}),
-        _ => json!({"strategy": "face", "passes": passes}),
-    };
-    kind["kind"] = json!("three_axis");
-    let mut p = serde_json::Map::new();
-    match &f.editing {
-        Some(id) => p.insert("operation".into(), json!(id)),
-        None => p.insert("setup".into(), json!(f.setup)),
-    };
-    p.insert("tool".into(), tool["id"].clone());
-    p.insert("kind".into(), kind);
-    if !f.name.trim().is_empty() {
-        p.insert("name".into(), json!(f.name.trim()));
-    }
-    if !f.rpm.trim().is_empty() {
-        let rpm: f64 = f.rpm.trim().parse().map_err(|_| tr!("ui.cam.bad_rpm").to_string())?;
-        p.insert("spindle_rpm".into(), json!(rpm));
-    }
-    if !f.feed.trim().is_empty() {
-        p.insert("cutting_feed".into(), json!(mm(&f.feed)?));
-    }
-    if !f.plunge.trim().is_empty() {
-        p.insert("plunge_feed".into(), json!(mm(&f.plunge)?));
-    }
-    Ok(Value::Object(p))
+fn program_of(program: &Value) -> Manufacture {
+    serde_json::from_value(program.clone()).unwrap_or_default()
 }
 
-/// The operation form. False when it closes.
+/// A feed (mm/min) as the number typed in its box: per minute in the design's unit, which the
+/// row's label names, so the box holds no unit of its own (a length unit there read as a length).
+/// A unit typed into the box still counts (`15 in` is 381 mm/min).
+fn mm_per_min(doc: &Document, v: f64) -> String {
+    let shown = length_input::shown(doc, v);
+    let unit = length_input::unit(doc);
+    shown.strip_suffix(unit).map(str::trim_end).unwrap_or(&shown).to_string()
+}
+
+impl OperationForm {
+    /// A new operation in `setup`: the strategy's defaults, the first tool, heights from the stock.
+    pub(crate) fn new(doc: &Document, program: &Value, setup: &str, strategy: StrategyChoice) -> OperationForm {
+        let p = program_of(program);
+        let len = |mm: f64| length_input::shown(doc, mm);
+        let (bottom, top) = p.setup(setup).and_then(stock_z).unwrap_or((0.0, 0.0));
+        let mut form = OperationForm {
+            setup: setup.to_string(),
+            editing: None,
+            kept_kind: None,
+            work_plane: None,
+            strategy,
+            name: String::new(),
+            tool: String::new(),
+            spindle_rpm: String::new(),
+            cutting_feed: String::new(),
+            plunge_feed: String::new(),
+            coolant: 1,
+            geometry: Vec::new(),
+            top: len(top),
+            bottom: len(bottom),
+            stepdown: len(1.0),
+            stepover: len(1.0),
+            radial_stock: len(0.0),
+            axial_stock: len(0.0),
+            clearance: len(top + CLEARANCE_ABOVE),
+            retract: len(top + RETRACT_ABOVE),
+            ramp: true,
+            ramp_angle: "3 deg".into(),
+            lead_radius: len(1.0),
+            side: 0,
+            cycle: 0,
+            peck: len(1.0),
+            dwell: "0".into(),
+            rigid: true,
+            chamfer_width: len(0.5),
+            tip_offset: len(0.5),
+            serial: false,
+            text: String::new(),
+            digits: ENGRAVE_DIGITS.to_string(),
+            start_x: len(0.0),
+            start_y: len(0.0),
+            engrave_top: len(top),
+            letter_height: len(ENGRAVE_HEIGHT),
+            depth: len(ENGRAVE_DEPTH),
+            angle: "0 deg".into(),
+            engrave_clearance: len(ENGRAVE_CLEARANCE),
+            sharp_corners: true,
+            saved_passes: None,
+            ask_again: None,
+            measured: false,
+            note: None,
+        };
+        if let Some(tool) = p.tools.first() {
+            form.take_tool(doc, tool);
+        }
+        form
+    }
+
+    /// The form for the operation `op` of the program, as it is saved.
+    pub(crate) fn edit(doc: &Document, program: &Value, op: &str) -> Option<OperationForm> {
+        let p = program_of(program);
+        let setup = p.setups.iter().find(|s| s.operations.iter().any(|o| o.id == op))?;
+        let o = setup.operations.iter().find(|o| o.id == op)?;
+        let mut form = OperationForm::new(doc, program, &setup.id, StrategyChoice::Face);
+        form.editing = Some(o.id.clone());
+        form.measured = true;
+        form.name = o.name.clone();
+        form.tool = o.tool.clone();
+        form.spindle_rpm = trim_number(o.spindle_rpm);
+        form.cutting_feed = mm_per_min(doc, o.cutting_feed);
+        form.plunge_feed = mm_per_min(doc, o.plunge_feed);
+        form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
+        let strategy = match &o.kind {
+            OperationKind::ThreeAxis(s) => Some(s),
+            OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
+                form.work_plane = Some((*origin, *x_axis, *z_axis));
+                Some(strategy)
+            }
+            OperationKind::MultiAxis(_) => None,
+        };
+        match strategy.and_then(|s| StrategyChoice::of(s).map(|c| (c, s))) {
+            Some((choice, s)) => {
+                form.strategy = choice;
+                form.read_strategy(doc, s);
+            }
+            None => {
+                form.kept_kind = Some(o.kind.clone());
+                form.work_plane = None;
+            }
+        }
+        Some(form)
+    }
+
+    fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
+        let len = |mm: f64| length_input::shown(doc, mm);
+        match s {
+            Strategy::Face { passes } => self.read_passes(doc, passes),
+            Strategy::Contour2d { edges, passes, side } => {
+                self.geometry = edges.clone();
+                self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
+                self.read_passes(doc, passes);
+            }
+            Strategy::Pocket2d { faces, passes } => {
+                self.geometry = faces.clone();
+                self.read_passes(doc, passes);
+            }
+            Strategy::Slot { edges, passes } => {
+                self.geometry = edges.clone();
+                self.read_passes(doc, passes);
+            }
+            Strategy::Chamfer2d { edges, width, tip_offset } => {
+                self.geometry = edges.clone();
+                self.chamfer_width = len(*width);
+                self.tip_offset = len(*tip_offset);
+            }
+            Strategy::Drill { holes, cycle } => {
+                self.geometry = holes.clone();
+                let (index, peck, dwell, rigid) = match *cycle {
+                    DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
+                    DrillCycle::Peck { peck } => (1, Some(peck), None, None),
+                    DrillCycle::ChipBreak { peck } => (2, Some(peck), None, None),
+                    DrillCycle::Tap { rigid } => (3, None, None, Some(rigid)),
+                    DrillCycle::Bore { dwell_s } => (4, None, Some(dwell_s), None),
+                };
+                self.cycle = index;
+                if let Some(p) = peck {
+                    self.peck = len(p);
+                }
+                if let Some(d) = dwell {
+                    self.dwell = trim_number(d);
+                }
+                if let Some(r) = rigid {
+                    self.rigid = r;
+                }
+            }
+            Strategy::Engrave(e) => {
+                self.geometry = e.face.iter().cloned().collect();
+                match &e.content {
+                    EngraveContent::Text { text } => {
+                        self.serial = false;
+                        self.text = text.clone();
+                    }
+                    EngraveContent::SerialNumber { digits } => {
+                        self.serial = true;
+                        self.digits = digits.to_string();
+                    }
+                }
+                self.start_x = len(e.start[0]);
+                self.start_y = len(e.start[1]);
+                self.engrave_top = len(e.top);
+                self.letter_height = len(e.height);
+                self.depth = len(e.depth);
+                self.angle = format!("{} deg", trim_number(e.angle.to_degrees()));
+                self.engrave_clearance = len(e.clearance);
+                self.sharp_corners = e.sharp_corners;
+            }
+            _ => {}
+        }
+    }
+
+    fn read_passes(&mut self, doc: &Document, p: &Passes) {
+        let len = |mm: f64| length_input::shown(doc, mm);
+        self.saved_passes = Some(p.clone());
+        self.top = len(p.top);
+        self.bottom = len(p.bottom);
+        self.stepdown = len(p.stepdown);
+        self.stepover = len(p.stepover);
+        self.radial_stock = len(p.radial_stock_to_leave);
+        self.axial_stock = len(p.axial_stock_to_leave);
+        self.clearance = len(p.clearance_height);
+        self.retract = len(p.retract_height);
+        self.ramp = p.ramp_angle.is_some();
+        if let Some(a) = p.ramp_angle {
+            self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
+        }
+        self.lead_radius = len(p.lead_radius);
+    }
+
+    /// Choose `tool`: its id, and its first preset's speeds and feeds; the stepover and stepdown
+    /// follow its diameter (the preset's when it gives them).
+    pub(crate) fn take_tool(&mut self, doc: &Document, tool: &Tool) {
+        let len = |mm: f64| length_input::shown(doc, mm);
+        self.tool = tool.id.clone();
+        let preset = tool.presets.first();
+        if let Some(p) = preset {
+            self.spindle_rpm = trim_number(p.spindle_rpm);
+            self.cutting_feed = mm_per_min(doc, p.cutting_feed);
+            self.plunge_feed = mm_per_min(doc, p.plunge_feed);
+        }
+        self.coolant = COOLANTS.iter().position(|c| *c == tool.coolant).unwrap_or(self.coolant);
+        if self.strategy == StrategyChoice::Engrave {
+            self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
+            self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+        }
+        let d = tool.diameter;
+        if d > 0.0 {
+            let share = match self.strategy {
+                StrategyChoice::Face => 0.7,
+                _ => 0.4,
+            };
+            self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
+            self.stepdown = len(preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5));
+            self.lead_radius = len(d * 0.25);
+        }
+    }
+
+    /// Fill the heights from `measure`, the answer of `cam.geometry.measure` for the form's
+    /// geometry: the top of the part (the stock's for Face), the floor or lowest edge for the
+    /// bottom.
+    pub(crate) fn take_heights(&mut self, doc: &Document, measure: &Value) {
+        let len = |mm: f64| length_input::shown(doc, mm);
+        let z = |key: &str| measure.get(key).and_then(Value::as_f64);
+        let items = measure.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let lowest = items.iter().filter_map(|i| i.get("z_min").and_then(Value::as_f64)).reduce(f64::min);
+        if self.strategy == StrategyChoice::Engrave {
+            // The picked face's height, else the top of the part.
+            if let Some(t) = items.first().and_then(|i| i.get("z_max")).and_then(Value::as_f64).or(z("part_top")) {
+                self.engrave_top = len(t);
+            }
+            return;
+        }
+        let (top, bottom) = match self.strategy {
+            StrategyChoice::Face => (z("stock_top").or(z("part_top")), z("part_top")),
+            _ => (z("part_top"), lowest),
+        };
+        if let Some(t) = top {
+            self.top = len(t);
+            self.clearance = len(t + CLEARANCE_ABOVE);
+            self.retract = len(t + RETRACT_ABOVE);
+        }
+        if let Some(b) = bottom {
+            self.bottom = len(b);
+        }
+    }
+
+    /// The operation's kind as the program takes it, or why it cannot be made.
+    pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
+        if let Some(kept) = &self.kept_kind {
+            return serde_json::to_value(kept).map_err(|e| e.to_string());
+        }
+        let len = |text: &str, label: String| -> Result<f64, String> {
+            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
+        };
+        if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface) && self.geometry.is_empty() {
+            return Err(match self.strategy.geometry() {
+                Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
+                Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
+                _ => tr!("ui.cam_op_need_holes").to_string(),
+            });
+        }
+        let passes = || -> Result<Passes, String> {
+            let ramp_angle = if self.ramp {
+                let a = length_input::eval(doc, &self.ramp_angle, ValueKind::Angle)
+                    .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_ramp_angle"), reason = &e.to_string()))?;
+                Some(a)
+            } else {
+                None
+            };
+            let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
+            Ok(Passes {
+                top: len(&self.top, tr!("ui.cam_op_top").to_string())?,
+                bottom: len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?,
+                stepdown: len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
+                stepover: len(&self.stepover, tr!("ui.cam_op_stepover").to_string())?,
+                radial_stock_to_leave: len(&self.radial_stock, tr!("ui.cam_op_radial_stock").to_string())?,
+                axial_stock_to_leave: len(&self.axial_stock, tr!("ui.cam_op_axial_stock").to_string())?,
+                clearance_height: len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?,
+                retract_height: len(&self.retract, tr!("ui.cam_op_retract").to_string())?,
+                ramp_angle,
+                lead_radius: len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?,
+                ..base
+            })
+        };
+        let geometry = self.geometry.clone();
+        let strategy = match self.strategy {
+            StrategyChoice::Face => Strategy::Face { passes: passes()? },
+            StrategyChoice::Contour => {
+                Strategy::Contour2d { edges: geometry, passes: passes()?, side: SIDES.get(self.side).copied().unwrap_or(Side::Outside) }
+            }
+            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
+            StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
+            StrategyChoice::Chamfer => Strategy::Chamfer2d {
+                edges: geometry,
+                width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
+                tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+            },
+            StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
+            StrategyChoice::Drill => {
+                let peck = || len(&self.peck, tr!("ui.cam_op_peck").to_string());
+                let dwell = || {
+                    length_input::eval(doc, &self.dwell, ValueKind::Unitless)
+                        .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_dwell"), reason = &e.to_string()))
+                };
+                let cycle = match CYCLES.get(self.cycle).copied().unwrap_or("drill") {
+                    "peck" => DrillCycle::Peck { peck: peck()? },
+                    "chip_break" => DrillCycle::ChipBreak { peck: peck()? },
+                    "tap" => DrillCycle::Tap { rigid: self.rigid },
+                    "bore" => DrillCycle::Bore { dwell_s: dwell()? },
+                    _ => DrillCycle::Drill { dwell_s: dwell()? },
+                };
+                Strategy::Drill { holes: geometry, cycle }
+            }
+        };
+        let kind = match self.work_plane {
+            Some((origin, x_axis, z_axis)) => OperationKind::Positional { origin, x_axis, z_axis, strategy },
+            None => OperationKind::ThreeAxis(strategy),
+        };
+        serde_json::to_value(kind).map_err(|e| e.to_string())
+    }
+
+    /// The engraving the form describes. Text and digits are checked by the program as the
+    /// control's cycle would; here only that the values read.
+    fn engrave(&self, doc: &Document) -> Result<Engrave, String> {
+        let len = |text: &str, label: &str| -> Result<f64, String> {
+            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+        };
+        let content = if self.serial {
+            let digits = self
+                .digits
+                .trim()
+                .parse::<u8>()
+                .map_err(|_| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_digits"), reason = self.digits.trim()))?;
+            EngraveContent::SerialNumber { digits }
+        } else {
+            if self.text.trim().is_empty() {
+                return Err(tr!("ui.cam_op_need_text").to_string());
+            }
+            EngraveContent::Text { text: self.text.trim().to_string() }
+        };
+        let angle = length_input::eval(doc, &self.angle, ValueKind::Angle)
+            .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_angle"), reason = &e.to_string()))?;
+        Ok(Engrave {
+            content,
+            start: [len(&self.start_x, tr!("ui.cam_op_start_x"))?, len(&self.start_y, tr!("ui.cam_op_start_y"))?],
+            top: len(&self.engrave_top, tr!("ui.cam_op_face_height"))?,
+            face: self.geometry.first().cloned(),
+            height: len(&self.letter_height, tr!("ui.cam_op_letter_height"))?,
+            depth: len(&self.depth, tr!("ui.cam_op_depth"))?,
+            angle,
+            clearance: len(&self.engrave_clearance, tr!("ui.cam_op_engrave_clearance"))?,
+            sharp_corners: self.sharp_corners,
+        })
+    }
+
+    /// What Save asks about before keeping an engraving that is deep or tall (George's add-in's
+    /// limits), or `None`.
+    pub(crate) fn engrave_warning(&self, doc: &Document) -> Option<String> {
+        if self.strategy != StrategyChoice::Engrave || self.kept_kind.is_some() {
+            return None;
+        }
+        let e = self.engrave(doc).ok()?;
+        let mut why = Vec::new();
+        if e.depth > ENGRAVE_DEEP + 1e-9 {
+            why.push(tr!("ui.cam_op_engrave_deep", depth = &length_input::shown(doc, e.depth), limit = &length_input::shown(doc, ENGRAVE_DEEP)));
+        }
+        if e.height > ENGRAVE_TALL + 1e-9 {
+            why.push(tr!("ui.cam_op_engrave_tall", height = &length_input::shown(doc, e.height), limit = &length_input::shown(doc, ENGRAVE_TALL)));
+        }
+        if why.is_empty() { None } else { Some(tr!("ui.cam_op_ask_again", why = &why.join(" "))) }
+    }
+
+    /// The command and parameters OK runs: `cam.operation.create` for a new operation, else
+    /// `cam.operation.update`.
+    pub(crate) fn command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
+        if self.tool.is_empty() {
+            return Err(tr!("ui.cam_op_need_tool").to_string());
+        }
+        let kind = self.kind(doc)?;
+        if let Some(warning) = self.engrave_warning(doc)
+            && self.ask_again.as_ref() != Some(&warning)
+        {
+            return Err(warning);
+        }
+        let rpm = length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless)
+            .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
+        let feed = |text: &str, label: String| {
+            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
+        };
+        let cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
+        let plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
+        let coolant = serde_json::to_value(COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off)).map_err(|e| e.to_string())?;
+        let mut p = json!({
+            "tool": self.tool,
+            "spindle_rpm": rpm,
+            "cutting_feed": cutting,
+            "plunge_feed": plunge,
+            "coolant": coolant,
+            "kind": kind,
+        });
+        let name = self.name.trim();
+        if !name.is_empty()
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("name".into(), json!(name));
+        }
+        match &self.editing {
+            Some(op) => {
+                if let Some(o) = p.as_object_mut() {
+                    o.insert("operation".into(), json!(op));
+                }
+                Ok(("cam.operation.update", p))
+            }
+            None => {
+                if let Some(o) = p.as_object_mut() {
+                    o.insert("setup".into(), json!(self.setup));
+                }
+                Ok(("cam.operation.create", p))
+            }
+        }
+    }
+}
+
+/// Passes with nothing set, under the form's values for a new operation. Every field is named, so
+/// a field added to the model is a compile error here, never a value silently dropped.
+fn blank_passes() -> Passes {
+    Passes {
+        top: 0.0,
+        bottom: 0.0,
+        stepdown: 0.0,
+        stepover: 0.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: 0.0,
+        retract_height: 0.0,
+        ramp_angle: None,
+        lead_radius: 0.0,
+        helix_diameter: None,
+    }
+}
+
+/// A number as a person would type it: no trailing zeros, no float noise.
+fn trim_number(v: f64) -> String {
+    let text = format!("{v:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" || text.is_empty() { "0".into() } else { text.into() }
+}
+
+/// What a selection gave a geometry input: the references, and how many picked items it could
+/// not take (the wrong kind for this strategy, or with no name).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Picked {
+    pub refs: Vec<String>,
+    pub skipped: usize,
+}
+
+/// The references `selection` gives a strategy taking `want`: edges by their edge names, flat
+/// faces (pocket floors) and round faces (holes' walls) by their face names, each on its body.
+/// The face's kind comes from its exact surface.
+pub(crate) fn refs_from_selection(st: &solidcraft_engine::doc::ModelState, selection: &[Sel], want: Geometry) -> Picked {
+    use solidcraft_engine::doc::naming;
+    use solidcraft_engine::kernel::FaceSurface;
+    let mut out = Picked::default();
+    for item in selection {
+        let named = match (item, want) {
+            (Sel::Edge { body, index, .. }, Geometry::Edges) => {
+                st.body(body).and_then(|b| naming::edge_names(b).get(*index).cloned()).map(|n| format_geometry_ref(body, &n))
+            }
+            (Sel::Face { body, index, .. }, Geometry::Floors | Geometry::Holes | Geometry::Surface) => st.body(body).and_then(|b| {
+                let surface = solidcraft_engine::kernel::face_surface(&b.body, *index);
+                let fits = match want {
+                    Geometry::Floors | Geometry::Surface => matches!(surface, Some(FaceSurface::Plane { .. })),
+                    _ => matches!(surface, Some(FaceSurface::Cylinder { .. })),
+                };
+                if fits { naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)) } else { None }
+            }),
+            _ => None,
+        };
+        match named {
+            // One face gives an engraving its height: the first one picked.
+            Some(_) if want == Geometry::Surface && !out.refs.is_empty() => out.skipped += 1,
+            Some(r) if !out.refs.contains(&r) => out.refs.push(r),
+            Some(_) => {}
+            None => out.skipped += 1,
+        }
+    }
+    out
+}
+
+/// The selection items that show `refs` in the model (for Show): each named face or edge found
+/// on its body, at a point on it.
+pub(crate) fn selection_of_refs(st: &solidcraft_engine::doc::ModelState, refs: &[String]) -> Vec<Value> {
+    use solidcraft_engine::doc::naming;
+    let mut items = Vec::new();
+    for r in refs {
+        let (body, name) = parse_geometry_ref(r);
+        for b in st.bodies.iter().filter(|b| body.is_none_or(|n| b.name == n)) {
+            if let Some(index) = naming::face_names(b).iter().position(|n| n == name) {
+                if let Some(spot) = naming::face_spot(b, index) {
+                    items.push(json!({"type": "face", "body": b.name, "index": index, "point": [spot.point.x, spot.point.y, spot.point.z]}));
+                }
+            } else if let Some(index) = naming::edge_names(b).iter().position(|n| n == name) {
+                let mesh = b.mesh();
+                if let Some(points) = mesh.edges.get(index) {
+                    let p = crate::selection::polyline_mid(points);
+                    items.push(json!({"type": "edge", "body": b.name, "index": index, "point": [p.x, p.y, p.z]}));
+                }
+            }
+        }
+    }
+    items
+}
+
+/// The tool list's label for `tool`: its number, description and diameter.
+fn tool_label(doc: &Document, tool: &Tool) -> String {
+    tr!(
+        "ui.cam_op_tool_choice",
+        number = &tool.number.to_string(),
+        description = &tool.description,
+        diameter = &length_input::shown(doc, tool.diameter)
+    )
+}
+
+/// Draw the form for `form` and act on its buttons. `program` is `cam.program`'s answer. OK puts
+/// the command in `run` (`cam.operation.create` or `cam.operation.update` and its parameters) for
+/// the window to run after drawing; a value that can't be used is written to `error` instead.
+/// Returns whether the form stays open (false once Cancel closes it).
 pub(crate) fn show(
     app: &mut SolveApp,
     ui: &mut egui::Ui,
     program: &Value,
-    f: &mut OperationForm,
+    form: &mut OperationForm,
     run: &mut Option<(&'static str, Value)>,
     error: &mut Option<String>,
 ) -> bool {
-    let tools = program["tools"].as_array().cloned().unwrap_or_default();
-    ui_kit::text(
-        ui,
-        if f.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") },
-        ui_kit::Text::Heading("cam_op_form"),
-    );
-    let names: Vec<String> = STRATEGIES.iter().map(|(_, key)| solidcraft_ui_text::tr_by_id(key).to_string()).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    ui_kit::choice_row(ui, tr!("ui.cam.strategy"), "cam_strategy", &mut f.strategy, &names);
-    let tool_names: Vec<String> = tools.iter().map(|t| tool_line(app, t)).collect();
-    let tool_names: Vec<&str> = tool_names.iter().map(String::as_str).collect();
-    ui_kit::choice_row(ui, tr!("ui.cam.tool"), "cam_tool", &mut f.tool, &tool_names);
-    ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
-    ui_kit::section(ui, "sc_cam_heights", tr!("ui.cam.heights"), true, |ui| {
-        ui_kit::expr_row(ui, tr!("ui.cam.top"), &mut f.top);
-        ui_kit::expr_row(ui, tr!("ui.cam.bottom"), &mut f.bottom);
-        ui_kit::expr_row(ui, tr!("ui.cam.clearance"), &mut f.clearance);
-        ui_kit::expr_row(ui, tr!("ui.cam.retract"), &mut f.retract);
-    });
-    ui_kit::section(ui, "sc_cam_passes", tr!("ui.cam.passes"), true, |ui| {
-        ui_kit::expr_row(ui, tr!("ui.cam.stepdown"), &mut f.stepdown);
-        ui_kit::expr_row(ui, tr!("ui.cam.stepover"), &mut f.stepover);
-    });
-    ui_kit::section(ui, "sc_cam_feeds", tr!("ui.cam.feeds"), true, |ui| {
-        ui_kit::text(ui, tr!("ui.cam.feeds_note"), ui_kit::Text::Note("cam_feeds_note"));
-        ui_kit::text_row(ui, tr!("ui.cam.rpm"), &mut f.rpm, tr!("ui.cam.from_preset"));
-        ui_kit::text_row(ui, tr!("ui.cam.feed"), &mut f.feed, tr!("ui.cam.from_preset"));
-        ui_kit::text_row(ui, tr!("ui.cam.plunge"), &mut f.plunge, tr!("ui.cam.from_preset"));
-    });
-    if STRATEGIES.get(f.strategy).is_some_and(|(s, _)| *s != "face") {
-        ui_kit::text(ui, tr!("ui.cam.geometry_coming"), ui_kit::Text::Note("cam_geometry_coming"));
+    if !form.measured {
+        form.measured = true;
+        measure(app, form);
     }
-    form_buttons(
-        ui,
-        || {
-            let id = if f.editing.is_some() { "cam.operation.update" } else { "cam.operation.create" };
-            operation_params(&app.session.doc, program, f).map(|p| (id, p))
-        },
-        run,
-        error,
-    )
+    let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
+    ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_op_form"));
+    let press = draw(app, ui, program, form);
+    let open = {
+        let doc = &app.session.doc;
+        let f = &*form;
+        let open = crate::manufacture_window::form_buttons(ui, || f.command(doc), run, error);
+        // A deep or tall engraving: the same Save again keeps it.
+        let warning = f.engrave_warning(doc);
+        if warning.is_some() && *error == warning {
+            form.ask_again = warning;
+        }
+        open
+    };
+    match press {
+        Press::None => {}
+        Press::UseSelection => use_selection(app, form),
+        Press::Clear => form.geometry.clear(),
+        Press::Show => {
+            if let Ok(st) = app.session.world_state() {
+                let items = selection_of_refs(&st, &form.geometry);
+                if let Err(e) = app.run("select.set", json!({"items": items})) {
+                    *error = Some(e);
+                }
+            }
+        }
+        Press::Tool(id) => {
+            if let Some(tool) = program_of(program).tool(&id) {
+                form.take_tool(&app.session.doc, tool);
+            }
+        }
+        Press::Strategy(choice) => {
+            if choice != form.strategy {
+                form.strategy = choice;
+                form.geometry.clear();
+                form.note = None;
+                if let Some(tool) = program_of(program).tool(&form.tool).cloned() {
+                    form.take_tool(&app.session.doc, &tool);
+                }
+                measure(app, form);
+            }
+        }
+    }
+    open
+}
+
+/// Take the shared selection into the form's geometry, then its heights from the geometry.
+pub(crate) fn use_selection(app: &mut SolveApp, form: &mut OperationForm) {
+    let Ok(st) = app.session.world_state() else { return };
+    let picked = refs_from_selection(&st, &app.session.selection, form.strategy.geometry());
+    form.note = match (picked.refs.is_empty(), picked.skipped) {
+        (true, _) => Some(match form.strategy.geometry() {
+            Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
+            Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
+            Geometry::Surface => tr!("ui.cam_op_need_face").to_string(),
+            _ => tr!("ui.cam_op_need_holes").to_string(),
+        }),
+        (false, 0) => None,
+        (false, n) => Some(tr!("ui.cam_op_skipped", count = &n.to_string())),
+    };
+    if !picked.refs.is_empty() {
+        form.geometry = picked.refs;
+        measure(app, form);
+    }
+}
+
+/// Fill the heights from the exact geometry (`cam.geometry.measure`). Where that command is not
+/// there or refuses, the heights stay as they are for the person to type.
+pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
+    let wants = form.strategy.has_passes() || form.strategy == StrategyChoice::Engrave;
+    if !wants || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
+        return;
+    }
+    if let Ok(answer) = app.run("cam.geometry.measure", json!({"setup": form.setup, "refs": form.geometry})) {
+        form.take_heights(&app.session.doc, &answer);
+    }
+}
+
+enum Press {
+    None,
+    UseSelection,
+    Clear,
+    Show,
+    Tool(String),
+    Strategy(StrategyChoice),
+}
+
+fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut OperationForm) -> Press {
+    let doc = &app.session.doc;
+    let p = program_of(program);
+    let mut press = Press::None;
+
+    ui_kit::text_row(ui, tr!("ui.cam_op_name"), &mut form.name, tr!("ui.cam_op_name_hint"));
+    if form.kept_kind.is_none() {
+        let labels: Vec<&str> = StrategyChoice::ALL.iter().map(|s| s.label()).collect();
+        let refs = labels.clone();
+        let mut index = StrategyChoice::ALL.iter().position(|s| *s == form.strategy).unwrap_or(0);
+        let before = index;
+        ui_kit::choice_row(ui, tr!("ui.cam_op_strategy"), "cam_op_strategy", &mut index, &refs);
+        if index != before
+            && let Some(choice) = StrategyChoice::ALL.get(index)
+        {
+            press = Press::Strategy(*choice);
+        }
+    } else {
+        ui_kit::status_line(ui, tr!("ui.cam_op_no_form"), ui_kit::StatusTone::Dim);
+    }
+
+    // Tool.
+    let labels: Vec<String> = p.tools.iter().map(|t| tool_label(doc, t)).collect();
+    if labels.is_empty() {
+        ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
+    } else {
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut index = p.tools.iter().position(|t| t.id == form.tool).unwrap_or(usize::MAX);
+        let before = index;
+        if index == usize::MAX {
+            index = 0;
+        }
+        ui_kit::choice_row(ui, tr!("ui.cam_op_tool"), "cam_op_tool", &mut index, &refs);
+        if (index != before || form.tool.is_empty())
+            && let Some(t) = p.tools.get(index)
+        {
+            press = Press::Tool(t.id.clone());
+        }
+    }
+    let unit = length_input::unit(doc).to_string();
+    ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm);
+    ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed);
+    ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed);
+    let coolants = [
+        tr!("ui.cam_op_coolant_off").to_string(),
+        tr!("ui.cam_op_coolant_flood").to_string(),
+        tr!("ui.cam_op_coolant_mist").to_string(),
+        tr!("ui.cam_op_coolant_through").to_string(),
+        tr!("ui.cam_op_coolant_air").to_string(),
+    ];
+    let refs: Vec<&str> = coolants.iter().map(String::as_str).collect();
+    ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &refs);
+
+    if form.kept_kind.is_some() {
+        return press;
+    }
+
+    // Geometry.
+    let geometry = form.strategy.geometry();
+    if geometry != Geometry::None {
+        let count = form.geometry.len().to_string();
+        let what = match geometry {
+            Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),
+            Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
+            Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
+            Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
+            _ => tr!("ui.cam_op_holes_picked", count = &count),
+        };
+        ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what);
+        if ui_kit::action_row(ui, "cam_op_use_selection", tr!("ui.cam_op_use_selection")) {
+            press = Press::UseSelection;
+        }
+        if !form.geometry.is_empty() {
+            if ui_kit::action_row(ui, "cam_op_show", tr!("ui.cam_op_show")) {
+                press = Press::Show;
+            }
+            if ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
+                press = Press::Clear;
+            }
+        }
+        if let Some(note) = &form.note {
+            ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
+        }
+    }
+
+    match form.strategy {
+        StrategyChoice::Contour => {
+            let sides = [tr!("ui.cam_op_side_outside").to_string(), tr!("ui.cam_op_side_inside").to_string(), tr!("ui.cam_op_side_on").to_string()];
+            let refs: Vec<&str> = sides.iter().map(String::as_str).collect();
+            ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &refs);
+        }
+        StrategyChoice::Chamfer => {
+            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width);
+            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset);
+        }
+        StrategyChoice::Drill => {
+            let cycles = [
+                tr!("ui.cam_op_cycle_drill").to_string(),
+                tr!("ui.cam_op_cycle_peck").to_string(),
+                tr!("ui.cam_op_cycle_chip_break").to_string(),
+                tr!("ui.cam_op_cycle_tap").to_string(),
+                tr!("ui.cam_op_cycle_bore").to_string(),
+            ];
+            let refs: Vec<&str> = cycles.iter().map(String::as_str).collect();
+            ui_kit::choice_row(ui, tr!("ui.cam_op_cycle"), "cam_op_cycle", &mut form.cycle, &refs);
+            match CYCLES.get(form.cycle).copied() {
+                Some("peck" | "chip_break") => {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck);
+                }
+                Some("tap") => {
+                    ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid);
+                }
+                _ => {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell);
+                }
+            }
+        }
+        StrategyChoice::Engrave => draw_engrave(app, ui, form),
+        _ => {}
+    }
+
+    if form.strategy.has_passes() {
+        ui_kit::status_line(ui, tr!("ui.cam_op_heights_note"), ui_kit::StatusTone::Dim);
+        ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance);
+        ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract);
+        ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top);
+        ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom);
+        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown);
+        if form.strategy != StrategyChoice::Slot {
+            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover);
+        }
+        ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock);
+        ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock);
+        ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp);
+        if form.ramp {
+            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle);
+        }
+        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius);
+    }
+    press
 }
 
 #[cfg(test)]
 #[path = "manufacture_operation_form_tests.rs"]
 mod tests;
+
+/// The engraving's rows: what to cut, where, and how big and deep.
+fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let what = [tr!("ui.cam_op_engrave_text"), tr!("ui.cam_op_engrave_serial")];
+    let mut index = usize::from(form.serial);
+    ui_kit::choice_row(ui, tr!("ui.cam_op_engrave_what"), "cam_op_engrave_what", &mut index, &what);
+    form.serial = index == 1;
+    if form.serial {
+        ui_kit::text_row(ui, tr!("ui.cam_op_digits"), &mut form.digits, "");
+    } else {
+        ui_kit::text_row(ui, tr!("ui.cam_op_engrave_text"), &mut form.text, tr!("ui.cam_op_engrave_text_hint"));
+    }
+    ui_kit::expr_row(ui, tr!("ui.cam_op_start_x"), &mut form.start_x);
+    ui_kit::expr_row(ui, tr!("ui.cam_op_start_y"), &mut form.start_y);
+    if form.geometry.is_empty() {
+        ui_kit::expr_row(ui, tr!("ui.cam_op_face_height"), &mut form.engrave_top);
+    } else {
+        ui_kit::value_row(ui, tr!("ui.cam_op_face_height"), &form.engrave_top);
+    }
+    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_letter_height"), &mut form.letter_height);
+    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_depth"), &mut form.depth);
+    ui_kit::expr_row(ui, tr!("ui.cam_op_angle"), &mut form.angle);
+    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_engrave_clearance"), &mut form.engrave_clearance);
+    ui_kit::checkbox(ui, tr!("ui.cam_op_sharp_corners"), &mut form.sharp_corners);
+    if let Some(warning) = form.engrave_warning(&app.session.doc) {
+        ui_kit::status_line(ui, &warning, ui_kit::StatusTone::Warning);
+    }
+}
