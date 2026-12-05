@@ -24,10 +24,15 @@ pub const DEFAULT_RETRACT_ABOVE: f64 = 2.5;
 /// The moves for `holes` with `cycle`: rapid at the absolute `clearance` Z (above everything the
 /// tool passes over, the stock top included; never below the highest hole's R plane) to each
 /// hole, then one [`MoveKind::Cycle`] whose `to` is the hole's top, `depth` the depth below it
-/// and `retract` the absolute Z of the R plane (`retract_above` the top).
-pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f64) -> Result<Vec<Move>, ToolpathError> {
+/// and `retract` the absolute Z of the R plane (`retract_above` the top), fed at `feed` (mm/min,
+/// the operation's plunge feed: the cycle's feed into the hole; a post makes a tap's feed from
+/// its pitch).
+pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f64, feed: f64) -> Result<Vec<Move>, ToolpathError> {
     if holes.is_empty() {
         return Err(ToolpathError::NoGeometry);
+    }
+    if !(feed.is_finite() && feed > 0.0) {
+        return Err(ToolpathError::Parameter { name: "drilling feed", value: feed });
     }
     if !(retract_above.is_finite() && retract_above > 0.0) {
         return Err(ToolpathError::Parameter { name: "retract height above the hole", value: retract_above });
@@ -52,12 +57,7 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
     let mut moves = Vec::with_capacity(holes.len() * 2 + 1);
     for h in nearest_order(holes) {
         moves.push(Move { kind: MoveKind::Rapid, to: [h.at.x, h.at.y, clearance], axis, feed: 0.0 });
-        moves.push(Move {
-            kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.top + retract_above },
-            to: [h.at.x, h.at.y, h.top],
-            axis,
-            feed: 0.0,
-        });
+        moves.push(Move { kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.top + retract_above }, to: [h.at.x, h.at.y, h.top], axis, feed });
     }
     Ok(moves)
 }

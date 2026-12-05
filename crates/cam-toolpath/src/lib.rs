@@ -176,7 +176,7 @@ pub fn generate_until<K: Regions>(
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock)?;
-            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE)?
+            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
         Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         Strategy::Chamfer2d { width, tip_offset, .. } => {
