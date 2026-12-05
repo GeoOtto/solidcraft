@@ -6277,6 +6277,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-sim"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcraft-cli"
 version = "0.56.0"
 dependencies = [

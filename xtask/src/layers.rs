@@ -47,6 +47,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("kernel-services", Class::Layer(0)),
     // the kernel interface: the trait a kernel's adapter implements (docs/design/kernel-layer.md); solidcore-record only
     ("kernel-api", Class::Layer(0)),
+    // CAM: the shared data model every CAM crate talks through (serde only; cam-plan/INTERFACES.md)
+    ("cam-model", Class::Layer(0)),
     // a tiny kernel of its own built against kernel-api alone, proving an adapter outside the tree can hold bodies (PROBE_CRATES); tests only
     ("kernel-probe", Class::Testkit),
     // the derive macros (proc-macro, no workspace dependencies)
@@ -67,6 +69,8 @@ pub const TABLE: &[(&str, Class)] = &[
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
     ("feature-cam", Class::Layer(1)),
+    // CAM: stock removal, gouge, collision and travel checks, cycle time (cam-model and math only)
+    ("cam-sim", Class::Layer(1)),
     ("feature-cell-grid", Class::Layer(1)),
     ("feature-drawing", Class::Layer(1)),
     ("feature-fabrication", Class::Layer(1)),
