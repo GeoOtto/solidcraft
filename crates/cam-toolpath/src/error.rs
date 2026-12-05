@@ -25,6 +25,9 @@ pub enum ToolpathError {
     /// More depth levels, rings or rows than [`crate::MAX_LEVELS`].
     #[error("the operation would make too many passes")]
     TooManyPasses,
+    /// Stopped on request ([`crate::Stop`]).
+    #[error("stopped")]
+    Cancelled,
     /// The kernel refused a region operation.
     #[error("the kernel refused a region operation: {0}")]
     Kernel(String),

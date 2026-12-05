@@ -16,24 +16,24 @@ pub struct Hole {
     pub depth: f64,
 }
 
-/// Clearance plane above the highest hole top when the operation names none (mm).
+/// Clearance plane above the stock top when the operation names none (mm).
 pub const DEFAULT_CLEARANCE_ABOVE: f64 = 15.0;
 /// Retract (R) plane above each hole's top when the operation names none (mm).
 pub const DEFAULT_RETRACT_ABOVE: f64 = 2.5;
 
-/// The moves for `holes` with `cycle`: rapid at the clearance plane (`clearance_above` the
-/// highest top) to each hole, then one [`MoveKind::Cycle`] whose `to` is the hole's top,
-/// `depth` the depth below it and `retract` the absolute Z of the R plane
-/// (`retract_above` the top).
-pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance_above: f64, retract_above: f64) -> Result<Vec<Move>, ToolpathError> {
+/// The moves for `holes` with `cycle`: rapid at the absolute `clearance` Z (above everything the
+/// tool passes over, the stock top included; never below the highest hole's R plane) to each
+/// hole, then one [`MoveKind::Cycle`] whose `to` is the hole's top, `depth` the depth below it
+/// and `retract` the absolute Z of the R plane (`retract_above` the top).
+pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f64) -> Result<Vec<Move>, ToolpathError> {
     if holes.is_empty() {
         return Err(ToolpathError::NoGeometry);
     }
     if !(retract_above.is_finite() && retract_above > 0.0) {
         return Err(ToolpathError::Parameter { name: "retract height above the hole", value: retract_above });
     }
-    if !(clearance_above.is_finite() && clearance_above >= retract_above) {
-        return Err(ToolpathError::Parameter { name: "clearance height above the hole", value: clearance_above });
+    if !clearance.is_finite() {
+        return Err(ToolpathError::Parameter { name: "clearance height", value: clearance });
     }
     check_cycle(cycle)?;
     for h in holes {
@@ -44,7 +44,10 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance_above: f64, retract_ab
             return Err(ToolpathError::Parameter { name: "hole depth", value: h.depth });
         }
     }
-    let clearance = holes.iter().map(|h| h.top).fold(f64::NEG_INFINITY, f64::max) + clearance_above;
+    let highest_r = holes.iter().map(|h| h.top + retract_above).fold(f64::NEG_INFINITY, f64::max);
+    if clearance < highest_r {
+        return Err(ToolpathError::Parameter { name: "clearance height (below a hole's retract plane)", value: clearance });
+    }
     let axis = [0.0, 0.0, 1.0];
     let mut moves = Vec::with_capacity(holes.len() * 2 + 1);
     for h in nearest_order(holes) {

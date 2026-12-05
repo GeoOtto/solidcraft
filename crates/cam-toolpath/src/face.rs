@@ -1,5 +1,7 @@
 //! Facing: zig-zag rows across a rectangle at each depth, each row running past the stock by
 //! the tool radius plus a clearance so the cutter leaves the material fully at both ends.
+//! Zig-zag means every other row is conventional rather than climb milling, the usual trade for
+//! facing (no return rapids).
 
 use cad_values::Region2;
 use solidcraft_cam_model::{Move, Passes, Stock};
@@ -22,6 +24,19 @@ pub fn stock_outline(stock: &Stock) -> Result<Rect, ToolpathError> {
         Stock::Cylinder { center, radius, .. } => Ok(([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius])),
         Stock::Body { .. } | Stock::FromSetup { .. } => Err(ToolpathError::Unsupported("facing stock given as a body; give the face area")),
     }
+}
+
+/// The Z of the stock's top.
+pub fn stock_top(stock: &Stock) -> Result<f64, ToolpathError> {
+    let top = match stock {
+        Stock::Box { min, max } => min[2].max(max[2]),
+        Stock::Cylinder { z_min, z_max, .. } => z_min.max(*z_max),
+        Stock::Body { .. } | Stock::FromSetup { .. } => return Err(ToolpathError::Unsupported("heights from stock given as a body")),
+    };
+    if !top.is_finite() {
+        return Err(ToolpathError::Parameter { name: "stock top", value: top });
+    }
+    Ok(top)
 }
 
 /// The bounding rectangle of `regions`.

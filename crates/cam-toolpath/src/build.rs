@@ -59,7 +59,9 @@ impl Path {
     /// they differ.
     pub fn seg(&mut self, s: &Seg2, z0: f64, z1: f64, feed: f64) {
         match *s {
-            Seg2::Arc { center, sweep, .. } => {
+            Seg2::Arc { center, radius, sweep, .. }
+                if radius * sweep.abs() >= crate::MIN_ARC_CHORD && s.start().dist(s.end()) >= crate::MIN_ARC_CHORD =>
+            {
                 let e = s.end();
                 let to = [e.x, e.y, z1];
                 self.moves.push(Move {

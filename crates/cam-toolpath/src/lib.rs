@@ -37,6 +37,8 @@ pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
 pub use error::ToolpathError;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use solidcraft_cam_model::{Coolant, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
@@ -102,9 +104,44 @@ impl Cutter {
     }
 }
 
+/// A request to stop a long generation, set from another thread (the workspace's Cancel). The
+/// strategies look at it between region operations and return [`ToolpathError::Cancelled`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stop<'a>(Option<&'a AtomicBool>);
+
+impl<'a> Stop<'a> {
+    /// Never stops.
+    pub const NEVER: Stop<'static> = Stop(None);
+
+    /// Stops once `flag` is set.
+    pub fn on(flag: &'a AtomicBool) -> Stop<'a> {
+        Stop(Some(flag))
+    }
+
+    pub(crate) fn check(&self) -> Result<(), ToolpathError> {
+        match self.0 {
+            Some(f) if f.load(Ordering::Relaxed) => Err(ToolpathError::Cancelled),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// [`generate_until`] that never stops early.
+pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
+    generate_until(kernel, setup, op, tool, geometry, Stop::NEVER)
+}
+
 /// Generates the toolpath of `op` (which must be one of `setup`'s operations or use its frame)
 /// with `tool`, on `geometry`. `kernel` is any kernel's planar-region operations.
-pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
+/// Stops with [`ToolpathError::Cancelled`] once `stop` is set.
+pub fn generate_until<K: Regions>(
+    kernel: &K,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    geometry: &Geometry,
+    stop: Stop,
+) -> Result<Toolpath, ToolpathError> {
     let (strategy, work_plane) = match &op.kind {
         OperationKind::ThreeAxis(s) => (s, None),
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
@@ -117,11 +154,12 @@ pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &To
             let area = if geometry.regions.is_empty() { face::stock_outline(&setup.stock)? } else { face::regions_bounds(&geometry.regions)? };
             face::face(area, cutter, passes, &feeds)?
         }
-        Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds)?,
-        Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds)?,
+        Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
+        Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
-            let passes = drill_heights(strategy)?;
-            drill::drill(&geometry.holes, *cycle, passes.0, passes.1)?
+            // The model carries no drill heights yet: rapids between holes run above the stock.
+            let top = face::stock_top(&setup.stock)?;
+            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE)?
         }
         Strategy::Slot { .. } => return Err(ToolpathError::Unsupported("slot")),
         Strategy::Chamfer2d { .. } => return Err(ToolpathError::Unsupported("2D chamfer")),
@@ -136,12 +174,6 @@ pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &To
         }
     };
     Ok(Toolpath { operation: op.id.clone(), tool: tool.id.clone(), spindle_rpm: feeds.spindle_rpm, coolant: feeds.coolant, work_plane, moves })
-}
-
-/// The drill strategy carries no heights of its own in the model yet; the clearance and retract
-/// planes default to the hole tops plus these margins (mm).
-fn drill_heights(_strategy: &Strategy) -> Result<(f64, f64), ToolpathError> {
-    Ok((drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE))
 }
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
@@ -163,6 +195,10 @@ pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     let n = n as usize;
     Ok((1..=n).map(|i| if i == n { last } else { passes.top - span * i as f64 / n as f64 }).collect())
 }
+
+/// The shortest arc a toolpath holds (chord and length, mm): a shorter one is written as a line,
+/// since a post rounding its ends to one point would make a full circle of it.
+pub const MIN_ARC_CHORD: f64 = 0.005;
 
 /// The most depth levels, rings or rows one operation makes before it is refused.
 pub const MAX_LEVELS: usize = 10_000;

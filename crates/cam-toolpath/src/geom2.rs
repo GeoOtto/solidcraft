@@ -82,6 +82,58 @@ pub(crate) fn line_hits_seg(p: Vec2, q: Vec2, s: &Seg2) -> bool {
     }
 }
 
+/// The points where the circular arc `arc` meets segment `s` (lines and arcs; any other
+/// segment kind counts as a meeting at the arc's start, so a caller refuses it).
+pub(crate) fn arc_meets_seg(arc: &Seg2, s: &Seg2) -> Vec<Vec2> {
+    let Seg2::Arc { center: c, radius: r, start: a0, sweep: w } = *arc else {
+        return vec![arc.start()];
+    };
+    let on_arc = |q: Vec2| angle_on_arc((q - c).angle(), a0, w);
+    match *s {
+        Seg2::Line { a, b } => {
+            let d = b - a;
+            let aa = d.dot(d);
+            if aa <= TOL * TOL {
+                return Vec::new();
+            }
+            let f = a - c;
+            let bb = 2.0 * f.dot(d);
+            let cc = f.dot(f) - r * r;
+            let disc = bb * bb - 4.0 * aa * cc;
+            if disc < 0.0 {
+                return Vec::new();
+            }
+            let sq = disc.sqrt();
+            [(-bb - sq) / (2.0 * aa), (-bb + sq) / (2.0 * aa)]
+                .into_iter()
+                .filter(|t| (-1e-12..=1.0 + 1e-12).contains(t))
+                .map(|t| a + d * t)
+                .filter(|q| on_arc(*q))
+                .collect()
+        }
+        Seg2::Arc { center: c2, radius: r2, start: b0, sweep: w2 } => {
+            let dv = c2 - c;
+            let dist = dv.len();
+            if dist <= TOL {
+                // Concentric: they meet only on one circle, where they overlap.
+                if (r - r2).abs() > TOL {
+                    return Vec::new();
+                }
+                return [s.start(), s.end()].into_iter().filter(|q| on_arc(*q)).collect();
+            }
+            if dist > r + r2 + TOL || dist < (r - r2).abs() - TOL {
+                return Vec::new();
+            }
+            let along = (dist * dist + r * r - r2 * r2) / (2.0 * dist);
+            let h = (r * r - along * along).max(0.0).sqrt();
+            let u = dv * (1.0 / dist);
+            let base = c + u * along;
+            [base + u.perp() * h, base - u.perp() * h].into_iter().filter(|q| on_arc(*q) && angle_on_arc((*q - c2).angle(), b0, w2)).collect()
+        }
+        _ => vec![arc.start()],
+    }
+}
+
 /// Whether angle `a` lies on the arc from `start` sweeping `sweep` (either sign), with a little
 /// slack.
 pub(crate) fn angle_on_arc(a: f64, start: f64, sweep: f64) -> bool {

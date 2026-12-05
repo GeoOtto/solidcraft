@@ -8,7 +8,8 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
-    Cutter, Feeds, Geometry, Hole, Loop2, Region2, Seg2, ToolpathError, Vec2, contour, depth_levels, drill, face, generate, pocket,
+    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, contour, depth_levels, drill, face, generate,
+    generate_until, pocket,
 };
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -157,7 +158,7 @@ fn offsets_of_a_circle_and_an_island_are_exact() {
 fn an_arc_band_covers_its_centre_when_the_tool_is_wider_than_the_arc() {
     let arc = Seg2::Arc { center: v(0.0, 0.0), radius: 3.0, start: 0.0, sweep: PI / 2.0 };
     let pieces = segment_band(&arc, 5.0).unwrap();
-    let band = solidcraft_cam_toolpath::offset::union_all(&K, pieces).unwrap();
+    let band = solidcraft_cam_toolpath::offset::union_all(&K, pieces, Stop::NEVER).unwrap();
     let place = |p| band.iter().map(|r| K.region_place(r, p).unwrap()).find(|p| *p != RegionPlace::Outside).unwrap_or(RegionPlace::Outside);
     assert_eq!(place(v(0.0, 0.0)), RegionPlace::Inside);
     assert_eq!(place(v(-4.0, -4.0)), RegionPlace::Outside);
@@ -184,7 +185,7 @@ fn depth_levels_are_even_and_end_on_the_floor_plus_stock() {
 fn outside_contour_of_a_rectangle_is_its_perimeter_plus_one_tool_circle() {
     let r = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
     let p = passes(0.0, -10.0, 4.0, 4.0);
-    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds()).unwrap();
+    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap();
     for z in depth_levels(&p).unwrap() {
         let len = cut_length_at(&moves, z);
         assert!((len - (300.0 + TAU * 5.0)).abs() < 1e-6, "z {z}: {len}");
@@ -204,7 +205,7 @@ fn inside_contour_of_a_circle_runs_counter_clockwise_at_radius_minus_tool() {
     let r = [region(circle(v(10.0, 10.0), 20.0), vec![])];
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
     p.radial_stock_to_leave = 0.5;
-    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds()).unwrap();
+    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
     let len = cut_length_at(&moves, -5.0);
     assert!((len - TAU * 14.5).abs() < 1e-6, "{len}");
     let pts = cut_points_at(&moves, -5.0, 1.0);
@@ -219,7 +220,7 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
     let r = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
     p.lead_radius = 3.0;
-    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds()).unwrap();
+    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap();
     // Contour plus two quarter arcs of radius 3.
     let len = cut_length_at(&moves, -5.0);
     assert!((len - (300.0 + TAU * 5.0 + PI * 3.0)).abs() < 1e-6, "{len}");
@@ -232,7 +233,7 @@ fn a_ramped_contour_descends_steadily_then_cuts_the_whole_loop() {
     let r = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
     let mut p = passes(0.0, -4.0, 4.0, 4.0);
     p.ramp_angle = Some(2f64.to_radians());
-    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds()).unwrap();
+    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap();
     // The full loop is cut at the floor whatever the ramp did.
     assert!((cut_length_at(&moves, -4.0) - (300.0 + TAU * 5.0)).abs() < 1e-6);
     let mut last = f64::INFINITY;
@@ -259,7 +260,7 @@ fn a_ramped_contour_descends_steadily_then_cuts_the_whole_loop() {
 fn a_round_pocket_clears_in_rings_one_stepover_apart() {
     let r = [region(circle(v(0.0, 0.0), 20.0), vec![])];
     let p = passes(0.0, -6.0, 6.0, 4.0);
-    let moves = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds()).unwrap();
+    let moves = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
     // Rings at radius 15, 11, 7 and 3; the links between them, 4 mm each, stay down.
     let rings = TAU * (15.0 + 11.0 + 7.0 + 3.0);
     let len = cut_length_at(&moves, -6.0);
@@ -275,7 +276,7 @@ fn a_pocket_with_an_island_never_comes_closer_than_the_tool_radius() {
     let mut p = passes(0.0, -10.0, 5.0, 3.0);
     p.radial_stock_to_leave = 0.25;
     let cutter = Cutter { radius: 3.0 };
-    let moves = pocket::pocket(&K, &r, cutter, &p, &feeds()).unwrap();
+    let moves = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
     let allowed = offset_regions(&K, &r, -(3.25 - 1e-6)).unwrap();
     for z in depth_levels(&p).unwrap() {
         let pts = cut_points_at(&moves, z, 0.5);
@@ -292,7 +293,7 @@ fn a_ramped_pocket_starts_in_the_middle() {
     let r = [region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
     let mut p = passes(0.0, -3.0, 3.0, 4.0);
     p.ramp_angle = Some(3f64.to_radians());
-    let moves = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds()).unwrap();
+    let moves = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
     let first_cut = moves.iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0).unwrap();
     // The innermost ring of a 60 x 40 pocket shrunk by 5 + 4k sits near the middle.
     assert!((first_cut.to[0] - 30.0).abs() < 20.0 && (first_cut.to[1] - 20.0).abs() < 10.0, "{:?}", first_cut.to);
@@ -301,8 +302,109 @@ fn a_ramped_pocket_starts_in_the_middle() {
 #[test]
 fn a_tool_too_big_for_the_pocket_is_refused() {
     let r = [region(circle(v(0.0, 0.0), 4.0), vec![])];
-    let e = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &passes(0.0, -1.0, 1.0, 1.0), &feeds()).unwrap_err();
+    let e = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER).unwrap_err();
     assert_eq!(e, ToolpathError::ToolDoesNotFit);
+}
+
+/// Every move that goes down into material (below the floor every earlier depth level reached,
+/// `top` for the first) runs at most `angle` steep: no straight plunge.
+fn assert_no_plunge_below(moves: &[Move], top: f64, angle: f64) {
+    let mut at = [f64::NAN; 3];
+    let mut deepest = top;
+    let mut floor = top;
+    for (i, m) in moves.iter().enumerate() {
+        if let MoveKind::Section { name, .. } = &m.kind
+            && name.starts_with("depth")
+        {
+            floor = deepest;
+            continue;
+        }
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < at[2] - 1e-9 && m.to[2] < floor - 1e-9 {
+            let drop = at[2].min(floor) - m.to[2];
+            let along = (move_length(at, m).powi(2) - (at[2] - m.to[2]).powi(2)).max(0.0).sqrt();
+            assert!(along * angle.tan() >= drop * (1.0 - 1e-6), "move {i} to {:?} drops {drop} over {along}", m.to);
+        }
+        deepest = deepest.min(m.to[2]);
+        at = m.to;
+    }
+}
+
+#[test]
+fn with_a_ramp_angle_every_entry_ramps_two_pockets_and_a_dumbbell_included() {
+    let angle = 3f64.to_radians();
+    let mut p = passes(0.0, -6.0, 3.0, 4.0);
+    p.ramp_angle = Some(angle);
+    let two = [region(rect(0.0, 0.0, 30.0, 30.0), vec![]), region(rect(50.0, 0.0, 80.0, 30.0), vec![])];
+    let moves = pocket::pocket(&K, &two, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
+    assert_no_plunge_below(&moves, 0.0, angle);
+    // Each pocket is finished before the other: one crossing between them a level, no more.
+    let crossings = moves.windows(2).filter(|w| (w[0].to[0] < 40.0) != (w[1].to[0] < 40.0) && !matches!(w[1].kind, MoveKind::Section { .. })).count();
+    assert!(crossings <= 2 * 2, "{crossings}");
+    // A dumbbell: two 30 mm squares joined by a 12 mm neck, whose inner rings split in two.
+    let a = rect(0.0, 0.0, 30.0, 30.0);
+    let neck = rect(29.0, 9.0, 61.0, 21.0);
+    let b = rect(60.0, 0.0, 90.0, 30.0);
+    let mut joined = K.region_boolean(&[region(a, vec![])], &[region(neck, vec![])], solidcraft_kernel_api::BoolOp::Union, 1e-6).unwrap();
+    joined = K.region_boolean(&joined, &[region(b, vec![])], solidcraft_kernel_api::BoolOp::Union, 1e-6).unwrap();
+    let moves = pocket::pocket(&K, &joined, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
+    assert_no_plunge_below(&moves, 0.0, angle);
+    // A 90 degree ramp is a plunge, and still no degenerate arc (below).
+    p.ramp_angle = Some(std::f64::consts::FRAC_PI_2);
+    let round = [region(circle(v(0.0, 0.0), 20.0), vec![])];
+    assert_no_tiny_arcs(&pocket::pocket(&K, &round, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap());
+}
+
+/// No arc shorter than a post can tell from a full circle.
+fn assert_no_tiny_arcs(moves: &[Move]) {
+    let mut at = [f64::NAN; 3];
+    for m in moves {
+        if let MoveKind::Arc { .. } = m.kind {
+            let chord = ((m.to[0] - at[0]).powi(2) + (m.to[1] - at[1]).powi(2)).sqrt();
+            assert!(chord >= MIN_ARC_CHORD, "arc from {at:?} to {:?}", m.to);
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+}
+
+#[test]
+fn no_toolpath_holds_an_arc_a_post_would_round_to_a_full_circle() {
+    for deg in [1.0, 3.0, 10.0, 45.0, 89.9, 90.0] {
+        let mut p = passes(0.0, -3.0, 3.0, 4.0);
+        p.ramp_angle = Some(f64::to_radians(deg));
+        for r in [[region(circle(v(0.0, 0.0), 20.0), vec![])], [region(rect(0.0, 0.0, 40.0, 30.0), vec![circle(v(20.0, 15.0), 4.0)])]] {
+            assert_no_tiny_arcs(&pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap());
+            assert_no_tiny_arcs(&contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap());
+        }
+    }
+}
+
+#[test]
+fn the_pocket_floor_is_cleared_at_every_accepted_stepover() {
+    // A 40 mm square, tool radius 5: every floor point a round tool can reach (the wall ring's
+    // region grown by 5) is within 5 of a cut, at stepovers below r, between r and r*sqrt2,
+    // and above r*sqrt2 (where ring corners and the middle used to stay uncut).
+    let r = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let reach = offset_regions(&K, &offset_regions(&K, &r, -5.0).unwrap(), 5.0).unwrap();
+    for s in [3.0, 5.0, 7.0, 9.0, 10.0] {
+        let p = passes(0.0, -2.0, 2.0, s);
+        let moves = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
+        let cuts = cut_points_at(&moves, -2.0, 0.1);
+        let mut left = Vec::new();
+        for i in 0..=80 {
+            for j in 0..=80 {
+                let q = v(i as f64 * 0.5, j as f64 * 0.5);
+                if !reach.iter().any(|a| K.region_place(a, q).unwrap() == RegionPlace::Inside) {
+                    continue;
+                }
+                if !cuts.iter().any(|c| c.dist(q) <= 5.0 + 0.01) {
+                    left.push(q);
+                }
+            }
+        }
+        assert!(left.is_empty(), "stepover {s}: {} points uncut, first {:?}", left.len(), left.first());
+    }
 }
 
 // ---- face ----------------------------------------------------------------------------------
@@ -335,6 +437,34 @@ fn holes_are_drilled_nearest_first_with_one_cycle_each() {
     assert!(moves.iter().filter(|m| m.kind == MoveKind::Rapid).all(|m| m.to[2] == 15.0));
 }
 
+#[test]
+fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
+    // Holes at the floors of two 30 mm deep pockets, stock top at 0: the rapid between them
+    // must pass above the wall between the pockets.
+    let geo = Geometry {
+        regions: vec![],
+        holes: vec![Hole { at: v(10.0, 10.0), top: -30.0, depth: 5.0 }, Hole { at: v(70.0, 10.0), top: -30.0, depth: 5.0 }],
+    };
+    let mut s = setup();
+    s.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0] };
+    let tp = generate(&K, &s, &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } }), &tool(), &geo).unwrap();
+    for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
+        assert!(m.to[2] >= 0.0 + drill::DEFAULT_CLEARANCE_ABOVE - 1e-9, "{:?}", m.to);
+    }
+    // A clearance below a hole's R plane is refused.
+    assert!(drill::drill(&geo.holes, DrillCycle::Drill { dwell_s: 0.0 }, -29.0, 2.5).is_err());
+}
+
+#[test]
+fn a_stop_request_ends_generation() {
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![] };
+    let e =
+        generate_until(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 0.5) }), &tool(), &geo, Stop::on(&flag))
+            .unwrap_err();
+    assert_eq!(e, ToolpathError::Cancelled);
+}
+
 // ---- hostile input -------------------------------------------------------------------------
 
 #[test]
@@ -353,16 +483,16 @@ fn hostile_params_never_panic() {
                 4 => p.ramp_angle = Some(x),
                 _ => p.lead_radius = x,
             }
-            let _ = pocket::pocket(&K, &r, c, &p, &feeds());
-            let _ = contour::contour(&K, &r, c, Side::Outside, &p, &feeds());
+            let _ = pocket::pocket(&K, &r, c, &p, &feeds(), Stop::NEVER);
+            let _ = contour::contour(&K, &r, c, Side::Outside, &p, &feeds(), Stop::NEVER);
             let _ = face::face(([0.0, 0.0], [10.0, 10.0]), c, &p, &feeds());
         }
-        let _ = pocket::pocket(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), &feeds());
+        let _ = pocket::pocket(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER);
         let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x }], DrillCycle::Peck { peck: x }, x, x);
     }
     let free =
         [Region2 { outer: Loop2 { segs: vec![Seg2::Cubic { p0: v(0.0, 0.0), p1: v(1.0, 1.0), p2: v(2.0, 1.0), p3: v(0.0, 0.0) }] }, holes: vec![] }];
-    assert_eq!(pocket::pocket(&K, &free, c, &passes(0.0, -1.0, 1.0, 1.0), &feeds()).unwrap_err(), ToolpathError::FreeForm);
+    assert_eq!(pocket::pocket(&K, &free, c, &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER).unwrap_err(), ToolpathError::FreeForm);
     assert!(matches!(depth_levels(&passes(0.0, -1e9, 1e-9, 1.0)), Err(ToolpathError::TooManyPasses)));
 }
 

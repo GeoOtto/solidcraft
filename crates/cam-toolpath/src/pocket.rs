@@ -5,79 +5,146 @@
 
 use cad_values::{Loop2, Region2, Vec2};
 use solidcraft_cam_model::{Move, Passes};
+use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
-use crate::offset::offset_regions;
-use crate::{Cutter, Feeds, MAX_LEVELS, ToolpathError, check_passes, depth_levels};
+use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
+use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 
 /// Pocket moves clearing `regions` (pocket floors, islands as holes), climb milling.
-pub fn pocket<K: Regions>(kernel: &K, regions: &[Region2], cutter: Cutter, passes: &Passes, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
+///
+/// Each separate part of the tool-centre region (two pockets, or a pocket an island splits) is
+/// cleared on its own, innermost ring first, before the next. Every descent into material goes
+/// down the ramp when `passes.ramp_angle` is set, the first one and any after a retract alike;
+/// without a ramp angle it plunges. Links between rings stay down when the straight link stays
+/// inside the tool-centre region; such a link cuts up to one stepover of uncut material at full
+/// depth (2D adaptive is the strategy that keeps the engagement constant).
+pub fn pocket<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
         return Err(ToolpathError::NoGeometry);
     }
-    let rings = rings(kernel, regions, cutter, passes)?;
-    let Some(allowed) = rings.first().map(|r| r.1.clone()) else {
+    let plan = rings(kernel, regions, cutter, passes, stop)?;
+    let Some(allowed) = plan.rings.first().map(|r| r.1.clone()) else {
         return Err(ToolpathError::ToolDoesNotFit);
     };
-    let order = cutting_order(&rings);
+    let order = cutting_order(kernel, &plan.rings)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
-        path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
-        for (n, lp) in order.iter().enumerate() {
-            let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
-            let start = here.map(|p| nearest_start(lp, p)).unwrap_or(0);
-            let segs = split_full_circles(restart_loop(lp, start, 0.0));
-            let Some(p) = segs.first().map(|s| s.start()) else { continue };
-            // The level the tool is at when it links: the floor just cut, or the one above.
-            let link_z = if n == 0 { z_above } else { z };
-            let stay = match (here, path.pos()) {
-                (Some(h), Some(pos)) if (pos[2] - link_z).abs() <= TOL => link_inside(kernel, &allowed, h, p)?,
-                _ => false,
-            };
-            if stay {
-                path.line(v3(p, link_z), feeds.cutting);
-            } else {
-                path.retract_and_enter(p, link_z, passes.retract_height, passes.clearance_height);
-            }
-            if n == 0 {
+        let note = match plan.stepover_used {
+            s if s < passes.stepover => format!(" (stepover {s:.3} mm, so no floor is left)"),
+            _ => String::new(),
+        };
+        path.section(&format!("depth {}{note}", i + 1), i + 1 == levels.len());
+        for part in &order {
+            for (n, lp) in part.iter().enumerate() {
+                stop.check()?;
+                let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
+                let start = here.map(|p| nearest_start(lp, p)).unwrap_or(0);
+                let segs = split_full_circles(restart_loop(lp, start, 0.0));
+                let Some(p) = segs.first().map(|s| s.start()) else { continue };
+                let at = path.pos().map(|q| q[2]);
+                // At this level already (a ring after the first of a part): stay down if the
+                // link stays inside the tool-centre region.
+                if n > 0
+                    && let (Some(h), Some(zq)) = (here, at)
+                    && (zq - z).abs() <= TOL
+                    && link_inside(kernel, &allowed, h, p)?
+                {
+                    path.line(v3(p, z), feeds.cutting);
+                    path.segs_at(&segs, z);
+                    continue;
+                }
+                // Otherwise come to the loop's start on the floor above (already cleared there),
+                // then down into the material.
+                let linked = match (here, at) {
+                    (Some(h), Some(zq)) if (zq - z_above).abs() <= TOL => link_inside(kernel, &allowed, h, p)?,
+                    _ => false,
+                };
+                if linked {
+                    path.line(v3(p, z_above), feeds.cutting);
+                } else {
+                    path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
+                }
                 match passes.ramp_angle {
                     Some(angle) => {
                         let rest = path.ramp_on_loop(&segs, z_above, z, angle);
                         path.segs_at(&rest, z);
-                        continue;
                     }
-                    None => path.line(v3(p, z), feeds.plunge),
+                    None => {
+                        path.line(v3(p, z), feeds.plunge);
+                        path.segs_at(&segs, z);
+                    }
                 }
             }
-            path.segs_at(&segs, z);
         }
         z_above = z;
     }
     Ok(path.finish(passes.clearance_height))
 }
 
-/// The clearing rings: `(offset distance, regions)` from the wall ring inward, every one
-/// non-empty. Errors when the tool does not fit at all.
-pub fn rings<K: Regions>(kernel: &K, regions: &[Region2], cutter: Cutter, passes: &Passes) -> Result<Vec<(f64, Vec<Region2>)>, ToolpathError> {
+/// The clearing rings of a pocket and the stepover they are spaced at.
+pub struct Rings {
+    /// `(offset distance, regions)` from the wall ring inward, every one non-empty.
+    pub rings: Vec<(f64, Vec<Region2>)>,
+    /// The stepover used: the one asked for, or the tool radius when that left floor uncut.
+    pub stepover_used: f64,
+}
+
+/// The clearing rings of `regions` for `cutter`.
+///
+/// Rings one stepover `s` apart clear the whole floor when `s` is at most the tool radius `r`:
+/// a point between two rings is within `s` of the outer one (it is not in the next erosion), and
+/// a point inside the innermost ring is within `s` of it (the next erosion is empty). Above `r`
+/// sharp ring corners and a wide middle can leave floor uncut, so for `s > r` the rings' cover
+/// is checked exactly (the floor the tool reaches minus the radius-`r` bands round every ring)
+/// and, when anything is left, the rings are made again at `s = r`.
+pub fn rings<K: Regions>(kernel: &K, regions: &[Region2], cutter: Cutter, passes: &Passes, stop: Stop) -> Result<Rings, ToolpathError> {
     let s = passes.stepover;
     if !(s.is_finite() && s > 0.0 && s <= 2.0 * cutter.radius) {
         return Err(ToolpathError::Parameter { name: "stepover", value: s });
     }
-    let first = cutter.radius + passes.radial_stock_to_leave;
-    if first <= 0.0 {
+    if cutter.radius + passes.radial_stock_to_leave <= 0.0 {
         return Err(ToolpathError::Parameter { name: "radial stock to leave", value: passes.radial_stock_to_leave });
     }
+    let rings = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, s, stop)?;
+    if s <= cutter.radius || leftover(kernel, &rings, cutter.radius, stop)? <= LEFTOVER_AREA {
+        return Ok(Rings { rings, stepover_used: s });
+    }
+    let rings = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, cutter.radius, stop)?;
+    Ok(Rings { rings, stepover_used: cutter.radius })
+}
+
+/// Uncut floor below this area (mm²) is rounding at coincident boundaries, not floor.
+const LEFTOVER_AREA: f64 = 1e-4;
+
+fn rings_at<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    stock: f64,
+    s: f64,
+    stop: Stop,
+) -> Result<Vec<(f64, Vec<Region2>)>, ToolpathError> {
+    let first = cutter.radius + stock;
     let mut out = Vec::new();
     for k in 0..MAX_LEVELS {
+        stop.check()?;
         let d = first + s * k as f64;
-        let shrunk = offset_regions(kernel, regions, -d)?;
+        let shrunk = offset_regions_until(kernel, regions, -d, stop)?;
         if shrunk.is_empty() {
             if out.is_empty() {
                 return Err(ToolpathError::ToolDoesNotFit);
@@ -89,9 +156,50 @@ pub fn rings<K: Regions>(kernel: &K, regions: &[Region2], cutter: Cutter, passes
     Err(ToolpathError::TooManyPasses)
 }
 
-/// Every ring's loops, innermost ring first; in a ring, each region's outer loop then its holes.
-fn cutting_order(rings: &[(f64, Vec<Region2>)]) -> Vec<Loop2> {
-    rings.iter().rev().flat_map(|(_, regions)| regions.iter().flat_map(|r| r.loops().cloned())).collect()
+/// The area of the floor the tool can reach (the wall ring's region grown by `r`) that no ring
+/// passes within `r` of.
+pub fn leftover<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)], r: f64, stop: Stop) -> Result<f64, ToolpathError> {
+    let Some(wall) = rings.first() else { return Ok(0.0) };
+    let reach = offset_regions_until(kernel, &wall.1, r, stop)?;
+    let mut covered = Vec::new();
+    for (_, ring) in rings {
+        let band = boundary_band(kernel, ring, r, stop)?;
+        stop.check()?;
+        covered = if covered.is_empty() {
+            band
+        } else {
+            kernel.region_boolean(&covered, &band, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+        };
+    }
+    let left = kernel.region_boolean(&reach, &covered, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    Ok(left.iter().map(|r| r.area()).sum())
+}
+
+/// The loops to cut, part by part: each part of the wall ring's region with every ring inside
+/// it, innermost ring first; in a ring, each region's outer loop then its holes.
+fn cutting_order<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)]) -> Result<Vec<Vec<Loop2>>, ToolpathError> {
+    let Some((_, parts)) = rings.first() else { return Ok(Vec::new()) };
+    let mut order: Vec<Vec<Loop2>> = vec![Vec::new(); parts.len()];
+    for (k, (_, regions)) in rings.iter().enumerate().rev() {
+        for (j, region) in regions.iter().enumerate() {
+            let part = if k == 0 { j } else { part_of(kernel, parts, region)? };
+            if let Some(list) = order.get_mut(part) {
+                list.extend(region.loops().cloned());
+            }
+        }
+    }
+    Ok(order)
+}
+
+/// Which of `parts` holds `region` (an inner ring: every point of it is inside one part).
+fn part_of<K: Regions>(kernel: &K, parts: &[Region2], region: &Region2) -> Result<usize, ToolpathError> {
+    let Some(q) = region.outer.segs.first().map(|s| s.start()) else { return Ok(0) };
+    for (j, part) in parts.iter().enumerate() {
+        if kernel.region_place(part, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            return Ok(j);
+        }
+    }
+    Ok(0)
 }
 
 /// Whether the straight move `a`-`b` stays inside the tool-centre region `allowed` (so the tool

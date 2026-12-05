@@ -17,8 +17,8 @@ use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
-use crate::ToolpathError;
 use crate::geom2::{TOL, check_regions};
+use crate::{Stop, ToolpathError};
 
 /// Gap (mm) the kernel closes between a loop's segment ends.
 pub const BOOLEAN_TOLERANCE: f64 = 1e-6;
@@ -27,6 +27,11 @@ pub const BOOLEAN_TOLERANCE: f64 = 1e-6;
 /// Lines and arcs only ([`ToolpathError::FreeForm`] otherwise). A shrink can split a region
 /// into several, or leave none.
 pub fn offset_regions<K: Regions>(kernel: &K, regions: &[Region2], distance: f64) -> Result<Vec<Region2>, ToolpathError> {
+    offset_regions_until(kernel, regions, distance, Stop::NEVER)
+}
+
+/// [`offset_regions`], stopping with [`ToolpathError::Cancelled`] once `stop` is set.
+pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distance: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
     if !distance.is_finite() {
         return Err(ToolpathError::Parameter { name: "offset distance", value: distance });
     }
@@ -34,7 +39,7 @@ pub fn offset_regions<K: Regions>(kernel: &K, regions: &[Region2], distance: f64
     if distance.abs() <= TOL || regions.is_empty() {
         return Ok(regions.to_vec());
     }
-    let band = boundary_band(kernel, regions, distance.abs())?;
+    let band = boundary_band(kernel, regions, distance.abs(), stop)?;
     if band.is_empty() {
         return Ok(regions.to_vec());
     }
@@ -43,7 +48,7 @@ pub fn offset_regions<K: Regions>(kernel: &K, regions: &[Region2], distance: f64
 }
 
 /// The union of the radius-`r` bands round every boundary segment of `regions`.
-pub fn boundary_band<K: Regions>(kernel: &K, regions: &[Region2], r: f64) -> Result<Vec<Region2>, ToolpathError> {
+pub fn boundary_band<K: Regions>(kernel: &K, regions: &[Region2], r: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
     let mut pieces = Vec::new();
     for region in regions {
         for lp in region.loops() {
@@ -52,16 +57,17 @@ pub fn boundary_band<K: Regions>(kernel: &K, regions: &[Region2], r: f64) -> Res
             }
         }
     }
-    union_all(kernel, pieces)
+    union_all(kernel, pieces, stop)
 }
 
 /// The union of `pieces`, merged pairwise so no boolean grows much larger than the others.
-pub fn union_all<K: Regions>(kernel: &K, pieces: Vec<Region2>) -> Result<Vec<Region2>, ToolpathError> {
+pub fn union_all<K: Regions>(kernel: &K, pieces: Vec<Region2>, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
     let mut sets: Vec<Vec<Region2>> = pieces.into_iter().map(|r| vec![r]).collect();
     while sets.len() > 1 {
         let mut next = Vec::with_capacity(sets.len().div_ceil(2));
         let mut it = sets.into_iter();
         while let Some(a) = it.next() {
+            stop.check()?;
             match it.next() {
                 Some(b) => next.push(kernel.region_boolean(&a, &b, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?),
                 None => next.push(a),
