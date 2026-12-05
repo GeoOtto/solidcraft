@@ -1,0 +1,357 @@
+//! The tool lowered onto exact surfaces, and moves proved clear: every expected height is worked out
+//! by hand from the shape (planes, spheres, edges), never taken from another CAM product.
+//!
+//! The checks that matter are one-sided: a height is never below the true one (no gouge) and at
+//! most the tolerance above it; and along every move of a followed line, densely sampled, the tool
+//! is never below the true height.
+
+use solidcraft_cam_model::{Coolant, Holder, HolderSegment, Tool, ToolKind};
+use solidcraft_cam_surface::bezier::Patch;
+use solidcraft_cam_surface::part::FacePatch;
+use solidcraft_cam_surface::search::{self, MoveCheck};
+use solidcraft_cam_surface::trim::TrimPiece;
+use solidcraft_cam_surface::{Box3, Frame, Part, Part3d, Stack, Stop, SurfaceError, path};
+use solidcraft_kernel::BoolOp;
+use solidcraft_kernel_api::record::Vec3;
+
+const TOL: f64 = 0.01;
+
+fn tool(kind: ToolKind, d: f64, corner: f64) -> Tool {
+    Tool {
+        id: "t".into(),
+        number: 1,
+        length_offset: 1,
+        diameter_offset: 1,
+        kind,
+        description: String::new(),
+        vendor: None,
+        product_id: None,
+        diameter: d,
+        corner_radius: corner,
+        tip_angle: None,
+        flute_length: 20.0,
+        shoulder_length: 25.0,
+        body_length: 40.0,
+        overall_length: 75.0,
+        shaft_diameter: d,
+        neck_diameter: None,
+        taper_angle: None,
+        flutes: 2,
+        thread_pitch: None,
+        material: None,
+        coolant: Coolant::Flood,
+        manual_tool_change: false,
+        holder: None,
+        presets: vec![],
+        extra: Default::default(),
+    }
+}
+
+fn ball(d: f64) -> Stack {
+    Stack::of(&tool(ToolKind::BallEndMill, d, d / 2.0), 0.0).unwrap()
+}
+fn flat(d: f64) -> Stack {
+    Stack::of(&tool(ToolKind::FlatEndMill, d, 0.0), 0.0).unwrap()
+}
+fn bull(d: f64, r: f64) -> Stack {
+    Stack::of(&tool(ToolKind::BullNoseEndMill, d, r), 0.0).unwrap()
+}
+
+fn drop_z(part: &Part3d, s: &Stack, x: f64, y: f64) -> f64 {
+    let d = search::drop(part, s, x, y, TOL, Stop::NEVER).unwrap();
+    assert!(d.settled, "unsettled at ({x}, {y})");
+    d.z.unwrap()
+}
+
+/// Never below, at most the tolerance above.
+fn assert_drop(got: f64, want: f64, what: &str) {
+    assert!(got >= want - 1e-9, "{what}: {got} is below the true height {want}");
+    assert!(got <= want + TOL + 1e-9, "{what}: {got} is more than the tolerance above {want}");
+}
+
+fn h(p: [f64; 3]) -> [f64; 4] {
+    [p[0], p[1], p[2], 1.0]
+}
+
+/// A flat face at height `z`: the plane over [-50, 50]², trimmed to the square [x0, x1] × [y0, y1].
+fn square_face(z: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Part3d {
+    let c = |u: f64, v: f64| h([u, v, z]);
+    let patch = Patch { pts: vec![vec![c(-50.0, -50.0), c(-50.0, 50.0)], vec![c(50.0, -50.0), c(50.0, 50.0)]] };
+    let bounds = patch.bounds().unwrap();
+    let line = |a: [f64; 2], b: [f64; 2]| TrimPiece::new(vec![[a[0], a[1], 1.0, 0.0], [b[0], b[1], 1.0, 0.0]]).unwrap();
+    let trim = vec![line([x0, y0], [x1, y0]), line([x1, y0], [x1, y1]), line([x1, y1], [x0, y1]), line([x0, y1], [x0, y0])];
+    Part3d { patches: vec![FacePatch { face: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds }], trims: vec![Some(trim)], unread: vec![] }
+}
+
+#[test]
+fn every_cutter_sits_on_a_flat_face_at_its_height() {
+    let part = square_face(5.0, 0.0, 0.0, 10.0, 10.0);
+    for s in [ball(6.0), flat(6.0), bull(6.0, 1.0)] {
+        assert_drop(drop_z(&part, &s, 5.0, 5.0), 5.0, "inside the face");
+    }
+}
+
+#[test]
+fn past_a_face_edge_the_cutter_touches_the_edge() {
+    let part = square_face(5.0, 0.0, 0.0, 10.0, 10.0);
+    // Ball radius 3, its axis 2 past the edge x = 10: the corner touches the edge at height
+    // 5 - (3 - sqrt(9 - 4)).
+    assert_drop(drop_z(&part, &ball(6.0), 12.0, 5.0), 5.0 - (3.0 - 5f64.sqrt()), "ball past the edge");
+    // A flat end mill 2 past the edge still rests on it; 4 past, it misses the face.
+    assert_drop(drop_z(&part, &flat(6.0), 12.0, 5.0), 5.0, "flat past the edge");
+    let d = search::drop(&part, &flat(6.0), 14.0, 5.0, TOL, Stop::NEVER).unwrap();
+    assert_eq!(d.z, None);
+    // Bull (R 3, r 1): the flat reaches 2 out, so 2.5 past the edge the corner touches at
+    // 5 - (1 - sqrt(1 - 0.25)).
+    assert_drop(drop_z(&part, &bull(6.0, 1.0), 12.5, 5.0), 5.0 - (1.0 - 0.75f64.sqrt()), "bull past the edge");
+    // Off a corner of the square: ball 1.5 out in x and in y, distance sqrt(4.5).
+    assert_drop(drop_z(&part, &ball(6.0), 11.5, 11.5), 5.0 - (3.0 - (9.0f64 - 4.5).sqrt()), "ball off a corner");
+}
+
+#[test]
+fn a_hole_in_the_trim_lets_the_tool_down() {
+    // The square face with a square hole [4, 6]²: a ball of radius 0.5 over the hole's middle
+    // misses the face (1 from every hole edge).
+    let mut part = square_face(5.0, 0.0, 0.0, 10.0, 10.0);
+    let line = |a: [f64; 2], b: [f64; 2]| TrimPiece::new(vec![[a[0], a[1], 1.0, 0.0], [b[0], b[1], 1.0, 0.0]]).unwrap();
+    if let Some(Some(t)) = part.trims.get_mut(0) {
+        t.extend([line([4.0, 4.0], [4.0, 6.0]), line([4.0, 6.0], [6.0, 6.0]), line([6.0, 6.0], [6.0, 4.0]), line([6.0, 4.0], [4.0, 4.0])]);
+    }
+    assert_eq!(search::drop(&part, &ball(1.0), 5.0, 5.0, TOL, Stop::NEVER).unwrap().z, None);
+    // A ball of radius 3 bridges it, resting on the edges 1 away: 5 - (3 - sqrt(8)).
+    assert_drop(drop_z(&part, &ball(6.0), 5.0, 5.0), 5.0 - (3.0 - 8f64.sqrt()), "ball over the hole");
+}
+
+fn ok<T>(r: solidcraft_kernel::Result<T>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn sphere_part(r: f64) -> Part3d {
+    let b = ok(solidcraft_kernel::sphere(Vec3::ZERO, r));
+    Part3d::read(&[b.record()], &Frame::IDENTITY).unwrap()
+}
+
+/// The true tip height of a bull (R, corner c; c = R a ball, c = 0 flat) over a sphere of radius S
+/// at the origin, at a distance `rho` from its axis (where the contact is on the upper half).
+fn on_sphere(s: f64, rr: f64, c: f64, rho: f64) -> f64 {
+    let flat = rr - c;
+    if rho <= flat {
+        return s;
+    }
+    let e = rho - flat;
+    ((s + c).powi(2) - e * e).sqrt() - c
+}
+
+#[test]
+fn ball_bull_and_flat_on_a_sphere_never_below_and_within_the_tolerance() {
+    let s = 20.0;
+    let part = sphere_part(s);
+    for (stack, rr, c) in [(ball(10.0), 5.0, 5.0), (bull(10.0, 2.0), 5.0, 2.0), (flat(10.0), 5.0, 0.0)] {
+        for &(x, y) in &[(0.0f64, 0.0f64), (3.0, 0.0), (7.0, 4.0), (-12.0, 5.0), (0.0, -15.0), (9.5, -9.5)] {
+            let rho: f64 = (x * x + y * y).sqrt();
+            assert_drop(drop_z(&part, &stack, x, y), on_sphere(s, rr, c, rho), &format!("R {rr} c {c} at ({x}, {y})"));
+        }
+    }
+}
+
+#[test]
+fn a_ball_in_a_spherical_cavity_reaches_its_bottom() {
+    // A block with a spherical cavity of radius 15 centred on its top face z = 0.
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -30.0), Vec3::new(30.0, 30.0, 0.0)));
+    let bowl = ok(solidcraft_kernel::sphere(Vec3::ZERO, 15.0));
+    let body = ok(solidcraft_kernel::boolean(&block, &bowl, BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    // A ball of radius 4: its centre stays within 11 of the origin, so the tip goes to
+    // -sqrt(121 - rho²) - 4.
+    for rho in [0.0, 3.0, 6.0, 9.0] {
+        let want = -(121.0f64 - rho * rho).sqrt() - 4.0;
+        assert_drop(drop_z(&part, &ball(8.0), rho, 0.0), want, &format!("cavity at {rho}"));
+    }
+    // On the top face, well away from the cavity.
+    assert_drop(drop_z(&part, &ball(8.0), 25.0, 25.0), 0.0, "top face");
+}
+
+#[test]
+fn a_tilted_frame_reads_the_part_turned() {
+    // The sphere seen from a frame whose Z is the body's X: the same heights, about the frame's Z.
+    let b = ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0));
+    let frame = Frame::new([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
+    let part = Part3d::read(&[b.record()], &frame).unwrap();
+    for &(x, y) in &[(0.0f64, 0.0f64), (5.0, 3.0), (-8.0, 10.0)] {
+        let rho: f64 = (x * x + y * y).sqrt();
+        assert_drop(drop_z(&part, &ball(10.0), x, y), on_sphere(20.0, 5.0, 5.0, rho), "tilted");
+    }
+}
+
+#[test]
+fn a_followed_line_over_a_sphere_is_never_below_it_anywhere_along_its_moves() {
+    let s = 20.0;
+    let part = sphere_part(s);
+    let stack = ball(10.0);
+    let f = path::follow(&part, &stack, [-30.0, 4.0], [30.0, 4.0], -25.0, TOL, Stop::NEVER).unwrap();
+    eprintln!("points {} unsettled {} held {}", f.points.len(), f.unsettled.len(), f.held.len());
+    assert!(f.unsettled.is_empty());
+    assert!(f.points.len() >= 3);
+    // Dense check along every move: the true height (or the floor, off the sphere) never above it.
+    let truth = |x: f64, y: f64| {
+        let rho = (x * x + y * y).sqrt();
+        if rho < s + 5.0 { on_sphere(s, 5.0, 5.0, rho).max(-25.0) } else { -25.0 }
+    };
+    let mut worst_above = 0.0f64;
+    for w in f.points.windows(2) {
+        let (p, q) = (w[0], w[1]);
+        let n = (((q[0] - p[0]).hypot(q[1] - p[1])) / 0.001).ceil().max(1.0) as usize;
+        for i in 0..=n {
+            let t = i as f64 / n as f64;
+            let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
+            let want = truth(x, y);
+            assert!(z >= want - 1e-9, "move {p:?} -> {q:?} dips below the sphere at x {x}: {z} < {want}");
+            // A move shorter than the tolerance across is the step down a steep side.
+            if (q[0] - p[0]).hypot(q[1] - p[1]) > TOL {
+                worst_above = worst_above.max(z - want);
+            }
+        }
+    }
+    // Every point puts the ball within the tolerance of touching the sphere (its centre within
+    // S + R + TOL of the sphere's centre), or sits on the floor clear of it.
+    for p in &f.points {
+        let centre = (p[0] * p[0] + p[1] * p[1] + (p[2] + 5.0).powi(2)).sqrt();
+        assert!(p[2] <= -25.0 + TOL || centre <= s + 5.0 + TOL + 1e-9, "point {p:?} is more than the tolerance off the sphere");
+    }
+    // Between points the chords stand off the dome by their sag only (the halving stops once a
+    // move is proved clear, and the points are lifted by half the tolerance).
+    assert!(worst_above < 0.2, "a move stands {worst_above} above the surface");
+}
+
+#[test]
+fn a_move_through_the_sphere_is_a_hit_and_one_above_it_is_clear() {
+    let part = sphere_part(20.0);
+    let stack = ball(10.0);
+    let r = search::check_move(&part, &stack, [-30.0, 0.0, 10.0], [30.0, 0.0, 10.0], 0.002, Stop::NEVER).unwrap();
+    assert_eq!(r, MoveCheck::Hit);
+    let r = search::check_move(&part, &stack, [-30.0, 0.0, 20.5], [30.0, 0.0, 20.5], 0.002, Stop::NEVER).unwrap();
+    assert_eq!(r, MoveCheck::Clear);
+}
+
+#[test]
+fn a_holder_lower_than_the_wall_sets_the_height_and_says_so() {
+    // A deep slot: two walls 30 high, 12 apart; a 10 mm ball with a 30 mm holder 15 above the tip.
+    let mut t = tool(ToolKind::BallEndMill, 10.0, 5.0);
+    t.body_length = 15.0;
+    t.holder = Some(Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }],
+    });
+    let stack = Stack::of(&t, 0.0).unwrap();
+    let a = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(-6.0, 50.0, 30.0)));
+    let b = ok(solidcraft_kernel::box_solid(Vec3::new(6.0, -50.0, 0.0), Vec3::new(50.0, 50.0, 30.0)));
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, 0.0)));
+    let part = Part3d::read(&[a.record(), b.record(), floor.record()], &Frame::IDENTITY).unwrap();
+    let d = search::drop(&part, &stack, 0.0, 0.0, TOL, Stop::NEVER).unwrap();
+    // The holder (radius 15) rests on the walls' tops at 30: the tip stops 15 below, at 15.
+    assert_drop(d.z.unwrap(), 15.0, "holder on the walls");
+    assert_eq!(d.by, Part::Holder);
+}
+
+#[test]
+fn stock_to_leave_lifts_the_tool_by_that_much_on_a_flat() {
+    let part = square_face(5.0, 0.0, 0.0, 10.0, 10.0);
+    let s = Stack::of(&tool(ToolKind::BallEndMill, 6.0, 3.0), 0.5).unwrap();
+    assert_drop(drop_z(&part, &s, 5.0, 5.0), 5.5, "stock to leave");
+}
+
+#[test]
+fn tools_that_cannot_be_lowered_onto_surfaces_are_refused_by_name() {
+    let mut t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    t.taper_angle = Some(0.05);
+    assert!(matches!(Stack::of(&t, 0.0), Err(SurfaceError::Tool { .. })));
+    assert!(matches!(Stack::of(&tool(ToolKind::Drill, 6.0, 0.0), 0.0), Err(SurfaceError::Tool { .. })));
+}
+
+#[test]
+fn hostile_values_never_panic() {
+    let part = square_face(5.0, 0.0, 0.0, 10.0, 10.0);
+    let s = ball(6.0);
+    for v in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+        let _ = search::drop(&part, &s, v, 0.0, TOL, Stop::NEVER);
+        let _ = search::drop(&part, &s, 0.0, 0.0, v, Stop::NEVER);
+        let _ = search::check_move(&part, &s, [v, 0.0, 0.0], [1.0, 1.0, 1.0], 0.01, Stop::NEVER);
+        let _ = search::check_move(&part, &s, [0.0; 3], [1.0, 1.0, 1.0], v, Stop::NEVER);
+        let _ = path::follow(&part, &s, [0.0, 0.0], [v, 1.0], 0.0, TOL, Stop::NEVER);
+        let _ = Stack::of(&tool(ToolKind::BallEndMill, v, v), v);
+        let _ = Frame::new([v; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    }
+    let _ = Box3::of_points([Some([f64::NAN; 3])]);
+    // A patch with a zero weight is refused a box, never divided by zero.
+    assert!(Patch { pts: vec![vec![[0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]]] }.bounds().is_none());
+}
+
+#[test]
+fn a_box_top_seen_from_a_tilted_work_plane_is_a_slope_and_every_cutter_sits_on_it() {
+    // A 3+2 plane turned 30 degrees about X: the box's top z = 10 is, in the plane's frame, the
+    // slope z' = (10 - y' sin 30) / cos 30. A bull (R, corner c) rests on it with its flat's
+    // uphill edge: tip = (10 - (y' - (R - c)) sin) / cos + c / cos - c (a ball: R - c = 0; flat: c = 0).
+    let (s30, c30) = (0.5f64, 0.75f64.sqrt());
+    let b = ok(solidcraft_kernel::box_solid(Vec3::new(-100.0, -100.0, -20.0), Vec3::new(100.0, 100.0, 10.0)));
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -s30, c30]).unwrap();
+    let part = Part3d::read(&[b.record()], &frame).unwrap();
+    for (stack, rr, c) in [(ball(10.0), 5.0, 5.0), (bull(10.0, 2.0), 5.0, 2.0), (flat(10.0), 5.0, 0.0)] {
+        for i in 0..7 {
+            for j in 0..7 {
+                let (x, y) = (-30.0 + 10.0 * i as f64, -30.0 + 10.0 * j as f64);
+                let want = (10.0 - (y - (rr - c)) * s30) / c30 + c / c30 - c;
+                assert_drop(drop_z(&part, &stack, x, y), want, &format!("tilted R {rr} c {c} at ({x}, {y})"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dense_grid_of_drops_on_a_sphere_is_never_below_it() {
+    let s = 20.0;
+    let part = sphere_part(s);
+    for (stack, rr, c) in [(ball(6.0), 3.0, 3.0), (bull(8.0, 1.5), 4.0, 1.5), (flat(4.0), 2.0, 0.0)] {
+        for i in 0..21 {
+            for j in 0..21 {
+                let (x, y) = (-20.0 + 2.0 * i as f64, -20.0 + 2.0 * j as f64);
+                let rho: f64 = (x * x + y * y).sqrt();
+                let d = search::drop(&part, &stack, x, y, TOL, Stop::NEVER).unwrap();
+                if rho >= s + rr {
+                    assert_eq!(d.z, None, "nothing under the tool at ({x}, {y})");
+                    continue;
+                }
+                let want = on_sphere(s, rr, c, rho);
+                let got = d.z.unwrap();
+                assert!(got >= want - 1e-9, "R {rr} c {c} at ({x}, {y}): {got} below {want}");
+                // Within the tolerance of touching: the corner circle's centre is within S + c + TOL
+                // of the sphere's centre.
+                let e = (rho - (rr - c)).max(0.0);
+                let gap = if rho <= rr - c { got - s } else { (e * e + (got + c).powi(2)).sqrt() - (s + c) };
+                assert!(gap <= TOL + 1e-9, "R {rr} c {c} at ({x}, {y}): {gap} off the sphere");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_followed_line_with_a_bull_over_a_sphere_never_dips_below_it() {
+    let s = 20.0;
+    let part = sphere_part(s);
+    let (rr, c) = (4.0, 1.5);
+    let f = path::follow(&part, &bull(8.0, 1.5), [-25.0, -25.0], [25.0, 22.0], -30.0, TOL, Stop::NEVER).unwrap();
+    for w in f.points.windows(2) {
+        let (p, q) = (w[0], w[1]);
+        let n = (((q[0] - p[0]).hypot(q[1] - p[1])) / 0.002).ceil().max(1.0) as usize;
+        for i in 0..=n {
+            let t = i as f64 / n as f64;
+            let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
+            let rho = (x * x + y * y).sqrt();
+            let want = if rho < s + rr { on_sphere(s, rr, c, rho).max(-30.0) } else { -30.0 };
+            assert!(z >= want - 1e-9, "move {p:?} -> {q:?} dips below at ({x}, {y}): {z} < {want}");
+        }
+    }
+}

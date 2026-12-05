@@ -18,7 +18,7 @@ Plain serde data, no geometry code, no dependencies but serde. The one language 
 | `ToolLibrary`, `Tool`, `Holder`, `Preset` | A (tool library) | B, C, D, E, F, G |
 | `Setup`, `Wcs`, `Stock` | G (workspace) | C, E, F |
 | `Operation`, `OperationKind`, `Strategy` | G (workspace) | C |
-| `Toolpath`, `Move`, `MoveKind`, `Finding`, `FindingKind` | C (strategies) | B, E, F, G |
+| `Toolpath`, `Move`, `MoveKind`, `Finding`, `FindingKind` | C (strategies), J (3D strategies) | B, E, F, G |
 | `Machine`, `Axis` | D (kinematics) | B, E |
 
 Fixed conventions (from AGENTS.md and the crate docs): millimetres and radians internally, Z up,
@@ -49,6 +49,10 @@ below it, `retract` the absolute Z of the R plane. Each reader:
 - Simulation: `crates/cam-sim` (stream E). Stock model + collision checks; meshes are allowed here
   only for display, decisions use exact checks where AGENTS.md requires.
 - Library I/O: `crates/cam-library` (stream A).
+- 3D milling: `crates/cam-surface` (stream J). Reads bodies as their records (`kernel-api::record`,
+  plain data) into the toolpath frame; decides every height on the exact faces (no mesh): the tool
+  stack lowered onto them never below the true height, moves proved clear by the convex sweep of
+  each tool piece. Writes `Toolpath` for the 3D strategies (`Adaptive3d`, `Parallel3d`, ...).
 - Workspace UI and commands: the app crates (stream G). Every action is a command with an I/O
   schema, ids under `cam.*` (for example `cam.setup.create`, `cam.operation.generate`,
   `cam.post`).

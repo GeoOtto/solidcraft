@@ -94,6 +94,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("feature-weld", Class::Layer(1)),
     // CAM: 2.5D milling toolpath strategies on exact planar regions, through kernel-api
     ("cam-toolpath", Class::Layer(1)),
+    // CAM: 3D milling on exact surfaces (the tool lowered onto a body's faces, proved-clear moves), through kernel-api
+    ("cam-surface", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend
@@ -194,6 +196,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["kernel", "feature-shaft-spline"],
     // cam-toolpath reaches the kernel through kernel-api; it runs its tests on the adapter (a dev-dependency)
     &["kernel", "cam-toolpath"],
+    // cam-surface reads bodies' records through kernel-api; its tests build them with the adapter (a dev-dependency)
+    &["kernel", "cam-surface"],
     &["kernel", "feature-sheet-metal"],
     &["feature-holes", "feature-fabrication"],
     &["feature-sheet-metal", "feature-plastic"],
