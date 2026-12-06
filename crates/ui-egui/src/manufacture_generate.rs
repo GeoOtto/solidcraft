@@ -74,18 +74,25 @@ pub(crate) fn start(app: &mut SolveApp, ctx: &egui::Context, params: Value) -> S
 }
 
 /// Takes up a finished generate: what it was asked with, the command's answer, and the
-/// operations a Stop left unmade. `None` while it is still being made.
+/// operations a Stop left unmade. `None` while it is still being made. A worker lost without an
+/// answer says so, rather than passing for a Stop.
 pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value, String>, Vec<String>)> {
     let g = job.as_ref()?;
     let done = match g.done.try_recv() {
-        Ok(done) => Some((done.answer.map_err(|e| e.to_string()), done.stopped)),
+        Ok(done) => (done.answer.map_err(|e| e.to_string()), done.stopped),
         Err(mpsc::TryRecvError::Empty) => return None,
-        // The worker ended without an answer (it cannot panic; a lost thread all the same).
-        Err(mpsc::TryRecvError::Disconnected) => None,
+        Err(mpsc::TryRecvError::Disconnected) => (Err(tr!("ui.cam.generate_lost").to_string()), Vec::new()),
     };
     let g = job.take()?;
-    let (answer, stopped) = done.unwrap_or_else(|| (Ok(serde_json::json!({ "generated": [], "failed": [] })), g.operations.clone()));
-    Some((g.params.clone(), answer, stopped))
+    Some((g.params.clone(), done.0, done.1))
+}
+
+/// Whether a Generate is making `operation` (or will, in its turn): Simulate and Post leave
+/// its setup alone meanwhile, rather than making the same toolpath again on the window's thread.
+// Simulate and Post (#24) call it once both are in cam.
+#[allow(dead_code)]
+pub(crate) fn making(app: &SolveApp, operation: &str) -> bool {
+    app.manufacture.as_ref().and_then(|w| w.generating.as_ref()).is_some_and(|job| job.operations.iter().any(|o| o == operation))
 }
 
 impl Generating {
@@ -206,5 +213,35 @@ mod tests {
         // The worker may have finished before Stop: either it is made or it is listed as stopped.
         let made = answer.unwrap()["generated"].as_array().map_or(0, Vec::len);
         assert_eq!(made + stopped.len(), 1);
+    }
+
+    #[test]
+    fn a_worker_lost_without_an_answer_says_so_rather_than_passing_for_a_stop() {
+        let (tx, rx) = mpsc::channel::<GenerateDone>();
+        drop(tx);
+        let job = Generating {
+            params: json!({"setup": "s"}),
+            operations: vec!["a".into()],
+            stop: Arc::new(AtomicBool::new(false)),
+            at: Arc::new(Mutex::new((0, 0.0))),
+            done: rx,
+        };
+        let (_, answer, stopped) = tick(&mut Some(job)).expect("taken up");
+        assert_eq!(answer, Err(tr!("ui.cam.generate_lost").to_string()));
+        assert!(stopped.is_empty());
+    }
+
+    #[test]
+    fn simulate_and_post_can_tell_what_a_generate_is_making() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        crate::manufacture_window::open(&mut h.app);
+        let ctx = h.ctx.clone();
+        let Started::Working(job) = start(&mut h.app, &ctx, json!({"setup": setup})) else { panic!("a worker") };
+        assert!(!making(&h.app, &op));
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.generating = Some(job);
+        }
+        assert!(making(&h.app, &op) && !making(&h.app, "other"));
     }
 }

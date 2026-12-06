@@ -885,7 +885,9 @@ pub fn wcs_ray_on_plane(s: &Session, setup: &str, origin: Vec3, direction: Vec3,
 
 /// The later operations that start from what operation `op_id` leaves, so are out of date once it
 /// changes: rest roughing after it in its setup, or in a later setup whose stock comes (through
-/// others) from its setup. Not suppressed, in program order.
+/// others) from its setup. Not suppressed, in program order. Comparing by place in the program
+/// is enough: a setup's stock chain ([`rest_chain`]) only follows `from_setup` to setups earlier
+/// in the program, so an operation that rests on this one always comes after it.
 pub fn dependent_operations(s: &Session, op_id: &str) -> Vec<String> {
     let mfg = &s.doc.manufacture;
     let Some((si, oi)) = mfg.find_operation(op_id) else { return Vec::new() };
