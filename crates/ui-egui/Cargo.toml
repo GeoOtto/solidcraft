@@ -31,6 +31,8 @@ solidcraft-feature-weld = { workspace = true }
 solidcraft-feature-frames = { workspace = true }
 solidcraft-feature-cell-grid = { workspace = true }
 solidcraft-feature-drawing = { workspace = true }
+# The engraving text box the Engrave form drags in the view
+solidcraft-cam-engrave = { workspace = true }
 craft-plugin = { workspace = true }
 solidcraft-viewport-egui = { workspace = true }
 solidcraft-viewport-gpu = { workspace = true }
@@ -96,6 +98,8 @@ nix = { workspace = true }
 winreg = "0.56"
 
 [dev-dependencies]
+# The tool form's tests check what it sends against the tool library's own checks.
+solidcraft-cam-library = { workspace = true }
 craft-plugin-wasm = { workspace = true }
 solidcraft-io = { workspace = true }
 # Tests report a context locked inside its own lock (#21091).

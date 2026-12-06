@@ -11,6 +11,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+solidcraft-cam-fixture = { workspace = true }
 solidcraft-cam-model = { workspace = true }
 solidcraft-feature-cam = { workspace = true }
 solidcraft-feature-cell-grid = { workspace = true }
@@ -26,6 +27,7 @@ solidcraft-viewport = { workspace = true }
 solidcore-record = { workspace = true }
 solidcraft-color = { workspace = true }
 solidcraft-geom = { workspace = true }
+solidcraft-iso-fits = { workspace = true }
 solidcraft-feature-sheet-metal = { workspace = true }
 solidcraft-sketch = { workspace = true }
 solidcraft-kernel = { workspace = true }
