@@ -1,6 +1,7 @@
 //! The point of a free curve nearest a ray, through ops on record curves: a pick through an
 //! oblique view lands on the curve drawn under the pointer (a twisted space curve, a circle record), a ray
-//! pointing away is nearest at its origin, and a direction of no length or not finite is refused.
+//! pointing away is nearest at its origin, a part of a curve answers with its own end where the
+//! whole curve's nearest point lies outside it, and a direction of no length or not finite is refused.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,7 +11,7 @@
     clippy::float_arithmetic
 )]
 
-use solidcore_ops::curve::{closest_point, closest_to_ray};
+use solidcore_ops::curve::{closest_point, closest_to_ray, closest_to_ray_over};
 use solidcore_ops::curve_fit::ep_curve;
 use solidcore_ops::Error;
 use solidcore_record::brep::{Curve, Frame};
@@ -99,6 +100,49 @@ fn a_ray_pointing_away_is_nearest_at_its_origin() {
     assert!(near(hit.point, [5.0, 0.0, 0.0], 1e-9), "{hit:?}");
     assert!((hit.distance - 3.0).abs() < 1e-9, "{hit:?}");
     assert!((hit.parameter - 0.5).abs() < 1e-9, "{hit:?}");
+}
+
+/// Over a part of a curve the answer stays inside the part: a ray over the middle of it lands
+/// where the whole curve's does, a ray past its end lands on that end, on a line and on an arc.
+#[test]
+fn a_part_of_a_curve_answers_with_its_own_end() {
+    let line = Curve::Line {
+        start: [0.0, 0.0, 0.0],
+        end: [10.0, 0.0, 0.0],
+    };
+    let down = [0.0, 0.0, -1.0];
+    let inside = closest_to_ray_over(&line, [0.2, 0.6], [4.0, 0.0, 5.0], down, TOL)
+        .unwrap()
+        .unwrap();
+    assert!(near(inside.point, [4.0, 0.0, 0.0], 1e-9), "{inside:?}");
+    assert!((inside.parameter - 0.4).abs() < 1e-9, "{inside:?}");
+    let past = closest_to_ray_over(&line, [0.2, 0.6], [9.0, 0.0, 5.0], down, TOL)
+        .unwrap()
+        .unwrap();
+    assert!(near(past.point, [6.0, 0.0, 0.0], 1e-6), "{past:?}");
+    assert!((past.distance - 3.0).abs() < 1e-6, "{past:?}");
+    assert!((past.parameter - 0.6).abs() < 1e-7, "{past:?}");
+
+    let circle = Curve::Circle {
+        frame: Frame {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, 1.0, 0.0],
+        },
+        radius: 10.0,
+    };
+    // The quarter from +X to +Y; a ray down onto the circle at -Y is nearest the +X end.
+    let quarter = [0.0, std::f64::consts::FRAC_PI_2];
+    let end = closest_to_ray_over(&circle, quarter, [0.0, -10.0, 5.0], down, TOL)
+        .unwrap()
+        .unwrap();
+    assert!(near(end.point, [10.0, 0.0, 0.0], 1e-6), "{end:?}");
+    assert!(end.parameter.abs() < 1e-7, "{end:?}");
+    // A range the record cannot have is refused.
+    assert_eq!(
+        closest_to_ray_over(&line, [0.6, 0.2], [4.0, 0.0, 5.0], down, TOL).err(),
+        Some(Error::Argument)
+    );
 }
 
 /// A direction of no length or not finite, an origin not finite or a tolerance not positive is

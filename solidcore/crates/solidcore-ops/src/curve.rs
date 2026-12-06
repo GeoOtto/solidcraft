@@ -1105,13 +1105,35 @@ pub fn closest_to_ray(
     direction: [f64; 3],
     tolerance: f64,
 ) -> Result<Option<CurveRayPoint>> {
-    if !coord_ok(&origin) || !coord_ok(&direction) || !tolerance.is_finite() || tolerance <= 0.0 {
-        return Err(Error::Argument);
-    }
     if check_curve(curve, &mut Budget::input()).is_err() {
         return Err(Error::Argument);
     }
     let range = own_range(curve).ok_or(Error::Argument)?;
+    closest_to_ray_over(curve, range, origin, direction, tolerance)
+}
+
+/// [`closest_to_ray`] over a part of the curve, `range` of the record's parameter (an edge's
+/// interval on its curve, a trimmed curve's span): the point of that part nearest the ray, an
+/// end of it where the nearest point of the whole curve lies outside it.
+///
+/// # Errors
+/// As [`closest_to_ray`]; [`Error::Argument`] also for a range that is not an edge interval of
+/// the record ([`check_interval`]).
+pub fn closest_to_ray_over(
+    curve: &Curve,
+    range: [f64; 2],
+    origin: [f64; 3],
+    direction: [f64; 3],
+    tolerance: f64,
+) -> Result<Option<CurveRayPoint>> {
+    if !coord_ok(&origin) || !coord_ok(&direction) || !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(Error::Argument);
+    }
+    if check_curve(curve, &mut Budget::input()).is_err()
+        || check_interval(&range, curve.natural()).is_err()
+    {
+        return Err(Error::Argument);
+    }
     let record = solidcore_convert::curve(curve).map_err(|_| Error::Argument)?;
     run("curve::closest_to_ray", |k| {
         let made = match from_parameters(k, &record, range) {
