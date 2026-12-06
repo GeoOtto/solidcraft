@@ -42,7 +42,7 @@ pub fn stock_top(stock: &Stock, plane: Option<&WorkPlane>) -> Result<f64, Toolpa
 }
 
 /// The stock's extent (lowest and highest X, Y, Z) in the toolpath's frame, exactly: a box's
-/// corners, or a cylinder's extremes along each axis of the frame.
+/// corners, or a cylinder's (or tube's outer cylinder's) extremes along each axis of the frame.
 pub fn stock_extent(stock: &Stock, plane: Option<&WorkPlane>) -> Result<([f64; 3], [f64; 3]), ToolpathError> {
     let axes = match plane {
         None => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -67,7 +67,8 @@ pub fn stock_extent(stock: &Stock, plane: Option<&WorkPlane>) -> Result<([f64; 3
                 }
             }
         }
-        Stock::Cylinder { center, radius, z_min, z_max } => {
+        // A tube reaches as far as its outer cylinder; facing over its hole cuts air.
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
             if !(radius.is_finite() && radius >= 0.0) {
                 return Err(ToolpathError::Parameter { name: "stock radius", value: radius });
             }
