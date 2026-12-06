@@ -67,6 +67,15 @@ fn pocket() -> (Session, String) {
     (s, op)
 }
 
+/// Change the pocket's retract height and ramp angle.
+fn set_passes(s: &mut Session, op: &str, retract: f64, ramp_angle: Option<f64>) {
+    let (si, oi) = s.doc.manufacture.find_operation(op).unwrap();
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi].kind).unwrap();
+    kind["passes"]["retract_height"] = json!(retract);
+    kind["passes"]["ramp_angle"] = json!(ramp_angle);
+    run(s, "cam.operation.update", json!({"operation": op, "kind": kind}));
+}
+
 fn generate(s: &mut Session, op: &str) -> Value {
     run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone()
 }
@@ -89,15 +98,16 @@ fn kinds(g: &Value) -> Vec<String> {
 }
 
 #[test]
-fn deleting_a_pass_reuses_the_strategy_and_turning_it_off_brings_the_pass_back() {
+fn a_trim_reuses_the_strategy_and_turning_it_off_brings_the_cuts_back() {
     let (mut s, op) = pocket();
     let first = generate(&mut s, &op);
     assert_eq!(first["edits"], json!(0));
     let length = first["stats"]["cutting_length"].as_f64().unwrap();
-    let passes = passes_of(&mut s, &op);
-    assert!(passes.len() >= 2, "{passes:?}");
-    let deepest = passes.iter().min_by(|a, b| a["z"].as_f64().unwrap().total_cmp(&b["z"].as_f64().unwrap())).unwrap().clone();
-    let id = add(&mut s, &op, json!({"edit": "delete_passes", "passes": [deepest]}));
+    // Trim away the pocket's right half (tool centres past x = 30).
+    let line = |a: [f64; 2], b: [f64; 2]| json!({"seg": "line", "a": a, "b": b});
+    let right =
+        json!([[line([30.0, 0.0], [60.0, 0.0]), line([60.0, 0.0], [60.0, 40.0]), line([60.0, 40.0], [30.0, 40.0]), line([30.0, 40.0], [30.0, 0.0])]]);
+    let id = add(&mut s, &op, json!({"edit": "trim", "boundary": {"boundary": "drawn", "loops": right}, "keep": "outside"}));
     // Only the edits changed: the toolpath is out of date until generated again.
     assert!(refused(&mut s, "cam.toolpath", json!({"operation": op})).contains("generate it first"));
     let g = generate(&mut s, &op);
@@ -105,7 +115,7 @@ fn deleting_a_pass_reuses_the_strategy_and_turning_it_off_brings_the_pass_back()
     let edited = g["stats"]["cutting_length"].as_f64().unwrap();
     assert!(edited < length - 1.0, "{edited} vs {length}");
     assert!(kinds(&g).contains(&"edit_left_uncut".to_string()), "{g}");
-    assert_eq!(passes_of(&mut s, &op).len(), passes.len() - 1);
+    assert!(!kinds(&g).contains(&"edit_skipped".to_string()), "{g}");
     // Off: the strategy's toolpath again, figure for figure.
     run(&mut s, "cam.toolpath.edit.update", json!({"operation": op, "edit": id, "on": false}));
     let off = generate(&mut s, &op);
@@ -124,7 +134,8 @@ fn a_trim_to_a_drawn_square_keeps_the_cuts_inside_it() {
     let (mut s, op) = pocket();
     generate(&mut s, &op);
     let sq = |a: [f64; 2], b: [f64; 2]| json!({"seg": "line", "a": a, "b": b});
-    let square = json!([[sq([15.0, 15.0], [20.0, 15.0]), sq([20.0, 15.0], [20.0, 20.0]), sq([20.0, 20.0], [15.0, 20.0]), sq([15.0, 20.0], [15.0, 15.0])]]);
+    let square =
+        json!([[sq([15.0, 15.0], [20.0, 15.0]), sq([20.0, 15.0], [20.0, 20.0]), sq([20.0, 20.0], [15.0, 20.0]), sq([15.0, 20.0], [15.0, 15.0])]]);
     add(&mut s, &op, json!({"edit": "trim", "boundary": {"boundary": "drawn", "loops": square}, "keep": "inside"}));
     let g = generate(&mut s, &op);
     assert!(kinds(&g).contains(&"edit_left_uncut".to_string()), "{g}");
@@ -156,35 +167,32 @@ fn an_edit_that_no_longer_fits_is_named_and_the_toolpath_is_still_made() {
 }
 
 #[test]
-fn a_link_through_the_stock_is_skipped_as_a_gouge_and_one_above_it_is_kept() {
+fn an_edit_whose_new_rapid_enters_the_stock_is_skipped_as_a_gouge() {
     let (mut s, op) = pocket();
-    generate(&mut s, &op);
-    // Keep two strips at the pocket's ends: the middle (x 23..37) is left uncut, 15..21 high.
+    // A retract under the stock's top (21): a piece the trim leaves on its own is reached by a
+    // rapid down to 20.5 through the stock not yet cut there.
+    set_passes(&mut s, &op, 20.5, None);
+    let first = generate(&mut s, &op);
     let line = |a: [f64; 2], b: [f64; 2]| json!({"seg": "line", "a": a, "b": b});
-    let strip = |x0: f64, x1: f64| json!([line([x0, 0.0], [x1, 0.0]), line([x1, 0.0], [x1, 40.0]), line([x1, 40.0], [x0, 40.0]), line([x0, 40.0], [x0, 0.0])]);
-    add(&mut s, &op, json!({"edit": "trim", "boundary": {"boundary": "drawn", "loops": [strip(0.0, 18.0), strip(42.0, 60.0)]}, "keep": "inside"}));
-    let g = generate(&mut s, &op);
-    assert!(!kinds(&g).contains(&"edit_skipped".to_string()), "{g}");
-    // A pass on one side followed by one on the other, at the same level.
-    let passes = passes_of(&mut s, &op);
-    let x = |v: &Value| v[0].as_f64().unwrap();
-    let across = (0..passes.len() - 1)
-        .find(|&i| (x(&passes[i]["end"]) < 30.0) != (x(&passes[i + 1]["start"]) < 30.0) && passes[i]["z"] == passes[i + 1]["z"])
-        .expect("a pass followed by one across the uncut middle");
-    let after = passes[across].clone();
-    // 19 mm runs through the material left in the middle.
-    let low = add(&mut s, &op, json!({"edit": "link", "after": after, "link": {"link": "height", "z": 19.0}}));
+    let strip = |x0: f64, x1: f64| {
+        json!([line([x0, 0.0], [x1, 0.0]), line([x1, 0.0], [x1, 40.0]), line([x1, 40.0], [x0, 40.0]), line([x0, 40.0], [x0, 0.0])])
+    };
+    let trim = add(
+        &mut s,
+        &op,
+        json!({"edit": "trim", "boundary": {"boundary": "drawn", "loops": [strip(0.0, 18.0), strip(42.0, 60.0)]}, "keep": "inside"}),
+    );
     let g = generate(&mut s, &op);
     let skipped: Vec<&Value> = g["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "edit_skipped").collect();
     assert_eq!(skipped.len(), 1, "{g}");
-    assert_eq!(skipped[0]["edit"], json!(low));
+    assert_eq!(skipped[0]["edit"], json!(trim));
     assert_eq!(skipped[0]["why"], "would_gouge");
-    assert!(!moves_of(&mut s, &op).iter().any(|m| (m.to[2] - 19.0).abs() < 1e-9));
-    // Above the stock the same link is kept.
-    run(&mut s, "cam.toolpath.edit.update", json!({"operation": op, "edit": low, "kind": {"edit": "link", "after": after, "link": {"link": "height", "z": 30.0}}}));
+    assert_eq!(g["stats"], first["stats"], "skipped: the strategy's toolpath");
+    // With the retract above the stock the same trim stands.
+    set_passes(&mut s, &op, 25.0, None);
     let g = generate(&mut s, &op);
     assert!(!kinds(&g).contains(&"edit_skipped".to_string()), "{g}");
-    assert!(moves_of(&mut s, &op).iter().any(|m| (m.to[2] - 30.0).abs() < 1e-9));
+    assert!(kinds(&g).contains(&"edit_left_uncut".to_string()), "{g}");
 }
 
 #[test]
@@ -194,7 +202,11 @@ fn malformed_edits_and_unknown_names_are_refused() {
     assert!(refused(&mut s, "cam.toolpath.edit.add", json!({"operation": "nope", "edit": {"edit": "split"}})).contains("no operation"));
     assert!(refused(&mut s, "cam.toolpath.edit.add", json!({"operation": op, "edit": {"edit": "melt"}})).contains("not an edit"));
     let open = json!([[{"seg": "line", "a": [0.0, 0.0], "b": [5.0, 0.0]}, {"seg": "line", "a": [5.0, 0.0], "b": [5.0, 5.0]}]]);
-    refused(&mut s, "cam.toolpath.edit.add", json!({"operation": op, "edit": {"edit": "trim", "boundary": {"boundary": "drawn", "loops": open}, "keep": "inside"}}));
+    refused(
+        &mut s,
+        "cam.toolpath.edit.add",
+        json!({"operation": op, "edit": {"edit": "trim", "boundary": {"boundary": "drawn", "loops": open}, "keep": "inside"}}),
+    );
     assert!(refused(&mut s, "cam.toolpath.edit.delete", json!({"operation": op, "edit": "edit-0"})).contains("no edit"));
     let p = json!({"index": 0, "start": [0.0, 0.0, 0.0], "end": [1.0, 0.0, 0.0], "z": 0.0, "length": 1.0});
     let a = add(&mut s, &op, json!({"edit": "reverse", "pass": p}));
@@ -210,17 +222,13 @@ fn malformed_edits_and_unknown_names_are_refused() {
 #[test]
 fn reversing_and_ramping_in_wait_for_the_part_check() {
     let (mut s, op) = pocket();
-    let ramped = json!({"top": 20.0, "bottom": 15.0, "stepdown": 2.5, "stepover": 4.0, "radial_stock_to_leave": 0.0,
-           "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": 0.05, "lead_radius": 0.0});
-    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
-    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi].kind).unwrap();
-    kind["passes"] = ramped;
-    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    set_passes(&mut s, &op, 25.0, Some(0.05));
     let first = generate(&mut s, &op);
     let pass = passes_of(&mut s, &op)[0].clone();
     let reverse = add(&mut s, &op, json!({"edit": "reverse", "pass": pass}));
     let line = |a: [f64; 2], b: [f64; 2]| json!({"seg": "line", "a": a, "b": b});
-    let half = json!([[line([0.0, 0.0], [30.0, 0.0]), line([30.0, 0.0], [30.0, 40.0]), line([30.0, 40.0], [0.0, 40.0]), line([0.0, 40.0], [0.0, 0.0])]]);
+    let half =
+        json!([[line([0.0, 0.0], [30.0, 0.0]), line([30.0, 0.0], [30.0, 40.0]), line([30.0, 40.0], [0.0, 40.0]), line([0.0, 40.0], [0.0, 0.0])]]);
     let trim = add(&mut s, &op, json!({"edit": "trim", "boundary": {"boundary": "drawn", "loops": half}, "keep": "outside"}));
     let g = generate(&mut s, &op);
     let skipped: Vec<(Value, Value)> =
@@ -230,4 +238,3 @@ fn reversing_and_ramping_in_wait_for_the_part_check() {
     assert!(skipped.contains(&(json!(trim), json!("not_editable_here"))), "{g}");
     assert_eq!(g["stats"], first["stats"]);
 }
-

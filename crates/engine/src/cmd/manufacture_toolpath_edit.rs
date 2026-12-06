@@ -198,7 +198,9 @@ fn boundaries(st: &ModelState, setup: &Setup, frame: &Frame, edits: &[ToolpathEd
 fn seg_of(s: &solidcraft_cam_toolpath::Seg2) -> Option<BoundarySeg> {
     match *s {
         solidcraft_cam_toolpath::Seg2::Line { a, b } => Some(BoundarySeg::Line { a: [a.x, a.y], b: [b.x, b.y] }),
-        solidcraft_cam_toolpath::Seg2::Arc { center, radius, start, sweep } => Some(BoundarySeg::Arc { center: [center.x, center.y], radius, start, sweep }),
+        solidcraft_cam_toolpath::Seg2::Arc { center, radius, start, sweep } => {
+            Some(BoundarySeg::Arc { center: [center.x, center.y], radius, start, sweep })
+        }
         _ => None,
     }
 }

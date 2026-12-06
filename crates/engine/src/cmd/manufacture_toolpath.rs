@@ -86,7 +86,12 @@ pub(crate) enum RefKind {
 }
 
 /// The body and the face or edge index a reference names. Bare names are looked up on `bodies`.
-pub(crate) fn locate<'a>(st: &'a ModelState, bodies: &[String], reference: &str, kind: RefKind) -> std::result::Result<(&'a ModelBody, usize), String> {
+pub(crate) fn locate<'a>(
+    st: &'a ModelState,
+    bodies: &[String],
+    reference: &str,
+    kind: RefKind,
+) -> std::result::Result<(&'a ModelBody, usize), String> {
     let (body, name) = parse_geometry_ref(reference);
     if name.is_empty() {
         return Err(format!("`{reference}` names no face or edge"));
@@ -542,7 +547,16 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
         if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e) {
             continue;
         }
-        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis, findings: e.findings.clone() }));
+        out.push((
+            at,
+            ShownToolpath {
+                operation: e.operation.clone(),
+                setup: e.setup.clone(),
+                paths: e.paths.clone(),
+                axis: e.axis,
+                findings: e.findings.clone(),
+            },
+        ));
     }
     out.sort_by_key(|(i, _)| *i);
     out.into_iter().map(|(_, t)| t).collect()
@@ -574,7 +588,10 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     // The strategy's toolpath: kept when only the hand edits changed, else made again.
     let kept_raw = {
         let kept = store();
-        kept.iter().filter(|e| e.session == s.uid && e.operation == op_id).find(|e| strategy_current(s, Some(st), e)).map(|e| (e.raw.clone(), e.bodies.clone()))
+        kept.iter()
+            .filter(|e| e.session == s.uid && e.operation == op_id)
+            .find(|e| strategy_current(s, Some(st), e))
+            .map(|e| (e.raw.clone(), e.bodies.clone()))
     };
     let (raw, mut used, bodies_read) = match kept_raw {
         Some((raw, bodies)) => (raw, Vec::new(), Some(bodies)),
@@ -756,7 +773,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
             let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
             let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(json!({ "generated": [Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }))
+            Ok(
+                json!({ "generated": [Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }),
+            )
         }
         (None, Some(setup)) => {
             let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
@@ -765,7 +784,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             let mut failed = Vec::new();
             for op in ops {
                 match toolpath_of(s, &st, &op) {
-                    Ok((t, stats, reused)) => generated.push(Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() }),
+                    Ok((t, stats, reused)) => {
+                        generated.push(Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() })
+                    }
                     Err(error) => failed.push(GenerateFailure { operation: op, error }),
                 }
             }

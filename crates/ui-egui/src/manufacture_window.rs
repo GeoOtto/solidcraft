@@ -301,7 +301,11 @@ fn program_view(
                 if found > 0 {
                     ui.horizontal(|ui| {
                         ui.add_space(indent * 2.0);
-                        ui_kit::text(ui, &tr!("ui.cam.findings_count", count = &found.to_string()), ui_kit::Text::Report(&format!("cam_findings_{oid}"), true));
+                        ui_kit::text(
+                            ui,
+                            &tr!("ui.cam.findings_count", count = &found.to_string()),
+                            ui_kit::Text::Report(&format!("cam_findings_{oid}"), true),
+                        );
                     });
                 }
                 if let Some(error) = crate::manufacture_toolpath_view::failure(ui.ctx(), &oid) {
