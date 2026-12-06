@@ -105,5 +105,10 @@ mod tests {
         // No round end, no spacing.
         assert_eq!(steep_shallow_steps(&tool("flat_end_mill", 10.0, 0.0), 0.0, 0.005, 0.5), None);
         assert_eq!(steep_shallow_steps(&tool("bull_nose_end_mill", 10.0, 0.0), 0.0, 0.005, 0.5), None);
+        // Negative stock that eats the whole round end leaves none to space by (Vera): like a
+        // flat end, the caller keeps the typed spacing and says so.
+        assert_eq!(steep_shallow_steps(&tool("ball_end_mill", 2.0, 1.0), -1.0, 0.005, 0.5), None);
+        assert_eq!(steep_shallow_steps(&tool("bull_nose_end_mill", 10.0, 0.5), -0.6, 0.005, 0.5), None);
+        assert!(steep_shallow_steps(&tool("ball_end_mill", 2.0, 1.0), -0.0762, 0.005, 0.5).is_some(), "the shop's -0.003 in");
     }
 }
