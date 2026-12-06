@@ -17,6 +17,7 @@
 //!   carry the same JSON.
 #![forbid(unsafe_code)]
 
+pub mod edit;
 pub mod fixture;
 pub mod machine;
 pub mod operation;
@@ -24,14 +25,15 @@ pub mod setup;
 pub mod tool;
 pub mod toolpath;
 
+pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole,
     QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
 };
 pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
 pub use operation::{
-    Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy,
-    SurfaceGroup, SurfaceRole,
+    Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes,
+    Side, Strategy, SurfaceGroup, SurfaceRole,
 };
 pub use setup::{Setup, Stock, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};

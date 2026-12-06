@@ -544,6 +544,22 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::HolderLimited { lift } => {
             ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
+        FindingKind::EditSkipped { edit, why } => {
+            use solidcraft_cam_model::SkipReason;
+            let why = match why {
+                SkipReason::PassNotFound => "its pass is no longer in the toolpath",
+                SkipReason::LeftNothing => "the trim would leave nothing",
+                SkipReason::WouldGouge => "the motion it adds would gouge or collide",
+                SkipReason::NotEditableHere => "this toolpath cannot be edited that way",
+                SkipReason::CutsUnclearedLevel => "it would cut a level before the one above it is cleared",
+                SkipReason::BoundaryUnreadable => "its boundary could not be read from the model",
+                SkipReason::Other => "a reason this version does not know",
+            };
+            ("edit_skipped", format!("Hand edit {edit} not applied {place}: {why}"))
+        }
+        FindingKind::EditLeftUncut { length: run, .. } => {
+            ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
