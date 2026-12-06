@@ -571,13 +571,11 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         // Engraving has its own crate: the text's font and the control's engraving cycle.
         Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
         // So has scribing: imported curves followed on the part's exact faces.
-        Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &wcs, &frame) {
+        Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
             Some(made) => {
-                used.extend(setup.fixture_bodies.iter().cloned());
-                if let Stock::Body { body } = &setup.stock {
-                    used.push(body.clone());
-                }
-                made?
+                let (toolpath, read) = made?;
+                used.extend(read);
+                toolpath
             }
             None => return Err("this scribe operation is not a fixed-axis one".into()),
         },

@@ -7,6 +7,7 @@
 
 use solidcraft_cam_scribe::ScribeCurve;
 use solidcraft_cam_surface::{Part3d, Stop};
+use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath};
 use solidcraft_doc::{FeatureKind, ModelState};
 use solidcraft_kernel::Solidcore;
@@ -41,26 +42,15 @@ fn placed_in(frame: &Frame, placement: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
     out
 }
 
-/// The top of the setup's stock in `frame` (the operation's), when the stock is a plain shape:
-/// the highest corner of the box round it. `wcs` is the frame the stock is given in.
-fn stock_top(stock: &Stock, wcs: &Frame, frame: &Frame) -> Option<f64> {
-    let (min, max) = match stock {
-        Stock::Box { min, max, .. } => (*min, *max),
-        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
-            ([center[0] - radius, center[1] - radius, *z_min], [center[0] + radius, center[1] + radius, *z_max])
-        }
-        Stock::Body { .. } | Stock::FromSetup { .. } => return None,
-    };
-    let mut top: Option<f64> = None;
+/// The top in `frame` of a stock that is a plain shape given in `wcs`: the highest corner of the
+/// box round it.
+fn shape_top(min: [f64; 3], max: [f64; 3], wcs: &Frame, frame: &Frame) -> Result<f64, String> {
+    let mut top = f64::NEG_INFINITY;
     for i in 0..8 {
         let corner = [if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }];
-        let z = frame.point_in(wcs.point_out(corner))[2];
-        if !z.is_finite() {
-            return None;
-        }
-        top = Some(top.map_or(z, |t| t.max(z)));
+        top = top.max(frame.point_in(wcs.point_out(corner))[2]);
     }
-    top
+    if top.is_finite() { Ok(top) } else { Err("the setup's stock has a size that is not a number".into()) }
 }
 
 /// The highest point in `frame` of the bodies named, each read exactly; a body that is gone or
@@ -77,9 +67,66 @@ fn bodies_top(st: &ModelState, names: &[String], frame: &solidcraft_cam_surface:
     Ok(top)
 }
 
-/// What a scribe toolpath depends on besides the operation, its tool, its setup and the part
-/// bodies: the imports its curves come from (which text each was read from, and where its
-/// component is placed). `None` for an operation that is no scribe.
+/// The top in `frame` of `setup`'s stock. What an earlier setup left is no more than that
+/// setup's own stock, so the chain of earlier setups is followed back to a stock that is a shape
+/// or a body, and that stock's whole extent is taken: always at least what is left. Each stock
+/// is placed by the WCS of the setup that gives it. The second value names the body read, when
+/// the stock is one.
+fn stock_top(
+    program: &Manufacture,
+    st: &ModelState,
+    setup: &Setup,
+    frame: &Frame,
+    surface: &solidcraft_cam_surface::Frame,
+) -> Result<(f64, Option<String>), String> {
+    let mut of = setup;
+    // A chain can be no longer than the setups there are: more is a ring.
+    for _ in 0..=program.setups.len() {
+        let (min, max) = match &of.stock {
+            Stock::Box { min, max, .. } => (*min, *max),
+            Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
+                ([center[0] - radius, center[1] - radius, *z_min], [center[0] + radius, center[1] + radius, *z_max])
+            }
+            Stock::Body { body } => {
+                let top = bodies_top(st, std::slice::from_ref(body), surface, "stock body")?;
+                return top.map(|z| (z, Some(body.clone()))).ok_or_else(|| format!("the setup's stock body {body:?} has no faces"));
+            }
+            Stock::FromSetup { setup: earlier } => {
+                of = program
+                    .setups
+                    .iter()
+                    .find(|s| s.id == *earlier)
+                    .ok_or_else(|| format!("setup {:?} takes its stock from setup {earlier:?}, which is not in the program", of.id))?;
+                continue;
+            }
+        };
+        return shape_top(min, max, &Frame::of_wcs(&of.wcs)?, frame).map(|z| (z, None));
+    }
+    Err(format!("setup {:?} takes its stock from itself through other setups", setup.id))
+}
+
+/// The height in `frame` (an operation's of `setup`) with nothing of the setup's stock, part
+/// bodies or fixture bodies above it, for strategies whose clearance and retract heights are
+/// measured from there, and the design bodies read for it besides the part (so a toolpath is
+/// made again when one changes). `part_top` is the part's highest point in `frame`.
+///
+/// Fixtures from the fixture library (`Setup.workholding`) are not counted yet.
+pub(crate) fn ceiling(program: &Manufacture, st: &ModelState, setup: &Setup, frame: &Frame, part_top: f64) -> Result<(f64, Vec<String>), String> {
+    let surface = surface_frame(frame)?;
+    let mut read = setup.fixture_bodies.clone();
+    let (stock, body) = stock_top(program, st, setup, frame, &surface)?;
+    read.extend(body);
+    let mut ceiling = part_top.max(stock);
+    if let Some(z) = bodies_top(st, &setup.fixture_bodies, &surface, "fixture body")? {
+        ceiling = ceiling.max(z);
+    }
+    Ok((ceiling, read))
+}
+
+/// What a scribe toolpath depends on besides the operation, its tool, its setup and the bodies
+/// read: the imports its curves come from (which text each was read from, and where its
+/// component is placed) and every setup's stock and WCS (the ceiling follows the stock back
+/// through earlier setups). `None` for an operation that is no scribe.
 pub(crate) fn curve_key(s: &Session, op: &Operation) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     curves_of(op)?;
@@ -92,22 +139,26 @@ pub(crate) fn curve_key(s: &Session, op: &Operation) -> Option<u64> {
             v.to_bits().hash(&mut h);
         }
     }
+    // The stock may be what earlier setups left: their stocks and where they sit count too.
+    for setup in &s.doc.manufacture.setups {
+        setup.id.hash(&mut h);
+        serde_json::to_string(&(&setup.stock, &setup.wcs)).ok()?.hash(&mut h);
+    }
     Some(h.finish())
 }
 
-/// The scribe toolpath of `op` in `frame` (its own: the WCS, or its work plane), or `None` when
-/// `op` is no fixed-axis scribe. An error says why none could be made, in the person's words.
+/// The scribe toolpath of `op` in `frame` (its own: the WCS, or its work plane) with the design
+/// bodies read for it besides the part, or `None` when `op` is no fixed-axis scribe. An error says why none could be made, in the person's words.
 pub(crate) fn toolpath(
     s: &Session,
     st: &ModelState,
     setup: &Setup,
     op: &Operation,
     tool: &Tool,
-    wcs: &Frame,
     frame: &Frame,
-) -> Option<Result<Toolpath, String>> {
+) -> Option<Result<(Toolpath, Vec<String>), String>> {
     let references = curves_of(op)?;
-    Some(made(s, st, setup, op, tool, wcs, frame, references))
+    Some(made(s, st, setup, op, tool, frame, references))
 }
 
 fn made(
@@ -116,10 +167,9 @@ fn made(
     setup: &Setup,
     op: &Operation,
     tool: &Tool,
-    wcs: &Frame,
     frame: &Frame,
     references: &[String],
-) -> Result<Toolpath, String> {
+) -> Result<(Toolpath, Vec<String>), String> {
     if references.is_empty() {
         return Err("pick the lines to scribe".into());
     }
@@ -159,20 +209,7 @@ fn made(
         bodies.push(st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?.body.record());
     }
     let part = Part3d::read(&bodies, &surface).map_err(|e| format!("the part could not be read: {e}"))?;
-    // Nothing of the stock, the part or the fixture bodies is above the ceiling. A stock that is
-    // a body is read like one; what an earlier setup left is no higher than that setup's stock,
-    // which is not known here, so the part and fixtures alone bound it.
-    let mut ceiling = part.bounds().map(|b| b.max[2]).ok_or("the part has no faces to scribe on")?;
-    if let Some(z) = stock_top(&setup.stock, wcs, frame) {
-        ceiling = ceiling.max(z);
-    }
-    if let Stock::Body { body } = &setup.stock
-        && let Some(z) = bodies_top(st, std::slice::from_ref(body), &surface, "stock body")?
-    {
-        ceiling = ceiling.max(z);
-    }
-    if let Some(z) = bodies_top(st, &setup.fixture_bodies, &surface, "fixture body")? {
-        ceiling = ceiling.max(z);
-    }
-    solidcraft_cam_scribe::generate(&Solidcore, &part, tool, op, &curves, ceiling, Stop::NEVER).map_err(|e| e.to_string())
+    let part_top = part.bounds().map(|b| b.max[2]).ok_or("the part has no faces to scribe on")?;
+    let (ceiling, read) = ceiling(&s.doc.manufacture, st, setup, frame, part_top)?;
+    solidcraft_cam_scribe::generate(&Solidcore, &part, tool, op, &curves, ceiling, Stop::NEVER).map(|t| (t, read)).map_err(|e| e.to_string())
 }

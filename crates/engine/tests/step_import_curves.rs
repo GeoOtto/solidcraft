@@ -161,6 +161,43 @@ fn a_scribe_operation_follows_imported_lines_on_the_part() {
     // Asked again with nothing changed, it is the same toolpath.
     let again = run(&mut d, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(again["generated"][0]["reused"], json!(true), "{again}");
+    // A second setup takes its stock from an earlier one whose stock stands 15 mm over the
+    // part: what that setup left may still stand that high, so the tool comes in and crosses
+    // from one line to the next above the earlier stock, not just above the part.
+    let first = run(
+        &mut d,
+        "cam.setup.create",
+        json!({"op_number": 20, "part_bodies": [body], "stock": {"kind": "box", "min": [-2, -2, 0], "max": [12, 12, 25]}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let second =
+        run(&mut d, "cam.setup.create", json!({"op_number": 30, "part_bodies": [body], "stock": {"kind": "from_setup", "setup": first}}))["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let left = run(
+        &mut d,
+        "cam.operation.create",
+        json!({"setup": second, "tool": "B3", "kind": scribe(refs.clone()), "spindle_rpm": 12000.0, "cutting_feed": 500.0, "plunge_feed": 150.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&mut d, "cam.operation.generate", json!({"operation": left}));
+    let t = run(&mut d, "cam.toolpath", json!({"operation": left}));
+    let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+    assert!((moves[0].to[2] - 35.0).abs() < 1e-9, "{:?}", moves[0]);
+    let mut crossings = 0;
+    for pair in moves.windows(2) {
+        let sideways = (pair[1].to[0] - pair[0].to[0]).hypot(pair[1].to[1] - pair[0].to[1]) > 1e-9;
+        if matches!(pair[1].kind, MoveKind::Rapid) && sideways {
+            crossings += 1;
+            assert!(pair[0].to[2] >= 27.0 - 1e-9 && pair[1].to[2] >= 27.0 - 1e-9, "a rapid crosses at {:?} to {:?}", pair[0].to, pair[1].to);
+        }
+    }
+    assert!(crossings >= 1, "{t}");
     // A line that is not in the design is refused by name; a scribe with no lines is refused
     // when it is made.
     let feature = listed["curves"][0]["feature"].as_u64().unwrap();
