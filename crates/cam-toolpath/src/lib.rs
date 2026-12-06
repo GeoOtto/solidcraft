@@ -32,6 +32,7 @@ pub mod drill;
 pub mod engagement;
 mod error;
 pub mod face;
+pub mod figures;
 mod geom2;
 mod grow;
 pub mod offset;

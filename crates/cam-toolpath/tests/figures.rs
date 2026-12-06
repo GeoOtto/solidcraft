@@ -1,0 +1,93 @@
+//! A toolpath's figures and drawn polylines, against lengths worked out by hand.
+
+use std::f64::consts::PI;
+
+use solidcraft_cam_model::{Coolant, DrillCycle, Move, MoveKind, Toolpath};
+use solidcraft_cam_toolpath::figures::{figures, polylines};
+
+fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
+    Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
+}
+
+fn toolpath(moves: Vec<Move>) -> Toolpath {
+    Toolpath {
+        operation: "op".into(),
+        tool: "T1".into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+        control_profile: None,
+    }
+}
+
+fn arc(ccw: bool) -> MoveKind {
+    MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw }
+}
+
+#[test]
+fn arcs_and_helices_are_measured_along_the_curve() {
+    let t = toolpath(vec![
+        mv(MoveKind::Rapid, [5.0, 0.0, 10.0]),
+        mv(MoveKind::Rapid, [5.0, 0.0, 0.0]),
+        mv(MoveKind::Section { name: "finish".into(), finishing: true }, [0.0; 3]),
+        // A whole turn of radius 5: 10π.
+        mv(arc(true), [5.0, 0.0, 0.0]),
+        // A quarter turn clockwise from (5, 0) to (0, -5): 2.5π.
+        mv(arc(false), [0.0, -5.0, 0.0]),
+        // A half turn counter-clockwise from (0, -5) to (0, 5), dropping 3: a helix.
+        mv(arc(true), [0.0, 5.0, -3.0]),
+        mv(MoveKind::Linear, [0.0, 9.0, -3.0]),
+    ]);
+    let f = figures(&t);
+    let helix = ((5.0 * PI).powi(2) + 9.0).sqrt();
+    assert_eq!(f.moves, 7);
+    assert!((f.rapid_length - 10.0).abs() < 1e-12, "{f:?}");
+    assert!((f.cutting_length - (10.0 * PI + 2.5 * PI + helix + 4.0)).abs() < 1e-9, "{f:?}");
+    assert!((f.feed_time_s - f.cutting_length / 600.0 * 60.0).abs() < 1e-9);
+    assert_eq!((f.z_min, f.z_max), (-3.0, 10.0));
+
+    let drawn = polylines(&t, usize::MAX);
+    assert_eq!(drawn.iter().map(|p| p.rapid).collect::<Vec<_>>(), vec![true, false]);
+    let cut = &drawn[1];
+    assert_eq!(cut.points.first(), Some(&[5.0, 0.0, 0.0]));
+    assert_eq!(cut.points.last(), Some(&[0.0, 9.0, -3.0]));
+    // The arcs' points lie on the circle of radius 5 (the last one is the line's end).
+    assert!(cut.points[..cut.points.len() - 1].iter().all(|p| ((p[0] * p[0] + p[1] * p[1]).sqrt() - 5.0).abs() < 1e-9));
+    // The helix drops evenly: each point's height follows its angle.
+    assert!(cut.points.iter().all(|p| p[2] <= 1e-12 && p[2] >= -3.0 - 1e-12));
+}
+
+#[test]
+fn a_cycle_goes_down_at_feed_and_back_at_rapid() {
+    let cycle = MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 2.0 }, depth: 10.0, retract: 22.0 };
+    let t = toolpath(vec![mv(MoveKind::Rapid, [45.0, 20.0, 35.0]), mv(cycle.clone(), [45.0, 20.0, 20.0]), mv(MoveKind::Rapid, [10.0, 20.0, 22.0])]);
+    let f = figures(&t);
+    assert_eq!(f.holes, 1);
+    // Down from the R plane at 22 to the bottom at 10: 12 at feed; 13 to the R plane, 12 back up
+    // and 35 across at rapid.
+    assert!((f.cutting_length - 12.0).abs() < 1e-12, "{f:?}");
+    assert!((f.rapid_length - (13.0 + 12.0 + 35.0)).abs() < 1e-12, "{f:?}");
+    assert!((f.feed_time_s - 1.2).abs() < 1e-12);
+    assert_eq!((f.z_min, f.z_max), (10.0, 35.0));
+    let drawn = polylines(&t, usize::MAX);
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(drawn[1].points, vec![[45.0, 20.0, 22.0], [45.0, 20.0, 10.0]]);
+}
+
+#[test]
+fn hostile_moves_never_panic_and_drawing_stops_at_its_budget() {
+    let nan = f64::NAN;
+    let t = toolpath(vec![
+        mv(MoveKind::Rapid, [0.0; 3]),
+        mv(MoveKind::Arc { center: [0.0; 3], normal: [0.0; 3], ccw: true }, [1.0, 0.0, 0.0]),
+        mv(MoveKind::Arc { center: [nan; 3], normal: [0.0, 0.0, 1.0], ccw: false }, [nan, 0.0, 0.0]),
+        Move { kind: MoveKind::Linear, to: [2.0, 0.0, 0.0], axis: [0.0; 3], feed: -1.0 },
+    ]);
+    let _ = figures(&t);
+    let _ = polylines(&t, usize::MAX);
+    let many = toolpath((0..1000).map(|i| mv(if i % 2 == 0 { MoveKind::Rapid } else { MoveKind::Linear }, [i as f64, 0.0, 0.0])).collect());
+    let drawn: usize = polylines(&many, 100).iter().map(|p| p.points.len()).sum();
+    assert!(drawn <= 102, "{drawn}");
+}

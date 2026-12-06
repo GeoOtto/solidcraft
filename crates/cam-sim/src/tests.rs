@@ -523,6 +523,7 @@ fn three_axis_machine() -> Machine {
         pivot: [0.0; 3],
         limits: RotaryLimits { min: Some(min), max: Some(max) },
         model: None,
+        near_limit: None,
     };
     Machine {
         id: "m".into(),
@@ -537,6 +538,8 @@ fn three_axis_machine() -> Machine {
         tcpc: false,
         dynamic_work_offset: false,
         models: vec![],
+        rapid: Default::default(),
+        spindle_gauge: [0.0; 3],
         pivot_measured: false,
         proshop_resources: Vec::new(),
     }
@@ -738,6 +741,7 @@ fn travel_on_a_machine_with_unmeasured_pivots_is_nominal() {
         pivot: [0.0; 3],
         limits: RotaryLimits { min: None, max: None },
         model: None,
+        near_limit: None,
     });
     struct WithC(ThreeAxis);
     impl MachineKinematics for WithC {
@@ -1266,4 +1270,127 @@ fn compensation_markers_are_skipped_but_must_be_well_placed() {
     assert!(s.iter().all(|s| s.from.y == 0.0 && s.to.y == 0.0), "{s:?}");
     let lone = path(vec![lin(0.0), mk(None), lin(5.0)]);
     assert!(motion::spans(&lone, None, 0.01).is_err());
+}
+
+/// The widest radius any piece of `c` has at height `h` (0 outside the tool).
+fn radius_of(c: &Cutter, h: f64) -> f64 {
+    c.pieces().iter().filter(|(_, p)| p.h_range().0 <= h && h <= p.h_range().1).map(|(_, p)| p.radius_at(h)).fold(0.0, f64::max)
+}
+
+#[test]
+fn a_shrunk_tool_moves_each_side_in_and_keeps_the_holder_full_size() {
+    let d = 1.0;
+    let mut t = flat(10.0);
+    t.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 10.0, lower_diameter: 30.0, upper_diameter: 40.0 }],
+    });
+    let full = Cutter::from_tool(&t).unwrap();
+    let c = full.shrunk(d, |k| k != ToolPart::Holder).unwrap();
+    // Flutes 0..20 and shank 20..30, radius 5, become radius 4 from 1 up the axis; the holder
+    // (30..40, radius 15 to 20) is the same piece.
+    assert!(near(c.flute_bottom(0.0).unwrap(), 1.0, 1e-12) && near(c.flute_radius_at(10.0), 4.0, 1e-12));
+    assert!(c.pieces().iter().any(|(k, p)| *k == ToolPart::Shank && near(p.radius_at(25.0), 4.0, 1e-12) && near(p.h_range().1, 30.0, 1e-12)));
+    let holder = |c: &Cutter| c.pieces().iter().filter(|(k, _)| *k == ToolPart::Holder).map(|(_, p)| *p).collect::<Vec<_>>();
+    assert_eq!(holder(&c), holder(&full));
+    // With no holder the shank is the top, which comes down by δ (30 → 29).
+    let c = Cutter::from_tool(&flat(10.0)).unwrap().shrunk(d, |_| true).unwrap();
+    assert!(near(c.length(), 29.0, 1e-12));
+    // A ball: radius 4 about the same centre (5 up). A 90° spot drill: the side moves in by
+    // 1 / cos 45° = √2 at each height, so the point is √2 up and the angle is kept.
+    let ball = tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0);
+    let c = Cutter::from_tool(&ball).unwrap().shrunk(d, |_| true).unwrap();
+    assert!(near(c.flute_bottom(0.0).unwrap(), 1.0, 1e-12) && near(c.flute_radius_at(5.0), 4.0, 1e-12));
+    let mut spot = tool(ToolKind::SpotDrill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    spot.tip_angle = Some(PI / 2.0);
+    let c = Cutter::from_tool(&spot).unwrap().shrunk(d, |_| true).unwrap();
+    let s = 2.0_f64.sqrt();
+    assert!(near(c.flute_bottom(0.0).unwrap(), s, 1e-12) && near(c.flute_radius_at(s + 2.0), 2.0, 1e-12));
+    assert!(Cutter::from_tool(&spot).unwrap().shrunk(-1.0, |_| true).is_err());
+}
+
+#[test]
+fn every_point_a_shrink_deep_inside_the_tool_is_in_the_shrunk_tool() {
+    let d = 0.75;
+    let mut bull = tool(ToolKind::BullNoseEndMill, 10.0, 2.0, 20.0, 30.0, 8.0);
+    bull.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 10.0, lower_diameter: 24.0, upper_diameter: 30.0 }],
+    });
+    let mut spot = tool(ToolKind::SpotDrill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    spot.tip_angle = Some(PI / 2.0);
+    for t in [bull, spot, tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 6.0)] {
+        let full = Cutter::from_tool(&t).unwrap();
+        let c = full.shrunk(d, |_| true).unwrap();
+        let top = full.length();
+        let mut deep = 0;
+        for i in 0..=400 {
+            let h = top * i as f64 / 400.0;
+            for j in 0..=60 {
+                let rho = 16.0 * j as f64 / 60.0;
+                // At least δ inside: every point of a circle a little wider than δ round it, in
+                // the meridian plane (mirrored across the axis), is inside the tool.
+                let inside = (0..48).all(|m| {
+                    let a = 2.0 * PI * m as f64 / 48.0;
+                    let (ph, pr) = (h + 1.01 * d * a.cos(), (rho + 1.01 * d * a.sin()).abs());
+                    (0.0..=top).contains(&ph) && pr <= radius_of(&full, ph)
+                });
+                if inside {
+                    deep += 1;
+                    assert!(rho <= radius_of(&c, h) + 1e-9, "{:?} h {h} ρ {rho}: {}", t.kind, radius_of(&c, h));
+                }
+            }
+        }
+        assert!(deep > 1000, "{deep}");
+        // And the shrunk sides lie δ inside the tool's sides, away from where pieces meet.
+        for (_, p) in c.pieces() {
+            let (h0, h1) = p.h_range();
+            for k in 1..20 {
+                let h = h0 + (h1 - h0) * k as f64 / 20.0;
+                assert!(p.radius_at(h) + d <= radius_of(&full, h) + 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_overlap_is_within_the_erosion_exactly_up_to_its_depth() {
+    let e = 0.5;
+    for (depth, within) in [(0.4, true), (0.6, false)] {
+        let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 0.25).unwrap();
+        let tp = path(vec![rapid([50.0, 20.0, 30.0]), rapid([50.0, 20.0, 20.0 - depth])]);
+        let r = crate::sim::simulate_eroded(&tp, &flat(10.0), &mut stock, &SimOptions::default(), e).unwrap();
+        let ev = r.first(|k| matches!(k, EventKind::RapidIntoStock { part: ToolPart::Flutes })).unwrap();
+        assert!(near(ev.depth, depth, 1e-9) && ev.within_erosion == within, "{depth}: {ev:?}");
+    }
+}
+
+/// A slot 10 deep along X at y 20, then a rapid back along it at `z`.
+fn back_along(model: StockModel, z: f64) -> SimReport {
+    let opts = ProcessOptions { cell: Some(0.25), model, ..ProcessOptions::default() };
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let mut p = slot("a", 20.0, 10.0);
+    p.moves.insert(3, rapid([110.0, 20.0, z]));
+    p.moves.insert(4, rapid([-10.0, 20.0, z]));
+    let tool = flat(10.0);
+    let run = process::run(&[SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &p, tool: &tool }] }], &[], &opts, &|| false).unwrap();
+    run.operation("op1", "a").unwrap().report.clone().unwrap()
+}
+
+#[test]
+fn a_rapid_back_through_its_own_cut_touches_only_the_conservative_skin() {
+    // The conservative copy keeps a floor up to √3·0.25/2 ≈ 0.22 thick and the slot's side
+    // columns: the full tool back along the slot meets them, the shrunk tool does not.
+    let r = back_along(StockModel::Conservative, 10.0);
+    let back: Vec<_> = r.events.iter().filter(|e| e.move_index == 4).collect();
+    assert!(!back.is_empty() && back.iter().all(|e| e.within_erosion), "{back:?}");
+    // 1 mm below the floor is real material: not within the erosion.
+    let r = back_along(StockModel::Conservative, 9.0);
+    assert!(r.events.iter().any(|e| e.move_index == 4 && !e.within_erosion), "{:?}", r.events);
+    // A centre run never sets it, and writes no such field.
+    let r = back_along(StockModel::Centre, 9.0);
+    assert!(!r.events.is_empty() && r.events.iter().all(|e| !e.within_erosion));
+    assert!(!serde_json::to_string(&r).unwrap().contains("within_erosion"));
 }
