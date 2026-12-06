@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, Tool, ToolKind};
+use solidcraft_cam_surface::band::EdgeBand;
 use solidcraft_cam_surface::steep::{SteepShallow, steep_shallow};
 use solidcraft_cam_surface::verify::verify;
 use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, SurfaceError};
@@ -75,6 +76,7 @@ fn settings() -> SteepShallow {
         feed: 1000.0,
         plunge_feed: 300.0,
         smoothing: None,
+        edge_band: None,
     }
 }
 
@@ -309,4 +311,120 @@ fn steep_and_shallow_is_the_same_on_one_core_and_on_many() {
     assert!(one.moves.len() > 50);
     let many = with_threads(3, || steep_shallow(&part, &stack, &region, &set, Stop::NEVER)).unwrap();
     assert_eq!(many, one);
+}
+
+/// A plate with a round boss filleted R4 at its base, and a wall across +X filleted R4 that runs
+/// out through the boundary, for the edge band ("Blend", George 2026-12-06).
+fn boss_and_block() -> Part3d {
+    use solidcraft_kernel::BoolOp;
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(-6.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 8.0, 13.0));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(18.0, -40.0, -1.0), Vec3::new(40.0, 40.0, 8.0)));
+    let one = ok(solidcraft_kernel::ops::boolean(&plate, &boss, BoolOp::Union)).expect("plate and boss");
+    let all = ok(solidcraft_kernel::ops::boolean(&one, &block, BoolOp::Union)).expect("and the block");
+    let filleted = ok(solidcraft_kernel::fillet_radii(&all, &[(Vec3::new(2.0, 0.0, 0.0), 4.0), (Vec3::new(18.0, 0.0, 0.0), 4.0)]));
+    Part3d::read(&[filleted.record()], &Frame::IDENTITY).unwrap()
+}
+
+fn band_settings(share: f64) -> SteepShallow {
+    SteepShallow {
+        stepdown: 2.0,
+        stepover: 1.0,
+        edge_band: (share > 0.0).then_some(EdgeBand { width: share * 10.0, tool_diameter: 10.0 }),
+        ..settings()
+    }
+}
+
+/// The feed moves lying on the plate (the tip on its top), with where each starts and ends.
+fn plate_moves(moves: &[Move]) -> Vec<([f64; 3], [f64; 3])> {
+    level_moves(moves).into_iter().filter(|(a, _)| a[2] < 0.5 * TOL + 1e-9).collect()
+}
+
+#[test]
+fn the_edge_band_wraps_the_fillets_then_parallel_passes_finish_the_rest() {
+    let part = boss_and_block();
+    let stack = ball(10.0);
+    let region = square(30.0);
+    let plain = steep_shallow(&part, &stack, &region, &band_settings(0.0), Stop::NEVER).unwrap();
+    let plan = steep_shallow(&part, &stack, &region, &band_settings(0.3), Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    let unreached = |p: &solidcraft_cam_surface::parallel::Planned| {
+        p.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).map(|f| f.at).collect::<Vec<_>>()
+    };
+    assert!(unreached(&plain).is_empty() && unreached(&plan).is_empty(), "a gap: {:?}", unreached(&plan));
+    // Round the boss on the plate (its steep part ends about 8 + 4 + 5 out): moves going round
+    // it, not across, are what the band adds; climb puts the boss on the left (the uncut side,
+    // outwards, on the right).
+    let round = |moves: &[Move]| {
+        let (mut ccw, mut cw) = (0, 0);
+        for (a, b) in plate_moves(moves) {
+            let (ra, rb) = ([a[0] + 6.0, a[1]], [b[0] + 6.0, b[1]]);
+            let rho = ra[0].hypot(ra[1]);
+            if !(15.0..20.0).contains(&rho) || ra[0] > 10.0 {
+                continue;
+            }
+            let along = (rb[0] - ra[0]).hypot(rb[1] - ra[1]);
+            let radial = ((rb[0] - ra[0]) * ra[0] + (rb[1] - ra[1]) * ra[1]) / rho;
+            if along > 0.0 && radial.abs() < 0.2 * along {
+                if ra[0] * rb[1] - ra[1] * rb[0] > 0.0 { ccw += 1 } else { cw += 1 }
+            }
+        }
+        (ccw, cw)
+    };
+    let (ccw, cw) = round(&plan.moves);
+    let (ccw0, cw0) = round(&plain.moves);
+    assert!(ccw > 10 * (ccw0 + cw0).max(1), "band: {ccw} ccw {cw} cw round the boss; parallel only: {}", ccw0 + cw0);
+    assert!(ccw > 10 * cw.max(1), "climb: {ccw} ccw, {cw} cw");
+    // Parallel passes still finish the open plate (along 45°, far from both).
+    let open = plate_moves(&plan.moves)
+        .into_iter()
+        .filter(|(a, b)| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            a[1] < -20.0 && a[0] < 10.0 && (dx - dy).abs() < 1e-6 * dx.hypot(dy).max(1.0)
+        })
+        .count();
+    // On the flat plate each pass is one straight move.
+    assert!(open >= 5, "only {open} parallel moves on the open plate");
+    // The wall's fillet runs out through the boundary: its band runs stop at it.
+    for p in densely(&plan.moves) {
+        assert!(p[0] <= 30.0 + 1e-9 && p[1].abs() <= 30.0 + 1e-9, "{p:?} outside the boundary");
+    }
+}
+
+#[test]
+fn no_band_and_a_band_of_nothing_make_the_same_moves() {
+    let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0)).record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(26.0);
+    let set = SteepShallow { stepdown: 5.0, stepover: 5.0, ..settings() };
+    let none = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    let zero = SteepShallow { edge_band: Some(EdgeBand { width: 0.0, tool_diameter: 6.0 }), ..set };
+    assert_eq!(steep_shallow(&part, &stack, &region, &zero, Stop::NEVER).unwrap(), none);
+}
+
+/// A shallow strip between two walls, narrower than the band on both sides: the band ends
+/// early, parallel passes take the middle, and nothing is left uncovered.
+#[test]
+fn a_strip_narrower_than_the_band_still_has_no_gap() {
+    use solidcraft_kernel::BoolOp;
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let left = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -1.0), Vec3::new(-4.0, 30.0, 6.0)));
+    let right = ok(solidcraft_kernel::box_solid(Vec3::new(4.0, -30.0, -1.0), Vec3::new(30.0, 30.0, 6.0)));
+    let one = ok(solidcraft_kernel::ops::boolean(&plate, &left, BoolOp::Union)).unwrap();
+    let all = ok(solidcraft_kernel::ops::boolean(&one, &right, BoolOp::Union)).unwrap();
+    let part = Part3d::read(&[all.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(3.0);
+    let region = square(20.0);
+    let set = SteepShallow {
+        stepdown: 1.0,
+        stepover: 0.4,
+        shallow_angle: 90f64.to_radians(),
+        edge_band: Some(EdgeBand { width: 2.0 * 3.0, tool_diameter: 3.0 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    // The strip's floor (the tip on the plate between the walls) is cut.
+    assert!(plate_moves(&plan.moves).iter().any(|(a, _)| a[0].abs() < 1.0), "nothing down the middle");
 }

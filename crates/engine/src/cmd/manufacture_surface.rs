@@ -17,6 +17,7 @@
 
 use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
+use solidcraft_cam_surface::band::EdgeBand;
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
@@ -127,7 +128,7 @@ pub(crate) fn generate_3d(
             let got = parallel::parallel(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, .. } => {
+        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, .. } => {
             // Smoothed at half the tolerance as parallel is. A scallop height spaces the passes
             // for a round-ended tool; a flat end mill keeps the typed spacing and says so.
             let smoothing = 0.5 * tolerance;
@@ -155,6 +156,9 @@ pub(crate) fn generate_3d(
                 feed: feeds.cutting,
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
+                // George's "Blend": a band this share of the tool's diameter wide along the
+                // fillets, chamfers and walls, finished first by passes that follow them.
+                edge_band: (*edge_band > 0.0).then_some(EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
             };
             let got = steep::steep_shallow(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             let mut findings = got.findings;

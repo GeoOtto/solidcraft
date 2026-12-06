@@ -35,6 +35,7 @@
 
 use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 
+use crate::band::{self, EdgeBand};
 use crate::parallel::{self, Parallel, Planned};
 use crate::path::{follow, widened};
 use crate::search::{self, Fit, MoveCheck};
@@ -79,6 +80,9 @@ pub struct SteepShallow {
     /// Smooth each pass with lines and arcs within this (mm), as parallel does; the caller runs
     /// the strategy at the operation's tolerance minus this.
     pub smoothing: Option<f64>,
+    /// A band along the steep edges finished first with passes that follow them ([`crate::band`],
+    /// George's "Blend"); `None`: parallel passes only.
+    pub edge_band: Option<EdgeBand>,
 }
 
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
@@ -88,13 +92,13 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
 }
 
 /// The split: which cells are steep, grown by the overlap both ways.
-struct Split {
-    origin: [f64; 2],
-    cell: f64,
-    n: usize,
-    m: usize,
-    /// Per cell: shallow (else steep).
-    shallow: Vec<bool>,
+pub(crate) struct Split {
+    pub(crate) origin: [f64; 2],
+    pub(crate) cell: f64,
+    pub(crate) n: usize,
+    pub(crate) m: usize,
+    /// Per cell (`i * m + j`): shallow (else steep).
+    pub(crate) shallow: Vec<bool>,
     /// The shallow cells grown by the overlap, and the steep ones.
     shallow_grown: Vec<bool>,
     steep_grown: Vec<bool>,
@@ -103,6 +107,11 @@ struct Split {
 }
 
 impl Split {
+    #[cfg(test)]
+    pub(crate) fn for_tests(origin: [f64; 2], cell: f64, n: usize, m: usize, shallow: Vec<bool>) -> Self {
+        let steep: Vec<bool> = shallow.iter().map(|&b| !b).collect();
+        Split { origin, cell, n, m, shallow_grown: shallow.clone(), shallow, steep_grown: steep, steep_z: None }
+    }
     fn index(&self, p: [f64; 2]) -> Option<usize> {
         let i = ((p[0] - self.origin[0]) / self.cell).floor();
         let j = ((p[1] - self.origin[1]) / self.cell).floor();
@@ -114,7 +123,7 @@ impl Split {
     fn steep_at(&self, p: [f64; 2]) -> bool {
         self.index(p).is_some_and(|k| self.steep_grown[k])
     }
-    fn shallow_at(&self, p: [f64; 2]) -> bool {
+    pub(crate) fn shallow_at(&self, p: [f64; 2]) -> bool {
         self.index(p).is_some_and(|k| self.shallow_grown[k])
     }
 }
@@ -701,6 +710,24 @@ fn shallow_passes(
     let spacing = (hi - lo) / n as f64;
     let nudge = 1e-9 * (1.0 + lo.abs().max(hi.abs()));
     let flutes = stack.only(Part::Flutes);
+    // The edge band, when asked: its runs first, and parallel passes only where they are the
+    // nearest cover ([`band::Band::parallel_at`]).
+    let climb = !matches!(s.direction, CutDirection::Conventional);
+    let edge = match &s.edge_band {
+        Some(e) if e.width > 0.0 => match band::plan(region, sp, e, s.stepover, s.tolerance, climb, stop)? {
+            band::Planned::Band(b) => Some(b),
+            band::Planned::TooCoarse => {
+                // Never silent: no band was made, so the passes are all parallel.
+                if let Some(k) = sp.shallow.iter().position(|&b| b) {
+                    let c = [sp.origin[0] + ((k / sp.m) as f64 + 0.5) * sp.cell, sp.origin[1] + ((k % sp.m) as f64 + 0.5) * sp.cell];
+                    out.findings.push(Finding { at: [c[0], c[1], s.floor], kind: FindingKind::Other });
+                }
+                None
+            }
+        },
+        _ => None,
+    };
+    let along = back([1.0, 0.0]);
     // The mask is read every quarter cell along a line: its runs end within that of the grown
     // shallow part's edge, well inside the overlap of at least two cells.
     let sample = 0.25 * sp.cell;
@@ -733,7 +760,8 @@ fn shallow_passes(
             let mut open: Option<f64> = None;
             for i in 0..=steps {
                 let x = x0 + (x1 - x0) * i as f64 / steps as f64;
-                let inn = sp.shallow_at(back([x, c]));
+                let q = back([x, c]);
+                let inn = sp.shallow_at(q) && edge.as_ref().is_none_or(|b| b.parallel_at(q, along, s.stepover));
                 match (inn, open) {
                     (true, None) => open = Some(x),
                     (false, Some(a)) => {
@@ -757,6 +785,40 @@ fn shallow_passes(
             lines.push(if towards_plus { (back([x0, c]), back([x1, c])) } else { (back([x1, c]), back([x0, c])) });
         }
     }
+    // George: no micro moves. Short parallel pieces go where every spot they cover is covered by
+    // another pass too.
+    if let Some(b) = &edge {
+        lines = without_micro_moves(lines, b, region, sp, s.stepover, s.tolerance);
+    }
+    // The band's runs, each followed over the part piece by piece on every core at once, cut in
+    // their order before the parallel passes.
+    if let Some(b) = &edge {
+        stop.check()?;
+        let flag = stop.flag();
+        let total = b.runs.len().max(1) as f64;
+        let followed = solidcraft_cam_par::try_map_watched(
+            b.runs.len(),
+            |i| {
+                let stop = Stop::quiet(flag);
+                let Some(run) = b.runs.get(i) else { return Ok(None) };
+                let mut all = crate::path::Followed::default();
+                for w in run.windows(2) {
+                    let f = follow(part, stack, w[0], w[1], s.floor, s.tolerance, stop)?;
+                    let skip = usize::from(all.points.last().is_some_and(|l| f.points.first() == Some(l)));
+                    all.points.extend(f.points.into_iter().skip(skip));
+                    all.unsettled.extend(f.unsettled);
+                    all.held.extend(f.held);
+                }
+                let held = parallel::held(part, &flutes, &all.held, &ps, stop)?;
+                Ok(Some((all, held)))
+            },
+            &mut |started| stop.report(0.6 + 0.1 * started as f64 / total),
+        )?;
+        for (f, held) in followed.into_iter().flatten() {
+            stop.check()?;
+            cut_followed(part, stack, region, s, link_z, &f, held, out, at, stop)?;
+        }
+    }
     // Each line followed over the part on every core at once (a line's heights depend on nothing
     // but the line), then joined in their order.
     stop.check()?;
@@ -771,42 +833,151 @@ fn shallow_passes(
             let held = parallel::held(part, &flutes, &f.held, &ps, stop)?;
             Ok(Some((f, held)))
         },
-        &mut |started| stop.report(0.6 + 0.3 * started as f64 / total),
+        &mut |started| stop.report(0.7 + 0.2 * started as f64 / total),
     )?;
-    {
-        for (f, held) in followed.into_iter().flatten() {
-            stop.check()?;
-            if let Some(&p) = f.unsettled.first() {
-                out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
+    for (f, held) in followed.into_iter().flatten() {
+        stop.check()?;
+        cut_followed(part, stack, region, s, link_z, &f, held, out, at, stop)?;
+    }
+    // The safety net: every shallow cell's middle within half a stepover of a pass (a run or a
+    // kept line), away from the boundary; a miss is named, never silent.
+    if let Some(b) = &edge {
+        let mut all = band::SegIndex::new(sp.origin, [sp.origin[0] + sp.n as f64 * sp.cell, sp.origin[1] + sp.m as f64 * sp.cell], s.stepover);
+        for run in &b.runs {
+            all.add(run, 0);
+        }
+        for &(a, b2) in &lines {
+            all.add(&[a, b2], 0);
+        }
+        let reach = 0.5 * s.stepover + s.tolerance + 0.25 * sp.cell;
+        let mut missed: Vec<[f64; 2]> = Vec::new();
+        for k in 0..sp.n * sp.m {
+            if !sp.shallow[k] {
+                continue;
             }
-            if let Some(found) = held {
-                out.findings.push(found);
+            let c = [sp.origin[0] + ((k / sp.m) as f64 + 0.5) * sp.cell, sp.origin[1] + ((k % sp.m) as f64 + 0.5) * sp.cell];
+            // Within half a stepover of the boundary the parallel passes run to it as they always
+            // have (a corner of the boundary sits between two of them): not the band's to check.
+            let to_edge = region
+                .iter()
+                .flat_map(|lp| (0..lp.len()).map(move |k| band::to_segment(c, lp[k], lp[(k + 1) % lp.len()])))
+                .fold(f64::INFINITY, f64::min);
+            if !parallel::inside(region, c, c) || to_edge < 0.5 * s.stepover || all.near(c, reach, &|_| false).is_finite() {
+                continue;
             }
-            // Contact only: the stretches where the tip is above the floor (on the floor, or with
-            // nothing under the tool, it touches nothing).
-            let mut run: Vec<[f64; 3]> = Vec::new();
-            let flush = |run: &mut Vec<[f64; 3]>, out: &mut Planned, at: &mut Option<[f64; 3]>| -> Result<(), SurfaceError> {
-                if run.len() >= 2 {
-                    let mut section = Vec::new();
-                    link(*at, run[0], link_z, s, &mut section);
-                    let cut_from = section.len();
-                    for &p in &run[1..] {
-                        section.push(mv(MoveKind::Linear, p, s.feed));
-                    }
-                    keep(part, stack, region, s, section, cut_from, &[s.tolerance], out, at, stop)?;
-                }
-                run.clear();
-                Ok(())
-            };
-            for &p in &f.points {
-                if p[2] > s.floor {
-                    run.push(p);
-                } else {
-                    flush(&mut run, out, at)?;
-                }
+            if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).hypot(m[1] - c[1]) > 2.0 * s.stepover) {
+                missed.push(c);
+                let d = search::drop(part, stack, c[0], c[1], s.tolerance, stop)?;
+                out.findings.push(Finding { at: [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))], kind: FindingKind::Unreached });
             }
-            flush(&mut run, out, at)?;
         }
     }
     Ok(())
+}
+
+/// Most gaps the band's coverage check names (each at least two stepovers from the others).
+const MAX_GAP_FINDINGS: usize = 50;
+
+/// A followed pass cut where it touches: the stretches where the tip is above the floor (on the
+/// floor, or with nothing under the tool, it touches nothing), each linked and kept.
+#[allow(clippy::too_many_arguments)]
+fn cut_followed(
+    part: &Part3d,
+    stack: &Stack,
+    region: &[Vec<[f64; 2]>],
+    s: &SteepShallow,
+    link_z: f64,
+    f: &crate::path::Followed,
+    held: Option<Finding>,
+    out: &mut Planned,
+    at: &mut Option<[f64; 3]>,
+    stop: Stop,
+) -> Result<(), SurfaceError> {
+    if let Some(&p) = f.unsettled.first() {
+        out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
+    }
+    if let Some(found) = held {
+        out.findings.push(found);
+    }
+    let mut run: Vec<[f64; 3]> = Vec::new();
+    let flush = |run: &mut Vec<[f64; 3]>, out: &mut Planned, at: &mut Option<[f64; 3]>| -> Result<(), SurfaceError> {
+        if run.len() >= 2 {
+            let mut section = Vec::new();
+            link(*at, run[0], link_z, s, &mut section);
+            let cut_from = section.len();
+            for &p in &run[1..] {
+                section.push(mv(MoveKind::Linear, p, s.feed));
+            }
+            keep(part, stack, region, s, section, cut_from, &[s.tolerance], out, at, stop)?;
+        }
+        run.clear();
+        Ok(())
+    };
+    for &p in &f.points {
+        if p[2] > s.floor {
+            run.push(p);
+        } else {
+            flush(&mut run, out, at)?;
+        }
+    }
+    flush(&mut run, out, at)
+}
+
+/// The parallel pieces without the short ones (under the band's `min_run`) whose ground other
+/// passes cover: taken out shortest first, each only when every spot of the shallow area within
+/// half a stepover of it is within that of another pass (a run or a kept piece).
+fn without_micro_moves(
+    lines: Vec<([f64; 2], [f64; 2])>,
+    b: &band::Band,
+    region: &[Vec<[f64; 2]>],
+    sp: &Split,
+    w: f64,
+    tol: f64,
+) -> Vec<([f64; 2], [f64; 2])> {
+    let len = |l: &([f64; 2], [f64; 2])| (l.1[0] - l.0[0]).hypot(l.1[1] - l.0[1]);
+    let mut short: Vec<usize> = (0..lines.len()).filter(|&k| len(&lines[k]) < b.min_run).collect();
+    if short.is_empty() {
+        return lines;
+    }
+    short.sort_by(|&x, &y| len(&lines[x]).total_cmp(&len(&lines[y])));
+    let runs = b.runs.len() as u32;
+    let max = [sp.origin[0] + sp.n as f64 * sp.cell, sp.origin[1] + sp.m as f64 * sp.cell];
+    let mut index = band::SegIndex::new(sp.origin, max, w);
+    for (k, run) in b.runs.iter().enumerate() {
+        index.add(run, k as u32);
+    }
+    for (k, l) in lines.iter().enumerate() {
+        index.add(&[l.0, l.1], runs + k as u32);
+    }
+    let half = 0.5 * w;
+    let mut gone = vec![false; lines.len()];
+    for k in short {
+        let (a, c) = lines[k];
+        let id = runs + k as u32;
+        // Spots on a lattice of the band's cell round the piece.
+        let (lo, hi) = ([a[0].min(c[0]) - half, a[1].min(c[1]) - half], [a[0].max(c[0]) + half, a[1].max(c[1]) + half]);
+        let (ni, nj) = (((hi[0] - lo[0]) / b.cell).ceil() as usize, ((hi[1] - lo[1]) / b.cell).ceil() as usize);
+        let others = |owner: u32| owner == id || (owner >= runs && gone[(owner - runs) as usize]);
+        let spot_ok = |p: [f64; 2]| {
+            band::to_segment(p, a, c) > half || !sp.shallow_at(p) || !parallel::inside(region, p, p) || index.near(p, half + tol, &others).is_finite()
+        };
+        // The lattice, and the shallow cells' middles the last check reads.
+        let lattice = (0..=ni).all(|i| (0..=nj).all(|j| spot_ok([lo[0] + i as f64 * b.cell, lo[1] + j as f64 * b.cell])));
+        let cells = || {
+            let i0 = ((lo[0] - sp.origin[0]) / sp.cell).floor().max(0.0) as usize;
+            let j0 = ((lo[1] - sp.origin[1]) / sp.cell).floor().max(0.0) as usize;
+            let i1 = (((hi[0] - sp.origin[0]) / sp.cell).ceil().max(0.0) as usize).min(sp.n);
+            let j1 = (((hi[1] - sp.origin[1]) / sp.cell).ceil().max(0.0) as usize).min(sp.m);
+            (i0..i1).all(|i| {
+                (j0..j1).all(|j| {
+                    !sp.shallow[i * sp.m + j] || spot_ok([sp.origin[0] + (i as f64 + 0.5) * sp.cell, sp.origin[1] + (j as f64 + 0.5) * sp.cell])
+                })
+            })
+        };
+        let covered = lattice && cells();
+        if covered {
+            gone[k] = true;
+        }
+    }
+    lines.into_iter().zip(gone).filter(|(_, g)| !g).map(|(l, _)| l).collect()
 }

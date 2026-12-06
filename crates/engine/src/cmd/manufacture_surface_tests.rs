@@ -389,3 +389,18 @@ fn a_cusp_height_on_a_flat_end_mill_keeps_the_typed_spacing_and_says_so() {
     assert_eq!(b.findings.first().map(|f| (f.at, f.kind.clone())), Some((first_cut, FindingKind::Other)));
     assert_eq!(b.findings.len(), a.findings.len() + 1);
 }
+
+#[test]
+fn a_blend_band_adds_passes_round_the_boss_and_leaves_no_gap() {
+    let (mut s, setup) = boss();
+    let plain = add_op(&mut s, &setup, steep_shallow());
+    let mut asked = steep_shallow();
+    asked["edge_band"] = json!(0.3);
+    let blended = add_op(&mut s, &setup, asked);
+    let (a, _) = made(&s, &plain).unwrap().expect("a 3D strategy");
+    let (b, _) = made(&s, &blended).unwrap().expect("a 3D strategy");
+    assert_ne!(a.moves, b.moves, "the band changes the shallow passes");
+    assert!(!b.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", b.findings);
+    // Every cut stays off the boss as the plain passes do.
+    cuts_stay_off(&b, 0.0);
+}
