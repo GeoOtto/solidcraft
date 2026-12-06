@@ -248,6 +248,7 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &millimetres(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
+        FindingKind::Uncompensated => tr!("ui.cam.finding.uncompensated").to_string(),
         FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
         FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),

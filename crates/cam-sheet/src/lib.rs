@@ -548,6 +548,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
+        FindingKind::Uncompensated => {
+            ("uncompensated", format!("Wear offset not used {place}: this loop is cut as Computer (no room for the straight lead)"))
+        }
         FindingKind::EditSkipped { edit, why } => {
             use solidcraft_cam_model::SkipReason;
             let why = match why {
