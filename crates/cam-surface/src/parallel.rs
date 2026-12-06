@@ -122,7 +122,7 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
     // The lines on the region's lowest and highest points would only touch it: nudge them in.
     let nudge = 1e-9 * (1.0 + lo.abs().max(hi.abs()));
     let link_z = part.bounds().map_or(s.link_z, |b| b.max[2].max(s.link_z));
-    let flutes = Stack { pieces: stack.pieces.iter().filter(|p| p.part == Part::Flutes).copied().collect() };
+    let flutes = stack.only(Part::Flutes);
 
     let mut out = Planned::default();
     let mut last: Option<[f64; 3]> = None;

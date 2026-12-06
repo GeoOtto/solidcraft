@@ -44,6 +44,7 @@ pub struct Drop {
 struct Node {
     ub: f64,
     face: usize,
+    group: usize,
     patch: Patch,
     rect: [f64; 4],
     bounds: Box3,
@@ -124,8 +125,9 @@ pub fn drop(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: 
 pub enum Fit {
     /// Proved: the drop there is at or below `z`.
     Proved,
-    /// A true face point, `at` (x, y, z in the frame), holds the tool above `z`.
-    Above { at: [f64; 3] },
+    /// A true face point, `at` (x, y, z in the frame), on a face of surface group `group`, holds
+    /// the tool above `z`.
+    Above { at: [f64; 3], group: usize },
     /// The drop is within the tolerance of `z` and not proved at or below it; treat as above.
     Near,
     /// Not proved either way within the work allowed, or a face could not be read; treat as above.
@@ -144,8 +146,8 @@ pub fn fits(part: &Part3d, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64
         Some(dz) if dz > z => {
             if !d.settled {
                 Fit::Unsure
-            } else if let Some(at) = d.contact {
-                Fit::Above { at }
+            } else if let Some((at, group)) = d.contact {
+                Fit::Above { at, group }
             } else {
                 Fit::Near
             }
@@ -159,8 +161,9 @@ struct Found {
     z: Option<f64>,
     settled: bool,
     by: Part,
-    /// The face point that sets the height, when it is a true contact (not a bound).
-    contact: Option<[f64; 3]>,
+    /// The face point that sets the height and its face's group, when it is a true contact (not a
+    /// bound).
+    contact: Option<([f64; 3], usize)>,
 }
 
 impl From<Found> for Drop {
@@ -179,14 +182,14 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
     if !(x.is_finite() && y.is_finite()) {
         return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
     }
-    let box_ub = |b: &Box3| -> Option<(f64, Part)> {
-        stack.pieces.iter().filter_map(|p| b.drop(p, x, y).map(|z| (z, p.part))).max_by(|a, b| a.0.total_cmp(&b.0))
+    let box_ub = |b: &Box3, g: usize| -> Option<(f64, Part)> {
+        stack.group(g).iter().filter_map(|p| b.drop(p, x, y).map(|z| (z, p.part))).max_by(|a, b| a.0.total_cmp(&b.0))
     };
     // Unread faces: the tool stays above their whole box.
     let mut hard: Option<(f64, Part)> = None;
     let mut settled = true;
     for u in &part.unread {
-        if let Some(z) = box_ub(&u.bounds) {
+        if let Some(z) = box_ub(&u.bounds, u.group) {
             settled = false;
             if hard.is_none_or(|h| z.0 > h.0) {
                 hard = Some(z);
@@ -195,16 +198,16 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
     }
     let mut heap = BinaryHeap::new();
     for fp in &part.patches {
-        let Some((ub, _)) = box_ub(&fp.bounds) else { continue };
+        let Some((ub, _)) = box_ub(&fp.bounds, fp.group) else { continue };
         let all = part.trims.get(fp.face).and_then(|t| t.as_deref()).unwrap_or(&[]);
         let (near, side) = classify(part, fp.face, all, &fp.rect);
         if side == Side::Outside {
             continue;
         }
-        heap.push(Node { ub, face: fp.face, patch: fp.patch.clone(), rect: fp.rect, bounds: fp.bounds, near, side, depth: 0 });
+        heap.push(Node { ub, face: fp.face, group: fp.group, patch: fp.patch.clone(), rect: fp.rect, bounds: fp.bounds, near, side, depth: 0 });
     }
     let mut best: Option<(f64, Part)> = None;
-    let mut contact: Option<[f64; 3]> = None;
+    let mut contact: Option<([f64; 3], usize)> = None;
     let mut unsettled = false;
     let mut stuck: Option<(f64, Part)> = None;
     let mut opened = 0usize;
@@ -232,13 +235,13 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
         if on_face(part, n.face, n.side, &n.rect, 0.5, 0.5)
             && let Some(q) = n.patch.point(0.5, 0.5)
             && let Some(z) = stack
-                .pieces
+                .group(n.group)
                 .iter()
                 .filter_map(|p| p.height(((q[0] - x).powi(2) + (q[1] - y).powi(2)).sqrt()).map(|h| (q[2] - h, p.part)))
                 .max_by(|a, b| a.0.total_cmp(&b.0))
         {
             if best.is_none_or(|b| z.0 > b.0) {
-                contact = Some([q[0], q[1], q[2]]);
+                contact = Some(([q[0], q[1], q[2]], n.group));
             }
             best = higher(best, z);
         }
@@ -266,10 +269,10 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
                 stuck = higher(stuck, (n.ub, Part::Flutes));
                 continue;
             };
-            if let Some((ub, _)) = box_ub(&bounds)
+            if let Some((ub, _)) = box_ub(&bounds, n.group)
                 && ub > best.map_or(f64::NEG_INFINITY, |b| b.0)
             {
-                heap.push(Node { ub, face: n.face, patch, rect, bounds, near, side, depth: n.depth + 1 });
+                heap.push(Node { ub, face: n.face, group: n.group, patch, rect, bounds, near, side, depth: n.depth + 1 });
             }
         }
     }
@@ -311,16 +314,17 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
     if !a.iter().chain(b.iter()).all(|v| v.is_finite()) {
         return Err(SurfaceError::Parameter { name: "move end", value: f64::NAN });
     }
-    let reach =
-        |bx: &Box3| -> Option<f64> { stack.pieces.iter().filter_map(|p| sweep_reach(bx, p, a, b, resolve * 0.25)).max_by(|x, y| x.total_cmp(y)) };
+    let reach = |bx: &Box3, g: usize| -> Option<f64> {
+        stack.group(g).iter().filter_map(|p| sweep_reach(bx, p, a, b, resolve * 0.25)).max_by(|x, y| x.total_cmp(y))
+    };
     for u in &part.unread {
-        if reach(&u.bounds).is_some_and(|r| r > 0.0) {
+        if reach(&u.bounds, u.group).is_some_and(|r| r > 0.0) {
             return Ok(MoveCheck::Hit);
         }
     }
     let mut heap = BinaryHeap::new();
     for fp in &part.patches {
-        let Some(r) = reach(&fp.bounds) else { continue };
+        let Some(r) = reach(&fp.bounds, fp.group) else { continue };
         if r <= 0.0 {
             continue;
         }
@@ -329,7 +333,7 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
         if side == Side::Outside {
             continue;
         }
-        heap.push(Node { ub: r, face: fp.face, patch: fp.patch.clone(), rect: fp.rect, bounds: fp.bounds, near, side, depth: 0 });
+        heap.push(Node { ub: r, face: fp.face, group: fp.group, patch: fp.patch.clone(), rect: fp.rect, bounds: fp.bounds, near, side, depth: 0 });
     }
     let mut opened = 0usize;
     while let Some(n) = heap.pop() {
@@ -341,7 +345,7 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
             && let Some(q) = n.patch.point(0.5, 0.5)
         {
             let pt = Box3 { min: q, max: q };
-            if reach(&pt).is_some_and(|r| r > 0.0) {
+            if reach(&pt, n.group).is_some_and(|r| r > 0.0) {
                 return Ok(MoveCheck::Hit);
             }
         }
@@ -353,10 +357,10 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
                 continue;
             }
             let Some(bounds) = patch.bounds() else { return Ok(MoveCheck::Unsure) };
-            if let Some(r) = reach(&bounds)
+            if let Some(r) = reach(&bounds, n.group)
                 && r > 0.0
             {
-                heap.push(Node { ub: r, face: n.face, patch, rect, bounds, near, side, depth: n.depth + 1 });
+                heap.push(Node { ub: r, face: n.face, group: n.group, patch, rect, bounds, near, side, depth: n.depth + 1 });
             }
         }
     }

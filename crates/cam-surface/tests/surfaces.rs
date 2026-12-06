@@ -80,7 +80,11 @@ fn square_face(z: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Part3d {
     let bounds = patch.bounds().unwrap();
     let line = |a: [f64; 2], b: [f64; 2]| TrimPiece::new(vec![[a[0], a[1], 1.0, 0.0], [b[0], b[1], 1.0, 0.0]]).unwrap();
     let trim = vec![line([x0, y0], [x1, y0]), line([x1, y0], [x1, y1]), line([x1, y1], [x0, y1]), line([x0, y1], [x0, y0])];
-    Part3d { patches: vec![FacePatch { face: 0, group: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds }], trims: vec![Some(trim)], unread: vec![] }
+    Part3d {
+        patches: vec![FacePatch { face: 0, group: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds }],
+        trims: vec![Some(trim)],
+        unread: vec![],
+    }
 }
 
 #[test]
@@ -449,7 +453,7 @@ fn fits_agrees_with_the_true_height_on_a_sphere() {
         for z in [-30.0, 0.0, 10.0, 20.0, 25.0] {
             match search::fits(&part, &s, x, y, z, TOL, Stop::NEVER).unwrap() {
                 search::Fit::Proved => assert!(truth <= z + 1e-9, "proved at ({x}, {y}, {z}) but the true height is {truth}"),
-                search::Fit::Above { at } => {
+                search::Fit::Above { at, .. } => {
                     assert!(truth > z, "above at ({x}, {y}, {z}) but the true height is {truth}");
                     let r = (at[0] * at[0] + at[1] * at[1] + at[2] * at[2]).sqrt();
                     assert!((r - 20.0).abs() < 1e-6, "the contact {at:?} is not on the sphere");
@@ -517,6 +521,60 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
         match direction {
             CutDirection::Both => assert!(stayed_down > 0, "both ways never stayed down"),
             _ => assert_eq!(stayed_down, 0, "one way stayed down across passes"),
+        }
+    }
+}
+
+/// A 40 mm block, top at 0, with a hole of radius 5 and depth 10 at the origin.
+fn block_with_hole() -> solidcraft_kernel::Body {
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -20.0), Vec3::new(20.0, 20.0, 0.0)));
+    let hole = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, -10.0), Vec3::new(0.0, 0.0, 1.0), 5.0, 11.0));
+    ok(solidcraft_kernel::boolean(&block, &hole, BoolOp::Cut)).unwrap()
+}
+
+#[test]
+fn a_helper_cap_over_a_hole_keeps_the_tool_up_and_without_it_the_tool_goes_in() {
+    use solidcraft_cam_surface::Offset;
+    let body = block_with_hole();
+    let cap = ok(solidcraft_kernel::box_solid(Vec3::new(-6.0, -6.0, -0.5), Vec3::new(6.0, 6.0, 0.0)));
+    let t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    let stack = Stack::grouped(&t, Offset::stock(0.0), &[Offset::stock(0.0)]).unwrap();
+    let plain = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    assert_drop(drop_z(&plain, &stack, 0.0, 0.0), -10.0, "into the hole");
+    let caps = vec![1; cap.record().faces.len()];
+    let ridden = Part3d::read_grouped(&[(body.record(), &[][..]), (cap.record(), &caps[..])], &Frame::IDENTITY).unwrap();
+    assert_drop(drop_z(&ridden, &stack, 0.0, 0.0), 0.0, "on the cap");
+    // 3+2: the same seen from a work plane tilted 30 degrees about X, over the hole's axis.
+    let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c]).unwrap();
+    let tilted = Part3d::read_grouped(&[(body.record(), &[][..]), (cap.record(), &caps[..])], &frame).unwrap();
+    let plain_tilted = Part3d::read(&[body.record()], &frame).unwrap();
+    assert!(drop_z(&tilted, &stack, 0.0, 0.0) > drop_z(&plain_tilted, &stack, 0.0, 0.0) + 1.0, "the cap holds the tool up in the tilted plane too");
+}
+
+#[test]
+fn avoided_and_cut_groups_keep_their_own_offsets() {
+    use solidcraft_cam_surface::Offset;
+    let body = block_with_hole();
+    let t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    let all = vec![1; body.record().faces.len()];
+    let part = Part3d::read_grouped(&[(body.record(), &all[..])], &Frame::IDENTITY).unwrap();
+    // Avoid with clearance 1: a flat face is kept 1 below the tip.
+    let avoid = Stack::grouped(&t, Offset::stock(0.0), &[Offset { radial: 1.0, axial: 1.0, holder: 1.0 }]).unwrap();
+    assert_drop(drop_z(&part, &avoid, 15.0, 15.0), 1.0, "avoided top");
+    // Cut with radial 0.5 and axial 0.2: 0.2 above the top and above the hole's floor (the
+    // widened ball, radius 3.5, still fits the hole on its axis).
+    let cut = Stack::grouped(&t, Offset::stock(0.0), &[Offset { radial: 0.5, axial: 0.2, holder: 0.0 }]).unwrap();
+    assert_drop(drop_z(&part, &cut, 15.0, 15.0), 0.2, "cut top");
+    assert_drop(drop_z(&part, &cut, 0.0, 0.0), -9.8, "cut floor");
+    // Never lower than the plain tool anywhere.
+    let plain = Stack::of(&t, 0.0).unwrap();
+    for i in 0..15 {
+        for j in 0..15 {
+            let (x, y) = (-14.0 + 2.0 * i as f64, -14.0 + 2.0 * j as f64);
+            let base = drop_z(&part, &plain, x, y);
+            assert!(drop_z(&part, &avoid, x, y) >= base - 1e-9, "avoid lower at ({x}, {y})");
+            assert!(drop_z(&part, &cut, x, y) >= base - 1e-9, "cut lower at ({x}, {y})");
         }
     }
 }

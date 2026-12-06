@@ -114,9 +114,9 @@ pub fn level(
         // distance, and a point in the cell is at most `reach` further from it).
         if s > 1 {
             let reach = half * std::f64::consts::SQRT_2;
-            if let search::Fit::Above { at } = search::fits(part, stack, centre[0], centre[1], z, tolerance, stop)? {
+            if let search::Fit::Above { at, group } = search::fits(part, stack, centre[0], centre[1], z, tolerance, stop)? {
                 let rho = (at[0] - centre[0]).hypot(at[1] - centre[1]) + reach;
-                if stack.pieces.iter().filter_map(|p| p.height(rho)).any(|h| at[2] - h > z) {
+                if stack.group(group).iter().filter_map(|p| p.height(rho)).any(|h| at[2] - h > z) {
                     continue;
                 }
             }
