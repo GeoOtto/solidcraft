@@ -25,7 +25,7 @@ use solidcraft_cam_model::{
     WorkOffset,
 };
 
-pub use job::{JobContext, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -541,6 +541,22 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
+        FindingKind::EditSkipped { edit, why } => {
+            use solidcraft_cam_model::SkipReason;
+            let why = match why {
+                SkipReason::PassNotFound => "its pass is no longer in the toolpath",
+                SkipReason::LeftNothing => "the trim would leave nothing",
+                SkipReason::WouldGouge => "the motion it adds would gouge or collide",
+                SkipReason::NotEditableHere => "this toolpath cannot be edited that way",
+                SkipReason::CutsUnclearedLevel => "it would cut a level before the one above it is cleared",
+                SkipReason::BoundaryUnreadable => "its boundary could not be read from the model",
+                SkipReason::Other => "a reason this version does not know",
+            };
+            ("edit_skipped", format!("Hand edit {edit} not applied {place}: {why}"))
+        }
+        FindingKind::EditLeftUncut { length: run, .. } => {
+            ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
@@ -611,11 +627,11 @@ fn stock_size(stock: &Stock) -> Option<[f64; 3]> {
     stock_box(stock).and_then(box_size)
 }
 
-/// A box or cylinder stock's bounding box; its coordinates are the setup's WCS already.
+/// A box, cylinder or tube stock's bounding box; its coordinates are the setup's WCS already.
 fn stock_box(stock: &Stock) -> Option<BoxWcs> {
     let b = match stock {
         Stock::Box { min, max, .. } => BoxWcs { min: *min, max: *max },
-        Stock::Cylinder { center, radius, z_min, z_max } => {
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
             BoxWcs { min: [center[0] - radius, center[1] - radius, *z_min], max: [center[0] + radius, center[1] + radius, *z_max] }
         }
         Stock::Body { .. } | Stock::FromSetup { .. } => return None,

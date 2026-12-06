@@ -39,6 +39,9 @@ are the definition.
 
 `work_order`, `part_number`, `revision` (strings or null), `op_number` (integer or null),
 `sheet_folder` (string or null: where the caller asked for the files).
+`machines` (array, may be empty): the machine the Work Order plans, each `{"op": 50, "resource":
+"VF-2SS"}` for one op or `{"op": null, "resource": "VF-2SS"}` for every op. `cam.post` warns when
+a setup's machine is not the planned one.
 
 ## `setups[]`
 
@@ -118,11 +121,15 @@ Whatever opens SolidCraft for a Work Order passes the job on its command line, a
 app's start and into `cam.post` comes with the Manufacture workspace's commands.)
 
 ```text
-solidcraft --work-order 26-1177 --part ACME-1234 --rev B --op 50 --sheet-folder "<folder>" "<part.step or design.sc>"
+solidcraft --work-order 26-1177 --part ACME-1234 --rev B --op 50 --machine OP50=VF-2SS --machine OP60=UMC-750 --sheet-folder "<folder>" "<part.step or design.sc>"
 ```
 
 `cam.post` writes each op's program, this file and its pictures into `OP<n>` inside
 `--sheet-folder` (the part's G-Code folder).
+
+`--machine` may be given once per op (`OP50=VF-2SS` or `50=VF-2SS`) and once for every op (a
+plain name, used for any op with no entry of its own); the name is ProShop's resource or work
+center as the Work Order shows it.
 
 Each option is optional and also accepted as `--name=value`. Values are checked: no control
 characters, at most 64 characters in a Work Order, part number or revision (1024 for

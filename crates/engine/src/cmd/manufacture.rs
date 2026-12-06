@@ -275,6 +275,7 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         machine: r.machine,
         wcs,
         stock,
+        stock_rule: None,
         fixture_bodies,
         workholding,
         part_bodies,
@@ -438,6 +439,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         compensation: Default::default(),
         kind,
         suppressed: false,
+        edits: Vec::new(),
     };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
