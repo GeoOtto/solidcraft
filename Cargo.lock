@@ -6359,6 +6359,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-smooth"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+]
+
+[[package]]
 name = "solidcraft-cam-surface"
 version = "0.56.0"
 dependencies = [
