@@ -80,13 +80,13 @@ pub fn format_geometry_ref(body: &str, name: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RefKind {
+pub(crate) enum RefKind {
     Face,
     Edge,
 }
 
 /// The body and the face or edge index a reference names. Bare names are looked up on `bodies`.
-fn locate<'a>(st: &'a ModelState, bodies: &[String], reference: &str, kind: RefKind) -> std::result::Result<(&'a ModelBody, usize), String> {
+pub(crate) fn locate<'a>(st: &'a ModelState, bodies: &[String], reference: &str, kind: RefKind) -> std::result::Result<(&'a ModelBody, usize), String> {
     let (body, name) = parse_geometry_ref(reference);
     if name.is_empty() {
         return Err(format!("`{reference}` names no face or edge"));
@@ -157,15 +157,15 @@ fn arr(v: Vec3) -> [f64; 3] {
 
 /// An orthonormal frame in design coordinates: the setup's WCS, or a 3+2 work plane in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Frame {
-    origin: [f64; 3],
-    x: [f64; 3],
-    y: [f64; 3],
-    z: [f64; 3],
+pub(crate) struct Frame {
+    pub(crate) origin: [f64; 3],
+    pub(crate) x: [f64; 3],
+    pub(crate) y: [f64; 3],
+    pub(crate) z: [f64; 3],
 }
 
 impl Frame {
-    fn new(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> std::result::Result<Frame, String> {
+    pub(crate) fn new(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> std::result::Result<Frame, String> {
         let z = unit(z).ok_or("the frame's Z axis has no length")?;
         let x = unit(x).ok_or("the frame's X axis has no length")?;
         if dot(x, z).abs() > 1e-6 || origin.iter().any(|c| !c.is_finite()) {
@@ -174,7 +174,7 @@ impl Frame {
         Ok(Frame { origin, x, y: cross(z, x), z })
     }
 
-    fn of_wcs(w: &Wcs) -> std::result::Result<Frame, String> {
+    pub(crate) fn of_wcs(w: &Wcs) -> std::result::Result<Frame, String> {
         Frame::new(w.origin, w.x_axis, w.z_axis)
     }
 
@@ -190,17 +190,17 @@ impl Frame {
     }
 
     /// A design point in this frame's coordinates.
-    fn point_in(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn point_in(&self, p: [f64; 3]) -> [f64; 3] {
         let d = sub(p, self.origin);
         [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
     }
 
     /// A point in this frame's coordinates in design coordinates.
-    fn point_out(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn point_out(&self, p: [f64; 3]) -> [f64; 3] {
         add(self.origin, self.dir_out(p))
     }
 
-    fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
         add(add(scale(self.x, d[0]), scale(self.y, d[1])), scale(self.z, d[2]))
     }
 
@@ -255,7 +255,11 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
 /// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
 /// holding the edge is kept, a hole's loop turned round so it encloses the hole.
-fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<(Vec<Region2>, Vec<String>), String> {
+/// The loops' regions, the bodies they came from and the height of the first edge.
+type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
+
+fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
+    let mut level_z = None;
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut out = Vec::new();
     let mut used = Vec::new();
@@ -274,6 +278,7 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
             return Err(format!("`{reference}` borders no flat face at right angles to the tool axis"));
         };
         let plane = frame.plane_at((lo + hi) / 2.0)?;
+        level_z.get_or_insert((lo + hi) / 2.0);
         let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
         let local: Vec<Vec2> = pts
             .iter()
@@ -315,7 +320,29 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
         }
         used.push(b.name.clone());
     }
-    Ok((out, used))
+    Ok((out, used, level_z))
+}
+
+/// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
+/// B-rep). A curved edge is refused: slots along arcs are not wired up yet.
+fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
+    let all = b.body.edge_faces_and_points();
+    let pts: Vec<[f64; 3]> = all.get(index).map(|(_, p)| p.iter().map(|q| frame.point_in(arr(*q))).collect()).unwrap_or_default();
+    let (Some(a), Some(e)) = (pts.first().copied(), pts.last().copied()) else {
+        return Err(format!("`{reference}`: the edge could not be read"));
+    };
+    let along = sub(e, a);
+    let l = len(along);
+    if !(l > 1e-9) {
+        if pts.iter().any(|p| len(sub(*p, a)) > 1e-6) {
+            return Err(format!("`{reference}` is a closed curved edge: slots along curved edges are not wired up yet"));
+        }
+        return Err(format!("`{reference}` is a zero-length edge: a slot follows a straight edge"));
+    }
+    if pts.iter().any(|p| (p[2] - a[2]).abs() > 1e-6 || len(cross(sub(*p, a), along)) / l > 1e-6) {
+        return Err(format!("`{reference}` is not a straight, level edge: slots along curved edges are not wired up yet"));
+    }
+    Ok(Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(e[0], e[1]) })
 }
 
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.
@@ -349,13 +376,25 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
                 used.push(b.name.clone());
             }
         }
-        Strategy::Contour2d { edges, .. } | Strategy::Slot { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
+        Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if edges.is_empty() {
                 return Err("pick the edges to follow".into());
             }
-            let (regions, from) = edge_loops(st, bodies, frame, edges)?;
+            let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
             g.regions = regions;
+            // A chamfer is cut at the height of the face its edges are on.
+            g.top = z;
             used.extend(from);
+        }
+        Strategy::Slot { edges, .. } => {
+            if edges.is_empty() {
+                return Err("pick the edges along the slot's centre".into());
+            }
+            for reference in edges {
+                let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
+                g.paths.push(vec![straight_edge(frame, b, index, reference)?]);
+                used.push(b.name.clone());
+            }
         }
         Strategy::Drill { holes, .. } | Strategy::ThreadMill { holes, .. } => {
             if holes.is_empty() {
@@ -390,6 +429,19 @@ pub struct ShownToolpath {
     pub operation: String,
     pub setup: String,
     pub paths: Arc<Vec<DisplayPath>>,
+    /// Where the tool starts and its axis there (tip to shank, unit), in design coordinates: a
+    /// tilted (3+2) operation's axis is its work plane's Z.
+    pub axis: Option<(Vec3, Vec3)>,
+    /// What the strategy reported about this toolpath (the toolpath's findings), each placed in
+    /// design coordinates.
+    pub findings: Arc<Vec<ShownFinding>>,
+}
+
+/// One of a toolpath's findings, at its point in design coordinates.
+#[derive(Clone, Debug)]
+pub struct ShownFinding {
+    pub at: Vec3,
+    pub kind: solidcraft_doc::manufacture::model::FindingKind,
 }
 
 struct Entry {
@@ -405,6 +457,8 @@ struct Entry {
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
+    axis: Option<(Vec3, Vec3)>,
+    findings: Arc<Vec<ShownFinding>>,
 }
 
 /// Toolpaths kept, for every open design together; the oldest go first.
@@ -460,7 +514,7 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
         if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e) {
             continue;
         }
-        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone() }));
+        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis, findings: e.findings.clone() }));
     }
     out.sort_by_key(|(i, _)| *i);
     out.into_iter().map(|(_, t)| t).collect()
@@ -490,9 +544,15 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
     let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    let toolpath = solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?;
+    let toolpath = match strategy {
+        // Engraving has its own crate: the text's font and the control's engraving cycle.
+        Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+        _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+    };
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
+    let axis = tool_axis(&wcs, &toolpath);
+    let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let stats = stats_of(&toolpath);
     let toolpath = Arc::new(toolpath);
     used.extend(setup.part_bodies.iter().cloned());
@@ -516,6 +576,8 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,
+            axis,
+            findings,
         });
     }
     Ok((toolpath, stats, false))
@@ -558,11 +620,37 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
 }
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
-fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
-    let frame = match t.work_plane {
+/// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
+fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
+    match t.work_plane {
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z)).unwrap_or(*wcs),
         None => *wcs,
-    };
+    }
+}
+
+/// The first move's end and the tool axis there, in design coordinates.
+fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
+    let frame = toolpath_frame(wcs, t);
+    let m = t.moves.iter().find(|m| !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. }))?;
+    let at = frame.point_out(m.to);
+    let axis = unit(frame.dir_out(m.axis))?;
+    Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))
+}
+
+/// The toolpath's findings, each at its point in design coordinates.
+fn placed_findings(wcs: &Frame, t: &Toolpath) -> Vec<ShownFinding> {
+    let frame = toolpath_frame(wcs, t);
+    t.findings
+        .iter()
+        .map(|f| {
+            let d = frame.point_out(f.at);
+            ShownFinding { at: Vec3::new(d[0], d[1], d[2]), kind: f.kind.clone() }
+        })
+        .collect()
+}
+
+fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
+    let frame = toolpath_frame(wcs, t);
     solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
         .into_iter()
         .map(|p| DisplayPath {
@@ -613,8 +701,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(op), None) => {
             let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
             let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
-            let (_, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(json!({ "generated": [Generated { operation: op, reused, stats }], "failed": [] }))
+            let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
+            Ok(json!({ "generated": [Generated { operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }))
         }
         (None, Some(setup)) => {
             let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
@@ -623,7 +711,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             let mut failed = Vec::new();
             for op in ops {
                 match toolpath_of(s, &st, &op) {
-                    Ok((_, stats, reused)) => generated.push(Generated { operation: op, reused, stats }),
+                    Ok((t, stats, reused)) => generated.push(Generated { operation: op, reused, stats, findings: t.findings.clone() }),
                     Err(error) => failed.push(GenerateFailure { operation: op, error }),
                 }
             }
@@ -653,7 +741,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     match stock {
-        Stock::Box { min, max } => (Some(min[2].max(max[2])), Some(min[2].min(max[2]))),
+        Stock::Box { min, max, .. } => (Some(min[2].max(max[2])), Some(min[2].min(max[2]))),
         Stock::Cylinder { z_min, z_max, .. } => (Some(z_min.max(*z_max)), Some(z_min.min(*z_max))),
         Stock::Body { .. } | Stock::FromSetup { .. } => (None, None),
     }
@@ -695,7 +783,13 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "`refs` names too many faces and edges"));
     }
     let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?.clone();
-    let frame = Frame::of_wcs(&setup.wcs).map_err(|e| bad(CMD, e))?;
+    let wcs = Frame::of_wcs(&setup.wcs).map_err(|e| bad(CMD, e))?;
+    // A 3+2 operation's heights are along its work plane's Z.
+    let frame = match &r.work_plane {
+        Some(wp) => Frame::new(wcs.point_out(wp.origin), wcs.dir_out(wp.x_axis), wcs.dir_out(wp.z_axis))
+            .map_err(|e| bad(CMD, format!("`work_plane`: {e}")))?,
+        None => wcs,
+    };
     let st = s.world_state()?;
     let items = r
         .refs
@@ -716,7 +810,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
             part_top = Some(part_top.map_or(z, |t| t.max(z)));
         }
     }
-    let (stock_top, stock_bottom) = stock_heights(&setup.stock);
+    let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
     Ok(json!(MeasureResult { items, part_top, stock_top, stock_bottom }))
 }
 

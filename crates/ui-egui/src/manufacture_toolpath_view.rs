@@ -8,24 +8,27 @@ use egui::{Color32, Pos2, Stroke};
 
 use crate::SolveApp;
 use crate::viewport::Proj;
-use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, shown_toolpaths};
+use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, shown_toolpaths};
+use solidcraft_engine::doc::manufacture::model::FindingKind;
 use solidcraft_theme::Tokens;
 
 /// Points drawn for all toolpaths in one frame at most; past it the rest waits for a closer look.
 const MAX_POINTS_PER_FRAME: usize = 400_000;
 
 fn picked_id() -> egui::Id {
-    egui::Id::new("manufacture_toolpath_view.picked")
+    egui::Id::unique("manufacture_toolpath_view.picked")
 }
 
 fn hidden_id() -> egui::Id {
-    egui::Id::new("manufacture_toolpath_view.hidden")
+    egui::Id::unique("manufacture_toolpath_view.hidden")
 }
 
 /// The operation to draw highlighted (the Manufacture window's pick), or none.
 pub(crate) fn set_picked(ctx: &egui::Context, operation: Option<String>) {
     ctx.data_mut(|d| match operation {
-        Some(op) => d.insert_temp(picked_id(), op),
+        Some(op) => {
+            d.insert_temp(picked_id(), op);
+        }
         None => d.remove::<String>(picked_id()),
     });
 }
@@ -36,7 +39,9 @@ pub(crate) fn picked(ctx: &egui::Context) -> Option<String> {
 
 /// Shows or hides every toolpath (shown by default).
 pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
-    ctx.data_mut(|d| d.insert_temp(hidden_id(), !shown));
+    ctx.data_mut(|d| {
+        d.insert_temp(hidden_id(), !shown);
+    });
 }
 
 pub(crate) fn shown(ctx: &egui::Context) -> bool {
@@ -44,7 +49,7 @@ pub(crate) fn shown(ctx: &egui::Context) -> bool {
 }
 
 fn failures_id() -> egui::Id {
-    egui::Id::new("manufacture_toolpath_view.failures")
+    egui::Id::unique("manufacture_toolpath_view.failures")
 }
 
 /// Remembers which operations the last Generate could not make, and why, from its parameters
@@ -70,7 +75,9 @@ pub(crate) fn note_generate(ctx: &egui::Context, params: &serde_json::Value, res
             }
         }
     }
-    ctx.data_mut(|d| d.insert_temp(failures_id(), failures));
+    ctx.data_mut(|d| {
+        d.insert_temp(failures_id(), failures);
+    });
 }
 
 /// Why the last Generate could not make `operation`'s toolpath, if it could not.
@@ -119,13 +126,93 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             budget -= path.points.len();
             draw(painter, proj, path, &look);
         }
+        if let Some((at, axis)) = tp.axis {
+            draw_axis(painter, proj, at, axis, look.cut);
+        }
+        let mark = if picked.is_none() || picked.as_deref() == Some(tp.operation.as_str()) { t.warning } else { faded(t.warning) };
+        for f in tp.findings.iter() {
+            draw_finding(painter, proj, f, Stroke::new(2.0, mark));
+        }
     }
+}
+
+/// Radius of a finding's mark on screen, points.
+const FINDING_MARK: f32 = 7.0;
+
+/// A finding's place: a ring with a dot, a fixed size on screen.
+fn draw_finding(painter: &egui::Painter, proj: &Proj, f: &ShownFinding, stroke: Stroke) {
+    if let Some(at) = proj.to_screen(f.at) {
+        painter.circle_stroke(at, FINDING_MARK, stroke);
+        painter.circle_filled(at, 1.5, stroke.color);
+    }
+}
+
+/// The findings of `operation`'s current toolpath (none when it has none, or none is made).
+fn findings_of(app: &SolveApp, operation: &str) -> Vec<ShownFinding> {
+    shown_toolpaths(&app.session).into_iter().find(|tp| tp.operation == operation).map(|tp| tp.findings.to_vec()).unwrap_or_default()
+}
+
+/// How many findings `operation`'s current toolpath has: the count shown beside it in the tree.
+pub(crate) fn findings_count(app: &SolveApp, operation: &str) -> usize {
+    findings_of(app, operation).len()
+}
+
+/// Degrees, rounded, from radians, for the words of a finding.
+fn degrees(radians: f64) -> String {
+    format!("{:.0}", radians * (180.0 / std::f64::consts::PI))
+}
+
+fn millimetres(v: f64) -> String {
+    format!("{v:.2}")
+}
+
+/// One finding in words.
+pub(crate) fn finding_text(kind: &FindingKind) -> String {
+    match kind {
+        FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
+        FindingKind::EngagementOverLimit { angle, limit, length } => {
+            tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &millimetres(*length)).to_string()
+        }
+        FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &millimetres(*helix_diameter)).to_string(),
+        FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
+        FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
+        FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
+    }
+}
+
+/// The picked operation's findings, one line each, under the tree. Nothing when it has none.
+pub(crate) fn findings_list(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
+    let findings = findings_of(app, operation);
+    if findings.is_empty() {
+        return;
+    }
+    crate::ui_kit::text(ui, &tr!("ui.cam.findings_heading", count = &findings.len().to_string()), crate::ui_kit::Text::Heading("cam_findings"));
+    for (i, f) in findings.iter().enumerate() {
+        crate::ui_kit::text(ui, &finding_text(&f.kind), crate::ui_kit::Text::Report(&format!("cam_finding_{i}"), false));
+    }
+}
+
+/// Length of the tool axis arrow on screen, points.
+const AXIS_ARROW: f32 = 36.0;
+
+/// The tool axis at the toolpath's start: an arrow from the tool tip toward the shank, a fixed
+/// length on screen whatever the zoom (a tilted 3+2 operation's arrow leans with its plane).
+fn draw_axis(painter: &egui::Painter, proj: &Proj, at: solidcraft_kernel::api::Vec3, axis: solidcraft_kernel::api::Vec3, stroke: Stroke) {
+    let (Some(a), Some(b)) = (proj.to_screen(at), proj.to_screen(at + axis)) else { return };
+    let v = b - a;
+    let l = v.length();
+    if !(l.is_finite() && l > 0.5) {
+        // Straight at the eye: a ring marks where the tool comes down.
+        painter.circle_stroke(a, 5.0, stroke);
+        return;
+    }
+    painter.arrow(a, v * (AXIS_ARROW / l), stroke);
 }
 
 fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, look: &Look) {
     // A point behind the eye breaks the line there.
     let mut run: Vec<Pos2> = Vec::with_capacity(path.points.len());
-    let mut flush = |run: &mut Vec<Pos2>| {
+    let flush = |run: &mut Vec<Pos2>| {
         if run.len() >= 2 {
             if path.rapid {
                 painter.extend(egui::Shape::dashed_line(run, look.rapid, 6.0, 4.0));

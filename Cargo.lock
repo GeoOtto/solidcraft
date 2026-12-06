@@ -6494,6 +6494,7 @@ dependencies = [
  "sha2 0.10.9",
  "solidcore-record",
  "solidcraft-bookmarks",
+ "solidcraft-cam-engrave",
  "solidcraft-cam-toolpath",
  "solidcraft-color",
  "solidcraft-control",

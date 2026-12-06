@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Toolpath};
+use solidcraft_doc::manufacture::model::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};
 use solidcraft_kernel::FaceSurface;
 
 use super::*;
@@ -118,6 +118,7 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(g["generated"][0]["reused"], json!(false));
     let stats = &g["generated"][0]["stats"];
+    assert_eq!(g["generated"][0]["findings"], json!([]), "a plain pocket reports nothing");
     assert!((stats["z_min"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.0);
     // The 10 mm tool's centre stays 5 mm inside the 20 x 20 floor (10..30): 15..25 in X and Y,
@@ -150,7 +151,7 @@ fn a_drill_reads_the_hole_top_and_depth_from_its_wall() {
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let cycles: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
     assert_eq!(cycles.len(), 1);
-    let MoveKind::Cycle { depth, retract, .. } = cycles[0].kind else { unreachable!() };
+    let MoveKind::Cycle { depth, retract, .. } = cycles[0].kind else { panic!("not a cycle") };
     assert!(
         (cycles[0].to[0] - 45.0).abs() < 1e-9 && (cycles[0].to[1] - 20.0).abs() < 1e-9 && (cycles[0].to[2] - 20.0).abs() < 1e-9,
         "{:?}",
@@ -250,17 +251,30 @@ fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
         coolant: Coolant::Off,
         work_plane: None,
         moves: vec![mv(MoveKind::Rapid, [0.0, 0.0, 5.0]), mv(MoveKind::Linear, [10.0, 0.0, 5.0])],
+        findings: vec![Finding { at: [2.0, 0.0, 5.0], kind: FindingKind::Unreached }],
     };
     let paths = display_paths(&wcs, &t);
     assert_eq!(paths.len(), 1);
     let p = &paths[0].points;
     assert_eq!((p[1].x, p[1].y, p[1].z), (100.0, 10.0, 5.0));
+    // A finding is placed like the moves.
+    let f = placed_findings(&wcs, &t);
+    assert_eq!((f[0].at.x, f[0].at.y, f[0].at.z, &f[0].kind), (100.0, 2.0, 5.0, &FindingKind::Unreached));
+    // In a work plane (its X the WCS X, its Z the WCS -Y, so its Y is the WCS Z) the finding at
+    // (1, 2, 3) is WCS (1, -3, 2), the design's (103, 1, 2).
+    let tilted = Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0])), findings: vec![Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::TooNarrow { needs: 4.0 } }], ..t };
+    let f = placed_findings(&wcs, &tilted);
+    assert!((f[0].at.x - 103.0).abs() < 1e-12 && (f[0].at.y - 1.0).abs() < 1e-12 && (f[0].at.z - 2.0).abs() < 1e-12, "{:?}", f[0].at);
 }
 
 #[test]
 fn wcs_points_and_rays_map_both_ways() {
     let (mut s, setup) = plate();
-    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [10.0, 20.0, 5.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}}));
+    run(
+        &mut s,
+        "cam.setup.update",
+        json!({"setup": setup, "wcs": {"origin": [10.0, 20.0, 5.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}}),
+    );
     let p = wcs_to_design(&s, &setup, [1.0, 2.0, 3.0]).unwrap();
     // WCS X is the design's Y, WCS Y the design's -X.
     assert_eq!((p.x, p.y, p.z), (8.0, 21.0, 8.0));
@@ -268,4 +282,117 @@ fn wcs_points_and_rays_map_both_ways() {
     assert!((hit[0] - 1.0).abs() < 1e-12 && (hit[1] - 2.0).abs() < 1e-12, "{hit:?}");
     assert!(wcs_ray_on_plane(&s, &setup, Vec3::new(8.0, 21.0, 50.0), Vec3::new(0.0, 0.0, 1.0), 3.0).is_none());
     assert!(wcs_to_design(&s, "no such setup", [0.0; 3]).is_none());
+}
+
+/// The edge along the plate's front top (y = 0, z = 20).
+fn front_top_edge(s: &Session) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9)).expect("edge");
+    format_geometry_ref("Part", &names[i])
+}
+
+#[test]
+fn a_slot_runs_along_a_picked_straight_edge_and_a_curved_one_is_refused() {
+    let (mut s, setup) = plate();
+    let edge = front_top_edge(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "slot", "edges": [edge], "passes": passes(20.0, 18.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 20.0 - 1e-9).collect();
+    assert!(!cuts.is_empty());
+    // The tool's centre runs on the edge: y = 0, x from 0 to 60.
+    assert!(cuts.iter().all(|m| m.to[1].abs() < 1e-9 && (-1e-9..=60.0 + 1e-9).contains(&m.to[0])), "{cuts:?}");
+    // The hole's rim is a circle: no slot along it yet.
+    let rim = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges
+            .iter()
+            .position(|(_, pts)| {
+                pts.len() > 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && ((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2) - 9.0).abs() < 1e-6)
+            })
+            .expect("rim");
+        format_geometry_ref("Part", &names[i])
+    };
+    let curved = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "slot", "edges": [rim], "passes": passes(20.0, 18.0)}));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": curved})).contains("curved"));
+}
+
+#[test]
+fn engraving_is_made_by_its_own_crate_and_counted_by_its_strokes() {
+    let (mut s, setup) = plate();
+    let engrave = json!({"kind": "three_axis", "strategy": "engrave", "content": {"content": "text", "text": "I"}, "start": [5.0, 5.0], "top": 20.0,
+        "face": null, "height": 4.0, "depth": 0.2, "angle": 0.0, "clearance": 2.0, "sharp_corners": false});
+    let op = add_op(&mut s, &setup, engrave);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let stats = &g["generated"][0]["stats"];
+    // An "I" is cut at 0.2 deep below the face at 20, from the retract plane 2 above it.
+    assert!((stats["z_min"].as_f64().unwrap() - 19.8).abs() < 1e-9, "{stats}");
+    assert!((stats["z_max"].as_f64().unwrap() - 22.0).abs() < 1e-9, "{stats}");
+    assert!(stats["cutting_length"].as_f64().unwrap() > 0.2);
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.paths.iter().any(|p| !p.rapid)));
+}
+
+/// A 3+2 operation tilted to come at the plate's front face (y = 0) from -Y: plane X is the
+/// design's X, plane Y the design's Z, plane Z the design's -Y.
+fn front_plane() -> Value {
+    json!({"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -1.0, 0.0]})
+}
+
+fn positional(strategy: Value) -> Value {
+    let mut k = front_plane();
+    k["kind"] = json!("positional");
+    k["strategy"] = strategy;
+    k
+}
+
+#[test]
+fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_part() {
+    let (mut s, setup) = plate();
+    // A Ø4 hole 8 deep into the front face at x = 30, z = 10.
+    run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 8, "base": [30, 0, 10], "axis": [0, 1, 0], "operation": "cut", "targets": ["Part"]}));
+    let side_hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 2.0).abs() < 1e-9));
+    let op = add_op(&mut s, &setup, positional(json!({"strategy": "drill", "holes": [side_hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}})));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let toolpath = run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
+    assert!(toolpath["work_plane"].is_array(), "{toolpath}");
+    let moves: Vec<Move> = serde_json::from_value(toolpath["moves"].clone()).unwrap();
+    let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Cycle { .. })).unwrap();
+    // In the plane: the hole is at (30, 10), its top (the front face) at 0, 8 deep.
+    assert!((cycle.to[0] - 30.0).abs() < 1e-9 && (cycle.to[1] - 10.0).abs() < 1e-9 && cycle.to[2].abs() < 1e-9, "{cycle:?}");
+    let MoveKind::Cycle { depth, .. } = cycle.kind else { panic!("not a cycle") };
+    assert!((depth - 8.0).abs() < 1e-9);
+    // Drawn on the part: the hole's bottom is at (30, 8, 10) in the design, and the tool axis
+    // points out of the front face (-Y).
+    let shown = shown_toolpaths(&s).into_iter().find(|t| t.operation == op).unwrap();
+    let near = |p: &Vec3| (p.x - 30.0).abs() < 1e-9 && (p.y - 8.0).abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9;
+    assert!(shown.paths.iter().any(|p| !p.rapid && p.points.iter().any(near)), "{:?}", shown.paths);
+    let (_, axis) = shown.axis.unwrap();
+    assert!((axis.y + 1.0).abs() < 1e-12 && axis.x.abs() < 1e-12 && axis.z.abs() < 1e-12, "{axis:?}");
+    // Measured in the plane: the hole wall runs from -8 to 0.
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": [side_hole], "work_plane": front_plane()}));
+    let item = &m["items"][0];
+    assert!((item["z_min"].as_f64().unwrap() + 8.0).abs() < 1e-9 && item["z_max"].as_f64().unwrap().abs() < 1e-9, "{m}");
+    assert!(m["stock_top"].is_null());
+
+    // Geometry level to the WCS but not to the plane is refused: the pocket floor faces +Z, and
+    // the left bottom edge runs along Y (the plane's tool axis).
+    let floor = floor_face(&s);
+    let pocket = add_op(&mut s, &setup, positional(json!({"strategy": "pocket2d", "faces": [floor], "passes": passes(0.0, -5.0)})));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": pocket})).contains("does not face up the tool axis"));
+    let left = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| p.x.abs() < 1e-9 && p.z.abs() < 1e-9)).expect("edge");
+        format_geometry_ref("Part", &names[i])
+    };
+    let contour =
+        add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
 }

@@ -39,6 +39,19 @@ pub struct MeasureParams {
     /// the setup's part bodies.
     #[serde(default)]
     pub refs: Vec<String>,
+    /// A 3+2 operation's work plane (origin, X and Z in the setup's WCS, as the operation stores
+    /// it): heights are then along its Z, and the stock's are left out.
+    #[serde(default)]
+    pub work_plane: Option<WorkPlaneParams>,
+}
+
+/// A tilted work plane in a setup's WCS.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct WorkPlaneParams {
+    pub origin: [f64; 3],
+    pub x_axis: [f64; 3],
+    pub z_axis: [f64; 3],
 }
 
 /// A toolpath's figures (mm, mm/min, seconds).
@@ -67,6 +80,11 @@ pub struct Generated {
     /// Taken from the session's toolpaths unchanged (nothing it depends on changed).
     pub reused: bool,
     pub stats: ToolpathStats,
+    /// What the strategy reported about the toolpath (places over a limit it was given, or left
+    /// uncut), each at a point in the toolpath's frame like its moves. Empty when there is
+    /// nothing to say. The toolpath is made either way.
+    #[schemars(with = "Vec<serde_json::Value>")]
+    pub findings: Vec<solidcraft_doc::manufacture::model::Finding>,
 }
 
 /// An operation whose toolpath could not be made, and why.
@@ -123,9 +141,11 @@ pub struct MeasuredItem {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct MeasureResult {
     pub items: Vec<MeasuredItem>,
-    /// The highest point of the setup's part bodies in its WCS; null without part bodies.
+    /// The highest point of the setup's part bodies in its WCS (or the work plane); null without
+    /// part bodies. Measured on their exact boxes' corners, so it can lie above a tilted part.
     pub part_top: Option<f64>,
-    /// The stock's top and bottom in the WCS; null for stock given as a body or an earlier setup.
+    /// The stock's top and bottom in the WCS; null for stock given as a body or an earlier setup,
+    /// and when measured in a work plane.
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
 }
