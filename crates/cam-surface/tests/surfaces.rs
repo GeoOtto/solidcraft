@@ -38,6 +38,8 @@ fn tool(kind: ToolKind, d: f64, corner: f64) -> Tool {
         taper_angle: None,
         flutes: 2,
         thread_pitch: None,
+        thread_teeth: None,
+        profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
