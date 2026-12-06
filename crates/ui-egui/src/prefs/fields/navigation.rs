@@ -17,8 +17,8 @@ macro_rules! navigation_preferences {
             /// The browser's one-time question to make a smooth mouse wheel zoom was answered "don't ask again".
             browser_wheel_hint_dismissed: bool = false, PAGE_NAVIGATION;
             /// Long thin lines across the whole 3D view, one level and one upright, cross at the pointer
-            /// in place of the arrow, so a point lines up with others across the screen (as SurfCAM's
-            /// crosshair cursor does). Off by default: the system arrow, as before.
+            /// in place of the arrow, so a point lines up with others across the screen.
+            /// Off by default: the system arrow, as before.
             crosshair_cursor: bool = false, PAGE_NAVIGATION => check_id_help("prefs.crosshair_cursor", "prefs.crosshair_cursor_help");
             /// Opt in to rotation through both poles with roll, without the Shift axis-snap spring.
             /// Independent of mouse bindings; false also preserves existing saved presets' behavior.
