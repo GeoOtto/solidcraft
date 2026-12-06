@@ -601,3 +601,43 @@ fn a_stopped_generate_makes_nothing_more_and_keeps_no_failure() {
     // A refused ask is refused before any thread starts.
     assert!(begin_generate(&s, &json!({"operation": "nope"})).is_err());
 }
+
+#[test]
+fn a_stop_part_way_through_an_operation_keeps_nothing_of_it() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let job = begin_generate(&s, &json!({"setup": setup})).unwrap();
+    let stop = AtomicBool::new(false);
+    // Stopped once the rest operation has made its starting stock, before its own levels.
+    let done = job.run(&stop, &|i, f| {
+        if i == 1 && f > 0.0 {
+            stop.store(true, Ordering::Relaxed);
+        }
+    });
+    assert_eq!(done.stopped, std::slice::from_ref(&rest));
+    let answer = done.answer.unwrap();
+    assert_eq!(answer["generated"][0]["operation"], first.as_str(), "{answer}");
+    assert!(answer["failed"].as_array().unwrap().is_empty(), "{answer}");
+    // Nothing of the stopped one was kept: no toolpath to read, and the next generate makes it.
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": rest})).contains("generate it first"));
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    assert_eq!(made["generated"][0]["reused"], false);
+}
+
+#[test]
+fn a_change_made_while_a_generate_runs_is_never_shown_the_old_toolpath() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let job = begin_generate(&s, &json!({"operation": first})).unwrap();
+    // The operation changes in the window's session while the worker still has the old one.
+    let mut changed = boss_rough(false);
+    changed["passes"]["stepdown"] = json!(2.0);
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": changed}));
+    let done = job.run(&AtomicBool::new(false), &|_, _| {});
+    assert_eq!(done.answer.unwrap()["generated"][0]["operation"], first.as_str());
+    // The worker's toolpath is of the old operation: the session does not take it.
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": first})).contains("generate it first"));
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": first}));
+    assert_eq!(made["generated"][0]["reused"], false);
+}
