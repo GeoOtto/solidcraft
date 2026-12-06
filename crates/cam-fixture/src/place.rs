@@ -384,8 +384,12 @@ fn axis_vec(i: usize) -> Vec3 {
     if i == 0 { Vec3::X } else { Vec3::Y }
 }
 
-/// The stock's box in the WCS.
-fn stock_bounds(stock: &Stock, given: Option<StockBox>) -> Result<StockBox, PlaceError> {
+/// The stock's box in the WCS: a round stock's is its outer cylinder's; a body or an earlier
+/// setup's result has only the box `given`, and none is an error.
+///
+/// # Errors
+/// No box to be had, or one that is not finite or has no size.
+pub fn stock_bounds(stock: &Stock, given: Option<StockBox>) -> Result<StockBox, PlaceError> {
     let b = match stock {
         Stock::Box { min, max, .. } => {
             let lo = [min[0].min(max[0]), min[1].min(max[1]), min[2].min(max[2])];
