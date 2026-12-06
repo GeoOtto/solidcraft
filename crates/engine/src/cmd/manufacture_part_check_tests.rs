@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use serde_json::json;
 use solidcraft_cam_sim::EventKind;
-use solidcraft_doc::manufacture::model::{Coolant, MoveKind, Toolpath};
+use solidcraft_doc::manufacture::model::{
+    Coolant, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn, Toolpath,
+};
 
 use solidcraft_cam_sim::PartCheckOptions;
 
@@ -102,4 +104,95 @@ fn a_fixture_in_the_way_is_a_collision_and_cancel_stops_the_check() {
     let stopped = part_gouges(&s, &setup, &[(op, t)], &|| true).unwrap();
     assert!(stopped.cancelled && stopped.hits.is_empty());
     assert!(part_gouges(&s, "no such setup", &[], &never).is_err());
+}
+
+/// A finishing cut along the plate's front wall (y = 0), 0.5 mm into it: tool centre at
+/// y = -4.5, tip 1 mm below the plate (only the side cuts), in from y = -10 then x 20 to 24.
+fn into_the_wall(op: &str) -> Arc<Toolpath> {
+    Arc::new(Toolpath {
+        moves: vec![
+            mv(MoveKind::Rapid, [20.0, -10.0, 30.0]),
+            mv(MoveKind::Rapid, [20.0, -10.0, -1.0]),
+            mv(MoveKind::Linear, [20.0, -4.5, -1.0]),
+            mv(MoveKind::Linear, [24.0, -4.5, -1.0]),
+        ],
+        ..(*through_the_plate(op, 0.0)).clone()
+    })
+}
+
+#[test]
+fn negative_finishing_stock_is_not_a_gouge() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let mut finish = passes(20.0, 15.0);
+    finish["radial_stock_to_leave"] = json!(-0.5);
+    let under = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": finish}));
+    let to_size = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    // The shop's -0.04 mm is the same rule; 0.5 mm keeps a debug build's search short (a depth
+    // past tolerance + resolution is always found).
+    let fine = PartCheckOptions { resolution: 0.1, tolerance: 0.05, pose_step: 2.0, ..PartCheckOptions::default() };
+    let check = check_with(&s, &setup, &[(under.clone(), into_the_wall(&under)), (to_size.clone(), into_the_wall(&to_size))], &never, &fine).unwrap();
+    assert!(!check.hits.iter().any(|h| h.operation == under), "{check:?}");
+    assert!(check.hits.iter().any(|h| h.operation == to_size && h.kind == EventKind::Gouge && h.move_index == 3), "{check:?}");
+}
+
+#[test]
+fn a_part_body_not_in_the_design_is_said_and_none_left_is_unchecked() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [100, 0, 0], "operation": "new", "body_name": "Lug"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Lug"]}));
+    run(&mut s, "body.rename", json!({"body": "Lug", "name": "Ear"}));
+    let paths = [(op.clone(), through_the_plate(&op, 0.0))];
+    // Still checked against the plate, and the lost body named.
+    let check = coarse(&s, &setup, &paths, &never);
+    assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "{check:?}");
+    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("Lug")), "{check:?}");
+    // With no part body left, nothing reads as clear.
+    run(&mut s, "body.rename", json!({"body": "Part", "name": "Plate"}));
+    let check = coarse(&s, &setup, &paths, &never);
+    assert!(check.hits.is_empty(), "{check:?}");
+    assert_eq!(check.unchecked, vec![(op, "no part body to check against".to_string())]);
+}
+
+#[test]
+fn library_fixtures_are_said_to_be_unchecked() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let def = FixtureDef {
+        id: "vise".into(),
+        name: "vise".into(),
+        kind: FixtureKind::Vise,
+        source: "test".into(),
+        model: ModelRef { path: "vise.step".into(), sha256: "00".repeat(32) },
+        parts: vec![FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::Base }],
+        slide: None,
+        jaw_sets: vec![],
+        seat: None,
+        mounts: vec![Frame::IDENTITY],
+        stations: vec![],
+        min_grip: None,
+        dovetail: None,
+        configs: vec![],
+    };
+    let config = FixtureConfig { name: "as is".into(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None };
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { def, config, at: None });
+    let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
+    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
+    assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "the part is still checked: {check:?}");
+}
+
+#[test]
+fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let mut finish = passes(20.0, 15.0);
+    finish["radial_stock_to_leave"] = json!(-0.04);
+    finish["axial_stock_to_leave"] = json!(-0.0762);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": finish}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (-0.04, -0.0762));
 }

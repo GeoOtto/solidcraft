@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part};
-use solidcraft_doc::manufacture::model::Toolpath;
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -36,7 +36,9 @@ pub struct PartHit {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartCheck {
     pub hits: Vec<PartHit>,
-    /// Operations that could not be checked, and why (their toolpath is still made).
+    /// Operations that could not be checked, or not wholly, and why (their toolpath is still
+    /// made): a named part or fixture body that is not in the design, library fixtures, an
+    /// operation whose tool is gone. An operation may be listed here and have hits too.
     pub unchecked: Vec<(String, String)>,
     /// The check stopped early when `cancel` said so: the operations after it are not checked.
     pub cancelled: bool,
@@ -83,12 +85,35 @@ impl Obstacle for Framed<'_> {
     }
 }
 
-/// The stock an operation leaves (radial, axial), mm: its passes', else none.
-fn stock_to_leave(op: &solidcraft_doc::manufacture::model::Operation) -> (f64, f64) {
-    let kind = serde_json::to_value(&op.kind).unwrap_or_default();
-    let passes = kind.get("passes").or_else(|| kind.get("strategy").and_then(|s| s.get("passes")));
-    let num = |k: &str| passes.and_then(|p| p.get(k)).and_then(serde_json::Value::as_f64).filter(|x| x.is_finite() && *x >= 0.0).unwrap_or(0.0);
-    (num("radial_stock_to_leave"), num("axial_stock_to_leave"))
+/// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
+/// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
+/// grows the flutes by it, so a wall cut on purpose is not a gouge.
+fn stock_to_leave(op: &Operation) -> (f64, f64) {
+    fn strategy_passes(st: &Strategy) -> Option<&Passes> {
+        match st {
+            Strategy::Face { passes }
+            | Strategy::Contour2d { passes, .. }
+            | Strategy::Pocket2d { passes, .. }
+            | Strategy::Adaptive2d { passes, .. }
+            | Strategy::Slot { passes, .. }
+            | Strategy::Adaptive3d { passes, .. } => Some(passes),
+            Strategy::Chamfer2d { .. }
+            | Strategy::Drill { .. }
+            | Strategy::ThreadMill { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
+            | Strategy::Engrave(_) => None,
+        }
+    }
+    let passes = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
+        OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+    };
+    let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
+    passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
 }
 
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
@@ -115,6 +140,9 @@ pub(crate) fn check_with(
     let su = s.doc.manufacture.setup(setup).ok_or_else(|| crate::params::bad(CMD, format!("no setup {setup:?}")))?;
     let st = s.world_state()?;
     let mut out = PartCheck::default();
+    // Every named body that is not in the design is said, never skipped quietly: an operation
+    // checked against fewer bodies than the setup names must not read as clear.
+    let missing: Vec<String> = su.part_bodies.iter().chain(&su.fixture_bodies).filter(|n| st.body(n).is_none()).cloned().collect();
     let solid = |names: &[String]| -> std::result::Result<Option<PartSolid>, String> {
         let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
         if bodies.is_empty() {
@@ -129,6 +157,18 @@ pub(crate) fn check_with(
             return Ok(out);
         }
     };
+    let Some(part) = part else {
+        out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), "no part body to check against".to_string())).collect();
+        return Ok(out);
+    };
+    // Notes every operation carries, though the rest of it is checked.
+    let mut notes = Vec::new();
+    if !missing.is_empty() {
+        notes.push(format!("not in the design, so not checked: {}", missing.join(", ")));
+    }
+    if !su.workholding.is_empty() {
+        notes.push("the setup's library fixtures are not checked yet".to_string());
+    }
     let wcs = match Frame::of_wcs(&su.wcs) {
         Ok(f) => f,
         Err(e) => {
@@ -150,12 +190,13 @@ pub(crate) fn check_with(
             out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
             continue;
         };
+        out.unchecked.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
         let frame = toolpath_frame(&wcs, t);
-        let part = part.as_ref().map(|p| Framed { inner: p, frame });
+        let placed = Framed { inner: &part, frame };
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
-        match check_part(t, tool, part.as_ref().map(|p| p as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options) {
+        match check_part(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options) {
             Ok(report) => {
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
