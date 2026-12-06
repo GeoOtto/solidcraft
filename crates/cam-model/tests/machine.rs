@@ -65,8 +65,28 @@ fn an_old_string_list_reads_as_unhashed_files_and_rapids_default_per_axis() {
     assert_eq!(m.table_axes[0].near_limit, None);
     assert_eq!(m.models.len(), 1);
     assert_eq!(m.models[0].id, "machines/umc750.step");
-    assert_eq!(m.models[0].on, BodyMount::Frame);
+    assert_eq!(m.models[0].on, BodyMount::Unassigned);
     assert_eq!(m.models[0].shape, BodyShape::File { path: "machines/umc750.step".into(), sha256: None, component: None });
+}
+
+#[test]
+fn an_old_string_an_axis_named_goes_on_that_axis_and_the_rest_stay_unassigned() {
+    let mut v = serde_json::to_value(machine(vec![])).unwrap();
+    v["models"] = serde_json::json!(["head.step", "table.step"]);
+    v["table_axes"][0]["model"] = serde_json::json!("table.step");
+    let m: Machine = serde_json::from_value(v).unwrap();
+    assert_eq!(m.models[0].id, "head.step");
+    assert_eq!(m.models[0].on, BodyMount::Unassigned);
+    assert_eq!(m.models[1].id, "table.step");
+    assert_eq!(m.models[1].on, BodyMount::Axis { address: 'C' });
+    assert!(check_bodies(&m).is_ok());
+}
+
+#[test]
+fn a_new_body_without_on_is_refused_at_read() {
+    let mut v = serde_json::to_value(machine(vec![platter()])).unwrap();
+    v["models"][0].as_object_mut().unwrap().remove("on");
+    assert!(serde_json::from_value::<Machine>(v).is_err());
 }
 
 #[test]

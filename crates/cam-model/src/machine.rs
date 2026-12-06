@@ -9,6 +9,7 @@ use crate::Vec3;
 /// A machine tool. For the shop's Haas UMCs: X, Y, Z linear on the head side and B (tilt) then C
 /// (rotary) on the table side.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MachineWire")]
 pub struct Machine {
     pub id: String,
     pub name: String,
@@ -27,8 +28,8 @@ pub struct Machine {
     pub dynamic_work_offset: bool,
     /// The machine's bodies (head, spindle nose, table, trunnion, platter, enclosure...) for machine
     /// simulation. A file written when this was a list of strings still reads: each string becomes
-    /// a [`MachineBody`] whose id and name are the string and whose shape is that file, unhashed.
-    #[serde(deserialize_with = "bodies_or_strings")]
+    /// a [`MachineBody`] whose id and name are the string and whose shape is that file, unhashed,
+    /// `on` the axis whose old `Axis.model` named it, else [`BodyMount::Unassigned`].
     pub models: Vec<MachineBody>,
     /// How the control runs a rapid (G00). `PerAxis` (the default, the conservative reading): each
     /// axis at its own rapid rate, so any axis may lead and a rapid is checked over every path it
@@ -50,6 +51,65 @@ pub struct Machine {
     /// posting. Matched ignoring case and only up to the first `_`. Empty when not set.
     #[serde(default)]
     pub proshop_resources: Vec<String>,
+}
+
+/// What a file holds; read into [`Machine`] by assigning old string bodies to the axes that named
+/// them. Keep its fields in step with `Machine`'s (a field missing here does not compile).
+#[derive(Deserialize)]
+struct MachineWire {
+    id: String,
+    name: String,
+    post: String,
+    head_axes: Vec<Axis>,
+    table_axes: Vec<Axis>,
+    max_spindle_rpm: f64,
+    max_feed: f64,
+    rapid_feed: f64,
+    tool_change_position: Option<Vec3>,
+    tcpc: bool,
+    dynamic_work_offset: bool,
+    #[serde(deserialize_with = "bodies_or_strings")]
+    models: Vec<MachineBody>,
+    #[serde(default)]
+    rapid: RapidMode,
+    #[serde(default)]
+    spindle_gauge: Vec3,
+    #[serde(default)]
+    pivot_measured: bool,
+    #[serde(default)]
+    proshop_resources: Vec<String>,
+}
+
+impl From<MachineWire> for Machine {
+    fn from(w: MachineWire) -> Self {
+        let mut m = Machine {
+            id: w.id,
+            name: w.name,
+            post: w.post,
+            head_axes: w.head_axes,
+            table_axes: w.table_axes,
+            max_spindle_rpm: w.max_spindle_rpm,
+            max_feed: w.max_feed,
+            rapid_feed: w.rapid_feed,
+            tool_change_position: w.tool_change_position,
+            tcpc: w.tcpc,
+            dynamic_work_offset: w.dynamic_work_offset,
+            models: w.models,
+            rapid: w.rapid,
+            spindle_gauge: w.spindle_gauge,
+            pivot_measured: w.pivot_measured,
+            proshop_resources: w.proshop_resources,
+        };
+        let axes: Vec<(char, Option<String>)> = m.head_axes.iter().chain(&m.table_axes).map(|a| (a.address, a.model.clone())).collect();
+        for b in &mut m.models {
+            if b.on == BodyMount::Unassigned
+                && let Some((address, _)) = axes.iter().find(|(_, model)| model.as_deref().map(str::trim) == Some(b.id.trim()))
+            {
+                b.on = BodyMount::Axis { address: *address };
+            }
+        }
+        m
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,7 +151,8 @@ pub struct MachineBody {
     /// only for a body read from an old string list.
     #[serde(default)]
     pub source: String,
-    #[serde(default)]
+    /// Required: a body is never taken as fixed by default, since a moving part checked as fixed
+    /// would miss its collisions.
     pub on: BodyMount,
     #[serde(default)]
     pub role: BodyRole,
@@ -102,13 +163,15 @@ pub struct MachineBody {
     pub envelope: Vec<Primitive>,
 }
 
-/// What a body is fixed to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What a body is fixed to. There is no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BodyMount {
     /// The machine frame: it never moves.
-    #[default]
     Frame,
+    /// Not known: a body read from an old string list that no axis named. `check_bodies` accepts
+    /// it; machine simulation refuses it by name ("not assigned") rather than guess.
+    Unassigned,
     /// Moves with the axis of this address (X, Y, Z, A, B or C), and with every axis that axis rides on.
     Axis { address: char },
 }
@@ -186,7 +249,7 @@ fn bodies_or_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Machi
                 id: path.clone(),
                 name: path.clone(),
                 source: String::new(),
-                on: BodyMount::Frame,
+                on: BodyMount::Unassigned,
                 role: BodyRole::Other,
                 shape: BodyShape::File { path, sha256: None, component: None },
                 envelope: Vec::new(),
