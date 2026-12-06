@@ -100,7 +100,9 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         manual_tool_change: false,
         neck_diameter: None,
         taper_angle: None,
@@ -140,6 +142,7 @@ fn setup(offset: u32) -> Setup {
         stock_rule: None,
         fixture_bodies: vec![],
         workholding: vec![],
+        findings: vec![],
         part_bodies: vec![],
         operations: vec![],
     }
@@ -561,6 +564,27 @@ fn metric_engraving_writes_millimetres() {
 }
 
 #[test]
+fn probe_moves_are_refused_until_probing_is_posted() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let probe = Move {
+        kind: MoveKind::Probe {
+            cycle: ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 },
+            overtravel: 10.16,
+            clearance: 5.08,
+            stylus_radius: 3.0,
+        },
+        to: p(0.0, 0.0, 0.2),
+        axis: UP,
+        feed: 40.0 * IN,
+    };
+    let protected = Move { kind: MoveKind::ProbeMove, ..probe.clone() };
+    for m in [protected, probe] {
+        let r = run_with(&vf2(), 54, &[path("Probe", "em", 0.0, vec![rapid(p(0.0, 0.0, 1.0)), m])], PostOptions::default(), None);
+        assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe" && why.contains("probing")), "{r:?}");
+    }
+}
+
+#[test]
 fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
     let refuse = |m: Move| {
         let e = run_with(&vf2(), 54, &[path("Mark", "em", 10_000.0, vec![rapid(p(0.0, 0.0, 0.1)), m])], PostOptions::default(), None);
@@ -952,3 +976,5 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     assert_eq!(ok.check(), Ok(()));
     assert_eq!(PostOptions::default().check(), Ok(()));
 }
+
+mod mazak;

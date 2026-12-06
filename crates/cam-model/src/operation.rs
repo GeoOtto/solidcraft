@@ -217,6 +217,10 @@ pub enum Strategy {
         direction: CutDirection,
     },
     Engrave(Engrave),
+    /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
+    /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
+    /// speed and no coolant.
+    Probe(crate::probe::Probe),
 }
 
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
