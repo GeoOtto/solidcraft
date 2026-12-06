@@ -117,3 +117,27 @@ fn a_cylinder_stock_tilted_reaches_its_rim() {
     assert!(want > 10.0 * cs);
     near(setup_ceiling(&st, &setups, &setups[0], &tilted).unwrap().top, want);
 }
+
+/// An imported vise (a mesh body, here a 10 x 20 x 30 box from the origin) as a fixture: its
+/// highest point counts, straight up and tilted 30° about X (the corner at y 0, z 30 is highest:
+/// 30 cos 30°, above the stock's 2 sin 30° + 11 cos 30°).
+#[test]
+fn a_mesh_fixture_counts_by_its_highest_point() {
+    let mut s = crate::tests::mesh_convert::imported_box();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 10, "corner": [20, 0, 0], "operation": "new", "body_name": "Part"}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": ["Part"], "fixture_bodies": ["Mesh"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 2.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wcs = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let c = ceiling(&s, &setup, &wcs).unwrap();
+    near(c.top, 30.0);
+    assert_eq!(c.read, vec!["Mesh".to_string()]);
+    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let tilted = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -sn, cs]).unwrap();
+    near(ceiling(&s, &setup, &tilted).unwrap().top, 30.0 * cs);
+}
