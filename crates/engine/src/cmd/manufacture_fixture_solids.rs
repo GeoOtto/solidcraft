@@ -9,10 +9,12 @@
 //! (`cam-plan/INTERFACES.md`, workholding).
 //!
 //! Reading a model and building its solids is slow (a STEP import, then per-face bounds): call
-//! this off the window thread. The kernel keeps recent imports, so a second call on the same
-//! file text does not read it again.
+//! this off the window thread, with a cancel the caller's Cancel button sets. The last
+//! [`MODELS_KEPT`] models read are kept by path and hash, so a check run again (each press of
+//! Post) imports none of them again; a file that changed has another hash and is read afresh.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use solidcraft_cam_fixture::{PlacedParallel, StockBox, place};
 use solidcraft_cam_part::PartSolid;
@@ -26,6 +28,33 @@ pub const PART_IN_WORKHOLDING_VOLUME: f64 = 1e-3;
 
 /// The largest fixture model file read, in bytes.
 pub const MAX_MODEL_TEXT: u64 = 256 << 20;
+
+/// How many fixture models stay read between calls.
+pub const MODELS_KEPT: usize = 8;
+
+/// The models read lately: the file, its hash, its import. Newest last.
+static MODELS: Mutex<Vec<(PathBuf, String, Arc<solidcraft_kernel::StepImport>)>> = Mutex::new(Vec::new());
+
+/// The model at `file` with hash `sha256`, read again only when it isn't kept.
+fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
+    if let Ok(kept) = MODELS.lock()
+        && let Some((_, _, import)) = kept.iter().find(|(f, h, _)| f == file && h == sha256)
+    {
+        return Ok(import.clone());
+    }
+    let import = solidcraft_kernel::step_import_shared(&String::from_utf8_lossy(text)).map_err(|e| e.to_string())?;
+    // A poisoned lock only means nothing is kept this time.
+    if let Ok(mut kept) = MODELS.lock() {
+        kept.retain(|(f, _, _)| f != file);
+        kept.push((file.to_path_buf(), sha256.to_string(), import.clone()));
+        let extra = kept.len().saturating_sub(MODELS_KEPT);
+        kept.drain(..extra);
+    }
+    Ok(import)
+}
+
+/// What a cancelled check leaves a fixture.
+const CANCELLED: &str = "the check was cancelled";
 
 /// One body of a fixture, in the WCS.
 pub struct FixtureSolid {
@@ -76,17 +105,23 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The setup's workholding as solids in its WCS. `folder` is the fixture library folder (`None`
 /// when none is set: every fixture is unchecked); `stock_box` the stock's box in the WCS for a
-/// body or earlier-setup stock.
+/// body or earlier-setup stock. `cancel` is asked before each fixture's model is read and each
+/// body moved; once it answers true, the fixtures not done are unchecked, "the check was
+/// cancelled".
 ///
 /// # Errors
 /// The placement's refusal (`cam-fixture`'s [`place`]), in words.
-pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>) -> Result<FixtureSolids, String> {
+pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, cancel: &dyn Fn() -> bool) -> Result<FixtureSolids, String> {
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids { solids: Vec::new(), parallels: placed.parallels.clone(), findings: placed.findings.clone(), unchecked: Vec::new() };
     for u in &setup.workholding {
         let id = &u.def.id;
         let path = &u.def.model.path;
         let mut skip = |reason: String| out.unchecked.push(Unchecked { fixture: id.clone(), reason });
+        if cancel() {
+            skip(CANCELLED.into());
+            continue;
+        }
         let Some(folder) = folder else {
             skip("no fixture library folder is set".into());
             continue;
@@ -100,6 +135,7 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
             out.unchecked.push(Unchecked { fixture: id.clone(), reason: format!("its model {path:?} is missing or can't be read") });
             continue;
         };
+        let file = folder.join(path);
         if sha256_hex(&bytes) != u.def.model.sha256 {
             out.findings.push(SetupFinding::ModelChanged { fixture: id.clone(), path: path.clone() });
             out.unchecked.push(Unchecked { fixture: id.clone(), reason: format!("its model {path:?} changed since it was added; add it again") });
@@ -110,7 +146,7 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
             skip(format!("its model {path:?} is not a STEP file; only STEP models are read so far"));
             continue;
         }
-        let imported = match solidcraft_kernel::step_import_shared(&String::from_utf8_lossy(&bytes)) {
+        let imported = match import_model(&file, &u.def.model.sha256, &bytes) {
             Ok(i) => i,
             Err(e) => {
                 skip(format!("its model {path:?} does not read: {e}"));
@@ -120,6 +156,10 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
         let mut mine = Vec::new();
         let mut why = None;
         for b in placed.bodies.iter().filter(|b| &b.fixture == id) {
+            if cancel() {
+                why = Some(CANCELLED.to_string());
+                break;
+            }
             let Some(found) = imported.bodies.iter().find(|i| i.name == b.body) else {
                 let names: Vec<&str> = imported.bodies.iter().take(12).map(|i| i.name.as_str()).collect();
                 why = Some(format!("its model has no body named {:?} (it has {})", b.body, names.join(", ")));
@@ -197,8 +237,14 @@ pub fn held_zones(setup: &Setup, stock_box: Option<StockBox>) -> Result<Vec<(Str
 /// name, in design coordinates.
 ///
 /// # Errors
-/// A boolean or volume the kernel can't give, in words: the check is then not made, never passed.
-pub fn part_in_workholding(setup: &Setup, parts: &[(String, Body)], stock_box: Option<StockBox>) -> Result<Vec<SetupFinding>, String> {
+/// A boolean or volume the kernel can't give, or `cancel` answering true, in words: the check is
+/// then not made, never passed.
+pub fn part_in_workholding(
+    setup: &Setup,
+    parts: &[(String, Body)],
+    stock_box: Option<StockBox>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<SetupFinding>, String> {
     let zones = held_zones(setup, stock_box)?;
     let mut findings = Vec::new();
     if zones.is_empty() {
@@ -208,6 +254,9 @@ pub fn part_in_workholding(setup: &Setup, parts: &[(String, Body)], stock_box: O
     for (name, body) in parts {
         let part = solidcraft_kernel::transform_matrix(body, to_wcs).map_err(|e| format!("part body {name:?}: {e}"))?;
         for (fixture, (lo, hi)) in &zones {
+            if cancel() {
+                return Err(CANCELLED.into());
+            }
             let zone = solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]))
                 .map_err(|e| format!("the zone `{fixture}` holds: {e}"))?;
             let common =

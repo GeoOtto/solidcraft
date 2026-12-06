@@ -340,9 +340,44 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("holes", holes)?;
             check_cycle(cycle)
         }
-        Strategy::ThreadMill { holes, pitch, .. } => {
+        Strategy::ThreadMill { holes, pitch, thread, starts, major_diameter, thread_depth, top, bottom, teeth_per_step, radial_passes, .. } => {
             refs("holes", holes)?;
-            non_negative_length("pitch", *pitch)
+            non_negative_length("pitch", *pitch)?;
+            if *pitch <= 0.0 {
+                return Err("`pitch` must be above 0".into());
+            }
+            if thread.as_ref().is_some_and(|t| t.trim().is_empty() || t.chars().count() > MAX_THREAD_NAME_CHARS) {
+                return Err(format!("`thread` must name a thread in at most {MAX_THREAD_NAME_CHARS} characters"));
+            }
+            if !(1..=MAX_THREAD_STARTS).contains(starts) {
+                return Err(format!("`starts` must be 1 to {MAX_THREAD_STARTS}"));
+            }
+            if !(1..=MAX_RADIAL_PASSES).contains(radial_passes) {
+                return Err(format!("`radial_passes` must be 1 to {MAX_RADIAL_PASSES}"));
+            }
+            if teeth_per_step.is_some_and(|m| !(1..=MAX_THREAD_TEETH).contains(&m)) {
+                return Err(format!("`teeth_per_step` must be 1 to {MAX_THREAD_TEETH}"));
+            }
+            for (name, v) in [("major_diameter", major_diameter), ("thread_depth", thread_depth)] {
+                if let Some(v) = v {
+                    non_negative_length(name, *v)?;
+                    if *v <= 0.0 {
+                        return Err(format!("`{name}` must be above 0"));
+                    }
+                }
+            }
+            if let Some(t) = top {
+                length("top", *t)?;
+            }
+            if let Some(b) = bottom {
+                length("bottom", *b)?;
+            }
+            if let (Some(t), Some(b)) = (top, bottom)
+                && b >= t
+            {
+                return Err("`bottom` must be below `top`".into());
+            }
+            Ok(())
         }
         Strategy::Parallel3d { faces, stepover, angle } => {
             refs("faces", faces)?;
@@ -361,6 +396,15 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Engrave(e) => check_engrave(e),
     }
 }
+
+/// Longest thread name (`1/2-13 UNC-2B`), characters.
+pub const MAX_THREAD_NAME_CHARS: usize = 64;
+/// Most starts a thread mill operation takes.
+pub const MAX_THREAD_STARTS: u32 = 12;
+/// Most radial passes a thread mill operation takes.
+pub const MAX_RADIAL_PASSES: u32 = 100;
+/// Most rows of teeth a thread mill has (and so the most a step can use).
+pub const MAX_THREAD_TEETH: u32 = 200;
 
 /// Longest engraved text, characters.
 pub const MAX_ENGRAVE_CHARS: usize = 200;
@@ -628,6 +672,14 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     }
     if let Some(p) = t.thread_pitch {
         non_negative_length("thread_pitch", p).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    if t.thread_teeth.is_some_and(|n| !(1..=MAX_THREAD_TEETH).contains(&n)) {
+        return Err(format!("tool {id}: `thread_teeth` must be 1 to {MAX_THREAD_TEETH}"));
+    }
+    if let Some(a) = t.profile_angle
+        && !(a.is_finite() && a > 0.0 && a < std::f64::consts::PI)
+    {
+        return Err(format!("tool {id}: `profile_angle` must be between 0 and π radians"));
     }
     if let Some(n) = t.neck_diameter {
         non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
