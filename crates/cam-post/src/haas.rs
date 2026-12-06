@@ -924,6 +924,18 @@ impl<'a> Haas<'a> {
         if first_move.kind != MoveKind::Rapid {
             return Err(err("a probing toolpath must start with a rapid move".into()));
         }
+        // Once the probe is on, a G00 that goes lower could drive the stylus into the part with
+        // nothing to stop it: every move below the height it was turned on at is protected
+        // (P9810), and a rapid may only stay at or above that height.
+        let armed_z = first_move.to[2];
+        for (i, m) in tp.moves.iter().enumerate().skip(first + 1) {
+            if m.kind == MoveKind::Rapid && m.to[2] < armed_z - 1.0e-6 {
+                return Err(err(format!(
+                    "move {} is a rapid below the height the probe was turned on at; once the probe is on, a move lower than that must be a protected probe move",
+                    i + 1
+                )));
+            }
+        }
 
         if self.tool != Some(tool.number) {
             self.tool_change(tool, next);

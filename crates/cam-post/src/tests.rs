@@ -715,6 +715,14 @@ fn probing_that_cannot_run_safely_is_refused_with_its_reason() {
     // A bore narrower than the stylus cannot be run at all.
     let narrow = vec![rapid(p(0.0, 0.0, 1.0)), probe_at(p(0.0, 0.0, -0.25), ProbeCycle::Bore { diameter: 5.0 })];
     assert!(why(probe_path("Probe", narrow)).contains("cannot run"));
+    // After P9832 a rapid may not go below the height the probe was turned on at (1 in here):
+    // move 3 drops to 0.5 in as a G00 and is refused by number.
+    let low = vec![rapid(p(0.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 0.5))];
+    let w = why(probe_path("Probe", low));
+    assert!(w.contains("move 3 is a rapid below"), "{w}");
+    // At or above it, rapids stay rapids.
+    let high = vec![rapid(p(0.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 1.5)), rapid(p(2.0, 0.0, 1.0))];
+    assert!(post_probe(54, probe_path("Probe", high), PostOptions::default()).is_ok());
     // A tilted tool axis would need TCPC, which probing never uses.
     let mut tilted = ok();
     tilted.push(Move { axis: [0.0, 1.0, 0.0], ..rapid(p(0.0, 0.0, 1.0)) });
