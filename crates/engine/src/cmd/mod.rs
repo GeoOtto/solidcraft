@@ -253,6 +253,7 @@ mod libraries;
 mod limit_warnings;
 mod machinability;
 mod manufacture;
+pub mod manufacture_part_check;
 pub mod manufacture_toolpath;
 mod manufacture_toolpath_edit;
 mod manufacture_toolpath_inspect;

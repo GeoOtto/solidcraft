@@ -898,4 +898,4 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 #[path = "manufacture_toolpath_tests.rs"]
-mod tests;
+pub(crate) mod tests;
