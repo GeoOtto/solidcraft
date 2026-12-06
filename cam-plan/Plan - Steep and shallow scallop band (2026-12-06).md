@@ -31,7 +31,7 @@ The scallop band adds loops before those lines.
 
 **1. Distance from the edge.** For each grid corner inside `T`, compute `d` = the flat (XY, tool-centre) distance to the nearest steep cell: the fillets, chamfers and walls (George: those first).
 - The outer boundary of the machined area does not start a band: next to it, parallel passes run to the boundary as today.
-- It is computed exactly against the outline of the cells outside `T` (segments along cell sides) and the boundary loops' segments. It is not an estimate from a coarse grid, so `d` has no error of its own.
+- It is computed exactly against the outline of the steep cells only (segments along cell sides). The outer boundary does not start a band. It is not an estimate from a coarse grid, so `d` has no error of its own.
 - Cost: an exact two-pass distance transform over the cells, with each candidate distance measured to a true segment. This is about the same cost as `split`, and it is spread over the cores the way #140 does.
 
 **2. Loops.** Pass `k` (k = 0 … n−1) is the level set `d = e + k·w`, read by marching squares with linear interpolation along cell edges.
@@ -40,6 +40,7 @@ The scallop band adds loops before those lines.
 - Interpolation error: `d` is 1-Lipschitz, so linear interpolation on a cell edge of length `c` misplaces the level set by at most `c/2` across.
 - Points along a marching-squares segment inside a cell can drift up to about `c·√2/2` further, and the fit (below) adds up to `tol/2`. So with `δ = c/2 + c·√2/2 + tol/2`, each loop is drawn `w − 2δ` apart, not `w`; the true distance between neighbouring loops is then at most `w` (Verify Vera).
 - The loops are then fitted with lines and arcs (take-in and leave-out both at most `tol/2`). That takes out the cell staircase, which would itself leave marks.
+- Each loop is clipped to `T` (Verify Vera): since the boundary does not start a band, a level set can run across the outer boundary. A loop cut by the boundary becomes open runs, and each run is linked like a parallel piece (retract to `link_z`, plunge at the next run's start, every link move proved).
   - The one-sided fit MOVES (Verify Vera), it is not copied: to the lowest crate both cam-surface and cam-toolpath may depend on (checked against `xtask/src/layers.rs`; a small pure crate if neither reaches the other), re-exported from `cam_toolpath::outline`, with one set of tests.
 
 **3. Parallel region (not by level, Verify Vera).** `P = T` minus the drawn loops grown by `w/2`: a second exact distance transform, against the kept loops' segments, marks every point of `T` farther than `w/2` from every loop.
@@ -77,6 +78,7 @@ So every point of `T` is within `w/2` (flat) of a pass, which is the same promis
 
 1. **Plate with a boss and corner fillets** (ball 10 mm, fillet R4 so the tool is too big for it), band 30%:
    - the first shallow passes are closed loops that wrap round the boss's base fillet, staying a fixed flat distance off it within `c + tol`;
+   - one fillet meets the outer boundary: its loops are clipped to `T` into open runs, each linked like a parallel piece, nothing cut past the boundary;
    - the rest are straight parallel lines;
    - the coverage check finds no gap;
    - no move is closer than the asked stock (exact distance check, as the parallel tests do).
