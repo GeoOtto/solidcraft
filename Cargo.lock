@@ -6454,6 +6454,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "solidcore-record",
+ "solidcraft-cam-fixture",
  "solidcraft-cam-model",
  "solidcraft-color",
  "solidcraft-derive",
@@ -6515,6 +6516,9 @@ dependencies = [
  "sha2 0.10.9",
  "solidcore-record",
  "solidcraft-bookmarks",
+ "solidcraft-cam-fixture",
+ "solidcraft-cam-part",
+ "solidcraft-cam-sim",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-derive",
@@ -6536,6 +6540,7 @@ dependencies = [
  "solidcraft-icon-svg",
  "solidcraft-io",
  "solidcraft-kernel",
+ "solidcraft-math",
  "solidcraft-panel-layout",
  "solidcraft-profile",
  "solidcraft-render",
@@ -6821,6 +6826,10 @@ dependencies = [
  "unicode-normalization",
  "zip",
 ]
+
+[[package]]
+name = "solidcraft-iso-fits"
+version = "0.56.0"
 
 [[package]]
 name = "solidcraft-kernel"

@@ -32,6 +32,11 @@ pub struct Machine {
     /// simulation and travel checks must say so.
     #[serde(default)]
     pub pivot_measured: bool,
+    /// The machine's ProShop resource (work cell) names, for example `["VM-05"]` or `["5X-01"]`,
+    /// so a Work Order's planned resource can be checked against the setup's machine before
+    /// posting. Matched ignoring case and only up to the first `_`. Empty when not set.
+    #[serde(default)]
+    pub proshop_resources: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

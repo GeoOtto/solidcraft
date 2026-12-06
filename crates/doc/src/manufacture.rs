@@ -174,6 +174,36 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The most fixtures one setup's workholding may hold.
+pub const MAX_WORKHOLDING: usize = 50;
+
+/// A setup's workholding: each fixture's definition checked as a library entry would be
+/// (`solidcraft_cam_fixture::check_fixture`), each id once, and every reference it makes (jaw
+/// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
+/// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
+/// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
+/// opening past the jaws' range, a tenon that does not fit) are not refusals.
+pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock: &Stock) -> Result<(), Refusal> {
+    if workholding.len() > MAX_WORKHOLDING {
+        return Err(format!("`workholding` holds more than {MAX_WORKHOLDING} fixtures"));
+    }
+    for (i, u) in workholding.iter().enumerate() {
+        solidcraft_cam_fixture::check_fixture(&u.def).map_err(|e| format!("`workholding[{i}]` ({}): {e}", u.def.id))?;
+        if let Some(at) = &u.at {
+            solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
+            point("workholding.at", &at.origin)?;
+        }
+    }
+    if workholding.is_empty() {
+        return Ok(());
+    }
+    let stand_in = match stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -1.0], [1.0, 1.0, 0.0])),
+        _ => None,
+    };
+    solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
+}
+
 /// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
 pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
     let (StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to }) = r;
@@ -699,6 +729,53 @@ mod tests {
             boxed(12.7, 4.0, f64::NAN, StockAxis::X),
         ] {
             assert!(check_stock(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn workholding_is_checked_against_its_stock() {
+        use solidcraft_cam_model::{
+            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide,
+        };
+        let vise = FixtureDef {
+            id: "vise".into(),
+            name: "Vise".into(),
+            kind: FixtureKind::Vise,
+            source: "test".into(),
+            model: ModelRef { path: "vise.step".into(), sha256: "0".repeat(64) },
+            parts: vec![
+                FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
+                FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
+            ],
+            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+            jaw_sets: vec![],
+            seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
+            mounts: vec![],
+            stations: vec![],
+            min_grip: None,
+            dovetail: None,
+            configs: vec![],
+        };
+        let plain =
+            || FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: Default::default(), on: None, parallels: None };
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
+        let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
+        assert!(check_workholding(&[], &stock).is_ok());
+        assert!(check_workholding(&held(plain(), None), &stock).is_ok());
+        // A body stock is placed against a stand-in box: the check is of the workholding alone.
+        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
+        let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
+        let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
+        for bad in [
+            held(FixtureConfig { grip: Some(-1.0), ..plain() }, None),
+            held(FixtureConfig { grip: Some(41.0), ..plain() }, None),
+            held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
+            held(plain(), Some(bad_at)),
+            held(plain(), Some(far_at)),
+            vec![FixtureUse { def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
+            vec![FixtureUse { def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+        ] {
+            assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }
     }
 

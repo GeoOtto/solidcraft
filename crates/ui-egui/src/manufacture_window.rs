@@ -31,6 +31,8 @@ pub struct SetupForm {
     /// The part bodies, which way the part sits, and where zero is.
     pub place: crate::manufacture_setup::Placement,
     pub stock: crate::manufacture_stock::StockFields,
+    /// The fixtures that hold the stock (the Fixture section).
+    pub workholding: crate::manufacture_workholding::WorkholdingFields,
     /// The setup's stock was sized around the part, so Update Stock can size it again.
     pub refit: bool,
 }
@@ -231,6 +233,7 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         offset: "G54".into(),
         place: crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b)),
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
+        workholding: crate::manufacture_workholding::new_fields(),
         refit: false,
     }
     .with_origin_on_the_part_after_earlier_setups()
@@ -259,6 +262,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         offset: offset_text(&s["wcs"]["offset"]),
         place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
+        workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
         refit: s["stock_rule"].is_object(),
     }
 }
@@ -284,6 +288,9 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     p.insert("wcs".into(), Value::Object(wcs));
     if let Some((key, stock)) = crate::manufacture_stock::stock_param(doc, &f.stock)? {
         p.insert(key, stock);
+    }
+    if let Some(workholding) = crate::manufacture_workholding::workholding_param(doc, &f.workholding)? {
+        p.insert("workholding".into(), workholding);
     }
     Ok(Value::Object(p))
 }
@@ -588,6 +595,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
     crate::manufacture_stock::show(ui, &mut f.stock);
+    crate::manufacture_workholding::show(app, ui, &mut f.workholding);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
