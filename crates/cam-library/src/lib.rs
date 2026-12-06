@@ -19,6 +19,8 @@
 
 pub mod check;
 pub mod compare;
+pub mod feeds;
+pub mod materials;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{Tool, ToolLibrary};
