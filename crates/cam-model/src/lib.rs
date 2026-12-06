@@ -29,7 +29,9 @@ pub use fixture::{
     QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
 };
 pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
-pub use operation::{Compensation, DrillCycle, Engrave, EngraveContent, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Smoothing, Strategy};
+pub use operation::{
+    Compensation, DrillCycle, Engrave, EngraveContent, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Smoothing, Strategy,
+};
 pub use setup::{Setup, Stock, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
 pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};

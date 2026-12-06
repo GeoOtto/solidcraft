@@ -209,7 +209,9 @@ pub enum Compensation {
 pub enum Smoothing {
     #[default]
     Off,
-    On { tolerance: f64 },
+    On {
+        tolerance: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

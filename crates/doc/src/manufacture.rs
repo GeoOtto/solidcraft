@@ -348,10 +348,10 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
-    if let Smoothing::On { tolerance } = op.smoothing {
-        if !tolerance.is_finite() || tolerance <= 0.0 {
-            return Err("smoothing `tolerance` must be a finite length above 0".into());
-        }
+    if let Smoothing::On { tolerance } = op.smoothing
+        && (!tolerance.is_finite() || tolerance <= 0.0)
+    {
+        return Err("smoothing `tolerance` must be a finite length above 0".into());
     }
     match &mut op.kind {
         OperationKind::ThreeAxis(s) => check_strategy(s),
