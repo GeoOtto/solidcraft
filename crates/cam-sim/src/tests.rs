@@ -32,6 +32,8 @@ fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick: f64, shaf
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
         holder: None,

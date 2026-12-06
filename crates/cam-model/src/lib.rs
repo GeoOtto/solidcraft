@@ -33,6 +33,7 @@ pub use fixture::{
 pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
 pub use operation::{
     Compensation, DrillCycle, Engrave, EngraveContent, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy,
+    ThreadDirection, ThreadHand,
 };
 pub use setup::{Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
