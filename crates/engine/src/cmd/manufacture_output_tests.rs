@@ -321,6 +321,7 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         pivot_measured: false,
         post_defaults: Default::default(),
         proshop_resources: vec![],
+        tool_library: None,
     }
 }
 
