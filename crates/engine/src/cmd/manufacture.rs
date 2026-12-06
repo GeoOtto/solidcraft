@@ -554,7 +554,10 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         findings: Vec::new(),
         part_bodies,
         operations: Vec::new(),
+        material: r.material,
+        material_text: r.material_text,
     };
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }
@@ -583,6 +586,13 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
             setup.machine = Some(m.clone());
         }
     }
+    if let Some(m) = r.material {
+        setup.material = (!m.is_empty()).then_some(m);
+    }
+    if let Some(t) = r.material_text {
+        setup.material_text = (!t.is_empty()).then_some(t);
+    }
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     let old_wcs = setup.wcs.clone();
     setup.wcs = wcs_from(CMD, r.wcs.as_ref(), setup.wcs)?;
     if (old_wcs.x_axis, old_wcs.z_axis, old_wcs.origin) != (setup.wcs.x_axis, setup.wcs.z_axis, setup.wcs.origin)
@@ -812,6 +822,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         kind,
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     };
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
