@@ -58,7 +58,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("setup: id; folder?: the fixture library folder (to check each model file); stock_box?: [[min], [max]] for a body stock; check_models? (read the models, check the part against the jaws) → fixtures, bodies, parallels, findings, unchecked"),
+        .params("setup: id; folder?: the fixture library folder (to check each model file); stock_box?: [[min], [max]] for a body stock (an earlier setup's result is measured from the program when none is given, after the saw cuts, and its fixtures are then listed as unchecked); check_models? (read the models, check the part against the jaws) → fixtures, bodies, parallels, findings, unchecked"),
     CommandSpec::new("cam.fixtures.model_bodies", "Fixture Model Bodies", crate::checked!("cam.fixtures.model_bodies", model_bodies))
         .contract(&MODEL_BODIES)
         .output(output_schema_for::<FixtureModelBodies>)
@@ -247,9 +247,14 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.placement";
     let r: SetupPlacementParams = crate::schema::read(CMD, p)?;
     let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
+    let mut measured = false;
     let stock_box = match (&setup.stock, r.stock_box) {
         (Stock::Body { .. } | Stock::FromSetup { .. }, Some([min, max])) => Some((min, max)),
         (_, Some(_)) => return Err(bad(CMD, "`stock_box` is only for a body stock or an earlier setup's result")),
+        (Stock::FromSetup { .. }, None) => {
+            measured = true;
+            Some(from_setup_box(s, setup)?)
+        }
         (_, None) => None,
     };
     let placed = fixture::place(&setup.workholding, &setup.stock, stock_box).map_err(|e| bad(CMD, e.to_string()))?;
@@ -273,8 +278,16 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
         placed.fixtures.iter().map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip})).collect::<Vec<_>>();
     let bodies = placed.bodies.iter().map(|b| json!({"fixture": b.fixture, "body": b.body, "frame": frame_json(&b.frame)})).collect::<Vec<_>>();
     let mut unchecked = Vec::new();
-    if r.check_models {
-        let Some(folder) = &r.folder else { return Err(bad(CMD, "`check_models` needs `folder`")) };
+    if measured {
+        // The box holds what the earlier setups left after the saw cuts, but what they milled away
+        // is still in it, so the jaws may be drawn wider or lower than they grip: never call the
+        // fixtures clear on it.
+        unchecked = setup.workholding.iter().map(|u| json!({"fixture": u.def.id, "reason": FROM_SETUP_UNCHECKED})).collect();
+    }
+    if r.check_models && r.folder.is_none() {
+        return Err(bad(CMD, "`check_models` needs `folder`"));
+    }
+    if let (true, false, Some(folder)) = (r.check_models, measured, &r.folder) {
         let solids =
             super::manufacture_fixture_solids::fixture_solids(setup, Some(Path::new(folder)), stock_box, &|| false).map_err(|e| bad(CMD, e))?;
         unchecked = solids.unchecked.iter().map(|u| json!({"fixture": u.fixture, "reason": u.reason})).collect();
@@ -286,6 +299,20 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     let parallels = placed.parallels.iter().map(|b| json!({"fixture": b.fixture, "min": b.min, "max": b.max})).collect::<Vec<_>>();
     let findings = findings.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
     Ok(json!({"fixtures": fixtures, "bodies": bodies, "parallels": parallels, "findings": findings, "unchecked": unchecked}))
+}
+
+/// Why fixtures on a stock measured from an earlier setup are not checked.
+pub(crate) const FROM_SETUP_UNCHECKED: &str = "the stock comes from an earlier setup: its box is cut by the saw cuts but still holds \
+     what that setup milled away, so the jaws are drawn where they would grip that box, not checked against the part";
+
+/// The box of a setup whose stock is an earlier setup's result, in its WCS: the starting stock
+/// seen from here, trimmed by the saw cuts between the setups (an upper bound of the material).
+fn from_setup_box(s: &Session, setup: &solidcraft_doc::manufacture::model::Setup) -> Result<fixture::StockBox> {
+    const CMD: &str = "cam.setup.placement";
+    let st = s.world_state()?;
+    let (stock, _bottom_exact) =
+        super::manufacture_toolpath::measurable_stock(&st, &s.doc.manufacture, setup, &mut Vec::new()).map_err(|e| bad(CMD, e))?;
+    fixture::stock_bounds(&stock, None).map_err(|e| bad(CMD, e.to_string()))
 }
 
 fn model_bodies(_s: &mut Session, p: &Value) -> Result<Value> {
