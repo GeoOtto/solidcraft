@@ -28,7 +28,7 @@ fn arc(to: Vec3, center: Vec3, ccw: bool) -> Move {
 }
 
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![], rotary_lock: None }
 }
 
 fn ctx() -> Context {

@@ -469,6 +469,22 @@ impl TableTable {
         Ok(linear.into_iter().chain(angles).collect())
     }
 
+    /// Full joints (head axes then table axes) that put the tool tip at `tip` (WCS, mm) with the
+    /// rotaries at `angles` as given, never re-solved: for toolpaths that set the rotaries
+    /// themselves (a 4th-axis index or wrap). The tool axis is then
+    /// [`TableTable::tool_axis_at`]`(angles)`. Linear joints may be outside travel: check them
+    /// with [`TableTable::limit_violations`].
+    pub fn joints_at(&self, tip: Vec3, angles: &[f64]) -> Result<Vec<f64>, KinematicsError> {
+        if !frame::is_finite(tip) {
+            return Err(KinematicsError::InvalidInput(format!("tool tip {tip:?} is not finite")));
+        }
+        let angles = rotary_angles(angles)?;
+        let tip_m = self.wcs_pose(&angles).point(tip);
+        let control = add(tip_m, scale(self.spindle, self.tool_length));
+        let linear = mat_vec(&self.head_inverse, control);
+        Ok(linear.into_iter().chain(angles).collect())
+    }
+
     /// Where the tool tip and tool axis are in the WCS for a full joint vector.
     pub fn forward(&self, joints: &[f64]) -> Result<(Vec3, Vec3), KinematicsError> {
         self.check_joints(joints)?;

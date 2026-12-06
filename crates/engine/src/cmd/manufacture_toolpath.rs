@@ -558,6 +558,9 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
+        OperationKind::RotaryIndexed { .. } | OperationKind::Wrapped { .. } => {
+            return Err("4th-axis operations are not written yet".into());
+        }
     };
     let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
     let toolpath = match strategy {

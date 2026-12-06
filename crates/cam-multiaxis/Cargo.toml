@@ -1,0 +1,13 @@
+[package]
+name = "solidcraft-cam-multiaxis"
+description = "SolidCraft CAM: 4th-axis indexed and wrapped toolpaths, then simultaneous 5-axis tool-axis control, on cam-model and cam-kinematics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-cam-kinematics = { workspace = true }
+solidcraft-cam-model = { workspace = true }

@@ -1,0 +1,6 @@
+{
+  "en": {
+    "ui.cam.finding.out_of_travel": "This move takes the machine's {axis} axis past its travel ({value}).",
+    "ui.cam.finding.out_of_travel_nominal": "This move may take the machine's {axis} axis past its travel ({value}). Estimate only: the machine's rotary centres are not measured yet."
+  }
+}

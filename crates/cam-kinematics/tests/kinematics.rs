@@ -418,3 +418,21 @@ fn locked_and_indexed_inputs_never_panic() {
     assert!(k.solve_locked([0.0, 0.0, 0.0], (0, 0.0), None).is_err());
     assert!(k.solve_locked([0.0, 0.0, 1.0], (0, f64::NAN), None).is_err());
 }
+
+#[test]
+fn joints_at_keeps_the_given_rotaries_and_round_trips() {
+    let k = umc().with_tool_length(120.0).unwrap();
+    let mut r = Lcg(23);
+    for _ in 0..200 {
+        let angles = [(-35.0f64).to_radians() + r.next() * 155.0f64.to_radians(), (r.next() - 0.5) * 8.0 * PI];
+        let tip = [(r.next() - 0.5) * 200.0, (r.next() - 0.5) * 200.0, (r.next() - 0.5) * 200.0];
+        let joints = k.joints_at(tip, &angles).unwrap();
+        // Never re-solved: C stays on the turn it was given, B exactly.
+        assert_eq!(&joints[3..], &angles);
+        let (t, a) = k.forward(&joints).unwrap();
+        assert!(close3(t, tip) && close3(a, k.tool_axis_at(&angles).unwrap()));
+    }
+    assert!(k.joints_at([f64::NAN, 0.0, 0.0], &[0.0, 0.0]).is_err());
+    assert!(k.joints_at([0.0; 3], &[0.0]).is_err());
+    assert!(k.joints_at([0.0; 3], &[0.0, f64::INFINITY]).is_err());
+}

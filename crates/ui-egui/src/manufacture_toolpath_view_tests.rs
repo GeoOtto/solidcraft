@@ -131,6 +131,13 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
     assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
+    // Linear travel in mm; a rotary's in degrees; a nominal pivot says it is an estimate.
+    let travel = |address: char, value: f64, nominal: bool| FindingKind::OutOfTravel { address, value, min: Some(-762.0), max: Some(0.0), nominal };
+    assert_eq!(finding_text(&travel('X', -770.25, false)), tr!("ui.cam.finding.out_of_travel", axis = "X", value = "-770.25 mm").to_string());
+    assert_eq!(
+        finding_text(&travel('B', std::f64::consts::FRAC_PI_2 * 1.5, true)),
+        tr!("ui.cam.finding.out_of_travel_nominal", axis = "B", value = "135°").to_string()
+    );
     assert_eq!(
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
         tr!("ui.cam.finding.edit_left_uncut", length = "12.50").to_string()

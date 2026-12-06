@@ -59,7 +59,16 @@ fn line(to: [f64; 3]) -> Move {
     mv(MoveKind::Linear, to, 1000.0)
 }
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 10000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        rotary_lock: None,
+    }
 }
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
@@ -222,6 +231,16 @@ fn engraved_text_runs_as_its_strokes() {
     let bad = path(vec![rapid([1.0, 0.0, 0.0]), text(vec![rapid([1.0, 0.0, 0.0]), arc])]);
     assert!(motion::spans(&bad, None, 0.01).is_err());
     assert!(cycle_time(&bad, 6000.0, None).is_err());
+}
+
+#[test]
+fn a_toolpath_with_a_locked_rotary_is_refused_until_the_simulation_honours_it() {
+    let mut locked = path(vec![rapid([0.0; 3]), line([1.0, 0.0, 0.0])]);
+    locked.rotary_lock = Some(solidcraft_cam_model::RotaryLock { address: 'B', angle: 0.5 });
+    match motion::spans(&locked, None, 0.01) {
+        Err(SimError::Option { name, why }) => assert!(name == "rotary_lock" && why.contains("rotary B"), "{why}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[test]

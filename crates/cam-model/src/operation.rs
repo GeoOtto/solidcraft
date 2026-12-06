@@ -38,6 +38,18 @@ pub enum OperationKind {
     Positional { origin: Vec3, x_axis: Vec3, z_axis: Vec3, strategy: Strategy },
     /// Simultaneous multi-axis.
     MultiAxis(MultiAxisStrategy),
+    /// 4th axis, indexed: `strategy` repeated at each C position with the first rotary (B on a
+    /// UMC) held at `b`. Position `i` runs in the plane whose Z the table turns onto the spindle
+    /// at (b, c_positions[i]), its X from `plane_x` projected square to that Z. Radians; vectors in
+    /// the setup's WCS at all-zero rotaries. The toolpath's moves are in the WCS with each move's
+    /// `axis` that position's plane Z (`work_plane` None). `cam-plan/Plan - 4th-axis work on the
+    /// UMCs (2026-12-06).md`, step 0.
+    RotaryIndexed { b: f64, c_positions: Vec<f64>, plane_x: Vec3, strategy: Strategy },
+    /// 4th axis, wrapped: the 2D strategy `flat`, run on the unwrapped `face` (a cylinder or cone
+    /// of the part, coaxial with C), wrapped around the C axis while C turns and the first rotary
+    /// stays at `b`. `axis_point` is a point on the C axis in the WCS; `tolerance` the chord
+    /// tolerance in mm, one-sided (stock left, never a gouge). Same plan, step 0.
+    Wrapped { b: f64, face: String, axis_point: Vec3, flat: Strategy, tolerance: f64 },
 }
 
 /// The 2.5D and 3D strategies. Geometry is named by design face and edge ids, resolved through

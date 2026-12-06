@@ -99,8 +99,20 @@ pub(crate) fn r_point(index: usize, to: Vec3, axis: Vec3, r_plane: f64) -> Resul
 /// # Errors
 /// [`SimError::Move`] for a non-finite point, a zero axis, a degenerate arc or a negative cycle
 /// depth; [`SimError::Option`] for a bad `chord_tol` or a work plane whose axes are not unit and
-/// square; [`SimError::TooMuchWork`] past [`MAX_POSES`] spans.
+/// square; [`SimError::TooMuchWork`] past [`MAX_POSES`] spans. A toolpath holding a rotary locked
+/// (`rotary_lock`, the 4th-axis operations) is refused by name ([`SimError::Option`]) until the
+/// simulation honours the lock: checking it as free rotaries could pass a pose the machine
+/// would not take (INTERFACES, 2026-12-06).
 pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<Vec<Span>, SimError> {
+    if let Some(lock) = &toolpath.rotary_lock {
+        return Err(SimError::Option {
+            name: "rotary_lock",
+            why: format!(
+                "rotary {} is locked at {:.4} radians (a 4th-axis operation), which the simulation does not check yet",
+                lock.address, lock.angle
+            ),
+        });
+    }
     let mut out = spans_in_frame(toolpath, start, chord_tol)?;
     if let Some((o, x, z)) = toolpath.work_plane {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);

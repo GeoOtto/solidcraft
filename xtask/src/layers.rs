@@ -69,6 +69,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-model", Class::Standalone),
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
     ("cam-kinematics", Class::Layer(1)),
+    // CAM: 4th-axis indexed and wrapped toolpaths, then simultaneous 5-axis tool-axis control, on cam-model and cam-kinematics
+    ("cam-multiaxis", Class::Layer(1)),
     ("sketch", Class::Layer(1)),
     // CAM tool library files: read, check and write cam-model libraries, compare a re-import by tool id
     ("cam-library", Class::Layer(1)),
@@ -191,6 +193,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["math", "geom"],
     // the post asks the kinematics for rotary angles
     &["cam-kinematics", "cam-post"],
+    // the 4th-axis and 5-axis strategies place their planes and check travel with the kinematics
+    &["cam-kinematics", "cam-multiaxis"],
     // the post checks engraved text by the engraving crate's own rules
     &["cam-engrave", "cam-post"],
     // the edit crate's tests simulate edited toolpaths (a dev-dependency)

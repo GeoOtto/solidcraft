@@ -24,7 +24,16 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
 }
 
 fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: op.into(),
+        tool: tool.into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        rotary_lock: None,
+    }
 }
 
 fn passes() -> Passes {
@@ -243,6 +252,23 @@ fn cycles_below_zero_and_the_move_after() {
     assert_eq!(drill.z_range, Some((-11.0, -2.5)));
     let tap = one(DrillCycle::Tap { rigid: true });
     assert!(close(tap.cutting_distance, 17.0) && close(tap.rapid_distance, 10.0));
+}
+
+/// A rotary-indexed position (the 4th-axis contract): moves in the WCS with `work_plane` None and
+/// the tool axis +X (B 90 on a UMC). A drill cycle at the hole top (10, 0, 5), 4 deep, R 2 above
+/// the top along the axis (its height along the axis is 10 + 2 = 12), from (20, 0, 5): rapid to R
+/// 8, feed R to the bottom 6, rapid out 6. The hole runs along X, so every point is at Z 5.
+#[test]
+fn a_cycle_on_a_tilted_axis_runs_along_that_axis() {
+    let x = [1.0, 0.0, 0.0];
+    let mut start = mv(MoveKind::Rapid, [20.0, 0.0, 5.0], 0.0);
+    start.axis = x;
+    let mut hole = mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 4.0, retract: 12.0 }, [10.0, 0.0, 5.0], 60.0);
+    hole.axis = x;
+    let m = motion::of_toolpath(&path("o", "t", vec![start, hole]));
+    assert!(close(m.cutting_distance, 6.0), "{}", m.cutting_distance);
+    assert!(close(m.rapid_distance, 8.0 + 6.0), "{}", m.rapid_distance);
+    assert_eq!(m.z_range, Some((5.0, 5.0)));
 }
 
 /// Engraved text is counted from its strokes: from Z 10 rapid over the stroke (1, 0) at R 2
@@ -830,6 +856,14 @@ fn findings_are_listed_in_shop_words() {
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
         Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
+        Finding {
+            at: [1.0, 2.0, 3.0],
+            kind: FindingKind::OutOfTravel { address: 'X', value: -770.5, min: Some(-762.0), max: Some(0.0), nominal: true },
+        },
+        Finding {
+            at: [1.0, 2.0, 3.0],
+            kind: FindingKind::OutOfTravel { address: 'B', value: deg(125.0), min: Some(deg(-35.0)), max: Some(deg(120.0)), nominal: false },
+        },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).
@@ -854,7 +888,7 @@ fn findings_are_listed_in_shop_words() {
     };
     let sheet = build_in(DisplayUnits::Millimetres);
     let ops = &sheet.setups[0].operations;
-    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 5, 1, 0));
+    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 7, 1, 0));
     let texts: Vec<&str> = ops[1].findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(
         texts,
@@ -864,6 +898,8 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)",
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
+            "Past X travel at X1.000 Y2.000 Z3.000 (-770.500 mm) (estimate: rotary centres not measured yet)",
+            "Past B travel at X1.000 Y2.000 Z3.000 (125°)",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);
