@@ -53,7 +53,7 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -71,6 +71,10 @@ pub struct Geometry {
     pub top: Option<f64>,
     /// Holes (or bosses, for an external thread) to thread mill, with their diameters.
     pub threads: Vec<ThreadHole>,
+    /// For a 2D chamfer: areas enclosed by picked hole edges, the material OUTSIDE each (a
+    /// picked hole's loop as a filled region). The chamfer runs inside them. `regions` are the
+    /// other way round: material inside, chamfered from outside.
+    pub openings: Vec<Region2>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -220,7 +224,12 @@ pub fn generate_with<K: Regions>(
             };
             match area {
                 Some(area) => face::face(area, cutter, passes, &feeds)?,
-                None => Vec::new(),
+                // Carried stock holding nothing between the face's bottom and its top: nothing to
+                // face. Said as a finding at the face's bottom, never a silent empty toolpath (Ben, #158).
+                None => {
+                    findings.push(Finding { at: [0.0, 0.0, passes.bottom], kind: FindingKind::Other });
+                    Vec::new()
+                }
             }
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
@@ -249,7 +258,8 @@ pub fn generate_with<K: Regions>(
                 retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
                 clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
             };
-            let (moves, found) = chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?;
+            let (moves, found) =
+                chamfer::chamfer_with_openings(kernel, &geometry.regions, &geometry.openings, tool, *width, *tip_offset, heights, &feeds, stop)?;
             findings = found;
             moves
         }

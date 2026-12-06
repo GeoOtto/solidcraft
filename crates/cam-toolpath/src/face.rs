@@ -40,7 +40,11 @@ pub fn stock_outline(stock: &Stock, plane: Option<&WorkPlane>) -> Result<Rect, T
 /// A section `remaining` refuses ([`ToolpathError::Remaining`]).
 pub fn carried_outline(remaining: &dyn crate::remaining::Remaining, bottom: f64) -> Result<Option<Rect>, ToolpathError> {
     let Some(top) = remaining.top() else { return Ok(None) };
-    let section = crate::remaining::section_of(remaining, bottom.min(top), top, crate::rest::SECTION_TOL)?;
+    // Stock whose top is at or below the face's bottom holds nothing to face (Ben, #158).
+    if top <= bottom {
+        return Ok(None);
+    }
+    let section = crate::remaining::section_of(remaining, bottom, top, crate::rest::SECTION_TOL)?;
     if section.is_empty() {
         return Ok(None);
     }
