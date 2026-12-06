@@ -72,6 +72,9 @@ pub struct Front {
     pub chains: Vec<Chain>,
     /// How far this front lies beyond the one before (mm, at most the radial width of cut).
     pub width: f64,
+    /// The radius every left turn of this front is rounded to (mm): the front is its core
+    /// grown by it ([`ROUNDING_MAX`]); 0 for a front of the helix's disk or of the last phase.
+    pub rounding: f64,
 }
 
 /// The plan of one piece of the tool-centre region.
@@ -130,6 +133,33 @@ pub fn plan<K: Regions>(
     helix: Option<f64>,
     stop: Stop,
 ) -> Result<Plan, ToolpathError> {
+    plan_with(kernel, regions, cutter, radial_stock, ae, helix, FrontStyle::default(), stop)
+}
+
+/// How the fronts meet the walls. `Sharp` (the default, George's pick 2026-12-05: the fast path,
+/// with the engagement fixed only where it needs to be, which is the next plan): each front the
+/// last grown by the width, meeting a wall at a sharp turn, the engagement there up to the limit
+/// plus that turn, reported as findings. `Rounded` keeps the engagement at the walls within the
+/// limit everywhere, at 55 to 155% more path on the reference pockets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrontStyle {
+    #[default]
+    Sharp,
+    Rounded,
+}
+
+/// [`plan`] with the fronts' style chosen.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_with<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    radial_stock: f64,
+    ae: f64,
+    helix: Option<f64>,
+    style: FrontStyle,
+    stop: Stop,
+) -> Result<Plan, ToolpathError> {
     check_regions(regions)?;
     if regions.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -164,7 +194,7 @@ pub fn plan<K: Regions>(
     let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new() };
     let mut first_refusal = None;
     for piece in l0 {
-        match piece_plan(kernel, piece, r, ae, &radii, stop) {
+        match piece_plan(kernel, piece, r, ae, &radii, style, stop) {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
                 plan.no_entry.push(NoEntry { at: Vec2::new(x, y), helix_diameter });
@@ -179,35 +209,202 @@ pub fn plan<K: Regions>(
     }
 }
 
-fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[f64], stop: Stop) -> Result<Piece, ToolpathError> {
+/// The largest rounding of the fronts' left turns, as a multiple of the tool radius
+/// (`Plan - 2D adaptive rounded fronts`).
+pub const ROUNDING_MAX: f64 = 2.0;
+
+/// How far the rounding shrinks per step in an inside corner, as a multiple of the front's
+/// width. A 90 degree corner's blend moves `(sqrt 2 - 1)` of the step towards the corner, so a
+/// step of 2.4 widths moves it about one width; the smaller step measured within half a degree
+/// of the limit where 2.4 measured two degrees over.
+const ROUNDING_STEP: f64 = 1.5;
+
+/// Fronts to wait before trying a larger rounding again after one moved nothing.
+const RISE_WAIT: usize = 5;
+
+/// The share of the blends' width a front takes while its rounding is below the largest (in an
+/// inside corner or a channel): there the blends meet the wall off the circle `concave_width`
+/// assumes, and the full width measured up to two degrees over the limit on the reference parts.
+const SHRUNK_WIDTH: f64 = 0.9;
+
+fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[f64], style: FrontStyle, stop: Stop) -> Result<Piece, ToolpathError> {
     let (centre, helix) = entry(kernel, &piece, r, radii, stop)?;
+    let one = std::slice::from_ref(&piece);
     let mut prev = vec![disk(centre, helix)];
     let mut pos = centre + Vec2::new(helix, 0.0);
     let mut fronts: Vec<Front> = Vec::new();
-    let convex = is_convex(&piece);
     let helix_arc = [Seg2::Arc { center: centre, radius: helix, start: 0.0, sweep: std::f64::consts::TAU }];
+    let width_from = |fronts: &[Front]| {
+        let from: Vec<Seg2> =
+            fronts.last().map(|f| f.chains.iter().flat_map(|c| c.segs.iter()).copied().collect()).unwrap_or_else(|| helix_arc.to_vec());
+        front_width(&from, r, ae)
+    };
+    let push = |fronts: &mut Vec<Front>, pos: &mut Vec2, region: Vec<Region2>, chains: Vec<Chain>, width: f64, rounding: f64| {
+        let chains = order(chains, pos);
+        fronts.push(Front { region, chains, width, rounding });
+    };
+
+    // Phase 1: discs round the helix while they stay inside the piece (exact, no booleans).
+    let room = piece.loops().flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(centre)).fold(f64::INFINITY, f64::min);
     let mut reach = helix;
-    for _ in 0..MAX_LEVELS {
+    while fronts.len() < MAX_LEVELS {
+        let w = width_from(&fronts);
+        if reach + w > room - 1e-9 {
+            break;
+        }
+        reach += w;
+        let region = vec![disk(centre, reach)];
+        let chains = vec![Chain { segs: vec![Seg2::Arc { center: centre, radius: reach, start: 0.0, sweep: std::f64::consts::TAU }], closed: true }];
+        push(&mut fronts, &mut pos, region.clone(), chains, w, 0.0);
+        prev = region;
+    }
+
+    // Phases 2 and 3: rounded fronts. Each front is a core grown by the rounding `rho`, united
+    // with the last front; the core grows by `g` inside the piece shrunk by `rho` (the room). A
+    // front `core ⊕ rho` has no left turn tighter than `rho`. Since growing by `a` then `b` is
+    // growing by `a + b`, the rounding can change from front to front at no cost away from the
+    // walls: the core grows `g = w - (rho' - rho)`, so the front still advances by `w`. The
+    // rounding shrinks (towards the corner zone) where the core cannot advance at all, such as
+    // into an inside corner or a channel narrower than twice it, and rises again (back to its
+    // largest, a width a front) once the core is free. The front never moves more than `w` from
+    // the last (`core ⊕ (g + rho') = core ⊕ (rho + w)`), and the union keeps every front inside
+    // the next.
+    let rho_min = corner_zone(ae);
+    let mut ended_by_refusal = false;
+    let rho_max = (ROUNDING_MAX * r).min(reach - ae.min(reach / 2.0));
+    if style == FrontStyle::Rounded && rho_max >= rho_min && fronts.len() < MAX_LEVELS {
+        let mut rho = rho_max;
+        let mut core = vec![disk(centre, reach - rho)];
+        let mut rooms: Vec<(f64, Vec<Region2>)> = Vec::new();
+        let mut shrunk_last = false;
+        // A rise that moves nothing (the core in a channel the larger rounding closes) waits
+        // a few fronts before it is tried again.
+        let mut rise_after = 0;
+        let mut refused = false;
+        'fronts: while fronts.len() < MAX_LEVELS {
+            stop.check()?;
+            let width = width_from(&fronts);
+            let w_at = |rho: f64| {
+                width.min(if rho < rho_max - 1e-9 { SHRUNK_WIDTH } else { 1.0 } * concave_width(rho, r, ae)).max(MIN_WIDTH_FRACTION * ae).min(ae)
+            };
+            // The roundings to try, in order: higher (when below the largest), the same, then
+            // lower a step at a time down to the corner zone.
+            let mut tries: Vec<f64> = Vec::new();
+            let w0 = w_at(rho);
+            if rho < rho_max - 1e-9 && !shrunk_last && fronts.len() >= rise_after {
+                tries.push((rho + w0).min(rho_max));
+            }
+            tries.push(rho);
+            let mut low = rho;
+            while low > rho_min + 1e-9 {
+                let step = (ROUNDING_STEP * w_at(low)).min(low - rho_min);
+                low -= step;
+                tries.push(low);
+            }
+            for &next_rho in &tries {
+                // The width is the smaller of the two roundings' (the last front's blends stay
+                // where the new front doesn't pass them).
+                let w = w_at(next_rho.min(rho));
+                let g = w + rho - next_rho;
+                if g < -1e-12 {
+                    continue;
+                }
+                let room = match rooms.iter().find(|(k, _)| *k == next_rho) {
+                    Some((_, room)) => room.clone(),
+                    None => {
+                        let room = match offset_regions_until(kernel, one, -next_rho, stop) {
+                            Ok(room) => room,
+                            Err(ToolpathError::Kernel(_)) => {
+                                refused = true;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        if rooms.len() > 4 {
+                            rooms.remove(0);
+                        }
+                        rooms.push((next_rho, room.clone()));
+                        room
+                    }
+                };
+                if room.is_empty() {
+                    continue;
+                }
+                let mut built = None;
+                for shrink in [1.0, 1.0 - 1e-3, 0.97, 0.9, 0.75] {
+                    // On a retry the core grows a little less: the front's ends no longer touch
+                    // the last front exactly where they did (the kernel refuses some booleans of
+                    // edges touching to rounding), and the front is a hair narrower, never wider.
+                    let (g, band) = ((g - w * (1.0 - shrink)).max(0.0), next_rho);
+                    let attempt = (|| {
+                        let grown_core = if g > 0.0 { grow(kernel, &core, g, stop)? } else { core.clone() };
+                        let next_core =
+                            kernel.region_boolean(&grown_core, &room, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+                        if next_core.is_empty() {
+                            return Ok((next_core, prev.clone(), Vec::new()));
+                        }
+                        let grown = grow(kernel, &next_core, band, stop)?;
+                        let grown = kernel.region_boolean(&grown, one, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+                        let next = kernel.region_boolean(&grown, &prev, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+                        let (next, chains) = tidy_and_chains(kernel, next, &prev)?;
+                        Ok::<_, ToolpathError>((next_core, next, chains))
+                    })();
+                    match attempt {
+                        Ok(b) => {
+                            built = Some((b, w));
+                            break;
+                        }
+                        Err(ToolpathError::Kernel(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                let Some(((next_core, next, chains), w)) = built else {
+                    refused = true;
+                    continue;
+                };
+                if chains.is_empty() {
+                    if next_rho > rho {
+                        rise_after = fronts.len() + RISE_WAIT;
+                    }
+                    continue;
+                }
+                refused = false;
+                core = next_core;
+                shrunk_last = next_rho < rho;
+                rho = next_rho;
+                push(&mut fronts, &mut pos, next.clone(), chains, w, rho);
+                prev = next;
+                continue 'fronts;
+            }
+            // No rounding moves the front on: the last phase takes over.
+            break;
+        }
+        ended_by_refusal = refused;
+    }
+
+    // Phase 4: the fronts unrounded (today's rule) until they reach the wall, then the exact
+    // end check.
+    while fronts.len() < MAX_LEVELS {
         stop.check()?;
-        let grows_from = fronts.last().map(|f| f.chains.iter().flat_map(|c| c.segs.iter()).copied().collect::<Vec<_>>());
-        let w0 = front_width(grows_from.as_deref().unwrap_or(&helix_arc), r, ae);
+        // After rounded fronts, what is left is the corners' rests beyond the smallest blends:
+        // their width keeps to the blends' (the blends' arcs are too short for `front_width`).
+        // (Not when the kernel refused the rounded fronts early: then much may be left.)
+        let last_rho = fronts.iter().rev().map(|f| f.rounding).find(|&x| x > 0.0).filter(|_| !ended_by_refusal);
+        let w0 = match last_rho {
+            Some(rho) => width_from(&fronts).min(concave_width(rho, r, ae).max(MIN_WIDTH_FRACTION * ae)),
+            None => width_from(&fronts),
+        };
+        let mut built = None;
+        let mut last_err = None;
         // Where two fronts close round an island they can meet at a point, and the kernel
         // refuses some booleans with edges that touch to rounding. A front a hair narrower
         // (never wider: the floor-coverage proof needs w <= ae) moves the meeting off that point.
-        let mut built = None;
-        let mut last_err = None;
         for shrink in [1.0, 1.0 - 1e-3, 0.97, 0.9, 0.75] {
             let w = w0 * shrink;
-            let attempt = if convex {
-                // In a convex piece every point is reached from the helix's disk in a straight
-                // line, so a front region is that disk grown by the sum of the widths so far,
-                // clipped to the piece: the same region, one boolean instead of a union of bands.
-                front_from(kernel, &[disk(centre, reach + w)], &prev, &piece)
-            } else {
-                let last = fronts.last().map(|f| f.chains.as_slice());
-                next_front(kernel, &prev, last, &piece, w, stop)
-            };
-            match attempt {
+            // After a rounded front its region's boundary inside the piece is not all new chains
+            // (a stalled core step can leave some): grow from the whole region then.
+            let last = fronts.last().filter(|f| f.rounding == 0.0).map(|f| f.chains.as_slice());
+            match next_front(kernel, &prev, last, one, w, stop) {
                 Ok(front) => {
                     built = Some((front, w));
                     break;
@@ -216,12 +413,19 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
                 Err(e) => return Err(e),
             }
         }
-        let Some(((next, chains), w)) = built else {
-            return Err(last_err.unwrap_or(ToolpathError::NoGeometry));
+        // The kernel refusing every try ends the fronts here: what they left is reported as
+        // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
+        // the kernel refuses that check too.
+        let (next, chains, w) = match built {
+            Some(((next, chains), w)) => (next, chains, w),
+            None if !fronts.is_empty() => (prev.clone(), Vec::new(), 0.0),
+            None => return Err(last_err.unwrap_or(ToolpathError::NoGeometry)),
         };
-        reach += w;
         if chains.is_empty() {
-            let unreached = reached_the_wall(kernel, &piece, &prev, stop)?;
+            let unreached = match reached_the_wall(kernel, &piece, &prev, stop) {
+                Err(e @ ToolpathError::Kernel(_)) => return Err(last_err.unwrap_or(e)),
+                other => other?,
+            };
             // The ring runs only where the fronts reached everything: along unreached floor it
             // would be a full-width cut.
             let ring = match unreached {
@@ -230,8 +434,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
             };
             return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached });
         }
-        let chains = order(chains, &mut pos);
-        fronts.push(Front { region: next.clone(), chains, width: w });
+        push(&mut fronts, &mut pos, next.clone(), chains, w, 0.0);
         prev = next;
     }
     Err(ToolpathError::TooManyPasses)
@@ -306,10 +509,13 @@ pub fn next_front<K: Regions>(
     kernel: &K,
     prev: &[Region2],
     cut: Option<&[Chain]>,
-    piece: &Region2,
+    piece: &[Region2],
     ae: f64,
     stop: Stop,
 ) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
+    if let Some(grown) = crate::grow::grow_exactly(prev, ae) {
+        return front_from(kernel, &grown, prev, piece);
+    }
     let grown = match cut {
         None => offset_regions_until(kernel, prev, ae, stop)?,
         Some(chains) => match grow_by_chains(kernel, prev, chains, ae, stop) {
@@ -323,6 +529,14 @@ pub fn next_front<K: Regions>(
         },
     };
     front_from(kernel, &grown, prev, piece)
+}
+
+/// `regions` grown by `d`: exactly without booleans where [`crate::grow`] can, else by booleans.
+fn grow<K: Regions>(kernel: &K, regions: &[Region2], d: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+    match crate::grow::grow_exactly(regions, d) {
+        Some(g) => Ok(g),
+        None => offset_regions_until(kernel, regions, d, stop),
+    }
 }
 
 /// `prev` united with the radius-`ae` bands round `chains`.
@@ -339,8 +553,13 @@ fn grow_by_chains<K: Regions>(kernel: &K, prev: &[Region2], chains: &[Chain], ae
 }
 
 /// The front region `grown ∩ piece` after `prev`, and its new chains.
-fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &Region2) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
-    let next = kernel.region_boolean(grown, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &[Region2]) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
+    let next = kernel.region_boolean(grown, piece, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    tidy_and_chains(kernel, next, prev)
+}
+
+/// `next` with each loop's runs on one circle or line joined, and its chains after `prev`.
+fn tidy_and_chains<K: Regions>(kernel: &K, next: Vec<Region2>, prev: &[Region2]) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
     // A boolean keeps every boundary a piece of an input boundary, so a loop gathers runs of arcs
     // on one circle (or lines on one line) from fronts before; joined back into one, the next
     // offset has fewer bands and the kernel fewer near-coincident ends.
@@ -360,14 +579,6 @@ fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece
 fn chain_width(chain: &Chain, prev: &[Region2]) -> f64 {
     let dist = |p: Vec2| prev.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
     chain.segs.iter().flat_map(|s| [s.start(), s.mid(), s.end()]).map(dist).fold(0.0, f64::max)
-}
-
-/// Whether `piece` is convex: no hole, every arc counter-clockwise, and every joint turning left.
-fn is_convex(piece: &Region2) -> bool {
-    let segs = &piece.outer.segs;
-    piece.holes.is_empty()
-        && segs.iter().all(|s| !matches!(*s, Seg2::Arc { sweep, .. } if sweep < 0.0))
-        && segs.iter().zip(segs.iter().cycle().skip(1)).all(|(a, b)| a.end_tangent().cross(b.start_tangent()) >= -1e-9)
 }
 
 /// The region a disk of radius `ae` sweeps along `chain`, as pieces whose union it is: one body
@@ -688,12 +899,27 @@ pub fn adaptive<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    adaptive_with(kernel, regions, cutter, passes, ae, feeds, FrontStyle::default(), stop)
+}
+
+/// [`adaptive`] with the fronts' style chosen ([`FrontStyle`]).
+#[allow(clippy::too_many_arguments)]
+pub fn adaptive_with<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    ae: f64,
+    feeds: &Feeds,
+    style: FrontStyle,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
     let helix = match (passes.ramp_angle, passes.helix_diameter) {
         (Some(_), Some(d)) => Some((d - 2.0 * cutter.radius) / 2.0),
         _ => None,
     };
-    let plan = plan(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, stop)?;
+    let plan = plan_with(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, stop)?;
     let pieces = &plan.pieces;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);

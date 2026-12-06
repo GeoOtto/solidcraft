@@ -13,9 +13,11 @@ use crate::length_input;
 use crate::ui_kit;
 
 /// The stock types, in the picker's order, with their label ids.
-pub const STOCK_TYPES: [(StockType, &str); 8] = [
+pub const STOCK_TYPES: [(StockType, &str); 10] = [
     (StockType::RelativeBox, "ui.cam.stock_relative_box"),
     (StockType::FixedBox, "ui.cam.stock_fixed_box"),
+    (StockType::RelativeDovetail, "ui.cam.stock_relative_dovetail"),
+    (StockType::FixedDovetail, "ui.cam.stock_fixed_dovetail"),
     (StockType::RelativeCylinder, "ui.cam.stock_relative_cylinder"),
     (StockType::FixedCylinder, "ui.cam.stock_fixed_cylinder"),
     (StockType::RelativeTube, "ui.cam.stock_relative_tube"),
@@ -29,6 +31,9 @@ pub enum StockType {
     #[default]
     RelativeBox,
     FixedBox,
+    /// A box blank with a dovetail tenon on its bottom.
+    RelativeDovetail,
+    FixedDovetail,
     RelativeCylinder,
     FixedCylinder,
     RelativeTube,
@@ -39,7 +44,15 @@ pub enum StockType {
 
 impl StockType {
     fn relative(self) -> bool {
-        matches!(self, StockType::RelativeBox | StockType::RelativeCylinder | StockType::RelativeTube)
+        matches!(self, StockType::RelativeBox | StockType::RelativeDovetail | StockType::RelativeCylinder | StockType::RelativeTube)
+    }
+
+    fn dovetail(self) -> bool {
+        matches!(self, StockType::RelativeDovetail | StockType::FixedDovetail)
+    }
+
+    fn boxed(self) -> bool {
+        matches!(self, StockType::FixedBox | StockType::FixedDovetail)
     }
 
     fn shape(self) -> &'static str {
@@ -67,6 +80,12 @@ pub struct StockFields {
     pub inner_diameter: String,
     /// A fixed stock's top above the part's top.
     pub fixed_top: String,
+    /// A dovetail blank's tenon: its width at the top, height, flank angle from vertical, and
+    /// the axis it runs along (0 X, 1 Y).
+    pub tenon_width: String,
+    pub tenon_height: String,
+    pub tenon_angle: String,
+    pub tenon_along: usize,
     /// The design's bodies, and the picked one for a stock from a body.
     pub bodies: Vec<String>,
     pub body: usize,
@@ -91,7 +110,16 @@ fn index_of(t: StockType) -> usize {
 /// Fields for a new setup: a box around the part, nothing added.
 pub fn new_fields(doc: &Document, bodies: Vec<String>, setups: Vec<(String, String)>) -> StockFields {
     let zero = length_input::shown(doc, 0.0);
-    StockFields { side: zero.clone(), top: zero.clone(), bottom: zero.clone(), fixed_top: zero, bodies, setups, ..StockFields::default() }
+    StockFields {
+        side: zero.clone(),
+        top: zero.clone(),
+        bottom: zero.clone(),
+        fixed_top: zero,
+        tenon_angle: "0 deg".into(),
+        bodies,
+        setups,
+        ..StockFields::default()
+    }
 }
 
 /// Fields showing setup `s` (the program's JSON) as it was made.
@@ -107,7 +135,10 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
         f.round_to = if rule["round_to"].is_number() { len(&rule["round_to"]) } else { String::new() };
     }
     let num = |k: &str| stock[k].as_f64().unwrap_or(0.0);
+    let tenon = &stock["tenon"];
     let kind = match (stock["kind"].as_str().unwrap_or(""), rule.is_object()) {
+        ("box", true) if tenon.is_object() => StockType::RelativeDovetail,
+        ("box", false) if tenon.is_object() => StockType::FixedDovetail,
         ("box", true) => StockType::RelativeBox,
         ("cylinder", true) => StockType::RelativeCylinder,
         ("tube", true) => StockType::RelativeTube,
@@ -124,6 +155,12 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
             for (i, v) in f.size.iter_mut().enumerate() {
                 let (lo, hi) = (stock["min"][i].as_f64().unwrap_or(0.0), stock["max"][i].as_f64().unwrap_or(0.0));
                 *v = length_input::shown(doc, hi - lo);
+            }
+            if tenon.is_object() {
+                f.tenon_width = len(&tenon["width"]);
+                f.tenon_height = len(&tenon["height"]);
+                f.tenon_angle = format!("{} deg", trim_number(tenon["angle"].as_f64().unwrap_or(0.0).to_degrees()));
+                f.tenon_along = usize::from(tenon["along"] == "y");
             }
         }
         Some("cylinder") => {
@@ -168,12 +205,18 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
             if t == StockType::RelativeTube {
                 p["inner_diameter"] = json!(mm(&f.inner_diameter)?);
             }
+            if t.dovetail() {
+                p["tenon"] = tenon(doc, f)?;
+            }
             ("stock_around".to_string(), p)
         }
         _ => {
             let mut p = json!({ "shape": t.shape(), "top": mm_or_zero(&f.fixed_top)? });
-            if t == StockType::FixedBox {
+            if t.boxed() {
                 p["size"] = json!([mm(&f.size[0])?, mm(&f.size[1])?, mm(&f.size[2])?]);
+                if t.dovetail() {
+                    p["tenon"] = tenon(doc, f)?;
+                }
             } else {
                 p["diameter"] = json!(mm(&f.diameter)?);
                 p["length"] = json!(mm(&f.length)?);
@@ -185,6 +228,33 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
         }
     };
     Ok((f.loaded.as_ref() != Some(&param)).then_some(param))
+}
+
+/// A dovetail blank's tenon parameter: lengths in mm, the angle in radians.
+fn tenon(doc: &Document, f: &StockFields) -> Result<Value, String> {
+    let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
+    let angle =
+        if f.tenon_angle.trim().is_empty() { 0.0 } else { length_input::eval(doc, &f.tenon_angle, Kind::Angle).map_err(|e| e.to_string())? };
+    let along = if f.tenon_along == 1 { "y" } else { "x" };
+    Ok(json!({ "width": mm(&f.tenon_width)?, "height": mm(&f.tenon_height)?, "angle": angle, "along": along }))
+}
+
+/// A number without trailing zeros.
+fn trim_number(v: f64) -> String {
+    let text = format!("{v:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" || text.is_empty() { "0".into() } else { text.into() }
+}
+
+/// The tenon's rows under a dovetail blank's sizes.
+fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
+    ui_kit::text(ui, tr!("ui.cam.tenon_note"), ui_kit::Text::Note("cam_tenon_note"));
+    ui_kit::expr_row(ui, tr!("ui.cam.tenon_width"), &mut f.tenon_width);
+    ui_kit::expr_row(ui, tr!("ui.cam.tenon_height"), &mut f.tenon_height);
+    ui_kit::expr_row(ui, tr!("ui.cam.tenon_angle"), &mut f.tenon_angle);
+    let along = [tr!("ui.cam.along_x").to_string(), tr!("ui.cam.along_y").to_string()];
+    let along: Vec<&str> = along.iter().map(String::as_str).collect();
+    ui_kit::choice_row(ui, tr!("ui.cam.tenon_along"), "cam_tenon_along", &mut f.tenon_along, &along);
 }
 
 /// Draw the Stock section.
@@ -211,10 +281,13 @@ pub fn show(ui: &mut egui::Ui, f: &mut StockFields) {
                 ui_kit::expr_row(ui, tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter);
             }
             ui_kit::expr_row(ui, tr!("ui.cam.stock_round_to"), &mut f.round_to);
+            if t.dovetail() {
+                tenon_rows(ui, f);
+            }
         }
         _ => {
             ui_kit::text(ui, tr!("ui.cam.stock_fixed_note"), ui_kit::Text::Note("cam_stock_fixed_note"));
-            if t == StockType::FixedBox {
+            if t.boxed() {
                 ui_kit::expr_row(ui, tr!("ui.cam.stock_size_x"), &mut f.size[0]);
                 ui_kit::expr_row(ui, tr!("ui.cam.stock_size_y"), &mut f.size[1]);
                 ui_kit::expr_row(ui, tr!("ui.cam.stock_size_z"), &mut f.size[2]);
@@ -226,6 +299,9 @@ pub fn show(ui: &mut egui::Ui, f: &mut StockFields) {
                 ui_kit::expr_row(ui, tr!("ui.cam.stock_length"), &mut f.length);
             }
             ui_kit::expr_row(ui, tr!("ui.cam.stock_fixed_top"), &mut f.fixed_top);
+            if t.dovetail() {
+                tenon_rows(ui, f);
+            }
         }
     }
 }

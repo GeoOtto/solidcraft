@@ -40,7 +40,7 @@ pub enum StockShape {
 
 /// Stock sized around the part bodies' exact bounds in the WCS (mm). The setup remembers the rule,
 /// so `cam.setup.refit_stock` can size it again after the part changes.
-#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct StockAround {
     /// `box` (the default), `cylinder` or `tube`, along the WCS Z.
@@ -62,11 +62,16 @@ pub struct StockAround {
     /// extra goes evenly on the sides and below the part.
     #[serde(default)]
     pub round_to: Option<f64>,
+    /// A dovetail blank's tenon on a box: `{"width", "height", "angle" (radians), "along": "x"|"y"}`
+    /// (mm), its foot at the box's bottom. "Update Stock" keeps it.
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub tenon: Option<Value>,
 }
 
 /// Stock of fixed sizes, centred on the part bodies in X and Y with its top `top` above theirs
 /// (mm, WCS).
-#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct StockFixed {
     /// `box` (the default), `cylinder` or `tube`, along the WCS Z.
@@ -87,6 +92,10 @@ pub struct StockFixed {
     /// How far the stock's top is above the part's top (may be 0).
     #[serde(default)]
     pub top: f64,
+    /// A dovetail blank's tenon on a box (see `stock_around`).
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub tenon: Option<Value>,
 }
 
 /// Make a setup: one clamping of the part.
@@ -112,7 +121,8 @@ pub struct SetupCreateParams {
     #[serde(default)]
     pub fixture_bodies: Option<Vec<String>>,
     /// The stock, in the CAM model's form: `{"kind": "box", "min": [x,y,z], "max": [x,y,z]}`
-    /// (WCS, mm), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
+    /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
+    /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
     /// `{"kind": "tube", "center", "outer_radius", "inner_radius", "z_min", "z_max"}`,
     /// `{"kind": "body", "body"}` (a design body, such as a casting) or
     /// `{"kind": "from_setup", "setup"}`. Give one of `stock`, `stock_around` and `stock_fixed`.

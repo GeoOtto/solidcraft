@@ -3,7 +3,6 @@
 use serde_json::Value;
 use solidcraft_derive::json;
 
-use super::{Wcs, WorkOffset};
 use crate::Session;
 
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
@@ -210,6 +209,26 @@ fn hostile_calls_are_refused_and_change_nothing() {
         ("cam.setup.create", json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [1e300, 1, 1]}})),
         ("cam.setup.create", json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [0, 1, 1]}})),
         ("cam.setup.create", json!({"stock": {"kind": "sphere"}})),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 4, "angle": 2.0, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 70, "height": 4, "angle": 0.35, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 40, "angle": 0.35, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 4, "angle": 0.35, "along": "z"}}}),
+        ),
+        (
+            "cam.setup.update",
+            json!({"setup": setup, "stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": -1, "height": 4, "angle": 0.35, "along": "x"}}}),
+        ),
         ("cam.setup.create", json!({"stock_around": {"side": -1.0}})),
         ("cam.setup.create", json!({"name": "  "})),
         ("cam.setup.create", json!({"machine": "umc-750"})),
@@ -398,17 +417,30 @@ fn bad_stock_sizes_are_refused_and_change_nothing() {
 }
 
 #[test]
-fn a_body_stock_gives_its_material_column_by_column() {
+fn a_dovetail_blank_is_a_box_with_a_tenon_kept_when_updated() {
     let mut s = session_with_part();
+    let tenon = json!({"width": 10.0, "height": 5.0, "angle": 0.2, "along": "x"});
+    let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0, "tenon": tenon}}))["setup"].clone();
+    let st = stock_of(&mut s, 0);
+    assert_eq!(st["kind"], "box");
+    assert_eq!(st["tenon"], tenon);
     run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
-    // Turned: WCS X along design Y, origin at the box's top corner, so the blank is 50 x 60 in
-    // the WCS and 30 deep below its origin.
-    let wcs = Wcs { origin: [0.0, 0.0, 30.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 };
-    let b = super::BodyStock::new(&s, &wcs, "Blank").unwrap();
-    assert!(close(b.min, [0.0, -60.0, -30.0]) && close(b.max, [50.0, 0.0, 0.0]), "{:?} {:?}", b.min, b.max);
-    let col = b.column(10.0, -10.0);
-    assert_eq!(col.len(), 1, "{col:?}");
-    assert!((col[0].0 + 30.0).abs() < 1e-6 && col[0].1.abs() < 1e-6, "{col:?}");
-    assert!(b.column(70.0, -10.0).is_empty());
-    assert!(super::BodyStock::new(&s, &wcs, "Nope").is_err());
+    run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));
+    run(&mut s, "cam.setup.refit_stock", json!({"setup": id}));
+    assert_eq!(stock_of(&mut s, 0)["tenon"], tenon);
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "tenon": tenon}}));
+    assert_eq!(stock_of(&mut s, 1)["tenon"], tenon);
+    let before = s.doc.manufacture.clone();
+    for bad in [
+        json!({"stock_around": {"shape": "cylinder", "tenon": tenon}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 60.0, "length": 20.0, "inner_diameter": 10.0, "tenon": tenon}}),
+        json!({"stock_around": {"tenon": {"width": 100.0, "height": 5.0, "angle": 0.2, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 50.0, "angle": 0.2, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 5.0, "angle": -0.1, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 5.0, "angle": 0.2, "along": "z"}}}),
+        json!({"stock_around": {"tenon": "dovetail"}}),
+    ] {
+        assert!(s.execute("cam.setup.create", &bad).is_err(), "{bad} was accepted");
+    }
+    assert_eq!(s.doc.manufacture, before);
 }

@@ -203,8 +203,8 @@ fn round_up(size: f64, step: Option<f64>) -> f64 {
 
 /// A box, cylinder or tube sized on the part bounds by `rule`: centred on them in X and Y, the
 /// top `top` above theirs, and any rounding added evenly on the sides and below. `inner` is a
-/// tube's inner radius (a cylinder without one).
-fn sized_stock(rule: &model::StockRule, (min, max): ([f64; 3], [f64; 3]), inner: Option<f64>) -> Stock {
+/// tube's inner radius (a cylinder without one), `tenon` a dovetail blank's tenon.
+fn sized_stock(rule: &model::StockRule, (min, max): ([f64; 3], [f64; 3]), inner: Option<f64>, tenon: Option<model::Tenon>) -> Stock {
     use model::StockRule as R;
     let (cx, cy) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0);
     match *rule {
@@ -213,7 +213,7 @@ fn sized_stock(rule: &model::StockRule, (min, max): ([f64; 3], [f64; 3]), inner:
             let d = round_up(max[1] - min[1] + 2.0 * side, round_to);
             let z_max = max[2] + top;
             let h = round_up(z_max - (min[2] - bottom), round_to);
-            Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_max - h], max: [cx + w / 2.0, cy + d / 2.0, z_max] }
+            Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_max - h], max: [cx + w / 2.0, cy + d / 2.0, z_max], tenon }
         }
         R::RelativeCylinder { side, top, bottom, round_to } => {
             let reach = (max[0] - min[0]).hypot(max[1] - min[1]) / 2.0;
@@ -231,7 +231,8 @@ fn sized_stock(rule: &model::StockRule, (min, max): ([f64; 3], [f64; 3]), inner:
 
 /// The stock `around` asks for, with the rule the setup keeps.
 fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
-    let StockAround { shape, side, top, bottom, inner_diameter, round_to } = around;
+    let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
+    let tenon = read_tenon(cmd, "stock_around", shape, tenon.as_ref())?;
     let rule = match shape {
         StockShape::Box => model::StockRule::RelativeBox { side, top, bottom, round_to },
         StockShape::Cylinder | StockShape::Tube => model::StockRule::RelativeCylinder { side, top, bottom, round_to },
@@ -243,14 +244,24 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
         (_, Some(_)) => return Err(bad(cmd, "`stock_around.inner_diameter` is only for a tube")),
         (_, None) => None,
     };
-    let stock = sized_stock(&rule, part_bounds(cmd, s, wcs, bodies)?, inner);
+    let stock = sized_stock(&rule, part_bounds(cmd, s, wcs, bodies)?, inner, tenon);
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok((stock, rule))
 }
 
+/// A dovetail blank's tenon from `field.tenon`, only on a box.
+fn read_tenon(cmd: &str, field: &str, shape: StockShape, v: Option<&Value>) -> Result<Option<model::Tenon>> {
+    match v {
+        None => Ok(None),
+        Some(_) if shape != StockShape::Box => Err(bad(cmd, format!("`{field}.tenon` is only for a box"))),
+        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| bad(cmd, format!("`{field}.tenon`: {e}"))),
+    }
+}
+
 /// The stock `fixed` asks for, centred on the part bodies.
 fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: StockFixed) -> Result<Stock> {
-    let StockFixed { shape, size, diameter, length, inner_diameter, top } = fixed;
+    let StockFixed { shape, size, diameter, length, inner_diameter, top, ref tenon } = fixed;
+    let tenon = read_tenon(cmd, "stock_fixed", shape, tenon.as_ref())?;
     let wrong = |what: &str| {
         bad(
             cmd,
@@ -275,7 +286,7 @@ fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: Stoc
                 return Err(wrong("diameter, length and inner_diameter"));
             }
             let [w, d, h] = size.ok_or_else(|| bad(cmd, "a fixed box stock needs `stock_fixed.size`"))?;
-            Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_max - h], max: [cx + w / 2.0, cy + d / 2.0, z_max] }
+            Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_max - h], max: [cx + w / 2.0, cy + d / 2.0, z_max], tenon }
         }
         StockShape::Cylinder | StockShape::Tube => {
             if size.is_some() {
@@ -314,60 +325,6 @@ fn stock_from(
         (None, Some(a), None) => stock_around(cmd, s, wcs, bodies, a).map(|(st, rule)| Some((st, Some(rule)))),
         (None, None, Some(f)) => Ok(Some((stock_fixed(cmd, s, wcs, bodies, f)?, None))),
         _ => Err(bad(cmd, "give one of `stock`, `stock_around` and `stock_fixed`")),
-    }
-}
-
-/// A stock that is a design body, as the simulation needs it: its exact bounds in the setup's WCS
-/// and, for each vertical line of the WCS, the Z spans of its material
-/// (`cam_sim::DexelStock::from_columns` takes [`BodyStock::column`]). The Simulate command is its
-/// user; until it lands only the tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct BodyStock {
-    state: Arc<solidcraft_doc::ModelState>,
-    body: String,
-    wcs: Wcs,
-    /// Lowest and highest X, Y and Z of the body in the WCS.
-    pub min: [f64; 3],
-    pub max: [f64; 3],
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl BodyStock {
-    /// The body named `body`, measured in `wcs`.
-    pub(crate) fn new(s: &Session, wcs: &Wcs, body: &str) -> Result<BodyStock> {
-        const CMD: &str = "stock from a body";
-        let (min, max) = part_bounds(CMD, s, wcs, &[body.to_string()])?;
-        Ok(BodyStock { state: s.world_state()?, body: body.to_string(), wcs: wcs.clone(), min, max })
-    }
-
-    /// The Z spans of material on the WCS's vertical line through `(x, y)`, lowest first, from
-    /// the body's exact faces: a ray down from above the body, and each piece between two hits
-    /// kept when its middle is inside the material. Where the body can't be measured the whole
-    /// height counts as material, so a simulation only ever sees more stock than there is.
-    pub(crate) fn column(&self, x: f64, y: f64) -> Vec<(f64, f64)> {
-        let full = vec![(self.min[2], self.max[2])];
-        let Some(b) = self.state.body(&self.body) else { return full };
-        let w = &self.wcs;
-        let yw = cross(w.z_axis, w.x_axis);
-        let at = |z: f64| -> [f64; 3] { std::array::from_fn(|i| w.origin[i] + x * w.x_axis[i] + y * yw[i] + z * w.z_axis[i]) };
-        let start = self.max[2] + 1.0;
-        let down = [-w.z_axis[0], -w.z_axis[1], -w.z_axis[2]];
-        let Ok(hits) = b.body.face_hits_by_ray(at(start), down) else { return full };
-        let mut ts: Vec<f64> = hits.iter().map(|h| h.distance).collect();
-        ts.sort_by(f64::total_cmp);
-        ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-        let mut spans = Vec::new();
-        for pair in ts.windows(2) {
-            let (t0, t1) = (pair[0], pair[1]);
-            let mid = at(start - (t0 + t1) / 2.0);
-            match b.body.classify_point(solidcore_record::Vec3::new(mid[0], mid[1], mid[2])) {
-                Ok(solidcraft_kernel::PointClass::Inside) => spans.push((start - t1, start - t0)),
-                Ok(_) => {}
-                Err(_) => return full,
-            }
-        }
-        spans.reverse();
-        spans
     }
 }
 
@@ -431,6 +388,7 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         stock,
         stock_rule,
         fixture_bodies,
+        workholding: Vec::new(),
         part_bodies,
         operations: Vec::new(),
     };
@@ -492,11 +450,13 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     let i = setup_index(CMD, s, &r.setup)?;
     let setup = &s.doc.manufacture.setups[i];
     let rule = setup.stock_rule.ok_or_else(|| bad(CMD, "this setup's stock has fixed sizes: there is nothing to size again"))?;
-    let inner = match setup.stock {
-        Stock::Tube { inner_radius, .. } => Some(inner_radius),
-        _ => None,
+    // A tube keeps its bore and a dovetail blank its tenon.
+    let (inner, tenon) = match setup.stock {
+        Stock::Tube { inner_radius, .. } => (Some(inner_radius), None),
+        Stock::Box { tenon, .. } => (None, tenon),
+        _ => (None, None),
     };
-    let stock = sized_stock(&rule, part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner);
+    let stock = sized_stock(&rule, part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon);
     mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     if stock == setup.stock {
         return Err(bad(CMD, "the stock already fits the part"));

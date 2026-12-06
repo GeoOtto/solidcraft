@@ -54,7 +54,9 @@ pub fn stock_extent(stock: &Stock, plane: Option<&WorkPlane>) -> Result<([f64; 3
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     match *stock {
-        Stock::Box { min, max } => {
+        // A dovetail tenon is the bottom of the box, narrowed inside it (its foot fits across the
+        // box, `check_stock`), so the box's corners bound the stock.
+        Stock::Box { min, max, .. } => {
             for i in 0..8 {
                 let corner =
                     [if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }];

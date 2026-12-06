@@ -112,4 +112,23 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     assert_eq!(e.stock_type(), StockType::FixedBox);
     assert_eq!(e.size[0], length_input::shown(&doc, 50.8));
     assert_eq!(stock_param(&doc, &e).unwrap(), None);
+    // A dovetail blank is a box with a tenon: lengths in mm, the angle in radians, along X or Y.
+    let dove =
+        |t: StockType| StockFields { tenon_width: "0.5".into(), tenon_height: "0.25".into(), tenon_angle: "10 deg".into(), tenon_along: 1, ..f(t) };
+    let (k, p) = stock_param(&doc, &dove(StockType::FixedDovetail)).unwrap().unwrap();
+    assert_eq!(k, "stock_fixed");
+    assert_eq!(p["shape"], "box");
+    assert!(close(&p["size"][0], 50.8) && close(&p["tenon"]["width"], 12.7) && close(&p["tenon"]["height"], 6.35), "{p}");
+    assert!(close(&p["tenon"]["angle"], 10f64.to_radians()) && p["tenon"]["along"] == "y", "{p}");
+    let (k, p) = stock_param(&doc, &dove(StockType::RelativeDovetail)).unwrap().unwrap();
+    assert_eq!(k, "stock_around");
+    assert!(p["tenon"].is_object() && p["shape"] == "box", "{p}");
+    assert!(stock_param(&doc, &f(StockType::FixedBox)).unwrap().unwrap().1.get("tenon").is_none());
+    assert!(stock_param(&doc, &StockFields { tenon_width: "".into(), ..dove(StockType::FixedDovetail) }).is_err());
+    let blank = json!({"id": "s", "stock": {"kind": "box", "min": [0, 0, 0], "max": [50.8, 25.4, 25.4],
+        "tenon": {"width": 12.7, "height": 6.35, "angle": 10f64.to_radians(), "along": "y"}}});
+    let e = edit_fields(&doc, &blank, vec![], vec![]);
+    assert_eq!(e.stock_type(), StockType::FixedDovetail);
+    assert_eq!((e.tenon_along, e.tenon_angle.as_str()), (1, "10 deg"));
+    assert_eq!(stock_param(&doc, &e).unwrap(), None);
 }

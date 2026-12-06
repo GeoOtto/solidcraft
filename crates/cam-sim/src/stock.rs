@@ -9,11 +9,12 @@
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::Stock;
-use solidcraft_math::{Vec3, Vec3Geom};
+use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::cutter::{Cutter, ToolPart};
 use crate::motion::Span;
+use crate::obstacle::Obstacle;
 
 /// The most columns a stock may have (a 2000 × 2000 grid).
 pub const MAX_COLUMNS: usize = 4_000_000;
@@ -41,7 +42,9 @@ impl DexelStock {
     /// past [`MAX_COLUMNS`].
     pub fn from_stock(stock: &Stock, cell: f64) -> Result<DexelStock, SimError> {
         match stock {
-            Stock::Box { min, max } => DexelStock::boxed(*min, *max, cell),
+            // A dovetail tenon is not cut away here: the wedges beside it stay material, which only
+            // over-reports contact (the conservative side, `cam_model::Tenon`).
+            Stock::Box { min, max, .. } => DexelStock::boxed(*min, *max, cell),
             Stock::Cylinder { center, radius, z_min, z_max } => DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell),
             Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
                 DexelStock::tube(*center, *outer_radius, *inner_radius, *z_min, *z_max, cell)
@@ -108,52 +111,10 @@ impl DexelStock {
         DexelStock::round(center, outer_radius, inner, z_min, z_max, cell)
     }
 
-    /// A stock made column by column: `material(x, y)` gives the Z intervals of material on the
-    /// vertical line through a column's centre (for a body, from its exact ray hits), over a grid
-    /// covering `min` to `max` in X and Y. Intervals are sorted, overlapping ones joined, and empty
-    /// or non-finite ones dropped.
-    ///
-    /// # Errors
-    /// As [`DexelStock::from_stock`], and a stock with no material.
-    pub fn from_columns(
-        min: [f64; 2],
-        max: [f64; 2],
-        cell: f64,
-        mut material: impl FnMut(f64, f64) -> Vec<(f64, f64)>,
-    ) -> Result<DexelStock, SimError> {
-        let mut s = DexelStock::grid(min, max, cell, f64::NEG_INFINITY)?;
-        let mut top = f64::NEG_INFINITY;
-        for j in 0..s.ny {
-            for i in 0..s.nx {
-                let (x, y) = s.center(i, j);
-                let mut spans: Vec<(f64, f64)> = material(x, y).into_iter().filter(|(a, b)| a.is_finite() && b.is_finite() && b > a).collect();
-                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut joined: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
-                for (a, b) in spans {
-                    match joined.last_mut() {
-                        Some(last) if a <= last.1 => last.1 = last.1.max(b),
-                        _ => joined.push((a, b)),
-                    }
-                }
-                if let Some(last) = joined.last() {
-                    top = top.max(last.1);
-                }
-                if let Some(c) = s.columns.get_mut(j * s.nx + i) {
-                    *c = joined;
-                }
-            }
-        }
-        if !top.is_finite() {
-            return Err(SimError::Stock("the stock has no material on any column".into()));
-        }
-        s.top = top;
-        Ok(s)
-    }
-
     fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64) -> Result<DexelStock, SimError> {
         let radius = crate::positive("radius", radius)?;
         if !(z_min.is_finite() && z_max.is_finite() && z_max > z_min) {
-            return Err(SimError::Stock(format!("the cylinder's Z extent {z_min} to {z_max} is empty")));
+            return Err(SimError::Stock(format!("the round stock's Z extent {z_min} to {z_max} is empty")));
         }
         let mut s = DexelStock::grid([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius], cell, z_max)?;
         for j in 0..s.ny {
@@ -380,6 +341,316 @@ impl DexelStock {
             }
         }
         deepest
+    }
+}
+
+/// A triangle mesh for display: positions and per-vertex normals in one frame, triangles
+/// counter-clockwise seen from outside. Never used to decide anything about the part.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StockMesh {
+    pub positions: Vec<[f64; 3]>,
+    pub normals: Vec<[f64; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl StockMesh {
+    /// Adds a quad `a b c d` (counter-clockwise seen from outside) facing `n`.
+    fn quad(&mut self, q: [[f64; 3]; 4], n: [f64; 3]) {
+        let Ok(base) = u32::try_from(self.positions.len()) else { return };
+        self.positions.extend_from_slice(&q);
+        self.normals.extend_from_slice(&[n; 4]);
+        self.triangles.push([base, base + 1, base + 2]);
+        self.triangles.push([base, base + 2, base + 3]);
+    }
+
+    /// The mesh moved by `frame`.
+    #[must_use]
+    pub fn moved(mut self, frame: &Rigid3) -> StockMesh {
+        for p in &mut self.positions {
+            let q = frame.point(Vec3::new(p[0], p[1], p[2]));
+            *p = [q.x, q.y, q.z];
+        }
+        for n in &mut self.normals {
+            let q = frame.vector(Vec3::new(n[0], n[1], n[2]));
+            *n = [q.x, q.y, q.z];
+        }
+        self
+    }
+}
+
+/// The parts of `iv` not covered by any interval of `cover` (both sorted, disjoint).
+fn uncovered(iv: (f64, f64), cover: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
+    out.clear();
+    let mut lo = iv.0;
+    for &(c0, c1) in cover {
+        if c1 <= lo || c0 >= iv.1 {
+            continue;
+        }
+        if c0 > lo {
+            out.push((lo, c0));
+        }
+        lo = lo.max(c1);
+        if lo >= iv.1 {
+            return;
+        }
+    }
+    if lo < iv.1 {
+        out.push((lo, iv.1));
+    }
+}
+
+/// The most steps one column may take when a solid is sampled into a stock.
+const MAX_COLUMN_STEPS: usize = 100_000;
+
+impl DexelStock {
+    /// The stock of a solid (a casting, a body of the design): each column's material where the
+    /// solid's signed distance is negative along it, found by stepping the distance (exact in
+    /// sign and 1-Lipschitz, so no step crosses the surface by more than `cell / 100`). The grid
+    /// covers `min..max` in the stock's own frame, which `to_solid` takes into the solid's.
+    ///
+    /// # Errors
+    /// As [`DexelStock::from_stock`], an empty result, or a solid that cannot answer.
+    pub fn from_solid(solid: &dyn Obstacle, to_solid: &Rigid3, min: [f64; 3], max: [f64; 3], cell: f64) -> Result<DexelStock, SimError> {
+        if !(min[2].is_finite() && max[2].is_finite() && max[2] > min[2]) {
+            return Err(SimError::Stock(format!("the solid's Z extent {} to {} is empty", min[2], max[2])));
+        }
+        let mut s = DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?;
+        let eps = s.cell / 100.0;
+        let mut top = f64::NEG_INFINITY;
+        for j in 0..s.ny {
+            for i in 0..s.nx {
+                let (x, y) = s.center(i, j);
+                let sd = |z: f64| solid.signed_distance(to_solid.point(Vec3::new(x, y, z)));
+                let mut col = Vec::new();
+                let mut z = min[2];
+                let mut d = sd(z)?;
+                let mut start = (d < 0.0).then_some(z);
+                let mut steps = 0usize;
+                while z < max[2] {
+                    steps += 1;
+                    if steps > MAX_COLUMN_STEPS {
+                        return Err(SimError::TooMuchWork(format!("over {MAX_COLUMN_STEPS} steps in one column of the solid: use a larger cell")));
+                    }
+                    if !d.is_finite() {
+                        return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
+                    }
+                    z = (z + d.abs().max(eps)).min(max[2]);
+                    d = sd(z)?;
+                    match (start, d < 0.0) {
+                        (None, true) => start = Some(z),
+                        (Some(a), false) => {
+                            col.push((a, z));
+                            start = None;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(a) = start
+                    && max[2] > a
+                {
+                    col.push((a, max[2]));
+                }
+                if let Some(&(_, b)) = col.last() {
+                    top = top.max(b);
+                }
+                if let Some(c) = s.columns.get_mut(j * s.nx + i) {
+                    *c = col;
+                }
+            }
+        }
+        if !top.is_finite() {
+            return Err(SimError::Stock("the solid has no material inside the stock's box".into()));
+        }
+        s.top = top;
+        Ok(s)
+    }
+
+    /// The column holding `(x, y)`, or `None` outside the grid.
+    fn index_at(&self, x: f64, y: f64) -> Option<(usize, usize)> {
+        let fi = ((x - self.x0) / self.cell + 0.5).floor();
+        let fj = ((y - self.y0) / self.cell + 0.5).floor();
+        (fi >= 0.0 && fj >= 0.0 && fi < self.nx as f64 && fj < self.ny as f64).then_some((fi as usize, fj as usize))
+    }
+
+    /// Whether `p` is material (in its column's cell, within one of its intervals).
+    #[must_use]
+    pub fn contains(&self, p: Vec3) -> bool {
+        self.index_at(p.x, p.y).is_some_and(|(i, j)| self.column(i, j).iter().any(|&(a, b)| a <= p.z && p.z <= b))
+    }
+
+    /// A box (min, max) holding all the material, or `None` when none is left.
+    #[must_use]
+    pub fn material_bounds(&self) -> Option<(Vec3, Vec3)> {
+        let h = self.cell / 2.0;
+        let mut out: Option<(Vec3, Vec3)> = None;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let col = self.column(i, j);
+                let (Some(first), Some(last)) = (col.first(), col.last()) else { continue };
+                let (x, y) = self.center(i, j);
+                let (lo, hi) = (Vec3::new(x - h, y - h, first.0), Vec3::new(x + h, y + h, last.1));
+                out = Some(out.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+            }
+        }
+        out
+    }
+
+    /// The material along the line `o + t·d`: the `t` intervals, low to high, where the line is
+    /// inside a column's cell and one of its intervals. Exact for this model (a column is its
+    /// square cell times its intervals). `d` need not be a unit vector.
+    #[must_use]
+    pub fn line(&self, o: Vec3, d: Vec3) -> Vec<(f64, f64)> {
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        if !(o.is_finite() && d.is_finite()) || d.len2() < 1e-300 {
+            return out;
+        }
+        let h = self.cell / 2.0;
+        let (gx0, gx1) = (self.x0 - h, self.x0 + (self.nx as f64 - 0.5) * self.cell);
+        let (gy0, gy1) = (self.y0 - h, self.y0 + (self.ny as f64 - 0.5) * self.cell);
+        // Where the line is over the grid (a vertical line: everywhere over one cell).
+        let slab = |o: f64, d: f64, lo: f64, hi: f64| -> Option<(f64, f64)> {
+            if d.abs() < 1e-300 {
+                (lo <= o && o <= hi).then_some((f64::NEG_INFINITY, f64::INFINITY))
+            } else {
+                let (a, b) = ((lo - o) / d, (hi - o) / d);
+                Some((a.min(b), a.max(b)))
+            }
+        };
+        let (Some(sx), Some(sy)) = (slab(o.x, d.x, gx0, gx1), slab(o.y, d.y, gy0, gy1)) else { return out };
+        let (t_in, t_out) = (sx.0.max(sy.0), sx.1.min(sy.1));
+        if t_in > t_out {
+            return out;
+        }
+        let mut push = |a: f64, b: f64, out: &mut Vec<(f64, f64)>| {
+            if b < a {
+                return;
+            }
+            match out.last_mut() {
+                Some(last) if a <= last.1 + 1e-12 => last.1 = last.1.max(b),
+                _ => out.push((a, b)),
+            }
+        };
+        // The material of one column over the line's stretch t0..t1 inside its cell.
+        let column = |i: usize, j: usize, t0: f64, t1: f64, out: &mut Vec<(f64, f64)>, push: &mut dyn FnMut(f64, f64, &mut Vec<(f64, f64)>)| {
+            for &(a, b) in self.column(i, j) {
+                let (lo, hi) = if d.z.abs() < 1e-300 {
+                    if a <= o.z && o.z <= b { (t0, t1) } else { continue }
+                } else {
+                    let (u, v) = ((a - o.z) / d.z, (b - o.z) / d.z);
+                    (u.min(v).max(t0), u.max(v).min(t1))
+                };
+                push(lo, hi, out);
+            }
+        };
+        if !t_in.is_finite() || !t_out.is_finite() {
+            // Vertical: one column, the whole line.
+            if let Some((i, j)) = self.index_at(o.x, o.y) {
+                let mut parts = Vec::new();
+                column(i, j, f64::NEG_INFINITY, f64::INFINITY, &mut parts, &mut push);
+                parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (a, b) in parts {
+                    push(a, b, &mut out);
+                }
+            }
+            return out;
+        }
+        // Walk the cells the line's XY shadow crosses (Amanatides and Woo).
+        let start = o + d * t_in;
+        let clampi = |v: f64, n: usize| ((v).floor().max(0.0) as usize).min(n.saturating_sub(1));
+        let mut i = clampi((start.x - gx0) / self.cell, self.nx);
+        let mut j = clampi((start.y - gy0) / self.cell, self.ny);
+        let step = |dv: f64| {
+            if dv > 0.0 {
+                1i64
+            } else if dv < 0.0 {
+                -1
+            } else {
+                0
+            }
+        };
+        let (si, sj) = (step(d.x), step(d.y));
+        let next = |k: usize, s: i64, g0: f64, o: f64, dv: f64| -> f64 {
+            if s == 0 {
+                return f64::INFINITY;
+            }
+            let edge = g0 + (k as f64 + if s > 0 { 1.0 } else { 0.0 }) * self.cell;
+            (edge - o) / dv
+        };
+        let mut t = t_in;
+        let mut guard = 0usize;
+        while t < t_out && guard <= self.nx + self.ny + 2 {
+            guard += 1;
+            let tx = next(i, si, gx0, o.x, d.x);
+            let ty = next(j, sj, gy0, o.y, d.y);
+            let t_next = tx.min(ty).min(t_out);
+            column(i, j, t, t_next, &mut out, &mut push);
+            t = t_next;
+            if tx <= ty {
+                let ni = i as i64 + si;
+                if ni < 0 || ni >= self.nx as i64 {
+                    break;
+                }
+                i = ni as usize;
+            } else {
+                let nj = j as i64 + sj;
+                if nj < 0 || nj >= self.ny as i64 {
+                    break;
+                }
+                j = nj as usize;
+            }
+        }
+        out
+    }
+
+    /// A display mesh of the material, in the stock's own frame: each column's intervals as
+    /// boxes, with only the faces material does not cover (tops, bottoms and the sides a
+    /// neighbouring column leaves open).
+    #[must_use]
+    pub fn mesh(&self) -> StockMesh {
+        let mut m = StockMesh::default();
+        let h = self.cell / 2.0;
+        let mut open = Vec::new();
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let (x, y) = self.center(i, j);
+                let (x0, x1, y0, y1) = (x - h, x + h, y - h, y + h);
+                for &(a, b) in self.column(i, j) {
+                    // Tops and bottoms run along X over columns holding the same interval: one
+                    // quad from the run's first column.
+                    let same = |k: usize| self.column(k, j).contains(&(a, b));
+                    if i == 0 || !same(i - 1) {
+                        let mut end = i;
+                        while end + 1 < self.nx && same(end + 1) {
+                            end += 1;
+                        }
+                        let xe = self.center(end, j).0 + h;
+                        m.quad([[x0, y0, b], [xe, y0, b], [xe, y1, b], [x0, y1, b]], [0.0, 0.0, 1.0]);
+                        m.quad([[x0, y0, a], [x0, y1, a], [xe, y1, a], [xe, y0, a]], [0.0, 0.0, -1.0]);
+                    }
+                    // The four sides, each against its neighbour (none past the grid's edge).
+                    let sides: [(Option<(usize, usize)>, [f64; 3]); 4] = [
+                        ((i + 1 < self.nx).then(|| (i + 1, j)), [1.0, 0.0, 0.0]),
+                        (i.checked_sub(1).map(|k| (k, j)), [-1.0, 0.0, 0.0]),
+                        ((j + 1 < self.ny).then(|| (i, j + 1)), [0.0, 1.0, 0.0]),
+                        (j.checked_sub(1).map(|k| (i, k)), [0.0, -1.0, 0.0]),
+                    ];
+                    for (nb, n) in sides {
+                        let cover = nb.map_or(&[][..], |(a, b)| self.column(a, b));
+                        uncovered((a, b), cover, &mut open);
+                        for &(z0, z1) in &open {
+                            let q = match n {
+                                [1.0, _, _] => [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+                                [-1.0, _, _] => [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+                                [_, 1.0, _] => [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+                                _ => [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                            };
+                            m.quad(q, n);
+                        }
+                    }
+                }
+            }
+        }
+        m
     }
 }
 
