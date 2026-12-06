@@ -191,6 +191,11 @@ the print is the only source; three prints are vector PDFs with a text layer, on
   rows on operation 30 left alone. A new Work Order copies the Part's rows.
 - E6. The balloons drawn back onto a copy of the PDF.
 
+Vera's conditions (2026-12-06): a number read from a scan is marked as read from a scan and never becomes
+a PMI value or a ProShop dimension until a person has seen and accepted it (`accepted_by_person` in the
+feature-list file; the ProShop side skips an unaccepted one). An unmatched callout appears in the numbered
+list as unmatched, with its place on the print.
+
 Proof: for each sample print, a hand-made list of its callouts is the reference (kept outside the
 repository with the print); the reader's list is compared with it, and misses and misreads are counted,
 never hidden. Repository tests use prints drawn by SolidCraft's own drawing workspace from its own models.
