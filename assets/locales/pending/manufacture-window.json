@@ -49,6 +49,7 @@
     "ui.cam.unsuppress": "Unsuppress",
     "ui.cam.window_title": "Manufacture",
     "ui.cam.work_offset": "Work offset",
+    "ui.heading_drilling": "DRILLING",
     "ui.heading_manufacture": "MANUFACTURE",
     "ui.heading_tools": "TOOLS",
     "ui.tab_manufacture": "Manufacture"
@@ -103,6 +104,7 @@
     "ui.cam.unsuppress": "Nicht mehr unterdrücken",
     "ui.cam.window_title": "Fertigung",
     "ui.cam.work_offset": "Nullpunktverschiebung",
+    "ui.heading_drilling": "BOHREN",
     "ui.heading_manufacture": "FERTIGUNG",
     "ui.heading_tools": "WERKZEUGE",
     "ui.tab_manufacture": "Fertigung"
@@ -157,6 +159,7 @@
     "ui.cam.unsuppress": "抑制を解除",
     "ui.cam.window_title": "製造",
     "ui.cam.work_offset": "ワーク座標",
+    "ui.heading_drilling": "穴あけ",
     "ui.heading_manufacture": "製造",
     "ui.heading_tools": "工具",
     "ui.tab_manufacture": "製造"
@@ -211,6 +214,7 @@
     "ui.cam.unsuppress": "取消抑制",
     "ui.cam.window_title": "制造",
     "ui.cam.work_offset": "工件坐标",
+    "ui.heading_drilling": "钻孔",
     "ui.heading_manufacture": "制造",
     "ui.heading_tools": "刀具",
     "ui.tab_manufacture": "制造"
@@ -265,6 +269,7 @@
     "ui.cam.unsuppress": "억제 해제",
     "ui.cam.window_title": "제조",
     "ui.cam.work_offset": "공작물 좌표",
+    "ui.heading_drilling": "드릴링",
     "ui.heading_manufacture": "제조",
     "ui.heading_tools": "공구",
     "ui.tab_manufacture": "제조"
@@ -319,6 +324,7 @@
     "ui.cam.unsuppress": "Bật lại",
     "ui.cam.window_title": "Gia công",
     "ui.cam.work_offset": "Gốc phôi",
+    "ui.heading_drilling": "KHOAN",
     "ui.heading_manufacture": "GIA CÔNG",
     "ui.heading_tools": "DAO",
     "ui.tab_manufacture": "Gia công"
@@ -373,6 +379,7 @@
     "ui.cam.unsuppress": "إلغاء الإيقاف",
     "ui.cam.window_title": "التصنيع",
     "ui.cam.work_offset": "إزاحة العمل",
+    "ui.heading_drilling": "الثقب",
     "ui.heading_manufacture": "التصنيع",
     "ui.heading_tools": "الأدوات",
     "ui.tab_manufacture": "التصنيع"
@@ -427,6 +434,7 @@
     "ui.cam.unsuppress": "ביטול השבתה",
     "ui.cam.window_title": "ייצור",
     "ui.cam.work_offset": "היסט עבודה",
+    "ui.heading_drilling": "קידוח",
     "ui.heading_manufacture": "ייצור",
     "ui.heading_tools": "כלים",
     "ui.tab_manufacture": "ייצור"

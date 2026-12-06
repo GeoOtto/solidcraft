@@ -171,3 +171,33 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     assert_eq!((e.tenon_along, e.tenon_angle.as_str()), (1, "10 deg"));
     assert_eq!(stock_param(&doc, &e).unwrap(), None);
 }
+
+#[test]
+fn each_operation_type_button_opens_its_own_form() {
+    use crate::manufacture_operation_form::StrategyChoice;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let mill = json!({
+        "id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill",
+        "description": "10 mm", "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0,
+        "tip_angle": null, "flute_length": 22.0, "shoulder_length": 25.0, "body_length": 40.0,
+        "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3, "thread_pitch": null, "material": "carbide",
+        "coolant": "flood", "holder": null, "presets": []
+    });
+    h.app.run("cam.tools.add", json!({"tools": [mill]})).unwrap();
+    h.app.run("cam.setup.create", json!({})).unwrap();
+    for (id, strategy) in [("cam.operation.pocket", StrategyChoice::Pocket), ("cam.operation.drill", StrategyChoice::Drill)] {
+        assert_eq!(operation_type(id), Some(strategy));
+        h.app.start(id);
+        h.frames(1);
+        let w = h.app.manufacture.as_ref().unwrap();
+        assert!(matches!(&w.form, Some(Form::Operation(f)) if f.strategy == strategy), "{id}: {:?}", w.error);
+        h.app.manufacture.as_mut().unwrap().form = None;
+    }
+    assert_eq!(operation_type("cam.operation.create"), None);
+    // Each button is a command of its own, so it can be given a keyboard shortcut.
+    for (id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
+        assert!(operation_type(id).is_some(), "{id} opens no form");
+    }
+}

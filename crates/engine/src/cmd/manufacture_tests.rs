@@ -444,3 +444,33 @@ fn a_dovetail_blank_is_a_box_with_a_tenon_kept_when_updated() {
     }
     assert_eq!(s.doc.manufacture, before);
 }
+
+#[test]
+fn each_operation_type_has_its_own_command_that_fills_in_its_strategy() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    // The strategy tag and the 3-axis kind may be left out.
+    let op = run(&mut s, "cam.operation.face", json!({"setup": setup, "tool": "em10", "kind": {"passes": passes()}}))["operation"].clone();
+    let p = program(&mut s);
+    let made = &p["setups"][0]["operations"][0];
+    assert_eq!(made["id"], op);
+    assert_eq!((made["kind"]["kind"].as_str(), made["kind"]["strategy"].as_str()), (Some("three_axis"), Some("face")));
+    assert_eq!(made["name"], "Face 1");
+    // The same tag is fine; another strategy, a multi-axis kind or no kind is refused and changes nothing.
+    run(&mut s, "cam.operation.face", json!({"setup": setup, "tool": "em10", "kind": face()}));
+    let before = s.doc.manufacture.clone();
+    for bad in [
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "pocket2d", "passes": passes()}}),
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "multi_axis", "strategy": "swarf"}}),
+        json!({"setup": setup, "tool": "em10"}),
+        json!({"setup": setup, "tool": "em10", "kind": "face"}),
+    ] {
+        assert!(s.execute("cam.operation.face", &bad).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc.manufacture, before);
+    // Every type is a command of its own, so each can have a button and a shortcut.
+    for (id, _, _) in super::OPERATION_TYPES {
+        assert!(crate::command_specs().iter().any(|c| c.id == id), "{id}");
+    }
+}

@@ -527,18 +527,83 @@ fn preset_values(cmd: &str, tool: &Tool, preset: Option<usize>) -> Result<(Optio
 }
 
 fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "cam.operation.create";
-    let r: OperationCreateParams = crate::schema::read(CMD, p)?;
-    let si = setup_index(CMD, s, &r.setup)?;
-    if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
-        return Err(bad(CMD, "too many operations in this setup"));
+    create_operation("cam.operation.create", s, p)
+}
+
+/// The one-click operation types: each is `cam.operation.create` with its strategy filled in, so
+/// the ribbon has a button (and a keyboard shortcut) per type. `(command, strategy tag, label)`.
+pub const OPERATION_TYPES: [(&str, &str, &str); 7] = [
+    ("cam.operation.face", "face", "Face"),
+    ("cam.operation.contour", "contour2d", "2D Contour"),
+    ("cam.operation.pocket", "pocket2d", "2D Pocket"),
+    ("cam.operation.slot", "slot", "Slot"),
+    ("cam.operation.chamfer", "chamfer2d", "2D Chamfer"),
+    ("cam.operation.drill", "drill", "Drill"),
+    ("cam.operation.engrave", "engrave", "Engrave"),
+];
+
+/// `cam.operation.<type>`: `kind` names this type's strategy (its `strategy` tag may be left
+/// out, and `kind` defaults to 3-axis); another strategy is refused.
+fn typed_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
+    let tag = OPERATION_TYPES.iter().find(|(id, _, _)| *id == cmd).map(|(_, tag, _)| *tag).ok_or_else(|| bad(cmd, "unknown operation type"))?;
+    let mut p = p.clone();
+    let Some(kind) = p.get_mut("kind").and_then(Value::as_object_mut) else {
+        return Err(bad(cmd, "`kind`: the operation's settings, for example {\"passes\": {...}}"));
+    };
+    let axes = kind.entry("kind").or_insert_with(|| json!("three_axis")).clone();
+    let strategy = match axes.as_str() {
+        Some("three_axis") => kind,
+        Some("positional") => {
+            kind.get_mut("strategy").and_then(Value::as_object_mut).ok_or_else(|| bad(cmd, "`kind.strategy`: the 3+2 operation's settings"))?
+        }
+        _ => return Err(bad(cmd, "`kind` must be three_axis or positional for this operation type")),
+    };
+    match strategy.get("strategy") {
+        None => {
+            strategy.insert("strategy".into(), json!(tag));
+        }
+        Some(t) if t == tag => {}
+        Some(t) => return Err(bad(cmd, format!("`kind` is a {t} operation: use cam.operation.create or this type's own command"))),
     }
-    let tool = s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?;
-    let (preset, rpm, feed, plunge, coolant) = preset_values(CMD, tool, r.preset)?;
-    let kind = read_kind(CMD, &r.kind)?;
+    create_operation(cmd, s, &p)
+}
+
+macro_rules! typed_operations {
+    ($( $id:literal, $label:literal, $handler:ident; )*) => {
+        $(fn $handler(s: &mut Session, p: &Value) -> Result<Value> {
+            typed_operation($id, s, p)
+        })*
+        /// One command per [`OPERATION_TYPES`] row.
+        pub static TYPED_OPERATIONS: &[CommandSpec] = &[$(
+            CommandSpec::new($id, $label, crate::checked!($id, $handler))
+                .contract(&OP_CREATE)
+                .output(output_schema_for::<OperationId>)
+                .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before? → operation: id"),
+        )*];
+    };
+}
+typed_operations! {
+    "cam.operation.face", "Face", operation_face;
+    "cam.operation.contour", "2D Contour", operation_contour;
+    "cam.operation.pocket", "2D Pocket", operation_pocket;
+    "cam.operation.slot", "Slot", operation_slot;
+    "cam.operation.chamfer", "2D Chamfer", operation_chamfer;
+    "cam.operation.drill", "Drill", operation_drill;
+    "cam.operation.engrave", "Engrave", operation_engrave;
+}
+
+fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
+    let r: OperationCreateParams = crate::schema::read(cmd, p)?;
+    let si = setup_index(cmd, s, &r.setup)?;
+    if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(cmd, "too many operations in this setup"));
+    }
+    let tool = s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?;
+    let (preset, rpm, feed, plunge, coolant) = preset_values(cmd, tool, r.preset)?;
+    let kind = read_kind(cmd, &r.kind)?;
     let n = s.doc.manufacture.setups.iter().map(|x| x.operations.len()).sum::<usize>() + 1;
     let name = match &r.name {
-        Some(name) => check_name(CMD, name)?,
+        Some(name) => check_name(cmd, name)?,
         None => format!("{} {n}", strategy_name(&kind)),
     };
     let at = match &r.before {
@@ -546,7 +611,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
             .operations
             .iter()
             .position(|o| o.id == *b)
-            .ok_or_else(|| bad(CMD, format!("`before`: no operation {b:?} in this setup")))?,
+            .ok_or_else(|| bad(cmd, format!("`before`: no operation {b:?} in this setup")))?,
         None => s.doc.manufacture.setups[si].operations.len(),
     };
     // A speed or feed typed in makes the operation's own values the ones that count: a strategy
@@ -561,15 +626,15 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         cutting_feed: r.cutting_feed.unwrap_or(feed),
         plunge_feed: r.plunge_feed.unwrap_or(plunge),
         coolant: match &r.coolant {
-            Some(v) => read_coolant(CMD, v)?,
+            Some(v) => read_coolant(cmd, v)?,
             None => coolant,
         },
         compensation: Default::default(),
         kind,
         suppressed: false,
     };
-    mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
-    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
+    mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
     manufacture(s).setups[si].operations.insert(at, op);

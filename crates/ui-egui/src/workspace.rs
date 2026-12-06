@@ -1057,7 +1057,20 @@ pub const SECTIONS: &[Section] = &[
     Section { tab: "WELDMENTS", panel: "CONFIGURE", promoted: 2, ids: CONFIGURE },
     // The machining program: its window (setups and operations), a new setup, the tools.
     Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 2, ids: &["cam.setup.create", "cam.program"] },
-    Section { tab: "MANUFACTURE", panel: "2D", promoted: 1, ids: &["cam.operation.create"] },
+    Section {
+        tab: "MANUFACTURE",
+        panel: "2D",
+        promoted: 3,
+        ids: &[
+            "cam.operation.face",
+            "cam.operation.pocket",
+            "cam.operation.contour",
+            "cam.operation.slot",
+            "cam.operation.chamfer",
+            "cam.operation.engrave",
+        ],
+    },
+    Section { tab: "MANUFACTURE", panel: "DRILLING", promoted: 1, ids: &["cam.operation.drill"] },
     Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 1, ids: &["cam.tools.import"] },
 ];
 

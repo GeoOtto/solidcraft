@@ -67,9 +67,9 @@ pub fn start(app: &mut SolveApp, id: &str) {
                 w.form = Some(Form::Setup(form));
             }
         }
-        "cam.operation.create" => {
+        _ if id == "cam.operation.create" || operation_type(id).is_some() => {
             let p = program(app);
-            let form = new_operation_form(app, &p, None);
+            let form = new_operation_form(app, &p, operation_type(id));
             if let Some(w) = &mut app.manufacture {
                 match form {
                     Ok(f) => w.form = Some(Form::Operation(Box::new(f))),
@@ -80,6 +80,22 @@ pub fn start(app: &mut SolveApp, id: &str) {
         "cam.tools.import" => import_tools(app),
         _ => {}
     }
+}
+
+/// The operation type a ribbon command starts (`cam.operation.face`, ...): its form opens on that
+/// type, which can still be changed in the form.
+pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_form::StrategyChoice> {
+    use crate::manufacture_operation_form::StrategyChoice as S;
+    Some(match id {
+        "cam.operation.face" => S::Face,
+        "cam.operation.contour" => S::Contour,
+        "cam.operation.pocket" => S::Pocket,
+        "cam.operation.slot" => S::Slot,
+        "cam.operation.chamfer" => S::Chamfer,
+        "cam.operation.drill" => S::Drill,
+        "cam.operation.engrave" => S::Engrave,
+        _ => return None,
+    })
 }
 
 /// A new operation's form from the ribbon: in the picked setup (or the picked operation's, or the
@@ -387,7 +403,10 @@ pub(crate) fn operation_menu(id: &str, suppressed: bool, ops: &[&str]) -> Vec<(u
     let at = ops.iter().position(|o| *o == id).unwrap_or(0);
     let mut menu = vec![(ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditOperation(id.into()))];
     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
-    menu.push((ui_kit::Item::action("cam:suppress", label, "hide"), RowAction::Run("cam.operation.update", json!({ "operation": id, "suppressed": !suppressed }))));
+    menu.push((
+        ui_kit::Item::action("cam:suppress", label, "hide"),
+        RowAction::Run("cam.operation.update", json!({ "operation": id, "suppressed": !suppressed })),
+    ));
     if at > 0 {
         menu.push((
             ui_kit::Item::action("cam:move_up", tr!("ui.cam.move_up"), ""),
@@ -401,7 +420,10 @@ pub(crate) fn operation_menu(id: &str, suppressed: bool, ops: &[&str]) -> Vec<(u
         };
         menu.push((ui_kit::Item::action("cam:move_down", tr!("ui.cam.move_down"), ""), RowAction::Run("cam.operation.move", params)));
     }
-    menu.push((ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.operation.delete", json!({ "operation": id }))));
+    menu.push((
+        ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"),
+        RowAction::Run("cam.operation.delete", json!({ "operation": id })),
+    ));
     menu
 }
 
