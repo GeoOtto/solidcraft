@@ -28,7 +28,7 @@ pub mod trim;
 pub use boxes::{Box3, sweep_reach};
 pub use error::SurfaceError;
 pub use part::{Frame, Part3d};
-pub use stack::{Part, Piece, Stack};
+pub use stack::{Offset, Part, Piece, Stack};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -80,7 +80,7 @@ fn square_face(z: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Part3d {
     let bounds = patch.bounds().unwrap();
     let line = |a: [f64; 2], b: [f64; 2]| TrimPiece::new(vec![[a[0], a[1], 1.0, 0.0], [b[0], b[1], 1.0, 0.0]]).unwrap();
     let trim = vec![line([x0, y0], [x1, y0]), line([x1, y0], [x1, y1]), line([x1, y1], [x0, y1]), line([x0, y1], [x0, y0])];
-    Part3d { patches: vec![FacePatch { face: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds }], trims: vec![Some(trim)], unread: vec![] }
+    Part3d { patches: vec![FacePatch { face: 0, group: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds }], trims: vec![Some(trim)], unread: vec![] }
 }
 
 #[test]

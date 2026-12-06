@@ -24,7 +24,7 @@ pub struct Followed {
 /// XY, lies inside it. Its drop at a move's middle is at least the drop anywhere along a move of
 /// length `2 d` (a ball widened by `d` is a bull with a flat of `d`).
 fn widened(stack: &Stack, d: f64) -> Stack {
-    Stack { pieces: stack.pieces.iter().map(|p| crate::stack::Piece { flat: p.flat + d, radius: p.radius + d, ..*p }).collect() }
+    stack.map(|p| crate::stack::Piece { flat: p.flat + d, radius: p.radius + d, ..*p })
 }
 
 /// The tip heights along the straight line from `a` to `b` (XY), never below `floor`, at most
