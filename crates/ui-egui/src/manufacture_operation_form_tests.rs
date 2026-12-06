@@ -449,3 +449,45 @@ fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
     assert_eq!((form.work_plane, form.geometry.len(), form.plane_face.clone()), (None, 0, None));
     assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_picks_cleared")));
 }
+
+#[test]
+fn switching_the_type_keeps_the_tool_heights_and_edges_that_still_apply() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    form.top = "20 mm".into();
+    form.bottom = "14 mm".into();
+    form.stepdown = "1.5 mm".into();
+    form.cutting_feed = "1234".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    // Edit it and turn the contour into a slot along the same edge.
+    let p = program(&mut app);
+    let tool = serde_json::from_value::<solidcraft_engine::doc::manufacture::Manufacture>(p.clone()).unwrap().tools[0].clone();
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    let edges = form.geometry.clone();
+    assert_eq!(edges.len(), 1);
+    form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Slot);
+    assert_eq!(form.geometry, edges, "a slot takes edges too");
+    assert_eq!((form.top.as_str(), form.bottom.as_str(), form.stepdown.as_str()), ("20 mm", "14 mm", "1.5 mm"));
+    assert_eq!((form.tool.as_str(), form.cutting_feed.as_str()), ("em10", "1234"), "the tool and the typed feed stay");
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(id, "cam.operation.update");
+    run(&mut app, id, params);
+    let saved = &program(&mut app)["setups"][0]["operations"][0]["kind"];
+    assert_eq!(saved["strategy"], "slot");
+    assert_eq!(saved["edges"], json!(edges));
+
+    // A pocket takes floors: the edges go, the heights stay. Engraving brings its own feeds.
+    form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Pocket);
+    assert!(form.geometry.is_empty());
+    assert_eq!(form.bottom, "14 mm");
+    form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Engrave);
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("381", "254"));
+    form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Face);
+    assert_eq!(form.cutting_feed, "2000", "back to the tool's preset");
+}

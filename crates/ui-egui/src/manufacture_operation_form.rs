@@ -476,6 +476,35 @@ impl OperationForm {
         }
     }
 
+    /// Change the operation's type in place, keeping what still applies: the tool and its
+    /// speeds, every height and pass typed, and the picked geometry when the new type takes the
+    /// same kind (2D Contour, Slot and 2D Chamfer all take edges). Engraving has its own feeds,
+    /// so going to or from it takes `tool`'s (or the engraving defaults) again.
+    pub(crate) fn switch_strategy(&mut self, doc: &Document, tool: Option<&Tool>, choice: StrategyChoice) {
+        if choice == self.strategy {
+            return;
+        }
+        let was = self.strategy;
+        self.strategy = choice;
+        self.note = None;
+        if choice.geometry() != was.geometry() {
+            self.geometry.clear();
+        }
+        if (choice == StrategyChoice::Engrave) != (was == StrategyChoice::Engrave) {
+            match (choice, tool.and_then(|t| t.presets.first())) {
+                (StrategyChoice::Engrave, _) => {
+                    self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
+                    self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+                }
+                (_, Some(p)) => {
+                    self.cutting_feed = mm_per_min(doc, p.cutting_feed);
+                    self.plunge_feed = mm_per_min(doc, p.plunge_feed);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Fill the heights from `measure`, the answer of `cam.geometry.measure` for the form's
     /// geometry: the top of the part (the stock's for Face), the floor or lowest edge for the
     /// bottom.
@@ -890,15 +919,8 @@ pub(crate) fn show(
         }
         Press::Plane(change) => pick_plane(app, form, change),
         Press::Strategy(choice) => {
-            if choice != form.strategy {
-                form.strategy = choice;
-                form.geometry.clear();
-                form.note = None;
-                if let Some(tool) = program_of(program).tool(&form.tool).cloned() {
-                    form.take_tool(&app.session.doc, &tool);
-                }
-                measure(app, form);
-            }
+            let tool = program_of(program).tool(&form.tool).cloned();
+            form.switch_strategy(&app.session.doc, tool.as_ref(), choice);
         }
     }
     open
@@ -1062,18 +1084,23 @@ enum Press {
     Strategy(StrategyChoice),
 }
 
+/// One row with its hover explanation on the label.
+fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui_kit::with_row_label_tooltip(ui, text, add)
+}
+
+/// The form: what to cut and how deep up front, the rarely changed settings in one closed fold.
 fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut OperationForm) -> Press {
     let doc = &app.session.doc;
     let p = program_of(program);
     let mut press = Press::None;
 
-    ui_kit::text_row(ui, tr!("ui.cam_op_name"), &mut form.name, tr!("ui.cam_op_name_hint"));
+    tip(ui, tr!("ui.cam_op_tip_name"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_name"), &mut form.name, tr!("ui.cam_op_name_hint")));
     if form.kept_kind.is_none() {
         let labels: Vec<&str> = StrategyChoice::ALL.iter().map(|s| s.label()).collect();
-        let refs = labels.clone();
         let mut index = StrategyChoice::ALL.iter().position(|s| *s == form.strategy).unwrap_or(0);
         let before = index;
-        ui_kit::choice_row(ui, tr!("ui.cam_op_strategy"), "cam_op_strategy", &mut index, &refs);
+        tip(ui, tr!("ui.cam_op_tip_strategy"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_strategy"), "cam_op_strategy", &mut index, &labels));
         if index != before
             && let Some(choice) = StrategyChoice::ALL.get(index)
         {
@@ -1094,35 +1121,25 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         if index == usize::MAX {
             index = 0;
         }
-        ui_kit::choice_row(ui, tr!("ui.cam_op_tool"), "cam_op_tool", &mut index, &refs);
+        tip(ui, tr!("ui.cam_op_tip_tool"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_tool"), "cam_op_tool", &mut index, &refs));
         if (index != before || form.tool.is_empty())
             && let Some(t) = p.tools.get(index)
         {
             press = Press::Tool(t.id.clone());
         }
     }
-    let unit = length_input::unit(doc).to_string();
-    ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm);
-    ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed);
-    ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed);
-    let coolants = [
-        tr!("ui.cam_op_coolant_off").to_string(),
-        tr!("ui.cam_op_coolant_flood").to_string(),
-        tr!("ui.cam_op_coolant_mist").to_string(),
-        tr!("ui.cam_op_coolant_through").to_string(),
-        tr!("ui.cam_op_coolant_air").to_string(),
-    ];
-    let refs: Vec<&str> = coolants.iter().map(String::as_str).collect();
-    ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &refs);
 
     if form.kept_kind.is_some() {
+        draw_feeds(app, ui, form);
         return press;
     }
 
     // Tool orientation.
     let orientations = [tr!("ui.cam_op_orientation_wcs"), tr!("ui.cam_op_orientation_face")];
     let mut orientation = form.orientation.min(1);
-    ui_kit::choice_row(ui, tr!("ui.cam_op_orientation"), "cam_op_orientation", &mut orientation, &orientations);
+    tip(ui, tr!("ui.cam_op_tip_orientation"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_orientation"), "cam_op_orientation", &mut orientation, &orientations)
+    });
     if orientation != form.orientation {
         press = Press::Orientation(orientation);
     }
@@ -1132,12 +1149,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             (None, Some(_)) => tr!("ui.cam_op_plane_saved").to_string(),
             (None, None) => tr!("ui.cam_op_plane_no_face").to_string(),
         };
-        ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face);
+        tip(ui, tr!("ui.cam_op_tip_plane_face"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face));
         if ui_kit::action_row(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face")) {
             press = Press::Plane(PlaneChange::Face);
         }
         let x = if form.plane_x_edge.is_some() { tr!("ui.cam_op_plane_x_edge") } else { tr!("ui.cam_op_plane_x_wcs") };
-        ui_kit::value_row(ui, tr!("ui.cam_op_plane_x"), x);
+        tip(ui, tr!("ui.cam_op_tip_plane_x"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_x"), x));
         if ui_kit::action_row(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge")) {
             press = Press::Plane(PlaneChange::Edge);
         }
@@ -1166,7 +1183,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
             _ => tr!("ui.cam_op_holes_picked", count = &count),
         };
-        ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what);
+        tip(ui, tr!("ui.cam_op_tip_geometry"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
         if ui_kit::action_row(ui, "cam_op_use_selection", tr!("ui.cam_op_use_selection")) {
             press = Press::UseSelection;
         }
@@ -1185,33 +1202,31 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     match form.strategy {
         StrategyChoice::Contour => {
-            let sides = [tr!("ui.cam_op_side_outside").to_string(), tr!("ui.cam_op_side_inside").to_string(), tr!("ui.cam_op_side_on").to_string()];
-            let refs: Vec<&str> = sides.iter().map(String::as_str).collect();
-            ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &refs);
+            let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
+            tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
         }
         StrategyChoice::Chamfer => {
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width);
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset);
+            tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width));
+            tip(ui, tr!("ui.cam_op_tip_tip_offset"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset));
         }
         StrategyChoice::Drill => {
             let cycles = [
-                tr!("ui.cam_op_cycle_drill").to_string(),
-                tr!("ui.cam_op_cycle_peck").to_string(),
-                tr!("ui.cam_op_cycle_chip_break").to_string(),
-                tr!("ui.cam_op_cycle_tap").to_string(),
-                tr!("ui.cam_op_cycle_bore").to_string(),
+                tr!("ui.cam_op_cycle_drill"),
+                tr!("ui.cam_op_cycle_peck"),
+                tr!("ui.cam_op_cycle_chip_break"),
+                tr!("ui.cam_op_cycle_tap"),
+                tr!("ui.cam_op_cycle_bore"),
             ];
-            let refs: Vec<&str> = cycles.iter().map(String::as_str).collect();
-            ui_kit::choice_row(ui, tr!("ui.cam_op_cycle"), "cam_op_cycle", &mut form.cycle, &refs);
+            tip(ui, tr!("ui.cam_op_tip_cycle"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_cycle"), "cam_op_cycle", &mut form.cycle, &cycles));
             match CYCLES.get(form.cycle).copied() {
                 Some("peck" | "chip_break") => {
-                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck);
+                    tip(ui, tr!("ui.cam_op_tip_peck"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck));
                 }
                 Some("tap") => {
-                    ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid);
+                    tip(ui, tr!("ui.cam_op_tip_rigid"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid));
                 }
                 _ => {
-                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell);
+                    tip(ui, tr!("ui.cam_op_tip_dwell"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell));
                 }
             }
         }
@@ -1220,24 +1235,54 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     }
 
     if form.strategy.has_passes() {
-        ui_kit::status_line(ui, tr!("ui.cam_op_heights_note"), ui_kit::StatusTone::Dim);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom);
-        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown);
+        tip(ui, tr!("ui.cam_op_tip_top"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top));
+        tip(ui, tr!("ui.cam_op_tip_bottom"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
+        tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
         if form.strategy != StrategyChoice::Slot {
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover);
+            tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover));
         }
-        ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock);
-        ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp);
-        if form.ramp {
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle);
-        }
-        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius);
+        tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock));
+        tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock));
     }
+
+    // Everything else: feeds, heights, entry. Closed until opened.
+    ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
+        ui_kit::status_line(ui, tr!("ui.cam_op_tip_more"), ui_kit::StatusTone::Dim);
+        draw_feeds(app, ui, form);
+        if form.strategy.has_passes() {
+            ui_kit::status_line(ui, tr!("ui.cam_op_heights_note"), ui_kit::StatusTone::Dim);
+            tip(ui, tr!("ui.cam_op_tip_clearance"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance));
+            tip(ui, tr!("ui.cam_op_tip_retract"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract));
+            tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp));
+            if form.ramp {
+                tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle));
+            }
+            tip(ui, tr!("ui.cam_op_tip_lead_radius"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius));
+        }
+        if form.strategy == StrategyChoice::Engrave {
+            tip(ui, tr!("ui.cam_op_tip_engrave_clearance"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_engrave_clearance"), &mut form.engrave_clearance)
+            });
+            tip(ui, tr!("ui.cam_op_tip_sharp_corners"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_sharp_corners"), &mut form.sharp_corners));
+        }
+    });
     press
+}
+
+/// Speed, feeds and coolant: filled from the tool, so they sit in the fold.
+fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let unit = length_input::unit(&app.session.doc).to_string();
+    tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm));
+    tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed));
+    tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed));
+    let coolants = [
+        tr!("ui.cam_op_coolant_off"),
+        tr!("ui.cam_op_coolant_flood"),
+        tr!("ui.cam_op_coolant_mist"),
+        tr!("ui.cam_op_coolant_through"),
+        tr!("ui.cam_op_coolant_air"),
+    ];
+    tip(ui, tr!("ui.cam_op_tip_coolant"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &coolants));
 }
 
 #[cfg(test)]
@@ -1248,25 +1293,29 @@ mod tests;
 fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     let what = [tr!("ui.cam_op_engrave_text"), tr!("ui.cam_op_engrave_serial")];
     let mut index = usize::from(form.serial);
-    ui_kit::choice_row(ui, tr!("ui.cam_op_engrave_what"), "cam_op_engrave_what", &mut index, &what);
+    tip(ui, tr!("ui.cam_op_tip_engrave_what"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_engrave_what"), "cam_op_engrave_what", &mut index, &what));
     form.serial = index == 1;
     if form.serial {
-        ui_kit::text_row(ui, tr!("ui.cam_op_digits"), &mut form.digits, "");
+        tip(ui, tr!("ui.cam_op_tip_digits"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_digits"), &mut form.digits, ""));
     } else {
-        ui_kit::text_row(ui, tr!("ui.cam_op_engrave_text"), &mut form.text, tr!("ui.cam_op_engrave_text_hint"));
+        tip(ui, tr!("ui.cam_op_tip_engrave_text"), |ui| {
+            ui_kit::text_row(ui, tr!("ui.cam_op_engrave_text"), &mut form.text, tr!("ui.cam_op_engrave_text_hint"))
+        });
     }
-    ui_kit::expr_row(ui, tr!("ui.cam_op_start_x"), &mut form.start_x);
-    ui_kit::expr_row(ui, tr!("ui.cam_op_start_y"), &mut form.start_y);
-    if form.geometry.is_empty() {
-        ui_kit::expr_row(ui, tr!("ui.cam_op_face_height"), &mut form.engrave_top);
-    } else {
-        ui_kit::value_row(ui, tr!("ui.cam_op_face_height"), &form.engrave_top);
-    }
-    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_letter_height"), &mut form.letter_height);
-    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_depth"), &mut form.depth);
-    ui_kit::expr_row(ui, tr!("ui.cam_op_angle"), &mut form.angle);
-    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_engrave_clearance"), &mut form.engrave_clearance);
-    ui_kit::checkbox(ui, tr!("ui.cam_op_sharp_corners"), &mut form.sharp_corners);
+    tip(ui, tr!("ui.cam_op_tip_start"), |ui| {
+        ui_kit::expr_row(ui, tr!("ui.cam_op_start_x"), &mut form.start_x);
+        ui_kit::expr_row(ui, tr!("ui.cam_op_start_y"), &mut form.start_y);
+    });
+    tip(ui, tr!("ui.cam_op_tip_face_height"), |ui| {
+        if form.geometry.is_empty() {
+            ui_kit::expr_row(ui, tr!("ui.cam_op_face_height"), &mut form.engrave_top);
+        } else {
+            ui_kit::value_row(ui, tr!("ui.cam_op_face_height"), &form.engrave_top);
+        }
+    });
+    tip(ui, tr!("ui.cam_op_tip_letter_height"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_letter_height"), &mut form.letter_height));
+    tip(ui, tr!("ui.cam_op_tip_depth"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_depth"), &mut form.depth));
+    tip(ui, tr!("ui.cam_op_tip_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_angle"), &mut form.angle));
     if let Some(warning) = form.engrave_warning(&app.session.doc) {
         ui_kit::status_line(ui, &warning, ui_kit::StatusTone::Warning);
     }
