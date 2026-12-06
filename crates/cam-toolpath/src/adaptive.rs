@@ -921,12 +921,18 @@ pub fn adaptive_with<K: Regions>(
     };
     let plan = plan_with(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, stop)?;
     let pieces = &plan.pieces;
+    let measured =
+        pieces.iter().map(|p| measure(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop)).collect::<Result<Vec<_>, _>>()?;
+    let limit = side_cut_angle(ae, cutter.radius);
+    let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
+    let none: Vec<(f64, f64, f64)> = Vec::new();
+    let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
-        for piece in pieces {
+        for (pi, piece) in pieces.iter().enumerate() {
             stop.check()?;
             // The helix comes down from the floor above, linked there inside the piece when the
             // tool is already at that height.
@@ -940,10 +946,11 @@ pub fn adaptive_with<K: Regions>(
             } else {
                 path.retract_and_enter(hs, z_above, passes.retract_height, passes.clearance_height);
             }
-            descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds);
-            for front in &piece.fronts {
-                for chain in &front.chains {
+            descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
+            for (k, front) in piece.fronts.iter().enumerate() {
+                for (c, chain) in front.chains.iter().enumerate() {
                     stop.check()?;
+                    let slowed = slow_of(pi, k, c);
                     let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
                     let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
                     let down = path.pos().is_some_and(|p| (p[2] - z).abs() <= TOL);
@@ -952,53 +959,145 @@ pub fn adaptive_with<K: Regions>(
                         && link_inside(kernel, &front.region, h, q)?
                     {
                         path.line(v3(q, z), feeds.cutting);
-                        path.segs_at(&chain.segs, z);
+                        path.segs_at_slowed(&chain.segs, z, slowed);
                     } else if !chain.closed {
                         // An open chain starts on floor an earlier front cut at this level.
                         path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
-                        path.segs_at(&chain.segs, z);
+                        path.segs_at_slowed(&chain.segs, z, slowed);
                     } else {
                         path.retract_and_enter(q, z_above, passes.retract_height, passes.clearance_height);
-                        descend_on_loop(&mut path, &chain.segs, z_above, z, passes, feeds);
+                        descend_on_loop(&mut path, &chain.segs, z_above, z, passes, feeds, slowed);
                     }
                 }
             }
             // The finish ring lies on the piece's wall offset, all of whose floor the fronts have
             // cleared: linked inside the piece, or landed on that floor.
-            for chain in &piece.ring {
+            for (c, chain) in piece.ring.iter().enumerate() {
                 stop.check()?;
+                let slowed = slow_of(pi, piece.fronts.len(), c);
                 let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
                 let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
                 match here {
                     Some(h) if link_inside(kernel, std::slice::from_ref(&piece.region), h, q)? => path.line(v3(q, z), feeds.cutting),
                     _ => path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height),
                 }
-                path.segs_at(&chain.segs, z);
+                path.segs_at_slowed(&chain.segs, z, slowed);
             }
         }
         z_above = z;
     }
     let moves = path.finish(passes.clearance_height);
     let bottom = levels.last().copied().unwrap_or(passes.bottom);
-    let found = findings(kernel, regions, &plan, cutter.radius, ae, bottom, stop)?;
+    let found = findings_of(kernel, regions, &plan, &measured, cutter.radius, ae, bottom, stop)?;
     Ok((moves, found))
 }
 
 /// From the loop's start at `z_from`, down to `z` (ramping round the loop at the ramp angle, or a
 /// plunge without one), then the whole loop at `z`.
-fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds) {
+fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
     match passes.ramp_angle {
         Some(angle) => {
             let rest = path.ramp_on_loop(segs, z_from, z, angle);
-            path.segs_at(&rest, z);
+            // The rest starts where the ramp reached the floor: the slow stretches move with it.
+            let total = crate::geom2::length(segs);
+            let start = rest.first().map(|s| along_loop(segs, s.start())).unwrap_or(0.0);
+            path.segs_at_slowed(&rest, z, &shifted(slowed, start, total));
         }
         None => {
             if let Some(p) = segs.first().map(|s| s.start()) {
                 path.line(v3(p, z), feeds.plunge);
             }
-            path.segs_at(segs, z);
+            path.segs_at_slowed(segs, z, slowed);
         }
     }
+}
+
+/// How far along the loop `segs` (from its start) the point `p` on it is.
+fn along_loop(segs: &[Seg2], p: Vec2) -> f64 {
+    let mut along = 0.0;
+    let mut best = (f64::INFINITY, 0.0);
+    for s in segs {
+        let t = s.closest_param(p);
+        let d = s.point_at(t).dist(p);
+        if d < best.0 {
+            best = (d, along + t * s.length());
+        }
+        along += s.length();
+    }
+    best.1
+}
+
+/// The stretches `slow` (along a closed loop of length `total`) measured from `start` instead of
+/// the loop's start, a stretch over the seam split in two, sorted.
+fn shifted(slow: &[(f64, f64, f64)], start: f64, total: f64) -> Vec<(f64, f64, f64)> {
+    if total <= TOL || start <= TOL || (total - start) <= TOL {
+        return slow.to_vec();
+    }
+    let mut out = Vec::with_capacity(slow.len() + 1);
+    for &(a, b, k) in slow {
+        let a2 = (a - start).rem_euclid(total);
+        let b2 = a2 + (b - a);
+        if b2 <= total + TOL {
+            out.push((a2, b2.min(total), k));
+        } else {
+            out.push((a2, total, k));
+            out.push((0.0, b2 - total, k));
+        }
+    }
+    out.sort_by(|p, q| p.0.total_cmp(&q.0));
+    out
+}
+
+/// How far over the limit a bite may go before the feed is cut (radians): the plans' tolerance,
+/// max(0.5 deg, 5% of the limit), so a front at its width (the limit to rounding) runs at full feed.
+pub fn slow_tolerance(limit: f64) -> f64 {
+    (0.5f64.to_radians()).max(0.05 * limit)
+}
+
+/// The feed is never cut below this share of the cutting feed.
+pub const SLOW_MIN: f64 = 0.2;
+
+/// Feed factors are rounded down to steps of this share.
+const SLOW_STEP: f64 = 0.05;
+
+/// Where a pass bites deeper than a straight side cut of the radial width (its engagement over
+/// the limit by more than [`slow_tolerance`]), the feed is cut to `limit / angle` of the cutting feed, rounded down to 5% steps
+/// and never below [`SLOW_MIN`]: the engaged arc times the feed is what the tool removes and
+/// bears per unit time, so this holds it near a straight cut's (George, 2026-12-05: adjust only
+/// the spots that need it). Per pass of `piece` (its fronts, then the finish ring) and per chain:
+/// `(from, to, factor)` in mm along the chain. A stretch runs from the sample before an
+/// over-limit sample to the one after it (each interval between two samples takes the worse of
+/// its ends), so the rise between samples is inside it. Where a closed loop is entered by a
+/// ramp, the ramp's share runs at the ramp feed, unslowed, at partial depth.
+pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<Vec<(f64, f64, f64)>>> {
+    let mut out: Vec<Vec<Vec<(f64, f64, f64)>>> = passes_of(piece).map(|(chains, _)| vec![Vec::new(); chains.len()]).collect();
+    let mut i = 0;
+    while i < samples.len() {
+        let (k, c) = (samples[i].front, samples[i].chain);
+        let mut j = i;
+        while j < samples.len() && samples[j].front == k && samples[j].chain == c {
+            j += 1;
+        }
+        let run = &samples[i..j];
+        let mut spans: Vec<(f64, f64, f64)> = Vec::new();
+        for m in 0..run.len() {
+            let from = if m == 0 { 0.0 } else { run[m - 1].along };
+            let worst = run[m.saturating_sub(1)..=m].iter().map(|s| s.angle).fold(0.0, f64::max);
+            if !(worst > limit + slow_tolerance(limit)) {
+                continue;
+            }
+            let factor = ((limit / worst / SLOW_STEP).floor() * SLOW_STEP).max(SLOW_MIN);
+            match spans.last_mut() {
+                Some(last) if (last.1 - from).abs() <= TOL && (last.2 - factor).abs() < 1e-9 => last.1 = run[m].along,
+                _ => spans.push((from, run[m].along, factor)),
+            }
+        }
+        if let Some(slot) = out.get_mut(k).and_then(|f| f.get_mut(c)) {
+            *slot = spans;
+        }
+        i = j;
+    }
+    out
 }
 
 /// The engagement of the tool at one point of a front.
@@ -1168,6 +1267,23 @@ pub fn bound_area(r: f64, ae: f64) -> f64 {
 /// the limit (cut anyway). Engagement is measured by [`measure`] at [`sample_spacing`], on every
 /// front and the finish ring, so no stretch longer than a sample is missed.
 pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, ae: f64, z: f64, stop: Stop) -> Result<Vec<Finding>, ToolpathError> {
+    let spacing = sample_spacing(r);
+    let samples = plan.pieces.iter().map(|p| measure(kernel, floor, p, r, spacing, stop)).collect::<Result<Vec<_>, _>>()?;
+    findings_of(kernel, floor, plan, &samples, r, ae, z, stop)
+}
+
+/// [`findings`] from the samples [`measure`] took of each piece.
+#[allow(clippy::too_many_arguments)]
+fn findings_of<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    plan: &Plan,
+    measured: &[Vec<Sample>],
+    r: f64,
+    ae: f64,
+    z: f64,
+    stop: Stop,
+) -> Result<Vec<Finding>, ToolpathError> {
     let at3 = |p: Vec2| [p.x, p.y, z];
     let mut out: Vec<Finding> =
         plan.no_entry.iter().map(|n| Finding { at: at3(n.at), kind: FindingKind::NoEntry { helix_diameter: n.helix_diameter } }).collect();
@@ -1175,11 +1291,10 @@ pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, 
     let over = |angle: f64| angle > limit + ANGLE_SLACK;
     let zone = corner_zone(ae);
     let spacing = sample_spacing(r);
-    for piece in &plan.pieces {
+    for (piece, samples) in plan.pieces.iter().zip(measured) {
         if let Some(p) = piece.unreached {
             out.push(Finding { at: at3(p), kind: FindingKind::Unreached });
         }
-        let samples = measure(kernel, floor, piece, r, spacing, stop)?;
         let corners = corners(&piece.region);
         let in_zone = |p: Vec2| corners.iter().position(|(c, _)| c.dist(p) <= zone);
         // Corners: the worst angle and the most uncut area of the samples in each zone.
@@ -1211,7 +1326,7 @@ pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, 
                 out.push(Finding { at: at3(worst.at), kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length } });
             }
         };
-        for sm in &samples {
+        for sm in samples {
             let counts = over(sm.angle) && in_zone(sm.at).is_none();
             match (&mut run, counts) {
                 (Some((first, last, worst)), true) if first.front == sm.front && first.chain == sm.chain => {

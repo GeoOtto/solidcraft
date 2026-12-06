@@ -59,6 +59,14 @@ pub enum FindingKind {
     /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
     /// edge is left uncut.
     TooNarrow { needs: f64 },
+    /// A hand edit of the toolpath (`Operation.edits`) that could not be applied to this toolpath
+    /// and was skipped; the rest of the edits and the toolpath still stand. `at` is the pass it
+    /// named (its start) or the middle of its boundary; `edit` is the edit's id.
+    EditSkipped { edit: String, why: crate::edit::SkipReason },
+    /// A hand edit (a trim or a delete) removed cutting here, so material the strategy meant to
+    /// cut is left: later passes and later operations meet it. `at` is the middle of the stretch
+    /// removed, `length` its length at feed (mm).
+    EditLeftUncut { edit: String, length: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]

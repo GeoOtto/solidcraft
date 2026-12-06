@@ -231,6 +231,14 @@ fn round_stock_is_gripped_across_its_diameter() {
 }
 
 #[test]
+fn a_tube_is_gripped_across_its_outer_diameter() {
+    let tube = Stock::Tube { center: [10.0, 20.0, 0.0], outer_radius: 25.0, inner_radius: 15.0, z_min: -40.0, z_max: 0.0 };
+    let p = place(&[uses(vise(), config(QuarterTurn::R0, None))], &tube, None).unwrap();
+    assert_eq!(p.fixtures[0].opening, Some(50.0));
+    assert_frame(&p.fixtures[0].frame, [10.0, -5.0, -90.0], X);
+}
+
+#[test]
 fn a_body_stock_needs_its_box() {
     let body_stock = Stock::Body { body: "Casting".into() };
     assert!(place(&[uses(vise(), config(QuarterTurn::R0, None))], &body_stock, None).is_err());

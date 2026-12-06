@@ -398,6 +398,13 @@ fn stock_bounds(stock: &Stock, given: Option<StockBox>) -> Result<StockBox, Plac
             }
             ([center[0] - radius, center[1] - radius, z_min.min(*z_max)], [center[0] + radius, center[1] + radius, z_min.max(*z_max)])
         }
+        // A tube's outline is its outer cylinder.
+        Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
+            if !(radius.is_finite() && *radius > 0.0) {
+                return bad("the stock's radius must be a length above 0");
+            }
+            ([center[0] - radius, center[1] - radius, z_min.min(*z_max)], [center[0] + radius, center[1] + radius, z_min.max(*z_max)])
+        }
         Stock::Body { .. } | Stock::FromSetup { .. } => match given {
             Some(b) => b,
             None => return bad("the stock is a body or an earlier setup's result: its box is needed to place the workholding"),

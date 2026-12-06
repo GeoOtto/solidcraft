@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock,
-    Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
+    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -1137,6 +1137,7 @@ fn op(strategy: Strategy) -> Operation {
         compensation: Compensation::Computer,
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
+        edits: Vec::new(),
     }
 }
 
@@ -1148,6 +1149,7 @@ fn setup() -> Setup {
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
         stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0], tenon: None },
+        stock_rule: None,
         fixture_bodies: vec![],
         workholding: vec![],
         part_bodies: vec![],
@@ -1418,4 +1420,103 @@ fn adaptive_sharp_fronts_are_the_default() {
     let (rounded, _) =
         adaptive::adaptive_with(&K, &floor, Cutter { radius: r }, &p, ae, &feeds(), adaptive::FrontStyle::Rounded, Stop::NEVER).unwrap();
     assert!(!sharp.is_empty() && sharp != rounded);
+}
+
+/// How far `p` is from the plan path of the feed move `m` that starts at `from`.
+fn distance_to_move(from: [f64; 3], m: &Move, p: Vec2) -> f64 {
+    let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
+    match m.kind {
+        MoveKind::Arc { center, ccw, .. } => {
+            let c = Vec2::new(center[0], center[1]);
+            let r = a.dist(c);
+            let (sa, sb, sp) = ((a - c).angle(), (b - c).angle(), (p - c).angle());
+            let sweep = if ccw { (sb - sa).rem_euclid(TAU) } else { (sa - sb).rem_euclid(TAU) };
+            let sweep = if sweep < 1e-12 { TAU } else { sweep };
+            let along = if ccw { (sp - sa).rem_euclid(TAU) } else { (sa - sp).rem_euclid(TAU) };
+            if along <= sweep { (p.dist(c) - r).abs() } else { p.dist(a).min(p.dist(b)) }
+        }
+        _ => Seg2::Line { a, b }.distance_to(p),
+    }
+}
+
+#[test]
+fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
+    // George (2026-12-05): adjust only the spots that need it. Where a sample's engagement is over
+    // the limit (by more than the tolerance), the feed of the cut through it is at most
+    // limit / angle of the cutting feed (or the floor); and the floor cuts take at most a quarter
+    // longer.
+    for floor in [
+        vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])],
+        vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![Loop2::circle(Vec2::new(30.0, 20.0), 6.0).reversed()])],
+    ] {
+        let (r, ae) = (5.0, 1.0);
+        let mut p = passes(0.0, -3.0, 3.0, 1.0);
+        p.ramp_angle = Some(3f64.to_radians());
+        let f = feeds();
+        let (moves, _) = adaptive::adaptive(&K, &floor, Cutter { radius: r }, &p, ae, &f, Stop::NEVER).unwrap();
+        let plan = adaptive::plan(&K, &floor, Cutter { radius: r }, 0.0, ae, None, Stop::NEVER).unwrap();
+        let limit = engagement::side_cut_angle(ae, r);
+        // The feed moves on the floor, each with its start.
+        let mut cuts: Vec<([f64; 3], &Move)> = Vec::new();
+        let mut at: Option<[f64; 3]> = None;
+        for m in &moves {
+            if let (Some(from), MoveKind::Linear | MoveKind::Arc { .. }) = (at, &m.kind)
+                && (from[2] + 3.0).abs() < 1e-9
+                && (m.to[2] + 3.0).abs() < 1e-9
+            {
+                cuts.push((from, m));
+            }
+            if !matches!(m.kind, MoveKind::Section { .. }) {
+                at = Some(m.to);
+            }
+        }
+        let (mut over, mut slow_time, mut full_time) = (0, 0.0, 0.0);
+        for (from, m) in &cuts {
+            let len = Vec2::new(from[0], from[1]).dist(Vec2::new(m.to[0], m.to[1]));
+            assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= f.cutting + 1e-9, "{}", m.feed);
+            full_time += len / f.cutting;
+            slow_time += len / m.feed;
+        }
+        for piece in &plan.pieces {
+            for s in adaptive::measure(&K, &floor, piece, r, adaptive::sample_spacing(r), Stop::NEVER).unwrap() {
+                if s.angle <= limit + adaptive::slow_tolerance(limit) {
+                    continue;
+                }
+                over += 1;
+                let bound = (limit / s.angle).max(adaptive::SLOW_MIN) * f.cutting + 1e-9;
+                let through: Vec<f64> = cuts.iter().filter(|(from, m)| distance_to_move(*from, m, s.at) <= 1e-6).map(|(_, m)| m.feed).collect();
+                assert!(!through.is_empty(), "no cut through {:?}", s.at);
+                assert!(through.iter().any(|&feed| feed <= bound), "{:?} at {:.1} deg cut at {through:?}, bound {bound}", s.at, s.angle.to_degrees());
+            }
+        }
+        assert!(over > 0, "the sharp fronts go over the limit at the walls");
+        // Measured 2026-12-05: the floor cuts take 4% (square) and 20% (island) longer; with the
+        // links and ramps the whole cycle 2% and 9% (the plan's budget is 15%).
+        assert!(slow_time < 1.25 * full_time, "{slow_time} min vs {full_time} min at the cutting feed");
+    }
+}
+
+#[test]
+fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
+    // George (2026-12-06): "choose either". SlowFeed (the default) is the sharp fronts with the
+    // feed slowed over the heavy spots; EvenBite is the rounded fronts. Each matches adaptive_with
+    // in that style, and each names its spots as findings.
+    let floor = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let geo = Geometry { regions: floor.clone(), holes: vec![], ..Default::default() };
+    let mut p = passes(0.0, -3.0, 3.0, 1.0);
+    p.ramp_angle = Some(3f64.to_radians());
+    let run = |heavy_bite: HeavyBite| {
+        let s = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let (slow, even) = (run(HeavyBite::SlowFeed), run(HeavyBite::EvenBite));
+    assert_eq!(HeavyBite::default(), HeavyBite::SlowFeed);
+    let cutter = Cutter { radius: tool().diameter / 2.0 };
+    for (tp, style) in [(&slow, adaptive::FrontStyle::Sharp), (&even, adaptive::FrontStyle::Rounded)] {
+        let (moves, _) = adaptive::adaptive_with(&K, &floor, cutter, &p, 1.0, &feeds(), style, Stop::NEVER).unwrap();
+        let cuts = |ms: &[Move]| ms.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count();
+        assert_eq!(cuts(&tp.moves), cuts(&moves), "{style:?}");
+    }
+    assert!(slow.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.feed < feeds().cutting - 1e-9));
+    assert!(slow.moves.len() != even.moves.len());
 }
