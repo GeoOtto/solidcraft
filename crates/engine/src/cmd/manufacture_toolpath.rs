@@ -817,7 +817,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
 fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     match stock {
         Stock::Box { min, max, .. } => (Some(min[2].max(max[2])), Some(min[2].min(max[2]))),
-        Stock::Cylinder { z_min, z_max, .. } => (Some(z_min.max(*z_max)), Some(z_min.min(*z_max))),
+        Stock::Cylinder { z_min, z_max, .. } | Stock::Tube { z_min, z_max, .. } => (Some(z_min.max(*z_max)), Some(z_min.min(*z_max))),
         Stock::Body { .. } | Stock::FromSetup { .. } => (None, None),
     }
 }
