@@ -90,6 +90,16 @@ obstacle, and owns the part-in-workholding check. Plan: `cam-plan/Plan - Fixture
 Interfaces: produces `FixtureDef`, `FixtureUse`, `Tenon`, `SetupFinding`; the setup form's
 Workholding section is agreed with G, simulation use with E, the sheet with F.
 
+## J. 3D milling toolpaths (`cam-toolpath-3d`, crate `crates/cam-surface`)
+Stage 4: 3D adaptive roughing first (George's pick, 2026-12-05), then rest machining, parallel,
+contour, steep and shallow, scallop and pencil, for ball, bull and flat end mills, every one also on
+a 3+2 work plane. Built on an exact core with no meshes: the whole tool stack (flutes widened by the
+stock to leave, shank, holder) lowered onto a body's faces read from its record as rational Bézier
+patches with their trims, never below the true height; every move proved clear from the convex
+sweep of each tool piece. 3D adaptive clears each level through `cam_toolpath::adaptive`'s
+`clear_level` (stream C) and reads stock through cam-toolpath's `Remaining` (in-process stock, E).
+Plan: `cam-plan/Plan - 3D milling toolpaths (2026-12-05).md`. Thread "Build 3D milling toolpaths".
+
 ## K. Toolpath editing (`cam-toolpath-edit`, crate `crates/cam-edit`)
 Hand edits of a generated toolpath (George, 2026-12-05: "Editing toolpaths is also very important,
 trimming and adjusting them after generation is good"): trim by a boundary (keep inside or
