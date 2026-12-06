@@ -1,5 +1,5 @@
 //! Trace: chains joined from picked curves, open chains there and back, closed chains round, the
-//! chamfer depth, the axial offset, the ramp on a short chain, and what is refused. Expected
+//! chamfer depth (and no tip offset), the axial offset, the ramp on a short chain, and what is refused. Expected
 //! values are worked in each comment from the plan (`cam-plan/Plan - Bore and Trace
 //! (2026-12-06).md`).
 
@@ -122,13 +122,14 @@ fn a_closed_circle_is_two_half_arcs_a_level() {
 #[test]
 fn a_chamfer_mill_goes_to_the_chamfer2d_depth() {
     // A 90° chamfer mill (half angle 45°, tan 1), 6 mm across: width 0.5 puts the tip 0.5 / 1 =
-    // 0.5 below the top; a 0.2 tip offset 0.7. Stepdown 1, so each is one level.
+    // 0.5 below the top, one level at stepdown 1. A tip offset would cut another width with the
+    // axis on the edge (0.5 + 0.2 tan 45° = 0.7): refused by name.
     let edge = vec![vec![line(v(0.0, 0.0), v(20.0, 0.0))]];
     let cm = tool(6.0, Some(std::f64::consts::FRAC_PI_2));
     let moves = run(&edge, &TraceSpec { chamfer: Some((0.5, 0.0)), ..Default::default() }, &passes(), &cm);
     assert!((lowest(&moves) + 0.5).abs() < 1e-9, "{}", lowest(&moves));
-    let moves = run(&edge, &TraceSpec { chamfer: Some((0.5, 0.2)), ..Default::default() }, &passes(), &cm);
-    assert!((lowest(&moves) + 0.7).abs() < 1e-9, "{}", lowest(&moves));
+    let offset = trace(&edge, &TraceSpec { chamfer: Some((0.5, 0.2)), ..Default::default() }, &passes(), &cm, &FEEDS, Stop::NEVER);
+    assert_eq!(offset.map(|_| ()), Err(ToolpathError::Parameter { name: "chamfer tip offset (a trace has none)", value: 0.2 }));
     // A 60° spot (tan 30° = 0.57735): 0.5 / 0.57735 = 0.86603 deep.
     let spot = tool(6.0, Some(std::f64::consts::FRAC_PI_3));
     let moves = run(&edge, &TraceSpec { chamfer: Some((0.5, 0.0)), ..Default::default() }, &passes(), &spot);

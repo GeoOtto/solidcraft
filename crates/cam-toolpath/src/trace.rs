@@ -11,11 +11,11 @@
 //! too short for the ramp, round a closed one); without one, it plunges at the plunge feed.
 //! This is the slot's linking ([`crate::slot`]), with the closed case added.
 //!
-//! **Chamfer.** With a chamfer, the last level is where a pointed tool's tip is `width / tan a +
-//! tip_offset` below the top (`a` half the tip angle: [`crate::chamfer::chamfer_geometry`], the
-//! formula Chamfer2d uses). A trace has no side shift, so the tool's axis stays on the edge: the
-//! cone meets the top face `width + tip_offset * tan a` from it. Leave the tip offset 0 for a
-//! chamfer exactly `width` wide.
+//! **Chamfer.** With a chamfer, the last level is where a pointed tool's tip is `width / tan a`
+//! below the top (`a` half the tip angle: [`crate::chamfer::chamfer_geometry`], the formula
+//! Chamfer2d uses), so the cone meets the top face `width` from the edge. A trace has no side
+//! shift, so a tip offset would cut a chamfer of another width than the one asked: a nonzero tip
+//! offset is refused by name.
 //!
 //! **Axial offset.** Moves the last level down by that much (up when negative).
 //!
@@ -53,7 +53,8 @@ pub struct Chain {
 pub struct TraceSpec {
     /// Extra depth on the last level (mm; negative raises it).
     pub axial_offset: f64,
-    /// `(width, tip_offset)` (mm): the chamfer a pointed tool cuts along the curves.
+    /// `(width, tip_offset)` (mm): the chamfer a pointed tool cuts along the curves. The tip
+    /// offset must be 0 on a trace.
     pub chamfer: Option<(f64, f64)>,
 }
 
@@ -156,6 +157,11 @@ pub fn trace(
     }
     let bottom = match spec.chamfer {
         Some((width, tip_offset)) => {
+            if tip_offset != 0.0 {
+                // The axis stays on the edge: an offset tip would cut a chamfer `tip_offset *
+                // tan a` wider than asked.
+                return Err(ToolpathError::Parameter { name: "chamfer tip offset (a trace has none)", value: tip_offset });
+            }
             let Some(tip) = tool.tip_angle else {
                 return Err(ToolpathError::Parameter { name: "tool tip angle (none, for a chamfer)", value: f64::NAN });
             };
