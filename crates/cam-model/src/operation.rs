@@ -56,6 +56,11 @@ pub enum Strategy {
     Pocket2d {
         faces: Vec<String>,
         passes: Passes,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     /// `from_outside`: enter from outside the stock (the setup's `Stock`) at full depth where the
     /// tool fits there, instead of helixing down inside the part. Decided 2026-12-05 (integrator).
@@ -70,6 +75,11 @@ pub enum Strategy {
         from_outside: bool,
         #[serde(default)]
         heavy_bite: HeavyBite,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     Slot {
         edges: Vec<String>,

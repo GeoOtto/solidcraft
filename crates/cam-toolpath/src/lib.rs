@@ -186,6 +186,11 @@ pub fn generate_until<K: Regions>(
             face::face(area, cutter, passes, &feeds)?
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
+        // Rest machining reads the stock the operations before left, which generate is not
+        // given yet: refused, never cut as a whole pocket (cam-plan "Plan - 2.5D rest machining").
+        Strategy::Pocket2d { rest: true, .. } | Strategy::Adaptive2d { rest: true, .. } => {
+            return Err(ToolpathError::Unsupported("rest machining (needs the stock the operations before left)"));
+        }
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.

@@ -322,7 +322,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("edges", edges)?;
             check_passes(passes)
         }
-        Strategy::Pocket2d { faces, passes } => {
+        Strategy::Pocket2d { faces, passes, .. } => {
             refs("faces", faces)?;
             check_passes(passes)
         }
