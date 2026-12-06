@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -157,6 +157,16 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
                 return Err("a cylinder stock needs a radius and `z_max` above `z_min`".into());
             }
         }
+        Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
+            point("stock.center", center)?;
+            non_negative_length("stock.outer_radius", *outer_radius)?;
+            non_negative_length("stock.inner_radius", *inner_radius)?;
+            length("stock.z_min", *z_min)?;
+            length("stock.z_max", *z_max)?;
+            if *inner_radius <= 1e-9 || outer_radius - inner_radius <= 1e-9 || z_max - z_min <= 1e-9 {
+                return Err("a tube stock needs `inner_radius` above 0 and below `outer_radius`, and `z_max` above `z_min`".into());
+            }
+        }
         Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
         Stock::FromSetup { setup } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
         Stock::Body { .. } | Stock::FromSetup { .. } => {}
@@ -192,6 +202,21 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
         _ => None,
     };
     solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
+}
+
+/// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
+pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
+    let (StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to }) = r;
+    non_negative_length("stock_rule.side", *side)?;
+    non_negative_length("stock_rule.top", *top)?;
+    non_negative_length("stock_rule.bottom", *bottom)?;
+    if let Some(step) = round_to {
+        non_negative_length("stock_rule.round_to", *step)?;
+        if *step <= 1e-6 {
+            return Err("`stock_rule.round_to` must be above 0".into());
+        }
+    }
+    Ok(())
 }
 
 /// A dovetail tenon on box stock: its sizes, and room for it in the box. The tenon is the box's
@@ -666,6 +691,17 @@ mod tests {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
         assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+        let tube = |outer: f64, inner: f64| Stock::Tube { center: [0.0; 3], outer_radius: outer, inner_radius: inner, z_min: 0.0, z_max: 10.0 };
+        assert!(check_stock(&tube(10.0, 6.0)).is_ok());
+        for (outer, inner) in [(10.0, 0.0), (10.0, -1.0), (10.0, 10.0), (6.0, 10.0), (f64::NAN, 1.0), (10.0, f64::INFINITY)] {
+            assert!(check_stock(&tube(outer, inner)).is_err(), "tube {outer} {inner}");
+        }
+        let rule = |side: f64, round_to: Option<f64>| StockRule::RelativeCylinder { side, top: 1.0, bottom: 0.0, round_to };
+        assert!(check_stock_rule(&rule(2.0, Some(5.0))).is_ok());
+        assert!(check_stock_rule(&StockRule::RelativeBox { side: 0.0, top: 0.0, bottom: 0.0, round_to: None }).is_ok());
+        for (side, round_to) in [(-1.0, None), (f64::NAN, None), (1e300, None), (1.0, Some(0.0)), (1.0, Some(-5.0)), (1.0, Some(f64::NAN))] {
+            assert!(check_stock_rule(&rule(side, round_to)).is_err(), "rule {side} {round_to:?}");
+        }
     }
 
     #[test]
@@ -713,7 +749,7 @@ mod tests {
             ],
             slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
             jaw_sets: vec![],
-            seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0 }),
+            seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
             mounts: vec![],
             stations: vec![],
             min_grip: None,

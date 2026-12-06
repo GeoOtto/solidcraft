@@ -6827,6 +6827,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-iso-fits"
+version = "0.56.0"
+
+[[package]]
 name = "solidcraft-kernel"
 version = "0.56.0"
 dependencies = [

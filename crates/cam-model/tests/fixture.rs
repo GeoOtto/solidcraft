@@ -15,13 +15,15 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         stock,
         fixture_bodies: vec![],
         workholding,
+        stock_rule: None,
         part_bodies: vec!["Part".into()],
         operations: vec![],
     }
 }
 
 fn vise() -> FixtureDef {
-    let seat = Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 44.45 };
+    let seat =
+        Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 44.45, jaw_width: None };
     FixtureDef {
         id: "vise-6".into(),
         name: "6 in vise".into(),
@@ -47,7 +49,7 @@ fn vise() -> FixtureDef {
             grip: None,
             turn: QuarterTurn::R90,
             on: None,
-            parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625 }),
+            parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
         }],
     }
 }

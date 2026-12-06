@@ -35,7 +35,11 @@ fn vise() -> FixtureDef {
         ],
         slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
         jaw_sets: vec![],
-        seat: Some(Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 40.0 }),
+        seat: Some(Seat {
+            frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
+            jaw_height: 40.0,
+            jaw_width: None,
+        }),
         mounts: vec![],
         stations: vec![],
         min_grip: Some(5.0),

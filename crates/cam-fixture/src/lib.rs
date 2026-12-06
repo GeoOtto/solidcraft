@@ -264,6 +264,10 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
     if let Some(seat) = &def.seat {
         frame("seat", &seat.frame)?;
         positive("jaw height", seat.jaw_height)?;
+        if let Some(w) = seat.jaw_width {
+            length("jaw width", w)?;
+            positive("jaw width", w)?;
+        }
     }
     if let Some(sl) = &def.slide {
         let Some(seat) = &def.seat else { return Err("a fixture with a slide needs a seat".into()) };
@@ -309,6 +313,10 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(seat) = &j.seat {
             frame("jaw set seat", &seat.frame)?;
             positive("jaw set's jaw height", seat.jaw_height)?;
+            if let Some(w) = seat.jaw_width {
+                length("jaw set's jaw width", w)?;
+                positive("jaw set's jaw width", w)?;
+            }
         }
     }
     for (i, c) in def.configs.iter().enumerate() {
@@ -351,7 +359,10 @@ pub fn check_parallels(p: &solidcraft_cam_model::Parallels, grip: Option<f64>) -
         ("parallel height", p.height),
         ("fixed-jaw parallel's thickness", p.fixed_thickness),
         ("moving-jaw parallel's thickness", p.moving_thickness),
-    ] {
+    ]
+    .into_iter()
+    .chain(p.length.map(|l| ("parallels' length", l)))
+    {
         length(name, v)?;
         positive(name, v)?;
     }
