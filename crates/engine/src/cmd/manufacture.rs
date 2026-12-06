@@ -361,7 +361,10 @@ fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
 pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
     use model::{MultiAxisStrategy as M, Strategy as S};
     let s = match kind {
-        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::ThreeAxis(s)
+        | OperationKind::Positional { strategy: s, .. }
+        | OperationKind::RotaryIndexed { strategy: s, .. }
+        | OperationKind::Wrapped { flat: s, .. } => s,
         OperationKind::MultiAxis(M::Swarf { .. }) => return "Swarf",
         OperationKind::MultiAxis(M::MultiAxisContour { .. }) => return "Multi-Axis Contour",
         OperationKind::MultiAxis(M::Flow { .. }) => return "Flow",

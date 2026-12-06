@@ -58,7 +58,7 @@ fn slot() -> Toolpath {
         m.push(mv(MoveKind::Rapid, [0.0, 0.0, 2.0], 0.0));
     }
     m.push(mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0));
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves: m, findings: vec![] }
+    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves: m, findings: vec![], rotary_lock: None }
 }
 
 fn ctx() -> Context {

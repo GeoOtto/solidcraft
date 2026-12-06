@@ -277,7 +277,10 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
 /// The passes an operation cuts with, when its strategy has them.
 fn passes_of(kind: &OperationKind) -> Option<&Passes> {
     let strategy = match kind {
-        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::ThreeAxis(s)
+        | OperationKind::Positional { strategy: s, .. }
+        | OperationKind::RotaryIndexed { strategy: s, .. }
+        | OperationKind::Wrapped { flat: s, .. } => s,
         OperationKind::MultiAxis(solidcraft_cam_model::MultiAxisStrategy::Swarf { passes, .. }) => return Some(passes),
         OperationKind::MultiAxis(_) => return None,
     };
@@ -481,7 +484,38 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
                 }
             }
         }
+        OperationKind::RotaryIndexed { b, c_positions, plane_x, strategy } => {
+            rotary_angle("b", *b)?;
+            if c_positions.is_empty() || c_positions.len() > MAX_C_POSITIONS {
+                return Err(format!("`c_positions` must hold 1 to {MAX_C_POSITIONS} angles"));
+            }
+            for c in c_positions.iter() {
+                finite("c_positions", *c)?;
+            }
+            direction("plane_x", plane_x)?;
+            *plane_x = unit(*plane_x);
+            check_strategy(strategy)
+        }
+        OperationKind::Wrapped { b, face, axis_point, flat, tolerance } => {
+            rotary_angle("b", *b)?;
+            if face.trim().is_empty() {
+                return Err("`face` must name the cylinder or cone face to wrap onto".into());
+            }
+            point("axis_point", axis_point)?;
+            if !(tolerance.is_finite() && *tolerance > 0.0) {
+                return Err("`tolerance` must be above 0".into());
+            }
+            check_strategy(flat)
+        }
     }
+}
+
+/// Indexed C positions of one 4th-axis operation at most.
+pub const MAX_C_POSITIONS: usize = 360;
+
+/// A fixed rotary angle in degrees: finite and within one turn either way.
+fn rotary_angle(name: &str, v: f64) -> Result<(), Refusal> {
+    if v.is_finite() && (-360.0..=360.0).contains(&v) { Ok(()) } else { Err(format!("`{name}` must be an angle between -360 and 360 degrees")) }
 }
 
 /// Hand edits on one operation at most.
@@ -844,6 +878,60 @@ mod tests {
             vec![FixtureUse { def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
         ] {
             assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_4th_axis_operation_is_checked() {
+        use solidcraft_cam_model::{Compensation, Coolant, Passes};
+        let face = || Strategy::Face {
+            passes: Passes {
+                top: 0.0,
+                bottom: -1.0,
+                stepdown: 1.0,
+                stepover: 5.0,
+                radial_stock_to_leave: 0.0,
+                axial_stock_to_leave: 0.0,
+                clearance_height: 10.0,
+                retract_height: 5.0,
+                ramp_angle: None,
+                lead_radius: 0.0,
+                helix_diameter: None,
+            },
+        };
+        let op = |kind: OperationKind| Operation {
+            id: "op".into(),
+            name: "op".into(),
+            tool: "t1".into(),
+            preset: None,
+            spindle_rpm: 8000.0,
+            cutting_feed: 1000.0,
+            plunge_feed: 300.0,
+            coolant: Coolant::default(),
+            compensation: Compensation::default(),
+            kind,
+            suppressed: false,
+            edits: vec![],
+        };
+        let indexed = |b: f64, c: Vec<f64>, x: [f64; 3]| OperationKind::RotaryIndexed { b, c_positions: c, plane_x: x, strategy: face() };
+        let mut good = op(indexed(90.0, vec![0.0, 90.0, 180.0, 270.0], [2.0, 0.0, 0.0]));
+        check_operation(&mut good).unwrap();
+        assert!(matches!(good.kind, OperationKind::RotaryIndexed { plane_x: [1.0, 0.0, 0.0], .. }), "plane_x made unit length");
+        let wrapped =
+            |face_id: &str, tolerance: f64| OperationKind::Wrapped { b: 45.0, face: face_id.into(), axis_point: [0.0; 3], flat: face(), tolerance };
+        assert!(check_operation(&mut op(wrapped("Face7", 0.01))).is_ok());
+        for bad in [
+            indexed(f64::NAN, vec![0.0], [1.0, 0.0, 0.0]),
+            indexed(400.0, vec![0.0], [1.0, 0.0, 0.0]),
+            indexed(90.0, vec![], [1.0, 0.0, 0.0]),
+            indexed(90.0, vec![0.0; MAX_C_POSITIONS + 1], [1.0, 0.0, 0.0]),
+            indexed(90.0, vec![f64::INFINITY], [1.0, 0.0, 0.0]),
+            indexed(90.0, vec![0.0], [0.0; 3]),
+            wrapped(" ", 0.01),
+            wrapped("Face7", 0.0),
+            wrapped("Face7", f64::NAN),
+        ] {
+            assert!(check_operation(&mut op(bad.clone())).is_err(), "{bad:?}");
         }
     }
 

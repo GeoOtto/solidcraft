@@ -108,7 +108,10 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
         }
     }
     let passes = match &op.kind {
-        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
+        OperationKind::ThreeAxis(st)
+        | OperationKind::Positional { strategy: st, .. }
+        | OperationKind::RotaryIndexed { strategy: st, .. }
+        | OperationKind::Wrapped { flat: st, .. } => strategy_passes(st),
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
     };

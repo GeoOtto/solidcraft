@@ -3,7 +3,16 @@
 use solidcraft_cam_model::{Coolant, Finding, FindingKind, Toolpath};
 
 fn path(findings: Vec<Finding>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 1000.0, coolant: Coolant::Flood, work_plane: None, moves: vec![], findings }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves: vec![],
+        findings,
+        rotary_lock: None,
+    }
 }
 
 #[test]

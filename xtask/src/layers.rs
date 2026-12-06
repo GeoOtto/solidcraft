@@ -69,6 +69,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-model", Class::Standalone),
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
     ("cam-kinematics", Class::Layer(1)),
+    // CAM: 4th-axis indexed and wrapped toolpaths, then simultaneous 5-axis tool-axis control, on cam-model and cam-kinematics
+    ("cam-multiaxis", Class::Layer(1)),
     ("sketch", Class::Layer(1)),
     // CAM tool library files: read, check and write cam-model libraries, compare a re-import by tool id
     ("cam-library", Class::Layer(1)),

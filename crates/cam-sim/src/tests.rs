@@ -59,7 +59,7 @@ fn line(to: [f64; 3]) -> Move {
     mv(MoveKind::Linear, to, 1000.0)
 }
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![], rotary_lock: None }
 }
 
 fn near(a: f64, b: f64, tol: f64) -> bool {

@@ -216,7 +216,9 @@ pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
     let (e, work_plane) = match &op.kind {
         OperationKind::ThreeAxis(Strategy::Engrave(e)) => (e, None),
         OperationKind::Positional { origin, x_axis, z_axis, strategy: Strategy::Engrave(e) } => (e, Some((*origin, *x_axis, *z_axis))),
-        OperationKind::MultiAxis(_) => return Err(EngraveError::MultiAxis(op.id.clone())),
+        OperationKind::MultiAxis(_) | OperationKind::RotaryIndexed { .. } | OperationKind::Wrapped { .. } => {
+            return Err(EngraveError::MultiAxis(op.id.clone()));
+        }
         _ => return Err(EngraveError::NotEngraving(op.id.clone())),
     };
     Ok(Toolpath {
@@ -227,5 +229,6 @@ pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
         work_plane,
         moves: engrave(e, op.cutting_feed, op.plunge_feed)?,
         findings: vec![],
+        rotary_lock: None,
     })
 }

@@ -320,7 +320,7 @@ impl OperationForm {
                 form.work_plane = Some((*origin, *x_axis, *z_axis));
                 Some(strategy)
             }
-            OperationKind::MultiAxis(_) => None,
+            OperationKind::MultiAxis(_) | OperationKind::RotaryIndexed { .. } | OperationKind::Wrapped { .. } => None,
         };
         match strategy.and_then(|s| StrategyChoice::of(s).map(|c| (c, s))) {
             Some((choice, s)) => {
