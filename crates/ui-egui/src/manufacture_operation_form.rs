@@ -1599,8 +1599,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         let labels: Vec<&str> = StrategyChoice::ALL.iter().map(|s| s.label()).collect();
         let mut index = StrategyChoice::ALL.iter().position(|s| *s == form.strategy).unwrap_or(0);
         let before = index;
-        // A strategy other CAM systems name differently says so (George, 2026-12-06: SurfCAM's
-        // Raster or Planar is Parallel here).
+        // A strategy also known by other names says so (George, 2026-12-06: Raster or Planar).
         let strategy_tip = match form.strategy {
             StrategyChoice::Parallel => tr!("ui.cam_op_tip_strategy_parallel"),
             _ => tr!("ui.cam_op_tip_strategy"),
