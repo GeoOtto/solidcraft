@@ -1203,7 +1203,8 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
         &geo,
     )
     .unwrap_err();
-    assert_eq!(e, ToolpathError::Unsupported("thread milling"));
+    // Thread milling is built: with no holes to thread there is nothing to cut.
+    assert_eq!(e, ToolpathError::NoGeometry);
     let engrave = Engrave {
         content: EngraveContent::Text { text: "A".into() },
         start: [0.0, 0.0],
