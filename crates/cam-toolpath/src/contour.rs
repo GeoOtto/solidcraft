@@ -113,7 +113,7 @@ pub fn contour_passes<K: Regions>(
     // splits is dropped (None) and named once.
     let edge = centre_loops(kernel, regions, cutter, side, stock, stop)?;
     let mut findings = Vec::new();
-    let mut dropped = false;
+    let mut dropped = 0usize;
     let mut loops_of = |left: f64| -> Result<Option<CentreLoops>, ToolpathError> {
         if side != Side::Inside || left <= stock {
             return centre_loops(kernel, regions, cutter, side, left, stop).map(Some);
@@ -121,7 +121,7 @@ pub fn contour_passes<K: Regions>(
         match centre_loops(kernel, regions, cutter, side, left, stop) {
             Ok(p) if p.loops.len() == edge.loops.len() => Ok(Some(p)),
             Ok(_) | Err(ToolpathError::ToolDoesNotFit) => {
-                dropped = true;
+                dropped += 1;
                 Ok(None)
             }
             Err(e) => Err(e),
@@ -129,8 +129,15 @@ pub fn contour_passes<K: Regions>(
     };
     let rough: Vec<Option<CentreLoops>> = rough.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
     let finish: Vec<Option<CentreLoops>> = finish.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
-    if dropped && let (Some(&z), Some(p)) = (levels.last(), edge.loops.first().and_then(|l| l.segs.first()).map(|s| s.start())) {
-        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::Other });
+    if dropped > 0
+        && let (Some(&z), Some(p)) = (levels.last(), edge.loops.first().and_then(|l| l.segs.first()).map(|s| s.start()))
+    {
+        let text = if dropped == 1 {
+            "1 contour pass left out: no room for it inside the area".to_string()
+        } else {
+            format!("{dropped} contour passes left out: no room for them inside the area")
+        };
+        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::Note { text } });
     }
     let mut path = Path::new(*feeds);
     let last = levels.len();
@@ -186,7 +193,8 @@ pub fn stock_past_outermost<K: Regions>(
     let left = kernel.region_boolean(&[outline], &reach, BoolOp::Cut, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
     // Slivers thinner than the boolean's tolerance are not stock left standing.
     let at = left.iter().filter(|r| r.area() > TOL).find_map(|r| r.outer.segs.first().map(|s| s.start()));
-    Ok(at.map(|p| Finding { at: [p.x, p.y, z], kind: FindingKind::Other }))
+    let text = format!("Stock stands more than one stepover ({stepover:.2} mm) past what the outermost contour pass cuts");
+    Ok(at.map(|p| Finding { at: [p.x, p.y, z], kind: FindingKind::Note { text } }))
 }
 
 /// Most roughing (or finishing) passes a contour takes (as `doc` caps them).

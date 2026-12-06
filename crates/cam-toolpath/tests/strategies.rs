@@ -1725,14 +1725,22 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
     // the other eight are cut, the innermost 1 from the middle.
     let square = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
     let tp = generate(&K, &setup(), &op(contour(Side::Inside, 9)), &tool(), &Geometry { regions: square.clone(), ..Default::default() }).unwrap();
-    assert!(matches!(tp.findings.as_slice(), [f] if f.kind == FindingKind::Other && (f.at[2] + 5.0).abs() < 1e-9), "{:?}", tp.findings);
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text } if text.starts_with("1 contour pass left out")) && (f.at[2] + 5.0).abs() < 1e-9),
+        "{:?}",
+        tp.findings
+    );
     let deepest_in =
         tp.moves.iter().filter(|m| m.to[2] < 0.0).map(|m| (m.to[0] - 20.0).abs().max((m.to[1] - 20.0).abs())).fold(f64::INFINITY, f64::min);
     assert!((deepest_in - (20.0 - 5.0 - 14.0)).abs() < 1e-6, "innermost pass at {deepest_in} from the middle");
     // Outside the same square in the 100 x 50 stock: two passes leave stock standing past the
     // outermost; a part filling the stock does not.
     let tp = generate(&K, &setup(), &op(contour(Side::Outside, 2)), &tool(), &Geometry { regions: square, ..Default::default() }).unwrap();
-    assert!(matches!(tp.findings.as_slice(), [f] if f.kind == FindingKind::Other), "{:?}", tp.findings);
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text } if text.starts_with("Stock stands"))),
+        "{:?}",
+        tp.findings
+    );
     let full = vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
     let tp = generate(&K, &setup(), &op(contour(Side::Outside, 2)), &tool(), &Geometry { regions: full, ..Default::default() }).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
