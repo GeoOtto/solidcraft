@@ -30,9 +30,13 @@ pub enum PairError {
     Sweep(String),
 }
 
-/// A convex shape in its own frame (mm).
+/// A convex shape in its own frame (mm). Made only through its checked constructors, so every
+/// axis is unit and every length a length.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Convex {
+pub struct Convex(Shape);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
     /// An axis-aligned box.
     Box { min: Vec3, max: Vec3 },
     /// A cone frustum (a cylinder when `r0 == r1`): radius `r0` at `base`, `r1` at
@@ -40,7 +44,8 @@ pub enum Convex {
     Frustum { base: Vec3, axis: Vec3, r0: f64, r1: f64, height: f64 },
 }
 
-/// A convex shape placed in machine coordinates.
+/// A convex shape placed in machine coordinates. The pose must be rigid (a rotation and a
+/// shift), as [`crate::MachineKinematics::body_transforms`] gives it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
     pub shape: Convex,
@@ -104,7 +109,7 @@ impl Convex {
                 if !(finite3(min) && finite3(max)) || (0..3).any(|i| min[i] > max[i]) {
                     return Err(PairError::Shape(format!("box {min:?}..{max:?} is not a box")));
                 }
-                Ok(Convex::Box { min, max })
+                Ok(Convex(Shape::Box { min, max }))
             }
             Primitive::Cylinder { base, axis, radius, height } => Convex::frustum(base, axis, radius, radius, height),
             Primitive::Frustum { base, axis, r0, r1, height } => Convex::frustum(base, axis, r0, r1, height),
@@ -115,22 +120,39 @@ impl Convex {
         if !finite3(base) {
             return Err(PairError::Shape("a base that is not a point".to_owned()));
         }
-        Ok(Convex::Frustum {
+        Ok(Convex(Shape::Frustum {
             base,
             axis: unit(axis, "an axis")?,
             r0: length(r0, "a radius")?,
             r1: length(r1, "a radius")?,
             height: length(height, "a height")?,
-        })
+        }))
+    }
+
+    /// An axis-aligned box, checked as [`Convex::from_primitive`] checks one.
+    ///
+    /// # Errors
+    /// As [`Convex::from_primitive`].
+    pub fn cuboid(min: Vec3, max: Vec3) -> Result<Convex, PairError> {
+        Convex::from_primitive(&Primitive::Box { min, max })
+    }
+
+    /// The most a support value can be over-stated where a disc's centre stands in for its rim
+    /// (a direction within 1e-9 of the axis): the radius times 1e-9.
+    fn axial_slack(&self) -> f64 {
+        match self.0 {
+            Shape::Box { .. } => 0.0,
+            Shape::Frustum { r0, r1, .. } => 1e-9 * r0.max(r1),
+        }
     }
 
     /// The point of the shape farthest along `d` (its own frame).
     fn support(&self, d: Vec3) -> Vec3 {
-        match *self {
-            Convex::Box { min, max } => {
+        match self.0 {
+            Shape::Box { min, max } => {
                 [if d[0] >= 0.0 { max[0] } else { min[0] }, if d[1] >= 0.0 { max[1] } else { min[1] }, if d[2] >= 0.0 { max[2] } else { min[2] }]
             }
-            Convex::Frustum { base, axis, r0, r1, height } => {
+            Shape::Frustum { base, axis, r0, r1, height } => {
                 // The direction across the axis, kept only when it is not rounding noise: when `d`
                 // is (nearly) along the axis every rim point ties, and the disc's centre is one.
                 // A noise direction would not be across the axis, and its rim point would lie off
@@ -154,9 +176,9 @@ impl Convex {
     /// A sphere holding the whole shape: centre and radius, own frame.
     #[must_use]
     pub fn bounding(&self) -> (Vec3, f64) {
-        match *self {
-            Convex::Box { min, max } => (scale(add(min, max), 0.5), norm(sub(max, min)) * 0.5),
-            Convex::Frustum { base, axis, r0, r1, height } => (add(base, scale(axis, height * 0.5)), (height * 0.5).hypot(r0.max(r1))),
+        match self.0 {
+            Shape::Box { min, max } => (scale(add(min, max), 0.5), norm(sub(max, min)) * 0.5),
+            Shape::Frustum { base, axis, r0, r1, height } => (add(base, scale(axis, height * 0.5)), (height * 0.5).hypot(r0.max(r1))),
         }
     }
 }
@@ -262,6 +284,7 @@ pub fn gap(a: &Placed, b: &Placed, tol: f64, budget: usize) -> Gap {
     // A − B, enough to settle onto a face of it.
     let (mut p1, mut p2) = (x, x);
     let mut lower = f64::NEG_INFINITY;
+    let slack = ROUNDING + a.shape.axial_slack() + b.shape.axial_slack();
     for _ in 0..budget.max(1) {
         let upper = norm(x);
         if !(upper > 1e-12) {
@@ -270,9 +293,9 @@ pub fn gap(a: &Placed, b: &Placed, tol: f64, budget: usize) -> Gap {
         }
         let u = scale(x, 1.0 / upper);
         let s = support(neg(u));
-        // Every point y of A − B has u·y ≥ u·s, so |y| ≥ u·s; less a hair for rounding (and for a
-        // disc's centre standing in for its rim when `u` is within 1e-9 of its axis).
-        lower = lower.max(dot(u, s) - ROUNDING);
+        // Every point y of A − B has u·y ≥ u·s, so |y| ≥ u·s; less a hair for rounding and for a
+        // disc's centre standing in for its rim when `u` is within 1e-9 of its axis.
+        lower = lower.max(dot(u, s) - slack);
         if upper - lower <= tol {
             return Gap { lower, upper };
         }
@@ -512,7 +535,7 @@ mod tests {
         // A 10 cube centred on the origin, turned 45° about Z: its corner reaches √50 along X.
         let (s, c) = std::f64::consts::FRAC_PI_4.sin_cos();
         let turned = Placed {
-            shape: Convex::Box { min: [-5.0; 3], max: [5.0; 3] },
+            shape: Convex(Shape::Box { min: [-5.0; 3], max: [5.0; 3] }),
             pose: RigidPose { origin: [0.0; 3], rotation: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]] },
         };
         let wall = placed(Primitive::Box { min: [20.0, -50.0, -50.0], max: [30.0, 50.0, 50.0] });
@@ -599,11 +622,11 @@ mod tests {
             // C turns clockwise from above, about (0, 0, −1).
             let (s, c) = angle.sin_cos();
             Placed {
-                shape: Convex::Box { min: [295.0, -5.0, -5.0], max: [305.0, 5.0, 5.0] },
+                shape: Convex(Shape::Box { min: [295.0, -5.0, -5.0], max: [305.0, 5.0, 5.0] }),
                 pose: RigidPose { origin: [0.0; 3], rotation: [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]] },
             }
         };
-        let spheres = |_: f64| vec![Convex::Box { min: [295.0, -5.0, -5.0], max: [305.0, 5.0, 5.0] }.bounding()];
+        let spheres = |_: f64| vec![Convex(Shape::Box { min: [295.0, -5.0, -5.0], max: [305.0, 5.0, 5.0] }).bounding()];
         let ends = [gap(&body_at(0.0), &post, TOL, BUDGET).lower, gap(&body_at(0.2), &post, TOL, BUDGET).lower];
         assert!(ends.iter().all(|&g| g > 15.0), "both samples clear: {ends:?}");
         let out = certify_sweep(
