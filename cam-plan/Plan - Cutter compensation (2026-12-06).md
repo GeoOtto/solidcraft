@@ -1,0 +1,65 @@
+# Plan: cutter compensation (G41/G42) in the Haas post
+
+Owner: Post Paul (stream B), with Toolpath Theo (C), Sim Simone (E), the toolpath editing thread, and the forms thread. Contract OK in principle from Integrator Ida (2026-12-06). Gate: Verify Vera reviews this plan, then each PR.
+
+## Why
+George asked whether SolidCraft can use tool wear (2026-12-06). Today the post refuses any `Operation.compensation` other than Computer. George's card: finishing contours and pockets **default to Computer**; Wear, Inverse wear and Control are choices per operation.
+
+## Sources
+- Haas mill programming manual, G-codes: G40 (cutter comp cancel), G41 (2D cutter comp left), G42 (2D cutter comp right), and the "Cutter Compensation" section: comp starts and ends on a linear move in the comp plane; D selects the offset; Setting 58 picks FANUC or YASNAC behaviour; Setting 40 says whether D holds a radius or a diameter.
+- Shop practice: ProShop issue #16 (the comp type Fusion operations use, the D geometry column, Settings 40 and 58). Until it is answered, Wear is offered but the default stays Computer.
+- No other CAM product's output is used.
+
+## Contract (cam-model, its own small PR)
+- `MoveKind::Compensation { side: Option<CompSide> }`, `CompSide { Left, Right }`, a marker like `Section`. `Some(side)`: the next `Linear` move is the comp-on lead-in. `None`: the next `Linear` move is the G40 lead-out. Side is the tool's side seen along the motion (climb on an outside contour = Left).
+- The marker gets no new `Tool` field: D is the existing `Tool.diameter_offset` (Haas D1 to D200; the post refuses others).
+- Every merged crate gets the new arm in the same PR: post, sim, sheet, toolpath, engrave, surface, edit, engine, and the ui-egui display. engine and ui-egui are built on the merged state before the sha goes to Vera.
+
+## What each mode means
+| Mode | Path the strategy makes | Post | Operator |
+| --- | --- | --- | --- |
+| Computer (default) | Tool centre at nominal size, no markers | no G41/G42 (as today) | resizes by reposting |
+| Wear | Tool centre at nominal size, markers | `G41`/`G42` (by side) with `D<n>` | D geometry 0, wear in D wear |
+| Inverse wear | same as Wear | opposite code to Wear | as Wear, sign reversed |
+| Control | the part profile itself, markers | as Wear | D holds the full tool size |
+
+## Post rules (stream B)
+- On `Compensation { Some(side) }`: the next move must be `Linear`, in the XY plane of the posted frame, no Z change. It is posted `G01 G41|G42 D<n> X Y`. Its length must be at least the tool radius for Control, and at least `PostOptions.comp_lead_min` (default 2.54 mm, 0.1 in) for Wear and Inverse wear.
+- On `Compensation { None }`: the next move must be a `Linear` move in XY, posted `G01 G40 X Y`, of the same minimum length.
+- Refused while comp is on, naming the operation: a `Cycle`, a `TextEngrave`, an `Arc` not in XY, a tilted tool axis, TCPC, a rapid, a second comp-on, and a toolpath that ends with comp on. Also refused: an arc in a Control span whose radius is under the tool radius on its inside.
+- Z-only moves inside a span are refused (each depth enters and leaves comp on its own leads), so the control's look-ahead never sees two blocks with no XY.
+- 3+2 under DWO: the posted frame's XY is machine-aligned and the tool axis is Z, so G41/G42 is allowed.
+- The refusal of everything but Computer stays until stream C emits markers. It is lifted per mode in the post PR.
+
+## Toolpaths (stream C)
+Contour and pocket finishing passes, when compensation is not Computer:
+- Put the comp-on marker before a straight lead-in at cutting depth, and the off marker before a straight lead-out.
+- Wear and Inverse wear keep today's centre path. Control emits the profile.
+- Roughing, adaptive, facing, drilling and engraving stay Computer: the forms don't offer the choice there.
+
+## Simulation and checks (stream E): decision
+- Wear and Inverse wear paths are tool-centre paths at nominal size, so they simulate as today. The markers are ignored.
+- **Control paths are refused** by cam-sim, `check_gouges` and the 3D/part checks, with a message naming the operation, until a radius offset on the marked side is built. Nothing may simulate a profile path as the tool centre.
+
+## Toolpath editing (cam-edit): decision
+- An edit that would leave a comp-on marker without its off marker, or that cuts, trims or deletes the lead-in or lead-out move, is **refused** with its reason.
+- Deleting a whole span from the comp-on marker through the lead-out is allowed. Trimming moves strictly between the lead-in and the lead-out is allowed.
+
+## Forms (stream G)
+"Compensation: Computer / Wear / Inverse wear / Control" on contour and pocket finishing forms only. Computer is the default (George). A choice the post can't yet post is shown greyed out with its reason.
+
+## Tests (hand-derived)
+- Post: a square outside contour with Wear, which posts `G01 G41 D1 X Y` on the lead-in and `G01 G40` on the lead-out. Inverse wear gives G42. Control gives the profile path. There is one test for each refusal above. Metric output and DWO side-face cases are also covered.
+- Sim: a Control toolpath is refused, and a Wear toolpath gives the same result as Computer.
+- Edit: a trim that would split a span is refused, and deleting a whole span works.
+
+## Order
+1. This plan goes to Vera.
+2. The cam-model contract PR, with the arm in every merged crate.
+3. The post PR (B), which lifts the refusals.
+4. The strategy PR (C) and the sim/edit refusals (E and the editing thread).
+5. The form choice (G) is enabled once the post and the strategy both land.
+
+## Open
+- Setting 58 (FANUC/YASNAC) and Setting 40 (radius/diameter) per machine: ProShop issue #16. The post assumes FANUC behaviour, and D in the units Setting 40 says. Neither changes the program text, only what the operator types into D.
+- Mazak: comp follows when the Mazak post is built.
