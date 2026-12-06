@@ -300,6 +300,38 @@ fn heights_come_from_the_measured_geometry() {
 }
 
 #[test]
+fn a_height_the_person_typed_stays_when_the_picks_change() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let floors = |z: f64| json!({"items": [{"ref": "Part::a", "kind": "plane", "z_min": z, "z_max": z}], "part_top": 20.0, "stock_top": 21.0, "stock_bottom": 0.0});
+    let mut pocket = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    pocket.take_heights(doc, &floors(12.0));
+    assert_eq!((pocket.top.as_str(), pocket.bottom.as_str()), ("20 mm", "12 mm"));
+    // The person types a top and a retract; then adds a deeper floor.
+    pocket.top = "19 mm".into();
+    pocket.retract = "30 mm".into();
+    pocket.take_heights(doc, &floors(8.0));
+    assert_eq!((pocket.top.as_str(), pocket.retract.as_str()), ("19 mm", "30 mm"), "typed heights stay");
+    assert_eq!((pocket.bottom.as_str(), pocket.clearance.as_str()), ("8 mm", "30 mm"), "the others follow the picks");
+    // A typed bottom stays too.
+    pocket.bottom = "5 mm".into();
+    pocket.take_heights(doc, &floors(10.0));
+    assert_eq!(pocket.bottom, "5 mm");
+
+    // An edited operation's saved heights are the person's.
+    let mut face = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
+    face.top = "21.5 mm".into();
+    let (id, params) = face.command(doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut edit = OperationForm::edit(doc, &p, &op).unwrap();
+    edit.take_heights(doc, &floors(2.0));
+    assert_eq!(edit.top, "21.5 mm");
+}
+
+#[test]
 fn an_operation_with_no_form_keeps_its_strategy_and_a_tilted_one_its_plane() {
     let (mut app, setup) = job();
     let passes = json!({"top": 20.0, "bottom": 10.0, "stepdown": 1.0, "stepover": 4.0, "radial_stock_to_leave": 0.0,
