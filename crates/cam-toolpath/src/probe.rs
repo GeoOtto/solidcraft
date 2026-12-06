@@ -65,23 +65,29 @@ pub struct ToolBand {
 
 /// The probe tool's parts as bands, from the tip up, as the simulation stacks a tool: the stylus
 /// at half the tool's diameter (the ball) up its `flute_length`; the probe body at half the
-/// `shaft_diameter` up to the `body_length` (stick-out), or the ball's radius if no shaft size
-/// is given; then each holder segment at its larger diameter. The top band runs on up
+/// `shaft_diameter` up to the `body_length` (stick-out); then each holder segment at its larger
+/// diameter. The top band runs on up
 /// (infinite), so nothing taller than the tool's parts is missed above them.
 ///
 /// # Errors
-/// A size that is not a length above zero.
+/// A size that is not a length above zero, and a probe with no body size (shaft diameter and a
+/// body length past the stylus), refused by name.
 pub fn tool_bands(tool: &Tool) -> Result<Vec<ToolBand>, ToolpathError> {
     positive("probe ball diameter", tool.diameter)?;
     positive("stylus length (flute length)", tool.flute_length)?;
     let r = tool.diameter / 2.0;
     let stylus = tool.flute_length;
-    let stick = if tool.body_length.is_finite() && tool.body_length > stylus { tool.body_length } else { stylus };
-    let body = if tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 { tool.shaft_diameter / 2.0 } else { r };
-    let mut bands = vec![ToolBand { radius: r, from: 0.0, to: stylus }];
-    if stick > stylus {
-        bands.push(ToolBand { radius: body, from: stylus, to: stick });
+    // The body is what meets a jaw or a tall wall the stylus misses: without its size the check
+    // would quietly fall back to the stylus, so the tool is refused until it is entered.
+    if !(tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 && tool.body_length.is_finite() && tool.body_length > stylus) {
+        return Err(ToolpathError::Probe(format!(
+            "tool T{} has no probe body size: enter its shaft diameter and body length (longer than the stylus)",
+            tool.number
+        )));
     }
+    let stick = tool.body_length;
+    let body = tool.shaft_diameter / 2.0;
+    let mut bands = vec![ToolBand { radius: r, from: 0.0, to: stylus }, ToolBand { radius: body, from: stylus, to: stick }];
     let mut h = stick;
     for s in tool.holder.iter().flat_map(|h| &h.segments) {
         let ok = |v: f64| v.is_finite() && (0.0..1.0e5).contains(&v);

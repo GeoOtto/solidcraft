@@ -424,6 +424,11 @@ fn the_probe_is_its_stylus_body_and_holder_each_at_its_own_size() {
             ToolBand { radius: 31.5, from: 80.0, to: f64::INFINITY },
         ]
     );
+    // No body size: refused by name, never checked as if the body were the ball.
+    for bodiless in [Tool { shaft_diameter: 0.0, ..omp40() }, Tool { body_length: 0.0, ..omp40() }, Tool { body_length: 30.0, ..omp40() }] {
+        let e = tool_bands(&bodiless);
+        assert!(matches!(&e, Err(ToolpathError::Probe(why)) if why.contains("T24 has no probe body size")), "{e:?}");
+    }
     // No stylus length: refused by name.
     let mut t = omp40();
     t.flute_length = 0.0;
