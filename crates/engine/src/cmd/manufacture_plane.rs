@@ -144,6 +144,26 @@ pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
     }
 }
 
+/// The edges one click on contour edge `edge` stands for: the whole loop it lies in, round a
+/// face beside it (the face the tool looks at first), when every edge of that loop lies level
+/// to the plane; else the edge alone. Alt-click asks for the edge alone and skips this.
+pub fn edge_loop(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
+    let Some(b) = st.body(body) else { return vec![edge] };
+    let all = b.body.edge_faces_and_points();
+    let Some((faces, _)) = all.get(edge) else { return vec![edge] };
+    let mut faces: Vec<usize> = faces.iter().map(|f| *f as usize).collect();
+    faces.sort_by_key(|f| face_level(st, s, setup, plane, body, *f) != FaceLevel::Facing);
+    for f in faces {
+        for lp in b.body.topology().face_edge_loops(f).unwrap_or_default() {
+            let edges: Vec<usize> = lp.iter().map(|(e, _)| *e as usize).collect();
+            if edges.contains(&edge) && edges.iter().all(|e| edge_is_level(st, s, setup, plane, body, *e)) {
+                return edges;
+            }
+        }
+    }
+    vec![edge]
+}
+
 /// The plane a flat face gives in the setup's WCS: Z its outward normal, the WCS origin moved
 /// onto it along Z, X from `x_edge` or the WCS X (else Y) laid into the plane, turned round by
 /// `flip`.
@@ -189,6 +209,9 @@ fn deg(r: f64) -> String {
 
 /// Whether `machine` can turn the part to `plane` (WCS): the rotary positions, or why not. The
 /// WCS is taken square to the table at the all-zero pose (the usual probed G54).
+/// Why a tool axis pointing down is refused where no machine model says otherwise.
+const DOWN: &str = "this tool axis points down: no tool reaches a face from below. Give the setup a five-axis machine that tilts that far, or set up the part the other way up";
+
 fn reach(machine: &Machine, (origin, x, z): Plane) -> std::result::Result<(Vec<RotaryPosition>, Option<String>), String> {
     if machine.table_axes.is_empty() && machine.head_axes.iter().all(|a| a.kind == solidcraft_doc::manufacture::model::AxisKind::Linear) {
         if dot(z, [0.0, 0.0, 1.0]) > 1.0 - LEVEL {
@@ -201,6 +224,9 @@ fn reach(machine: &Machine, (origin, x, z): Plane) -> std::result::Result<(Vec<R
     }
     let kin = match TableTable::new(machine, WorkOffset::default()) {
         Ok(k) => k,
+        // Not a machine we can model: the limits go unchecked, but a tool pointing down is
+        // still refused, as with no machine.
+        Err(_) if z[2] < -LEVEL => return Err(DOWN.to_string()),
         Err(e) => return Ok((Vec::new(), Some(format!("not checked against {}: {e}", machine.name)))),
     };
     let addresses = kin.addresses();
@@ -247,12 +273,7 @@ fn work_plane(s: &mut Session, p: &Value) -> Result<Value> {
     let machine = setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| &m.id == id));
     let (rotary, note) = match machine {
         Some(m) => reach(m, (origin, x_axis, z_axis)).map_err(|e| bad(CMD, e))?,
-        None if z_axis[2] < -LEVEL => {
-            return Err(bad(
-                CMD,
-                "this tool axis points down: no tool reaches a face from below. Give the setup a five-axis machine that tilts that far, or set up the part the other way up",
-            ));
-        }
+        None if z_axis[2] < -LEVEL => return Err(bad(CMD, DOWN)),
         None => (Vec::new(), Some("the setup has no machine, so its rotary limits were not checked".to_string())),
     };
     Ok(json!(WorkPlaneResult { origin, x_axis, z_axis, rotary, note }))

@@ -135,6 +135,17 @@ fn the_machine_decides_what_can_be_reached() {
     assert!(r.get("note").is_none(), "{r}");
     let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": bottom}));
     assert!(e.contains("can't reach") && e.contains("outside the rotary limits"), "{e}");
+    // A machine the kinematics can't model (one rotary table axis): the limits go unchecked
+    // with a note, but a tool pointing down is still refused.
+    let mut fourth = solidcraft_cam_kinematics::umc_750();
+    fourth.id = "hmc".into();
+    fourth.name = "4th axis".into();
+    fourth.table_axes.truncate(1);
+    add_machine(&mut s, &setup, fourth);
+    let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("not checked")), "{r}");
+    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": bottom}));
+    assert!(e.contains("points down"), "{e}");
     // A three-axis machine takes only the WCS Z.
     let mut vertical = solidcraft_cam_kinematics::umc_750();
     vertical.id = "vf2".into();
@@ -181,4 +192,23 @@ fn points_rays_and_levels_follow_the_plane() {
     let (_, upright) = edge_where(&s, |p| (p.x - 60.0).abs() < 1e-9 && p.y.abs() < 1e-9);
     assert!(edge_is_level(&st, &s, &setup, Some(&plane), "Part", upright));
     assert!(!edge_is_level(&st, &s, &setup, None, "Part", upright));
+}
+
+#[test]
+fn an_edge_click_stands_for_its_whole_level_loop() {
+    let (s, setup) = plate();
+    let st = s.world_state().unwrap();
+    let top_z = st.body("Part").unwrap().body.edge_faces_and_points().iter().flat_map(|(_, p)| p.iter().map(|q| q.z)).fold(f64::MIN, f64::max);
+    // The top front edge: the top face's outer loop, four edges, all level.
+    let (_, front) = edge_where(&s, |p| p.y.abs() < 1e-9 && (p.z - top_z).abs() < 1e-9);
+    let lp = edge_loop(&st, &s, &setup, None, "Part", front);
+    assert_eq!(lp.len(), 4, "{lp:?}");
+    assert!(lp.contains(&front));
+    assert!(lp.iter().all(|e| edge_is_level(&st, &s, &setup, None, "Part", *e)));
+    // An upright corner edge lies in no level loop: it stays alone.
+    let (_, upright) = edge_where(&s, |p| (p.x - 60.0).abs() < 1e-9 && p.y.abs() < 1e-9);
+    assert_eq!(edge_loop(&st, &s, &setup, None, "Part", upright), vec![upright]);
+    // Seen from the side plane, the same upright edge is level, and so is the right face's loop.
+    let plane: Plane = ([60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(edge_loop(&st, &s, &setup, Some(&plane), "Part", upright).len(), 4);
 }
