@@ -45,7 +45,9 @@ pub use cutter::{Cutter, Piece, ToolPart};
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{Pose, poses};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, HalfSpace, Obstacle, ObstacleError, Prism, Union};
-pub use process::{InProcessStock, OperationRun, OperationStock, ProcessOptions, ProcessStock, SetupRun, SetupStock, StockView};
+pub use process::{
+    InProcessStock, OperationRun, OperationStock, ProcessOptions, ProcessStock, SetupRun, SetupStock, StockModel, StockView, conservative_erosion,
+};
 pub use sim::{EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, simulate};
 pub use stock::{DexelStock, StockMesh};
 pub use time::{CycleTime, cycle_time};

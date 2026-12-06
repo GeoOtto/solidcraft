@@ -42,6 +42,7 @@ solidcraft-cam-engrave = { path = "crates/cam-engrave" }
 solidcraft-cam-post = { path = "crates/cam-post" }
 solidcraft-cam-part = { path = "crates/cam-part" }
 solidcraft-cam-sim = { path = "crates/cam-sim" }
+solidcraft-cam-surface = { path = "crates/cam-surface" }
 solidcraft-cam-kinematics = { path = "crates/cam-kinematics" }
 solidcraft-cam-sheet = { path = "crates/cam-sheet" }
 solidcraft-cam-toolpath = { path = "crates/cam-toolpath" }

@@ -33,6 +33,7 @@ pub mod engagement;
 mod error;
 pub mod face;
 mod geom2;
+mod grow;
 pub mod offset;
 pub mod pocket;
 pub mod resolve;

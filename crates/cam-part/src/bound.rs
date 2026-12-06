@@ -399,8 +399,9 @@ fn patches_lower(patches: &[Patch], p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budge
             Some(children) => {
                 for c in children {
                     if let Some(dc) = bound(&c) {
-                        // A child's box lies in its parent's hull box only up to rounding: never
-                        // let a bound rise above the parent's, which is already proved.
+                        // A child lies inside its parent, so its distance is at least the
+                        // parent's proved bound: keep the larger of the two (the child's own box,
+                        // rounded, can come out a hair below it).
                         heap.push(Open(dc.max(d), c));
                     }
                 }

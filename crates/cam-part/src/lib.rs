@@ -8,7 +8,8 @@
 //!   within the body's tolerance, which counts as 0), exact;
 //! - **outside**, the size is a certified lower bound, never a solve: for each face, the larger
 //!   of the distance to its box (the kernel's own box the face lies in) and the distance to its
-//!   untrimmed surface, in closed form for planes, cylinders, cones, spheres and tori, and by
+//!   untrimmed surface less the body's tolerance (a face's edges may stand that far off it), in
+//!   closed form for planes, cylinders, cones, spheres and tori, and by
 //!   branch and bound over the control hulls for B-spline and NURBS surfaces (to
 //!   [`PartSolid::spline_tolerance`]); the least over the faces. A face on any other surface is
 //!   bounded by its box alone ([`PartSolid::box_only_faces`] counts them: a check against such a
@@ -61,6 +62,8 @@ struct FaceBound {
 /// One body and what is measured of it once.
 struct Member {
     body: Body,
+    /// The body's tolerance: how far a face's edges may stand off its surface.
+    tolerance: f64,
     faces: Vec<usize>,
     bounds: Vec<FaceBound>,
     lo: Vec3,
@@ -121,7 +124,11 @@ impl PartSolid {
                 let surface = body.face_exact(f).map_or(SurfaceBound::BoxOnly, |e| SurfaceBound::of(&e.surface, e.form.as_ref()));
                 bounds.push(FaceBound { lo: flo, hi: fhi, surface });
             }
-            members.push(Member { body, faces, bounds, lo: blo, hi: bhi });
+            let tolerance = body.tolerance();
+            if !(tolerance.is_finite() && tolerance >= 0.0) {
+                return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
+            }
+            members.push(Member { body, tolerance, faces, bounds, lo: blo, hi: bhi });
         }
         Ok(PartSolid { members, lo, hi, exact_within: EXACT_WITHIN, spline_tolerance: SPLINE_TOLERANCE })
     }
@@ -194,7 +201,10 @@ impl PartSolid {
             if gap >= best {
                 break;
             }
-            let d = gap.max(f.surface.lower(p, f.lo, f.hi, self.spline_tolerance, SPLIT_BUDGET));
+            // The face's edges may stand off its surface by up to the body's tolerance, so the
+            // surface's bound gives that much up (the box already holds the edges).
+            let surface = f.surface.lower(p, f.lo, f.hi, self.spline_tolerance, SPLIT_BUDGET) - m.tolerance;
+            let d = gap.max(surface);
             best = best.min(d);
         }
         if best.is_finite() { best } else { 0.0 }
