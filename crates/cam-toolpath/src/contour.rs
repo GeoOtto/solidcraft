@@ -2,7 +2,8 @@
 //! at every depth level, entering by a tangent lead arc or a ramp along the contour.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_cam_model::{Move, Passes, Side};
+use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Side};
+use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -64,6 +65,11 @@ pub fn contour<K: Regions>(
 /// edge; then, at the final depth only, `finish_passes` passes `finish_stepover` apart, the last
 /// one on the edge less the radial stock. Each pass is entered as [`contour`] enters its loops.
 /// With one roughing pass and no finishing pass this is [`contour`].
+///
+/// Inside, a pass further from the edge runs on the area shrunk by the tool radius and what it
+/// leaves; where that shrunk area vanishes, or splits into more loops than the last pass has
+/// (a narrow neck), the pass is dropped at every depth and named by one finding at the last
+/// pass's start, at the final depth (Vera, #168). The other passes are cut.
 #[allow(clippy::too_many_arguments)]
 pub fn contour_passes<K: Regions>(
     kernel: &K,
@@ -76,9 +82,9 @@ pub fn contour_passes<K: Regions>(
     finish_stepover: f64,
     feeds: &Feeds,
     stop: Stop,
-) -> Result<Vec<Move>, ToolpathError> {
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     if stepovers == 1 && finish_passes == 0 {
-        return contour(kernel, regions, cutter, side, passes, feeds, stop);
+        return Ok((contour(kernel, regions, cutter, side, passes, feeds, stop)?, Vec::new()));
     }
     check_passes(passes)?;
     check_regions(regions)?;
@@ -103,14 +109,37 @@ pub fn contour_passes<K: Regions>(
     let rough: Vec<f64> = (0..stepovers).rev().map(|k| stock + finish_band + f64::from(k) * passes.stepover).collect();
     let finish: Vec<f64> = (0..finish_passes).rev().map(|j| stock + f64::from(j) * finish_stepover).collect();
     let levels = depth_levels(passes)?;
+    // The centre loops of every pass, the same at each depth; a pass inside that vanishes or
+    // splits is dropped (None) and named once.
+    let edge = centre_loops(kernel, regions, cutter, side, stock, stop)?;
+    let mut findings = Vec::new();
+    let mut dropped = false;
+    let mut loops_of = |left: f64| -> Result<Option<CentreLoops>, ToolpathError> {
+        if side != Side::Inside || left <= stock {
+            return centre_loops(kernel, regions, cutter, side, left, stop).map(Some);
+        }
+        match centre_loops(kernel, regions, cutter, side, left, stop) {
+            Ok(p) if p.loops.len() == edge.loops.len() => Ok(Some(p)),
+            Ok(_) | Err(ToolpathError::ToolDoesNotFit) => {
+                dropped = true;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    };
+    let rough: Vec<Option<CentreLoops>> = rough.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
+    let finish: Vec<Option<CentreLoops>> = finish.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
+    if dropped && let (Some(&z), Some(p)) = (levels.last(), edge.loops.first().and_then(|l| l.segs.first()).map(|s| s.start())) {
+        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::Other });
+    }
     let mut path = Path::new(*feeds);
     let last = levels.len();
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
         let finishing = i + 1 == last && finish.is_empty();
         path.section(&format!("depth {}", i + 1), finishing);
-        for &left in &rough {
-            pass_round(kernel, &mut path, regions, cutter, side, left, passes, z_above, z, false, stop)?;
+        for paths in rough.iter().flatten() {
+            pass_round(kernel, &mut path, paths, passes, z_above, z, false, stop)?;
         }
         z_above = z;
     }
@@ -120,37 +149,65 @@ pub fn contour_passes<K: Regions>(
         // The finishing band stands the whole height of the wall: enter on a lead from the
         // roughed side when one fits, else down a ramp from the top, else as contour does.
         path.section("finish", true);
-        for &left in &finish {
-            pass_round(kernel, &mut path, regions, cutter, side, left, passes, passes.top, z, true, stop)?;
+        for paths in finish.iter().flatten() {
+            pass_round(kernel, &mut path, paths, passes, passes.top, z, true, stop)?;
         }
     }
-    Ok(path.finish(passes.clearance_height))
+    Ok((path.finish(passes.clearance_height), findings))
+}
+
+/// A finding when the stock reaches more than one `stepover` past what an outside contour's
+/// outermost pass cuts (the part grown by the tool radius and `outermost_left`, plus the tool's
+/// diameter): those roughing passes leave a ring or corners of stock standing (Vera, #168).
+/// `stock` is the stock's outline (lowest and highest X, Y). The finding is at a corner of what
+/// is left, at `z`. `None` for other sides, or when the passes reach the stock.
+#[allow(clippy::too_many_arguments)]
+pub fn stock_past_outermost<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    side: Side,
+    stock: ([f64; 2], [f64; 2]),
+    outermost_left: f64,
+    stepover: f64,
+    z: f64,
+    stop: Stop,
+) -> Result<Option<Finding>, ToolpathError> {
+    if side != Side::Outside {
+        return Ok(None);
+    }
+    let reach = offset_regions_until(kernel, regions, 2.0 * cutter.radius + outermost_left + stepover, stop)?;
+    let ([x0, y0], [x1, y1]) = stock;
+    let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
+    let outline = Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    };
+    let left = kernel.region_boolean(&[outline], &reach, BoolOp::Cut, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    // Slivers thinner than the boolean's tolerance are not stock left standing.
+    let at = left.iter().filter(|r| r.area() > TOL).find_map(|r| r.outer.segs.first().map(|s| s.start()));
+    Ok(at.map(|p| Finding { at: [p.x, p.y, z], kind: FindingKind::Other }))
 }
 
 /// Most roughing (or finishing) passes a contour takes (as `doc` caps them).
 pub const MAX_PASSES: u32 = 50;
 
-/// One pass round every loop of `regions` on `side`, leaving `left`, at `z`, entered from
-/// `z_above` by a ramp along the loop, or a lead arc (first, when `lead_first`), or straight
-/// down.
+/// One pass round every loop of `paths` at `z`, entered from `z_above` by a ramp along the
+/// loop, or a lead arc (first, when `lead_first`), or straight down.
 #[allow(clippy::too_many_arguments)]
 fn pass_round<K: Regions>(
     kernel: &K,
     path: &mut Path,
-    regions: &[Region2],
-    cutter: Cutter,
-    side: Side,
-    left: f64,
+    paths: &CentreLoops,
     passes: &Passes,
     z_above: f64,
     z: f64,
     lead_first: bool,
     stop: Stop,
 ) -> Result<(), ToolpathError> {
-    let paths = centre_loops(kernel, regions, cutter, side, left, stop)?;
     for lp in &paths.loops {
         stop.check()?;
-        let (segs, lead) = start_and_lead(kernel, lp, &paths, passes.lead_radius)?;
+        let (segs, lead) = start_and_lead(kernel, lp, paths, passes.lead_radius)?;
         let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
         // A lead arc when asked first, or when there is no ramp to come down on.
         let ramp = passes.ramp_angle.filter(|_| z_above > z && !(lead_first && lead.is_some()));

@@ -1711,6 +1711,38 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
 }
 
 #[test]
+fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
+    let contour = |regions: Vec<Region2>, side: Side, stepovers: u32| Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side,
+        stepovers,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+    };
+    // Inside a 40 square with a 10 mm tool and 0.5 radial stock, nine passes 2 apart: the
+    // outermost (16.5 from the edge, centres 21.5 in) has no room and is dropped with one
+    // finding; the other eight are cut at both depths.
+    let square = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let tp =
+        generate(&K, &setup(), &op(contour(square.clone(), Side::Inside, 9)), &tool(), &Geometry { regions: square.clone(), ..Default::default() })
+            .unwrap();
+    assert!(matches!(tp.findings.as_slice(), [f] if f.kind == FindingKind::Other && (f.at[2] + 5.0).abs() < 1e-9), "{:?}", tp.findings);
+    let deepest_in =
+        tp.moves.iter().filter(|m| m.to[2] < 0.0).map(|m| (m.to[0] - 20.0).abs().max((m.to[1] - 20.0).abs())).fold(f64::INFINITY, f64::min);
+    assert!((deepest_in - (20.0 - 5.0 - 14.5)).abs() < 1e-6, "innermost pass at {deepest_in} from the middle");
+    // Outside the same square in the 100 x 50 stock: two passes leave stock standing past the
+    // outermost; a part filling the stock does not.
+    let tp =
+        generate(&K, &setup(), &op(contour(square.clone(), Side::Outside, 2)), &tool(), &Geometry { regions: square, ..Default::default() }).unwrap();
+    assert!(matches!(tp.findings.as_slice(), [f] if f.kind == FindingKind::Other), "{:?}", tp.findings);
+    let full = vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
+    let tp =
+        generate(&K, &setup(), &op(contour(full.clone(), Side::Outside, 2)), &tool(), &Geometry { regions: full, ..Default::default() }).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+#[test]
 fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     // MD995101S: the plate's outline and its 19 mm hole picked as separate edges, with the shop's
     // .25 90° chamfer mill (width 0.254, tip offset 1.016, so d = 1.016). The hole comes as an
