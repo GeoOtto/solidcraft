@@ -377,9 +377,14 @@ fn program_view(
                 ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
             }
         });
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
-            *import = true;
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_open"), "list", true, false).clicked() {
+                crate::manufacture_tools::open(app);
+            }
+            if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
+                *import = true;
+            }
+        });
     });
     ui_kit::text(ui, tr!("ui.cam.toolpaths_coming"), ui_kit::Text::Note("cam_toolpaths_coming"));
 }
