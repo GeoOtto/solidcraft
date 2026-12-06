@@ -58,6 +58,9 @@ solidcraft-ui-text = { workspace = true }
 solidcraft-ui-text-macros = { workspace = true }
 # The token contract every component draws with; the theme system here resolves and sets it.
 solidcraft-theme = { workspace = true }
+# The tool and operation forms' linked speeds and feeds (and the tool form's tests check what it
+# sends against the tool library's own checks).
+solidcraft-cam-library = { workspace = true }
 egui = { workspace = true }
 egui-wgpu = { workspace = true }
 solidcraft-gpu = { workspace = true }
@@ -98,8 +101,6 @@ nix = { workspace = true }
 winreg = "0.56"
 
 [dev-dependencies]
-# The tool form's tests check what it sends against the tool library's own checks.
-solidcraft-cam-library = { workspace = true }
 craft-plugin-wasm = { workspace = true }
 solidcraft-io = { workspace = true }
 # Tests report a context locked inside its own lock (#21091).

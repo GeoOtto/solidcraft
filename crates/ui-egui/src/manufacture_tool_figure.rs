@@ -80,12 +80,13 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, slots: &[(ToolDim, Rect, bo
         let hot = field(d).is_some_and(|(_, h)| h);
         if hot { Stroke::new(1.8, t.form_primary) } else { Stroke::new(1.0, t.form_dim) }
     };
-    // A leader from a dimension's point to its field's left edge.
+    // A leader from the lit dimension's point to its field's left edge (only that one: leaders
+    // for every size would cross the picture).
     let leader = |d: ToolDim, from: Pos2| {
-        if let Some((r, _)) = field(d) {
+        if let Some((r, true)) = field(d) {
             let st = ink(d);
             p.line_segment([from, pos2(r.left() - 3.0, r.center().y)], Stroke::new(st.width.min(1.2), st.color));
-            p.circle_filled(from, 1.8, st.color);
+            p.circle_filled(from, 2.2, st.color);
         }
     };
     let dim = |d: ToolDim, a: Pos2, b: Pos2| {

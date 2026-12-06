@@ -33,22 +33,22 @@ fn every_end_paints_with_every_dimension_hot_or_not_in_any_size() {
         End::DrillPoint,
         End::Thread,
     ];
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            for size in [vec2(140.0, 220.0), vec2(2.0, 2.0), vec2(0.0, 0.0)] {
-                let pic = Rect::from_min_size(pos2(10.0, 10.0), size);
-                for end in ends {
-                    for hot in [None, Some(0), Some(3), Some(7)] {
-                        let slots: Vec<_> = dims
-                            .iter()
-                            .enumerate()
-                            .map(|(i, d)| (*d, Rect::from_min_size(pos2(200.0, 20.0 * i as f32), vec2(80.0, 18.0)), hot == Some(i)))
-                            .collect();
-                        paint(ui.painter(), pic, end, &slots);
-                        paint(ui.painter(), pic, end, &[]);
-                    }
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for size in [vec2(140.0, 220.0), vec2(2.0, 2.0), vec2(0.0, 0.0)] {
+            let pic = Rect::from_min_size(pos2(10.0, 10.0), size);
+            for end in ends {
+                for hot in [None, Some(0), Some(3), Some(7)] {
+                    let slots: Vec<_> = dims
+                        .iter()
+                        .enumerate()
+                        .map(|(i, d)| (*d, Rect::from_min_size(pos2(200.0, 20.0 * i as f32), vec2(80.0, 18.0)), hot == Some(i)))
+                        .collect();
+                    paint(ui.painter(), pic, end, &slots);
+                    paint(ui.painter(), pic, end, &[]);
                 }
             }
-        });
+        }
     });
+    out.textures_delta.clear();
+    assert!(!out.shapes.is_empty());
 }
