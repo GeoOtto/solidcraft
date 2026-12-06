@@ -1,5 +1,6 @@
 //! The Manufacture window's operation form: one form per strategy (Face, 2D Contour, 2D Pocket,
-//! 2D Adaptive, Drill, Thread Mill, Slot, 2D Chamfer, Engrave), the tool and its speeds and feeds, the passes and heights, and the
+//! 2D Adaptive, Drill, Thread Mill, Slot, 2D Chamfer, Engrave, 3D Adaptive, Parallel, Steep and
+//! Shallow), the tool and its speeds and feeds, the passes and heights, and the
 //! design geometry the strategy cuts, taken from the shared selection.
 //!
 //! The form only builds parameters: OK runs `cam.operation.create` or `cam.operation.update`.
@@ -21,8 +22,10 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
+use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::{
-    Coolant, DrillCycle, Engrave, EngraveContent, HeavyBite, OperationKind, Passes, Setup, Side, Stock, Strategy, ThreadDirection, ThreadHand, Tool,
+    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, OperationKind, Passes, Setup, Side, Stock, Strategy,
+    SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -48,10 +51,13 @@ pub enum StrategyChoice {
     Engrave,
     Adaptive,
     ThreadMill,
+    Adaptive3d,
+    Parallel,
+    SteepShallow,
 }
 
 impl StrategyChoice {
-    pub(crate) const ALL: [StrategyChoice; 9] = [
+    pub(crate) const ALL: &[StrategyChoice] = &[
         StrategyChoice::Face,
         StrategyChoice::Contour,
         StrategyChoice::Pocket,
@@ -61,6 +67,9 @@ impl StrategyChoice {
         StrategyChoice::Slot,
         StrategyChoice::Chamfer,
         StrategyChoice::Engrave,
+        StrategyChoice::Adaptive3d,
+        StrategyChoice::Parallel,
+        StrategyChoice::SteepShallow,
     ];
 
     fn label(self) -> &'static str {
@@ -74,6 +83,9 @@ impl StrategyChoice {
             StrategyChoice::Engrave => tr!("ui.cam_op_strategy_engrave"),
             StrategyChoice::Adaptive => tr!("ui.cam_op_strategy_adaptive"),
             StrategyChoice::ThreadMill => tr!("ui.cam_op_strategy_thread_mill"),
+            StrategyChoice::Adaptive3d => tr!("ui.cam_op_strategy_adaptive3d"),
+            StrategyChoice::Parallel => tr!("ui.cam_op_strategy_parallel"),
+            StrategyChoice::SteepShallow => tr!("ui.cam_op_strategy_steep_shallow"),
         }
     }
 
@@ -85,12 +97,23 @@ impl StrategyChoice {
             StrategyChoice::Pocket | StrategyChoice::Adaptive => Geometry::Floors,
             StrategyChoice::Engrave => Geometry::Surface,
             StrategyChoice::Drill | StrategyChoice::ThreadMill => Geometry::Holes,
+            StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow => Geometry::Surfaces,
         }
     }
 
     /// Whether the strategy cuts in passes (depths, stepdown, linking).
     fn has_passes(self) -> bool {
         !matches!(self, StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave | StrategyChoice::ThreadMill)
+    }
+
+    /// Whether the strategy follows the part's 3D faces (tolerance, boundary, surface groups).
+    pub(crate) fn is_3d(self) -> bool {
+        matches!(self, StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow)
+    }
+
+    /// The tolerance a new operation starts at (mm): George's roughing or finishing one.
+    fn tolerance(self) -> f64 {
+        if self == StrategyChoice::Adaptive3d { rough_tolerance() } else { finish_tolerance() }
     }
 
     fn of(s: &Strategy) -> Option<StrategyChoice> {
@@ -104,6 +127,9 @@ impl StrategyChoice {
             Strategy::Engrave(_) => StrategyChoice::Engrave,
             Strategy::Adaptive2d { .. } => StrategyChoice::Adaptive,
             Strategy::ThreadMill { .. } => StrategyChoice::ThreadMill,
+            Strategy::Adaptive3d { .. } => StrategyChoice::Adaptive3d,
+            Strategy::Parallel3d { .. } => StrategyChoice::Parallel,
+            Strategy::SteepShallow3d { .. } => StrategyChoice::SteepShallow,
             _ => return None,
         })
     }
@@ -121,7 +147,25 @@ pub enum Geometry {
     Holes,
     /// At most one flat face, which gives its height (engraved text); none is needed.
     Surface,
+    /// Any faces, at any slope (3D): none picked means every face of the part.
+    Surfaces,
 }
+
+/// A surface group as the form edits it: its role (index into [`ROLES`]), its faces, and the
+/// role's lengths as typed (`Avoid`: clearance; `Cut`: radial and axial stock; `Ride`: offset,
+/// the second unused).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupForm {
+    pub role: usize,
+    pub faces: Vec<String>,
+    pub first: String,
+    pub second: String,
+}
+
+/// The surface groups' roles, in the Role list's order.
+const ROLES: [&str; 3] = ["avoid", "cut", "ride"];
+/// A 3D finishing pass's directions, in the list's order.
+const CUT_DIRECTIONS: [CutDirection; 3] = [CutDirection::Climb, CutDirection::Conventional, CutDirection::Both];
 
 /// The drilling cycles, in the Cycle list's order.
 const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
@@ -270,6 +314,19 @@ pub struct OperationForm {
     pub radial_passes: String,
     pub spring_pass: bool,
     pub direction: usize,
+    /// 3D: how far the path may stand from the exact one, the finishing direction (index into
+    /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (empty until typed: the
+    /// model gives it no default until George names his usual one).
+    pub tolerance: String,
+    pub cut_direction: usize,
+    pub parallel_angle: String,
+    pub slope: String,
+    /// Where the tool's centre may go: 0 the stock outline, 1 the silhouette of
+    /// `boundary_faces`, 2 a drawn region read back (kept as saved; the form draws none yet).
+    pub boundary: usize,
+    pub boundary_faces: Vec<String>,
+    pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
+    pub groups: Vec<GroupForm>,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -381,6 +438,14 @@ impl OperationForm {
             radial_passes: "1".into(),
             spring_pass: false,
             direction: 0,
+            tolerance: len(strategy.tolerance()),
+            cut_direction: 0,
+            parallel_angle: "45 deg".into(),
+            slope: String::new(),
+            boundary: 0,
+            boundary_faces: Vec::new(),
+            boundary_region: None,
+            groups: Vec::new(),
             saved_passes: None,
             drag_grab: None,
             ask_again: None,
@@ -514,6 +579,18 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
+                self.optimal_load = len(*optimal_load);
+                self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
+            }
+            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction } => {
+                self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
+                self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
+            }
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction } => {
+                self.slope = format!("{} deg", trim_number(slope.to_degrees()));
+                self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
+            }
             Strategy::Engrave(e) => {
                 self.geometry = e.face.iter().cloned().collect();
                 match &e.content {
@@ -537,6 +614,44 @@ impl OperationForm {
             }
             _ => {}
         }
+    }
+
+    /// What every 3D strategy shares: its faces, passes, tolerance, boundary, surface groups and
+    /// (finishing) direction.
+    #[allow(clippy::too_many_arguments)]
+    fn read_3d(
+        &mut self,
+        doc: &Document,
+        faces: &[String],
+        passes: &Passes,
+        tolerance: f64,
+        boundary: &Boundary3d,
+        surfaces: &[SurfaceGroup],
+        direction: Option<CutDirection>,
+    ) {
+        let len = |mm: f64| length_input::shown(doc, mm);
+        self.geometry = faces.to_vec();
+        self.read_passes(doc, passes);
+        self.tolerance = len(tolerance);
+        if let Some(d) = direction {
+            self.cut_direction = CUT_DIRECTIONS.iter().position(|c| *c == d).unwrap_or(0);
+        }
+        (self.boundary, self.boundary_faces, self.boundary_region) = match boundary {
+            Boundary3d::Stock => (0, Vec::new(), None),
+            Boundary3d::Faces { faces } => (1, faces.clone(), None),
+            Boundary3d::Region { loops } => (2, Vec::new(), Some(loops.clone())),
+        };
+        self.groups = surfaces
+            .iter()
+            .map(|g| {
+                let (role, first, second) = match g.role {
+                    SurfaceRole::Avoid { clearance } => (0, len(clearance), String::new()),
+                    SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => (1, len(radial_stock_to_leave), len(axial_stock_to_leave)),
+                    SurfaceRole::Ride { offset } => (2, len(offset), String::new()),
+                };
+                GroupForm { role, faces: g.faces.clone(), first, second }
+            })
+            .collect();
     }
 
     fn read_passes(&mut self, doc: &Document, p: &Passes) {
@@ -597,6 +712,10 @@ impl OperationForm {
         let was = self.strategy;
         self.strategy = choice;
         self.note = None;
+        self.pick_into = PickInto::Geometry;
+        if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
+            self.tolerance = length_input::shown(doc, choice.tolerance());
+        }
         if choice.geometry() != was.geometry() {
             self.geometry.clear();
         }
@@ -632,6 +751,8 @@ impl OperationForm {
         }
         let (top, bottom) = match self.strategy {
             StrategyChoice::Face => (z("stock_top").or(z("part_top")), z("part_top")),
+            // 3D: from the stock's top down to the lowest picked face, else the stock's bottom.
+            s if s.is_3d() => (z("stock_top").or(z("part_top")), lowest.or(z("stock_bottom"))),
             _ => (z("part_top"), lowest),
         };
         if let Some(t) = top {
@@ -652,7 +773,7 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface) && self.geometry.is_empty() {
+        if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
             return Err(match self.strategy.geometry() {
                 Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
                 Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
@@ -697,6 +818,30 @@ impl OperationForm {
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
+            StrategyChoice::Adaptive3d => {
+                let optimal_load = len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                // Each level is cleared at `passes.stepover` radial width: the load.
+                let passes = Passes { stepover: optimal_load, ..passes()? };
+                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces }
+            }
+            StrategyChoice::Parallel => {
+                let angle = length_input::eval(doc, &self.parallel_angle, ValueKind::Angle)
+                    .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_parallel_angle"), reason = &e.to_string()))?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                Strategy::Parallel3d { faces: geometry, passes: passes()?, angle, tolerance, boundary, surfaces, direction }
+            }
+            StrategyChoice::SteepShallow => {
+                if self.slope.trim().is_empty() {
+                    return Err(tr!("ui.cam_op_need_slope").to_string());
+                }
+                let slope = length_input::eval(doc, &self.slope, ValueKind::Angle)
+                    .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
+            }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
                 edges: geometry,
@@ -726,6 +871,38 @@ impl OperationForm {
             (_, None) => return Err(tr!("ui.cam_op_plane_none").to_string()),
         };
         serde_json::to_value(kind).map_err(|e| e.to_string())
+    }
+
+    /// A 3D operation's tolerance, boundary and surface groups as the form describes them. A
+    /// boundary of faces with none picked, or a group with no faces, is refused with what to do.
+    fn surfaces(&self, doc: &Document) -> Result<(f64, Boundary3d, Vec<SurfaceGroup>), String> {
+        let len = |text: &str, label: &str| -> Result<f64, String> {
+            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+        };
+        let tolerance = len(&self.tolerance, tr!("ui.cam_op_tolerance"))?;
+        let boundary = match (self.boundary, &self.boundary_region) {
+            (1, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
+            (1, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
+            (2, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
+            _ => Boundary3d::Stock,
+        };
+        let mut surfaces = Vec::new();
+        for (i, g) in self.groups.iter().enumerate() {
+            let number = (i + 1).to_string();
+            if g.faces.is_empty() {
+                return Err(tr!("ui.cam_op_need_group_faces", group = &number));
+            }
+            let role = match ROLES.get(g.role).copied().unwrap_or("avoid") {
+                "cut" => SurfaceRole::Cut {
+                    radial_stock_to_leave: len(&g.first, tr!("ui.cam_op_radial_stock"))?,
+                    axial_stock_to_leave: len(&g.second, tr!("ui.cam_op_axial_stock"))?,
+                },
+                "ride" => SurfaceRole::Ride { offset: len(&g.first, tr!("ui.cam_op_group_offset"))? },
+                _ => SurfaceRole::Avoid { clearance: len(&g.first, tr!("ui.cam_op_group_clearance"))? },
+            };
+            surfaces.push(SurfaceGroup { faces: g.faces.clone(), role });
+        }
+        Ok((tolerance, boundary, surfaces))
     }
 
     /// The thread milling the form describes. A named thread gives the pitch, starts, hand and
@@ -980,6 +1157,9 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                 .filter(|_| edge_is_level(st, at.session, at.setup, at.plane, body, *index))
                 .and_then(|b| naming::edge_names(b).get(*index).cloned())
                 .map(|n| format_geometry_ref(body, &n)),
+            (Sel::Face { body, index, .. }, Geometry::Surfaces) => {
+                st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
+            }
             (Sel::Face { body, index, .. }, Geometry::Floors | Geometry::Holes | Geometry::Surface) => st.body(body).and_then(|b| {
                 let level = face_level(st, at.session, at.setup, at.plane, body, *index);
                 let fits = match want {
@@ -1146,6 +1326,17 @@ pub(crate) fn show(
             measure(app, form);
         }
         Press::Plane(change) => pick_plane(app, form, change),
+        Press::AddGroup => {
+            let zero = length_input::shown(&app.session.doc, 0.0);
+            form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: zero.clone(), second: zero });
+            form.pick_into = PickInto::Group(form.groups.len() - 1);
+        }
+        Press::RemoveGroup(i) => {
+            if i < form.groups.len() {
+                form.groups.remove(i);
+                form.pick_into = PickInto::Geometry;
+            }
+        }
         Press::Strategy(choice) => {
             let tool = program_of(program).tool(&form.tool).cloned();
             form.switch_strategy(&app.session.doc, tool.as_ref(), choice);
@@ -1164,6 +1355,10 @@ pub enum PickInto {
     PlaneFace,
     /// The edge X runs along, then back to the geometry.
     PlaneEdge,
+    /// The faces whose silhouette bounds a 3D operation, until Done.
+    Boundary,
+    /// A surface group's faces, until Done.
+    Group(usize),
 }
 
 /// Take what was just clicked in the view into the form, then clear the selection, so picking
@@ -1180,7 +1375,7 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             pick_plane(app, form, change);
         }
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
-        PickInto::Geometry => toggle_picks(app, form, alone || form.single_edges),
+        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) => toggle_picks(app, form, alone || form.single_edges),
     }
     let _ = app.run("select.set", json!({"items": []}));
 }
@@ -1191,6 +1386,7 @@ fn need_note(want: Geometry) -> String {
         Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
         Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
         Geometry::Surface => tr!("ui.cam_op_need_face").to_string(),
+        Geometry::Surfaces => tr!("ui.cam_op_need_any_face").to_string(),
         _ => tr!("ui.cam_op_need_holes").to_string(),
     }
 }
@@ -1199,7 +1395,8 @@ fn need_note(want: Geometry) -> String {
 fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     use solidcraft_engine::cmd::manufacture_plane::edge_loop;
     let Ok(st) = app.session.world_state() else { return };
-    let want = form.strategy.geometry();
+    let into_geometry = form.pick_into == PickInto::Geometry;
+    let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let picked = {
         let plane = form.plane();
         let mut items = Vec::new();
@@ -1221,18 +1418,28 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
         return;
     }
     form.note = (picked.skipped > 0).then(|| tr!("ui.cam_op_skipped", count = &picked.skipped.to_string()));
+    let list = match form.pick_into {
+        PickInto::Boundary => &mut form.boundary_faces,
+        PickInto::Group(i) => match form.groups.get_mut(i) {
+            Some(g) => &mut g.faces,
+            None => return,
+        },
+        _ => &mut form.geometry,
+    };
     if want == Geometry::Surface {
-        form.geometry = picked.refs;
-    } else if picked.refs.iter().all(|r| form.geometry.contains(r)) {
-        form.geometry.retain(|g| !picked.refs.contains(g));
+        *list = picked.refs;
+    } else if picked.refs.iter().all(|r| list.contains(r)) {
+        list.retain(|g| !picked.refs.contains(g));
     } else {
         for r in picked.refs {
-            if !form.geometry.contains(&r) {
-                form.geometry.push(r);
+            if !list.contains(&r) {
+                list.push(r);
             }
         }
     }
-    measure(app, form);
+    if into_geometry {
+        measure(app, form);
+    }
 }
 
 /// Fill the heights from the exact geometry (`cam.geometry.measure`). Where that command is not
@@ -1370,6 +1577,8 @@ enum Press {
     PickInto(PickInto),
     Tool(String),
     Strategy(StrategyChoice),
+    AddGroup,
+    RemoveGroup(usize),
 }
 
 /// One row with its hover explanation on the label.
@@ -1473,11 +1682,15 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
+            Geometry::Surfaces if form.geometry.is_empty() => tr!("ui.cam_op_all_faces").to_string(),
+            Geometry::Surfaces => tr!("ui.cam_op_faces_picked", count = &count),
             _ => tr!("ui.cam_op_holes_picked", count = &count),
         };
         tip(ui, tr!("ui.cam_op_tip_geometry"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
-        let how = if form.pick_into != PickInto::Geometry {
+        let how = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge) {
             tr!("ui.cam_op_pick_geometry_back")
+        } else if form.pick_into != PickInto::Geometry {
+            tr!("ui.cam_op_pick_elsewhere")
         } else if geometry == Geometry::Edges {
             tr!("ui.cam_op_pick_edges_how")
         } else {
@@ -1533,6 +1746,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
         StrategyChoice::ThreadMill => draw_thread(app, ui, form),
+        StrategyChoice::Parallel => {
+            tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle));
+        }
+        StrategyChoice::SteepShallow => {
+            tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")));
+        }
         _ => {}
     }
 
@@ -1545,10 +1764,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     if form.strategy.has_passes() {
         tip(ui, tr!("ui.cam_op_tip_top"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top));
         tip(ui, tr!("ui.cam_op_tip_bottom"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
-        tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
+        if form.strategy != StrategyChoice::Parallel {
+            tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
+        }
         match form.strategy {
             StrategyChoice::Slot => {}
-            StrategyChoice::Adaptive => {
+            StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
                 tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_optimal_load"), &mut form.optimal_load));
             }
             _ => {
@@ -1581,6 +1802,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         if form.strategy == StrategyChoice::ThreadMill {
             draw_thread_more(ui, form);
+        }
+        if form.strategy.is_3d() {
+            let more = draw_3d_more(ui, form);
+            if !matches!(more, Press::None) {
+                press = more;
+            }
         }
         if form.strategy == StrategyChoice::Engrave {
             tip(ui, tr!("ui.cam_op_tip_engrave_clearance"), |ui| {
@@ -1667,6 +1894,81 @@ fn draw_thread(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
             tip(ui, tr!("ui.cam_op_tip_pitch"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_pitch"), &mut form.pitch));
         }
     }
+}
+
+/// A 3D operation's rarely changed rows: the tolerance, the finishing direction, where the tool
+/// may go (the boundary) and the faces it treats its own way (surface groups), each group's faces
+/// picked in the view like the operation's.
+fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
+    let mut press = Press::None;
+    tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance));
+    if form.strategy != StrategyChoice::Adaptive3d {
+        let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional"), tr!("ui.cam_op_direction_both")];
+        tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
+        });
+    }
+    let mut boundaries = vec![tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces")];
+    if form.boundary_region.is_some() {
+        boundaries.push(tr!("ui.cam_op_boundary_region"));
+    }
+    let before = form.boundary;
+    tip(ui, tr!("ui.cam_op_tip_boundary"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_boundary"), "cam_op_boundary", &mut form.boundary, &boundaries)
+    });
+    if form.boundary != before && form.pick_into == PickInto::Boundary {
+        press = Press::PickInto(PickInto::Geometry);
+    }
+    if form.boundary == 1 {
+        let count = form.boundary_faces.len().to_string();
+        ui_kit::value_row(ui, "", &tr!("ui.cam_op_faces_picked", count = &count));
+        if form.pick_into == PickInto::Boundary {
+            ui_kit::status_line(ui, tr!("ui.cam_op_picking_boundary"), ui_kit::StatusTone::Dim);
+            if ui_kit::action_row(ui, "cam_op_boundary_done", tr!("ui.cam_op_pick_done")) {
+                press = Press::PickInto(PickInto::Geometry);
+            }
+        } else if ui_kit::action_row(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces")) {
+            press = Press::PickInto(PickInto::Boundary);
+        }
+    }
+
+    let roles = [tr!("ui.cam_op_group_avoid"), tr!("ui.cam_op_group_cut"), tr!("ui.cam_op_group_ride")];
+    for (i, g) in form.groups.iter_mut().enumerate() {
+        let number = (i + 1).to_string();
+        let title = tr!("ui.cam_op_group", group = &number, count = &g.faces.len().to_string());
+        if ui_kit::row(ui, &title, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_group_remove"))).clicked() {
+            press = Press::RemoveGroup(i);
+        }
+        tip(ui, tr!("ui.cam_op_tip_group_role"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_group_role"), &format!("cam_op_group_role_{i}"), &mut g.role, &roles)
+        });
+        match ROLES.get(g.role).copied() {
+            Some("cut") => {
+                tip(ui, tr!("ui.cam_op_tip_group_stock"), |ui| {
+                    ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut g.first);
+                    ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut g.second);
+                });
+            }
+            Some("ride") => {
+                tip(ui, tr!("ui.cam_op_tip_group_offset"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_group_offset"), &mut g.first));
+            }
+            _ => {
+                tip(ui, tr!("ui.cam_op_tip_group_clearance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_group_clearance"), &mut g.first));
+            }
+        }
+        if form.pick_into == PickInto::Group(i) {
+            ui_kit::status_line(ui, tr!("ui.cam_op_picking_group"), ui_kit::StatusTone::Dim);
+            if ui_kit::action_row(ui, &format!("cam_op_group_done_{i}"), tr!("ui.cam_op_pick_done")) {
+                press = Press::PickInto(PickInto::Geometry);
+            }
+        } else if ui_kit::action_row(ui, &format!("cam_op_group_pick_{i}"), tr!("ui.cam_op_pick_faces")) {
+            press = Press::PickInto(PickInto::Group(i));
+        }
+    }
+    if tip(ui, tr!("ui.cam_op_tip_group_add"), |ui| ui_kit::action_row(ui, "cam_op_group_add", tr!("ui.cam_op_group_add"))) {
+        press = Press::AddGroup;
+    }
+    press
 }
 
 /// The thread mill's rarely changed rows, in the More fold. Empty boxes are left to the thread or

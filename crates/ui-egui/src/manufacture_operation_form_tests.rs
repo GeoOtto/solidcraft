@@ -219,14 +219,15 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         let pick = |sel: &[Sel], g| refs_from_selection(&at, sel, g).refs;
         (pick(std::slice::from_ref(&edge), Geometry::Edges), pick(&all, Geometry::Floors), pick(&all, Geometry::Holes))
     };
-    for choice in StrategyChoice::ALL {
+    for &choice in StrategyChoice::ALL {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         form.bottom = "15 mm".into();
         form.text = "OP 20".into();
+        form.slope = "50 deg".into();
         form.geometry = match choice.geometry() {
             Geometry::None => Vec::new(),
             Geometry::Edges => edges.clone(),
-            Geometry::Surface => Vec::new(),
+            Geometry::Surface | Geometry::Surfaces => Vec::new(),
             Geometry::Floors => floors.clone(),
             Geometry::Holes => holes.clone(),
         };
@@ -243,7 +244,24 @@ fn every_strategy_makes_an_operation_the_program_takes() {
     let strategies: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().map(|o| o["kind"]["strategy"].as_str().unwrap()).collect();
     assert_eq!(
         strategies,
-        ["face", "contour2d", "pocket2d", "adaptive2d", "drill", "drill", "drill", "drill", "drill", "thread_mill", "slot", "chamfer2d", "engrave"]
+        [
+            "face",
+            "contour2d",
+            "pocket2d",
+            "adaptive2d",
+            "drill",
+            "drill",
+            "drill",
+            "drill",
+            "drill",
+            "thread_mill",
+            "slot",
+            "chamfer2d",
+            "engrave",
+            "adaptive3d",
+            "parallel3d",
+            "steep_shallow3d"
+        ]
     );
     let cycles: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().filter_map(|o| o["kind"]["cycle"]["cycle"].as_str()).collect();
     assert_eq!(cycles, ["drill", "peck", "chip_break", "tap", "bore"]);
@@ -287,7 +305,7 @@ fn an_operation_with_no_form_keeps_its_strategy_and_a_tilted_one_its_plane() {
     let (mut app, setup) = job();
     let passes = json!({"top": 20.0, "bottom": 10.0, "stepdown": 1.0, "stepover": 4.0, "radial_stock_to_leave": 0.0,
                         "axial_stock_to_leave": 0.0, "clearance_height": 30.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 1.0});
-    let adaptive = json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": ["Part::F1:top"], "passes": passes, "optimal_load": 1.0});
+    let adaptive = json!({"kind": "three_axis", "strategy": "scallop3d", "faces": ["Part::F1:top"], "passes": passes});
     let tilted = json!({"kind": "positional", "origin": [0.0, 0.0, 20.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 1.0, 0.0],
                         "strategy": {"strategy": "face", "passes": passes}});
     let a =
@@ -629,4 +647,61 @@ fn a_thread_mill_takes_the_thread_named_on_the_print_or_a_typed_pitch() {
     assert_eq!((kind["hand"].as_str(), kind["radial_passes"].as_u64(), kind["spring_pass"].as_bool()), (Some("left"), Some(2), Some(true)));
     form.radial_passes = "two".into();
     assert!(form.command(&app.session.doc).is_err());
+}
+
+#[test]
+fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let at = wcs(&app, &st, &setup);
+    // Any face counts, at any slope: the hole's wall too.
+    let every = refs_from_selection(&at, &all, Geometry::Surfaces).refs;
+    assert_eq!(every.len(), all.len());
+    let top_face = refs_from_selection(&at, &[top(&app)], Geometry::Surfaces).refs;
+    let wall = refs_from_selection(&at, &all, Geometry::Holes).refs;
+
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive3d);
+    assert_eq!(form.tolerance, "0.1016 mm", "George's roughing tolerance");
+    assert!(form.geometry.is_empty());
+    // No faces picked is the whole part.
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["faces"], json!([]));
+    assert_eq!(params["kind"]["passes"]["stepover"], params["kind"]["optimal_load"], "each level cleared at the load");
+    assert_eq!(params["kind"]["boundary"]["boundary"], "stock");
+
+    // Bounded by the top face's outline, the hole wall kept off by 0.5 mm.
+    form.boundary = 1;
+    assert!(form.command(&app.session.doc).is_err(), "a face boundary needs faces");
+    form.boundary_faces = top_face.clone();
+    form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: "0.5 mm".into(), second: String::new() });
+    assert!(form.command(&app.session.doc).unwrap_err().contains('1'), "the empty group is named");
+    form.groups[0].faces = wall.clone();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let kind = &p["setups"][0]["operations"][0]["kind"];
+    assert_eq!(kind["strategy"], "adaptive3d");
+    assert_eq!(kind["boundary"], json!({"boundary": "faces", "faces": top_face}));
+    assert_eq!(kind["surfaces"], json!([{"faces": wall, "role": {"role": "avoid", "clearance": 0.5}}]));
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.strategy, back.boundary, back.boundary_faces.clone()), (StrategyChoice::Adaptive3d, 1, top_face.clone()));
+    assert_eq!(back.groups, form.groups);
+
+    // Switching to a finishing strategy takes the finishing tolerance; Steep and Shallow needs
+    // its slope typed.
+    let mut form = back;
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::SteepShallow);
+    assert_eq!(form.tolerance, "0.01016 mm");
+    assert!(form.command(&app.session.doc).is_err());
+    form.slope = "40 deg".into();
+    form.cut_direction = 2;
+    form.groups[0] = GroupForm { role: 1, faces: wall.clone(), first: "0.2 mm".into(), second: "0.1 mm".into() };
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert!((kind["slope"].as_f64().unwrap() - 40f64.to_radians()).abs() < 1e-12);
+    assert_eq!(kind["direction"], "both");
+    assert_eq!(kind["surfaces"][0]["role"], json!({"role": "cut", "radial_stock_to_leave": 0.2, "axial_stock_to_leave": 0.1}));
+    run(&mut app, "cam.operation.update", params);
 }
