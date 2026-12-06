@@ -2,7 +2,7 @@
 //! each cycle (G81, G83, G84, ...).
 
 use cad_values::Vec2;
-use solidcraft_cam_model::{DrillCycle, Move, MoveKind};
+use solidcraft_cam_model::{DrillCycle, Move, MoveKind, Tool};
 use solidcraft_math::prelude::*;
 
 use crate::ToolpathError;
@@ -14,6 +14,34 @@ pub struct Hole {
     pub at: Vec2,
     pub top: f64,
     pub depth: f64,
+}
+
+/// How much deeper than each hole the cycle goes (mm): the tool's point length
+/// `(diameter / 2) / tan(tip_angle / 2)` when `tip_through` (not for a tap, whose depth is the
+/// thread's), plus `break_through`.
+///
+/// # Errors
+/// A `break_through` that is negative or not finite, or `tip_through` with a tool that has no
+/// usable tip angle (`Parameter`, as a chamfer names it).
+pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, tool: &Tool) -> Result<f64, ToolpathError> {
+    if !(break_through.is_finite() && break_through >= 0.0) {
+        return Err(ToolpathError::Parameter { name: "break through", value: break_through });
+    }
+    let point = if tip_through && !matches!(cycle, DrillCycle::Tap { .. }) {
+        let Some(tip) = tool.tip_angle else {
+            return Err(ToolpathError::Parameter { name: "tool tip angle (none)", value: f64::NAN });
+        };
+        if !(tip.is_finite() && tip > 1e-3 && tip < std::f64::consts::PI) {
+            return Err(ToolpathError::Parameter { name: "tool tip angle", value: tip });
+        }
+        (tool.diameter / 2.0) / (tip / 2.0).tan()
+    } else {
+        0.0
+    };
+    if !point.is_finite() {
+        return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
+    }
+    Ok(point + break_through)
 }
 
 /// Clearance plane above the stock top when the operation names none (mm).

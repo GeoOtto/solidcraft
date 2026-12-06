@@ -1671,10 +1671,36 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
 }
 
 #[test]
-fn drilling_deeper_than_the_hole_is_refused_until_it_is_built() {
+fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
+    // A 10 mm 135° drill: its point is 5 / tan(67.5°) = 2.0711 long. A 5 mm deep hole with tip
+    // through and 0.5 break through is drilled 7.5711 deep; a tap ignores the tip (its depth is
+    // the thread's) but still takes the break through; a drill with no tip angle is refused.
     let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth: 5.0 }], ..Default::default() };
-    for (tip_through, break_through) in [(true, 0.0), (false, 0.5)] {
-        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, tip_through, break_through };
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
-    }
+    let mut t = tool();
+    t.kind = ToolKind::Drill;
+    t.diameter = 10.0;
+    t.tip_angle = Some(135f64.to_radians());
+    let depth = |cycle: DrillCycle, tip_through: bool, break_through: f64, t: &Tool| {
+        let s = Strategy::Drill { holes: vec![], cycle, tip_through, break_through };
+        let tp = generate(&K, &setup(), &op(s), t, &geo)?;
+        Ok::<f64, ToolpathError>(
+            tp.moves
+                .iter()
+                .find_map(|m| match m.kind {
+                    MoveKind::Cycle { depth, .. } => Some(depth),
+                    _ => None,
+                })
+                .unwrap(),
+        )
+    };
+    let point = 5.0 / 67.5f64.to_radians().tan();
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    assert!((depth(drill, false, 0.0, &t).unwrap() - 5.0).abs() < 1e-9);
+    assert!((depth(drill, true, 0.5, &t).unwrap() - (5.0 + point + 0.5)).abs() < 1e-9);
+    assert!((depth(DrillCycle::Peck { peck: 2.0 }, true, 0.0, &t).unwrap() - (5.0 + point)).abs() < 1e-9);
+    assert!((depth(DrillCycle::Tap { rigid: true }, true, 0.5, &t).unwrap() - 5.5).abs() < 1e-9);
+    t.tip_angle = None;
+    assert!(matches!(depth(drill, true, 0.0, &t), Err(ToolpathError::Parameter { .. })));
+    assert!((depth(drill, false, 0.5, &t).unwrap() - 5.5).abs() < 1e-9);
+    assert!(matches!(depth(drill, false, -0.5, &t), Err(ToolpathError::Parameter { .. })));
 }
