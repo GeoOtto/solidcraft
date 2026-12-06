@@ -81,6 +81,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-sim", Class::Layer(1)),
     // CAM: hand edits of a generated toolpath (trim, delete, split, reverse, reorder, links) on cam-model alone
     ("cam-edit", Class::Layer(1)),
+    // CAM: the design's bodies as exact cam-sim obstacles, through the kernel adapter
+    ("cam-part", Class::Layer(1)),
     // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
     ("cam-sheet", Class::Layer(1)),
     // CAM: fixture library files and placing workholding around a setup's stock, on cam-model and math
@@ -202,6 +204,9 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["kernel", "feature-shaft-spline"],
     // cam-toolpath reaches the kernel through kernel-api; it runs its tests on the adapter (a dev-dependency)
     &["kernel", "cam-toolpath"],
+    // the part check measures the design's bodies through the kernel adapter
+    &["kernel", "cam-part"],
+    &["cam-sim", "cam-part"],
     // cam-surface reads bodies' records through kernel-api; its tests build them with the adapter (a dev-dependency)
     &["kernel", "cam-surface"],
     &["kernel", "feature-sheet-metal"],
