@@ -292,3 +292,44 @@ fn a_drilled_hole_short_of_the_bottom_is_bored_from_solid() {
         assert!((rings(&moves)[0].0 - 4.0).abs() < 1e-9);
     }
 }
+
+#[test]
+fn a_pilot_smaller_than_the_tool_never_puts_a_ring_past_the_wall() {
+    // A 10 mm mill in a 12 mm hole over a 2 mm pilot: the pilot (radius 1) is inside the tool's
+    // own radius, so it is bored as from solid: one ring at the wall (edge 6, orbit 1, since
+    // 1.5 r = 7.5 is past it), named as a full-width cut. Before, finishing passes split 1 to 6
+    // into rings with edges under r, whose orbits went negative and cut past the wall.
+    // Every move, for pilots under and over the tool, finishing passes 1 to 3 and a small
+    // stepover, keeps the tool's edge within the wall less the stock: dist + r <= wall - stock.
+    for (hole_d, pilot) in [(12.0, 2.0), (12.0, 9.0), (30.0, 2.0), (30.0, 10.0), (30.0, 10.2), (30.0, 12.0)] {
+        for finishing_passes in [1, 2, 3] {
+            for (stepover, stock) in [(4.0, 0.0), (0.5, 0.0), (4.0, 0.3)] {
+                let mut p = passes();
+                (p.stepover, p.radial_stock_to_leave) = (stepover, stock);
+                let s = BoreSpec { finishing_passes, ..spec(true) };
+                let (moves, findings) = run(&[hole(hole_d, Some(pilot))], &s, &p, &mill(10.0));
+                let wall = hole_d / 2.0 - stock;
+                assert!(!rings(&moves).is_empty(), "{hole_d} {pilot}");
+                for m in &moves {
+                    assert!(dist(m.to) + 5.0 <= wall + 1e-9, "{hole_d} {pilot} {finishing_passes} {stepover}: {m:?}");
+                    if let MoveKind::Arc { center, .. } = m.kind {
+                        let rho = ((m.to[0] - center[0]).powi(2) + (m.to[1] - center[1]).powi(2)).sqrt();
+                        assert!(dist(center) + rho + 5.0 <= wall + 1e-9, "{m:?}");
+                    }
+                }
+                for (radius, ..) in rings(&moves) {
+                    assert!(radius > 0.0, "{hole_d} {pilot}: an orbit of {radius}");
+                }
+                // A pilot under the tool's radius plus MIN_ORBIT leaves a full-width first ring.
+                if pilot / 2.0 < 5.0 + 0.01 {
+                    assert!(
+                        findings.iter().any(
+                            |f| matches!(f.kind, FindingKind::EngagementOverLimit { angle, .. } if (angle - std::f64::consts::PI).abs() < 1e-12)
+                        ),
+                        "{hole_d} {pilot}: {findings:?}"
+                    );
+                }
+            }
+        }
+    }
+}

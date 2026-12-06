@@ -167,19 +167,25 @@ pub fn bore(
             findings.push(Finding { at: [hole.at.x, hole.at.y, top - tool.body_length], kind: FindingKind::Unreached });
             continue;
         }
+        // Inside, the hole that is there now, used only when it reaches the bottom (above it the
+        // centre is still metal) and is wide enough that every ring's edge stays at least
+        // `r + MIN_ORBIT` out: a ring inside that would have no orbit and cut past the wall.
+        let pilot = hole
+            .start_diameter
+            .map(|s| s / 2.0)
+            .filter(|s| hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9) && s.is_finite() && *s >= r + MIN_ORBIT);
         let edges = if spec.internal {
             let end = wall - stock;
             if end - r < MIN_ORBIT {
                 findings.push(Finding { at: at3, kind: FindingKind::TooNarrow { needs: 2.0 * (r + stock + MIN_ORBIT) } });
                 continue;
             }
-            // A drilled hole that stops above the bottom leaves metal at the centre below it.
-            let reaches = hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9);
-            match hole.start_diameter.map(|s| s / 2.0).filter(|s| reaches && s.is_finite() && *s > 0.0) {
-                // Already open past the tool's centre: rings from the hole that is there.
+            match pilot {
+                // Open wide enough to orbit in: rings from the hole that is there.
                 Some(open) if open < end => ring_edges(open, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?,
                 Some(_) => vec![end],
-                // From solid: the first ring at half the tool's radius also cuts the centre.
+                // From solid (or a pilot too small to orbit in, which the first ring swallows):
+                // the first ring at half the tool's radius also cuts the centre.
                 None => {
                     let first = 1.5 * r;
                     if first >= end {
@@ -205,9 +211,7 @@ pub fn bore(
         // What is open before the first ring: the drilled hole (inside), the stock's outline
         // (outside), or nothing (from solid: the first ring is a full-width cut).
         let mut open = if spec.internal {
-            hole.start_diameter
-                .map(|s| s / 2.0)
-                .filter(|s| hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9) && s.is_finite() && *s > 0.0 && *s < wall - stock)
+            pilot.filter(|s| *s < wall - stock)
         } else {
             Some(hole.start_diameter.map_or(wall + stock, |s| (s / 2.0).max(wall + stock)))
         };
