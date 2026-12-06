@@ -3,13 +3,20 @@
 //! Kept in one file of its own, with one-line checks at each place they act, so that merging
 //! upstream SolidCraft changes keeps working: upstream never touches this file, and each check
 //! sits beside code that rarely moves.
+//!
+//! Every switch follows one cargo feature, `shop-build`, which the shop's PC build turns on
+//! (`cargo build -p solidcraft --features shop-build`). Without it, as in upstream's own tests
+//! (unit, integration and UI scenarios alike), the program is plain SolidCraft.
+
+/// Whether this is the shop's own build.
+pub const SHOP_BUILD: bool = cfg!(feature = "shop-build");
 
 /// Whether the Render workspace can be opened. The shop never uses it (George, 2026-12-06), so our
 /// builds leave it out of the workspace switcher and the view "+" menu, and refuse to open it from
 /// commands. Its code and commands stay in place; set this to `true` to bring it back.
 ///
-/// Tests keep it on so upstream's Render tests still run against the real workspace.
-pub(crate) const RENDER_WORKSPACE: bool = cfg!(test);
+/// Off only in the shop's build, so upstream's Render tests still run against the real workspace.
+pub(crate) const RENDER_WORKSPACE: bool = !SHOP_BUILD;
 
 /// The message shown when something asks for the Render workspace while it is turned off.
 pub(crate) const RENDER_OFF: &str = "The Render workspace is turned off in this build";
@@ -22,11 +29,11 @@ pub(crate) const RENDER_OFF: &str = "The Render workspace is turned off in this 
 ///
 /// SolidCraft's brand licence (LICENSE-BRAND) needs the maintainers' written permission to hand a
 /// modified build to anyone under the SolidCraft name or logo, which is why the shop's copy carries
-/// its own name. Tests keep the upstream name so upstream's tests still pass unchanged.
-pub const APP_NAME: &str = if cfg!(test) { "SolidCraft" } else { "Millmold" };
+/// its own name. Without `shop-build` the name is SolidCraft's, so upstream's tests pass unchanged.
+pub const APP_NAME: &str = if SHOP_BUILD { "Millmold" } else { "SolidCraft" };
 
 /// Whether this build shows a name other than SolidCraft's.
-pub const RENAMED: bool = !cfg!(test);
+pub const RENAMED: bool = SHOP_BUILD;
 
 /// Said in the About box under the name, so where the program comes from stays clear. Referring to
 /// SolidCraft by name is allowed by its brand licence (section 2c); nothing here suggests the
@@ -48,19 +55,21 @@ pub(crate) fn hides(id: &str) -> bool {
 mod tests {
     #[test]
     fn hides_only_the_render_entries_when_off() {
-        // RENDER_WORKSPACE is on under test, so nothing is hidden here; the names below are the
-        // ids the switcher and the "+" menu use, checked so a rename upstream is noticed.
-        assert!(!super::hides("ui.workspace.render"));
+        // The names below are the ids the switcher and the "+" menu use, checked so a rename
+        // upstream is noticed.
+        assert_eq!(super::hides("ui.workspace.render"), super::SHOP_BUILD);
         let ws = crate::context_menu::act("ui.workspace.render", "Render", "ws_render");
         assert_eq!(ws.id, "ui.workspace.render");
         assert!(crate::design_view_ui::plus_menu(false).iter().any(|item| item.id == "plus.render"));
     }
 
     #[test]
-    fn tests_see_the_upstream_name() {
-        // Upstream's tests look for "SolidCraft" in titles and menus; the rename is for real builds.
-        assert_eq!(super::APP_NAME, "SolidCraft");
-        assert!(!super::RENAMED);
-        assert_eq!(super::about_label(), "About SolidCraft");
+    fn the_name_follows_the_shop_build() {
+        // Upstream's tests look for "SolidCraft" in titles and menus; only the shop's build renames.
+        if super::SHOP_BUILD {
+            assert_eq!((super::APP_NAME, super::about_label().as_str()), ("Millmold", "About Millmold"));
+        } else {
+            assert_eq!((super::APP_NAME, super::about_label().as_str()), ("SolidCraft", "About SolidCraft"));
+        }
     }
 }
