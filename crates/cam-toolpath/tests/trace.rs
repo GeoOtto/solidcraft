@@ -35,6 +35,7 @@ fn tool(diameter: f64, tip_angle: Option<f64>) -> Tool {
         thread_teeth: None,
         tip_diameter: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
