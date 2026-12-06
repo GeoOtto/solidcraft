@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, Stock, StockRule, Vec3, WorkOffset};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, SetupFinding, Stock, StockRule, Vec3, WorkOffset};
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -216,9 +216,10 @@ fn list(_s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// What template `t` fills a new setup with: its `cam.setup.create` parameters, the same as a
-/// setup's JSON, and what it named that is not there.
-fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>) {
+/// setup's JSON, what it named that is not there (as text), and the ids of the fixtures left out.
+fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, Vec<String>) {
     let mut findings = Vec::new();
+    let mut missing = Vec::new();
     let mut params = Map::new();
     let machine = match &t.machine {
         Some(m) if s.doc.manufacture.machines.iter().any(|x| &x.id == m) => Some(m.clone()),
@@ -253,12 +254,14 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         let Some(def) = library.iter().find(|d| d.id == w.fixture) else {
             let why = library_note.as_deref().map_or(String::new(), |n| format!(" ({n})"));
             findings.push(format!("fixture {:?} is not in the fixture library{why}: the setup is made without it", w.fixture));
+            missing.push(w.fixture.clone());
             continue;
         };
         if let Some(on) = &w.config.on
             && !uses.iter().any(|u| u.def.id == on.fixture)
         {
             findings.push(format!("fixture {:?} stands on {:?}, which is not there: the setup is made without it", w.fixture, on.fixture));
+            missing.push(w.fixture.clone());
             continue;
         }
         uses.push(FixtureUse { def: def.clone(), config: w.config.clone(), at: w.at });
@@ -273,7 +276,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "wcs": Value::Object(wcs),
         "workholding": uses,
     });
-    (params, preview, findings)
+    (params, preview, findings, missing)
 }
 
 /// A template's stock as the `cam.setup.create` parameter that makes it on a new part: sized
@@ -331,7 +334,7 @@ fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.template_params";
     let r: SetupTemplateParams = crate::schema::read(CMD, p)?;
     let t = find(CMD, &r.folder, &r.template)?;
-    let (params, preview, findings) = fill_of(s, &r.folder, &t);
+    let (params, preview, findings, _) = fill_of(s, &r.folder, &t);
     Ok(json!({ "params": params, "preview": preview, "findings": findings }))
 }
 
@@ -339,7 +342,7 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.from_template";
     let r: SetupFromTemplateParams = crate::schema::read(CMD, p)?;
     let t = find(CMD, &r.folder, &r.template)?;
-    let (mut params, _, mut findings) = fill_of(s, &r.folder, &t);
+    let (mut params, _, mut findings, missing) = fill_of(s, &r.folder, &t);
     match r.setup {
         None | Some(Value::Null) => {}
         Some(Value::Object(over)) => {
@@ -378,6 +381,19 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Err(e) => return Err(e),
     };
+    // The fixtures the library lacked stay on the setup, so its sheet and simulation say so until
+    // they are added and the setup is placed again.
+    if let Some(id) = made["setup"].as_str()
+        && let Some(setup) = super::manufacture::manufacture(s).setups.iter_mut().find(|x| x.id == id)
+    {
+        for fixture in missing {
+            let f = SetupFinding::FixtureMissing { fixture };
+            if !setup.findings.contains(&f) {
+                setup.findings.push(f);
+            }
+        }
+        setup.clear_settled_findings();
+    }
     Ok(json!({ "setup": made["setup"], "findings": findings }))
 }
 

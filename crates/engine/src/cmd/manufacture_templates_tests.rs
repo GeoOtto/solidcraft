@@ -164,6 +164,12 @@ fn a_missing_fixture_or_machine_is_a_finding_and_the_setup_is_still_made() {
     assert_eq!(s.doc.manufacture.setups.len(), 1);
     assert!(only_setup(&s).workholding.is_empty());
     assert_eq!(only_setup(&s).machine, None);
+    // Both fixtures left out stay on the setup, for its sheet and simulation.
+    use solidcraft_doc::manufacture::model::SetupFinding;
+    assert_eq!(
+        only_setup(&s).findings,
+        vec![SetupFinding::FixtureMissing { fixture: "riser-4816".into() }, SetupFinding::FixtureMissing { fixture: "vise".into() }]
+    );
 }
 
 #[test]

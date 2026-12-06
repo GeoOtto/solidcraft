@@ -87,7 +87,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("→ program: {model_version, tools, machines, setups} in the CAM model's form"),
 ];
 
-fn manufacture(s: &mut Session) -> &mut Manufacture {
+pub(super) fn manufacture(s: &mut Session) -> &mut Manufacture {
     Arc::make_mut(&mut s.doc_mut().manufacture)
 }
 
