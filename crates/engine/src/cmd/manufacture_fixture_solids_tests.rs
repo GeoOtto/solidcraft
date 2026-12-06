@@ -209,3 +209,34 @@ fn a_dovetail_blank_keeps_only_the_tenon_below_its_top() {
     assert!((box_stock_solid(&plain).unwrap().unwrap().volume_at(0.0).unwrap() - 6.0).abs() < 1e-9);
     assert!(box_stock_solid(&Stock::Body { body: "Part".into() }).unwrap().is_none());
 }
+
+#[test]
+fn a_fixture_with_no_body_placed_is_unchecked_never_absent() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut bare = vise(&hash);
+    bare.parts.clear();
+    let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    let s = fixture_solids(&setup(stock, bare, plain()), Some(dir.path()), None).unwrap();
+    assert!(s.solids.is_empty());
+    let [Unchecked { fixture, reason }] = s.unchecked.as_slice() else { panic!("{:?}", s.unchecked) };
+    assert_eq!(fixture, "vise");
+    assert!(reason.contains("placed"), "{reason}");
+}
+
+#[test]
+fn a_round_stock_is_held_by_its_outline_and_a_box_less_one_is_not_passed() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    // A tube 50 across, z -30 to 0: the jaws grip all 40 mm of it, so the zone is its outline's
+    // box up to its top.
+    let tube = Stock::Tube { center: [30.0, 25.0, 0.0], outer_radius: 25.0, inner_radius: 10.0, z_min: -30.0, z_max: 0.0 };
+    let zones = held_zones(&setup(tube, vise(&hash), plain()), None).unwrap();
+    assert_eq!(zones, vec![("vise".to_owned(), ([5.0, 0.0, -30.0], [55.0, 50.0, 0.0]))]);
+    // A body stock with no box given: the check can't be made, and says so.
+    let body = Stock::Body { body: "Part".into() };
+    let why = held_zones(&setup(body.clone(), vise(&hash), plain()), None).unwrap_err();
+    assert!(why.contains("box"), "{why}");
+    let part = vec![("Part".to_owned(), box_stock_solid(&Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None }).unwrap().unwrap())];
+    assert!(part_in_workholding(&setup(body, vise(&hash), plain()), &part, None).is_err());
+}

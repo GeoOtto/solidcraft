@@ -135,6 +135,8 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
         }
         match why {
             Some(reason) => skip(reason),
+            // Nothing of it placed is never "checked and clear".
+            None if mine.is_empty() => skip("none of its model's bodies were placed".into()),
             None => out.solids.extend(mine),
         }
     }
@@ -171,14 +173,12 @@ pub fn fixture_obstacles(solids: &FixtureSolids) -> Result<Vec<(String, Box<dyn 
 /// dovetail stock, the whole box up to the tenon's top.
 pub fn held_zones(setup: &Setup, stock_box: Option<StockBox>) -> Result<Vec<(String, StockBox)>, String> {
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
-    let b = match (&setup.stock, stock_box) {
-        (Stock::Box { min, max, .. }, _) => (*min, *max),
-        (_, Some(b)) => b,
-        (Stock::Cylinder { center, radius, z_min, z_max }, None) => {
-            ([center[0] - radius, center[1] - radius, *z_min], [center[0] + radius, center[1] + radius, *z_max])
-        }
-        _ => return Ok(Vec::new()),
-    };
+    // Nothing grips: nothing is held. Else the stock's box, which a body or an earlier setup's
+    // result has only when given: without it the check is not made, never passed.
+    if placed.fixtures.iter().all(|f| f.grip.is_none()) {
+        return Ok(Vec::new());
+    }
+    let b = solidcraft_cam_fixture::stock_bounds(&setup.stock, stock_box).map_err(|e| e.to_string())?;
     let mut zones = Vec::new();
     for (u, f) in setup.workholding.iter().zip(&placed.fixtures) {
         let Some(grip) = f.grip else { continue };
