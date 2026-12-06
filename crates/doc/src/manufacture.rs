@@ -490,7 +490,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
                 return Err(format!("`c_positions` must hold 1 to {MAX_C_POSITIONS} angles"));
             }
             for c in c_positions.iter() {
-                finite("c_positions", *c)?;
+                rotary_angle("c_positions", *c)?;
             }
             direction("plane_x", plane_x)?;
             *plane_x = unit(*plane_x);
@@ -513,9 +513,13 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
 /// Indexed C positions of one 4th-axis operation at most.
 pub const MAX_C_POSITIONS: usize = 360;
 
-/// A fixed rotary angle in degrees: finite and within one turn either way.
+/// A rotary angle in radians: finite and within one turn either way (±2π).
 fn rotary_angle(name: &str, v: f64) -> Result<(), Refusal> {
-    if v.is_finite() && (-360.0..=360.0).contains(&v) { Ok(()) } else { Err(format!("`{name}` must be an angle between -360 and 360 degrees")) }
+    if v.is_finite() && v.abs() <= std::f64::consts::TAU {
+        Ok(())
+    } else {
+        Err(format!("`{name}` must be an angle in radians within one turn either way (±2π)"))
+    }
 }
 
 /// Hand edits on one operation at most.
@@ -884,6 +888,7 @@ mod tests {
     #[test]
     fn a_4th_axis_operation_is_checked() {
         use solidcraft_cam_model::{Compensation, Coolant, Passes};
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
         let face = || Strategy::Face {
             passes: Passes {
                 top: 0.0,
@@ -913,26 +918,40 @@ mod tests {
             suppressed: false,
             edits: vec![],
         };
+        // Angles are radians, like every angle in cam-model.
+        let q = FRAC_PI_2;
         let indexed = |b: f64, c: Vec<f64>, x: [f64; 3]| OperationKind::RotaryIndexed { b, c_positions: c, plane_x: x, strategy: face() };
-        let mut good = op(indexed(90.0, vec![0.0, 90.0, 180.0, 270.0], [2.0, 0.0, 0.0]));
+        let mut good = op(indexed(q, vec![0.0, q, 2.0 * q, 3.0 * q], [2.0, 0.0, 0.0]));
         check_operation(&mut good).unwrap();
         assert!(matches!(good.kind, OperationKind::RotaryIndexed { plane_x: [1.0, 0.0, 0.0], .. }), "plane_x made unit length");
-        let wrapped =
-            |face_id: &str, tolerance: f64| OperationKind::Wrapped { b: 45.0, face: face_id.into(), axis_point: [0.0; 3], flat: face(), tolerance };
+        // A whole turn either way is allowed; past it is refused.
+        assert!(check_operation(&mut op(indexed(-std::f64::consts::TAU, vec![std::f64::consts::TAU], [1.0, 0.0, 0.0]))).is_ok());
+        let wrapped = |face_id: &str, tolerance: f64| OperationKind::Wrapped {
+            b: FRAC_PI_4,
+            face: face_id.into(),
+            axis_point: [0.0; 3],
+            flat: face(),
+            tolerance,
+        };
         assert!(check_operation(&mut op(wrapped("Face7", 0.01))).is_ok());
         for bad in [
             indexed(f64::NAN, vec![0.0], [1.0, 0.0, 0.0]),
-            indexed(400.0, vec![0.0], [1.0, 0.0, 0.0]),
-            indexed(90.0, vec![], [1.0, 0.0, 0.0]),
-            indexed(90.0, vec![0.0; MAX_C_POSITIONS + 1], [1.0, 0.0, 0.0]),
-            indexed(90.0, vec![f64::INFINITY], [1.0, 0.0, 0.0]),
-            indexed(90.0, vec![0.0], [0.0; 3]),
+            // 90 typed as degrees is 90 radians: refused.
+            indexed(90.0, vec![0.0], [1.0, 0.0, 0.0]),
+            indexed(7.0, vec![0.0], [1.0, 0.0, 0.0]),
+            indexed(q, vec![], [1.0, 0.0, 0.0]),
+            indexed(q, vec![0.0; MAX_C_POSITIONS + 1], [1.0, 0.0, 0.0]),
+            indexed(q, vec![f64::INFINITY], [1.0, 0.0, 0.0]),
+            indexed(q, vec![0.0, 180.0], [1.0, 0.0, 0.0]),
+            indexed(q, vec![0.0], [0.0; 3]),
             wrapped(" ", 0.01),
             wrapped("Face7", 0.0),
             wrapped("Face7", f64::NAN),
         ] {
             assert!(check_operation(&mut op(bad.clone())).is_err(), "{bad:?}");
         }
+        let err = check_operation(&mut op(indexed(90.0, vec![0.0], [1.0, 0.0, 0.0]))).unwrap_err();
+        assert!(err.contains("radians"), "{err}");
     }
 
     #[test]

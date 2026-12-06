@@ -51,6 +51,14 @@ fn contour() -> Toolpath {
 }
 
 #[test]
+fn a_toolpath_with_a_locked_rotary_is_refused_until_the_post_honours_it() {
+    let mut tp = contour();
+    tp.rotary_lock = Some(RotaryLock { address: 'B', angle: 0.5 });
+    let why = refused(&vcez(), 54, &[tp], PostOptions::default());
+    assert!(why.contains("rotary B locked"), "{why}");
+}
+
+#[test]
 fn a_contour_posts_a_whole_three_axis_mazak_program() {
     // Quarter arc from (3, 2) to (4, 3) about (3, 3), counter-clockwise: I = 3 - 3, J = 3 - 2.
     let text = run(&mill(), &[contour()]);
