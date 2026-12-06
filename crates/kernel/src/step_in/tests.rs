@@ -10421,3 +10421,23 @@ fn a_file_of_curves_alone_is_an_import_of_curves() {
     assert!(imp.bodies.is_empty());
     assert_eq!(imp.curves.len(), 2, "{:?}", imp.warnings);
 }
+
+#[test]
+fn an_imported_curve_draws_within_its_chord_tolerance() {
+    let imp = step_import(&cube_with_scribe_lines(true)).unwrap();
+    let [line, arc] = imp.curves.as_slice() else { panic!("{:?}", imp.warnings) };
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+    let drawn = line.points(0.01);
+    assert!(drawn.len() == 2 && near(drawn[0], line.ends[0]) && near(drawn[1], line.ends[1]), "{drawn:?}");
+    let drawn = arc.points(0.01);
+    assert!(near(drawn[0], arc.ends[0]) && near(drawn[drawn.len() - 1], arc.ends[1]), "{drawn:?}");
+    // Every point is on the circle, and no chord sags more than asked: sag = r (1 - cos(half angle)).
+    let (centre, r) = ([12.7, 12.7, 27.94], 6.35);
+    let dist = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt();
+    for pair in drawn.windows(2) {
+        assert!((dist(pair[0], centre) - r).abs() < 1e-9 && (dist(pair[1], centre) - r).abs() < 1e-9);
+        let half = (0.5 * dist(pair[0], pair[1]) / r).asin();
+        assert!(r * (1.0 - half.cos()) <= 0.01 + 1e-12, "{pair:?}");
+    }
+    assert!(near(arc.point(arc.span()[0]).unwrap(), arc.ends[0]));
+}

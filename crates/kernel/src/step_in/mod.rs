@@ -8,6 +8,7 @@
 //! warning rather than a failure wherever the rest of the file is still usable.
 
 mod checks;
+mod curves;
 pub mod p21;
 mod parallel;
 pub mod records;
