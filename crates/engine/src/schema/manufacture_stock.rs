@@ -36,9 +36,11 @@ pub struct StockToBody {
     /// How much the stock was grown all round before it was made a solid, mm, so the body is
     /// never smaller than the real stock.
     pub grown_by: f64,
-    /// How far the fitted faces may lie from the grown stock, mm. The body is at most about
-    /// `grown_by + fit + cell` bigger than the real stock on its walls.
+    /// How far the fitted faces may lie from the grown stock, mm.
     pub fit: f64,
+    /// The most the body stands outside the real stock, mm: the growth, the fit and half a
+    /// cell's diagonal (walls are sampled at the cells' centres).
+    pub oversize: f64,
     /// Triangles in the mesh that was converted.
     pub triangles: usize,
     /// Faces of the body.

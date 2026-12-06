@@ -45,7 +45,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Stock to Solid Bo
     .contract(&CONTRACT)
     .output(output_schema_for::<StockToBody>)
     .params(
-        "setup: id; operation?: id (the stock after it; else after the whole setup); cell?: mm (0.05, at least 0.01); name? → body, feature, cell, grown_by, fit, triangles, faces, volume (mm³), stored (native | step). The material left as a solid body in design coordinates, never smaller than the real stock and at most grown_by + fit bigger. A snapshot: it does not follow later edits. One undo step",
+        "setup: id; operation?: id (the stock after it; else after the whole setup); cell?: mm (0.05, at least 0.01); name? → body, feature, cell, grown_by, fit, oversize (the most it stands outside the real stock, mm), triangles, faces, volume (mm³), stored (native | step). The material left as a solid body in design coordinates, never smaller than the real stock. A snapshot: it does not follow later edits. One undo step",
     )];
 
 /// What a run up to the asked stock needs: each setup's toolpaths with their tools.
@@ -283,7 +283,19 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
     if s.model.state().body(&name).is_none() {
         return Err(bad(CMD, "the stock's body did not come in"));
     }
-    let reply = StockToBody { body: name.clone(), feature, name, cell, grown_by: grow, fit, triangles, faces, volume, stored: stored.into() };
+    let reply = StockToBody {
+        body: name.clone(),
+        feature,
+        name,
+        cell,
+        grown_by: grow,
+        fit,
+        oversize: grow + fit + std::f64::consts::SQRT_2 * cell / 2.0,
+        triangles,
+        faces,
+        volume,
+        stored: stored.into(),
+    };
     serde_json::to_value(reply).map_err(|e| bad(CMD, e.to_string()))
 }
 

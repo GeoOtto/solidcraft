@@ -84,8 +84,10 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     // Never smaller than the real stock.
     let missed: Vec<_> = on_the_real_stock().into_iter().filter(|p| !inside(&solid, *p)).collect();
     assert!(missed.is_empty(), "{} real-stock points outside the body, first {:?}", missed.len(), missed.first());
-    // And at most the growth, the fit and a cell bigger: out past that is air.
-    let slack = grow + fit + CELL + 0.01;
+    // And at most `oversize` bigger: out past that is air.
+    let oversize = r["oversize"].as_f64().unwrap();
+    assert!((oversize - (grow + fit + std::f64::consts::SQRT_2 * CELL / 2.0)).abs() < 1e-12, "{r}");
+    let slack = oversize + 0.01;
     for p in
         [[20.0, 20.0, 15.0 + slack], [10.0 + slack, 20.0, 18.0], [30.0 - slack, 20.0, 18.0], [-2.0 - slack, 20.0, 10.0], [30.0, 20.0, 21.0 + slack]]
     {
@@ -132,7 +134,7 @@ fn the_body_comes_back_from_step_at_its_size_in_an_inch_design() {
         assert!((rlo[k] - lo[k]).abs() < 1e-6 && (rhi[k] - hi[k]).abs() < 1e-6, "{rlo:?} {rhi:?} vs {lo:?} {hi:?}");
     }
     // The stock is 64 mm (2.52 in) long, not 64 inches or 1/25.4 of it.
-    assert!((rhi[0] - rlo[0] - 64.0).abs() < 2.0 * (r["grown_by"].as_f64().unwrap() + r["fit"].as_f64().unwrap() + CELL), "{rlo:?} {rhi:?}");
+    assert!((rhi[0] - rlo[0] - 64.0).abs() <= 2.0 * r["oversize"].as_f64().unwrap(), "{rlo:?} {rhi:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -152,7 +154,7 @@ fn a_sawn_stock_on_a_flipped_setup_lands_where_the_design_has_it() {
     let r = run(&mut s, "cam.stock.to_body", json!({"setup": two, "cell": CELL}));
     let name = r["body"].as_str().unwrap().to_string();
     assert_eq!(name, "Stock after OP20");
-    let slack = r["grown_by"].as_f64().unwrap() + r["fit"].as_f64().unwrap() + CELL + 0.01;
+    let slack = r["oversize"].as_f64().unwrap() + 0.01;
     let (solid, lo, hi) = body(&s, &name);
     let (want_lo, want_hi) = ([-2.0, -2.0, 0.0], [62.0, 20.0, 21.0]);
     for k in 0..3 {
