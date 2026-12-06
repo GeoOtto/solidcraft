@@ -272,8 +272,9 @@ pub fn generate_until<K: Regions>(
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }
         | Strategy::Pencil3d { .. }
-        | Strategy::Contour3d { .. } => {
-            return Err(ToolpathError::Unsupported("3D strategies"));
+        | Strategy::Contour3d { .. }
+        | Strategy::SteepShallow3d { .. } => {
+            return Err(ToolpathError::Unsupported("3D strategies here (cam-surface makes them)"));
         }
     };
     Ok(Toolpath {
