@@ -244,6 +244,7 @@ fn operation(kind: OperationKind) -> Operation {
         kind,
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 

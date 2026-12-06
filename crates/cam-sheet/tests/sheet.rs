@@ -57,6 +57,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
@@ -324,6 +325,8 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: ops,
+        material: None,
+        material_text: None,
     }
 }
 
@@ -346,6 +349,7 @@ fn machine() -> Machine {
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
