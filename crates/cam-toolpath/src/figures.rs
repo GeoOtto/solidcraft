@@ -183,6 +183,9 @@ pub fn figures(t: &Toolpath) -> Figures {
 pub struct Polyline {
     /// At rapid (drawn dashed) rather than at feed.
     pub rapid: bool,
+    /// The feed of its moves (mm/min); 0 for a rapid. A change of feed starts a new polyline,
+    /// so a drawing can colour each by its feed.
+    pub feed: f64,
     pub points: Vec<P>,
 }
 
@@ -197,14 +200,17 @@ const MAX_ARC_PIECES: usize = 256;
 pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
     let mut out: Vec<Polyline> = Vec::new();
     let mut drawn = 0usize;
-    let mut push = |out: &mut Vec<Polyline>, rapid: bool, pts: Vec<P>| {
+    let mut push = |out: &mut Vec<Polyline>, rapid: bool, feed: f64, pts: Vec<P>| {
+        let feed = if rapid || !feed.is_finite() { 0.0 } else { feed.max(0.0) };
         if drawn >= max_points || pts.len() < 2 {
             return;
         }
         drawn += pts.len();
         match out.last_mut() {
-            Some(last) if last.rapid == rapid && last.points.last() == pts.first() => last.points.extend(pts.into_iter().skip(1)),
-            _ => out.push(Polyline { rapid, points: pts }),
+            Some(last) if last.rapid == rapid && last.feed == feed && last.points.last() == pts.first() => {
+                last.points.extend(pts.into_iter().skip(1))
+            }
+            _ => out.push(Polyline { rapid, feed, points: pts }),
         }
     };
     let mut at: Option<P> = None;
@@ -213,7 +219,7 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
             MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
             MoveKind::Rapid | MoveKind::Linear | MoveKind::ProbeMove => {
                 if let Some(p) = at {
-                    push(&mut out, matches!(m.kind, MoveKind::Rapid), vec![p, m.to]);
+                    push(&mut out, matches!(m.kind, MoveKind::Rapid), m.feed, vec![p, m.to]);
                 }
             }
             MoveKind::Arc { center, normal, ccw } => {
@@ -234,9 +240,9 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
                             if let Some(last) = pts.last_mut() {
                                 *last = m.to;
                             }
-                            push(&mut out, false, pts);
+                            push(&mut out, false, m.feed, pts);
                         }
-                        None => push(&mut out, false, vec![p, m.to]),
+                        None => push(&mut out, false, m.feed, vec![p, m.to]),
                     }
                 }
             }
@@ -244,9 +250,9 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
                 let axis = unit(m.axis).unwrap_or([0.0, 0.0, 1.0]);
                 let r_plane = [m.to[0], m.to[1], *retract];
                 if let Some(p) = at {
-                    push(&mut out, true, vec![p, r_plane]);
+                    push(&mut out, true, 0.0, vec![p, r_plane]);
                 }
-                push(&mut out, false, vec![r_plane, sub(m.to, scale(axis, *depth))]);
+                push(&mut out, false, m.feed, vec![r_plane, sub(m.to, scale(axis, *depth))]);
                 at = Some(r_plane);
                 continue;
             }

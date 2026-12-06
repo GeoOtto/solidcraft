@@ -102,3 +102,22 @@ fn a_probe_cycle_is_counted_and_drawn_as_its_expanded_path() {
     let drawn: Vec<[f64; 3]> = polylines(&t, 10_000).into_iter().filter(|p| !p.rapid).flat_map(|p| p.points).collect();
     assert!(drawn.iter().any(|p| (p[0] - 7.16).abs() < 1e-9), "{drawn:?}");
 }
+
+#[test]
+fn a_change_of_feed_starts_a_new_drawn_line_and_rapids_have_none() {
+    let at = |kind, to, feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let t = toolpath(vec![
+        at(MoveKind::Rapid, [0.0, 0.0, 5.0], 0.0),
+        at(MoveKind::Linear, [0.0, 0.0, 0.0], 200.0),
+        at(MoveKind::Linear, [10.0, 0.0, 0.0], 800.0),
+        at(MoveKind::Linear, [20.0, 0.0, 0.0], 800.0),
+        at(MoveKind::Linear, [30.0, 0.0, 0.0], 400.0),
+    ]);
+    let drawn = polylines(&t, usize::MAX);
+    let feeds: Vec<(bool, f64, usize)> = drawn.iter().map(|p| (p.rapid, p.feed, p.points.len())).collect();
+    // The plunge at 200, the two moves at 800 as one line, the last at 400.
+    assert_eq!(feeds, vec![(false, 200.0, 2), (false, 800.0, 3), (false, 400.0, 2)]);
+    let first_rapid = toolpath(vec![at(MoveKind::Linear, [0.0; 3], 300.0), at(MoveKind::Rapid, [0.0, 0.0, 9.0], 300.0)]);
+    let drawn = polylines(&first_rapid, usize::MAX);
+    assert_eq!((drawn[0].rapid, drawn[0].feed), (true, 0.0), "a rapid draws with no feed whatever it carries");
+}

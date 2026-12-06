@@ -3,12 +3,17 @@
 //! the operation picked in the Manufacture window is drawn in the selection colour and the others
 //! dimmed. The engine gives the paths already placed in the design (`shown_toolpaths`): nothing
 //! here measures or decides geometry.
+//!
+//! With "Colour by feed" on, each move at feed is drawn in the theme's sequential analysis scale
+//! (`analysis.curvature`: dark blue to light yellow, its lightness rising the whole way, so it
+//! reads without hue too) from the slowest feed of the shown toolpaths to the fastest, with the
+//! key in the viewport's analysis legend corner. Rapids stay dashed.
 
 use egui::{Color32, Pos2, Stroke};
 
 use crate::SolveApp;
 use crate::viewport::Proj;
-use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, shown_toolpaths};
+use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, ShownToolpath, shown_toolpaths};
 use solidcraft_engine::doc::manufacture::model::FindingKind;
 use solidcraft_theme::Tokens;
 
@@ -46,6 +51,64 @@ pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
 
 pub(crate) fn shown(ctx: &egui::Context) -> bool {
     !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
+}
+
+/// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
+/// box, on that design's window (off when the window is closed or on another design).
+pub(crate) fn feed_colours(app: &SolveApp) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| w.feed_colours && w.is_on(&app.session.document_id))
+}
+
+/// The slowest and fastest feed of the moves at feed in `toolpaths` (mm/min), if any.
+fn feed_range<'a>(toolpaths: impl IntoIterator<Item = &'a ShownToolpath>) -> Option<(f64, f64)> {
+    let mut range: Option<(f64, f64)> = None;
+    for path in toolpaths.into_iter().flat_map(|tp| tp.paths.iter()) {
+        if path.rapid || !(path.feed.is_finite() && path.feed > 0.0) {
+            continue;
+        }
+        range = Some(range.map_or((path.feed, path.feed), |(lo, hi)| (lo.min(path.feed), hi.max(path.feed))));
+    }
+    range
+}
+
+/// Where `feed` sits from the slowest (0) to the fastest (1); the middle when all are one feed.
+fn feed_place(feed: f64, (lo, hi): (f64, f64)) -> f32 {
+    if hi - lo > 1e-9 { ((feed - lo) / (hi - lo)).clamp(0.0, 1.0) as f32 } else { 0.5 }
+}
+
+/// The colour at `k` (0 slowest .. 1 fastest) of the theme's sequential scale.
+fn feed_colour(t: &Tokens, k: f32) -> Color32 {
+    let [a, b, c] = t.analysis.curvature;
+    let (from, to, f) = if k < 0.5 { (a, b, k * 2.0) } else { (b, c, k * 2.0 - 1.0) };
+    let mix = |i: usize| from[i] + (to[i] - from[i]) * f.clamp(0.0, 1.0);
+    solidcraft_theme::srgb([mix(0), mix(1), mix(2)])
+}
+
+/// The feed key for the viewport's legend corner while toolpaths are shown coloured by feed:
+/// the slowest, middle and fastest feed of the shown toolpaths, in the design's unit per minute.
+pub(crate) fn feed_legend(app: &SolveApp) -> Option<crate::viewport::AnalysisLegend> {
+    if !feed_colours(app) {
+        return None;
+    }
+    let toolpaths = shown_toolpaths(&app.session);
+    let range = feed_range(&toolpaths)?;
+    let t = Tokens::get();
+    let feed = |mm: f64| {
+        tr!(
+            "ui.cam.feed_per_minute",
+            feed = &solidcraft_engine::doc::display_units::format_length(mm, crate::length_input::unit(&app.session.doc), 1)
+        )
+        .to_string()
+    };
+    Some((
+        tr!("ui.cam.feed_legend"),
+        None,
+        vec![
+            (feed_colour(&t, 1.0), feed(range.1), false),
+            (feed_colour(&t, 0.5), feed(0.5 * (range.0 + range.1)), false),
+            (feed_colour(&t, 0.0), feed(range.0), false),
+        ],
+    ))
 }
 
 fn failures_id() -> egui::Id {
@@ -115,15 +178,23 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let t = Tokens::get();
     let picked = picked(painter.ctx());
     let mut budget = MAX_POINTS_PER_FRAME;
+    let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
     for tp in rest.into_iter().chain(on_top) {
-        let look = look(&t, picked.as_deref(), &tp.operation);
+        let mut look = look(&t, picked.as_deref(), &tp.operation);
+        let dimmed = picked.as_deref().is_some_and(|p| p != tp.operation);
         for path in tp.paths.iter() {
             if budget < path.points.len() {
                 return;
             }
             budget -= path.points.len();
+            if let Some(range) = by_feed
+                && !path.rapid
+            {
+                let c = feed_colour(&t, feed_place(path.feed, range));
+                look.cut.color = if dimmed { faded(c) } else { c };
+            }
             draw(painter, proj, path, &look);
         }
         if let Some((at, axis)) = tp.axis {
@@ -182,6 +253,38 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
+}
+
+/// The command that makes toolpaths, for a Generate button or ribbon action: give it
+/// `{"operation": id}` for one operation or `{"setup": id}` for every operation of a setup, and
+/// pass its answer to [`note_generate`] so failures show on the operations' rows.
+pub(crate) const GENERATE_COMMAND: &str = "cam.operation.generate";
+
+/// Whether [`operation_badge`] has anything to draw for `operation` (so a tree can leave the
+/// line out rather than draw an empty one).
+pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) -> bool {
+    failure(ctx, operation).is_some() || findings_count(app, operation) > 0
+}
+
+/// An operation's toolpath status for its row in a tree, drawn in `ui` as one line: why the last
+/// Generate could not make it, else how many warnings its toolpath has, else nothing. True when
+/// the line was clicked (pick the operation then: its warnings are listed under the tree).
+pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
+    if let Some(error) = failure(ui.ctx(), operation) {
+        let r =
+            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = &error), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
+        return r.interact(egui::Sense::click()).clicked();
+    }
+    let found = findings_count(app, operation);
+    if found == 0 {
+        return false;
+    }
+    let r = crate::ui_kit::text(
+        ui,
+        &tr!("ui.cam.findings_count", count = &found.to_string()),
+        crate::ui_kit::Text::Report(&format!("cam_findings_{operation}"), true),
+    );
+    r.interact(egui::Sense::click()).clicked()
 }
 
 /// The picked operation's findings, one line each, under the tree. Nothing when it has none.

@@ -20,6 +20,8 @@
 
 pub mod check;
 pub mod compare;
+pub mod feeds;
+pub mod materials;
 pub mod merge;
 
 use serde_json::{Map, Value};
