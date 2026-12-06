@@ -1105,16 +1105,45 @@ pub fn closest_to_ray(
     direction: [f64; 3],
     tolerance: f64,
 ) -> Result<Option<CurveRayPoint>> {
+    if !coord_ok(&origin) || !coord_ok(&direction) || !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(Error::Argument);
+    }
     if check_curve(curve, &mut Budget::input()).is_err() {
         return Err(Error::Argument);
     }
     let range = own_range(curve).ok_or(Error::Argument)?;
-    closest_to_ray_over(curve, range, origin, direction, tolerance)
+    let record = solidcore_convert::curve(curve).map_err(|_| Error::Argument)?;
+    run("curve::closest_to_ray", |k| {
+        let made = match from_parameters(k, &record, range) {
+            Ok(made) => made,
+            Err(SolidError::InvalidInput { .. }) => return Ok(Err(Error::Argument)),
+            Err(e) => return Err(e),
+        };
+        let found = match solidcore::query::curve::closest_point_to_ray(
+            k,
+            &made.curve,
+            &made.interval,
+            point(origin),
+            point(direction),
+            tolerance,
+        ) {
+            Ok(found) => found,
+            Err(SolidError::InvalidInput { .. }) => return Ok(Err(Error::Argument)),
+            Err(e) => return Err(e),
+        };
+        Ok(Ok(found.map(|f| CurveRayPoint {
+            parameter: record_parameter(&record, range, f.parameter, f.point),
+            point: [f.point.x, f.point.y, f.point.z],
+            on_ray: [f.on_ray.x, f.on_ray.y, f.on_ray.z],
+            distance: f.distance,
+        })))
+    })?
 }
 
 /// [`closest_to_ray`] over a part of the curve, `range` of the record's parameter (an edge's
 /// interval on its curve, a trimmed curve's span): the point of that part nearest the ray, an
-/// end of it where the nearest point of the whole curve lies outside it.
+/// end of it where the nearest point of the whole curve lies outside it. The same kernel solve
+/// over the narrower interval.
 ///
 /// # Errors
 /// As [`closest_to_ray`]; [`Error::Argument`] also for a range that is not an edge interval of
