@@ -2191,6 +2191,7 @@ pub(crate) fn open_tab_behind(app: &mut SolveApp, session: Session) -> Result<()
 /// the shown design as it is, as [`open_tab_behind`] does.
 pub(crate) fn open_tab_behind_at(app: &mut SolveApp, mut session: Session, at: usize) -> Result<(), String> {
     let at = make_room(app, at)?;
+    crate::fork_options::opened(&mut session);
     session.plugin_state.publish_user_settings().map_err(|e| e.to_string())?;
     let mut slot = DocSlot::new(session);
     slot.fit = true;
@@ -2240,6 +2241,7 @@ fn make_room(app: &mut SolveApp, at: usize) -> Result<usize, String> {
 /// the end) and switch to it, framing its model.
 pub fn open_tab_at(app: &mut SolveApp, mut session: Session, at: usize) -> Result<(), String> {
     let at = make_room(app, at)?;
+    crate::fork_options::opened(&mut session);
     session.plugin_state.publish_user_settings().map_err(|e| e.to_string())?;
     let mut slot = DocSlot::new(session);
     slot.link_scope = app.docs.opening_scope.clone();
