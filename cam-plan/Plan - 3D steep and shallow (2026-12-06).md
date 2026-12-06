@@ -79,3 +79,11 @@ The contract (`Strategy::SteepShallow3d`, PR #48) holds `slope` (radians from fl
 ## Out of scope (later PRs)
 
 Scallop shallow passes (offset along the surface), a smooth fade between the steep and shallow passes, staying down between levels by ramping along the contour, rest-only finishing, and simultaneous 5-axis.
+
+## Review notes (Verify Vera, 2026-12-06, OK to build)
+
+1. Corner-sampled slopes can underestimate a ridge inside a cell. The cusp claim holds only where the cell's slope is read right, so cusp test 4 keeps its `+ cell`. `∇D` equals the face slope for any rigid tool at a smooth contact; edge contacts are excluded.
+2. During contour bisection, a `fits` answer that is unsure counts as not clear. A refined point is clear by construction. "Within tol of the contour" is claimed only along that point's normal.
+3. Cusp height with a flat end mill: chosen behaviour is the typed stepdown/stepover with a finding naming it, under George's rule to default to a toolpath. Tested.
+4. Links cross above the setup ceiling (stock and fixtures), not just the part. Tested with a fixture taller than the part.
+5. One test in a tilted work plane (hemisphere at 30°), with verify passing there.
