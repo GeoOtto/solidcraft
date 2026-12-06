@@ -1,0 +1,296 @@
+//! The two questions every 3D strategy asks, answered by branch and bound on the part's patches:
+//!
+//! - [`drop`]: how low can the tip go at `(x, y)` with no piece of the tool inside the part? The
+//!   answer is **never below** the true height. When it says it is settled, it is at most
+//!   `tolerance` above it, or (where the tool's side meets a steep wall and a height is
+//!   ill-conditioned) the tool there is within `tolerance` of touching the face.
+//! - [`check_move`]: is a straight move between two tip positions clear of the part along its
+//!   whole length? Each tool piece is convex, so its sweep along the move is the convex hull of its
+//!   two end placements; the check bounds that sweep against boxes round pieces of the patches,
+//!   and answers `Clear` only with a proof.
+//!
+//! A patch's box holds the patch (its control points' box, positive weights), so a tool clear of a
+//! box is clear of that piece of the face; a point evaluated on the face inside its trim is a true
+//! contact. Halving patches and their (u, v) rectangles closes the gap between the two.
+
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
+use crate::bezier::Patch;
+use crate::boxes::sweep_reach;
+use crate::part::Part3d;
+use crate::stack::{Part, Stack};
+use crate::trim::{self, Side, TrimPiece};
+use crate::{Box3, Stop, SurfaceError};
+
+/// Most patch pieces one question may open before it settles for its safe bound.
+pub const MAX_NODES: usize = 200_000;
+/// Deepest halving of a patch.
+const MAX_DEPTH: u32 = 60;
+
+/// Where the tool's tip may go at one `(x, y)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drop {
+    /// The tip height: never below the lowest the tool can go; `None` when nothing of the part is
+    /// under the tool.
+    pub z: Option<f64>,
+    /// The answer is within the tolerance of the true height. When false it is still never below,
+    /// only possibly higher (a face that could not be read, a patch that would not settle).
+    pub settled: bool,
+    /// The piece of the tool that sets the height (the flutes, or the shank or holder above them).
+    pub by: Part,
+}
+
+struct Node {
+    ub: f64,
+    face: usize,
+    patch: Patch,
+    rect: [f64; 4],
+    bounds: Box3,
+    near: Vec<TrimPiece>,
+    side: Side,
+    depth: u32,
+}
+
+impl PartialEq for Node {
+    fn eq(&self, o: &Self) -> bool {
+        self.ub == o.ub
+    }
+}
+impl Eq for Node {}
+impl PartialOrd for Node {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Node {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.ub.total_cmp(&o.ub)
+    }
+}
+
+/// The trim's view of a rectangle: the pieces near it and its side.
+fn classify(part: &Part3d, face: usize, near: &[TrimPiece], rect: &[f64; 4]) -> (Vec<TrimPiece>, Side) {
+    match part.trims.get(face).and_then(|t| t.as_ref()) {
+        None => (Vec::new(), Side::Inside),
+        Some(all) => {
+            let n = trim::near(near, rect);
+            let s = trim::side(&n, all, rect);
+            (n, s)
+        }
+    }
+}
+
+/// Whether the face point at (s, t) of a node's patch is inside the face's trim, certainly.
+fn on_face(part: &Part3d, node_face: usize, side: Side, rect: &[f64; 4], s: f64, t: f64) -> bool {
+    match side {
+        Side::Inside => true,
+        Side::Outside => false,
+        Side::Crossed => match part.trims.get(node_face).and_then(|t| t.as_ref()) {
+            None => true,
+            Some(all) => {
+                let u = rect[0] + (rect[2] - rect[0]) * s;
+                let v = rect[1] + (rect[3] - rect[1]) * t;
+                matches!(trim::winding(all, u, v), Some(w) if w != 0)
+            }
+        },
+    }
+}
+
+fn halves(part: &Part3d, n: &Node) -> [(Patch, [f64; 4], Vec<TrimPiece>, Side); 2] {
+    let along_u = n.patch.longer_along_u();
+    let (a, b) = n.patch.halve(along_u);
+    let r = n.rect;
+    let (ra, rb) = if along_u {
+        let m = 0.5 * (r[0] + r[2]);
+        ([r[0], r[1], m, r[3]], [m, r[1], r[2], r[3]])
+    } else {
+        let m = 0.5 * (r[1] + r[3]);
+        ([r[0], r[1], r[2], m], [r[0], m, r[2], r[3]])
+    };
+    let (na, sa) = classify(part, n.face, &n.near, &ra);
+    let (nb, sb) = classify(part, n.face, &n.near, &rb);
+    [(a, ra, na, sa), (b, rb, nb, sb)]
+}
+
+/// The lowest tip height at `(x, y)` with every piece of `stack` out of `part`, never below it,
+/// and to within `tolerance` (mm, positive) as the module docs say.
+pub fn drop(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
+    if !(tolerance.is_finite() && tolerance > 0.0) {
+        return Err(SurfaceError::Parameter { name: "tolerance", value: tolerance });
+    }
+    if !(x.is_finite() && y.is_finite()) {
+        return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
+    }
+    let box_ub = |b: &Box3| -> Option<(f64, Part)> {
+        stack.pieces.iter().filter_map(|p| b.drop(p, x, y).map(|z| (z, p.part))).max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    // Unread faces: the tool stays above their whole box.
+    let mut hard: Option<(f64, Part)> = None;
+    let mut settled = true;
+    for u in &part.unread {
+        if let Some(z) = box_ub(&u.bounds) {
+            settled = false;
+            if hard.is_none_or(|h| z.0 > h.0) {
+                hard = Some(z);
+            }
+        }
+    }
+    let mut heap = BinaryHeap::new();
+    for fp in &part.patches {
+        let Some((ub, _)) = box_ub(&fp.bounds) else { continue };
+        let all = part.trims.get(fp.face).and_then(|t| t.as_deref()).unwrap_or(&[]);
+        let (near, side) = classify(part, fp.face, all, &fp.rect);
+        if side == Side::Outside {
+            continue;
+        }
+        heap.push(Node { ub, face: fp.face, patch: fp.patch.clone(), rect: fp.rect, bounds: fp.bounds, near, side, depth: 0 });
+    }
+    let mut best: Option<(f64, Part)> = None;
+    let mut unsettled = false;
+    let mut stuck: Option<(f64, Part)> = None;
+    let mut opened = 0usize;
+    let higher = |a: Option<(f64, Part)>, b: (f64, Part)| if a.is_none_or(|a| b.0 > a.0) { Some(b) } else { a };
+    while let Some(n) = heap.pop() {
+        let lo = best.map_or(f64::NEG_INFINITY, |b| b.0);
+        if n.ub <= lo {
+            break;
+        }
+        if n.ub - lo <= tolerance {
+            // The remaining best bound is within the tolerance of a true contact.
+            stuck = higher(stuck, (n.ub, best.map_or(Part::Flutes, |b| b.1)));
+            break;
+        }
+        opened += 1;
+        if opened.is_multiple_of(1024) {
+            stop.check()?;
+        }
+        // A true contact: the patch's centre, if it is on the face.
+        if on_face(part, n.face, n.side, &n.rect, 0.5, 0.5)
+            && let Some(q) = n.patch.point(0.5, 0.5)
+            && let Some(z) = stack
+                .pieces
+                .iter()
+                .filter_map(|p| p.height(((q[0] - x).powi(2) + (q[1] - y).powi(2)).sqrt()).map(|h| (q[2] - h, p.part)))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            best = higher(best, z);
+        }
+        if n.bounds.size() <= tolerance * 0.25 {
+            // Within a quarter of the tolerance of the face in every direction: its bound stays in
+            // the answer. Where the tool's side meets a steep wall the height may then stand more
+            // than the tolerance above the true one, but the tool is within the tolerance of
+            // touching (a height is ill-conditioned there; the distance is not).
+            stuck = higher(stuck, (n.ub, best.map_or(Part::Flutes, |b| b.1)));
+            continue;
+        }
+        if n.depth >= MAX_DEPTH || opened >= MAX_NODES {
+            // Out of work: its safe bound stays in the answer, and the answer is not settled.
+            unsettled = true;
+            stuck = higher(stuck, (n.ub, best.map_or(Part::Flutes, |b| b.1)));
+            continue;
+        }
+        for (patch, rect, near, side) in halves(part, &n) {
+            if side == Side::Outside {
+                continue;
+            }
+            let Some(bounds) = patch.bounds() else {
+                // A weight not positive: keep the parent's box (it is safe).
+                unsettled = true;
+                stuck = higher(stuck, (n.ub, Part::Flutes));
+                continue;
+            };
+            if let Some((ub, _)) = box_ub(&bounds)
+                && ub > best.map_or(f64::NEG_INFINITY, |b| b.0)
+            {
+                heap.push(Node { ub, face: n.face, patch, rect, bounds, near, side, depth: n.depth + 1 });
+            }
+        }
+    }
+    let mut z = best;
+    if let Some(s) = stuck
+        && s.0 > z.map_or(f64::NEG_INFINITY, |b| b.0)
+    {
+        z = Some(s);
+    }
+    if unsettled {
+        settled = false;
+    }
+    if let Some(h) = hard {
+        z = higher(z, h);
+    }
+    Ok(Drop { z: z.map(|b| b.0), settled, by: z.map_or(Part::Flutes, |b| b.1) })
+}
+
+/// What [`check_move`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveCheck {
+    /// Proved clear: no piece of the tool enters the part anywhere along the move.
+    Clear,
+    /// A piece of the tool enters the part (a true face point is inside its sweep).
+    Hit,
+    /// Not proved either way within the work allowed; treat as a hit.
+    Unsure,
+}
+
+/// Whether the tool's tip moving straight from `a` to `b` keeps every piece of `stack` out of
+/// `part`. `resolve` (mm, positive) is the finest box the proof halves down to; a move closer than
+/// about that to the part answers `Unsure`.
+pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError> {
+    if !(resolve.is_finite() && resolve > 0.0) {
+        return Err(SurfaceError::Parameter { name: "resolution", value: resolve });
+    }
+    if !a.iter().chain(b.iter()).all(|v| v.is_finite()) {
+        return Err(SurfaceError::Parameter { name: "move end", value: f64::NAN });
+    }
+    let reach =
+        |bx: &Box3| -> Option<f64> { stack.pieces.iter().filter_map(|p| sweep_reach(bx, p, a, b, resolve * 0.25)).max_by(|x, y| x.total_cmp(y)) };
+    for u in &part.unread {
+        if reach(&u.bounds).is_some_and(|r| r > 0.0) {
+            return Ok(MoveCheck::Hit);
+        }
+    }
+    let mut heap = BinaryHeap::new();
+    for fp in &part.patches {
+        let Some(r) = reach(&fp.bounds) else { continue };
+        if r <= 0.0 {
+            continue;
+        }
+        let all = part.trims.get(fp.face).and_then(|t| t.as_deref()).unwrap_or(&[]);
+        let (near, side) = classify(part, fp.face, all, &fp.rect);
+        if side == Side::Outside {
+            continue;
+        }
+        heap.push(Node { ub: r, face: fp.face, patch: fp.patch.clone(), rect: fp.rect, bounds: fp.bounds, near, side, depth: 0 });
+    }
+    let mut opened = 0usize;
+    while let Some(n) = heap.pop() {
+        opened += 1;
+        if opened.is_multiple_of(1024) {
+            stop.check()?;
+        }
+        if on_face(part, n.face, n.side, &n.rect, 0.5, 0.5)
+            && let Some(q) = n.patch.point(0.5, 0.5)
+        {
+            let pt = Box3 { min: q, max: q };
+            if reach(&pt).is_some_and(|r| r > 0.0) {
+                return Ok(MoveCheck::Hit);
+            }
+        }
+        if n.bounds.size() <= resolve || n.depth >= MAX_DEPTH || opened >= MAX_NODES {
+            return Ok(MoveCheck::Unsure);
+        }
+        for (patch, rect, near, side) in halves(part, &n) {
+            if side == Side::Outside {
+                continue;
+            }
+            let Some(bounds) = patch.bounds() else { return Ok(MoveCheck::Unsure) };
+            if let Some(r) = reach(&bounds)
+                && r > 0.0
+            {
+                heap.push(Node { ub: r, face: n.face, patch, rect, bounds, near, side, depth: n.depth + 1 });
+            }
+        }
+    }
+    Ok(MoveCheck::Clear)
+}
