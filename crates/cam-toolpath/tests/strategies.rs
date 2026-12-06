@@ -959,7 +959,7 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
         ..Default::default()
     };
     let mut s = setup();
-    s.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0] };
+    s.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0], tenon: None };
     let tp = generate(&K, &s, &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } }), &tool(), &geo).unwrap();
     for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
         assert!(m.to[2] >= 0.0 + drill::DEFAULT_CLEARANCE_ABOVE - 1e-9, "{:?}", m.to);
@@ -980,7 +980,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
     // (100, 0, -40), X = WCS Y, Z = WCS X out of the face, so Y = Z x X = WCS Z. Seen from that
     // plane the stock spans X 0..50 (WCS Y), Y 0..40 (WCS Z from -40), Z -100..0: its top is the
     // right face at Z 0, not the WCS top.
-    let stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0] };
+    let stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0], tenon: None };
     let plane = ([100.0, 0.0, -40.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
     assert_eq!(face::stock_extent(&stock, Some(&plane)).unwrap(), ([0.0, 0.0, -100.0], [50.0, 40.0, 0.0]));
     assert_eq!(face::stock_outline(&stock, Some(&plane)).unwrap(), ([0.0, 0.0], [50.0, 40.0]));
@@ -1147,8 +1147,9 @@ fn setup() -> Setup {
         op_number: Some(1),
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
-        stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0] },
+        stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0], tenon: None },
         fixture_bodies: vec![],
+        workholding: vec![],
         part_bodies: vec![],
         operations: vec![],
     }
@@ -1166,9 +1167,14 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert!(matches!(tp.moves[1].kind, MoveKind::Section { .. }));
     let face = generate(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) }), &tool(), &Geometry::default()).unwrap();
     assert_eq!(face.moves[0].kind, MoveKind::Rapid);
-    let tp =
-        generate(&K, &setup(), &op(Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false }), &tool(), &geo)
-            .unwrap();
+    let tp = generate(
+        &K,
+        &setup(),
+        &op(Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() }),
+        &tool(),
+        &geo,
+    )
+    .unwrap();
     assert_eq!(tp.moves[0].kind, MoveKind::Rapid);
     let e = generate(&K, &setup(), &op(Strategy::ThreadMill { holes: vec![], internal: true, pitch: 1.5 }), &tool(), &geo).unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("thread milling"));
@@ -1202,21 +1208,21 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
-    let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true };
+    let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default() };
     assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
     // Not above the tool diameter (10), or above twice it (a core left uncut): refused.
     for bad in [f64::NAN, 10.0, 4.0, 20.5] {
         let mut q = p.clone();
         q.ramp_angle = Some(3f64.to_radians());
         q.helix_diameter = Some(bad);
-        let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false };
+        let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
         assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Parameter { .. })), "{bad}");
     }
     // A 16 mm hole with a 10 mm tool: the helix's centre path has radius 3.
     let mut q = p.clone();
     q.ramp_angle = Some(3f64.to_radians());
     q.helix_diameter = Some(16.0);
-    let s = Strategy::Adaptive2d { faces: vec![], passes: q.clone(), optimal_load: 1.0, from_outside: false };
+    let s = Strategy::Adaptive2d { faces: vec![], passes: q.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let first_arc = tp.moves.iter().find_map(|m| match m.kind {
         MoveKind::Arc { center, .. } => Some(((m.to[0] - center[0]).hypot(m.to[1] - center[1]), center)),
@@ -1229,7 +1235,7 @@ fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
     plunge.ramp_angle = None;
     plunge.helix_diameter = Some(19.0);
     let pieces = &adaptive::plan(&K, &geo.regions, Cutter { radius: 5.0 }, 0.0, 1.0, None, Stop::NEVER).unwrap().pieces;
-    let s = Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false };
+    let s = Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
     assert!(generate(&K, &setup(), &op(s), &tool(), &geo).is_ok());
     assert!((pieces[0].helix - 2.5).abs() < 1e-12);
     // A set helix that doesn't fit is refused, naming it: a 20 mm wide slot leaves the centre 10

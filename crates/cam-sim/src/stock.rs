@@ -42,7 +42,9 @@ impl DexelStock {
     /// past [`MAX_COLUMNS`].
     pub fn from_stock(stock: &Stock, cell: f64) -> Result<DexelStock, SimError> {
         match stock {
-            Stock::Box { min, max } => DexelStock::boxed(*min, *max, cell),
+            // A dovetail tenon is not cut away here: the wedges beside it stay material, which only
+            // over-reports contact (the conservative side, `cam_model::Tenon`).
+            Stock::Box { min, max, .. } => DexelStock::boxed(*min, *max, cell),
             Stock::Cylinder { center, radius, z_min, z_max } => DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell),
             Stock::Body { body } => {
                 Err(SimError::Stock(format!("stock from body {body} is not supported yet: build the dexel stock from the body's exact sections")))
