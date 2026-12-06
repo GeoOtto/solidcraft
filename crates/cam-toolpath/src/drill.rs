@@ -55,7 +55,8 @@ pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, too
 ///   At the cycle's bottom.
 pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workholding: bool) -> Vec<Finding> {
     let mut found = Vec::new();
-    if extra <= 0.0 {
+    // A flat-bottom (180°) tool's point length rounds to a hair above 0: not deeper.
+    if extra <= THROUGH_TOL {
         return found;
     }
     for h in holes {
