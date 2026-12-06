@@ -105,7 +105,7 @@ pub enum Geometry {
 /// The drilling cycles, in the Cycle list's order.
 const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
 /// The coolant choices, in the Coolant list's order.
-const COOLANTS: [Coolant; 5] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
+const COOLANTS: &[Coolant] = &[Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air, Coolant::AirThroughTool];
 /// The contour sides, in the Side list's order.
 const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
 
@@ -906,6 +906,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         tr!("ui.cam_op_coolant_mist").to_string(),
         tr!("ui.cam_op_coolant_through").to_string(),
         tr!("ui.cam_op_coolant_air").to_string(),
+        tr!("ui.cam_op_coolant_air_through").to_string(),
     ];
     let refs: Vec<&str> = coolants.iter().map(String::as_str).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &refs);
