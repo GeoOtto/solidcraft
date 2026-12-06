@@ -269,9 +269,15 @@ pub fn checked(mut list: FeatureList) -> FeatureList {
             warnings.push(format!("{n}: picture {pic:?} is not a plain file name, so it was left out"));
             f.picture = None;
         }
-        if f.source == FeatureSource::Scan && !f.accepted_by_person && f.status == FeatureStatus::Confirmed {
-            f.status = FeatureStatus::NeedsReview;
-            warnings.push(format!("{n}: read from a scan and not accepted by a person, so it waits for review"));
+        if f.source == FeatureSource::Scan && !f.accepted_by_person {
+            if f.status == FeatureStatus::Confirmed {
+                f.status = FeatureStatus::NeedsReview;
+                warnings.push(format!("{n}: read from a scan and not accepted by a person, so it waits for review"));
+            }
+            if f.in_tolerance.is_some() {
+                f.in_tolerance = None;
+                warnings.push(format!("{n}: read from a scan and not accepted by a person, so it is not judged in or out of tolerance"));
+            }
         }
     }
     list.warnings = warnings;
@@ -283,7 +289,9 @@ pub fn to_json(list: FeatureList) -> Result<String, String> {
     serde_json::to_string_pretty(&checked(list)).map_err(|e| format!("could not write the feature list: {e}"))
 }
 
-/// Reads a feature list, refusing anything that is not one or is newer than this reader.
+/// Reads a feature list, refusing anything that is not one or is newer than this reader. What is
+/// read goes through [`checked`], so a file from anywhere obeys the same rules as one written
+/// here (no picture path outside the folder, no unaccepted scan row marked confirmed).
 pub fn from_json(text: &str) -> Result<FeatureList, String> {
     #[derive(Deserialize)]
     struct Head {
@@ -299,7 +307,8 @@ pub fn from_json(text: &str) -> Result<FeatureList, String> {
         Some(v) => return Err(format!("this feature list is version {v}; this SolidCraft reads up to {FEATURE_LIST_VERSION}")),
         None => return Err("not a feature list (no version)".to_string()),
     }
-    serde_json::from_str(text).map_err(|e| format!("the feature list is damaged: {e}"))
+    let list: FeatureList = serde_json::from_str(text).map_err(|e| format!("the feature list is damaged: {e}"))?;
+    Ok(checked(list))
 }
 
 /// The file name: `<part #>_REV<rev>.features.json` (`<part #>.features.json` with no revision).

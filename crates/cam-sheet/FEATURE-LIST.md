@@ -24,7 +24,8 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 - A number that is not known is `null`. The writer leaves out anything that is not a finite number,
   with a line in `warnings`.
 - **A row whose `source` is `scan` and whose `accepted_by_person` is false is not used as a
-  dimension** (skip it). The writer never marks such a row `confirmed`.
+  dimension** (skip it). The writer never marks such a row `confirmed` and leaves its
+  `in_tolerance` null; SolidCraft's own reader applies the same checks to any file it reads.
 - Text is typed or read from a print. Escape it before putting it in HTML.
 
 ## Top level

@@ -121,10 +121,28 @@ fn a_scan_read_row_waits_for_a_person() {
     let l = checked(list(vec![f.clone()]));
     assert_eq!(l.features[0].status, FeatureStatus::NeedsReview);
     assert!(l.warnings[0].contains("F3") && l.warnings[0].contains("scan"));
+    assert_eq!(l.features[0].in_tolerance, None, "not judged until accepted");
+    assert!(l.warnings.iter().any(|w| w.contains("tolerance")));
     f.accepted_by_person = true;
     let l = checked(list(vec![f]));
     assert_eq!(l.features[0].status, FeatureStatus::Confirmed);
+    assert_eq!(l.features[0].in_tolerance, Some(true));
     assert!(l.warnings.is_empty());
+}
+
+/// A file written anywhere else gets the same checks when read (Vera, #115).
+#[test]
+fn reading_checks_a_file_from_elsewhere() {
+    let text = r#"{"format":"solidcraft-feature-list","version":1,"generator":"elsewhere","units":"in",
+        "part":{"number":"P"},"print":{"file":"p.pdf"},
+        "features":[{"number":1,"kind":"linear","nominal_text":"1.000","status":"confirmed","source":"scan",
+            "accepted_by_person":false,"in_tolerance":true,"picture":"..\\..\\x.png"}]}"#;
+    let l = from_json(text).expect("read");
+    let f = &l.features[0];
+    assert_eq!(f.picture, None);
+    assert_eq!(f.status, FeatureStatus::NeedsReview);
+    assert_eq!(f.in_tolerance, None);
+    assert_eq!(l.warnings.len(), 3, "{:?}", l.warnings);
 }
 
 #[test]
