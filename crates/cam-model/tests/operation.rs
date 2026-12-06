@@ -74,7 +74,21 @@ fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
     let s: Strategy = serde_json::from_str(old).unwrap();
     assert!(matches!(s, Strategy::Contour2d { stepovers: 1, finish_passes: 0, finish_stepover, .. } if finish_stepover == 0.0), "{s:?}");
     let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
-    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1 };
+    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
+}
+
+#[test]
+fn contour_tabs_read_none_from_older_files_and_round_trip() {
+    use solidcraft_cam_model::{TabPlacement, Tabs};
+    let json = r#"{"strategy":"contour2d","edges":["e1"],"passes":{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0},"side":"outside"}"#;
+    let s: Strategy = serde_json::from_str(json).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { tabs: None, .. }), "{s:?}");
+    // A tab with only its size reads 4 evenly spaced, ramped.
+    let t: Tabs = serde_json::from_str(r#"{"width":6.35,"height":1.0}"#).unwrap();
+    assert_eq!(t, Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.0, ramp: true });
+    let picked = Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0]] }, width: 3.0, height: 0.5, ramp: false };
+    let back: Tabs = serde_json::from_value(serde_json::to_value(&picked).unwrap()).unwrap();
+    assert_eq!(back, picked);
 }

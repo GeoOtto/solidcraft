@@ -33,8 +33,8 @@ pub use fixture::{
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
-    Compensation, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy,
-    ThreadDirection, ThreadHand,
+    Compensation, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, Side,
+    Strategy, TabPlacement, Tabs, ThreadDirection, ThreadHand,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};

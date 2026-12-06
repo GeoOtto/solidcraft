@@ -369,6 +369,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 stepovers: 1,
                 finish_passes: 0,
                 finish_stepover: 0.0,
+                tabs: None,
             },
         ),
         op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 } }),
