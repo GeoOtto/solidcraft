@@ -45,7 +45,7 @@ pub use error::ToolpathError;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{Coolant, Operation, OperationKind, Passes, Setup, Smoothing, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -165,6 +165,9 @@ pub fn generate_until<K: Regions>(
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return Err(ToolpathError::Unsupported("simultaneous multi-axis strategies")),
     };
+    if op.smoothing != Smoothing::Off {
+        return Err(ToolpathError::Unsupported("toolpath smoothing (not built yet; set it off)"));
+    }
     let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();

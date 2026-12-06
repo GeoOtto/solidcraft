@@ -342,6 +342,9 @@ fn check_cycle(c: &solidcraft_cam_model::DrillCycle) -> Result<(), Refusal> {
     }
 }
 
+/// The largest smoothing tolerance an operation may ask for, mm.
+pub const MAX_SMOOTHING_TOLERANCE: f64 = 5.0;
+
 /// Checks what an operation asks for (not its tool, which the caller looks up) and makes its
 /// directions unit length.
 pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
@@ -349,9 +352,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
     if let Smoothing::On { tolerance } = op.smoothing
-        && (!tolerance.is_finite() || tolerance <= 0.0)
+        && !(tolerance > 0.0 && tolerance <= MAX_SMOOTHING_TOLERANCE)
     {
-        return Err("smoothing `tolerance` must be a finite length above 0".into());
+        return Err(format!("smoothing `tolerance` must be above 0 and at most {MAX_SMOOTHING_TOLERANCE} mm"));
     }
     match &mut op.kind {
         OperationKind::ThreeAxis(s) => check_strategy(s),
@@ -545,7 +548,8 @@ mod tests {
         };
         assert!(check_operation(&mut op(Smoothing::Off)).is_ok());
         assert!(check_operation(&mut op(Smoothing::On { tolerance: 0.005 })).is_ok());
-        for bad in [0.0, -0.01, f64::NAN, f64::INFINITY] {
+        assert!(check_operation(&mut op(Smoothing::On { tolerance: 5.0 })).is_ok());
+        for bad in [0.0, -0.01, 5.01, f64::NAN, f64::INFINITY] {
             assert!(check_operation(&mut op(Smoothing::On { tolerance: bad })).is_err(), "{bad}");
         }
     }

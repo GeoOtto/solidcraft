@@ -1179,6 +1179,11 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert_eq!(tp.moves[0].kind, MoveKind::Rapid);
     let e = generate(&K, &setup(), &op(Strategy::ThreadMill { holes: vec![], internal: true, pitch: 1.5 }), &tool(), &geo).unwrap_err();
     assert_eq!(e, ToolpathError::Unsupported("thread milling"));
+    // Smoothing on is an unbuilt setting: refused, never ignored.
+    let mut smoothed = op(Strategy::Face { passes: p.clone() });
+    smoothed.smoothing = solidcraft_cam_model::Smoothing::On { tolerance: 0.01 };
+    let e = generate(&K, &setup(), &smoothed, &tool(), &geo).unwrap_err();
+    assert_eq!(e, ToolpathError::Unsupported("toolpath smoothing (not built yet; set it off)"));
     let engrave = Engrave {
         content: EngraveContent::Text { text: "A".into() },
         start: [0.0, 0.0],
