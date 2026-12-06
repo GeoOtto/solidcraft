@@ -11,8 +11,9 @@ George asked whether SolidCraft can use tool wear (2026-12-06). Today the post r
 - No other CAM product's output is used.
 
 ## Contract (cam-model, its own small PR)
-- `MoveKind::Compensation { side: Option<CompSide> }`, `CompSide { Left, Right }`, a marker like `Section`. `Some(side)`: the next `Linear` move is the comp-on lead-in. `None`: the next `Linear` move is the G40 lead-out. Side is the tool's side seen along the motion (climb on an outside contour = Left).
+- `MoveKind::Compensation { side: Option<CompSide> }`, `CompSide { Left, Right }`, a marker like `Section`. `Some(side)`: the next `Linear` move is the comp-on lead-in. `None`: the next `Linear` move is the G40 lead-out. Side is the tool's side seen along the motion. Derivation: with M03 the spindle turns clockwise seen from above. With the tool on the left of the motion, its edge at the wall meets the material moving the same way as the feed: that is climb milling. So climb is G41 (Left) on both an outside contour (clockwise around the part) and an inside pocket wall (counter-clockwise around the pocket); conventional is G42. Tests cover a CW and a CCW loop and an inside wall (Vera, plan check).
 - The marker gets no new `Tool` field: D is the existing `Tool.diameter_offset` (Haas D1 to D200; the post refuses others).
+- The marker is validated wherever a toolpath is read, starting in this PR and before stream C emits it, so a hand-edited file can't smuggle a span in. doc (on load) and the sim refuse unpaired markers, a marker not followed by a `Linear`, and anything the post's span rules refuse.
 - Every merged crate gets the new arm in the same PR: post, sim, sheet, toolpath, engrave, surface, edit, engine, and the ui-egui display. engine and ui-egui are built on the merged state before the sha goes to Vera.
 
 ## What each mode means
@@ -24,8 +25,8 @@ George asked whether SolidCraft can use tool wear (2026-12-06). Today the post r
 | Control | the part profile plus radial stock (no tool-radius offset), markers | as Wear | D holds the full tool size |
 
 ## Post rules (stream B)
-- On `Compensation { Some(side) }`: the next move must be `Linear`, in the XY plane of the posted frame, no Z change. It is posted `G01 G41|G42 D<n> X Y`. Its length must be at least the tool radius for Control, and at least `PostOptions.comp_lead_min` (default 2.54 mm, 0.1 in) for Wear and Inverse wear.
-- On `Compensation { None }`: the next move must be a `Linear` move in XY, posted `G01 G40 X Y`, of the same minimum length.
+- On `Compensation { Some(side) }`: the next move must be `Linear`, in the XY plane of the posted frame, no Z change. It is posted `G01 G41|G42 D<n> X Y`. Its length must be at least `R + comp_lead_min` for Control (before comp turns on, the tool centre is on the profile point, so a lead of only R would already overlap material by R minus the lead) and at least `PostOptions.comp_lead_min` (default 2.54 mm, 0.1 in) for Wear and Inverse wear. The same holds at the lead-out end (Vera, plan check).
+- On `Compensation { None }`: the next move must be a `Linear` move in XY, posted `G01 G40 X Y`, of the same minimum length; anything else after it is refused.
 - Refused while comp is on, naming the operation: a `Cycle`, a `TextEngrave`, an `Arc` not in XY, a tilted tool axis, TCPC, a rapid, a second comp-on, and a toolpath that ends with comp on. Also refused: an arc in a Control span whose radius is under the tool radius on its inside.
 - Z-only moves inside a span are refused (each depth enters and leaves comp on its own leads), so the control's look-ahead never sees two blocks with no XY.
 - 3+2 under DWO: the posted frame's XY is machine-aligned and the tool axis is Z, so G41/G42 is allowed.
@@ -33,10 +34,11 @@ George asked whether SolidCraft can use tool wear (2026-12-06). Today the post r
 
 ## Toolpaths (stream C), from the 2.5D thread and Ida, 2026-12-06
 - Today contour leads in on a quarter arc of `passes.lead_radius` at the middle of the loop's longest segment (radius 0 = no lead), and pocket's finishing ring has no leads.
-- With compensation not Computer, contour puts a straight **perpendicular** `Linear` lead at the middle of the longest straight segment. Its length is `max(tool radius, set minimum)` for Control and the set minimum for Wear and Inverse wear. The way out is the same. A marker goes before each lead, and lead arcs are off while comp is on.
+- With compensation not Computer, contour puts a straight **perpendicular** `Linear` lead at the middle of the longest straight segment. Its length is `tool radius + set minimum` for Control and the set minimum for Wear and Inverse wear. The way out is the same. A marker goes before each lead, and lead arcs are off while comp is on.
 - A loop with no room for a lead runs **uncompensated with a finding** (George's rule: toolpaths default to a toolpath, never `Err`).
 - Wear and Inverse wear keep today's nominal centre path. **Control skips the tool-radius offset but still offsets by radial stock to leave**, so the path is the profile plus stock. The post writes only the D number; the radius lives in the control's offset table, set by the operator. Nothing posts a D value.
 - `generate` refuses compensation other than Computer as an unbuilt setting on adaptive, 3D, chamfer and every strategy that doesn't emit markers yet. Only contour takes it, and pocket's finishing ring once it has leads. The post's refusal stays as the second line of defence.
+- **Control loops must be offsettable by R** (Vera, plan check). In Control, stream C still computes each loop's exact nominal-radius offset. Where that offset drops a feature or changes the loop's topology (for example a slot narrower than 2R, or a concave corner or arc tighter than R), that loop runs uncompensated, with a finding. This is not left to the post's arc check. Test: a slot 1.5R wide.
 - Built after thread milling.
 
 ## Simulation and checks (stream E): decision
@@ -46,6 +48,12 @@ George asked whether SolidCraft can use tool wear (2026-12-06). Today the post r
 ## Toolpath editing (cam-edit): decision
 - An edit that would leave a comp-on marker without its off marker, or that cuts, trims or deletes the lead-in or lead-out move, is **refused** with its reason.
 - Deleting a whole span from the comp-on marker through the lead-out is allowed. Trimming moves strictly between the lead-in and the lead-out is allowed.
+
+## Setup sheet (stream F)
+For every operation using Wear or Inverse wear, the sheet states which way a **positive** D wear value moves the wall in that mode. For example, with Wear on an outside contour, +D leaves the part bigger; with Inverse wear, the opposite. That way the operator does not double the sign (Vera, plan check).
+
+## What Post does with a Control operation
+The sim and gouge checks refuse Control paths, so a Control program can't be checked before it posts. Whether Post refuses it or posts it with a clear "not checked for gouges" warning is **George's call** (card in the post thread). Until he picks, Post refuses. A Control program is never treated as checked.
 
 ## Forms (stream G)
 "Compensation: Computer / Wear / Inverse wear / Control" on contour and pocket finishing forms only. Computer is the default (George). A choice the post can't yet post is shown greyed out with its reason.
