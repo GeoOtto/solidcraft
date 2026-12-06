@@ -18,7 +18,7 @@ Plain serde data, no geometry code, no dependencies but serde. The one language 
 | `ToolLibrary`, `Tool`, `Holder`, `Preset` | A (tool library) | B, C, D, E, F, G |
 | `Setup`, `Wcs`, `Stock` | G (workspace) | C, E, F |
 | `Operation`, `OperationKind`, `Strategy` | G (workspace) | C |
-| `Toolpath`, `Move`, `MoveKind`, `Finding`, `FindingKind` | C (strategies) | B, E, F, G |
+| `Toolpath`, `Move`, `MoveKind`, `Finding`, `FindingKind` | C (strategies), J (3D strategies) | B, E, F, G |
 | `Machine`, `Axis` | D (kinematics) | B, E |
 | `FixtureDef`, `FixtureUse`, `FixtureConfig`, `Frame`, `Tenon`, `SetupFinding` | I (fixtures) | C, E, F, G |
 
@@ -50,6 +50,10 @@ below it, `retract` the absolute Z of the R plane. Each reader:
 - Simulation: `crates/cam-sim` (stream E). Stock model + collision checks; meshes are allowed here
   only for display, decisions use exact checks where AGENTS.md requires.
 - Library I/O: `crates/cam-library` (stream A).
+- 3D milling: `crates/cam-surface` (stream J). Reads bodies as their records (`kernel-api::record`,
+  plain data) into the toolpath frame; decides every height on the exact faces (no mesh): the tool
+  stack lowered onto them never below the true height, moves proved clear by the convex sweep of
+  each tool piece. Writes `Toolpath` for the 3D strategies (`Adaptive3d`, `Parallel3d`, ...).
 - Fixture library files and workholding placement: `crates/cam-fixture` (stream I), pure maths on
   `cam-model` and `math`. The check that a part body reaches into the workholding needs the
   bodies, so it is the app's (kernel layer), never this crate's.
