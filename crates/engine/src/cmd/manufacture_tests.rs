@@ -309,3 +309,263 @@ fn a_tool_library_file_is_imported_and_a_bad_one_changes_nothing() {
     assert_eq!(s.doc.manufacture, before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn stock_of(s: &mut Session, setup: usize) -> Value {
+    program(s)["setups"][setup]["stock"].clone()
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or(f64::NAN)
+}
+
+#[test]
+fn round_stock_sits_around_the_part_and_rounds_up() {
+    // The part is 0..40 x 0..30 x 0..20: its XY diagonal is 50, so the circle round it has radius
+    // 25 about (20, 15).
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "cylinder", "side": 1.0, "top": 1.0}}));
+    let st = stock_of(&mut s, 0);
+    assert_eq!(st["kind"], "cylinder");
+    assert!((num(&st["radius"]) - 26.0).abs() < 1e-9, "{st}");
+    assert!(close([num(&st["center"][0]), num(&st["center"][1]), num(&st["z_min"])], [20.0, 15.0, 0.0]), "{st}");
+    assert!((num(&st["z_max"]) - 21.0).abs() < 1e-9);
+    assert_eq!(program(&mut s)["setups"][0]["stock_rule"], json!({"kind": "relative_cylinder", "side": 1.0, "top": 1.0, "bottom": 0.0}));
+    // A tube rounded up to 5 mm: OD 52 -> 55, length 21 -> 25 (the extra below the part), ID 10.
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "tube", "side": 1.0, "top": 1.0, "inner_diameter": 10.0, "round_to": 5.0}}));
+    let st = stock_of(&mut s, 1);
+    assert_eq!(st["kind"], "tube");
+    assert!(close([num(&st["outer_radius"]), num(&st["inner_radius"]), num(&st["z_min"])], [27.5, 5.0, -4.0]), "{st}");
+    assert!((num(&st["z_max"]) - 21.0).abs() < 1e-9);
+    // A box rounded up to 5 mm: 44 x 34 x 21.5 -> 45 x 35 x 25, centred, top kept.
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5, "round_to": 5.0}}));
+    let (min, max) = stock_box(&mut s, 2);
+    assert!(close(min, [-2.5, -2.5, -4.0]) && close(max, [42.5, 32.5, 21.0]), "{min:?} {max:?}");
+}
+
+#[test]
+fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "top": 2.0}}));
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(min, [-5.0, -5.0, -8.0]) && close(max, [45.0, 35.0, 22.0]), "{min:?} {max:?}");
+    assert!(program(&mut s)["setups"][0].get("stock_rule").is_none());
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"shape": "tube", "diameter": 60.0, "length": 25.0, "inner_diameter": 20.0, "top": 1.0}}));
+    let st = stock_of(&mut s, 1);
+    assert_eq!(st["kind"], "tube");
+    assert!(close([num(&st["outer_radius"]), num(&st["inner_radius"]), num(&st["z_min"])], [30.0, 10.0, -4.0]), "{st}");
+    // Fixed sizes are not sized again.
+    let id = program(&mut s)["setups"][1]["id"].clone();
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err());
+}
+
+#[test]
+fn stock_from_a_solid_and_updating_a_relative_stock() {
+    let mut s = session_with_part();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}));
+    assert_eq!(stock_of(&mut s, 0), json!({"kind": "body", "body": "Blank"}));
+    // A relative box follows the part only on "update stock".
+    let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0}}))["setup"].clone();
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err(), "nothing changed, so nothing to update");
+    run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));
+    let (_, max) = stock_box(&mut s, 1);
+    assert!(close(max, [41.0, 31.0, 20.0]), "the stock stays until it is updated: {max:?}");
+    run(&mut s, "cam.setup.refit_stock", json!({"setup": id}));
+    let (min, max) = stock_box(&mut s, 1);
+    assert!(close(min, [-1.0, -1.0, 0.0]) && close(max, [61.0, 51.0, 30.0]), "{min:?} {max:?}");
+    run(&mut s, "edit.undo", json!({}));
+    let (_, max) = stock_box(&mut s, 1);
+    assert!(close(max, [41.0, 31.0, 20.0]));
+}
+
+#[test]
+fn bad_stock_sizes_are_refused_and_change_nothing() {
+    let mut s = session_with_part();
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].clone();
+    let before = s.doc.manufacture.clone();
+    let refused = [
+        json!({"stock_around": {"shape": "tube", "side": 1.0}}),
+        json!({"stock_around": {"shape": "box", "inner_diameter": 5.0}}),
+        json!({"stock_around": {"shape": "tube", "inner_diameter": 200.0}}),
+        json!({"stock_around": {"shape": "tube", "inner_diameter": -2.0}}),
+        json!({"stock_around": {"side": -1.0}}),
+        json!({"stock_around": {"top": 1e300}}),
+        json!({"stock_around": {"round_to": 0.0}}),
+        json!({"stock_around": {"round_to": -5.0}}),
+        json!({"stock_around": {"shape": "sphere"}}),
+        json!({"stock_fixed": {}}),
+        json!({"stock_fixed": {"size": [10.0, 0.0, 10.0]}}),
+        json!({"stock_fixed": {"size": [10.0, 10.0, 10.0], "diameter": 5.0}}),
+        json!({"stock_fixed": {"shape": "cylinder", "size": [10.0, 10.0, 10.0]}}),
+        json!({"stock_fixed": {"shape": "cylinder", "diameter": 20.0}}),
+        json!({"stock_fixed": {"shape": "cylinder", "diameter": 20.0, "length": 10.0, "inner_diameter": 5.0}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 20.0, "length": 10.0}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 20.0, "length": 10.0, "inner_diameter": 30.0}}),
+        json!({"stock_fixed": {"size": [10.0, 10.0, 10.0], "top": 1e300}}),
+        json!({"stock": {"kind": "tube", "center": [0, 0, 0], "outer_radius": 5.0, "inner_radius": 5.0, "z_min": 0.0, "z_max": 1.0}}),
+        json!({"stock": {"kind": "body", "body": "Nope"}}),
+        json!({"stock_around": {}, "stock_fixed": {"size": [10.0, 10.0, 10.0]}}),
+    ];
+    for extra in refused {
+        let mut create = extra.clone();
+        assert!(s.execute("cam.setup.create", &create).is_err(), "create {extra} was accepted");
+        create["setup"] = setup.clone();
+        assert!(s.execute("cam.setup.update", &create).is_err(), "update {extra} was accepted");
+        assert_eq!(s.doc.manufacture, before, "{extra} changed the program");
+    }
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": "setup-999"})).is_err());
+}
+
+#[test]
+fn a_dovetail_blank_is_a_box_with_a_tenon_kept_when_updated() {
+    let mut s = session_with_part();
+    let tenon = json!({"width": 10.0, "height": 5.0, "angle": 0.2, "along": "x"});
+    let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0, "tenon": tenon}}))["setup"].clone();
+    let st = stock_of(&mut s, 0);
+    assert_eq!(st["kind"], "box");
+    assert_eq!(st["tenon"], tenon);
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));
+    run(&mut s, "cam.setup.refit_stock", json!({"setup": id}));
+    assert_eq!(stock_of(&mut s, 0)["tenon"], tenon);
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "tenon": tenon}}));
+    assert_eq!(stock_of(&mut s, 1)["tenon"], tenon);
+    let before = s.doc.manufacture.clone();
+    for bad in [
+        json!({"stock_around": {"shape": "cylinder", "tenon": tenon}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 60.0, "length": 20.0, "inner_diameter": 10.0, "tenon": tenon}}),
+        json!({"stock_around": {"tenon": {"width": 100.0, "height": 5.0, "angle": 0.2, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 50.0, "angle": 0.2, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 5.0, "angle": -0.1, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 5.0, "angle": 0.2, "along": "z"}}}),
+        json!({"stock_around": {"tenon": "dovetail"}}),
+    ] {
+        assert!(s.execute("cam.setup.create", &bad).is_err(), "{bad} was accepted");
+    }
+    assert_eq!(s.doc.manufacture, before);
+}
+
+#[test]
+fn each_operation_type_has_its_own_command_that_fills_in_its_strategy() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    // The strategy tag and the 3-axis kind may be left out.
+    let op = run(&mut s, "cam.operation.face", json!({"setup": setup, "tool": "em10", "kind": {"passes": passes()}}))["operation"].clone();
+    let p = program(&mut s);
+    let made = &p["setups"][0]["operations"][0];
+    assert_eq!(made["id"], op);
+    assert_eq!((made["kind"]["kind"].as_str(), made["kind"]["strategy"].as_str()), (Some("three_axis"), Some("face")));
+    assert_eq!(made["name"], "Face 1");
+    // The same tag is fine; another strategy, a multi-axis kind or no kind is refused and changes nothing.
+    run(&mut s, "cam.operation.face", json!({"setup": setup, "tool": "em10", "kind": face()}));
+    let before = s.doc.manufacture.clone();
+    for bad in [
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "pocket2d", "passes": passes()}}),
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "multi_axis", "strategy": "swarf"}}),
+        json!({"setup": setup, "tool": "em10"}),
+        json!({"setup": setup, "tool": "em10", "kind": "face"}),
+    ] {
+        assert!(s.execute("cam.operation.face", &bad).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc.manufacture, before);
+    // Every type is a command of its own, so each can have a button and a shortcut.
+    for (id, _, _) in super::OPERATION_TYPES {
+        assert!(crate::command_specs().iter().any(|c| c.id == id), "{id}");
+    }
+}
+
+fn origin(s: &mut Session, setup: usize) -> [f64; 3] {
+    let p = program(s);
+    let a = p["setups"][setup]["wcs"]["origin"].as_array().unwrap().clone();
+    [a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap()]
+}
+
+/// George's setup order ends with the origin (2026-12-06): it can sit on a point of the stock
+/// box, of the part's box, on a picked corner or round edge, or the design origin, and moving it
+/// never moves the stock in the design.
+#[test]
+fn a_setup_origin_goes_where_it_is_asked_and_the_stock_stays_put() {
+    let mut s = session_with_part();
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around}));
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(origin(&mut s, 0), [0.0; 3]));
+
+    // Top of stock, front-left corner.
+    let corner = json!({"at": "stock", "x": "min", "y": "min", "z": "max"});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": corner}}));
+    assert!(close(origin(&mut s, 1), [min[0], min[1], max[2]]), "{:?}", origin(&mut s, 1));
+    let (min1, max1) = stock_box(&mut s, 1);
+    assert!(close(min1, [0.0, 0.0, min[2] - max[2]]) && close(max1, [max[0] - min[0], max[1] - min[1], 0.0]), "{min1:?} {max1:?}");
+
+    // A second setup from the first one's stock: what OP1 left is not its stock box (a face
+    // pass took the top off), so zero can't go on that box yet; the part's box works.
+    let first = program(&mut s)["setups"][0]["id"].clone();
+    let e = s.execute("cam.setup.create", &json!({"stock": {"kind": "from_setup", "setup": first}, "wcs": {"origin_at": corner}})).unwrap_err();
+    assert!(e.to_string().contains("earlier setup"), "{e}");
+    let part_corner = json!({"at": "model", "x": "min", "y": "min", "z": "max"});
+    run(&mut s, "cam.setup.create", json!({"stock": {"kind": "from_setup", "setup": first}, "wcs": {"origin_at": part_corner}}));
+    assert!(close(origin(&mut s, 2), [min[0] + 2.0, min[1] + 2.0, max[2] - 1.0]), "{:?}", origin(&mut s, 2));
+
+    // Flipped over (Z down): the part box's "top" in the WCS is the part's bottom in the design.
+    let part_min = [min[0] + 2.0, min[1] + 2.0, min[2] + 0.5];
+    let part_max = [max[0] - 2.0, max[1] - 2.0, max[2] - 1.0];
+    let flipped = json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "model", "x": "mid", "y": "mid", "z": "max"}});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": flipped}));
+    let centre = [(part_min[0] + part_max[0]) / 2.0, (part_min[1] + part_max[1]) / 2.0, part_min[2]];
+    assert!(close(origin(&mut s, 3), centre), "{:?} {centre:?}", origin(&mut s, 3));
+
+    // A picked corner of the part.
+    let (name, at) = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::vertex_names(b);
+        let i = (0..names.len()).find(|i| b.body.vertex_point(*i).is_some_and(|p| close([p.x, p.y, p.z], part_max))).unwrap();
+        (names[i].clone(), part_max)
+    };
+    let geometry = format!("Part::{name}");
+    run(&mut s, "cam.setup.create", json!({"wcs": {"origin_at": {"at": "point", "geometry": geometry}}}));
+    assert!(close(origin(&mut s, 4), at), "{:?}", origin(&mut s, 4));
+
+    // Edited back to the design origin.
+    let id = program(&mut s)["setups"][4]["id"].clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "design"}}}));
+    assert!(close(origin(&mut s, 4), [0.0; 3]));
+}
+
+#[test]
+fn a_setup_origin_that_cannot_be_found_is_refused_with_its_reason() {
+    let mut s = session_with_part();
+    for (wcs, says) in [
+        (json!({"origin": [0, 0, 0], "origin_at": {"at": "design"}}), "one of"),
+        (json!({"origin_at": {"at": "point", "geometry": "Part"}}), "<body>::"),
+        (json!({"origin_at": {"at": "point", "geometry": "Nope::x"}}), "no body"),
+        (json!({"origin_at": {"at": "point", "geometry": "Part::not a name"}}), "no vertex or edge"),
+        // Read by the schema: refused, in its words.
+        (json!({"origin_at": {"at": "stock", "x": "min"}}), ""),
+        (json!({"origin_at": {"at": "stock", "x": "left", "y": "min", "z": "max"}}), ""),
+    ] {
+        let e = s.execute("cam.setup.create", &json!({"wcs": wcs})).unwrap_err().to_string();
+        assert!(e.contains(says), "{wcs}: {e}");
+    }
+}
+
+/// Turning a setup over (Z down) keeps its stock where it is in the design; a round stock can't be
+/// laid on its side.
+#[test]
+fn a_setup_turned_over_keeps_its_stock_in_place() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5}}));
+    let (min, max) = stock_box(&mut s, 0);
+    let id = program(&mut s)["setups"][0]["id"].clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}}));
+    // WCS Y is Z x X = design -Y, WCS Z design -Z.
+    let (min1, max1) = stock_box(&mut s, 0);
+    assert!(close(min1, [min[0], -max[1], -max[2]]) && close(max1, [max[0], -min[1], -min[2]]), "{min1:?} {max1:?}");
+
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "cylinder", "side": 1.0, "top": 1.0, "bottom": 0.0}}));
+    let id = program(&mut s)["setups"][1]["id"].clone();
+    let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"z_axis": [1, 0, 0], "x_axis": [0, 1, 0]}})).unwrap_err();
+    assert!(e.to_string().contains("on its side"), "{e}");
+}

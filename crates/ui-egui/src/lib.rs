@@ -164,6 +164,7 @@ pub mod issue_report;
 pub mod joint_drag;
 pub(crate) mod joint_handles;
 pub(crate) mod joint_symbols;
+pub(crate) mod key_tips;
 pub(crate) mod keyboard_profiles;
 pub mod keymap;
 #[cfg(test)]
@@ -185,6 +186,8 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_operation_form;
+pub mod manufacture_setup;
+pub mod manufacture_stock;
 pub mod manufacture_window;
 mod material_card_review;
 mod material_editor;
@@ -3648,7 +3651,9 @@ impl SolveApp {
             design_report::open(self);
             return;
         }
-        if matches!(id, "cam.program" | "cam.setup.create" | "cam.tools.import") {
+        if matches!(id, "cam.program" | "cam.setup.create" | "cam.operation.create" | "cam.tools.import")
+            || manufacture_window::operation_type(id).is_some()
+        {
             manufacture_window::start(self, id);
             return;
         }
@@ -5460,6 +5465,7 @@ impl SolveApp {
             // The Endplate Connector sketch's keys, while the pointer is over it.
             end_plate_canvas::claim_keys(self, ctx);
             if !self.embedded {
+                key_tips::input(self, ctx);
                 toolbar::shortcuts(self, ctx);
             }
         } else if !fresh_input {
@@ -5915,6 +5921,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
         mesh_units::show(self, ui.ctx());
