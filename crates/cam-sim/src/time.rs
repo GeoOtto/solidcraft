@@ -63,6 +63,30 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
         if !m.to.iter().all(|v| v.is_finite()) {
             return Err(SimError::Move { index, why: format!("the point {:?} is not finite", m.to) });
         }
+        // A probe cycle is timed by its expanded path, each touch to its full overtravel (the
+        // longest it can take; a touch that finds the surface returns sooner).
+        if let Some(path) = m.probe_path() {
+            let path = path.map_err(|why| SimError::Move { index, why })?;
+            let mut prev = m.to;
+            if let Some(from) = at {
+                let l = len(sub(m.to, from));
+                if l > 0.0 {
+                    if !(m.feed.is_finite() && m.feed > 0.0) {
+                        return Err(SimError::Move { index, why: format!("a probe cycle needs a feed above zero, not {}", m.feed) });
+                    }
+                    t.feed_length += l;
+                    t.feed_s += l / m.feed * 60.0;
+                }
+            }
+            for s in &path {
+                let l = len(sub(s.to, prev));
+                t.feed_length += l;
+                t.feed_s += l / s.feed * 60.0;
+                prev = s.to;
+            }
+            at = Some(prev);
+            continue;
+        }
         // Engraved text is timed by its strokes (cam-model: rapids and lines only); a control's
         // own engraving cycle draws its own font, so this is close, not exact.
         if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
@@ -100,9 +124,9 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
             }
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
             MoveKind::Rapid => rapid(&mut t, from, m.to),
-            MoveKind::Linear => {
+            MoveKind::Linear | MoveKind::ProbeMove => {
                 let l = len(sub(m.to, from));
                 t.feed_length += l;
                 t.feed_s += l / feed()? * 60.0;
