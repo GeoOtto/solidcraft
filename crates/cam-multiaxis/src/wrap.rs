@@ -266,7 +266,9 @@ fn check_c_axis(kinematics: &TableTable, cylinder: &Cylinder) -> Result<(), Wrap
     Ok(())
 }
 
-/// Rotaries per move by the held-B solve, carried along; travel checked per move.
+/// Rotaries per move by the held-B solve, carried along; travel checked per move, at the
+/// vertices. Between vertices C turns, so under TCPC the linear axes bulge past the chord by about
+/// its sagitta (at most the tolerance); the post and the machine simulation make the final call.
 fn check_travel(kinematics: &TableTable, b: f64, out: &mut Toolpath) -> Result<(), WrapError> {
     let nominal = kinematics.pivot_is_nominal();
     let mut previous: Option<[f64; 2]> = None;
