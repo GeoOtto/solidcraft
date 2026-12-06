@@ -1,0 +1,43 @@
+# Plan - Toolpath smoothing (2026-12-06)
+
+Asked by George (2026-12-06, "And are we folding in smoothing?"). Owner: the 3D thread (stream J), with the 2.5D thread (C) for its guard, the post thread (B) for arc output, and the integrator for the one model field. Reviewer: Verify Vera, before any build.
+
+## What it is
+A pass that runs after a strategy has made its moves. It replaces runs of short feed lines with fewer lines and circular arcs that stay within a **smoothing tolerance** of the original path. The Haas gets fewer blocks and moves more smoothly, and the program is shorter. It is one shared pass for every strategy, 2.5D and 3D.
+
+It never changes a rapid, a plunge, a canned cycle, engraving, a feed change or a move along the tool axis. Each run's first and last points stay exactly where they are.
+
+## The rule that matters: smoothing never cuts the part
+Fitting moves the path by up to the smoothing tolerance, sideways or down, so a fitted move could reach into the part where the original did not. So every fitted move must be **proved** before it replaces the points under it, by the strategy that made the path. If a move can't be proved, the original points stay. The one shared fitter takes a guard:
+
+- `trait Guard { fn line(&self, from, to) -> bool; fn arc(&self, from, arc) -> bool }`. It answers true only when the move is proved clear.
+- 3D (cam-surface): a line uses `search::check_move`. An arc is covered by chords, each checked with the tool widened by that chord's sag (`path::widened`), which is an upper bound on every placement along the arc.
+- 2.5D (cam-toolpath, the 2.5D thread's call): the fitted move must stay inside the tool-centre region the strategy cut from, on the exact kernel regions. Where a pass also has a floor or a wall it must not cross, the 2.5D thread says how.
+- Unknown or out of work means no: keep the points.
+
+So the toolpath stays within (strategy tolerance + smoothing tolerance) of the exact path, and every move stays proved clear of the part.
+
+## Fitting
+- Greedy, along each run: the longest stretch that one line, or one arc, holds within the smoothing tolerance of every original point and of every original chord (checked densely) wins.
+- Arcs only lie in the toolpath frame's XY, XZ or YZ planes. The post already writes those as G17, G18 or G19 after the DWO turn, and writes lines when a plane isn't principal (cam-post `haas.rs`, `max_arc_sweep`). A 3+2 path is fitted in its work plane, before any turn into the WCS (the same rule the simulation follows).
+- No arc below a minimum radius, and none sweeping more than 180° per move. The kernel-safe rules the 2.5D thread uses apply too: lines of at least 0.05 mm and arc sweeps of at least 1e-3 rad.
+
+## Settings (a model change, the integrator's)
+- `Operation.smoothing: Smoothing { Off, On { tolerance } }` with a serde default, so saved files read the same as before.
+- Default for new operations: George's call. My suggestion: on for 3D at half the operation's tolerance (0.0002 in finishing, 0.002 in roughing), and off for 2.5D, whose paths are already exact lines and arcs except adaptive.
+
+## Where it goes
+A small new crate `crates/cam-smooth` (Layer 1, deps `cam-model` and `math` only), with the fitter and the `Guard` trait. cam-surface and cam-toolpath each give it their guard, so neither depends on the other, and the engine calls the strategy, then the smoothing.
+
+## Proof (tests)
+- Fitting alone: a sampled circle comes back as arcs within the tolerance, a sampled straight line as one line, and a zigzag finer than the tolerance stays as it was.
+- 3D: on the kernel sphere and the cavity, smoothed parallel passes are never below the true surface anywhere, checked every 0.002 mm along every move (the same check as the core's tests), and they have fewer moves than before.
+- Guard refusal: a guard that says no leaves the original moves exactly.
+- 3+2: a path in a 30° work plane is fitted in the plane, and its arcs stay in the plane's principal planes.
+- The post: smoothed arcs post as G02/G03 with the right plane code; a test made to trip it shows a fitted arc outside the principal planes posted as lines.
+
+## Not in this pass
+- Feed optimisation (slowing in tight arcs and inside corners). It is a separate pass later, with its own plan.
+
+## PR order (the 3D thread)
+1 core (#44), 2 model settings, 3 3D adaptive, 4 parallel finishing (being built while 3D adaptive waits for the 2.5D thread's level clearing), **5 smoothing** (cam-smooth + the 3D guard; the 2.5D guard in the 2.5D thread's next PR), then rest roughing, contour, steep and shallow, scallop, pencil.
