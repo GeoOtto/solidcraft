@@ -36,6 +36,7 @@ pub mod figures;
 mod geom2;
 mod grow;
 pub mod offset;
+pub mod outline;
 pub mod pocket;
 pub mod remaining;
 pub mod resolve;
