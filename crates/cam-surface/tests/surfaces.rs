@@ -10,7 +10,7 @@ use solidcraft_cam_surface::bezier::Patch;
 use solidcraft_cam_surface::part::FacePatch;
 use solidcraft_cam_surface::search::{self, MoveCheck};
 use solidcraft_cam_surface::trim::TrimPiece;
-use solidcraft_cam_surface::{Box3, Frame, Part, Part3d, Stack, Stop, SurfaceError, path};
+use solidcraft_cam_surface::{Box3, Frame, Part, Part3d, Stack, Stop, SurfaceError, path, waterline};
 use solidcraft_kernel::BoolOp;
 use solidcraft_kernel_api::record::Vec3;
 
@@ -352,6 +352,171 @@ fn a_followed_line_with_a_bull_over_a_sphere_never_dips_below_it() {
             let rho = (x * x + y * y).sqrt();
             let want = if rho < s + rr { on_sphere(s, rr, c, rho).max(-30.0) } else { -30.0 };
             assert!(z >= want - 1e-9, "move {p:?} -> {q:?} dips below at ({x}, {y}): {z} < {want}");
+        }
+    }
+}
+
+/// Twice the signed area of a loop (positive counter-clockwise).
+fn signed_area2(lp: &[[f64; 2]]) -> f64 {
+    (0..lp.len())
+        .map(|k| {
+            let (a, b) = (lp[k], lp[(k + 1) % lp.len()]);
+            a[0] * b[1] - a[1] * b[0]
+        })
+        .sum()
+}
+
+/// Every point along every line of every loop, every 0.01 mm.
+fn along_loops(loops: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for lp in loops {
+        for k in 0..lp.len() {
+            let (a, b) = (lp[k], lp[(k + 1) % lp.len()]);
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            assert!(len >= waterline::MIN_SEGMENT - 1e-9, "a line {len} mm long, shorter than the kernel takes");
+            let steps = (len / 0.01).ceil() as usize;
+            for s in 0..=steps {
+                let t = s as f64 / steps as f64;
+                out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_level_round_a_sphere_is_a_hole_that_never_reaches_inside_the_true_one() {
+    // Ball R 5 over a sphere of radius 20 at height 10: the tip may be at 10 only where
+    // sqrt(25² - rho²) - 5 <= 10, so rho >= 20.
+    let part = sphere_part(20.0);
+    let cell = 0.25;
+    let lvl = waterline::level(&part, &ball(10.0), 10.0, [-40.0, -40.0], [40.0, 40.0], cell, TOL, Stop::NEVER).unwrap();
+    assert!(lvl.unsettled.is_empty(), "unsettled cells {:?}", lvl.unsettled);
+    assert_eq!(lvl.loops.len(), 2, "the area's outline and one hole");
+    let (outer, hole): (Vec<_>, Vec<_>) = lvl.loops.iter().cloned().partition(|lp| signed_area2(lp) > 0.0);
+    assert_eq!((outer.len(), hole.len()), (1, 1), "outer counter-clockwise, the hole clockwise");
+    for p in along_loops(&lvl.loops) {
+        let rho = p[0].hypot(p[1]);
+        assert!(rho >= 20.0 - 1e-9, "({}, {}) is {rho} from the axis, inside the true hole", p[0], p[1]);
+    }
+    // Fitted within a few cells of the true boundary.
+    let widest = hole[0].iter().map(|p| p[0].hypot(p[1])).fold(0.0, f64::max);
+    assert!(widest <= 20.0 + 3.0 * cell, "the hole reaches {widest}, more than three cells past 20");
+}
+
+#[test]
+fn a_level_in_a_spherical_cavity_stays_inside_where_the_ball_reaches_that_low() {
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -30.0), Vec3::new(30.0, 30.0, 0.0)));
+    let bowl = ok(solidcraft_kernel::sphere(Vec3::ZERO, 15.0));
+    let body = ok(solidcraft_kernel::boolean(&block, &bowl, BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    // Ball R 4 at -10: -sqrt(121 - rho²) - 4 <= -10, so rho <= sqrt(85).
+    let reach = 85.0f64.sqrt();
+    let cell = 0.2;
+    let lvl = waterline::level(&part, &ball(8.0), -10.0, [-20.0, -20.0], [20.0, 20.0], cell, TOL, Stop::NEVER).unwrap();
+    assert_eq!(lvl.loops.len(), 1, "one loop in the cavity");
+    assert!(signed_area2(&lvl.loops[0]) > 0.0, "counter-clockwise");
+    for p in along_loops(&lvl.loops) {
+        let rho = p[0].hypot(p[1]);
+        assert!(rho <= reach + 1e-9, "({}, {}) is {rho} from the axis, past {reach}", p[0], p[1]);
+    }
+    let nearest = lvl.loops[0].iter().map(|p| p[0].hypot(p[1])).fold(f64::INFINITY, f64::min);
+    assert!(nearest >= reach - 3.0 * cell, "the loop comes in to {nearest}, more than three cells inside {reach}");
+}
+
+#[test]
+fn a_level_refuses_cells_finer_than_the_kernel_takes_and_hostile_values() {
+    let part = sphere_part(20.0);
+    let s = ball(10.0);
+    for (z, min, max, cell, tol) in [
+        (10.0, [-40.0, -40.0], [40.0, 40.0], 0.01, TOL),
+        (f64::NAN, [-40.0, -40.0], [40.0, 40.0], 0.25, TOL),
+        (10.0, [40.0, -40.0], [-40.0, 40.0], 0.25, TOL),
+        (10.0, [-40.0, -40.0], [f64::INFINITY, 40.0], 0.25, TOL),
+        (10.0, [-1e9, -1e9], [1e9, 1e9], 0.25, TOL),
+        (10.0, [-40.0, -40.0], [40.0, 40.0], 0.25, -1.0),
+    ] {
+        assert!(matches!(waterline::level(&part, &s, z, min, max, cell, tol, Stop::NEVER), Err(SurfaceError::Parameter { .. })));
+    }
+}
+
+#[test]
+fn fits_agrees_with_the_true_height_on_a_sphere() {
+    let part = sphere_part(20.0);
+    let s = ball(10.0);
+    for &(x, y) in &[(0.0f64, 0.0f64), (12.0, 5.0), (19.0, 0.0), (21.0, 3.0), (30.0, 0.0)] {
+        let truth = if x.hypot(y) < 25.0 { on_sphere(20.0, 5.0, 5.0, x.hypot(y)) } else { f64::NEG_INFINITY };
+        for z in [-30.0, 0.0, 10.0, 20.0, 25.0] {
+            match search::fits(&part, &s, x, y, z, TOL, Stop::NEVER).unwrap() {
+                search::Fit::Proved => assert!(truth <= z + 1e-9, "proved at ({x}, {y}, {z}) but the true height is {truth}"),
+                search::Fit::Above { at } => {
+                    assert!(truth > z, "above at ({x}, {y}, {z}) but the true height is {truth}");
+                    let r = (at[0] * at[0] + at[1] * at[1] + at[2] * at[2]).sqrt();
+                    assert!((r - 20.0).abs() < 1e-6, "the contact {at:?} is not on the sphere");
+                }
+                search::Fit::Near => assert!((truth - z).abs() <= TOL + 1e-9, "near at ({x}, {y}, {z}) but {truth}"),
+                search::Fit::Unsure => panic!("unsure at ({x}, {y}, {z})"),
+            }
+        }
+    }
+}
+
+#[test]
+fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
+    use solidcraft_cam_model::{CutDirection, MoveKind};
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    let s = 20.0;
+    let part = sphere_part(s);
+    let stack = ball(10.0);
+    let square = vec![vec![[-28.0, -28.0], [28.0, -28.0], [28.0, 28.0], [-28.0, 28.0]]];
+    let truth = |x: f64, y: f64| {
+        let rho = x.hypot(y);
+        if rho < s + 5.0 { on_sphere(s, 5.0, 5.0, rho).max(0.0) } else { 0.0 }
+    };
+    for direction in [CutDirection::Climb, CutDirection::Both] {
+        let set = Parallel {
+            stepover: 4.0,
+            angle: 0.3,
+            floor: 0.0,
+            tolerance: TOL,
+            link_z: 5.0,
+            plunge_from: 2.0,
+            direction,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+        };
+        let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
+        assert!(plan.findings.is_empty(), "{:?}", plan.findings);
+        let mut at: Option<[f64; 3]> = None;
+        let (mut stayed_down, mut cuts) = (0, 0);
+        for m in &plan.moves {
+            let q = m.to;
+            if let Some(p) = at {
+                if m.kind == MoveKind::Rapid {
+                    // Rapids are straight lifts, straight drops, or cross above the whole sphere.
+                    let flat = (q[0] - p[0]).hypot(q[1] - p[1]);
+                    assert!(flat < 1e-9 || (p[2] >= s - 1e-9 && q[2] >= s - 1e-9), "rapid {p:?} -> {q:?} crosses low");
+                } else {
+                    cuts += 1;
+                    let n = ((q[0] - p[0]).hypot(q[1] - p[1]) / 0.002).ceil().max(1.0) as usize;
+                    for i in 0..=n {
+                        let t = i as f64 / n as f64;
+                        let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
+                        assert!(z >= truth(x, y) - 1e-9, "{direction:?}: move {p:?} -> {q:?} dips below at ({x}, {y}): {z}");
+                    }
+                    // A feed move across from one pass to the next stays down.
+                    let across = (q[0] - p[0]) * (-0.3f64.sin()) + (q[1] - p[1]) * 0.3f64.cos();
+                    if across > 1.0 {
+                        stayed_down += 1;
+                    }
+                }
+            }
+            at = Some(q);
+        }
+        assert!(cuts > 100, "{direction:?}: only {cuts} feed moves");
+        match direction {
+            CutDirection::Both => assert!(stayed_down > 0, "both ways never stayed down"),
+            _ => assert_eq!(stayed_down, 0, "one way stayed down across passes"),
         }
     }
 }

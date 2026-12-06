@@ -116,6 +116,63 @@ fn halves(part: &Part3d, n: &Node) -> [(Patch, [f64; 4], Vec<TrimPiece>, Side); 
 /// The lowest tip height at `(x, y)` with every piece of `stack` out of `part`, never below it,
 /// and to within `tolerance` (mm, positive) as the module docs say.
 pub fn drop(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
+    search(part, stack, x, y, tolerance, None, stop).map(Drop::from)
+}
+
+/// Whether the tip may be at height `z` at `(x, y)` (see [`fits`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    /// Proved: the drop there is at or below `z`.
+    Proved,
+    /// A true face point, `at` (x, y, z in the frame), holds the tool above `z`.
+    Above { at: [f64; 3] },
+    /// The drop is within the tolerance of `z` and not proved at or below it; treat as above.
+    Near,
+    /// Not proved either way within the work allowed, or a face could not be read; treat as above.
+    Unsure,
+}
+
+/// Whether the tip may stand at `(x, y, z)` with the tool out of the part: the same search as
+/// [`drop`], stopped as soon as the answer is known (a true contact above `z`, or every bound left
+/// at or below it), so it is much cheaper than a full drop far from `z`.
+pub fn fits(part: &Part3d, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError> {
+    if !z.is_finite() {
+        return Err(SurfaceError::Parameter { name: "height", value: z });
+    }
+    let d = search(part, stack, x, y, tolerance, Some(z), stop)?;
+    Ok(match d.z {
+        Some(dz) if dz > z => {
+            if !d.settled {
+                Fit::Unsure
+            } else if let Some(at) = d.contact {
+                Fit::Above { at }
+            } else {
+                Fit::Near
+            }
+        }
+        _ if d.settled => Fit::Proved,
+        _ => Fit::Unsure,
+    })
+}
+
+struct Found {
+    z: Option<f64>,
+    settled: bool,
+    by: Part,
+    /// The face point that sets the height, when it is a true contact (not a bound).
+    contact: Option<[f64; 3]>,
+}
+
+impl From<Found> for Drop {
+    fn from(f: Found) -> Drop {
+        Drop { z: f.z, settled: f.settled, by: f.by }
+    }
+}
+
+/// The branch and bound behind [`drop`] and [`fits`]. With a `ceiling`, it stops once a true
+/// contact is above it or every bound left is at or below it: the height it gives is then only
+/// right about which side of the ceiling the drop is on.
+fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling: Option<f64>, stop: Stop) -> Result<Found, SurfaceError> {
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(SurfaceError::Parameter { name: "tolerance", value: tolerance });
     }
@@ -147,12 +204,18 @@ pub fn drop(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: 
         heap.push(Node { ub, face: fp.face, patch: fp.patch.clone(), rect: fp.rect, bounds: fp.bounds, near, side, depth: 0 });
     }
     let mut best: Option<(f64, Part)> = None;
+    let mut contact: Option<[f64; 3]> = None;
     let mut unsettled = false;
     let mut stuck: Option<(f64, Part)> = None;
     let mut opened = 0usize;
     let higher = |a: Option<(f64, Part)>, b: (f64, Part)| if a.is_none_or(|a| b.0 > a.0) { Some(b) } else { a };
     while let Some(n) = heap.pop() {
         let lo = best.map_or(f64::NEG_INFINITY, |b| b.0);
+        if let Some(c) = ceiling
+            && (lo > c || n.ub <= c)
+        {
+            break;
+        }
         if n.ub <= lo {
             break;
         }
@@ -174,6 +237,9 @@ pub fn drop(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: 
                 .filter_map(|p| p.height(((q[0] - x).powi(2) + (q[1] - y).powi(2)).sqrt()).map(|h| (q[2] - h, p.part)))
                 .max_by(|a, b| a.0.total_cmp(&b.0))
         {
+            if best.is_none_or(|b| z.0 > b.0) {
+                contact = Some([q[0], q[1], q[2]]);
+            }
             best = higher(best, z);
         }
         if n.bounds.size() <= tolerance * 0.25 {
@@ -216,10 +282,12 @@ pub fn drop(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: 
     if unsettled {
         settled = false;
     }
+    let best_z = best.map(|b| b.0);
     if let Some(h) = hard {
         z = higher(z, h);
     }
-    Ok(Drop { z: z.map(|b| b.0), settled, by: z.map_or(Part::Flutes, |b| b.1) })
+    let contact = if z.is_some_and(|b| Some(b.0) == best_z) { contact } else { None };
+    Ok(Found { z: z.map(|b| b.0), settled, by: z.map_or(Part::Flutes, |b| b.1), contact })
 }
 
 /// What [`check_move`] found.

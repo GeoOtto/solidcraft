@@ -19,11 +19,13 @@
 pub mod bezier;
 mod boxes;
 mod error;
+pub mod parallel;
 pub mod part;
 pub mod path;
 pub mod search;
 pub mod stack;
 pub mod trim;
+pub mod waterline;
 
 pub use boxes::{Box3, sweep_reach};
 pub use error::SurfaceError;

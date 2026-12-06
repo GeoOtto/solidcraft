@@ -23,7 +23,7 @@ pub struct Followed {
 /// The tool widened by `d` across its axis: every placement of the tool within `d` of a point, in
 /// XY, lies inside it. Its drop at a move's middle is at least the drop anywhere along a move of
 /// length `2 d` (a ball widened by `d` is a bull with a flat of `d`).
-fn widened(stack: &Stack, d: f64) -> Stack {
+pub(crate) fn widened(stack: &Stack, d: f64) -> Stack {
     stack.map(|p| crate::stack::Piece { flat: p.flat + d, radius: p.radius + d, ..*p })
 }
 
