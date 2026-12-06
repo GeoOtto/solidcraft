@@ -1,0 +1,16 @@
+[package]
+name = "solidcraft-cam-fixture"
+description = "SolidCraft CAM: fixture library files (read, check, write) and placing a setup's workholding around its stock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-cam-model = { workspace = true }
+solidcraft-format = { workspace = true }
+solidcraft-math = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

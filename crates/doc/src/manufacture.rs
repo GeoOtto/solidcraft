@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -157,9 +157,34 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
                 return Err("a cylinder stock needs a radius and `z_max` above `z_min`".into());
             }
         }
+        Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
+            point("stock.center", center)?;
+            non_negative_length("stock.outer_radius", *outer_radius)?;
+            non_negative_length("stock.inner_radius", *inner_radius)?;
+            length("stock.z_min", *z_min)?;
+            length("stock.z_max", *z_max)?;
+            if *inner_radius <= 1e-9 || outer_radius - inner_radius <= 1e-9 || z_max - z_min <= 1e-9 {
+                return Err("a tube stock needs `inner_radius` above 0 and below `outer_radius`, and `z_max` above `z_min`".into());
+            }
+        }
         Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
         Stock::FromSetup { setup } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
         Stock::Body { .. } | Stock::FromSetup { .. } => {}
+    }
+    Ok(())
+}
+
+/// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
+pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
+    let (StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to }) = r;
+    non_negative_length("stock_rule.side", *side)?;
+    non_negative_length("stock_rule.top", *top)?;
+    non_negative_length("stock_rule.bottom", *bottom)?;
+    if let Some(step) = round_to {
+        non_negative_length("stock_rule.round_to", *step)?;
+        if *step <= 1e-6 {
+            return Err("`stock_rule.round_to` must be above 0".into());
+        }
     }
     Ok(())
 }
@@ -348,6 +373,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    check_edits(&op.edits)?;
     match &mut op.kind {
         OperationKind::ThreeAxis(s) => check_strategy(s),
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
@@ -376,6 +402,163 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
             }
         }
     }
+}
+
+/// Hand edits on one operation at most.
+pub const MAX_EDITS: usize = 200;
+/// Segments of one drawn trim boundary, and passes one edit names, at most.
+pub const MAX_EDIT_ITEMS: usize = 10_000;
+
+fn pass_ref(name: &str, p: &solidcraft_cam_model::PassRef) -> Result<(), Refusal> {
+    point(name, &p.start)?;
+    point(name, &p.end)?;
+    length(name, p.z)?;
+    non_negative_length(name, p.length)
+}
+
+fn seg_start(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
+    match *s {
+        solidcraft_cam_model::BoundarySeg::Line { a, .. } => a,
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => [center[0] + radius * start.cos(), center[1] + radius * start.sin()],
+    }
+}
+
+fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
+    match *s {
+        solidcraft_cam_model::BoundarySeg::Line { b, .. } => b,
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, sweep } => {
+            [center[0] + radius * (start + sweep).cos(), center[1] + radius * (start + sweep).sin()]
+        }
+    }
+}
+
+/// Checks an operation's hand edits ([`solidcraft_cam_model::edit`]): ids unique and not blank,
+/// every number finite and in range, lists capped. It cannot know whether an edit still fits
+/// the toolpath; one that does not is skipped and named when the toolpath is made.
+pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), Refusal> {
+    use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Lead, LinkKind};
+    if edits.len() > MAX_EDITS {
+        return Err(format!("an operation can hold at most {MAX_EDITS} toolpath edits"));
+    }
+    for (i, e) in edits.iter().enumerate() {
+        if !name_is_valid(&e.id) {
+            return Err("every toolpath edit needs an `id`".into());
+        }
+        if edits[..i].iter().any(|o| o.id == e.id) {
+            return Err(format!("two toolpath edits have the id {:?}", e.id));
+        }
+        match &e.kind {
+            EditKind::Trim { boundary, z_min, z_max, .. } => {
+                match boundary {
+                    Boundary::Geometry { refs: r } => {
+                        if r.is_empty() {
+                            return Err("a trim boundary must name faces or a sketch profile".into());
+                        }
+                        refs("refs", r)?;
+                    }
+                    Boundary::Drawn { loops } => {
+                        let count: usize = loops.iter().map(Vec::len).sum();
+                        if loops.is_empty() || loops.iter().any(Vec::is_empty) || count > MAX_EDIT_ITEMS {
+                            return Err(format!("a drawn trim boundary needs closed loops of at most {MAX_EDIT_ITEMS} pieces"));
+                        }
+                        for seg in loops.iter().flatten() {
+                            match seg {
+                                BoundarySeg::Line { a, b } => {
+                                    a.iter().chain(b).try_for_each(|&c| length("boundary", c))?;
+                                }
+                                BoundarySeg::Arc { center, radius, start, sweep } => {
+                                    center.iter().try_for_each(|&c| length("boundary", c))?;
+                                    length("boundary radius", *radius)?;
+                                    if *radius <= 0.0 {
+                                        return Err("a boundary arc's radius must be above 0".into());
+                                    }
+                                    finite("boundary start", *start)?;
+                                    finite("boundary sweep", *sweep)?;
+                                    if sweep.abs() > std::f64::consts::TAU + 1e-9 || *sweep == 0.0 {
+                                        return Err("a boundary arc's sweep must be more than 0 and at most a full turn".into());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Boundary::Drawn { loops } = boundary {
+                    for l in loops {
+                        let closed = l.iter().zip(l.iter().cycle().skip(1)).all(|(a, b)| {
+                            let (e, s) = (seg_end(a), seg_start(b));
+                            (e[0] - s[0]).hypot(e[1] - s[1]) <= 1e-6
+                        });
+                        if !closed {
+                            return Err("each loop of a drawn trim boundary must be closed: every piece ends where the next starts, the last where the first starts".into());
+                        }
+                    }
+                }
+                if let Some(z) = z_min {
+                    length("z_min", *z)?;
+                }
+                if let Some(z) = z_max {
+                    length("z_max", *z)?;
+                }
+                if let (Some(lo), Some(hi)) = (z_min, z_max)
+                    && lo > hi
+                {
+                    return Err("a trim's `z_min` must not be above its `z_max`".into());
+                }
+            }
+            EditKind::DeletePasses { passes } => {
+                if passes.is_empty() || passes.len() > MAX_EDIT_ITEMS {
+                    return Err(format!("a delete must name 1 to {MAX_EDIT_ITEMS} passes"));
+                }
+                passes.iter().try_for_each(|p| pass_ref("passes", p))?;
+            }
+            EditKind::DeleteSpan { pass, from, to } => {
+                pass_ref("pass", pass)?;
+                point("from", from)?;
+                point("to", to)?;
+            }
+            EditKind::Split { pass, at } => {
+                pass_ref("pass", pass)?;
+                point("at", at)?;
+            }
+            EditKind::Reverse { pass } => pass_ref("pass", pass)?,
+            EditKind::MovePass { pass, before } => {
+                pass_ref("pass", pass)?;
+                if let Some(b) = before {
+                    pass_ref("before", b)?;
+                }
+            }
+            EditKind::Link { after, link } => {
+                pass_ref("after", after)?;
+                if let LinkKind::Height { z } = link {
+                    length("z", *z)?;
+                }
+            }
+            // A kind from a newer file: kept as it is, skipped when the toolpath is made.
+            EditKind::Other => {}
+            EditKind::Lead { pass, lead_in, lead_out } => {
+                pass_ref("pass", pass)?;
+                for lead in [lead_in, lead_out].into_iter().flatten() {
+                    match lead {
+                        Lead::Arc { radius, sweep } => {
+                            length("lead radius", *radius)?;
+                            finite("lead sweep", *sweep)?;
+                            if *radius <= 0.0 || *sweep <= 0.0 || *sweep > std::f64::consts::PI + 1e-9 {
+                                return Err("a lead arc needs a radius above 0 and a sweep above 0, at most half a turn".into());
+                            }
+                        }
+                        Lead::Line { length: l } => {
+                            length("lead length", *l)?;
+                            if *l <= 0.0 {
+                                return Err("a lead line's length must be above 0".into());
+                            }
+                        }
+                        Lead::None => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks a tool's sizes and presets.
@@ -478,6 +661,17 @@ mod tests {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
         assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+        let tube = |outer: f64, inner: f64| Stock::Tube { center: [0.0; 3], outer_radius: outer, inner_radius: inner, z_min: 0.0, z_max: 10.0 };
+        assert!(check_stock(&tube(10.0, 6.0)).is_ok());
+        for (outer, inner) in [(10.0, 0.0), (10.0, -1.0), (10.0, 10.0), (6.0, 10.0), (f64::NAN, 1.0), (10.0, f64::INFINITY)] {
+            assert!(check_stock(&tube(outer, inner)).is_err(), "tube {outer} {inner}");
+        }
+        let rule = |side: f64, round_to: Option<f64>| StockRule::RelativeCylinder { side, top: 1.0, bottom: 0.0, round_to };
+        assert!(check_stock_rule(&rule(2.0, Some(5.0))).is_ok());
+        assert!(check_stock_rule(&StockRule::RelativeBox { side: 0.0, top: 0.0, bottom: 0.0, round_to: None }).is_ok());
+        for (side, round_to) in [(-1.0, None), (f64::NAN, None), (1e300, None), (1.0, Some(0.0)), (1.0, Some(-5.0)), (1.0, Some(f64::NAN))] {
+            assert!(check_stock_rule(&rule(side, round_to)).is_err(), "rule {side} {round_to:?}");
+        }
     }
 
     #[test]
@@ -514,5 +708,44 @@ mod tests {
         assert!(m.is_empty());
         let back: Manufacture = serde_json::from_str("{}").unwrap();
         assert_eq!(back.model_version, solidcraft_cam_model::MODEL_VERSION);
+    }
+
+    #[test]
+    fn toolpath_edits_are_checked() {
+        use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Keep, Lead, PassRef, ToolpathEdit};
+        let pass = PassRef { index: 0, start: [0.0; 3], end: [1.0, 0.0, 0.0], z: 0.0, length: 1.0 };
+        let edit = |id: &str, kind: EditKind| ToolpathEdit { id: id.into(), on: true, kind };
+        let line = |a: [f64; 2], b: [f64; 2]| BoundarySeg::Line { a, b };
+        let square = Boundary::Drawn {
+            loops: vec![vec![line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [1.0, 1.0]), line([1.0, 1.0], [0.0, 1.0]), line([0.0, 1.0], [0.0, 0.0])]],
+        };
+        let open = Boundary::Drawn { loops: vec![vec![line([0.0, 0.0], [1.0, 0.0])]] };
+        assert!(check_edits(&[edit("o", EditKind::Trim { boundary: open, keep: Keep::Inside, z_min: None, z_max: None })]).is_err());
+        let circle =
+            Boundary::Drawn { loops: vec![vec![BoundarySeg::Arc { center: [0.0, 0.0], radius: 2.0, start: 0.5, sweep: std::f64::consts::TAU }]] };
+        assert!(check_edits(&[edit("c", EditKind::Trim { boundary: circle, keep: Keep::Inside, z_min: None, z_max: None })]).is_ok());
+        assert!(check_edits(&[edit("x", EditKind::Other)]).is_ok());
+        let ok = vec![
+            edit("a", EditKind::Trim { boundary: square.clone(), keep: Keep::Inside, z_min: Some(-1.0), z_max: Some(0.0) }),
+            edit("b", EditKind::Reverse { pass: pass.clone() }),
+        ];
+        assert!(check_edits(&ok).is_ok());
+        let twice = vec![edit("a", EditKind::Reverse { pass: pass.clone() }), edit("a", EditKind::Reverse { pass: pass.clone() })];
+        assert!(check_edits(&twice).is_err());
+        let blank = vec![edit(" ", EditKind::Reverse { pass: pass.clone() })];
+        assert!(check_edits(&blank).is_err());
+        let nan = PassRef { z: f64::NAN, ..pass.clone() };
+        assert!(check_edits(&[edit("a", EditKind::Reverse { pass: nan })]).is_err());
+        let upside = EditKind::Trim { boundary: square, keep: Keep::Inside, z_min: Some(1.0), z_max: Some(0.0) };
+        assert!(check_edits(&[edit("a", upside)]).is_err());
+        let no_refs = EditKind::Trim { boundary: Boundary::Geometry { refs: vec![] }, keep: Keep::Outside, z_min: None, z_max: None };
+        assert!(check_edits(&[edit("a", no_refs)]).is_err());
+        let flat_arc = Boundary::Drawn { loops: vec![vec![BoundarySeg::Arc { center: [0.0, 0.0], radius: 0.0, start: 0.0, sweep: 1.0 }]] };
+        assert!(check_edits(&[edit("a", EditKind::Trim { boundary: flat_arc, keep: Keep::Inside, z_min: None, z_max: None })]).is_err());
+        let bad_lead = EditKind::Lead { pass: pass.clone(), lead_in: Some(Lead::Arc { radius: 1.0, sweep: -1.0 }), lead_out: None };
+        assert!(check_edits(&[edit("a", bad_lead)]).is_err());
+        assert!(check_edits(&[edit("a", EditKind::DeletePasses { passes: vec![] })]).is_err());
+        let many: Vec<_> = (0..=MAX_EDITS).map(|i| edit(&format!("e{i}"), EditKind::Reverse { pass: pass.clone() })).collect();
+        assert!(check_edits(&many).is_err());
     }
 }

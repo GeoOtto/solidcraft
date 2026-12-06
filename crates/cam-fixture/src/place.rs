@@ -1,0 +1,419 @@
+//! Placing a setup's workholding around its stock.
+//!
+//! The stock and the WCS are fixed (`cam-plan/INTERFACES.md`, workholding): a fixture with a seat
+//! is put under and beside the stock, and what it stands on follows from it, station by station,
+//! down to the table. Only a fixture that nothing places (a plate with nothing on it) stands where
+//! its `at` says. Everything comes out in the setup's WCS.
+
+use solidcraft_cam_model::{
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawSet, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
+};
+use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
+
+/// How far a frame's axes may be from unit length and square to each other.
+pub const FRAME_TOL: f64 = 1e-6;
+/// How far a tenon's height may differ from the dovetail fixture's, mm.
+pub const TENON_HEIGHT_TOL: f64 = 0.01;
+/// How far a tenon's flank angle may differ from the dovetail fixture's, radians (about 0.06°).
+pub const TENON_ANGLE_TOL: f64 = 1e-3;
+/// Two placements of one fixture (from two fixtures standing on it) agree within this, mm and
+/// radians.
+pub const AGREE_TOL: f64 = 1e-6;
+
+/// Why the workholding can't be placed: a value or a reference that is wrong, named for the
+/// person who set it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaceError(pub String);
+
+impl std::fmt::Display for PlaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PlaceError {}
+
+fn bad<T>(msg: impl Into<String>) -> Result<T, PlaceError> {
+    Err(PlaceError(msg.into()))
+}
+
+/// One body of a fixture's model where it goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedBody {
+    /// The fixture's id.
+    pub fixture: String,
+    /// The body's name in the fixture's model.
+    pub body: String,
+    /// The model's frame in the setup's WCS: the motion that takes the model's coordinates to the
+    /// WCS for this body.
+    pub frame: Frame,
+}
+
+/// One fixture placed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedFixture {
+    pub id: String,
+    /// The fixture's model frame in the WCS (for its base and fixed jaw).
+    pub frame: Frame,
+    /// The jaw opening used, mm (after any clamp to the jaws' range); `None` without a slide.
+    pub opening: Option<f64>,
+    /// The grip used, mm; `None` without a seat.
+    pub grip: Option<f64>,
+}
+
+/// The workholding placed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    /// In the order of the setup's workholding.
+    pub fixtures: Vec<PlacedFixture>,
+    /// Every body to draw and check: each fixture's parts and the fitted jaw set's bodies.
+    pub bodies: Vec<PlacedBody>,
+    pub findings: Vec<SetupFinding>,
+}
+
+/// The stock's box in the WCS: min and max corners.
+pub type StockBox = ([f64; 3], [f64; 3]);
+
+/// Place `workholding` around `stock`. `stock_box` is the stock's box in the WCS when the stock is
+/// a body or an earlier setup's result (the caller measures it); a box or cylinder stock gives its
+/// own.
+///
+/// # Errors
+/// [`PlaceError`] for a value that is not finite or out of its range, a frame that is not unit and
+/// square, a reference to a jaw set, fixture or station that does not exist, a fixture nothing
+/// places, or one placed two different ways.
+pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockBox>) -> Result<Placement, PlaceError> {
+    let mut placed: Vec<Option<Rigid3>> = vec![None; workholding.len()];
+    let mut moving: Vec<Option<Rigid3>> = vec![None; workholding.len()];
+    let mut info: Vec<(Option<f64>, Option<f64>)> = vec![(None, None); workholding.len()];
+    let mut findings = Vec::new();
+    for (i, u) in workholding.iter().enumerate() {
+        if workholding[..i].iter().any(|o| o.def.id == u.def.id) {
+            return bad(format!("fixture `{}` is in the workholding twice", u.def.id));
+        }
+    }
+
+    // 1. Fixtures with a seat: placed by the stock.
+    for (i, u) in workholding.iter().enumerate() {
+        let Some(seat) = seat_of(u)? else { continue };
+        let b = stock_bounds(stock, stock_box)?;
+        let s = by_stock(u, &seat, stock, &b, &mut findings)?;
+        placed[i] = Some(s.fixture);
+        moving[i] = s.moving;
+        info[i] = (s.opening, Some(s.grip));
+    }
+
+    // 2. What they stand on, and what that stands on, until nothing more is placed.
+    loop {
+        let mut progress = false;
+        for i in 0..workholding.len() {
+            let (Some(child), Some(mount)) = (placed[i], workholding[i].config.on.as_ref()) else { continue };
+            let Some(p) = workholding.iter().position(|o| o.def.id == mount.fixture) else {
+                return bad(format!("fixture `{}` stands on `{}`, which is not in the workholding", workholding[i].def.id, mount.fixture));
+            };
+            if p == i {
+                return bad(format!("fixture `{}` stands on itself", mount.fixture));
+            }
+            let parent = &workholding[p].def;
+            let Some(station) = (mount.station as usize).checked_sub(1).and_then(|k| parent.stations.get(k)) else {
+                return bad(format!("`{}` has no station {} (it has {})", parent.id, mount.station, parent.stations.len()));
+            };
+            let child_mount = rigid(first_mount(&workholding[i].def), "mount")?;
+            let station = turn_about_z(mount.turn).then(&rigid(station, "station")?);
+            let want = station.inverse().then(&child_mount.then(&child));
+            match placed[p] {
+                None => {
+                    placed[p] = Some(want);
+                    progress = true;
+                }
+                Some(have) => {
+                    if !agree(&have, &want) {
+                        return bad(format!("`{}` would be placed two different ways by what stands on it", parent.id));
+                    }
+                }
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+
+    // 3. Anything still unplaced stands where its `at` says.
+    for (i, u) in workholding.iter().enumerate() {
+        if placed[i].is_some() {
+            continue;
+        }
+        let Some(at) = u.at.as_ref() else {
+            return bad(format!("`{}` has no seat, nothing stands on it, and no place on the table is given", u.def.id));
+        };
+        let m = rigid(first_mount(&u.def), "mount")?;
+        placed[i] = Some(m.inverse().then(&rigid(at, "place")?));
+    }
+
+    // Placed fixtures that stand on an unplaced one were all handled in 2; now the bodies.
+    let mut fixtures = Vec::with_capacity(workholding.len());
+    let mut bodies = Vec::new();
+    for (i, u) in workholding.iter().enumerate() {
+        let Some(f) = placed[i] else { return bad(format!("`{}` could not be placed", u.def.id)) };
+        let mv = moving[i].unwrap_or(f);
+        for part in &u.def.parts {
+            let at = if part.role == PartRole::MovingJaw { mv } else { f };
+            bodies.extend(part.bodies.iter().map(|b| PlacedBody { fixture: u.def.id.clone(), body: b.clone(), frame: frame_of(&at) }));
+        }
+        if let Some(set) = jaw_set(u)? {
+            bodies.extend(set.fixed_bodies.iter().map(|b| PlacedBody { fixture: u.def.id.clone(), body: b.clone(), frame: frame_of(&f) }));
+            bodies.extend(set.moving_bodies.iter().map(|b| PlacedBody { fixture: u.def.id.clone(), body: b.clone(), frame: frame_of(&mv) }));
+        }
+        fixtures.push(PlacedFixture { id: u.def.id.clone(), frame: frame_of(&f), opening: info[i].0, grip: info[i].1 });
+    }
+    Ok(Placement { fixtures, bodies, findings })
+}
+
+struct ByStock {
+    fixture: Rigid3,
+    moving: Option<Rigid3>,
+    opening: Option<f64>,
+    grip: f64,
+}
+
+/// A fixture with a seat placed by the stock.
+fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: &mut Vec<SetupFinding>) -> Result<ByStock, PlaceError> {
+    let def = &u.def;
+    let s_local = rigid(&seat.frame, "seat")?;
+    if !(seat.jaw_height.is_finite() && seat.jaw_height > 0.0) {
+        return bad(format!("`{}`: the seat's jaw height must be a length above 0", def.id));
+    }
+    let grip = match u.config.grip {
+        None => seat.jaw_height,
+        Some(g) if g.is_finite() && g > 0.0 && g <= seat.jaw_height => g,
+        Some(_) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", def.id, seat.jaw_height)),
+    };
+    if let Some(min) = def.min_grip {
+        if !(min.is_finite() && min >= 0.0) {
+            return bad(format!("`{}`: the least grip must be a length of at least 0", def.id));
+        }
+        if grip < min {
+            findings.push(SetupFinding::GripTooShallow { fixture: def.id.clone(), grip, min });
+        }
+    }
+
+    // The seat's frame in the WCS: turned about Z, its Y along the slide.
+    let turn = turn_about_z(u.config.turn);
+    let (x_t, y_t, z_t) = (turn.vector(Vec3::X), turn.vector(Vec3::Y), Vec3::Z);
+    // The slide in the seat's own axes: +Y or -Y.
+    let sigma = match def.slide {
+        Some(sl) => {
+            let axis = unit3(sl.axis, &format!("`{}`'s slide axis", def.id))?;
+            let along = s_local.inverse().vector(axis);
+            if (along.y.abs() - 1.0).abs() > FRAME_TOL {
+                return bad(format!("`{}`: the slide axis must be along the seat's Y (square to the jaw face's X and to Z)", def.id));
+            }
+            along.y.signum()
+        }
+        None => 1.0,
+    };
+    let s_dir = y_t * sigma;
+
+    // The stock's side against the fixed jaw (`lo`, along the slide) and its width there.
+    let (lo, hi) = match (def.kind, def.dovetail, stock) {
+        (FixtureKind::Dovetail, Some(rule), Stock::Box { tenon: Some(tenon), .. }) => {
+            if tenon_fit(&def.id, tenon, &rule, s_dir, findings)? {
+                // The tenon runs along the jaws, centred across the box: the jaws meet it at its
+                // top, `width` wide. `s_dir` is then ±1 along the axis across the tenon.
+                let across = match tenon.along {
+                    StockAxis::X => 1,
+                    StockAxis::Y => 0,
+                };
+                let c = s_dir.dot(axis_vec(across)) * (b.0[across] + b.1[across]) / 2.0;
+                (c - tenon.width / 2.0, c + tenon.width / 2.0)
+            } else {
+                extent(b, s_dir)
+            }
+        }
+        (FixtureKind::Dovetail, _, _) => {
+            findings.push(SetupFinding::TenonDoesNotFit { fixture: def.id.clone(), reason: "the stock has no dovetail tenon".into() });
+            extent(b, s_dir)
+        }
+        _ => extent(b, s_dir),
+    };
+
+    let (mx_lo, mx_hi) = extent(b, x_t);
+    let mx = (mx_lo + mx_hi) / 2.0;
+    let oz = b.0[2] - (seat.jaw_height - grip);
+    // The seat's origin along the turned axes: x the stock's middle, y the fixed jaw side (`lo` is
+    // along the slide, `sigma` times y), z the floor of the jaws.
+    let origin = x_t * mx + y_t * (sigma * lo) + z_t * oz;
+    let target = Rigid3 { x: x_t, y: y_t, z: z_t, shift: origin };
+    let fixture = s_local.inverse().then(&target);
+
+    let (moving, opening) = match def.slide {
+        None => (None, None),
+        Some(sl) => {
+            if !(sl.open_max.is_finite() && sl.model_opening.is_finite() && sl.open_max > 0.0 && (0.0..=sl.open_max).contains(&sl.model_opening)) {
+                return bad(format!("`{}`: the jaws' range must be finite, with the model's opening between 0 and the most", def.id));
+            }
+            let needed = match u.config.opening {
+                Opening::ToStock => hi - lo,
+                Opening::Value { mm } if mm.is_finite() && mm >= 0.0 => mm,
+                Opening::Value { .. } => return bad(format!("`{}`: the opening must be a length of at least 0", def.id)),
+            };
+            let used = if needed > sl.open_max {
+                findings.push(SetupFinding::OpeningOutOfRange { fixture: def.id.clone(), needed, max: sl.open_max });
+                sl.open_max
+            } else {
+                needed
+            };
+            let axis = unit3(sl.axis, "slide axis")?;
+            let slide = Rigid3 { shift: axis * (used - sl.model_opening), ..Rigid3::IDENTITY };
+            (Some(slide.then(&fixture)), Some(used))
+        }
+    };
+    Ok(ByStock { fixture, moving, opening, grip })
+}
+
+/// Checks a tenon against a dovetail fixture's rule, adding a finding for each mismatch. True when
+/// the tenon runs along the jaws, so they can meet it.
+/// Checks a tenon against a dovetail fixture's rule, adding a finding for each mismatch.
+fn tenon_fit(id: &str, t: &Tenon, rule: &DovetailRule, s_dir: Vec3, findings: &mut Vec<SetupFinding>) -> Result<bool, PlaceError> {
+    let vals = [t.width, t.height, t.angle, rule.angle, rule.height, rule.width_min, rule.width_max];
+    if !vals.iter().all(|v| v.is_finite()) || t.width <= 0.0 || t.height <= 0.0 || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
+        return bad(format!("`{id}`: the tenon's width and height must be above 0 and its angle from 0 up to a right angle"));
+    }
+    let mut miss = |reason: String| findings.push(SetupFinding::TenonDoesNotFit { fixture: id.to_owned(), reason });
+    let along = match t.along {
+        StockAxis::X => Vec3::X,
+        StockAxis::Y => Vec3::Y,
+    };
+    let runs_along = along.dot(s_dir).abs() <= FRAME_TOL;
+    if !runs_along {
+        miss("the tenon runs across the jaws, not along them".into());
+    }
+    if t.width < rule.width_min || t.width > rule.width_max {
+        miss(format!("the tenon is {:.3} mm wide; the fixture grips {:.3} to {:.3} mm", t.width, rule.width_min, rule.width_max));
+    }
+    if (t.height - rule.height).abs() > TENON_HEIGHT_TOL {
+        miss(format!("the tenon is {:.3} mm high; the fixture's is {:.3} mm", t.height, rule.height));
+    }
+    if (t.angle - rule.angle).abs() > TENON_ANGLE_TOL {
+        miss(format!("the tenon's flanks are at {:.2}°; the fixture's at {:.2}°", t.angle.to_degrees(), rule.angle.to_degrees()));
+    }
+    Ok(runs_along)
+}
+
+/// The seat a fixture is used with: its jaw set's, else its own.
+fn seat_of(u: &FixtureUse) -> Result<Option<Seat>, PlaceError> {
+    Ok(jaw_set(u)?.and_then(|s| s.seat).or(u.def.seat))
+}
+
+fn jaw_set(u: &FixtureUse) -> Result<Option<&JawSet>, PlaceError> {
+    match &u.config.jaw_set {
+        None => Ok(None),
+        Some(name) => match u.def.jaw_sets.iter().find(|s| &s.name == name) {
+            Some(s) => Ok(Some(s)),
+            None => bad(format!("`{}` has no jaw set `{name}`", u.def.id)),
+        },
+    }
+}
+
+fn first_mount(def: &FixtureDef) -> &Frame {
+    def.mounts.first().unwrap_or(&Frame::IDENTITY)
+}
+
+/// The least and most of `dir · p` over the box (`dir` a unit vector).
+fn extent(b: &StockBox, dir: Vec3) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for i in 0..8 {
+        let p =
+            Vec3::new(if i & 1 == 0 { b.0[0] } else { b.1[0] }, if i & 2 == 0 { b.0[1] } else { b.1[1] }, if i & 4 == 0 { b.0[2] } else { b.1[2] });
+        let d = dir.dot(p);
+        lo = lo.min(d);
+        hi = hi.max(d);
+    }
+    (lo, hi)
+}
+
+fn axis_vec(i: usize) -> Vec3 {
+    if i == 0 { Vec3::X } else { Vec3::Y }
+}
+
+/// The stock's box in the WCS.
+fn stock_bounds(stock: &Stock, given: Option<StockBox>) -> Result<StockBox, PlaceError> {
+    let b = match stock {
+        Stock::Box { min, max, .. } => {
+            let lo = [min[0].min(max[0]), min[1].min(max[1]), min[2].min(max[2])];
+            let hi = [min[0].max(max[0]), min[1].max(max[1]), min[2].max(max[2])];
+            (lo, hi)
+        }
+        Stock::Cylinder { center, radius, z_min, z_max } => {
+            if !(radius.is_finite() && *radius > 0.0) {
+                return bad("the stock's radius must be a length above 0");
+            }
+            ([center[0] - radius, center[1] - radius, z_min.min(*z_max)], [center[0] + radius, center[1] + radius, z_min.max(*z_max)])
+        }
+        // A tube's outline is its outer cylinder.
+        Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
+            if !(radius.is_finite() && *radius > 0.0) {
+                return bad("the stock's radius must be a length above 0");
+            }
+            ([center[0] - radius, center[1] - radius, z_min.min(*z_max)], [center[0] + radius, center[1] + radius, z_min.max(*z_max)])
+        }
+        Stock::Body { .. } | Stock::FromSetup { .. } => match given {
+            Some(b) => b,
+            None => return bad("the stock is a body or an earlier setup's result: its box is needed to place the workholding"),
+        },
+    };
+    if !b.0.iter().chain(b.1.iter()).all(|v| v.is_finite()) || (0..3).any(|k| b.1[k] - b.0[k] <= 0.0) {
+        return bad("the stock's box must be finite and have a size along X, Y and Z");
+    }
+    Ok(b)
+}
+
+fn v3(a: [f64; 3]) -> Vec3 {
+    Vec3::new(a[0], a[1], a[2])
+}
+
+fn unit3(a: [f64; 3], what: &str) -> Result<Vec3, PlaceError> {
+    let v = v3(a);
+    let l = v.len();
+    if !(l.is_finite() && (l - 1.0).abs() <= FRAME_TOL) {
+        return bad(format!("{what} must be a unit direction"));
+    }
+    Ok(v * (1.0 / l))
+}
+
+/// The motion that takes a frame's own coordinates to the frame's parent: refused unless its
+/// origin is finite and its axes unit and square, within [`FRAME_TOL`]; then made exactly square.
+pub fn rigid(f: &Frame, what: &str) -> Result<Rigid3, PlaceError> {
+    let o = v3(f.origin);
+    if !o.is_finite() {
+        return bad(format!("the {what} frame's origin must be finite"));
+    }
+    let x = unit3(f.x_axis, &format!("the {what} frame's X axis"))?;
+    let z = unit3(f.z_axis, &format!("the {what} frame's Z axis"))?;
+    if x.dot(z).abs() > FRAME_TOL {
+        return bad(format!("the {what} frame's X and Z axes must be square to each other"));
+    }
+    let Some(x) = (x - z * x.dot(z)).normalized() else { return bad(format!("the {what} frame's axes must be square")) };
+    Ok(Rigid3 { x, y: z.cross(x), z, shift: o })
+}
+
+/// A rigid motion as a frame: the image of the origin and the X and Z axes.
+pub fn frame_of(r: &Rigid3) -> Frame {
+    Frame { origin: [r.shift.x, r.shift.y, r.shift.z], x_axis: [r.x.x, r.x.y, r.x.z], z_axis: [r.z.x, r.z.y, r.z.z] }
+}
+
+/// A quarter turn about +Z.
+pub fn turn_about_z(t: QuarterTurn) -> Rigid3 {
+    let (c, s) = match t {
+        QuarterTurn::R0 => (1.0, 0.0),
+        QuarterTurn::R90 => (0.0, 1.0),
+        QuarterTurn::R180 => (-1.0, 0.0),
+        QuarterTurn::R270 => (0.0, -1.0),
+    };
+    Rigid3 { x: Vec3::new(c, s, 0.0), y: Vec3::new(-s, c, 0.0), z: Vec3::Z, shift: Vec3::ZERO }
+}
+
+fn agree(a: &Rigid3, b: &Rigid3) -> bool {
+    a.shift.dist(b.shift) <= AGREE_TOL && a.angle_to(b) <= AGREE_TOL
+}
