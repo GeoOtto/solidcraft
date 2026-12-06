@@ -1056,8 +1056,9 @@ pub const SECTIONS: &[Section] = &[
     Section { tab: "WELDMENTS", panel: "MODIFY", promoted: 1, ids: &["frame.rotate_member", "frame.trim"] },
     Section { tab: "WELDMENTS", panel: "CONFIGURE", promoted: 2, ids: CONFIGURE },
     // The machining program: its window (setups and operations), a new setup, the tools.
-    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 2, ids: &["cam.program", "cam.setup.create"] },
-    Section { tab: "MANUFACTURE", panel: "TOOLS", promoted: 1, ids: &["cam.tools.import"] },
+    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 2, ids: &["cam.setup.create", "cam.program"] },
+    Section { tab: "MANUFACTURE", panel: "2D", promoted: 1, ids: &["cam.operation.create"] },
+    Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 1, ids: &["cam.tools.import"] },
 ];
 
 const LEGACY_SURFACE_CREATE: Section =

@@ -62,6 +62,45 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
 }
 
 #[test]
+fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    assert!(!panel_available(&h.app));
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    assert!(panel_available(&h.app), "entering the tab docks the Manufacture panel");
+    // Without a setup or a tool, New Operation says why instead of opening a form.
+    h.app.start("cam.operation.create");
+    h.frames(1);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.form.is_none() && w.error.as_deref() == Some(tr!("ui.cam.no_setup")), "{:?}", w.error);
+    // A setup's menu edits it, starts an operation in it, or deletes it.
+    let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let menu = setup_menu(&s);
+    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:delete"]);
+    assert_eq!(menu[2].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    // An operation's menu moves it only where it can go.
+    let first = operation_menu("op-1", false, &["op-1", "op-2"]);
+    let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();
+    assert_eq!(ids, ["cam:edit", "cam:suppress", "cam:move_down", "cam:delete"]);
+    assert_eq!(first[2].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
+    let last = operation_menu("op-2", true, &["op-1", "op-2"]);
+    assert_eq!(last[1].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
+    assert_eq!(last[2].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
+    // Edit from the menu (or a double-click) opens the setup's form in the dialog card.
+    let program = program(&mut h.app);
+    let mut w = h.app.manufacture.take().unwrap();
+    let mut run = None;
+    row_action(&h.app, &program, &mut w, RowAction::EditSetup(s.clone()), &mut run);
+    assert!(matches!(&w.form, Some(Form::Setup(f)) if f.editing.as_deref() == Some(s.as_str())));
+    h.app.manufacture = Some(w);
+    // Leaving the tab and closing the panel lets it go.
+    set_panel_visible(&mut h.app, false);
+    assert!(!panel_available(&h.app));
+}
+
+#[test]
 fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     use crate::manufacture_stock::{STOCK_TYPES, StockFields, StockType, edit_fields, stock_param};
     let doc = inch_doc();
