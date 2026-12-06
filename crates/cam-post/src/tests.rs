@@ -1023,3 +1023,27 @@ fn parking_at_the_table_centre_is_refused_for_a_machine_with_no_centre() {
     m.home_centre = Some([0.0, 0.0, 0.0]);
     assert_eq!(options.check_for(&m), Ok(()));
 }
+
+#[test]
+fn an_older_file_that_parks_the_table_forward_still_parks_it_forward() {
+    // `park_table_forward` was a bool before `park_at_end`; a file holding it reads the same way.
+    let read = |json: &str| serde_json::from_str::<PostOptions>(json).unwrap_or_else(|e| panic!("{json}: {e}")).park_at_end;
+    assert_eq!(read(r#"{"park_table_forward":true}"#), ParkAtEnd::TableForward);
+    assert_eq!(read(r#"{"park_table_forward":false}"#), ParkAtEnd::Stay);
+    assert_eq!(read("{}"), ParkAtEnd::Stay);
+    // A file that names `park_at_end` is taken at its word.
+    assert_eq!(read(r#"{"park_table_forward":true,"park_at_end":"table_centre"}"#), ParkAtEnd::TableCentre);
+    // So is a machine file's post_defaults, and a program from it parks forward.
+    let mut v = serde_json::to_value(vf2()).unwrap_or_default();
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("post_defaults".into(), serde_json::json!({ "park_table_forward": true }));
+    }
+    let m: Machine = serde_json::from_value(v).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(m.post_defaults.park_at_end, ParkAtEnd::TableForward);
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run_with(&m, 54, &[face], m.post_defaults.clone(), None).unwrap_or_default();
+    assert_block(&text, &["G53 Y0.", "M30"]);
+    // What is written back names only the new field.
+    let out = serde_json::to_string(&m.post_defaults).unwrap_or_default();
+    assert!(out.contains(r#""park_at_end":"table_forward""#) && !out.contains("park_table_forward"), "{out}");
+}

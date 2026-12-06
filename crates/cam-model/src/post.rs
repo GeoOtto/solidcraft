@@ -49,7 +49,7 @@ pub const MAX_SEQUENCE_NUMBER: u32 = 99_999;
 /// Choices a programmer makes per program; none changes what the toolpath cuts. A field missing
 /// from a saved file takes its default, which posts what the post wrote before the field existed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "PostOptionsWire")]
 pub struct PostOptions {
     pub units: Units,
     /// Block numbers: `Some(step)` writes `N` words counting up by `step`.
@@ -97,6 +97,73 @@ impl Default for PostOptions {
             max_arc_sweep: None,
             chord_tolerance: 0.002,
             optional_stop: false,
+        }
+    }
+}
+
+/// What a file holds; read into [`PostOptions`]. Every field takes its default when missing. Keep
+/// its fields in step with `PostOptions`' (a field missing here does not compile). It also reads
+/// the old `park_table_forward` bool: `true` means [`ParkAtEnd::TableForward`] unless the file
+/// names `park_at_end` itself.
+#[derive(Deserialize)]
+#[serde(default)]
+struct PostOptionsWire {
+    units: Units,
+    sequence_numbers: Option<u32>,
+    sequence_start: Option<u32>,
+    spaces_between_words: bool,
+    write_machine_name: bool,
+    home_xy_before_index: bool,
+    smoothing: Option<ControlSmoothing>,
+    prestage_next_tool: bool,
+    park_at_end: Option<ParkAtEnd>,
+    park_table_forward: Option<bool>,
+    max_arc_sweep: Option<f64>,
+    chord_tolerance: f64,
+    optional_stop: bool,
+}
+
+impl Default for PostOptionsWire {
+    fn default() -> Self {
+        let d = PostOptions::default();
+        Self {
+            units: d.units,
+            sequence_numbers: d.sequence_numbers,
+            sequence_start: d.sequence_start,
+            spaces_between_words: d.spaces_between_words,
+            write_machine_name: d.write_machine_name,
+            home_xy_before_index: d.home_xy_before_index,
+            smoothing: d.smoothing,
+            prestage_next_tool: d.prestage_next_tool,
+            park_at_end: None,
+            park_table_forward: None,
+            max_arc_sweep: d.max_arc_sweep,
+            chord_tolerance: d.chord_tolerance,
+            optional_stop: d.optional_stop,
+        }
+    }
+}
+
+impl From<PostOptionsWire> for PostOptions {
+    fn from(w: PostOptionsWire) -> Self {
+        let park_at_end = match (w.park_at_end, w.park_table_forward) {
+            (Some(p), _) => p,
+            (None, Some(true)) => ParkAtEnd::TableForward,
+            (None, _) => ParkAtEnd::Stay,
+        };
+        Self {
+            units: w.units,
+            sequence_numbers: w.sequence_numbers,
+            sequence_start: w.sequence_start,
+            spaces_between_words: w.spaces_between_words,
+            write_machine_name: w.write_machine_name,
+            home_xy_before_index: w.home_xy_before_index,
+            smoothing: w.smoothing,
+            prestage_next_tool: w.prestage_next_tool,
+            park_at_end,
+            max_arc_sweep: w.max_arc_sweep,
+            chord_tolerance: w.chord_tolerance,
+            optional_stop: w.optional_stop,
         }
     }
 }
