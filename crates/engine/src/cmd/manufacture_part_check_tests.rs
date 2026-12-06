@@ -177,7 +177,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         dovetail: None,
         configs: vec![],
     };
-    let config = FixtureConfig { name: "as is".into(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None };
+    let config = FixtureConfig { name: "as is".into(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { def, config, at: None });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
