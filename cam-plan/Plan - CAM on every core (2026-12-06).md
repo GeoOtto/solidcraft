@@ -7,7 +7,7 @@ with Fusion." Until now every speed-up was a better method on one core (the 3D p
 ## Rules
 
 1. **The answer never depends on the cores.** One core and sixty-four give the same toolpath,
-   stock, events and findings, move for move, and the same error where there is one. Each piece of
+   stock, events and findings, move for move (errors: see the end). Each piece of
    work is a function of its own inputs; the pieces are put together in a fixed order afterwards.
    Nothing is "first to finish wins". Every spread strategy has a test that runs it on 1, 2 and 5
    threads and compares the whole result with `==`.
