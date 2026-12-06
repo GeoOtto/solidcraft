@@ -359,7 +359,10 @@ pub fn check_parallels(p: &solidcraft_cam_model::Parallels, grip: Option<f64>) -
         ("parallel height", p.height),
         ("fixed-jaw parallel's thickness", p.fixed_thickness),
         ("moving-jaw parallel's thickness", p.moving_thickness),
-    ] {
+    ]
+    .into_iter()
+    .chain(p.length.map(|l| ("parallels' length", l)))
+    {
         length(name, v)?;
         positive(name, v)?;
     }

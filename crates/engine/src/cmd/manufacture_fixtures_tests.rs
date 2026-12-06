@@ -35,7 +35,11 @@ fn vise() -> FixtureDef {
         ],
         slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
         jaw_sets: vec![],
-        seat: Some(Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 40.0, jaw_width: None }),
+        seat: Some(Seat {
+            frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
+            jaw_height: 40.0,
+            jaw_width: None,
+        }),
         mounts: vec![],
         stations: vec![],
         min_grip: Some(5.0),
@@ -250,4 +254,26 @@ fn hostile_fixture_calls_change_nothing() {
     let damaged = std::fs::read(dir.path().join("library.json")).unwrap();
     let _ = s.execute("cam.fixtures.add", &json!({"folder": path(&dir), "fixture": vise_json()}));
     assert_eq!(std::fs::read(dir.path().join("library.json")).unwrap(), damaged);
+}
+
+#[test]
+fn a_library_saved_by_another_pc_meanwhile_is_not_overwritten() {
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), b"vise model").unwrap();
+    let mut s = Session::default();
+    run(&mut s, "cam.fixtures.add", json!({"folder": path(&dir), "fixture": vise_json()}));
+    let read = super::read_library("test", &path(&dir), true).unwrap();
+    // Another PC saves the shared folder after this one read it.
+    let theirs = std::fs::read(dir.path().join("library.json")).unwrap();
+    let mut theirs_text = String::from_utf8(theirs).unwrap();
+    theirs_text = theirs_text.replace("6 in vise", "6 in vise (theirs)");
+    std::fs::write(dir.path().join("library.json"), &theirs_text).unwrap();
+    let mut mine = read.imported.library.clone();
+    mine.name = "Mine".into();
+    assert!(super::write_library("test", &path(&dir), &read, &mine).is_err());
+    assert_eq!(std::fs::read_to_string(dir.path().join("library.json")).unwrap(), theirs_text);
+    assert!(!dir.path().join("library.json.saving").exists());
+    // Read again, the save goes through.
+    let read = super::read_library("test", &path(&dir), true).unwrap();
+    super::write_library("test", &path(&dir), &read, &mine).unwrap();
 }
