@@ -1066,7 +1066,9 @@ const SLOW_STEP: f64 = 0.05;
 /// bears per unit time, so this holds it near a straight cut's (George, 2026-12-05: adjust only
 /// the spots that need it). Per pass of `piece` (its fronts, then the finish ring) and per chain:
 /// `(from, to, factor)` in mm along the chain. A stretch runs from the sample before an
-/// over-limit sample to the one after it, so the rise between samples is inside it.
+/// over-limit sample to the one after it (each interval between two samples takes the worse of
+/// its ends), so the rise between samples is inside it. Where a closed loop is entered by a
+/// ramp, the ramp's share runs at the ramp feed, unslowed, at partial depth.
 pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<Vec<(f64, f64, f64)>>> {
     let mut out: Vec<Vec<Vec<(f64, f64, f64)>>> = passes_of(piece).map(|(chains, _)| vec![Vec::new(); chains.len()]).collect();
     let mut i = 0;
@@ -1080,7 +1082,7 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<
         let mut spans: Vec<(f64, f64, f64)> = Vec::new();
         for m in 0..run.len() {
             let from = if m == 0 { 0.0 } else { run[m - 1].along };
-            let worst = run[m.saturating_sub(1)..(m + 2).min(run.len())].iter().map(|s| s.angle).fold(0.0, f64::max);
+            let worst = run[m.saturating_sub(1)..=m].iter().map(|s| s.angle).fold(0.0, f64::max);
             if !(worst > limit + slow_tolerance(limit)) {
                 continue;
             }
