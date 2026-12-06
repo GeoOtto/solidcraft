@@ -22,8 +22,13 @@
     "ui.cam.findings_count": "Warnings: {count}",
     "ui.cam.findings_heading": "Toolpath warnings ({count})",
     "ui.cam.generate": "Generate",
+    "ui.cam.generate_stopped": "Stopped: {count} not made yet",
+    "ui.cam.generate_waiting": "Waiting to be made",
+    "ui.cam.generating": "Making {operation} ({at} of {count}): {percent}%",
+    "ui.cam.generating_row": "Making: {percent}%",
     "ui.cam.hide_toolpaths": "Hide toolpaths",
     "ui.cam.show_toolpaths": "Show toolpaths",
+    "ui.cam.stop_generate": "Stop",
     "ui.cam.toolpath_failed": "Toolpath not made: {error}"
   },
   "ar": {
@@ -49,8 +54,13 @@
     "ui.cam.findings_count": "تحذيرات: {count}",
     "ui.cam.findings_heading": "تحذيرات مسار الأداة ({count})",
     "ui.cam.generate": "توليد",
+    "ui.cam.generate_stopped": "توقف: {count} لم يُنشأ بعد",
+    "ui.cam.generate_waiting": "في انتظار الإنشاء",
+    "ui.cam.generating": "جارٍ إنشاء {operation} ({at} من {count}): {percent}%",
+    "ui.cam.generating_row": "جارٍ الإنشاء: {percent}%",
     "ui.cam.hide_toolpaths": "إخفاء مسارات الأداة",
     "ui.cam.show_toolpaths": "إظهار مسارات الأداة",
+    "ui.cam.stop_generate": "إيقاف",
     "ui.cam.toolpath_failed": "لم يُنشأ مسار الأداة: {error}"
   },
   "de": {
@@ -76,8 +86,13 @@
     "ui.cam.findings_count": "Warnungen: {count}",
     "ui.cam.findings_heading": "Werkzeugweg-Warnungen ({count})",
     "ui.cam.generate": "Erzeugen",
+    "ui.cam.generate_stopped": "Gestoppt: {count} noch nicht erzeugt",
+    "ui.cam.generate_waiting": "Wartet auf Erzeugung",
+    "ui.cam.generating": "Erzeuge {operation} ({at} von {count}): {percent} %",
+    "ui.cam.generating_row": "Wird erzeugt: {percent} %",
     "ui.cam.hide_toolpaths": "Werkzeugwege ausblenden",
     "ui.cam.show_toolpaths": "Werkzeugwege einblenden",
+    "ui.cam.stop_generate": "Stopp",
     "ui.cam.toolpath_failed": "Werkzeugweg nicht erzeugt: {error}"
   },
   "he": {
@@ -103,8 +118,13 @@
     "ui.cam.findings_count": "אזהרות: {count}",
     "ui.cam.findings_heading": "אזהרות מסלול כלי ({count})",
     "ui.cam.generate": "יצירה",
+    "ui.cam.generate_stopped": "נעצר: {count} עדיין לא נוצרו",
+    "ui.cam.generate_waiting": "ממתין ליצירה",
+    "ui.cam.generating": "יוצר את {operation} ({at} מתוך {count}): {percent}%",
+    "ui.cam.generating_row": "נוצר: {percent}%",
     "ui.cam.hide_toolpaths": "הסתרת מסלולי כלי",
     "ui.cam.show_toolpaths": "הצגת מסלולי כלי",
+    "ui.cam.stop_generate": "עצור",
     "ui.cam.toolpath_failed": "מסלול הכלי לא נוצר: {error}"
   },
   "ja": {
@@ -130,8 +150,13 @@
     "ui.cam.findings_count": "警告: {count}",
     "ui.cam.findings_heading": "ツールパスの警告 ({count})",
     "ui.cam.generate": "生成",
+    "ui.cam.generate_stopped": "停止しました: {count} 件は未生成",
+    "ui.cam.generate_waiting": "生成待ち",
+    "ui.cam.generating": "{operation} を生成中 ({count} 件中 {at} 件目): {percent}%",
+    "ui.cam.generating_row": "生成中: {percent}%",
     "ui.cam.hide_toolpaths": "ツールパスを非表示",
     "ui.cam.show_toolpaths": "ツールパスを表示",
+    "ui.cam.stop_generate": "停止",
     "ui.cam.toolpath_failed": "ツールパスを作成できません: {error}"
   },
   "ko": {
@@ -157,8 +182,13 @@
     "ui.cam.findings_count": "경고: {count}",
     "ui.cam.findings_heading": "공구 경로 경고 ({count})",
     "ui.cam.generate": "생성",
+    "ui.cam.generate_stopped": "중지됨: {count}개 아직 생성 안 됨",
+    "ui.cam.generate_waiting": "생성 대기 중",
+    "ui.cam.generating": "{operation} 생성 중 ({count}개 중 {at}번째): {percent}%",
+    "ui.cam.generating_row": "생성 중: {percent}%",
     "ui.cam.hide_toolpaths": "공구 경로 숨기기",
     "ui.cam.show_toolpaths": "공구 경로 표시",
+    "ui.cam.stop_generate": "중지",
     "ui.cam.toolpath_failed": "공구 경로를 만들지 못했습니다: {error}"
   },
   "vi": {
@@ -184,8 +214,13 @@
     "ui.cam.findings_count": "Cảnh báo: {count}",
     "ui.cam.findings_heading": "Cảnh báo đường chạy dao ({count})",
     "ui.cam.generate": "Tạo",
+    "ui.cam.generate_stopped": "Đã dừng: {count} chưa được tạo",
+    "ui.cam.generate_waiting": "Đang chờ tạo",
+    "ui.cam.generating": "Đang tạo {operation} ({at}/{count}): {percent}%",
+    "ui.cam.generating_row": "Đang tạo: {percent}%",
     "ui.cam.hide_toolpaths": "Ẩn đường chạy dao",
     "ui.cam.show_toolpaths": "Hiện đường chạy dao",
+    "ui.cam.stop_generate": "Dừng",
     "ui.cam.toolpath_failed": "Chưa tạo được đường chạy dao: {error}"
   },
   "zh": {
@@ -211,8 +246,13 @@
     "ui.cam.findings_count": "警告：{count}",
     "ui.cam.findings_heading": "刀路警告（{count}）",
     "ui.cam.generate": "生成",
+    "ui.cam.generate_stopped": "已停止：{count} 个尚未生成",
+    "ui.cam.generate_waiting": "等待生成",
+    "ui.cam.generating": "正在生成 {operation}（第 {at} 个，共 {count} 个）：{percent}%",
+    "ui.cam.generating_row": "正在生成：{percent}%",
     "ui.cam.hide_toolpaths": "隐藏刀具路径",
     "ui.cam.show_toolpaths": "显示刀具路径",
+    "ui.cam.stop_generate": "停止",
     "ui.cam.toolpath_failed": "未生成刀具路径：{error}"
   }
 }

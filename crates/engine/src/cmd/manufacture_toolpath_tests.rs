@@ -447,13 +447,19 @@ fn a_3d_strategy_is_made_by_the_3d_entry_and_rest_roughing_starts_from_the_stock
     run(&mut s, "cam.operation.generate", json!({"operation": first}));
     let full = cut_length(&moves_of(&mut s, &first));
     assert!(full > 50.0, "the roughing cuts: {full}");
-    // The same roughing again, resting on what the first left: less to cut. (About half here: the
-    // conservative stock keeps a skin of under a cell on every floor the first cut, and the
-    // rest pass takes the bottom level's floor again. The 3D thread has the numbers.)
+    // The same roughing again, resting on what the first left: next to nothing to cut (the
+    // floor skin the conservative stock shows over a floor already cut is skipped).
     let rest = add_op(&mut s, &setup, boss_rough(true));
     run(&mut s, "cam.operation.generate", json!({"operation": rest}));
     let again = cut_length(&moves_of(&mut s, &rest));
-    assert!(again > 0.0 && again < 0.75 * full, "rest {again} vs full {full}");
+    assert!(again < 0.05 * full, "rest {again} vs full {full}");
+    // A rest after a shallower roughing still cuts the levels below it.
+    let mut shallow = boss_rough(false);
+    shallow["passes"]["bottom"] = json!(14.0);
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": shallow}));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest, "dependents": false}));
+    let below = cut_length(&moves_of(&mut s, &rest));
+    assert!(below > 0.1 * full && below < full, "rest {below} vs full {full}");
     // Only the rest operation reads the stock left.
     let (si, oi) = s.doc.manufacture.find_operation(&rest).unwrap();
     assert!(rest_chain(&s.doc.manufacture, si, oi).is_some());
@@ -525,4 +531,73 @@ fn an_operation_before_a_rest_whose_tool_is_gone_counts_as_cutting_nothing() {
     assert_eq!(skipped.len(), 1, "{skipped:?}");
     assert_eq!(skipped[0].0, name);
     assert!(skipped[0].1.contains("T9"), "{skipped:?}");
+}
+
+#[test]
+fn the_rest_roughing_after_an_operation_depends_on_it_and_is_made_with_it() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    // A second setup that starts from what this one leaves, resting too.
+    let second = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}}));
+    let later = second["setup"].as_str().map(|id| add_op(&mut s, id, boss_rough(true)));
+    let mut expected = vec![rest.clone()];
+    expected.extend(later.clone());
+    assert_eq!(dependent_operations(&s, &first), expected);
+    // Nothing rests on the last one; a suppressed one is left out.
+    if let Some(later) = &later {
+        assert!(dependent_operations(&s, later).is_empty());
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": rest, "suppressed": true}));
+    assert_eq!(dependent_operations(&s, &first), later.clone().into_iter().collect::<Vec<_>>());
+    run(&mut s, "cam.operation.update", json!({"operation": rest, "suppressed": false}));
+    // Generate with its dependents makes them all, the edited one first.
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": first, "dependents": true}));
+    let ops: Vec<&str> = made["generated"].as_array().unwrap().iter().map(|g| g["operation"].as_str().unwrap()).collect();
+    assert_eq!(ops.first().copied(), Some(first.as_str()));
+    assert!(ops.contains(&rest.as_str()), "{made}");
+    run(&mut s, "cam.toolpath", json!({"operation": rest}));
+}
+
+#[test]
+fn a_generate_job_off_the_window_thread_makes_what_the_command_makes_and_says_how_far_it_got() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let job = begin_generate(&s, &json!({"setup": setup})).unwrap();
+    assert_eq!(job.operations(), [first.clone(), rest.clone()]);
+    let seen = std::sync::Mutex::new(Vec::new());
+    let stop = AtomicBool::new(false);
+    let done = std::thread::scope(|scope| scope.spawn(|| job.run(&stop, &|i, f| seen.lock().unwrap().push((i, f)))).join().unwrap());
+    assert!(done.stopped.is_empty());
+    let answer = done.answer.unwrap();
+    assert_eq!(answer["generated"].as_array().unwrap().len(), 2, "{answer}");
+    // Each operation reached the end of its bar, never going back within one.
+    let seen = seen.into_inner().unwrap();
+    for i in 0..2 {
+        let mine: Vec<f64> = seen.iter().filter(|(j, _)| *j == i).map(|(_, f)| *f).collect();
+        assert_eq!(mine.last().copied(), Some(1.0), "{i}: {mine:?}");
+        assert!(mine.windows(2).all(|w| w[0] <= w[1] + 1e-12), "{i}: {mine:?}");
+    }
+    // What the worker made is the session's own: the command now takes it unchanged.
+    let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert!(again["generated"].as_array().unwrap().iter().all(|g| g["reused"] == true), "{again}");
+}
+
+#[test]
+fn a_stopped_generate_makes_nothing_more_and_keeps_no_failure() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let job = begin_generate(&s, &json!({"setup": setup})).unwrap();
+    let stop = AtomicBool::new(true);
+    let done = job.run(&stop, &|_, _| {});
+    assert_eq!(done.stopped, [first.clone(), rest]);
+    let answer = done.answer.unwrap();
+    assert!(answer["generated"].as_array().unwrap().is_empty() && answer["failed"].as_array().unwrap().is_empty(), "{answer}");
+    // Nothing was kept, so the next generate makes it.
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": first}));
+    assert_eq!(made["generated"][0]["reused"], false);
+    // A refused ask is refused before any thread starts.
+    assert!(begin_generate(&s, &json!({"operation": "nope"})).is_err());
 }
