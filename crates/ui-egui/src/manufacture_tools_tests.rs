@@ -162,3 +162,31 @@ fn a_tools_first_preset_needs_a_speed_and_a_cutting_feed() {
     f.plunge_feed = String::new();
     assert_eq!(params(&f, &program)["presets"], json!([]));
 }
+
+#[test]
+fn a_tip_angle_or_pitch_the_form_does_not_show_is_kept_until_the_kind_changes() {
+    let doc = inch_doc();
+    let tool = json!({
+        "id": "engraver", "number": 30, "length_offset": 30, "diameter_offset": 30,
+        "kind": "tapered_mill", "description": "60 deg engraver", "diameter": 3.175, "corner_radius": 0.0,
+        "tip_angle": 1.0471975511965976, "thread_pitch": 1.0, "flute_length": 6.0, "shoulder_length": 6.0,
+        "body_length": 20.0, "overall_length": 50.0, "shaft_diameter": 3.175, "flutes": 1, "coolant": "flood"
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&doc, &tool);
+    f.description = "60 deg engraving point".into();
+    let t = params(&f, &program);
+    assert_eq!(t["tip_angle"], tool["tip_angle"], "{t}");
+    assert_eq!(t["thread_pitch"], tool["thread_pitch"], "{t}");
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::FlatEndMill).unwrap();
+    let t = params(&f, &program);
+    assert_eq!((t["tip_angle"].clone(), t["thread_pitch"].clone()), (Value::Null, Value::Null), "{t}");
+}
+
+#[test]
+fn tool_kinds_get_icons_by_their_cutting_end() {
+    assert_eq!(kind_icon(ToolKind::Drill), "hole");
+    assert_eq!(kind_icon(ToolKind::BallEndMill), "sphere");
+    assert_eq!(kind_icon(ToolKind::Tap), "thread");
+    assert_ne!(kind_icon(ToolKind::FlatEndMill), kind_icon(ToolKind::ChamferMill));
+}

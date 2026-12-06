@@ -223,6 +223,9 @@ impl ToolForm {
         let pitch = if threading(kind) { optional(&self.thread_pitch, tr!("ui.cam_tool_thread_pitch"), ValueKind::Length)? } else { None };
         let coolant = serde_json::to_value(COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off)).map_err(|e| e.to_string())?;
         let kind_json = serde_json::to_value(kind).map_err(|e| e.to_string())?;
+        // A box the form doesn't show for this kind keeps the stored value while the kind is the
+        // one the tool had; a change of kind clears it.
+        let same_kind = self.base.as_ref().is_some_and(|b| b["kind"] == kind_json);
 
         let mut t: Map<String, Value> = match &self.base {
             Some(Value::Object(o)) => o.clone(),
@@ -250,13 +253,17 @@ impl ToolForm {
         set("description", json!(self.description.trim()));
         set("diameter", json!(diameter));
         set("corner_radius", json!(corner));
-        set("tip_angle", tip.map_or(Value::Null, |a| json!(a)));
+        if pointed(kind) || !same_kind {
+            set("tip_angle", tip.map_or(Value::Null, |a| json!(a)));
+        }
         set("flute_length", json!(flute_length));
         set("body_length", json!(stick_out));
         set("overall_length", json!(overall));
         set("shaft_diameter", json!(shank));
         set("flutes", json!(flutes));
-        set("thread_pitch", pitch.map_or(Value::Null, |p| json!(p)));
+        if threading(kind) || !same_kind {
+            set("thread_pitch", pitch.map_or(Value::Null, |p| json!(p)));
+        }
         set("coolant", coolant.clone());
         set("manual_tool_change", json!(self.manual_tool_change));
         if !t.contains_key("shoulder_length") {
@@ -350,30 +357,19 @@ pub fn open(app: &mut crate::SolveApp) {
     app.manufacture_tools = Some(ToolsWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None });
 }
 
-/// The icon for a tool type in the list. Until the tool-type icons are drawn, every type shows
-/// the list icon; the table is here so each type gets its own in one place.
+/// The icon for a tool type in the list, from the model icons whose shape is closest to the
+/// tool's cutting end, until tool-type icons are drawn.
 pub fn kind_icon(kind: ToolKind) -> &'static str {
     match kind {
-        ToolKind::FlatEndMill
-        | ToolKind::BallEndMill
-        | ToolKind::BullNoseEndMill
-        | ToolKind::ChamferMill
-        | ToolKind::FaceMill
-        | ToolKind::SlotMill
-        | ToolKind::LollipopMill
-        | ToolKind::TaperedMill
-        | ToolKind::DovetailMill
-        | ToolKind::ThreadMill
-        | ToolKind::Drill
-        | ToolKind::SpotDrill
-        | ToolKind::CenterDrill
-        | ToolKind::CounterSink
-        | ToolKind::CounterBore
-        | ToolKind::Reamer
-        | ToolKind::BoringBar
-        | ToolKind::Tap
-        | ToolKind::Probe
-        | ToolKind::Other => "list",
+        ToolKind::FlatEndMill | ToolKind::FaceMill => "cylinder",
+        ToolKind::BallEndMill | ToolKind::LollipopMill => "sphere",
+        ToolKind::BullNoseEndMill => "fillet",
+        ToolKind::ChamferMill | ToolKind::CounterSink | ToolKind::SpotDrill | ToolKind::CenterDrill => "chamfer",
+        ToolKind::TaperedMill | ToolKind::DovetailMill => "cone",
+        ToolKind::SlotMill => "slot",
+        ToolKind::ThreadMill | ToolKind::Tap => "thread",
+        ToolKind::Drill | ToolKind::Reamer | ToolKind::CounterBore | ToolKind::BoringBar => "hole",
+        ToolKind::Probe | ToolKind::Other => "list",
     }
 }
 
