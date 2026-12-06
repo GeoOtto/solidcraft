@@ -248,6 +248,12 @@ impl Stack {
         Ok(pieces)
     }
 
+    /// How far below the tip any piece reaches, in any group (0 or more): a stock or clearance
+    /// lowers the grown flutes' bottom below the tip.
+    pub fn below_tip(&self) -> f64 {
+        self.pieces.iter().chain(self.groups.iter().flatten()).map(|p| -p.lift).fold(0.0, f64::max)
+    }
+
     /// The largest radius of any piece, in any group.
     pub fn reach(&self) -> f64 {
         self.pieces.iter().chain(self.groups.iter().flatten()).map(|p| p.radius).fold(0.0, f64::max)

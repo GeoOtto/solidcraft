@@ -578,3 +578,116 @@ fn avoided_and_cut_groups_keep_their_own_offsets() {
         }
     }
 }
+
+#[test]
+fn a_region_with_no_area_crossing_or_running_the_wrong_way_is_refused() {
+    use solidcraft_cam_surface::region::check_region;
+    let sq = |x0: f64, y0: f64, s: f64| vec![[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]];
+    let rev = |mut v: Vec<[f64; 2]>| {
+        v.reverse();
+        v
+    };
+    assert!(check_region(&[sq(0.0, 0.0, 10.0)]).is_ok());
+    assert!(check_region(&[sq(0.0, 0.0, 10.0), rev(sq(2.0, 2.0, 3.0))]).is_ok(), "a hole");
+    for (what, loops) in [
+        ("clockwise outer", vec![rev(sq(0.0, 0.0, 10.0))]),
+        ("counter-clockwise hole", vec![sq(0.0, 0.0, 10.0), sq(2.0, 2.0, 3.0)]),
+        ("no area", vec![vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]]]),
+        ("bow tie", vec![vec![[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]]]),
+        ("two crossing", vec![sq(0.0, 0.0, 10.0), sq(5.0, 5.0, 10.0)]),
+        ("not finite", vec![vec![[0.0, 0.0], [f64::NAN, 0.0], [1.0, 1.0]]]),
+        ("none", vec![]),
+    ] {
+        assert!(check_region(&loops).is_err(), "{what} was taken");
+    }
+}
+
+#[test]
+fn parallel_reports_progress_and_stops_at_the_next_pass_once_cancelled() {
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let part = sphere_part(20.0);
+    let square = vec![vec![[-28.0, -28.0], [28.0, -28.0], [28.0, 28.0], [-28.0, 28.0]]];
+    let set = Parallel {
+        stepover: 4.0,
+        angle: 0.0,
+        floor: 0.0,
+        tolerance: TOL,
+        link_z: 5.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Climb,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+    };
+    // Uncancelled: fractions rise from 0 to 1.
+    let seen = RefCell::new(Vec::new());
+    let note = |f: f64| seen.borrow_mut().push(f);
+    parallel::parallel(&part, &ball(10.0), &square, &set, Stop::NEVER.with_progress(&note)).unwrap();
+    let seen = seen.into_inner();
+    assert!(seen.windows(2).all(|w| w[1] >= w[0]) && seen.first() == Some(&0.0) && seen.last() == Some(&1.0), "{seen:?}");
+    // Cancelled once a third is done: it stops before the next pass starts.
+    let flag = AtomicBool::new(false);
+    let after = RefCell::new(0usize);
+    let cancel = |f: f64| {
+        if flag.load(Ordering::Relaxed) {
+            *after.borrow_mut() += 1;
+        }
+        if f >= 1.0 / 3.0 {
+            flag.store(true, Ordering::Relaxed);
+        }
+    };
+    let r = parallel::parallel(&part, &ball(10.0), &square, &set, Stop::on(&flag).with_progress(&cancel));
+    assert!(matches!(r, Err(SurfaceError::Cancelled)), "{r:?}");
+    assert_eq!(*after.borrow(), 0, "a pass started after Cancel");
+}
+
+#[test]
+fn faces_near_lists_the_faces_within_the_tools_reach_of_the_area() {
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -10.0), Vec3::new(10.0, 10.0, 0.0)));
+    let far = ok(solidcraft_kernel::box_solid(Vec3::new(100.0, 100.0, -10.0), Vec3::new(110.0, 110.0, 0.0)));
+    let part = Part3d::read(&[block.record(), far.record()], &Frame::IDENTITY).unwrap();
+    let n = block.record().faces.len();
+    let near = part.faces_near(&ball(10.0), [-20.0, -20.0], [30.0, 30.0]);
+    assert_eq!(near, (0..n).collect::<Vec<_>>(), "only the near block's faces");
+    assert!(part.faces_near(&ball(10.0), [-20.0, -20.0], [96.0, 96.0]).len() > n, "within reach of the far block");
+}
+
+#[test]
+fn the_last_check_stops_a_move_into_an_avoided_face_or_outside_the_boundary() {
+    use solidcraft_cam_model::{Move, MoveKind};
+    use solidcraft_cam_surface::Offset;
+    use solidcraft_cam_surface::verify::verify;
+    let b = ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0));
+    let avoid = vec![1; b.record().faces.len()];
+    let part = Part3d::read_grouped(&[(b.record(), &avoid[..])], &Frame::IDENTITY).unwrap();
+    let t = tool(ToolKind::BallEndMill, 10.0, 5.0);
+    let stack = Stack::grouped(&t, Offset::stock(0.0), &[Offset { radial: 1.0, axial: 1.0, holder: 1.0 }]).unwrap();
+    let mv = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0 };
+    let square = vec![vec![[-30.0, -30.0], [30.0, -30.0], [30.0, 30.0], [-30.0, 30.0]]];
+    // Down to 0.5 above the sphere's top: clear of the sphere, not of its 1 mm clearance.
+    let grazing = [mv(MoveKind::Rapid, [-10.0, 0.0, 40.0]), mv(MoveKind::Linear, [-10.0, 0.0, 26.0]), mv(MoveKind::Linear, [0.0, 0.0, 20.5])];
+    assert!(matches!(verify(&part, &stack, Some(&square), &grazing, None, TOL, Stop::NEVER), Err(SurfaceError::Unsafe { .. })));
+    // High enough: fine; and the same cut outside the boundary is stopped.
+    let high = [mv(MoveKind::Rapid, [-10.0, 0.0, 40.0]), mv(MoveKind::Linear, [-10.0, 0.0, 25.0]), mv(MoveKind::Linear, [10.0, 0.0, 25.0])];
+    assert!(verify(&part, &stack, Some(&square), &high, None, TOL, Stop::NEVER).is_ok());
+    let small = vec![vec![[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]];
+    assert!(matches!(verify(&part, &stack, Some(&small), &high, None, TOL, Stop::NEVER), Err(SurfaceError::Unsafe { .. })));
+    // Parallel passes with the whole sphere avoided at 1 mm pass their own last check.
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    let set = Parallel {
+        stepover: 6.0,
+        angle: 0.0,
+        floor: 0.0,
+        tolerance: TOL,
+        link_z: 5.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+    };
+    let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
+    assert!(!plan.moves.is_empty());
+}

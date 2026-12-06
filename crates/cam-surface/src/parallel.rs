@@ -34,7 +34,8 @@ pub struct Parallel {
     pub floor: f64,
     /// How far the path may stand from the exact one, never into the part.
     pub tolerance: f64,
-    /// The link height asked for: links cross at this or above the part, whichever is higher.
+    /// The link height asked for: links cross at this, or above the whole part, whichever is
+    /// higher.
     pub link_z: f64,
     /// Above a pass's start, the height the plunge feed starts from (a distance, positive).
     pub plunge_from: f64,
@@ -101,13 +102,11 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
     if s.plunge_from < 0.0 || s.feed <= 0.0 || s.plunge_feed <= 0.0 {
         return Err(SurfaceError::Parameter { name: "feed or plunge height", value: s.feed.min(s.plunge_feed).min(s.plunge_from) });
     }
-    if region.iter().flatten().any(|p| !(p[0].is_finite() && p[1].is_finite())) {
-        return Err(SurfaceError::Parameter { name: "region point", value: f64::NAN });
-    }
+    crate::region::check_region(region)?;
     let (cs, sn) = (s.angle.cos(), s.angle.sin());
     let turn = |p: [f64; 2]| [p[0] * cs + p[1] * sn, -p[0] * sn + p[1] * cs];
     let back = |q: [f64; 2]| [q[0] * cs - q[1] * sn, q[0] * sn + q[1] * cs];
-    let turned: Vec<Vec<[f64; 2]>> = region.iter().filter(|lp| lp.len() >= 3).map(|lp| lp.iter().map(|&p| turn(p)).collect()).collect();
+    let turned: Vec<Vec<[f64; 2]>> = region.iter().map(|lp| lp.iter().map(|&p| turn(p)).collect()).collect();
     let Some((lo, hi)) =
         turned.iter().flatten().fold(None, |acc: Option<(f64, f64)>, p| Some(acc.map_or((p[1], p[1]), |(a, b)| (a.min(p[1]), b.max(p[1])))))
     else {
@@ -121,13 +120,16 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
     let spacing = (hi - lo) / n as f64;
     // The lines on the region's lowest and highest points would only touch it: nudge them in.
     let nudge = 1e-9 * (1.0 + lo.abs().max(hi.abs()));
-    let link_z = part.bounds().map_or(s.link_z, |b| b.max[2].max(s.link_z));
+    // Above the whole part, with room for the grown flutes' bottom below the tip.
+    let link_z = part.bounds().map_or(s.link_z, |b| (b.max[2] + stack.below_tip() + s.tolerance).max(s.link_z));
     let flutes = stack.only(Part::Flutes);
 
     let mut out = Planned::default();
     let mut last: Option<[f64; 3]> = None;
     let mut forward = true;
     for k in 0..=n {
+        stop.check()?;
+        stop.report(k as f64 / (n + 1) as f64);
         let c = (lo + spacing * k as f64).clamp(lo + nudge, hi - nudge);
         let mut runs = stretches(&turned, c);
         let towards_plus = match s.direction {
@@ -163,6 +165,8 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
     if let Some(end) = last {
         out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
     }
+    crate::verify::verify(part, stack, Some(region), &out.moves, None, s.tolerance, stop)?;
+    stop.report(1.0);
     Ok(out)
 }
 

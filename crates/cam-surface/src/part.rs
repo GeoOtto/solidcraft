@@ -125,6 +125,25 @@ impl Part3d {
         Ok(part)
     }
 
+    /// The faces a 3D operation reads when its tool's centre stays within `min..max` (XY, in the
+    /// frame): every face whose box comes within the stack's reach (its widest piece, in any
+    /// group) of that rectangle, at any height, since every piece is open upward. Cheap: it reads
+    /// only the boxes [`Part3d::read`] made. For keying a kept toolpath on what it read.
+    pub fn faces_near(&self, stack: &crate::Stack, min: [f64; 2], max: [f64; 2]) -> Vec<usize> {
+        let r = stack.reach();
+        let near = |b: &Box3| b.max[0] >= min[0] - r && b.min[0] <= max[0] + r && b.max[1] >= min[1] - r && b.min[1] <= max[1] + r;
+        let mut out: Vec<usize> = self
+            .patches
+            .iter()
+            .filter(|p| near(&p.bounds))
+            .map(|p| p.face)
+            .chain(self.unread.iter().filter(|u| near(&u.bounds)).map(|u| u.face))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The box round everything read.
     pub fn bounds(&self) -> Option<Box3> {
         self.patches.iter().map(|p| p.bounds).chain(self.unread.iter().map(|u| u.bounds)).reduce(|a, b| a.union(&b))
