@@ -517,6 +517,13 @@ fn a_click_in_the_view_picks_straight_into_the_form() {
     click_edge(&mut app, front_top);
     live_pick(&mut app, &mut form, true);
     assert_eq!(form.geometry.len(), 1);
+    // The Single edges switch does what Alt does, for PCs whose window manager keeps Alt.
+    form.geometry.clear();
+    form.single_edges = true;
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 1);
+    form.single_edges = false;
     // An upright edge is not level: nothing is taken, and the form says what it wants.
     click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
     live_pick(&mut app, &mut form, false);

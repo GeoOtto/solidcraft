@@ -180,6 +180,8 @@ pub struct OperationForm {
     pub plane_note: Option<String>,
     /// Where the next click in the view goes.
     pub pick_into: PickInto,
+    /// Edge clicks take the edge alone, as Alt-click does: for PCs whose window manager keeps Alt.
+    pub single_edges: bool,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -280,6 +282,7 @@ impl OperationForm {
             plane_info: None,
             plane_note: None,
             pick_into: PickInto::Geometry,
+            single_edges: false,
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -934,7 +937,7 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             pick_plane(app, form, change);
         }
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
-        PickInto::Geometry => toggle_picks(app, form, alone),
+        PickInto::Geometry => toggle_picks(app, form, alone || form.single_edges),
     }
     let _ = app.run("select.set", json!({"items": []}));
 }
@@ -1238,6 +1241,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             tr!("ui.cam_op_pick_how")
         };
         ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
+        if geometry == Geometry::Edges {
+            tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
+        }
         for (i, r) in form.geometry.iter().enumerate() {
             let name = parse_geometry_ref(r).1;
             if ui_kit::row(ui, name, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_pick_remove"))).clicked() {
