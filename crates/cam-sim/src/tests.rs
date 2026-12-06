@@ -32,6 +32,8 @@ pub(crate) fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
         holder: None,
@@ -532,6 +534,7 @@ fn three_axis_machine() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
     }
 }
