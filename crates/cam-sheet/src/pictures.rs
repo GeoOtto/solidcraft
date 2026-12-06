@@ -172,13 +172,13 @@ fn largest_side(points: &[Vec3]) -> Option<f64> {
 }
 
 /// The corners of the stock's box in design coordinates, for framing; the stock itself is drawn
-/// as the model gives it. `None` for stock that is a body (its mesh's points frame it) or whose
+/// as the model gives it (a tube with its bore). Round stock is framed by its outside. `None` for stock that is a body (its mesh's points frame it) or whose
 /// numbers are not finite.
 pub fn stock_points(axes: &Axes, stock: &Stock) -> Option<Vec<Vec3>> {
     let (min, max) = match stock {
         Stock::Box { min, max, .. } => (*min, *max),
-        Stock::Cylinder { center, radius, z_min, z_max } => {
-            let r = radius.abs();
+        Stock::Cylinder { center, radius: r, z_min, z_max } | Stock::Tube { center, outer_radius: r, z_min, z_max, .. } => {
+            let r = r.abs();
             ([center[0] - r, center[1] - r, *z_min], [center[0] + r, center[1] + r, *z_max])
         }
         Stock::Body { .. } | Stock::FromSetup { .. } => return None,

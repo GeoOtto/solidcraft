@@ -159,6 +159,23 @@ fn round_stock_is_framed_by_its_outside() {
     assert!(close(v.half_height, 25.0 / (1.0 - 2.0 * MARGIN)));
 }
 
+/// A tube is framed by its outside diameter, not its bore: centre (0, 20), outside radius 30,
+/// bore 20, Z 0 to 40. Top view: 60 x 60 with margins, 30/0.88 each half; at 4:3 the height
+/// rules. The bore changes nothing.
+#[test]
+fn tube_stock_is_framed_by_its_outside() {
+    let a = plain();
+    let tube = Stock::Tube { center: [0.0, 20.0, 0.0], outer_radius: 30.0, inner_radius: 20.0, z_min: 0.0, z_max: 40.0 };
+    let pts = stock_points(&a, &tube).expect("corners");
+    let v = view(&a, &pts, ViewKind::Top);
+    assert!(close3(v.centre, [0.0, 20.0, 20.0]));
+    assert!(close(v.half_height, 30.0 / (1.0 - 2.0 * MARGIN)));
+    let solid = Stock::Cylinder { center: [0.0, 20.0, 0.0], radius: 30.0, z_min: 0.0, z_max: 40.0 };
+    assert_eq!(stock_points(&a, &solid), Some(pts));
+    let bad = Stock::Tube { center: [0.0; 3], outer_radius: f64::NAN, inner_radius: 1.0, z_min: 0.0, z_max: 1.0 };
+    assert!(stock_points(&a, &bad).is_none());
+}
+
 #[test]
 fn hostile_framing_never_panics() {
     let a = plain();
