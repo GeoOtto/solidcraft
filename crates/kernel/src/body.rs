@@ -3949,6 +3949,26 @@ impl Body {
         body.open_stretches(run, gap, air, tol).map_err(|e| ops_failure("open stretches", e))
     }
 
+    /// Each face's box (canonical index order): a box the face lies wholly inside, the one the
+    /// kernel rules faces out by when it measures distances
+    /// ([`solidcore_ops::Body::face_boxes`]). The distance from a point to a face's box never
+    /// exceeds its distance to the face, so it is a lower bound to build on.
+    ///
+    /// # Errors
+    /// [`KernelError::Failed`] for a mesh body and the kernel's failure.
+    pub fn face_boxes(&self) -> Result<Vec<Aabb3>> {
+        let form = self.exact_form("face boxes")?;
+        let (body, order) = &*form;
+        let boxes = body.face_boxes(order).map_err(|e| ops_failure("face boxes", e))?;
+        boxes
+            .into_iter()
+            .map(|b| match (b.first(), b.get(1)) {
+                (Some(lo), Some(hi)) => Ok(Aabb3 { min: v3(*lo), max: v3(*hi) }),
+                _ => Err(KernelError::Failed("face boxes: a face's box is not two corners".into())),
+            })
+            .collect()
+    }
+
     /// The closest points of `p` and faces `faces` (as trimmed) and edges `edges` (over their
     /// intervals), by the kernel's minimum-distance solve on the exact geometry
     /// ([`solidcore_ops::Body::closest_to_point`]). `None` where the solve finds no points.

@@ -338,6 +338,33 @@ fn stock_that_cannot_be_modelled_is_refused() {
     assert!((c.volume() - PI * 100.0).abs() / (PI * 100.0) < 0.01, "{}", c.volume());
 }
 
+#[test]
+fn a_tube_is_material_between_its_radii() {
+    use solidcraft_cam_model::Stock;
+    // Outer 10, inner 6, 2 mm long at 0.1: π·(100 - 36)·2 within 1%, nothing at the centre.
+    let t = DexelStock::from_stock(&Stock::Tube { center: [5.0, -3.0, 0.0], outer_radius: 10.0, inner_radius: 6.0, z_min: -2.0, z_max: 0.0 }, 0.1)
+        .unwrap();
+    let want = PI * 64.0 * 2.0;
+    assert!((t.volume() - want).abs() / want < 0.01, "{}", t.volume());
+    let (nx, ny) = t.dims();
+    let mid = (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).min_by(|a, b| {
+        let d = |(i, j): (usize, usize)| {
+            let (x, y) = t.center(i, j);
+            (x - 5.0).hypot(y + 3.0)
+        };
+        d(*a).total_cmp(&d(*b))
+    });
+    let (i, j) = mid.unwrap();
+    assert!(t.column(i, j).is_empty());
+    assert_eq!(t.top(), 0.0);
+    // A cylinder keeps its centre column.
+    let c = DexelStock::cylinder([0.0; 3], 1.0, 0.0, 1.0, 0.5).unwrap();
+    assert!(c.volume() > 0.0);
+    for (outer, inner) in [(10.0, 0.0), (10.0, 10.0), (6.0, 10.0), (10.0, f64::NAN)] {
+        assert!(DexelStock::tube([0.0; 3], outer, inner, 0.0, 1.0, 0.5).is_err(), "{outer} {inner}");
+    }
+}
+
 // ---- Collisions with the stock ----
 
 #[test]
@@ -503,6 +530,7 @@ fn three_axis_machine() -> Machine {
         models: vec![],
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
+        proshop_resources: Vec::new(),
     }
 }
 
@@ -870,6 +898,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         machine: None,
         wcs: Wcs { origin, x_axis: x, z_axis: z, offset: WorkOffset::G54 },
         stock,
+        stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: Vec::new(),
         part_bodies: Vec::new(),
@@ -963,6 +992,28 @@ fn a_flipped_setup_cuts_what_the_first_left_from_below() {
     let v = p.after_setup("op2").unwrap().view(&flipped);
     assert!(!v.contains(Vec3::new(50.0, 20.0, -2.5)) && v.contains(Vec3::new(50.0, 20.0, -10.0)));
     assert!(near(v.top().unwrap(), 0.0, 1.5) && v.top().unwrap() >= 0.0);
+}
+
+#[test]
+fn a_tube_stock_is_cut_and_its_bore_stays_empty() {
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    // A tube 40 across with a 16 bore about (50, 20), its top at z 0, 20 long.
+    let tube = SetupStockKind::Tube { center: [50.0, 20.0, 0.0], outer_radius: 20.0, inner_radius: 8.0, z_min: -20.0, z_max: 0.0 };
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, tube);
+    let tool = flat(10.0);
+    // A slot 10 wide along X through the middle, 2 deep.
+    let cut = slot("face", 20.0, -2.0);
+    let p = process::run(&[SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &cut, tool: &tool }] }], &[], &opts, &|| false).unwrap();
+    let start = p.start("op1").unwrap().volume();
+    assert!(near(start, PI * (400.0 - 64.0) * 20.0, 0.01 * start), "{start}");
+    let end = p.after_setup("op1").unwrap().view(&Rigid3::IDENTITY);
+    // The wall under the slot is cut, the wall beside it is not, and the bore is empty.
+    assert!(!end.contains(Vec3::new(64.0, 20.0, -1.0)) && end.contains(Vec3::new(64.0, 20.0, -3.0)));
+    assert!(end.contains(Vec3::new(50.0, 34.0, -1.0)));
+    assert!(!end.contains(Vec3::new(50.0, 20.0, -10.0)) && !end.contains(Vec3::new(53.0, 20.0, -10.0)));
+    // The annulus within 5 of the slot's line, 2 deep: 2 × 246.93 mm² (to the grid).
+    let removed = start - p.after_setup("op1").unwrap().volume();
+    assert!(near(removed, 493.85, 25.0), "{removed}");
 }
 
 #[test]

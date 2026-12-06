@@ -81,6 +81,7 @@ fn umc(id: &str, name: &str, travel_in: Vec3, nose_min_in: f64, rapid_ipm: f64, 
         models: Vec::new(),
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
+        proshop_resources: Vec::new(),
     }
 }
 

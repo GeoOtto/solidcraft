@@ -39,6 +39,7 @@ fn vf2() -> Machine {
         models: vec![],
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
+        proshop_resources: Vec::new(),
     }
 }
 
@@ -132,6 +133,7 @@ fn setup(offset: u32) -> Setup {
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset },
         stock: Stock::Box { min: [0.0; 3], max: [IN; 3], tenon: None },
+        stock_rule: None,
         fixture_bodies: vec![],
         workholding: vec![],
         part_bodies: vec![],
@@ -708,6 +710,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         compensation,
         kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
         suppressed: false,
+        edits: Vec::new(),
     }
 }
 
