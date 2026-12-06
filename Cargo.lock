@@ -6383,6 +6383,7 @@ dependencies = [
 name = "solidcraft-cam-surface"
 version = "0.56.0"
 dependencies = [
+ "serde_json",
  "solidcraft-cam-model",
  "solidcraft-cam-par",
  "solidcraft-cam-smooth",
