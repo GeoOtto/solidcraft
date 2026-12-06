@@ -17,7 +17,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use solidcraft_cam_sim::process::plane_frame;
+use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
@@ -246,6 +246,8 @@ fn signed_area(lp: &[[f64; 2]]) -> f64 {
 #[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
 pub(crate) struct StockLeft<'a> {
     view: StockView<'a>,
+    /// The stock's grid, mm.
+    cell: f64,
 }
 
 impl<'a> StockLeft<'a> {
@@ -254,11 +256,19 @@ impl<'a> StockLeft<'a> {
     #[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
     pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
         let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
-        Ok(StockLeft { view: stock.view(&frame) })
+        Ok(StockLeft { view: stock.view(&frame), cell: stock.dexels.cell() })
     }
 }
 
 impl Remaining for StockLeft<'_> {
+    /// A floor cut flat at height z is kept up to the conservative copy's erosion above it, and
+    /// a section reads each column grown by one cell up and down (`cam_sim` `StockView`), so
+    /// material shows up to erosion + one cell above the floor; a hundredth of a cell more for
+    /// rounding.
+    fn floor_skin(&self) -> f64 {
+        conservative_erosion(self.cell) + 1.01 * self.cell
+    }
+
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
         let regions = self.view.section_between(low, high, tol).map_err(|e| e.to_string())?;
         // The section comes as lines along the cells; fitted with lines and arcs that leave
