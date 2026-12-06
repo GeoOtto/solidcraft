@@ -22,10 +22,12 @@ mod error;
 pub mod parallel;
 pub mod part;
 pub mod path;
+pub mod plane;
 pub mod region;
 pub mod search;
 pub mod smooth;
 pub mod stack;
+pub mod steep;
 pub mod trim;
 pub mod verify;
 pub mod waterline;
@@ -65,8 +67,13 @@ impl<'a> Stop<'a> {
         Stop { progress: Some(report), ..self }
     }
 
+    /// The stop flag, for a caller handing it on to work that takes only a flag.
+    pub fn flag(&self) -> Option<&'a AtomicBool> {
+        self.flag
+    }
+
     /// Says how far a strategy has got (clamped to 0..=1).
-    pub(crate) fn report(&self, done: f64) {
+    pub fn report(&self, done: f64) {
         if let Some(f) = self.progress
             && done.is_finite()
         {

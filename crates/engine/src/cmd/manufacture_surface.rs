@@ -1,5 +1,5 @@
 //! The 3D strategies made from an operation (`solidcraft-cam-surface` and `cam-toolpath`'s
-//! [`rough3d`]): 3D adaptive roughing and parallel finishing, on the exact faces of the setup's
+//! [`rough3d`]): 3D adaptive roughing, parallel and steep-and-shallow finishing, on the exact faces of the setup's
 //! part bodies, never on a mesh.
 //!
 //! [`generate_3d`] is the one entry point: `cam.operation.generate` calls it before the 2.5D
@@ -15,11 +15,10 @@
 //! Agreed with the integrator (2026-12-06): this file is the 3D thread's; the toolpath command
 //! only dispatches here.
 
-use std::sync::atomic::AtomicBool;
-
-use solidcraft_cam_sim::process::plane_frame;
+use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::parallel::{self, Parallel};
+use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -29,6 +28,7 @@ use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Boundary3d, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath};
 use solidcraft_kernel::Solidcore;
 
+use super::manufacture_ceiling::setup_ceiling;
 use super::manufacture_toolpath::{Frame, RefKind, locate};
 
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
@@ -37,15 +37,17 @@ const PLUNGE_FROM: f64 = 2.54;
 /// The 3D toolpath of `op` (with `tool`, in `setup`), and the bodies it read (for keeping it until
 /// one of them changes); `None` when `op` is not a 3D strategy. `stock`: the material the
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
-/// the boundary. `cancel` stops it at the next level or pass. An error says why, in the person's
+/// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
+/// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1). An error says why, in the person's
 /// words.
 pub(crate) fn generate_3d(
     st: &ModelState,
+    setups: &[Setup],
     setup: &Setup,
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
-    cancel: Option<&AtomicBool>,
+    stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let (strategy, work_plane) = match &op.kind {
         OperationKind::ThreeAxis(s) => (s, None),
@@ -54,11 +56,11 @@ pub(crate) fn generate_3d(
     };
     let (faces, passes, tolerance, boundary, surfaces) = match strategy {
         Strategy::Adaptive3d { faces, passes, tolerance, boundary, surfaces, .. }
-        | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
+        | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
+        | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
         Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
         Strategy::Contour3d { .. } => return Err("3D contour finishing is not built yet".into()),
-        Strategy::SteepShallow3d { .. } => return Err("steep and shallow finishing is not built yet".into()),
         _ => return Ok(None),
     };
     if !faces.is_empty() {
@@ -76,7 +78,13 @@ pub(crate) fn generate_3d(
     let stack = tool_stack(tool, passes, surfaces)?;
     let region = boundary_loops(setup, boundary, work_plane.as_ref())?;
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
-    let stop = cancel.map_or(Stop::NEVER, Stop::on);
+    // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
+    // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
+    // tool's reach below its tip and the tolerance added.
+    let link_z = match setup_ceiling(st, setups, setup, &frame)?.top {
+        Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
+        None => passes.retract_height,
+    };
 
     let (moves, findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, .. } => {
@@ -94,7 +102,7 @@ pub(crate) fn generate_3d(
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, cancel).map_err(|e| e.to_string())?;
+            let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
@@ -106,7 +114,7 @@ pub(crate) fn generate_3d(
                 angle: *angle,
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
-                link_z: passes.retract_height,
+                link_z,
                 plunge_from: PLUNGE_FROM,
                 direction: *direction,
                 feed: feeds.cutting,
@@ -114,6 +122,30 @@ pub(crate) fn generate_3d(
                 smoothing: Some(smoothing),
             };
             let got = parallel::parallel(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            (got.moves, got.findings)
+        }
+        Strategy::SteepShallow3d { slope, direction, .. } => {
+            // Smoothed at half the tolerance as parallel is. Until the operation carries them
+            // (its own contract change): each kind of pass reaches half a stepover into the
+            // other's part, and the shallow passes run along X.
+            let smoothing = 0.5 * tolerance;
+            let s = SteepShallow {
+                slope: *slope,
+                stepdown: passes.stepdown,
+                stepover: passes.stepover,
+                overlap: 0.5 * passes.stepover,
+                shallow_angle: 0.0,
+                top: passes.top,
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = steep::steep_shallow(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         _ => return Ok(None),
@@ -243,6 +275,8 @@ fn signed_area(lp: &[[f64; 2]]) -> f64 {
 /// anything), never the centre copy: a strategy trusts it to say where material may be.
 pub(crate) struct StockLeft<'a> {
     view: StockView<'a>,
+    /// The stock's grid, mm.
+    cell: f64,
 }
 
 impl<'a> StockLeft<'a> {
@@ -250,11 +284,19 @@ impl<'a> StockLeft<'a> {
     /// operation of `setup` with `work_plane` (3+2), or the WCS.
     pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
         let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
-        Ok(StockLeft { view: stock.view(&frame) })
+        Ok(StockLeft { view: stock.view(&frame), cell: stock.dexels.cell() })
     }
 }
 
 impl Remaining for StockLeft<'_> {
+    /// A floor cut flat at height z is kept up to the conservative copy's erosion above it, and
+    /// a section reads each column grown by one cell up and down (`cam_sim` `StockView`), so
+    /// material shows up to erosion + one cell above the floor; a hundredth of a cell more for
+    /// rounding.
+    fn floor_skin(&self) -> f64 {
+        conservative_erosion(self.cell) + 1.01 * self.cell
+    }
+
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
         let regions = self.view.section_between(low, high, tol).map_err(|e| e.to_string())?;
         // The section comes as lines along the cells; fitted with lines and arcs that leave

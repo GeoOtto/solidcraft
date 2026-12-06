@@ -64,7 +64,7 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
 
 /// The stretches of the line `y′ = c` (in the turned frame) inside `region` (loops of the tool
 /// centre's region in the turned frame, even-odd), as `x′` intervals.
-fn stretches(region: &[Vec<[f64; 2]>], c: f64) -> Vec<(f64, f64)> {
+pub(crate) fn stretches(region: &[Vec<[f64; 2]>], c: f64) -> Vec<(f64, f64)> {
     let mut xs = Vec::new();
     for lp in region {
         for k in 0..lp.len() {
@@ -256,7 +256,7 @@ fn link(
 
 /// One finding for a pass's points the shank or holder held up: where the flutes alone would have
 /// gone furthest below.
-fn held(part: &Part3d, flutes: &Stack, points: &[[f64; 3]], s: &Parallel, stop: Stop) -> Result<Option<Finding>, SurfaceError> {
+pub(crate) fn held(part: &Part3d, flutes: &Stack, points: &[[f64; 3]], s: &Parallel, stop: Stop) -> Result<Option<Finding>, SurfaceError> {
     let mut worst: Option<([f64; 3], f64)> = None;
     for &p in points {
         let d = search::drop(part, flutes, p[0], p[1], 0.5 * s.tolerance, stop)?;

@@ -88,7 +88,7 @@ fn made(s: &Session, op_id: &str) -> Result<Option<(Toolpath, Vec<String>)>, Str
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
     let tool = mfg.tool(&op.tool).unwrap();
-    generate_3d(&st, setup, op, tool, None, None)
+    generate_3d(&st, &mfg.setups, setup, op, tool, None, Stop::NEVER)
 }
 
 /// How far the tool centre at `p` is from the boss's square seen from above.
@@ -216,11 +216,159 @@ fn rest_roughing_after_the_same_roughing_reads_the_conservative_stock_and_cuts_f
     assert!(lo[0] <= -2.0 + 1e-6 && lo[1] <= -2.0 + 1e-6 && hi[0] >= 42.0 - 1e-6 && hi[1] >= 42.0 - 1e-6, "{lo:?} {hi:?}");
 
     let left = StockLeft::new(before, setup, None).unwrap();
-    let (again, _) = generate_3d(&st, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
+    let (again, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), Stop::NEVER).unwrap().expect("a 3D strategy");
     let (a, b) = (cut_length(&full), cut_length(&again));
-    // Measured 2,347 of 8,855 mm at the automatic cell (0.1 mm); reading each band from 0.17 mm
-    // above its floor (past the conservative skin) made no difference.
-    assert!(b < 0.3 * a, "rest roughing cut {b} mm after a roughing of {a} mm");
+    // Before the floor skin: 2,347 of 8,855 mm at the automatic cell (0.1 mm), all of it the
+    // bottom level clearing again the floor the first roughing had cut there.
+    assert!(b < 0.05 * a, "rest roughing cut {b} mm after a roughing of {a} mm");
     // What it cuts is still a tool radius off the boss.
     cuts_stay_off(&again, 5.0);
+}
+
+#[test]
+fn rest_roughing_after_a_shallower_roughing_still_clears_the_levels_below_it() {
+    use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, run};
+    let (mut s, setup_id) = boss();
+    let mut shallow = adaptive(json!([]));
+    shallow["passes"]["bottom"] = json!(16.0);
+    let first = add_op(&mut s, &setup_id, shallow);
+    let (upper, _) = made(&s, &first).unwrap().expect("a 3D strategy");
+    let rest = add_op(&mut s, &setup_id, adaptive(json!([])));
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(&rest).unwrap();
+    let setup = &mfg.setups[si];
+    let op = &setup.operations[oi];
+    let tool = mfg.tool(&op.tool).unwrap();
+    let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
+    let runs = [SetupRun { setup, operations: vec![OperationRun { toolpath: &upper, tool }] }];
+    let stock = run(&runs, &[], &options, &|| false).unwrap();
+    let left = StockLeft::new(stock.after(&setup_id, &first).expect("the first operation's stock"), setup, None).unwrap();
+    let (again, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), Stop::NEVER).unwrap().expect("a 3D strategy");
+    let (full, _) = generate_3d(&st, &mfg.setups, setup, op, tool, None, Stop::NEVER).unwrap().expect("a 3D strategy");
+    // The levels below 16 were never cut: rest roughing clears each as the full roughing does.
+    let below = |t: &Toolpath| -> f64 {
+        let mut at: Option<[f64; 3]> = None;
+        let mut n = 0.0;
+        for m in &t.moves {
+            if matches!(m.kind, MoveKind::Section { .. }) {
+                continue;
+            }
+            if let Some(p) = at
+                && !matches!(m.kind, MoveKind::Rapid)
+                && m.to[2] < 15.0
+                && p[2] < 15.0
+            {
+                n += ((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2)).sqrt();
+            }
+            at = Some(m.to);
+        }
+        n
+    };
+    let (a, b) = (below(&full), below(&again));
+    assert!(a > 1000.0, "{a}");
+    assert!(b > 0.9 * a, "rest roughing cut {b} mm below 15 where the full roughing cut {a} mm");
+    cuts_stay_off(&again, 5.0);
+}
+
+#[test]
+fn rest_roughing_still_cuts_a_ledge_just_thicker_than_the_floor_skin() {
+    use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, run};
+    let (mut s, setup_id) = boss();
+    // The first roughing stops 0.24 mm above the rest's bottom level: a real ledge, 0.05 mm more
+    // than the skin the stock reader shows over a cut floor at the automatic 0.1 mm cell.
+    let mut higher = adaptive(json!([]));
+    higher["passes"]["bottom"] = json!(11.24);
+    let first = add_op(&mut s, &setup_id, higher);
+    let (upper, _) = made(&s, &first).unwrap().expect("a 3D strategy");
+    let rest = add_op(&mut s, &setup_id, adaptive(json!([])));
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(&rest).unwrap();
+    let setup = &mfg.setups[si];
+    let op = &setup.operations[oi];
+    let tool = mfg.tool(&op.tool).unwrap();
+    let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
+    let runs = [SetupRun { setup, operations: vec![OperationRun { toolpath: &upper, tool }] }];
+    let stock = run(&runs, &[], &options, &|| false).unwrap();
+    let left = StockLeft::new(stock.after(&setup_id, &first).expect("the first operation's stock"), setup, None).unwrap();
+    assert!(0.24 > left.floor_skin() + 0.05 - 1e-9, "skin {}", left.floor_skin());
+    let (again, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), Stop::NEVER).unwrap().expect("a 3D strategy");
+    let (full, _) = generate_3d(&st, &mfg.setups, setup, op, tool, None, Stop::NEVER).unwrap().expect("a 3D strategy");
+    let bottom = |t: &Toolpath| -> f64 {
+        let mut at: Option<[f64; 3]> = None;
+        let mut n = 0.0;
+        for m in &t.moves {
+            if matches!(m.kind, MoveKind::Section { .. }) {
+                continue;
+            }
+            if let Some(p) = at
+                && !matches!(m.kind, MoveKind::Rapid)
+                && (m.to[2] - 11.0).abs() < 1e-9
+                && (p[2] - 11.0).abs() < 1e-9
+            {
+                n += ((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2)).sqrt();
+            }
+            at = Some(m.to);
+        }
+        n
+    };
+    let (a, b) = (bottom(&full), bottom(&again));
+    assert!(a > 1000.0, "{a}");
+    assert!(b > 0.9 * a, "rest roughing cut {b} mm at 11 where the full roughing cut {a} mm: the 0.24 mm ledge is left");
+}
+
+fn steep_shallow() -> Value {
+    json!({"kind": "three_axis", "strategy": "steep_shallow3d", "faces": [], "slope": 45f64.to_radians(),
+           "passes": {"top": 21.0, "bottom": 10.0, "stepdown": 2.5, "stepover": 3.0, "radial_stock_to_leave": 0.0,
+                      "axial_stock_to_leave": 0.0, "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0}})
+}
+
+/// The highest a rapid that moves across stands (both its ends), or `None` with no such rapid.
+fn lowest_crossing(t: &Toolpath) -> Option<f64> {
+    let mut at: Option<[f64; 3]> = None;
+    let mut low: Option<f64> = None;
+    for m in &t.moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Rapid
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+        {
+            let z = p[2].min(m.to[2]);
+            low = Some(low.map_or(z, |l: f64| l.min(z)));
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = Some(m.to);
+        }
+    }
+    low
+}
+
+/// Steep and shallow round the boss: contours a radius off its sides, and the links between
+/// passes cross over a fixture body taller than the part (a clamp 40 high beside the plate), not
+/// at the operation's retract height through it (Verify Vera, 2026-12-06).
+#[test]
+fn steep_and_shallow_contours_the_boss_and_links_over_a_fixture_taller_than_the_part() {
+    let (mut s, setup) = boss();
+    let op = add_op(&mut s, &setup, steep_shallow());
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let tol = 0.0004 * 25.4;
+    let mut contour = 0;
+    for m in &t.moves {
+        if m.kind == MoveKind::Linear && m.to[2] > 10.5 && m.to[2] < 19.5 {
+            let d = off_boss(m.to);
+            assert!(d >= 5.0 - 1e-6 && d <= 5.0 + tol, "{:?} is {d} off the boss, want 5", m.to);
+            contour += 1;
+        }
+    }
+    assert!(contour > 8, "only {contour} contour moves");
+    assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    let low = lowest_crossing(&t).expect("links");
+    assert!(low < 40.0, "with no fixture the links cross at {low}");
+
+    // The same with a clamp 40 high beside the plate as a fixture body of the setup.
+    run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 40, "corner": [44, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let low = lowest_crossing(&t).expect("links");
+    assert!(low >= 40.0, "a link crosses at {low}, below the clamp's top (40)");
 }
