@@ -529,6 +529,7 @@ pub struct EdgeCurve {
 
 impl Answer for EdgeCurve {}
 impl Answer for MembersClosest {}
+impl Answer for Vec<Option<MembersClosest>> {}
 
 /// The closest points of selected exact geometry ([`Body::closest_to_curve`],
 /// [`Body::closest_to_point`], [`Body::closest_faces`]).
@@ -1473,6 +1474,49 @@ impl Body {
     ) -> Result<Option<MembersClosest>> {
         let probe = q::Probe::Point(point(p)?);
         self.closest_to(order, faces, edges, probe, "closest_to_point")
+    }
+
+    /// [`Body::closest_to_point`] for each of `points`, in order, through one shape of the faces
+    /// and edges and one set of the body's search objects (`closest_to_members_points`): a call
+    /// a point builds them again each time, on a body with many faces far more work than the
+    /// point's own solve. `None` for a point the kernel finds no closest points for.
+    ///
+    /// # Errors
+    /// [`Error::Argument`] for an index past the faces or edges or a coordinate that is not
+    /// finite; any other kernel error, for any point, fails the call.
+    pub fn closest_to_points(
+        &self,
+        order: &Order,
+        faces: &[usize],
+        edges: &[usize],
+        points: &[[f64; 3]],
+    ) -> Result<Vec<Option<MembersClosest>>> {
+        let at = points
+            .iter()
+            .map(|&p| point(p))
+            .collect::<Result<Vec<_>>>()?;
+        let faces = faces
+            .iter()
+            .map(|f| order::face(order, *f))
+            .collect::<Result<Vec<_>>>()?;
+        let edges = edges
+            .iter()
+            .map(|e| order::edge(order, *e))
+            .collect::<Result<Vec<_>>>()?;
+        with_body("closest_to_points", self, |k, b| {
+            q::closest_to_members_points(k, b, BrepId::from_index(0), &faces, &edges, &at)?
+                .into_iter()
+                .map(|c| {
+                    answer(c).map(|c| {
+                        c.map(|c| MembersClosest {
+                            distance: c.distance,
+                            from: array(c.on_probe),
+                            to: array(c.on_members),
+                        })
+                    })
+                })
+                .collect::<solidcore::Result<Vec<_>>>()
+        })
     }
 
     /// The closest points of the segment from `start` to `end` and the selected faces or edges.

@@ -1069,14 +1069,28 @@ pub fn closest_to_members(
             0,
         ),
     };
+    let on_probe = |solution: &Solution<CacheObject>| match probe {
+        Probe::Curve { curve, .. } => curve.evaluate_point(k, solution.start.param(0)?),
+        Probe::Point(point) => Ok(point),
+    };
+    closest_of(k, &objects, &solutions, member, on_probe)
+}
+
+/// The closest points a probe-against-shape solve found: the first solution's, the probe's
+/// point from `on_probe`, the members' from the solution's object after the probe's (`member`:
+/// 1 after a curve probe, 0 after a point).
+fn closest_of<O: SolutionObject>(
+    k: &Kernel,
+    objects: &dyn TopologyObjects<O>,
+    solutions: &SolutionArray<O>,
+    member: usize,
+    on_probe: impl Fn(&Solution<O>) -> Result<Point3>,
+) -> Result<MembersClosest> {
     let solution = solutions
         .as_slice()
         .first()
         .ok_or_else(|| SolidError::query(OP, QueryFailure::NoClosestPoint))?;
-    let on_probe = match probe {
-        Probe::Curve { curve, .. } => curve.evaluate_point(k, solution.start.param(0)?)?,
-        Probe::Point(point) => point,
-    };
+    let on_probe = on_probe(solution)?;
     // The members' point: the solution's object after the probe, whose parameters follow the
     // probe curve's one (a point probe has none). The probe curve's handle is of no kind the
     // solution's own point extraction counts, so the offset is given here.
@@ -1087,7 +1101,7 @@ pub fn closest_to_members(
         .flatten()
         .ok_or_else(|| SolidError::query(OP, QueryFailure::Defect { why: "a solution of the probe-against-shape solve names the probe's object (a curve probe's) and then the member's, so the member's slot is filled" }))?;
     let first_parameter = member; // the probe curve's one parameter comes first
-    let on_members = object_point(k, &objects, object, solution, first_parameter)?;
+    let on_members = object_point(k, objects, object, solution, first_parameter)?;
     let evaluated =
         |p: Point3| !p.is_undef() && p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
     if !(evaluated(on_probe) && evaluated(on_members)) {
@@ -1101,6 +1115,41 @@ pub fn closest_to_members(
         on_probe,
         on_members,
     })
+}
+
+/// The closest points of each of `points` and the faces `faces` and edges `edges` of B-rep
+/// `brep`, as [`closest_to_members`] finds them for a point probe, in order; each point's own
+/// answer or error. The shape and the B-rep's search objects are made once for all the points,
+/// where a call a point makes them again each time (on a body with many faces far more work
+/// than a point's own solve).
+///
+/// # Errors
+///
+/// Those of the shape and the B-rep's objects, for the whole call; per point, those of
+/// [`closest_to_members`].
+pub fn closest_to_members_points(
+    k: &mut Kernel,
+    brep: &mut Brep,
+    id: BrepId,
+    faces: &[FaceId],
+    edges: &[EdgeId],
+    points: &[Point3],
+) -> Result<Vec<Result<MembersClosest>>> {
+    let face_keys: Vec<FaceKey> = faces.iter().map(|f| (id, *f)).collect();
+    let edge_keys: Vec<_> = edges.iter().map(|e| (id, *e)).collect();
+    let shape = Shape::new(k, &(id, &*brep), &[], &face_keys, &edge_keys, &[])?;
+    let query = qbrep::BrepQuery::of_brep(brep);
+    let identity = query.effective_identity();
+    let objects = qbrep::LiveBrepObjects::new(brep, &identity, None)?;
+    let k = &*k;
+    let options = solve_options(k, SolutionRequested::Single);
+    Ok(points
+        .iter()
+        .map(|&point| {
+            let solutions = TopologySolver::shape_point_solve(k, &objects, &shape, point, options)?;
+            closest_of(k, &objects, &solutions, 0, |_| Ok(point))
+        })
+        .collect())
 }
 
 /// The minimum distance between two sets of trimmed faces of one B-rep, including their

@@ -360,6 +360,9 @@ fn surface_rates(surface: &Surface, radial: f64, axial: f64) -> (f64, f64) {
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
 
+/// How many cells' centres are asked of the solid at once.
+const BATCH: usize = 32;
+
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
 /// bound (a cell is opened only while it could hold a point nearer than the best so far), and
@@ -403,8 +406,38 @@ fn least_distance(
         }
     }
     let mut opened = 0usize;
-    while let Some((k, s0, s1, t0, t1, known)) = stack.pop() {
-        // Bounded when it was split off, and nothing nearer than that can be found in it.
+    // Cells are measured in batches (their centres asked of the solid together, which a
+    // kernel-backed solid answers with one classification), then handled one by one as before.
+    let mut batch: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::with_capacity(BATCH);
+    let mut ready: Vec<((usize, f64, f64, f64, f64, f64), f64)> = Vec::new();
+    loop {
+        if ready.is_empty() {
+            batch.clear();
+            while batch.len() < BATCH {
+                let Some(cell) = stack.pop() else { break };
+                // Bounded when it was split off, and nothing nearer than that can be found in it.
+                if cell.5 >= best - tol {
+                    continue;
+                }
+                batch.push(cell);
+            }
+            if batch.is_empty() {
+                break;
+            }
+            let centres: Vec<Vec3> = batch
+                .iter()
+                .map(|&(k, s0, s1, t0, t1, _)| {
+                    surfaces.get(k).map_or(frame.tip, |surface| surface_point(surface, (s0 + s1) / 2.0, (t0 + t1) / 2.0, radial, axial, frame))
+                })
+                .collect();
+            let ds = obstacle.signed_distances(&centres)?;
+            if ds.len() != batch.len() {
+                return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("{} distances for {} points", ds.len(), batch.len()))));
+            }
+            // Handled in the order they came off the stack.
+            ready.extend(batch.iter().copied().zip(ds).rev());
+        }
+        let Some(((k, s0, s1, t0, t1, known), d)) = ready.pop() else { break };
         if known >= best - tol {
             continue;
         }
@@ -415,8 +448,6 @@ fn least_distance(
         }
         let Some(surface) = surfaces.get(k) else { continue };
         let (sm, tm) = ((s0 + s1) / 2.0, (t0 + t1) / 2.0);
-        let centre = surface_point(surface, sm, tm, radial, axial, frame);
-        let d = obstacle.signed_distance(centre)?;
         if !d.is_finite() {
             return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
         }
