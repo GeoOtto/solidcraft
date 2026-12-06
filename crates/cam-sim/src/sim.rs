@@ -275,13 +275,39 @@ impl PartReport {
 #[derive(Clone, Copy, Debug)]
 enum Surface {
     Side(Piece),
-    /// A flat ring at height `h` from `r_in` to `r_out`, facing down or up.
+    /// A flat ring at height `h` from `r_in` to `r_out`, facing down or up. `corner` is the radial
+    /// part of the normal of the straight side its outer edge meets at a sharp corner (a flat end
+    /// mill's bottom and its side), 0 where none does: grown by stock to leave, the ring's outer
+    /// edge then moves out with that side, so the grown flat never reaches past the grown side.
     Ring {
         h: f64,
         r_in: f64,
         r_out: f64,
         down: bool,
+        corner: f64,
     },
+    /// Grown by stock to leave, the band that closes a sharp corner between a downward ring at `h`
+    /// (moved down by the axial stock) and the side above it (moved along its normal `(nh, nr)`):
+    /// at radius `r` plus the side's radial growth, from the ring's height to the side's start. With
+    /// no stock it is the corner's circle.
+    Skirt {
+        h: f64,
+        r: f64,
+        nh: f64,
+        nr: f64,
+    },
+}
+
+impl Surface {
+    /// A ring's outer radius once grown by `radial` (never inside its inner radius).
+    fn ring_out(r_in: f64, r_out: f64, corner: f64, radial: f64) -> f64 {
+        if corner > 0.0 { (r_out + corner * radial).max(r_in).max(0.0) } else { r_out }
+    }
+    /// A skirt's height at `s`, and its radius.
+    fn skirt_at(h: f64, r: f64, nh: f64, nr: f64, s: f64, radial: f64, axial: f64) -> (f64, f64) {
+        let (start, end) = (h - axial, h + nh * axial);
+        (start + (end - start) * s, r + nr * radial)
+    }
 }
 
 /// The surfaces of the pieces `part` accepts (their sides and the flat rings where the radius
@@ -296,12 +322,26 @@ fn surfaces(cutter: &Cutter, part: ToolPart) -> Vec<Surface> {
         // The ring between this piece and the one below (or the tip's flat).
         let r_below = if i == 0 { 0.0 } else { below };
         if (r_start - r_below).abs() > 1e-9 {
-            out.push(Surface::Ring { h: h0, r_in: r_start.min(r_below), r_out: r_start.max(r_below), down: r_start > r_below });
+            let down = r_start > r_below;
+            // A downward ring's outer edge meets this piece's side: a sharp corner when the side
+            // is straight (a sphere zone there is tangent to the flat, as on a bull nose).
+            let side_normal = match *p {
+                Piece::Frustum { h0: a, h1: b, r0, r1 } if down && b > a => {
+                    let len = (b - a).hypot(r1 - r0);
+                    Some((-(r1 - r0) / len, (b - a) / len))
+                }
+                _ => None,
+            };
+            let corner = side_normal.map_or(0.0, |(_, nr)| nr);
+            out.push(Surface::Ring { h: h0, r_in: r_start.min(r_below), r_out: r_start.max(r_below), down, corner });
+            if let Some((nh, nr)) = side_normal {
+                out.push(Surface::Skirt { h: h0, r: r_start, nh, nr });
+            }
         }
         out.push(Surface::Side(*p));
         below = p.radius_at(h1);
         if i + 1 == pieces.len() && below > 1e-9 {
-            out.push(Surface::Ring { h: h1, r_in: 0.0, r_out: below, down: false });
+            out.push(Surface::Ring { h: h1, r_in: 0.0, r_out: below, down: false, corner: 0.0 });
         }
     }
     out
@@ -340,7 +380,14 @@ fn surface_point(surface: &Surface, s: f64, theta: f64, radial: f64, axial: f64,
             let phi = p0 + (p1 - p0) * s;
             frame.at(hc + radius * phi.sin() + phi.sin() * axial, radius * phi.cos() + phi.cos() * radial, theta)
         }
-        Surface::Ring { h, r_in, r_out, down } => frame.at(if down { h - axial } else { h + axial }, r_in + (r_out - r_in) * s, theta),
+        Surface::Ring { h, r_in, r_out, down, corner } => {
+            let r_out = Surface::ring_out(r_in, r_out, corner, radial);
+            frame.at(if down { h - axial } else { h + axial }, r_in + (r_out - r_in) * s, theta)
+        }
+        Surface::Skirt { h, r, nh, nr } => {
+            let (hh, rr) = Surface::skirt_at(h, r, nh, nr, s, radial, axial);
+            frame.at(hh, rr, theta)
+        }
     }
 }
 
@@ -353,7 +400,11 @@ fn surface_rates(surface: &Surface, radial: f64, axial: f64) -> (f64, f64) {
             let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).asin());
             ((radius + grow) * (p1 - p0).abs(), radius + grow)
         }
-        Surface::Ring { r_in, r_out, .. } => (r_out - r_in, r_out + grow),
+        Surface::Ring { r_in, r_out, corner, .. } => {
+            let r_out = Surface::ring_out(r_in, r_out, corner, radial);
+            (r_out - r_in, r_out + grow)
+        }
+        Surface::Skirt { r, nh, .. } => (axial.abs() * (1.0 + nh.abs()), r + grow),
     }
 }
 
@@ -383,9 +434,10 @@ fn least_distance(
     for (k, surface) in surfaces.iter().enumerate() {
         // A flat disc is answered whole when the solid can (a flat of the tool lying on a flat of
         // the part leaves branch and bound nothing to prune).
-        if let Surface::Ring { h, r_in, r_out, down } = *surface
+        if let Surface::Ring { h, r_in, r_out, down, corner } = *surface
             && r_in <= 0.0
         {
+            let r_out = Surface::ring_out(r_in, r_out, corner, radial);
             let centre = frame.tip + frame.axis * if down { h - axial } else { h + axial };
             if let Some(answer) = obstacle.min_over_disc(centre, frame.axis, r_out) {
                 let d = answer?;
@@ -505,9 +557,15 @@ fn cell_box(surface: &Surface, s: (f64, f64), t: (f64, f64), radial: f64, axial:
             let rr = mul_range(cos, (radius + radial, radius + radial));
             ((hc + hh.0, hc + hh.1), rr)
         }
-        Surface::Ring { h, r_in, r_out, down } => {
+        Surface::Ring { h, r_in, r_out, down, corner } => {
+            let r_out = Surface::ring_out(r_in, r_out, corner, radial);
             let hh = if down { h - axial } else { h + axial };
             ((hh, hh), span(r_in + (r_out - r_in) * s.0, r_in + (r_out - r_in) * s.1))
+        }
+        Surface::Skirt { h, r, nh, nr } => {
+            let (a, rr) = Surface::skirt_at(h, r, nh, nr, s.0, radial, axial);
+            let (b, _) = Surface::skirt_at(h, r, nh, nr, s.1, radial, axial);
+            (span(a, b), (rr, rr))
         }
     };
     let coord = |i: usize| -> (f64, f64) {
