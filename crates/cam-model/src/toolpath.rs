@@ -73,6 +73,12 @@ pub enum FindingKind {
     /// cycle not posted: <cycle> at <feature>". `at` is the cycle's nominal point; `feature` the
     /// picked geometry it was for.
     ProbeCycleLeftOut { cycle: crate::probe::ProbeKind, feature: String, why: crate::probe::ProbeLeftOut },
+    /// The setup's library workholding (`fixtures`, by id) was not checked against this
+    /// toolpath's moves when it was made: its models were not read. A probing toolpath carries it
+    /// whenever the setup has workholding, so a stylus or probe body that could reach a vise jaw
+    /// is never passed over in silence; the post holds on it (the part check lists the same
+    /// fixtures as not checked). `at` is the first cycle's start, or the clearance point.
+    WorkholdingNotChecked { fixtures: Vec<String> },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]

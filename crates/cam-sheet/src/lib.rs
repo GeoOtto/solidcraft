@@ -671,6 +671,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 format!("Probe cycle not posted: {} at {feature} {place} ({why}). The work offset is not checked there.", probe_name(*cycle)),
             )
         }
+        FindingKind::WorkholdingNotChecked { fixtures } => (
+            "workholding_not_checked",
+            format!("Workholding not checked against the probe's moves: {} {place}. Check the probe clears it before running.", fixtures.join(", ")),
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

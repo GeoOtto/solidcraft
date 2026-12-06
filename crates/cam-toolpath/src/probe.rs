@@ -27,15 +27,20 @@
 //!
 //! Moves per cycle: a rapid at the clearance height over the start, a protected move
 //! (`ProbeMove`) down to it, the cycle (`MoveKind::Probe`), a protected move back up. Each is
-//! checked against the obstacles with the stylus taken as a vertical cylinder of radius `r` from
-//! the tip up (the ball, and the stem and probe body above it, all inside it): a hit on the way
-//! there or back leaves the cycle out as [`ProbeLeftOut::NoClearApproach`], a hit in the cycle
-//! as [`ProbeLeftOut::Collision`]. A touch move runs into its target by design, so against the
-//! part it is checked only up to the touch; against a fixture it is checked all the way to its
-//! overtravel, the farthest the stylus can go (the plan's vise case).
+//! checked against the obstacles with the probe as a stack of vertical cylinders, one per part of
+//! the tool at its own radius over its own heights above the tip ([`tool_bands`]): the stylus at
+//! the ball's radius up its length, then the probe body (the tool's shank) and the holder's
+//! segments, the top one carried on up. A part of the tool meets an obstacle when its band round
+//! the move overlaps the obstacle's prism and their heights meet. A hit on the way there or back
+//! leaves the cycle out as [`ProbeLeftOut::NoClearApproach`], a hit in the cycle as
+//! [`ProbeLeftOut::Collision`]. A touch move runs into its target by design, so against the part
+//! the stylus is checked only up to [`TOUCH_TOL`] short of the contact (the line the
+//! simulation's check draws too); the body above it, and every part against a fixture, all the
+//! way to the overtravel, the farthest the probe can go (the plan's vise case).
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, Stock, Vec3};
+use solidcraft_cam_model::probe::TOUCH_TOL;
+use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, Stock, Tool, Vec3};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::Vec2Geom;
 
@@ -46,9 +51,53 @@ use crate::offset::{offset_regions, segment_band};
 /// top stays, mm (plan).
 pub const WALL_MARGIN: f64 = 1.0;
 
-/// How close a move may come to an obstacle and still be clear, and how far short of the touch a
-/// touch move is checked against the part, mm.
+/// How close a move may come to an obstacle and still be clear, mm.
 const CLEAR: f64 = 1e-4;
+
+/// One part of the probe as a vertical cylinder: `radius` from `from` to `to` above the tip, mm
+/// (`to` may be infinite: the top part is carried on up to the spindle).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolBand {
+    pub radius: f64,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// The probe tool's parts as bands, from the tip up, as the simulation stacks a tool: the stylus
+/// at half the tool's diameter (the ball) up its `flute_length`; the probe body at half the
+/// `shaft_diameter` up to the `body_length` (stick-out), or the ball's radius if no shaft size
+/// is given; then each holder segment at its larger diameter. The top band runs on up
+/// (infinite), so nothing taller than the tool's parts is missed above them.
+///
+/// # Errors
+/// A size that is not a length above zero.
+pub fn tool_bands(tool: &Tool) -> Result<Vec<ToolBand>, ToolpathError> {
+    positive("probe ball diameter", tool.diameter)?;
+    positive("stylus length (flute length)", tool.flute_length)?;
+    let r = tool.diameter / 2.0;
+    let stylus = tool.flute_length;
+    let stick = if tool.body_length.is_finite() && tool.body_length > stylus { tool.body_length } else { stylus };
+    let body = if tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 { tool.shaft_diameter / 2.0 } else { r };
+    let mut bands = vec![ToolBand { radius: r, from: 0.0, to: stylus }];
+    if stick > stylus {
+        bands.push(ToolBand { radius: body, from: stylus, to: stick });
+    }
+    let mut h = stick;
+    for s in tool.holder.iter().flat_map(|h| &h.segments) {
+        let ok = |v: f64| v.is_finite() && (0.0..1.0e5).contains(&v);
+        if !(ok(s.height) && ok(s.lower_diameter) && ok(s.upper_diameter)) {
+            return Err(ToolpathError::Probe(format!("a holder segment of tool {} has a size that is not a length", tool.id)));
+        }
+        if s.height > 0.0 {
+            bands.push(ToolBand { radius: s.lower_diameter.max(s.upper_diameter) / 2.0, from: h, to: h + s.height });
+            h += s.height;
+        }
+    }
+    if let Some(top) = bands.last_mut() {
+        top.to = f64::INFINITY;
+    }
+    Ok(bands)
+}
 
 /// A picked feature, in the toolpath's frame (Z up the tool axis).
 #[derive(Clone, Debug, PartialEq)]
@@ -351,20 +400,32 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, q: f64,
     }))
 }
 
-/// Whether the stylus (a vertical cylinder of radius `r` from the tip up) meets an obstacle of
-/// `kinds` anywhere on the straight move from `a` to `b`. Undecided counts as a hit.
-fn hits<K: Regions>(kernel: &K, a: Vec3, b: Vec3, r: f64, obstacles: &[Obstacle], kinds: &[ObstacleKind]) -> Result<bool, ToolpathError> {
-    let low = a[2].min(b[2]);
+/// Whether any of `bands` (parts of the probe, heights above the tip) meets an obstacle of
+/// `kinds` anywhere on the straight move of the tip from `a` to `b`: a part's band round the move
+/// overlaps the obstacle's prism, and the heights the part sweeps meet the prism's. Undecided
+/// counts as a hit.
+fn hits<K: Regions>(
+    kernel: &K,
+    a: Vec3,
+    b: Vec3,
+    bands: &[ToolBand],
+    obstacles: &[Obstacle],
+    kinds: &[ObstacleKind],
+) -> Result<bool, ToolpathError> {
+    let (low, high) = (a[2].min(b[2]), a[2].max(b[2]));
     let seg = Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) };
-    let band = segment_band(&seg, r - CLEAR)?;
-    for o in obstacles.iter().filter(|o| kinds.contains(&o.kind)) {
-        if o.top <= low + CLEAR / 2.0 {
-            continue;
-        }
-        for region in &o.regions {
-            for piece in &band {
-                if kernel.regions_overlap(piece, region, 1e-9) != Some(false) {
-                    return Ok(true);
+    for band in bands {
+        let swept = segment_band(&seg, band.radius - CLEAR)?;
+        let (from, to) = (low + band.from, high + band.to);
+        for o in obstacles.iter().filter(|o| kinds.contains(&o.kind)) {
+            if o.top <= from + CLEAR / 2.0 || o.bottom >= to - CLEAR / 2.0 {
+                continue;
+            }
+            for region in &o.regions {
+                for piece in &swept {
+                    if kernel.regions_overlap(piece, region, 1e-9) != Some(false) {
+                        return Ok(true);
+                    }
                 }
             }
         }
@@ -381,7 +442,8 @@ fn same(a: Vec3, b: Vec3) -> bool {
 }
 
 /// Whether the expanded cycle meets anything but its own touches.
-fn cycle_hits<K: Regions>(kernel: &K, start: Vec3, moves: &[Move], r: f64, q: f64, obstacles: &[Obstacle]) -> Result<bool, ToolpathError> {
+fn cycle_hits<K: Regions>(kernel: &K, start: Vec3, moves: &[Move], bands: &[ToolBand], q: f64, obstacles: &[Obstacle]) -> Result<bool, ToolpathError> {
+    let (stylus, body) = bands.split_at(1.min(bands.len()));
     let mut from = start;
     let mut retrace: Option<Vec3> = None;
     for (i, m) in moves.iter().enumerate() {
@@ -391,19 +453,23 @@ fn cycle_hits<K: Regions>(kernel: &K, start: Vec3, moves: &[Move], r: f64, q: f6
             from = to;
             continue;
         }
-        // A touch is a move the next one undoes: it runs into its target by design, so against
-        // the part only up to the touch (`q` short of its end, and a hair more).
+        // A touch is a move the next one undoes: it runs into its target by design, so the
+        // stylus against the part only up to the touch (`q` short of its end, and TOUCH_TOL
+        // more, the line the simulation draws); the body above it and every fixture all the way.
         let touch = moves.get(i + 1).is_some_and(|n| same(n.to, from));
         if touch {
             retrace = Some(from);
             let d = sub(to, from);
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            let back = (q + CLEAR) / len.max(f64::MIN_POSITIVE);
+            let back = (q + TOUCH_TOL) / len.max(f64::MIN_POSITIVE);
             let short = if back < 1.0 { [to[0] - d[0] * back, to[1] - d[1] * back, to[2] - d[2] * back] } else { from };
-            if hits(kernel, from, short, r, obstacles, &[ObstacleKind::Part])? || hits(kernel, from, to, r, obstacles, &[ObstacleKind::Fixture])? {
+            if hits(kernel, from, short, stylus, obstacles, &[ObstacleKind::Part])?
+                || hits(kernel, from, to, body, obstacles, &[ObstacleKind::Part])?
+                || hits(kernel, from, to, bands, obstacles, &[ObstacleKind::Fixture])?
+            {
                 return Ok(true);
             }
-        } else if hits(kernel, from, to, r, obstacles, &[ObstacleKind::Part, ObstacleKind::Fixture])? {
+        } else if hits(kernel, from, to, bands, obstacles, &[ObstacleKind::Part, ObstacleKind::Fixture])? {
             return Ok(true);
         }
         from = to;
@@ -414,18 +480,27 @@ fn cycle_hits<K: Regions>(kernel: &K, start: Vec3, moves: &[Move], r: f64, q: f6
 /// The probing toolpath's moves and findings: for each cycle `settings` asks for on `targets`, a
 /// rapid at `clearance_z` (raised to the highest start if that is higher) over its start, a
 /// protected move down, the cycle and a protected move back up; every cycle that cannot be made
-/// safely is left out with a [`FindingKind::ProbeCycleLeftOut`] instead. `stylus_radius` is half
-/// the probe tool's ball. Errs only for a value that is not usable or picks that do not make the
-/// cycle asked for.
+/// safely is left out with a [`FindingKind::ProbeCycleLeftOut`] instead. `bands` are the probe's
+/// parts ([`tool_bands`]): the first is the stylus, its radius the ball's. Errs only for a value
+/// that is not usable or picks that do not make the cycle asked for.
 pub fn probe<K: Regions>(
     kernel: &K,
     settings: &Probe,
     targets: &[ProbeTarget],
     obstacles: &[Obstacle],
-    stylus_radius: f64,
+    bands: &[ToolBand],
     clearance_z: f64,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let Some(stylus) = bands.first() else {
+        return Err(ToolpathError::Probe("the probe has no stylus".into()));
+    };
+    let stylus_radius = stylus.radius;
     positive("stylus radius", stylus_radius)?;
+    for b in bands {
+        if !(b.radius.is_finite() && b.radius > 0.0 && b.from.is_finite() && b.to > b.from) {
+            return Err(ToolpathError::Probe(format!("a part of the probe has a size that is not a length: {b:?}")));
+        }
+    }
     positive("overtravel", settings.overtravel)?;
     positive("probe feed", settings.feed)?;
     positive("probe clearance", settings.clearance)?;
@@ -458,12 +533,13 @@ pub fn probe<K: Regions>(
         let mut left_out =
             |why| findings.push(Finding { at: p.at, kind: FindingKind::ProbeCycleLeftOut { cycle: settings.probe, feature: p.names.clone(), why } });
         let all = [ObstacleKind::Part, ObstacleKind::Fixture];
-        let approach = here.map_or(Ok(false), |h| hits(kernel, h, over, r, obstacles, &all))? || hits(kernel, over, p.start, r, obstacles, &all)?;
+        let approach =
+            here.map_or(Ok(false), |h| hits(kernel, h, over, bands, obstacles, &all))? || hits(kernel, over, p.start, bands, obstacles, &all)?;
         if approach {
             left_out(ProbeLeftOut::NoClearApproach);
             continue;
         }
-        if cycle_hits(kernel, p.start, &expanded, r, q, obstacles)? {
+        if cycle_hits(kernel, p.start, &expanded, bands, q, obstacles)? {
             left_out(ProbeLeftOut::Collision);
             continue;
         }

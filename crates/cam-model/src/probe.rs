@@ -22,6 +22,12 @@ pub const DEFAULT_PROBE_FEED: f64 = 1016.0;
 /// the manual's default R (p. 3-3, "5 mm (0.200 in)"), taken at its inch value because the shop
 /// works in inches. mm.
 pub const DEFAULT_PROBE_CLEARANCE: f64 = 5.08;
+/// How far short of a touch's expected contact the part may be met without counting as the
+/// probe tripping early on another surface, mm ([`ProbeCycle::expanded_touches`]). Above the
+/// simulation's part-check tolerance and resolution (0.01 + 0.05), so a surface exactly where
+/// it is expected never reads as early; small beside the shop's 10.16 mm overtravel and below
+/// anything a programmer would mean as a different surface.
+pub const TOUCH_TOL: f64 = 0.1;
 
 /// What a probing operation measures: the 12 types the shop uses (survey, in order of use) plus
 /// the rectangular pocket that pairs with the rectangular boss. The size of a web, pocket, bore or

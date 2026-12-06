@@ -411,30 +411,69 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
     }
 }
 
-/// A body as a stack of prisms in `frame`: cut at every height a flat face of it lies at (facing
-/// up or down the tool axis), each slab is its section at the slab's middle. Exact for a body
-/// whose other faces are square to the tool axis (what 2.5D machines); a draft or a fillet is
-/// taken at its middle height.
+/// A body as a stack of prisms in `frame`, each a **superset** of the body over its slab's
+/// heights, so a move clear of the prisms is clear of the body. The slabs are cut at every height
+/// a flat face lies at (square to the tool axis) and at the top and bottom of every sloped face's
+/// box. A slab's regions are the union of the body's sections just inside its two ends and the
+/// rectangle (in the frame) of the box of every sloped face reaching into it. Why that holds all
+/// of the body over the slab: a vertical line through the body there leaves it through the top
+/// end, a flat face (only at a slab's ends), an upright face (a plane or a cylinder along the
+/// tool axis, whose trace lies on the end sections' edges) or a sloped face (inside its box).
+/// Exact for a body of flat and upright faces (what 2.5D machines); a draft, a fillet or a dome
+/// is taken at its box, larger than it is, never smaller.
 fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
     let all = b.body.edge_faces_and_points();
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
     };
+    let boxes = b.body.face_boxes().map_err(|e| format!("body {:?}: {e}", b.name))?;
     let mut levels = vec![lo, hi];
+    // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
+    // each one's box in the frame, as a rectangle over its heights.
+    let mut sloped: Vec<(f64, f64, Region2)> = Vec::new();
     for face in 0..b.body.face_count() {
-        if let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, face)
-            && dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9
-        {
-            levels.push(frame.height(point));
+        match solidcraft_kernel::face_surface(&b.body, face) {
+            Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
+                levels.push(frame.height(point));
+                continue;
+            }
+            Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() < 1e-9 => continue,
+            Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9 => continue,
+            _ => {}
         }
+        let Some(bx) = boxes.get(face) else { return Err(format!("body {:?}: face {face} has no box", b.name)) };
+        let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for c in 0..8 {
+            let corner = [
+                if c & 1 == 0 { bx.min.x } else { bx.max.x },
+                if c & 2 == 0 { bx.min.y } else { bx.max.y },
+                if c & 4 == 0 { bx.min.z } else { bx.max.z },
+            ];
+            let p = frame.point_in(corner);
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        let (z0, z1) = (min[2].max(lo), max[2].min(hi));
+        levels.extend([z0, z1]);
+        let rect = Loop2::polygon(&[Vec2::new(min[0], min[1]), Vec2::new(max[0], min[1]), Vec2::new(max[0], max[1]), Vec2::new(min[0], max[1])]);
+        sloped.push((z0, z1, Region2 { outer: rect, holes: Vec::new() }));
     }
+    levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     let mut out = Vec::new();
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
-        let plane = frame.plane_at((bottom + top) / 2.0)?;
-        let regions = resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?;
+        // Just inside each end, so a flat face at the level is not cut edge-on.
+        let inset = ((top - bottom) * 1e-3).min(1e-3);
+        let mut regions = Vec::new();
+        for z in [bottom + inset, top - inset] {
+            let plane = frame.plane_at(z)?;
+            regions.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+        }
+        regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
         if !regions.is_empty() {
             out.push(Obstacle { kind, name: b.name.clone(), regions, bottom, top });
         }

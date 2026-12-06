@@ -406,7 +406,7 @@ fn probe_tool(id: &str) -> Value {
     json!({
         "id": id, "number": 24, "length_offset": 24, "diameter_offset": 24,
         "kind": "probe", "description": "6 mm probe", "vendor": null, "product_id": null,
-        "diameter": 6.0, "corner_radius": 3.0, "tip_angle": null, "flute_length": 0.0,
+        "diameter": 6.0, "corner_radius": 3.0, "tip_angle": null, "flute_length": 30.0,
         "shoulder_length": 50.0, "body_length": 50.0, "overall_length": 100.0, "shaft_diameter": 6.0,
         "flutes": 0, "thread_pitch": null, "material": null, "coolant": "off", "holder": null,
         "presets": []
@@ -441,6 +441,36 @@ fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
     assert_eq!(heights, vec![(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)]);
     assert_eq!(p[2].regions[0].holes.len(), 2);
+}
+
+#[test]
+fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    // A 60 x 40 x 10 block with a ball of radius 6 joined at (30, 20, 14): the dome stands from the
+    // top at Z10 to Z20, 4.47 across at Z10 (sqrt(36 - 16)) and 6 at its equator, Z14, inside
+    // the one slab 10..20. The sections at the slab's ends (4.47 and nearly 0) miss the equator,
+    // and so would one at its middle (Z15, 5.92); the sphere face's box (X 24..36) holds it.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.sphere", json!({"radius": 6, "center": [30, 20, 14], "operation": "join", "targets": ["Part"]}));
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let dome = p.iter().find(|o| (o.bottom - 10.0).abs() < 1e-6).expect("a slab from Z10");
+    assert!((dome.top - 20.0).abs() < 1e-3, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
+    // A point just inside the equator, at X 35.9: inside the slab's regions.
+    let dot = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(35.89, 19.99), Vec2::new(35.9, 19.99), Vec2::new(35.9, 20.0), Vec2::new(35.89, 20.0)]),
+        holes: vec![],
+    };
+    assert!(dome.regions.iter().any(|r| Solidcore.regions_overlap(&dot, r, 1e-9) == Some(true)));
+    // The block below is its exact section: nothing reaches past X60.
+    let base = p.iter().find(|o| o.bottom.abs() < 1e-6).unwrap();
+    let past = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(60.01, 0.0), Vec2::new(61.0, 0.0), Vec2::new(61.0, 40.0), Vec2::new(60.01, 40.0)]),
+        holes: vec![],
+    };
+    assert!(base.regions.iter().all(|r| Solidcore.regions_overlap(&past, r, 1e-9) == Some(false)));
 }
 
 #[test]

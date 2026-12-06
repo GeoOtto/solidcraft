@@ -194,7 +194,15 @@ pub fn generate_until<K: Regions>(
         };
         let highest = targets.iter().map(|t| probe::top_of(&t.feature)).fold(f64::NEG_INFINITY, f64::max);
         let clearance = face::stock_top(&setup.stock, work_plane.as_ref()).map_or(highest, |t| t.max(highest)) + drill::DEFAULT_CLEARANCE_ABOVE;
-        let (moves, findings) = probe::probe(kernel, settings, &targets, &obstacles, tool.diameter / 2.0, clearance)?;
+        let bands = probe::tool_bands(tool)?;
+        let (moves, mut findings) = probe::probe(kernel, settings, &targets, &obstacles, &bands, clearance)?;
+        // Library workholding is not among the obstacles yet (its models are read only where a
+        // fixture library folder is given): said on the toolpath, never passed over.
+        if !setup.workholding.is_empty() {
+            let at = moves.iter().find(|m| m.kind != solidcraft_cam_model::MoveKind::Rapid).map_or([0.0, 0.0, clearance], |m| m.to);
+            let fixtures = setup.workholding.iter().map(|u| u.def.id.clone()).collect();
+            findings.push(solidcraft_cam_model::Finding { at, kind: solidcraft_cam_model::FindingKind::WorkholdingNotChecked { fixtures } });
+        }
         return Ok(Toolpath {
             operation: op.id.clone(),
             tool: tool.id.clone(),

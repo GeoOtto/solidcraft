@@ -8,7 +8,8 @@ use solidcraft_cam_model::{
     Compensation, Coolant, Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut,
     Setup, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
-use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, WALL_MARGIN, onto_stock, probe};
+use solidcraft_cam_model::{FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, ModelRef, Opening, QuarterTurn};
+use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, ToolBand, WALL_MARGIN, onto_stock, probe, tool_bands};
 use solidcraft_cam_toolpath::{Geometry, ToolpathError, drill, generate};
 use solidcraft_kernel::backend::Solidcore;
 
@@ -18,6 +19,11 @@ const Q: f64 = 10.16;
 const RC: f64 = 5.08;
 const FEED: f64 = 1016.0;
 const SAFE: f64 = 15.0;
+
+/// The stylus alone, carried on up (the tests of start points and heights).
+fn ball() -> [ToolBand; 1] {
+    [ToolBand { radius: R_BALL, from: 0.0, to: f64::INFINITY }]
+}
 
 fn settings(kind: ProbeKind) -> Probe {
     Probe { probe: kind, target: vec![], overtravel: Q, feed: FEED, clearance: RC, from_stock: false }
@@ -83,12 +89,12 @@ fn a_z_surface_starts_r_above_the_middle_of_the_face() {
     // The block's top, 100 x 50 at Z0. Moved in by r = 3 it is 3..97 x 3..47; its middle (50, 25)
     // is inside, so the tip starts R = 5.08 above it and the cycle measures Z0 (P9811 Z, p. 7-2).
     let t = [target("part::top", ProbeFeature::Top { z: 0.0, outline: vec![rect(0.0, 0.0, 100.0, 50.0)] })];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t, &block(), R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t, &block(), &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [50.0, 25.0, 5.08], &ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 });
     // A face too small for the ball (5 x 5, under 2r = 6 across): left out, too narrow.
     let t = [target("part::pad", ProbeFeature::Top { z: 0.0, outline: vec![rect(10.0, 10.0, 15.0, 15.0)] })];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t, &block(), R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t, &block(), &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("part::pad".to_string(), ProbeLeftOut::TooNarrow)]);
 }
@@ -98,12 +104,12 @@ fn a_side_surface_starts_r_plus_r_off_the_wall_with_the_ball_1_mm_under_its_top(
     // The block's +X wall at X100, Z -20 to 0. Equator at 0 - 3 - 1 = -4, tip at -7; the ball's
     // centre r + R = 8.08 off the wall: start (108.08, 25, -7), measuring X100.
     let t = [target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0))];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &t, &block(), R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &t, &block(), &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [108.08, 25.0, -7.0], &ProbeCycle::Surface { axis: ProbeAxis::X, target: 100.0 });
     // The -Y wall: start (50, -8.08, -7), measuring Y0.
     let t = [target("part::south", side(ProbeAxis::Y, -1.0, 0.0, (0.0, 100.0), -20.0, 0.0))];
-    let (moves, _) = probe(&K, &settings(ProbeKind::SurfaceY), &t, &block(), R_BALL, SAFE).unwrap();
+    let (moves, _) = probe(&K, &settings(ProbeKind::SurfaceY), &t, &block(), &ball(), SAFE).unwrap();
     assert_cycle(&moves, [50.0, -8.08, -7.0], &ProbeCycle::Surface { axis: ProbeAxis::Y, target: 0.0 });
 }
 
@@ -113,11 +119,11 @@ fn a_wall_shorter_than_the_ball_plus_two_millimetres_is_left_out() {
     // so it needs 5 mm. 4 is left out; 5 is measured.
     assert_eq!(WALL_MARGIN, 1.0);
     let step = |bottom: f64| [target("part::step", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), bottom, 0.0))];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &step(-4.0), &[], R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &step(-4.0), &[], &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("part::step".to_string(), ProbeLeftOut::WallTooShort)]);
     close(findings[0].at, [100.0, 25.0, -4.0]);
-    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &step(-5.0), &[], R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &step(-5.0), &[], &ball(), SAFE).unwrap();
     assert!(findings.is_empty());
     assert_eq!(moves.len(), 4);
 }
@@ -145,7 +151,7 @@ fn a_rectangular_boss_across_the_vise_jaws_leaves_out_the_drop_onto_a_jaw() {
     // drops at Y -8.08 and 48.08 over X 20, clear of the jaws (X -10..0 and 40..50 are 17 mm away
     // past the ball's 3): measured, starting R above the top at (20, 20, 5.08).
     let (walls, obstacles) = boss_in_vise();
-    let (moves, findings) = probe(&K, &settings(ProbeKind::RectBoss), &walls, &obstacles, R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::RectBoss), &walls, &obstacles, &ball(), SAFE).unwrap();
     assert_eq!(left_out(&findings), vec![("part::west, part::east".to_string(), ProbeLeftOut::Collision)]);
     close(findings[0].at, [20.0, 20.0, -4.0]);
     assert_cycle(&moves, [20.0, 20.0, 5.08], &ProbeCycle::Web { axis: ProbeAxis::Y, width: 40.0, z: -7.0 });
@@ -160,7 +166,7 @@ fn a_rectangular_boss_across_the_vise_jaws_leaves_out_the_drop_onto_a_jaw() {
             }
         })
         .collect();
-    let (moves, findings) = probe(&K, &settings(ProbeKind::RectBoss), &walls, &turned, R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::RectBoss), &walls, &turned, &ball(), SAFE).unwrap();
     assert_eq!(left_out(&findings), vec![("part::south, part::north".to_string(), ProbeLeftOut::Collision)]);
     assert_cycle(&moves, [20.0, 20.0, 5.08], &ProbeCycle::Web { axis: ProbeAxis::X, width: 40.0, z: -7.0 });
     // With jaws gripping only below Z -8 (1 mm under the tip), both webs are measured.
@@ -174,7 +180,7 @@ fn a_rectangular_boss_across_the_vise_jaws_leaves_out_the_drop_onto_a_jaw() {
             o
         })
         .collect();
-    let (moves, findings) = probe(&K, &settings(ProbeKind::RectBoss), &walls, &low, R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::RectBoss), &walls, &low, &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(moves.len(), 8);
 }
@@ -197,19 +203,19 @@ fn a_pocket_starts_at_its_centre_at_the_measuring_height() {
         target("part::pocket_west", side(ProbeAxis::X, 1.0, 20.0, (10.0, 40.0), -15.0, 0.0)),
         target("part::pocket_east", side(ProbeAxis::X, -1.0, 60.0, (10.0, 40.0), -15.0, 0.0)),
     ];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &walls, &pocketed(), R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &walls, &pocketed(), &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 40.0 });
     // 26 mm wide is under 2r + 2Q = 26.32: too narrow, left out.
     let narrow =
         [target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0))];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &narrow, &[], R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &narrow, &[], &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("a, b".to_string(), ProbeLeftOut::TooNarrow)]);
     // 6 mm deep: the tip at -7 would be below the floor at -6, so the wall is too short.
     let shallow =
         [target("a", side(ProbeAxis::X, 1.0, 20.0, (10.0, 40.0), -6.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 60.0, (10.0, 40.0), -6.0, 0.0))];
-    let (_, findings) = probe(&K, &settings(ProbeKind::PocketX), &shallow, &[], R_BALL, SAFE).unwrap();
+    let (_, findings) = probe(&K, &settings(ProbeKind::PocketX), &shallow, &[], &ball(), SAFE).unwrap();
     assert_eq!(left_out(&findings), vec![("a, b".to_string(), ProbeLeftOut::WallTooShort)]);
 }
 
@@ -218,7 +224,7 @@ fn a_bore_and_a_boss_take_their_size_from_the_cylinder() {
     // A 30 mm bore at (50, 25), Z -20 to 0: start at its centre at the tip height -7.
     let bore =
         [target("part::bore", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal: true, bottom: -20.0, top: 0.0 })];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::Bore), &bore, &[], R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::Bore), &bore, &[], &ball(), SAFE).unwrap();
     assert!(findings.is_empty());
     assert_cycle(&moves, [50.0, 25.0, -7.0], &ProbeCycle::Bore { diameter: 30.0 });
     // A 20 mm boss Z 0 to 10 on the block (top Z0): equator 10 - 4 = 6, tip 3, above the block;
@@ -226,7 +232,7 @@ fn a_bore_and_a_boss_take_their_size_from_the_cylinder() {
     // 10 + R + r = 18.08 from the centre come down to 3, clear of the block's top at 0.
     let boss =
         [target("part::boss", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 20.0, internal: false, bottom: 0.0, top: 10.0 })];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::Boss), &boss, &block(), R_BALL, 15.08).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::Boss), &boss, &block(), &ball(), 15.08).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(moves.len(), 4);
     close(moves[1].to, [50.0, 25.0, 15.08]);
@@ -237,7 +243,7 @@ fn a_bore_and_a_boss_take_their_size_from_the_cylinder() {
     // A 2 mm tall boss would put the ball on the block: its wall is too short.
     let short =
         [target("part::boss", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 20.0, internal: false, bottom: 0.0, top: 2.0 })];
-    let (_, findings) = probe(&K, &settings(ProbeKind::Boss), &short, &block(), R_BALL, SAFE).unwrap();
+    let (_, findings) = probe(&K, &settings(ProbeKind::Boss), &short, &block(), &ball(), SAFE).unwrap();
     assert_eq!(left_out(&findings), vec![("part::boss".to_string(), ProbeLeftOut::WallTooShort)]);
 }
 
@@ -248,7 +254,7 @@ fn a_tall_fixture_on_the_way_down_is_no_clear_approach() {
     let t = [target("part::top", ProbeFeature::Top { z: 0.0, outline: vec![rect(0.0, 0.0, 100.0, 50.0)] })];
     let mut obstacles = block();
     obstacles.push(prism(ObstacleKind::Fixture, "clamp", vec![rect(45.0, -10.0, 55.0, 60.0)], 0.0, 30.0));
-    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t, &obstacles, R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t, &obstacles, &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("part::top".to_string(), ProbeLeftOut::NoClearApproach)]);
 }
@@ -256,7 +262,7 @@ fn a_tall_fixture_on_the_way_down_is_no_clear_approach() {
 #[test]
 fn angle_cycles_are_left_out_until_their_macro_is_cited() {
     let t = [target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0))];
-    let (moves, findings) = probe(&K, &settings(ProbeKind::AngleX), &t, &block(), R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::AngleX), &t, &block(), &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("part::east".to_string(), ProbeLeftOut::NotSupported)]);
 }
@@ -267,15 +273,15 @@ fn picks_that_do_not_make_the_cycle_are_refused() {
     let west_facing_in = target("w", side(ProbeAxis::X, 1.0, 0.0, (0.0, 50.0), -20.0, 0.0));
     // One wall for a web; two walls facing the same way.
     for walls in [vec![east.clone()], vec![east.clone(), west_facing_in]] {
-        let r = probe(&K, &settings(ProbeKind::WebX), &walls, &[], R_BALL, SAFE);
+        let r = probe(&K, &settings(ProbeKind::WebX), &walls, &[], &ball(), SAFE);
         assert!(matches!(r, Err(ToolpathError::Probe(_))), "{r:?}");
     }
     // A wall for a Z surface; nothing picked; a feed of zero.
-    assert!(matches!(probe(&K, &settings(ProbeKind::SurfaceZ), std::slice::from_ref(&east), &[], R_BALL, SAFE), Err(ToolpathError::Probe(_))));
-    assert!(matches!(probe(&K, &settings(ProbeKind::SurfaceX), &[], &[], R_BALL, SAFE), Err(ToolpathError::NoGeometry)));
+    assert!(matches!(probe(&K, &settings(ProbeKind::SurfaceZ), std::slice::from_ref(&east), &[], &ball(), SAFE), Err(ToolpathError::Probe(_))));
+    assert!(matches!(probe(&K, &settings(ProbeKind::SurfaceX), &[], &[], &ball(), SAFE), Err(ToolpathError::NoGeometry)));
     let mut zero = settings(ProbeKind::SurfaceX);
     zero.feed = 0.0;
-    assert!(matches!(probe(&K, &zero, &[east], &[], R_BALL, SAFE), Err(ToolpathError::Parameter { .. })));
+    assert!(matches!(probe(&K, &zero, &[east], &[], &ball(), SAFE), Err(ToolpathError::Parameter { .. })));
 }
 
 #[test]
@@ -290,7 +296,7 @@ fn from_stock_measures_the_stock_box_and_checks_against_it() {
     let (t, obs) = onto_stock(&picks, &block(), &stock).unwrap();
     assert_eq!(t[1].feature, side(ProbeAxis::X, 1.0, 101.0, (-1.0, 51.0), -21.0, 1.0));
     assert!(obs.iter().all(|o| o.kind == ObstacleKind::Fixture || o.name == "stock"));
-    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t[..1], &obs, R_BALL, SAFE).unwrap();
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t[..1], &obs, &ball(), SAFE).unwrap();
     assert!(findings.is_empty());
     // The stock top's middle (50, 25), tip R above Z1.
     assert_cycle(&moves, [50.0, 25.0, 6.08], &ProbeCycle::Surface { axis: ProbeAxis::Z, target: 1.0 });
@@ -312,7 +318,7 @@ fn probe_tool() -> Tool {
         diameter: 6.0,
         corner_radius: 3.0,
         tip_angle: None,
-        flute_length: 0.0,
+        flute_length: 30.0,
         shoulder_length: 50.0,
         body_length: 50.0,
         overall_length: 100.0,
@@ -390,4 +396,120 @@ fn generate_makes_a_probing_toolpath_with_no_spindle_or_coolant_and_only_with_a_
     let mut mill = probe_tool();
     mill.kind = ToolKind::FlatEndMill;
     assert!(matches!(generate(&K, &probe_setup(), &op, &mill, &geo), Err(ToolpathError::Probe(_))));
+}
+
+/// An OMP40-like probe: a 6 mm ball on a 30 mm stylus, a 40 mm body to 80 mm above the tip,
+/// in a holder 40 mm tall, 50 mm across at the bottom and 63 at the top.
+fn omp40() -> Tool {
+    let mut t = probe_tool();
+    t.shaft_diameter = 40.0;
+    t.body_length = 80.0;
+    t.holder = Some(solidcraft_cam_model::Holder {
+        description: "BT40 probe shank".into(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 50.0, upper_diameter: 63.0 }],
+    });
+    t
+}
+
+#[test]
+fn the_probe_is_its_stylus_body_and_holder_each_at_its_own_size() {
+    let bands = tool_bands(&omp40()).unwrap();
+    assert_eq!(
+        bands,
+        vec![
+            ToolBand { radius: 3.0, from: 0.0, to: 30.0 },
+            ToolBand { radius: 20.0, from: 30.0, to: 80.0 },
+            // The holder's wider end, carried on up to the spindle.
+            ToolBand { radius: 31.5, from: 80.0, to: f64::INFINITY },
+        ]
+    );
+    // No stylus length: refused by name.
+    let mut t = omp40();
+    t.flute_length = 0.0;
+    assert!(matches!(tool_bands(&t), Err(ToolpathError::Parameter { name: "stylus length (flute length)", .. })), "{:?}", tool_bands(&t));
+}
+
+#[test]
+fn a_tall_clamp_the_stylus_misses_but_the_probe_body_meets_leaves_the_cycle_out() {
+    // The +X wall again: the drop is straight down at (108.08, 25) from the safe height to the
+    // tip at -7. A clamp stands 5 mm past the stylus (X 116.08 on, the ball reaching 111.08), up
+    // to Z 33, 40 mm above the tip. The stylus (radius 3, up to 30 above the tip) never reaches
+    // it; the body (radius 20, from 30 above the tip: Z 23 at the bottom of the drop) does, at
+    // X 128.08 > 116.08, over Z 23 to 33.
+    let t = [target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0))];
+    let bands = [ToolBand { radius: 3.0, from: 0.0, to: 30.0 }, ToolBand { radius: 20.0, from: 30.0, to: f64::INFINITY }];
+    let clamp = |top: f64| {
+        let mut o = block();
+        o.push(prism(ObstacleKind::Fixture, "clamp", vec![rect(116.08, 15.0, 125.0, 35.0)], -20.0, top));
+        o
+    };
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &t, &clamp(33.0), &bands, SAFE).unwrap();
+    assert!(moves.is_empty());
+    assert_eq!(left_out(&findings), vec![("part::east".to_string(), ProbeLeftOut::NoClearApproach)]);
+    // The stylus alone would have gone: the body is what meets it.
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &t, &clamp(33.0), &ball()[..1], SAFE).unwrap();
+    assert!(findings.is_empty() && moves.len() == 4, "{findings:?}");
+    // A clamp up to Z 22, under the body's bottom (23) at the drop's lowest: clear.
+    let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &t, &clamp(22.0), &bands, SAFE).unwrap();
+    assert!(findings.is_empty() && moves.len() == 4, "{findings:?}");
+}
+
+#[test]
+fn the_touch_is_checked_against_the_part_to_the_simulations_touch_tolerance() {
+    // The +X wall is picked at X100. The touch takes the ball's centre to 103 (contact) and on by
+    // the overtravel; the stretch checked against the part stops Q + TOUCH_TOL (0.1) short of the
+    // end, the ball's side then at 100.1. A part 0.05 proud of the pick is not met before the
+    // contact; one 0.2 proud is (the probe would trip on it early): a collision.
+    let t = [target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0))];
+    let proud = |x: f64| vec![prism(ObstacleKind::Part, "part", vec![rect(0.0, 0.0, x, 50.0)], -20.0, 0.0)];
+    let (_, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &t, &proud(100.05), &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    let (_, findings) = probe(&K, &settings(ProbeKind::SurfaceX), &t, &proud(100.2), &ball(), SAFE).unwrap();
+    assert_eq!(left_out(&findings), vec![("part::east".to_string(), ProbeLeftOut::Collision)]);
+}
+
+#[test]
+fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
+    let geo = Geometry {
+        probe_targets: vec![target("part::top", ProbeFeature::Top { z: 0.0, outline: vec![rect(0.0, 0.0, 100.0, 50.0)] })],
+        obstacles: block(),
+        ..Default::default()
+    };
+    let op = probe_op(settings(ProbeKind::SurfaceZ));
+    let tp = generate(&K, &probe_setup(), &op, &probe_tool(), &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    let vise = FixtureDef {
+        id: "vise-6".into(),
+        name: "6 in vise".into(),
+        kind: FixtureKind::Vise,
+        source: "hand-made test vise".into(),
+        model: ModelRef { path: "vises/vise-6.step".into(), sha256: "00".repeat(32) },
+        parts: vec![],
+        slide: None,
+        jaw_sets: vec![],
+        seat: None,
+        mounts: vec![],
+        stations: vec![],
+        min_grip: None,
+        dovetail: None,
+        configs: vec![],
+    };
+    let config = FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        opening: Opening::Value { mm: 0.0 },
+        grip: None,
+        turn: QuarterTurn::R0,
+        on: None,
+        parallels: None,
+    };
+    let mut held = probe_setup();
+    held.workholding = vec![FixtureUse { def: vise, config, at: Some(Frame::IDENTITY) }];
+    let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
+    // The cycle is still made (the toolpath default), and the vise is named at its start.
+    assert_eq!(tp.moves.len(), 4);
+    assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
+    assert_eq!(tp.findings[0].kind, FindingKind::WorkholdingNotChecked { fixtures: vec!["vise-6".into()] });
+    close(tp.findings[0].at, [50.0, 25.0, 5.08]);
 }
