@@ -22,7 +22,9 @@ pub enum Tolerance {
         upper: f64,
         lower: f64,
     },
-    /// A fit code only; no ISO 286 deviation table is supplied.
+    /// An ISO 286 fit code (`H7`, `g6`). Its deviations at a length's size come from the
+    /// ISO 286-1/-2 tables in `solidcraft-iso-fits`; where the standard gives none (an angle, a
+    /// size or class outside its tables) it is the code alone.
     Fit {
         class: String,
     },
@@ -134,6 +136,32 @@ impl Tolerance {
             Self::Symmetric { deviation } => Some((deviation, -deviation)),
             Self::Deviations { upper, lower } => Some((upper, lower)),
             Self::None | Self::Fit { .. } => None,
+        }
+    }
+}
+
+/// The ISO 286 deviations (upper, lower; mm) of fit code `class` on a length of `nominal` mm,
+/// or None where the standard gives none: not a length, a size outside its tables, or a class
+/// it does not define there (the code is then shown alone, as before).
+pub(crate) fn fit_deviations(class: &str, nominal: f64, kind: expr::Kind) -> Option<(f64, f64)> {
+    if kind != expr::Kind::Length || !valid_fit(class) {
+        return None;
+    }
+    let class = solidcraft_iso_fits::Class::parse(class).ok()?;
+    // The tables' steps end at whole sizes: a measured 30.000000000002 (or an inch size stored
+    // in mm) is 30, so the size is rounded to a micrometre-thousandth before the lookup.
+    let size = (nominal.abs() * 1e6).round() / 1e6;
+    let d = solidcraft_iso_fits::deviations(class, size).ok()?;
+    Some((d.upper / 1000.0, d.lower / 1000.0))
+}
+
+impl DimensionValue {
+    /// The deviations this dimension's tolerance gives (mm or rad): its own numbers, or a fit
+    /// code's from the ISO 286 tables at its nominal.
+    pub(crate) fn deviations(&self) -> Option<(f64, f64)> {
+        match &self.tolerance {
+            Tolerance::Fit { class } => fit_deviations(class, self.nominal, self.kind),
+            t => t.deviations(),
         }
     }
 }
@@ -298,7 +326,14 @@ pub fn format_dimension(value: &DimensionValue, style: &DimensionStyle) -> Resul
     let shown = format_value(value.nominal, value.kind, &style.unit, style.decimals, &style.number)?;
     let tolerance = match &value.tolerance {
         Tolerance::None => ToleranceText::None,
-        Tolerance::Fit { class } => ToleranceText::Code(class.clone()),
+        // A fit shown as limits where the tables cover it; otherwise its code.
+        Tolerance::Fit { class } => match value.deviations().filter(|_| value.presentation == TolerancePresentation::Limits) {
+            Some((upper, lower)) => {
+                let (upper, lower) = dimension_pair(value.nominal + upper, value.nominal + lower, value.kind, style)?;
+                ToleranceText::Limits { upper: upper.text, lower: lower.text }
+            }
+            None => ToleranceText::Code(class.clone()),
+        },
         t if value.presentation == TolerancePresentation::Limits => {
             let (upper, lower) = t.deviations().ok_or_else(|| DocError::Invalid("limits require numeric deviations".into()))?;
             let (upper, lower) = dimension_pair(value.nominal + upper, value.nominal + lower, value.kind, style)?;
@@ -314,7 +349,7 @@ pub fn format_dimension(value: &DimensionValue, style: &DimensionStyle) -> Resul
         }
     };
     let mut warnings = Vec::new();
-    if let Some((upper, lower)) = value.tolerance.deviations() {
+    if let Some((upper, lower)) = value.deviations() {
         // Shown.value is in display units. Centre the interval on the shown nominal,
         // in internal units. Compare endpoints directly: subtracting the nominal can
         // manufacture an outside offset at an inclusive decimal boundary (1.1 - 1).
