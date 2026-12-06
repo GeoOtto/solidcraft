@@ -112,11 +112,15 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
     let Some((p, groups)) = found else { return (0.0, 0.0) };
-    // A `Cut` surface group may leave less stock on its own faces than the operation does; the
-    // check takes the least, so a face cut to its group's stock on purpose is not a gouge.
-    groups.iter().fold((finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)), |(r, a), g| match g.role {
+    let (op_r, op_a) = (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave));
+    // A `Cut` surface group may leave less stock on its own faces than the operation does. The
+    // check reads one stock for every face, so it takes the least, but a group never takes it
+    // below min(operation's, 0): a group cut under size would otherwise hide a gouge that deep
+    // on every other face (Vera on #48). Per-face stock is a follow-up.
+    let relax = |op: f64, group: f64| op.min(finite(group).max(op.min(0.0)));
+    groups.iter().fold((op_r, op_a), |(r, a), g| match g.role {
         SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
-            (r.min(finite(radial_stock_to_leave)), a.min(finite(axial_stock_to_leave)))
+            (r.min(relax(op_r, radial_stock_to_leave)), a.min(relax(op_a, axial_stock_to_leave)))
         }
         SurfaceRole::Avoid { .. } | SurfaceRole::Ride { .. } => (r, a),
     })

@@ -202,10 +202,11 @@ pub enum Strategy {
     },
     /// Steep and shallow finishing: contour passes `passes.stepdown` apart where the surface is
     /// steeper than `slope` (radians from flat), and passes `passes.stepover` apart on the rest.
-    /// `slope` has no default until George names his usual one (integrator, 2026-12-05).
+    /// `slope` defaults to 30° from flat, the shop's usual (George, 2026-12-06).
     SteepShallow3d {
         faces: Vec<String>,
         passes: Passes,
+        #[serde(default = "steep_slope")]
         slope: f64,
         #[serde(default = "finish_tolerance")]
         tolerance: f64,
@@ -222,6 +223,11 @@ pub enum Strategy {
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
 pub fn rough_tolerance() -> f64 {
     0.1016
+}
+
+/// Default steep/shallow threshold: 30° from flat, in radians (George, 2026-12-06).
+pub fn steep_slope() -> f64 {
+    std::f64::consts::FRAC_PI_6
 }
 
 /// Default 3D finishing tolerance: 0.0004 in (George's pick, 2026-12-05).
