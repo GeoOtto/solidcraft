@@ -265,6 +265,13 @@ pub struct Passes {
     /// 2026-12-05 (integrator, with Verify Vera).
     #[serde(default)]
     pub helix_diameter: Option<f64>,
+    /// Feed height (mm above `top`): the tool rapids down to it, then goes on down at the plunge
+    /// feed (plunge, ramp or helix). The rapid stops at the higher of this height and the highest
+    /// material under the move plus clearance, read from the stock top or the in-process stock.
+    /// `None` is 5.08 mm (0.2 in, what CAM programmers expect when nothing is set). Must be
+    /// finite and not negative. Decided 2026-12-06 (integrator, Toolpath Theo).
+    #[serde(default)]
+    pub feed_height: Option<f64>,
 }
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
