@@ -74,7 +74,7 @@ fn ctx() -> Context {
 }
 
 fn clean(t: &Toolpath) {
-    let mut stock = DexelStock::from_stock(&Stock::Box { min: [-10.0, -10.0, -10.0], max: [50.0, 10.0, 0.0] }, 0.5).unwrap();
+    let mut stock = DexelStock::from_stock(&Stock::Box { min: [-10.0, -10.0, -10.0], max: [50.0, 10.0, 0.0], tenon: None }, 0.5).unwrap();
     let r = simulate(t, &tool(), &mut stock, &SimOptions::default()).unwrap();
     let bad: Vec<_> = r.events.iter().filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. } | EventKind::StockCollision { .. })).collect();
     assert!(bad.is_empty(), "{bad:?}");
@@ -129,7 +129,7 @@ fn the_check_catches_a_rapid_through_the_stock() {
             m.to[2] = -0.5;
         }
     }
-    let mut stock = DexelStock::from_stock(&Stock::Box { min: [-10.0, -10.0, -10.0], max: [50.0, 10.0, 0.0] }, 0.5).unwrap();
+    let mut stock = DexelStock::from_stock(&Stock::Box { min: [-10.0, -10.0, -10.0], max: [50.0, 10.0, 0.0], tenon: None }, 0.5).unwrap();
     let r = simulate(&t, &tool(), &mut stock, &SimOptions::default()).unwrap();
     assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::RapidIntoStock { .. })));
 }
