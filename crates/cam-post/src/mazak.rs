@@ -879,6 +879,11 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
         Coolant::Off => Ok(("", "")),
         Coolant::Flood => Ok(("M08", "M09")),
         Coolant::ThroughTool => Ok(("M51", "M09")),
+        // The shop's Mazak programs use M132, which may be air through the tool; once George
+        // confirms it at the machine, this arm can turn it on (with M09 or its own off code).
+        Coolant::AirThroughTool => Err(
+            "air through the tool on this machine is not confirmed yet (the shop's programs use M132; George is checking it at the machine); choose flood, through-tool or off".into(),
+        ),
         other => Err(format!("the M-code for {other:?} coolant on this machine is not confirmed yet; choose flood, through-tool or off")),
     }
 }
