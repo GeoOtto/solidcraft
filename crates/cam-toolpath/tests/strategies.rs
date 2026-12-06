@@ -1768,3 +1768,126 @@ fn stay_down_links_cut_lifts_keep_the_tool_in_cut_material_and_never_slow_a_cycl
         }
     }
 }
+
+/// Points every 0.25 mm in XY along one feed move from `at` (arcs and helixes on their circle).
+fn move_samples(at: [f64; 3], m: &Move) -> Vec<Vec2> {
+    let from = v(at[0], at[1]);
+    match &m.kind {
+        MoveKind::Linear => {
+            let to = v(m.to[0], m.to[1]);
+            let n = (from.dist(to) / 0.25).ceil().max(1.0) as usize;
+            (0..=n).map(|i| from.lerp(to, i as f64 / n as f64)).collect()
+        }
+        MoveKind::Arc { center, ccw, .. } => {
+            let c = v(center[0], center[1]);
+            let r = from.dist(c);
+            let a0 = (at[1] - center[1]).atan2(at[0] - center[0]);
+            let a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+            let mut sweep = if *ccw { a1 - a0 } else { a0 - a1 };
+            sweep = sweep.rem_euclid(TAU);
+            if sweep < 1e-9 {
+                sweep = TAU;
+            }
+            let signed = if *ccw { sweep } else { -sweep };
+            let n = (r * sweep / 0.25).ceil().max(1.0) as usize;
+            (0..=n).map(|i| c + Vec2::from_angle(a0 + signed * i as f64 / n as f64) * r).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `q` lies on one of `segs` (within 1e-6 mm).
+fn on_segs(q: Vec2, segs: &[Seg2]) -> bool {
+    segs.iter().any(|s| match *s {
+        Seg2::Line { a, b } => {
+            let d = b - a;
+            let t = ((q - a).dot(d) / d.dot(d).max(1e-30)).clamp(0.0, 1.0);
+            (a + d * t).dist(q) <= 1e-6
+        }
+        Seg2::Arc { center, radius, start, sweep } => {
+            let ang = (q - center).angle();
+            let rel = if sweep >= 0.0 { (ang - start).rem_euclid(TAU) } else { (start - ang).rem_euclid(TAU) };
+            (q.dist(center) - radius).abs() <= 1e-6 && rel <= sweep.abs() + 1e-9
+        }
+        _ => false,
+    })
+}
+
+/// Bench Ben's buried-link check (#145): walking the moves in order, no stretch of LINK moves
+/// (level feed moves off every cut path in `cuts`) runs farther than `r + 0.3` (in XY) from
+/// every earlier feed move for longer than `band` (one stepover, or one adaptive front width)
+/// plus 0.3: such a stretch would bury the tool in uncut stock. Earlier moves at any height
+/// count (a level's first ring lies under the ramp or the level above). Cut paths themselves are
+/// the strategy's own business (a pocket ring in a gap with no ring inside it slots, as every
+/// pocket does).
+fn assert_no_buried_link(moves: &[Move], cuts: &[Seg2], r: f64, band: f64, what: &str) -> usize {
+    use std::collections::HashMap;
+    let near = r + 0.3;
+    let cell = |p: Vec2| ((p.x / near).floor() as i64, (p.y / near).floor() as i64);
+    let mut grid: HashMap<(i64, i64), Vec<Vec2>> = HashMap::new();
+    let mut at = [f64::NAN; 3];
+    let mut run = 0.0;
+    let mut links = 0;
+    for (i, m) in moves.iter().enumerate() {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        let feed = matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && at[0].is_finite();
+        if !feed {
+            run = 0.0;
+            at = m.to;
+            continue;
+        }
+        let pts = move_samples(at, m);
+        let level = matches!(m.kind, MoveKind::Linear) && (m.to[2] - at[2]).abs() < 1e-9;
+        let link = level && !on_segs(v(at[0], at[1]).lerp(v(m.to[0], m.to[1]), 0.5), cuts);
+        if link {
+            links += 1;
+            for w in pts.windows(2) {
+                let q = w[1];
+                let (cx, cy) = cell(q);
+                let close = (cx - 1..=cx + 1)
+                    .flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y)))
+                    .any(|k| grid.get(&k).is_some_and(|ps| ps.iter().any(|p| p.dist(q) <= near)));
+                run = if close { 0.0 } else { run + w[0].dist(q) };
+                assert!(run <= band + 0.3, "{what}: link move {i} from {at:?} to {:?} buried for {run:.2} mm (band {band})", m.to);
+            }
+        } else {
+            run = 0.0;
+        }
+        for p in pts {
+            grid.entry(cell(p)).or_default().push(p);
+        }
+        at = m.to;
+    }
+    links
+}
+
+#[test]
+fn no_stay_down_link_buries_the_tool_in_uncut_stock() {
+    // Five floors, three tools: Ben found a buried link on the island at r 2 stepover 1.5 (new
+    // in the first push of #145) and at r 3 stepover 2.5 (the straight link already on cam).
+    for (r, stepover, ae) in [(5.0, 4.0, 1.0), (3.0, 2.5, 1.0), (2.0, 1.5, 0.8)] {
+        for (name, floor) in reference_floors() {
+            let cutter = Cutter { radius: r };
+            let mut p = passes(0.0, -6.0, 3.0, stepover);
+            p.ramp_angle = Some(3f64.to_radians());
+            let pm = pocket::pocket(&K, &floor, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+            let rings = pocket::rings(&K, &floor, cutter, &p, Stop::NEVER).unwrap();
+            let ring_segs: Vec<Seg2> =
+                rings.rings.iter().flat_map(|(_, rs)| rs.iter().flat_map(|r| r.loops().flat_map(|l| l.segs.clone()))).collect();
+            let n = assert_no_buried_link(&pm, &ring_segs, r, stepover, &format!("pocket {name} r {r}"));
+            let (am, _) = adaptive::adaptive(&K, &floor, cutter, &p, ae, &feeds(), Stop::NEVER).unwrap();
+            let plan = adaptive::plan(&K, &floor, cutter, 0.0, ae, None, Stop::NEVER).unwrap();
+            let mut front_segs = Vec::new();
+            for piece in &plan.pieces {
+                for f in &piece.fronts {
+                    front_segs.extend(f.chains.iter().flat_map(|c| c.segs.clone()));
+                }
+                front_segs.extend(piece.ring.iter().flat_map(|c| c.segs.clone()));
+            }
+            let na = assert_no_buried_link(&am, &front_segs, r, ae, &format!("adaptive {name} r {r}"));
+            eprintln!("{name} r {r}: {n} pocket links, {na} adaptive links checked");
+        }
+    }
+}

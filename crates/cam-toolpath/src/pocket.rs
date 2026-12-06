@@ -61,24 +61,28 @@ pub fn pocket<K: Regions>(
                 let Some(p) = segs.first().map(|s| s.start()) else { continue };
                 let at = path.pos().map(|q| q[2]);
                 // At this level already (a ring after the first of a part): stay down if the
-                // link stays inside the tool-centre region.
+                // link stays inside the region this ring bounds. Inside it, everything but the
+                // one stepover band next to this ring is cut, so the link never buries the tool
+                // deeper than one stepover; the whole tool-centre region would let a link slot
+                // through rings not cut yet (Bench Ben on #145).
+                let bounded = plan.rings.get(*ring).map(|r| r.1.as_slice()).unwrap_or(&[]);
                 if n > 0
                     && let (Some(h), Some(zq)) = (here, at)
                     && (zq - z).abs() <= TOL
-                    && link_inside(kernel, &allowed, h, p)?
+                    && link_inside(kernel, bounded, h, p)?
                 {
                     path.line(v3(p, z), feeds.cutting);
                     path.segs_at(&segs, z);
                     continue;
                 }
                 // Or routed through the rings inside this one, all cut by now (innermost first),
-                // then straight across the one stepover band, when that beats a lift. Only at a
-                // stepover within the tool radius, where the swept rings' region grown by the
-                // radius is surely cut.
+                // its first and last legs inside the region this ring bounds (so across the one
+                // stepover band only), when that beats a lift. Only at a stepover within the tool
+                // radius, where the swept rings' region grown by the radius is surely cut.
                 if n > 0
                     && plan.stepover_used <= cutter.radius
                     && let Some((_, swept)) = plan.rings.get(ring + 1)
-                    && stay_down(kernel, &mut path, swept, Some(&allowed), p, z, passes, feeds)?
+                    && stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds)?
                 {
                     path.segs_at(&segs, z);
                     continue;
