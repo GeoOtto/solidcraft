@@ -635,7 +635,9 @@ pub fn show(
     let diameter = length_input::eval(doc, &f.diameter, ValueKind::Length).ok().filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0);
     let flutes = f.flutes.trim().parse::<u32>().unwrap_or(0);
     let per_rev = solidcraft_cam_library::linked::per_rev_kind(f.kind());
-    crate::manufacture_feeds::rows(ui, doc, &mut f.feeds, &mut f.feeds_seen, diameter, flutes, per_rev);
+    let tap_pitch = if f.kind() == ToolKind::Tap { length_input::eval(doc, &f.thread_pitch, ValueKind::Length).ok() } else { None };
+    let tool = crate::manufacture_feeds::FeedTool { diameter, flutes, tap_pitch };
+    crate::manufacture_feeds::rows(ui, doc, &mut f.feeds, &mut f.feeds_seen, tool, per_rev);
     ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut f.plunge_feed);
     let doc = &app.session.doc;
     crate::manufacture_window::form_buttons(ui, || f.command(doc, program), run, error)

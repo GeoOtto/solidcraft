@@ -20,13 +20,21 @@ pub struct FeedTexts {
     pub feed_per_rev: String,
 }
 
-/// What the boxes held and the tool's size when they were last linked, to tell which box the
-/// person changed and when a new diameter or flute count needs the loads worked out again.
+/// The tool the boxes are for: its cutting diameter (mm, 0 not known), flute count (0 not
+/// known), and for a tap its pitch (mm), which is its feed per revolution.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FeedTool {
+    pub diameter: f64,
+    pub flutes: u32,
+    pub tap_pitch: Option<f64>,
+}
+
+/// What the boxes held and the tool when they were last linked, to tell which box the person
+/// changed and when a new diameter, flute count or pitch needs the others worked out again.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     texts: FeedTexts,
-    diameter: f64,
-    flutes: u32,
+    tool: FeedTool,
     started: bool,
 }
 
@@ -55,12 +63,15 @@ fn show(v: Option<f64>, places: usize) -> String {
 }
 
 /// Link the boxes after a frame: the box that changed leads, the others are written from it.
-/// The first call, or a new `diameter` (mm) or `flutes`, works the others out from rpm and feed,
-/// which are never rewritten then.
-pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, diameter: f64, flutes: u32) {
+/// The first call, or a new diameter, flute count or tap pitch, works the others out from rpm and
+/// feed. Only the box just typed in drives the others. The saved boxes (rpm and feed) are never
+/// blanked by a value that can't be worked out (no diameter, no flutes): they keep what they
+/// held. A tap's feed per rev is its pitch, and its feed is rpm x pitch, whatever is typed.
+pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, tool: FeedTool) {
     let (len, surf) = scales(doc);
+    let FeedTool { diameter, flutes, tap_pitch } = tool;
     let changed = |a: &str, b: &str| a.trim() != b.trim();
-    let edited = if !seen.started || seen.diameter != diameter || seen.flutes != flutes {
+    let edited = if !seen.started || seen.tool != tool {
         Some(Edited::Feed)
     } else if changed(&texts.rpm, &seen.texts.rpm) {
         Some(Edited::Rpm)
@@ -75,14 +86,22 @@ pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, diameter: f6
     } else {
         None
     };
-    if let Some(edited) = edited {
-        let values = Linked {
+    let pitch = tap_pitch.filter(|p| p.is_finite() && *p > 0.0);
+    if let Some(mut edited) = edited {
+        let mut values = Linked {
             rpm: parse(&texts.rpm),
             surface_speed: parse(&texts.surface_speed).map(|v| v * surf),
             feed: parse(&texts.feed).map(|v| v * len),
             feed_per_tooth: parse(&texts.feed_per_tooth).map(|v| v * len),
             feed_per_rev: parse(&texts.feed_per_rev).map(|v| v * len),
         };
+        if let Some(p) = pitch {
+            // A tap: only the speed is free; the feed follows rpm x pitch.
+            values.feed_per_rev = Some(p);
+            if !matches!(edited, Edited::Rpm | Edited::SurfaceSpeed) {
+                edited = Edited::FeedPerRev;
+            }
+        }
         let v = relink(values, edited, diameter, flutes);
         let load_places = if len > 1.0 { 4 } else { 3 };
         // The box being typed in is left as typed; a blank or unreadable one leaves the others.
@@ -94,44 +113,65 @@ pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, diameter: f6
             Edited::FeedPerRev => values.feed_per_rev.is_some(),
         };
         if lead_ok {
-            if edited != Edited::Rpm {
-                texts.rpm = show(v.rpm, 0);
+            // Saved boxes: written only with a value.
+            if edited != Edited::Rpm
+                && let Some(n) = v.rpm
+            {
+                texts.rpm = show(Some(n), 0);
             }
+            if (edited != Edited::Feed || pitch.is_some())
+                && let Some(f) = v.feed
+            {
+                texts.feed = show(Some(f / len), 2);
+            }
+            // Worked-out boxes: blank when they can't be worked out.
             if edited != Edited::SurfaceSpeed {
                 texts.surface_speed = show(v.surface_speed.map(|s| s / surf), 1);
             }
-            if edited != Edited::Feed {
-                texts.feed = show(v.feed.map(|f| f / len), 2);
-            }
-            if edited != Edited::FeedPerTooth {
+            if edited != Edited::FeedPerTooth || pitch.is_some() {
                 texts.feed_per_tooth = show(v.feed_per_tooth.map(|f| f / len), load_places);
             }
-            if edited != Edited::FeedPerRev {
+            if edited != Edited::FeedPerRev || pitch.is_some() {
                 texts.feed_per_rev = show(v.feed_per_rev.map(|f| f / len), load_places);
             }
         }
     }
-    *seen = Seen { texts: texts.clone(), diameter, flutes, started: true };
+    *seen = Seen { texts: texts.clone(), tool, started: true };
 }
 
 /// Draw the linked rows, then link them. `per_rev` shows feed per revolution in place of feed per
-/// tooth (drills, taps and other hole tools: `cam_library::linked::per_rev_kind`).
-pub fn rows(ui: &mut egui::Ui, doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, diameter: f64, flutes: u32, per_rev: bool) {
+/// tooth (drills, taps and other hole tools: `cam_library::linked::per_rev_kind`). A box that
+/// can't be worked out for this tool (surface speed with no diameter, feed per tooth with no
+/// flute count) is shown as not available; a tap's feed and feed per rev are shown, not typed.
+pub fn rows(ui: &mut egui::Ui, doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, tool: FeedTool, per_rev: bool) {
     let inch = length_input::unit(doc) == "in";
     let (surface, feed, tooth, rev) = if inch {
         (tr!("ui.cam_feeds_sfm"), tr!("ui.cam_feeds_ipm"), tr!("ui.cam_feeds_ipt"), tr!("ui.cam_feeds_ipr"))
     } else {
         (tr!("ui.cam_feeds_m_min"), tr!("ui.cam_feeds_mm_min"), tr!("ui.cam_feeds_mm_tooth"), tr!("ui.cam_feeds_mm_rev"))
     };
+    let unavailable = tr!("ui.cam_feeds_unavailable");
+    let tap = tool.tap_pitch.is_some_and(|p| p.is_finite() && p > 0.0);
     ui_kit::text_row(ui, tr!("ui.cam_op_spindle"), &mut texts.rpm, "");
-    ui_kit::text_row(ui, surface, &mut texts.surface_speed, "");
-    ui_kit::text_row(ui, feed, &mut texts.feed, "");
-    if per_rev {
-        ui_kit::text_row(ui, rev, &mut texts.feed_per_rev, "");
+    if tool.diameter > 0.0 {
+        ui_kit::text_row(ui, surface, &mut texts.surface_speed, "");
     } else {
-        ui_kit::text_row(ui, tooth, &mut texts.feed_per_tooth, "");
+        ui_kit::value_row(ui, surface, unavailable);
     }
-    sync(doc, texts, seen, diameter, flutes);
+    if tap {
+        ui_kit::value_row(ui, feed, &texts.feed);
+        ui_kit::value_row(ui, rev, &texts.feed_per_rev);
+    } else {
+        ui_kit::text_row(ui, feed, &mut texts.feed, "");
+        if per_rev {
+            ui_kit::text_row(ui, rev, &mut texts.feed_per_rev, "");
+        } else if tool.flutes > 0 {
+            ui_kit::text_row(ui, tooth, &mut texts.feed_per_tooth, "");
+        } else {
+            ui_kit::value_row(ui, tooth, unavailable);
+        }
+    }
+    sync(doc, texts, seen, tool);
 }
 
 #[cfg(test)]
