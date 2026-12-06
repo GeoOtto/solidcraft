@@ -1,0 +1,19 @@
+[package]
+name = "solidcraft-cam-scribe"
+description = "SolidCraft CAM: scribing - imported curves followed by the tool tip on the part's exact surface at a set depth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-cam-model = { workspace = true }
+solidcraft-cam-surface = { workspace = true }
+solidcraft-kernel-api = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# solidcore's adapter, which evaluates the curves and builds the reference bodies the tests read
+solidcraft-kernel = { workspace = true }
