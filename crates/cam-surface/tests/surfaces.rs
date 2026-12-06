@@ -691,3 +691,65 @@ fn the_last_check_stops_a_move_into_an_avoided_face_or_outside_the_boundary() {
     let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
     assert!(!plan.moves.is_empty());
 }
+
+#[test]
+fn stock_on_a_wall_taller_than_the_flutes_keeps_the_tool_off_it_all_the_way_up() {
+    // Vera, 2026-12-06: the axial stock must stretch the flutes down, not move them, or a band at
+    // the top of the flutes would meet a tall wall unwidened. A 10 mm flat (flutes 20 long) beside
+    // a wall 100 high whose face is 5.5 from the axis: with 1 mm of radial stock on the wall the
+    // tool (radius 6 with stock) cannot be beside it at any height, so it must go over its top.
+    use solidcraft_cam_surface::Offset;
+    let t = tool(ToolKind::FlatEndMill, 10.0, 0.0);
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, 0.0)));
+    let wall = ok(solidcraft_kernel::box_solid(Vec3::new(5.5, -50.0, 0.0), Vec3::new(30.0, 50.0, 100.0)));
+    let walls = vec![1; wall.record().faces.len()];
+    let part = Part3d::read_grouped(&[(floor.record(), &[][..]), (wall.record(), &walls[..])], &Frame::IDENTITY).unwrap();
+    let plain = Stack::grouped(&t, Offset::stock(0.0), &[Offset::stock(0.0)]).unwrap();
+    assert_drop(drop_z(&part, &plain, 0.0, 0.0), 0.0, "the plain tool fits beside the wall");
+    let stocked = Stack::grouped(&t, Offset::stock(0.0), &[Offset { radial: 1.0, axial: 3.0, holder: 0.0 }]).unwrap();
+    // Grown flutes: flat 5, corner 1, bottom 3 below the tip; at 5.5 from the axis the corner is
+    // 1 - sqrt(1 - 0.25) above that bottom, so the tip clears the wall's top by 3 - 0.134.
+    assert_drop(drop_z(&part, &stocked, 0.0, 0.0), 100.0 + 3.0 - (1.0 - 0.75f64.sqrt()), "over the wall's top");
+    // A move along the wall at the flutes' top band (tip at 0, the band 17..20 high) is a hit.
+    let r = search::check_move(&part, &stocked, [0.0, -10.0, 0.0], [0.0, 10.0, 0.0], 0.002, Stop::NEVER).unwrap();
+    assert_eq!(r, MoveCheck::Hit);
+    let r = search::check_move(&part, &stocked, [0.0, -10.0, 80.0], [0.0, 10.0, 80.0], 0.002, Stop::NEVER).unwrap();
+    assert_eq!(r, MoveCheck::Hit, "the stretched flutes still meet the wall 80 up");
+}
+
+#[test]
+fn the_holder_treats_helper_faces_as_solid_in_drops_and_moves() {
+    // Vera, 2026-12-06: shank and holder meet Ride (helper) faces as solid, links and rapids too.
+    // A 10 mm ball, holder radius 15 from 15 above the tip; a helper slab 20..21 high from 8 to 30
+    // in X, out of the flutes' reach at the origin but under the holder.
+    use solidcraft_cam_surface::Offset;
+    let mut t = tool(ToolKind::BallEndMill, 10.0, 5.0);
+    t.body_length = 15.0;
+    t.holder = Some(Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }],
+    });
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, 0.0)));
+    let slab = ok(solidcraft_kernel::box_solid(Vec3::new(8.0, -50.0, 20.0), Vec3::new(30.0, 50.0, 21.0)));
+    let helper = vec![1; slab.record().faces.len()];
+    let part = Part3d::read_grouped(&[(floor.record(), &[][..]), (slab.record(), &helper[..])], &Frame::IDENTITY).unwrap();
+    let stack = Stack::grouped(&t, Offset::stock(0.0), &[Offset::stock(0.0)]).unwrap();
+    let d = search::drop(&part, &stack, 0.0, 0.0, TOL, Stop::NEVER).unwrap();
+    // The holder's bottom (15 above the tip) rests on the slab's top at 21: the tip stops at 6.
+    assert_drop(d.z.unwrap(), 6.0, "holder on the helper slab");
+    assert_eq!(d.by, Part::Holder);
+    // A rapid with the tip at 5 puts the holder's bottom at 20, inside the slab (20..21) over
+    // x 8..15: a hit. With the tip at 7 the holder clears the slab's top.
+    let r = search::check_move(&part, &stack, [0.0, -10.0, 5.0], [0.0, 10.0, 5.0], 0.002, Stop::NEVER).unwrap();
+    assert_eq!(r, MoveCheck::Hit);
+    let r = search::check_move(&part, &stack, [0.0, -10.0, 7.0], [0.0, 10.0, 7.0], 0.002, Stop::NEVER).unwrap();
+    assert_eq!(r, MoveCheck::Clear);
+    // Without the slab read as a helper the same low rapid is clear: the slab is what stops it.
+    let bare = Part3d::read(&[floor.record()], &Frame::IDENTITY).unwrap();
+    let r = search::check_move(&bare, &stack, [0.0, -10.0, 5.0], [0.0, 10.0, 5.0], 0.002, Stop::NEVER).unwrap();
+    assert_eq!(r, MoveCheck::Clear);
+    // Far off the slab, above it.
+    let r = search::check_move(&part, &stack, [-40.0, 0.0, 22.0], [-20.0, 0.0, 22.0], 0.002, Stop::NEVER).unwrap();
+    assert_eq!(r, MoveCheck::Clear);
+}
