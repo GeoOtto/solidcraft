@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{Coolant, FindingKind, MoveKind, Tool, ToolKind};
-use solidcraft_cam_surface::{Frame, Part3d, Stack, verify::verify};
+use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
@@ -116,10 +116,16 @@ fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
     let s = settings();
-    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, None) {
+    let heard = std::cell::RefCell::new(Vec::new());
+    let report = |f: f64| heard.borrow_mut().push(f);
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER.with_progress(&report)) {
         Ok(g) => g,
         Err(e) => panic!("{e}"),
     };
+    // Progress rises level by level and ends at the whole.
+    let heard = heard.into_inner();
+    assert!(heard.len() >= 2 && heard.windows(2).all(|w| w[0] <= w[1]), "{heard:?}");
+    assert_eq!(heard.last().copied(), Some(1.0));
     let mut cut_at = [0usize; 3];
     let mut last = [0.0, 0.0, 25.0];
     for m in &got.moves {
@@ -144,7 +150,7 @@ fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
         assert!(m.to[0].abs() <= 30.0 + 1e-6 && m.to[1].abs() <= 30.0 + 1e-6, "a move leaves the boundary: {:?}", m.to);
         last = m.to;
     }
-    assert!(cut_at.iter().all(|n| *n > 0), "every level is cut: {cut_at:?}");
+    assert!(cut_at.iter().all(|n| *n > 0), "every level is cut: {cut_at:?} {:?}", got.findings);
     // How much more than asked is left: at each level the path comes within half a millimetre of
     // the closest the tool may be (the margin, the fit's slack and the cells' steps together, at
     // tolerance 0.1).
@@ -177,7 +183,7 @@ fn a_stop_ends_the_roughing_and_bad_values_are_refused() {
     let cutter = Cutter::of(&tool).unwrap();
     let stop = AtomicBool::new(true);
     stop.store(true, Ordering::Relaxed);
-    let r = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Some(&stop));
+    let r = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Stop::on(&stop));
     assert!(matches!(r, Err(Rough3dError::Toolpath(ToolpathError::Cancelled)) | Err(Rough3dError::Surface(_))), "{r:?}");
     for bad in [
         Rough3d { tolerance: 0.0, ..settings() },
@@ -186,9 +192,9 @@ fn a_stop_ends_the_roughing_and_bad_values_are_refused() {
         Rough3d { retract_height: f64::INFINITY, ..settings() },
         Rough3d { bottom: 20.0, ..settings() },
     ] {
-        assert!(rough(&K, &part, &stack, cutter, &[square(30.0)], &bad, &feeds(), None, None).is_err(), "{bad:?} should be refused");
+        assert!(rough(&K, &part, &stack, cutter, &[square(30.0)], &bad, &feeds(), None, Stop::NEVER).is_err(), "{bad:?} should be refused");
     }
-    assert!(rough(&K, &part, &stack, cutter, &[], &settings(), &feeds(), None, None).is_err(), "no boundary");
+    assert!(rough(&K, &part, &stack, cutter, &[], &settings(), &feeds(), None, Stop::NEVER).is_err(), "no boundary");
 }
 
 /// Points along a fitted loop, arcs by their angle.
@@ -322,7 +328,7 @@ fn a_ledge_left_between_two_levels_is_cleared_at_the_lower_one() {
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
     let ledge = Ring::new(14.0, 18.0, 9.5, 10.5);
-    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ledge), None) {
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ledge), Stop::NEVER) {
         Ok(g) => g,
         Err(e) => panic!("{e}"),
     };
@@ -343,7 +349,7 @@ fn rest_roughing_cuts_only_where_material_is_left() {
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
     let ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
-    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ring), None) {
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ring), Stop::NEVER) {
         Ok(g) => g,
         Err(e) => panic!("{e}"),
     };
@@ -374,7 +380,7 @@ fn rest_roughing_cuts_only_where_material_is_left() {
     }
     assert!(cuts > 0, "the ring is cut");
     // Nothing left: nothing is cut.
-    let none = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&Nothing), None).unwrap();
+    let none = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&Nothing), Stop::NEVER).unwrap();
     assert!(none.moves.is_empty(), "{} moves with nothing left", none.moves.len());
 }
 
@@ -389,7 +395,7 @@ fn the_floor_skin_changes_only_which_band_is_read_never_the_cuts_links_or_rapids
     let plain = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
     let mut skinned = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
     skinned.skin = 0.2;
-    let run = |r: &Ring| match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(r), None) {
+    let run = |r: &Ring| match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(r), Stop::NEVER) {
         Ok(g) => g,
         Err(e) => panic!("{e}"),
     };
@@ -415,7 +421,7 @@ fn a_large_floor_skin_is_capped_so_rest_never_leaves_much_on_a_floor() {
     let mut ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
     ring.skin = 1.9;
     let s = settings();
-    if let Err(e) = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), None) {
+    if let Err(e) = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER) {
         panic!("{e}");
     }
     let cap = MAX_FLOOR_SKIN.min(0.25 * s.stepdown);

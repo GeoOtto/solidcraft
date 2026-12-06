@@ -10,8 +10,6 @@
 //! kept: an avoided face is a hard rule (George, 2026-12-06). A level that can't be cleared, or
 //! whose moves fail that proof, is left out and named as a finding; the rest is still made.
 
-use std::sync::atomic::AtomicBool;
-
 use solidcraft_cam_model::{Finding, FindingKind, Move};
 use solidcraft_cam_surface::{Part3d, Stack, SurfaceError, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
@@ -124,6 +122,9 @@ fn extent(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
 /// everything inside the stock. With it, each level clears only where the cutter could touch
 /// that material ([`crate::remaining::to_clear`]) and measures engagement against it; levels
 /// above its top are skipped. It never turns a feed into a rapid or keeps the tool down.
+///
+/// `surface_stop` ends it at the next level or search once its flag is set, and is told the
+/// fraction of the levels done.
 #[allow(clippy::too_many_arguments)]
 pub fn rough<K: Regions>(
     kernel: &K,
@@ -134,7 +135,7 @@ pub fn rough<K: Regions>(
     s: &Rough3d,
     feeds: &Feeds,
     remaining: Option<&dyn Remaining>,
-    flag: Option<&AtomicBool>,
+    surface_stop: solidcraft_cam_surface::Stop<'_>,
 ) -> Result<Roughed, Rough3dError> {
     if !(s.tolerance.is_finite() && s.tolerance > 0.0) {
         return Err(ToolpathError::Parameter { name: "tolerance", value: s.tolerance }.into());
@@ -148,11 +149,7 @@ pub fn rough<K: Regions>(
     let Some((lo, hi)) = extent(boundary) else {
         return Err(ToolpathError::NoGeometry.into());
     };
-    let surface_stop = match flag {
-        Some(f) => solidcraft_cam_surface::Stop::on(f),
-        None => solidcraft_cam_surface::Stop::NEVER,
-    };
-    let stop = match flag {
+    let stop = match surface_stop.flag() {
         Some(f) => Stop::on(f),
         None => Stop::NEVER,
     };
@@ -178,8 +175,10 @@ pub fn rough<K: Regions>(
     // its height up to there, so a ledge left between two levels is cleared, and measured, at the
     // lower one, and so is what a level that could not be cleared left.
     let mut done_at: Option<f64> = None;
-    for z in zs {
+    let count = zs.len().max(1);
+    for (k, z) in zs.into_iter().enumerate() {
         stop.check()?;
+        surface_stop.report(k as f64 / count as f64);
         let band_top = done_at;
         // Rest roughing: only where the cutter could touch the material left in this level's band.
         let (rest, material) = match remaining {
@@ -280,5 +279,6 @@ pub fn rough<K: Regions>(
             out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
         }
     }
+    surface_stop.report(1.0);
     Ok(out)
 }

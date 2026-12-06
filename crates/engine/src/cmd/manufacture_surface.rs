@@ -15,8 +15,6 @@
 //! Agreed with the integrator (2026-12-06): this file is the 3D thread's; the toolpath command
 //! only dispatches here.
 
-use std::sync::atomic::AtomicBool;
-
 use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::parallel::{self, Parallel};
@@ -40,7 +38,7 @@ const PLUNGE_FROM: f64 = 2.54;
 /// one of them changes); `None` when `op` is not a 3D strategy. `stock`: the material the
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
 /// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
-/// stay above). `cancel` stops it at the next level or pass. An error says why, in the person's
+/// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1). An error says why, in the person's
 /// words.
 pub(crate) fn generate_3d(
     st: &ModelState,
@@ -49,7 +47,7 @@ pub(crate) fn generate_3d(
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
-    cancel: Option<&AtomicBool>,
+    stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let (strategy, work_plane) = match &op.kind {
         OperationKind::ThreeAxis(s) => (s, None),
@@ -80,7 +78,6 @@ pub(crate) fn generate_3d(
     let stack = tool_stack(tool, passes, surfaces)?;
     let region = boundary_loops(setup, boundary, work_plane.as_ref())?;
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
-    let stop = cancel.map_or(Stop::NEVER, Stop::on);
     // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
     // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
     // tool's reach below its tip and the tolerance added.
@@ -105,7 +102,7 @@ pub(crate) fn generate_3d(
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, cancel).map_err(|e| e.to_string())?;
+            let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
