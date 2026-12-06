@@ -51,6 +51,9 @@ pub const TABLE: &[(&str, Class)] = &[
     ("kernel-probe", Class::Testkit),
     // the derive macros (proc-macro, no workspace dependencies)
     ("derive", Class::Standalone),
+    // ISO 286 limits and fits: standard tolerances, hole and shaft deviations, fits (pure tables
+    // and rules, no workspace dependencies; drawings and the shop calculators read it)
+    ("iso-fits", Class::Standalone),
     // `msg!`: message ids checked against the English catalog at compile time (proc-macro, no
     // workspace dependencies)
     ("ui-text-macros", Class::Standalone),
