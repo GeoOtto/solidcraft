@@ -40,37 +40,38 @@ impl Remaining for Nothing {
     }
 }
 
-/// The part of `area` (tool-centre regions at height `z`) where a cutter of radius `radius`
-/// standing there could touch the material left: `area` ∩ (section ⊕ `radius`). Everything
-/// outside it is air to the tool by [`Remaining`]'s promise, so the strategy need not clear it.
+/// The part of `area` (tool-centre regions) where a cutter of radius `radius` standing there
+/// could touch `section`, a section of the material left ([`Remaining::section`]):
+/// `area` ∩ (`section` ⊕ `radius`). Everything outside it is air to the tool by
+/// [`Remaining`]'s promise, so the strategy need not clear it.
 ///
 /// # Errors
-/// The section could not be read, or the kernel refused a region operation.
-pub fn to_clear<K: Regions>(
-    kernel: &K,
-    area: &[Region2],
-    remaining: &dyn Remaining,
-    z: f64,
-    tol: f64,
-    radius: f64,
-) -> Result<Vec<Region2>, ToolpathError> {
-    if !(z.is_finite() && tol.is_finite() && tol > 0.0 && radius.is_finite() && radius >= 0.0) {
-        let (name, value) = if !z.is_finite() {
-            ("height", z)
-        } else if !(tol.is_finite() && tol > 0.0) {
-            ("tolerance", tol)
-        } else {
-            ("radius", radius)
-        };
-        return Err(ToolpathError::Parameter { name, value });
+/// A radius not finite or below zero, or the kernel refused a region operation.
+pub fn to_clear<K: Regions>(kernel: &K, area: &[Region2], section: &[Region2], radius: f64) -> Result<Vec<Region2>, ToolpathError> {
+    if !(radius.is_finite() && radius >= 0.0) {
+        return Err(ToolpathError::Parameter { name: "radius", value: radius });
     }
-    let section = remaining.section(z, tol).map_err(ToolpathError::Remaining)?;
     if section.is_empty() || area.is_empty() {
         return Ok(Vec::new());
     }
-    let reach = crate::offset::offset_regions(kernel, &section, radius)?;
+    let reach = crate::offset::offset_regions(kernel, section, radius)?;
     if reach.is_empty() {
         return Ok(Vec::new());
     }
     kernel.region_boolean(area, &reach, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+}
+
+/// [`Remaining::section`], its refusal as a [`ToolpathError`] that names it (never "nothing
+/// left"), and a height or tolerance that is not usable refused by name.
+///
+/// # Errors
+/// As above.
+pub fn section_of(remaining: &dyn Remaining, z: f64, tol: f64) -> Result<Vec<Region2>, ToolpathError> {
+    if !z.is_finite() {
+        return Err(ToolpathError::Parameter { name: "height", value: z });
+    }
+    if !(tol.is_finite() && tol > 0.0) {
+        return Err(ToolpathError::Parameter { name: "tolerance", value: tol });
+    }
+    remaining.section(z, tol).map_err(ToolpathError::Remaining)
 }
