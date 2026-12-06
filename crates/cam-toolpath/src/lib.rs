@@ -189,6 +189,10 @@ pub fn generate_until<K: Regions>(
             };
             face::face(area, cutter, passes, &feeds)?
         }
+        // Not built yet (cam-plan MD995101S gap 6): refused when set, never ignored.
+        Strategy::Contour2d { stepovers, finish_passes, .. } if *stepovers != 1 || *finish_passes != 0 => {
+            return Err(ToolpathError::Unsupported("2D contour with several roughing or finishing passes"));
+        }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         // Rest machining reads the stock the operations before left, which generate is not
         // given yet: refused, never cut as a whole pocket (cam-plan "Plan - 2.5D rest machining").

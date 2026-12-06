@@ -189,6 +189,9 @@ pub struct OperationForm {
     pub tip_through: bool,
     /// Drill: extra depth below the hole, mm (carried as the operation has it; no control yet).
     pub break_through: f64,
+    /// Contour: roughing passes, finishing passes and the finishing stepover (mm), carried as
+    /// the operation has them (no controls yet).
+    pub contour_passes: (u32, u32, f64),
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
@@ -283,6 +286,7 @@ impl OperationForm {
             rigid: true,
             tip_through: false,
             break_through: 0.0,
+            contour_passes: (1, 0, 0.0),
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             rest: false,
@@ -348,8 +352,9 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover } => {
                 self.geometry = edges.clone();
+                self.contour_passes = (*stepovers, *finish_passes, *finish_stepover);
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
             }
@@ -531,7 +536,15 @@ impl OperationForm {
         let strategy = match self.strategy {
             StrategyChoice::Face => Strategy::Face { passes: passes()? },
             StrategyChoice::Contour => {
-                Strategy::Contour2d { edges: geometry, passes: passes()?, side: SIDES.get(self.side).copied().unwrap_or(Side::Outside) }
+                let (stepovers, finish_passes, finish_stepover) = self.contour_passes;
+                Strategy::Contour2d {
+                    edges: geometry,
+                    passes: passes()?,
+                    side: SIDES.get(self.side).copied().unwrap_or(Side::Outside),
+                    stepovers,
+                    finish_passes,
+                    finish_stepover,
+                }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
