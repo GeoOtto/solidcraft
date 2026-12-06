@@ -8,13 +8,17 @@ Owner: Build 3D milling toolpaths thread. Reviewer: Verify Vera. Crates: `crates
 
 Parallel passes cross a fillet or an inside corner at whatever angle the pass direction gives. Where the tool is a little too big for the radius, every pass dips and climbs there, and the dips leave step marks. Passes that follow the edge of the shallow area wrap round the radius instead. So: the first few passes follow the edge (a scallop band), then parallel passes finish the middle.
 
-## The setting
+## The setting (George, 2026-12-06, after the first draft)
 
-- `SteepShallow3d.scallop_passes: u32`, serde default 0. Saved operations read 0, which is today's toolpath: all parallel.
-- `doc` refuses more than `MAX_SCALLOP_PASSES` (50).
-- **Form:** one field on the shallow side, "Passes round the edges first" (George's words to be checked). Hover text: "Number of passes that follow the edge of each shallow area, wrapping round fillets and corners, before the parallel passes finish the middle. 0 = parallel only."
-- **Default for a new operation:** 3, until George says his usual number. It is not in "advanced": he asked for it as the normal way.
-- One `u32`, no new type. It rides in the same contract PR as #141's fields if #141 has not merged yet, else its own small PR.
+> "I think it should be determined by the environment it's in, not like a set number of passes ... Should it be a percentage of the tool size? Probably. For some reason, 30% sticks out to me, but we would have to test that."
+> "I think we should prioritize fillets, chamfers, and walls. and I would like it to keep away from doing tiny little micro moves with a parallel. you will get on outside fillets sometimes."
+> "if we just took the blend type toolpath with Fusion and kind of put it into the steep and shallow, like a checkbox blend, and it would do this, that would do most of the toolpath stuff that we do."
+
+- `SteepShallow3d.edge_band: f64`, serde default 0 (saved operations: all parallel, as today), from 0 to `MAX_EDGE_BAND` 2. The band's width is `edge_band × tool diameter`; the passes in it are as many as the stepover needs to fill it (`ceil(width / (w − 2δ))`), so a bigger tool or a finer stepover sets it, not a count.
+- **Form:** a "Blend" checkbox on the shallow side, off for saved operations and ON for a new one. Ticked, it sets the band to 30% of the tool; the width (as %) sits under the advanced settings. Hover text: "Finish a band along fillets, chamfers and walls with passes that follow them, then the rest with parallel passes. The band is a share of the tool's diameter."
+- **30% is a starting value to test** (George's words): the band is tried at 15, 30 and 50% on the test parts below and George sees pictures before the default is fixed.
+- **Blend morphing vs. edge offsets.** Fusion's Blend morphs passes between two boundary curves. That needs two curves picked and paired, and between unlike curves its passes bunch on one side and spread on the other. Passes at a constant distance from the edge (the scallop offsets here) keep an even stepover, wrap every fillet and wall the same way, and need nothing picked. The band is offset-based; it is shown to George as "Blend" because that is what he asked for in shop terms.
+- One `f64`, no new type; it rides in #141.
 
 ## How the band is made
 
@@ -25,8 +29,8 @@ The shallow side today:
 
 The scallop band adds loops before those lines.
 
-**1. Distance from the edge.** For each grid corner inside `T`, compute `d` = the flat (XY, tool-centre) distance to the nearest point outside `T`.
-- Outside `T` means a steep cell, a cell outside the boundary, or the boundary loops themselves.
+**1. Distance from the edge.** For each grid corner inside `T`, compute `d` = the flat (XY, tool-centre) distance to the nearest steep cell: the fillets, chamfers and walls (George: those first).
+- The outer boundary of the machined area does not start a band: next to it, parallel passes run to the boundary as today.
 - It is computed exactly against the outline of the cells outside `T` (segments along cell sides) and the boundary loops' segments. It is not an estimate from a coarse grid, so `d` has no error of its own.
 - Cost: an exact two-pass distance transform over the cells, with each candidate distance measured to a true segment. This is about the same cost as `split`, and it is spread over the cores the way #140 does.
 
@@ -40,6 +44,8 @@ The scallop band adds loops before those lines.
 
 **3. Parallel region (not by level, Verify Vera).** `P = T` minus the drawn loops grown by `w/2`: a second exact distance transform, against the kept loops' segments, marks every point of `T` farther than `w/2` from every loop.
 - The parallel lines are clipped to `P` grown by the overlap `o` (and to `T`). Where the band ends early (a strip whose middle lies between two loop levels, or narrower than the band), the leftover middle gets parallel passes down it, never a gap.
+
+**3b. No micro moves (George).** After clipping, parallel pieces shorter than `MIN_RUN = max(D/2, 2w)` are taken out one at a time, shortest first, but only where the coverage check (the exact distance transform against every kept pass) shows every point of `T` within `w/2` of a kept pass without them. A piece that is the only cover for some spot stays. A piece of `P` whose every parallel run is short (an outside-fillet sliver) is filled instead with more edge loops, continuing the band's levels inside it until the distance-to-loops test leaves nothing; the coverage argument is unchanged, since it rests on the distance to drawn passes.
 
 **4. Order and direction.**
 - In each shallow piece the loops run from the outer edge inwards, then the parallel passes.
@@ -58,6 +64,7 @@ Smoothing is then the same guarded smoothing at half the tolerance. Nothing here
 
 Take a point `p` in `T` at true distance `D` from the edge. Flat spacing is the measure, exactly as for the parallel passes, and `w` already keeps the surface spacing within the asked cusp on shallow ground (θ ≤ slope).
 - **`D < e`:** `p` is in the overlap strip shared with the steep side. The steep contours cover it, as today.
+- The band only measures from steep cells, so `P` (below) also holds the shallow ground along the outer boundary, which the parallel lines cover as today.
 - **`p` not in `P`:** by the definition of `P`, `p` is within `w/2` of a drawn loop. No argument along gradients is needed, so it holds where the band ends early or at the medial axis.
 - **`p` in `P`:** `p` is within `w/2` of a parallel line. The lines are `w` apart and clipped to `P ⊕ o`, which holds all of `P`.
 - The loop spacing (step 2) keeps neighbouring loops within `w` so the band itself has no ridge taller than asked; it is no longer what coverage rests on.
@@ -68,18 +75,22 @@ So every point of `T` is within `w/2` (flat) of a pass, which is the same promis
 
 ## Tests
 
-1. **Plate with a boss and corner fillets** (ball 10 mm, fillet R4 so the tool is too big for it), `scallop_passes` 3:
-   - the first three shallow passes are closed loops that wrap round the boss's base fillet, staying a fixed flat distance off it within `c + tol`;
+1. **Plate with a boss and corner fillets** (ball 10 mm, fillet R4 so the tool is too big for it), band 30%:
+   - the first shallow passes are closed loops that wrap round the boss's base fillet, staying a fixed flat distance off it within `c + tol`;
    - the rest are straight parallel lines;
    - the coverage check finds no gap;
    - no move is closer than the asked stock (exact distance check, as the parallel tests do).
-2. **`scallop_passes` 0** gives the same moves as today.
+2. **Band 0** gives the same moves as today.
 3. **Narrow shallow strip** narrower than `n·w`, with its middle between two loop levels (Vera's example, ridge at `L_k + 0.9w`): fewer loops, parallel passes down the leftover middle, the coverage check finds no gap.
 4. **Tilted 30°** (3+2), loops in the work plane.
-5. **Bad values:** more than 50 is refused by `doc`.
+5. **Bad values:** a band below 0, above 2 or not a number is refused by `doc`.
+7. **No micro moves:** an outside fillet that leaves short parallel pieces: none shorter than `MIN_RUN` is kept unless it is the only cover, and the coverage check passes.
+8. **Pictures for George:** the boss-and-fillet part and a mould-style cavity at 15, 30 and 50%.
 6. **Direction:** climb has the uncut side on the right on an outer loop (clockwise) and on an island loop (counter-clockwise).
 
-## Open for George (machining words only)
+## Answered by George (2026-12-06)
 
-- His usual number of passes round the edges. 3 until he says.
-- Whether the band should also run along the outer boundary of the machined area (Fusion's scallop does), or only round fillets and steep walls. The plan does both, because the edge of `T` is both. Leaving the outer boundary out is a later option if he wants it.
+- No fixed pass count: the band is a share of the tool diameter, 30% to start, to be tested.
+- Fillets, chamfers and walls first; the outer boundary does not start a band.
+- No tiny parallel moves.
+- Shown as a "Blend" checkbox in steep and shallow.
