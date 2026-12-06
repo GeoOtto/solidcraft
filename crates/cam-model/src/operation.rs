@@ -55,12 +55,17 @@ pub enum Strategy {
     },
     /// `from_outside`: enter from outside the stock (the setup's `Stock`) at full depth where the
     /// tool fits there, instead of helixing down inside the part. Decided 2026-12-05 (integrator).
+    ///
+    /// `heavy_bite`: what to do where the path's engagement would exceed the limit (mostly near
+    /// walls and in corners). Decided 2026-12-06 (integrator, George's choice per operation).
     Adaptive2d {
         faces: Vec<String>,
         passes: Passes,
         optimal_load: f64,
         #[serde(default)]
         from_outside: bool,
+        #[serde(default)]
+        heavy_bite: HeavyBite,
     },
     Slot {
         edges: Vec<String>,
@@ -309,6 +314,18 @@ pub struct Passes {
     /// 2026-12-05 (integrator, with Verify Vera).
     #[serde(default)]
     pub helix_diameter: Option<f64>,
+}
+
+/// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
+/// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path
+/// so the limit holds, at a longer cycle time (and still slows any span left over the limit).
+/// Either way each spot is named as a finding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeavyBite {
+    #[default]
+    SlowFeed,
+    EvenBite,
 }
 
 /// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is
