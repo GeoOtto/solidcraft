@@ -295,6 +295,12 @@ fn what_cannot_be_scribed_is_refused_by_name() {
     assert_eq!(run(&point(), &op(OperationKind::ThreeAxis(Strategy::Face { passes: passes() })), &curve), ScribeError::NotScribe("op1".into()));
     assert!(matches!(run(&tool(ToolKind::SpotDrill, 6.0, None), &scribe(DEPTH), &curve), ScribeError::Tool { .. }));
     assert!(matches!(run(&tool(ToolKind::Tap, 6.0, None), &scribe(DEPTH), &curve), ScribeError::Tool { .. }));
+    // A tip flat or pilot the record does not give: refused, never taken as a sharp point.
+    for kind in [ToolKind::ChamferMill, ToolKind::CounterSink, ToolKind::CenterDrill] {
+        let refused = run(&tool(kind, 6.0, Some(std::f64::consts::FRAC_PI_2)), &scribe(DEPTH), &curve);
+        assert!(matches!(&refused, ScribeError::Tool { why, .. } if why.contains("tip flat")), "{kind:?}: {refused}");
+    }
+    assert!(generate(&K, &part, &tool(ToolKind::Drill, 6.0, Some(2.0)), &scribe(DEPTH), &curve, 5.0, Stop::NEVER).is_ok());
     let tapered = Tool { taper_angle: Some(0.1), ..tool(ToolKind::FlatEndMill, 3.0, None) };
     assert!(matches!(run(&tapered, &scribe(DEPTH), &curve), ScribeError::Tool { .. }));
     assert!(matches!(run(&point(), &scribe(-0.1), &curve), ScribeError::Parameter { name: "scribe depth", .. }));
