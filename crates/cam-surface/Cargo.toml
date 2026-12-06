@@ -9,10 +9,12 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+cad-values = { workspace = true }
 solidcraft-cam-model = { workspace = true }
 solidcraft-cam-par = { workspace = true }
 solidcraft-cam-smooth = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
+solidcraft-math = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

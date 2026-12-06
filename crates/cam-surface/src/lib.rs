@@ -20,6 +20,7 @@ pub mod bezier;
 mod boxes;
 pub mod cusp;
 mod error;
+pub mod outline;
 pub mod parallel;
 pub mod part;
 pub mod path;
