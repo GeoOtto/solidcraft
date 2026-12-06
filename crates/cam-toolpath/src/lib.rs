@@ -32,6 +32,7 @@ pub mod drill;
 pub mod engagement;
 mod error;
 pub mod face;
+pub mod figures;
 mod geom2;
 mod grow;
 pub mod offset;
@@ -45,7 +46,7 @@ pub use error::ToolpathError;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -196,7 +197,7 @@ pub fn generate_until<K: Regions>(
             findings = found;
             moves
         }
-        Strategy::Adaptive2d { passes, optimal_load, from_outside, .. } => {
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, .. } => {
             // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
             if *from_outside {
                 return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
@@ -209,7 +210,13 @@ pub fn generate_until<K: Regions>(
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
             }
-            let (moves, found) = adaptive::adaptive(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, stop)?;
+            // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
+            // "choose either").
+            let style = match heavy_bite {
+                HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
+                HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
+            };
+            let (moves, found) = adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?;
             findings = found;
             moves
         }

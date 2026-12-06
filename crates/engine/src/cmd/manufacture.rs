@@ -257,6 +257,7 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         machine: r.machine,
         wcs,
         stock,
+        stock_rule: None,
         fixture_bodies,
         workholding: Vec::new(),
         part_bodies,
