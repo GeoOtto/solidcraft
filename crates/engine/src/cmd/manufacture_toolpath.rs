@@ -789,7 +789,7 @@ fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
 pub(crate) fn stock_chain<'a>(setups: &'a [Setup], setup: &'a Setup) -> std::result::Result<Vec<&'a Setup>, String> {
     let mut chain = vec![setup];
     let mut cur = setup;
-    while let Stock::FromSetup { setup: earlier } = &cur.stock {
+    while let Stock::FromSetup { setup: earlier, .. } = &cur.stock {
         let next = setups
             .iter()
             .find(|s| s.id == *earlier)
@@ -859,7 +859,33 @@ pub(crate) fn measurable_stock(
     let origin = start_frame.point_in(here.origin);
     let x = sub(start_frame.point_in(add(here.origin, here.x)), origin);
     let z = sub(start_frame.point_in(add(here.origin, here.z)), origin);
-    let (min, max) = solidcraft_cam_toolpath::face::stock_extent(&base, Some(&(origin, x, z))).map_err(|e| e.to_string())?;
+    let (mut min, mut max) = solidcraft_cam_toolpath::face::stock_extent(&base, Some(&(origin, x, z))).map_err(|e| e.to_string())?;
+    // Saw cuts made by hand between the setups. One square to this setup's axes trims the box
+    // exactly; a slanted one is left out, so the box still holds everything that is there. The
+    // bottom stays unknown either way (a cut can only raise it).
+    for cut in chain
+        .iter()
+        .filter_map(|s| match &s.stock {
+            Stock::FromSetup { cuts, .. } => Some(cuts.iter()),
+            _ => None,
+        })
+        .flatten()
+    {
+        let p = cut.point;
+        let q = here.point_in(p);
+        let n = sub(here.point_in(add(p, cut.normal)), here.point_in(p));
+        let Some(n) = unit(n) else { continue };
+        for i in 0..3 {
+            if n[i] > 1.0 - 1e-9 {
+                max[i] = max[i].min(q[i]);
+            } else if n[i] < -1.0 + 1e-9 {
+                min[i] = min[i].max(q[i]);
+            }
+        }
+    }
+    if (0..3).any(|i| min[i] >= max[i]) {
+        return Err(format!("the saw cuts before setup {:?} leave no stock", setup.name));
+    }
     Ok((Stock::Box { min, max, tenon: None }, false))
 }
 

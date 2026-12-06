@@ -504,3 +504,36 @@ fn a_flipped_setup_on_a_faced_top_gives_no_stock_bottom() {
     let m = run(&mut s, "cam.geometry.measure", json!({"setup": tilted, "refs": []}));
     assert!(m["stock_top"].is_number() && m["stock_bottom"].is_null(), "{m}");
 }
+
+#[test]
+fn saw_cuts_between_setups_trim_the_measured_stock_and_never_give_a_bottom() {
+    // OP10's stock is [-2, -2, 0]..[62, 42, 21]; OP20 is flipped, so a design point p is
+    // (p.x, 40 - p.y, 20 - p.z) there: X -2..62, Z -1..20.
+    let (mut s, first) = plate();
+    // The design's bottom sawn off below z 5 (OP20's top side): OP20's stock top is 20 - 5 = 15.
+    // The end past x 50 sawn off too: facing must not reach for it, but the measure shows only Z.
+    let second = flipped(
+        &mut s,
+        json!({"kind": "from_setup", "setup": first, "cuts": [
+            {"point": [0.0, 0.0, 5.0], "normal": [0.0, 0.0, -1.0]},
+            {"point": [50.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}]}),
+    );
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
+    assert!((m["stock_top"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{m}");
+    assert!(m["stock_bottom"].is_null(), "{m}");
+    // OP10's top sawn off above z 18, the side OP20 sits on: the real bottom rises, the box
+    // bottom would not, so still no bottom; the top is unchanged. A slanted cut changes nothing.
+    let third = flipped(
+        &mut s,
+        json!({"kind": "from_setup", "setup": first, "cuts": [
+            {"point": [0.0, 0.0, 18.0], "normal": [0.0, 0.0, 1.0]},
+            {"point": [30.0, 20.0, 10.0], "normal": [0.0, 0.6, -0.8]}]}),
+    );
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": third, "refs": []}));
+    assert!((m["stock_top"].as_f64().unwrap() - 20.0).abs() < 1e-9, "{m}");
+    assert!(m["stock_bottom"].is_null(), "{m}");
+    // Cuts that take everything are refused by name.
+    let gone = flipped(&mut s, json!({"kind": "from_setup", "setup": first, "cuts": [{"point": [0.0, 0.0, 30.0], "normal": [0.0, 0.0, -1.0]}]}));
+    let e = refused(&mut s, "cam.geometry.measure", json!({"setup": gone, "refs": []}));
+    assert!(e.contains("leave no stock"), "{e}");
+}

@@ -205,7 +205,9 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     match &stock {
         Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
         Stock::FromSetup { setup, .. } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
-        Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}"))),
+        Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => {
+            return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}")));
+        }
         _ => {}
     }
     Ok(stock)
