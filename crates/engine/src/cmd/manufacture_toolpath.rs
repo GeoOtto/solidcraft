@@ -86,7 +86,12 @@ pub(crate) enum RefKind {
 }
 
 /// The body and the face or edge index a reference names. Bare names are looked up on `bodies`.
-pub(crate) fn locate<'a>(st: &'a ModelState, bodies: &[String], reference: &str, kind: RefKind) -> std::result::Result<(&'a ModelBody, usize), String> {
+pub(crate) fn locate<'a>(
+    st: &'a ModelState,
+    bodies: &[String],
+    reference: &str,
+    kind: RefKind,
+) -> std::result::Result<(&'a ModelBody, usize), String> {
     let (body, name) = parse_geometry_ref(reference);
     if name.is_empty() {
         return Err(format!("`{reference}` names no face or edge"));
@@ -420,6 +425,8 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
 pub struct DisplayPath {
     /// A rapid (drawn dashed) rather than a move at feed.
     pub rapid: bool,
+    /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
+    pub feed: f64,
     pub points: Vec<Vec3>,
 }
 
@@ -514,7 +521,16 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
         if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e) {
             continue;
         }
-        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis, findings: e.findings.clone() }));
+        out.push((
+            at,
+            ShownToolpath {
+                operation: e.operation.clone(),
+                setup: e.setup.clone(),
+                paths: e.paths.clone(),
+                axis: e.axis,
+                findings: e.findings.clone(),
+            },
+        ));
     }
     out.sort_by_key(|(i, _)| *i);
     out.into_iter().map(|(_, t)| t).collect()
@@ -655,6 +671,7 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
         .into_iter()
         .map(|p| DisplayPath {
             rapid: p.rapid,
+            feed: p.feed,
             points: p
                 .points
                 .into_iter()

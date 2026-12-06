@@ -3,12 +3,17 @@
 //! the operation picked in the Manufacture window is drawn in the selection colour and the others
 //! dimmed. The engine gives the paths already placed in the design (`shown_toolpaths`): nothing
 //! here measures or decides geometry.
+//!
+//! With "Colour by feed" on, each move at feed is drawn in the theme's sequential analysis scale
+//! (`analysis.curvature`: dark blue to light yellow, its lightness rising the whole way, so it
+//! reads without hue too) from the slowest feed of the shown toolpaths to the fastest, with the
+//! key in the viewport's analysis legend corner. Rapids stay dashed.
 
 use egui::{Color32, Pos2, Stroke};
 
 use crate::SolveApp;
 use crate::viewport::Proj;
-use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, shown_toolpaths};
+use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, ShownToolpath, shown_toolpaths};
 use solidcraft_engine::doc::manufacture::model::FindingKind;
 use solidcraft_theme::Tokens;
 
@@ -46,6 +51,64 @@ pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
 
 pub(crate) fn shown(ctx: &egui::Context) -> bool {
     !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
+}
+
+/// Toolpaths coloured by feed (off by default). Kept for the whole app rather than in egui's
+/// data, because the viewport's legend is asked for without the egui context.
+static FEED_COLOURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_feed_colours(on: bool) {
+    FEED_COLOURS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn feed_colours() -> bool {
+    FEED_COLOURS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The slowest and fastest feed of the moves at feed in `toolpaths` (mm/min), if any.
+fn feed_range<'a>(toolpaths: impl IntoIterator<Item = &'a ShownToolpath>) -> Option<(f64, f64)> {
+    let mut range: Option<(f64, f64)> = None;
+    for path in toolpaths.into_iter().flat_map(|tp| tp.paths.iter()) {
+        if path.rapid || !(path.feed.is_finite() && path.feed > 0.0) {
+            continue;
+        }
+        range = Some(range.map_or((path.feed, path.feed), |(lo, hi)| (lo.min(path.feed), hi.max(path.feed))));
+    }
+    range
+}
+
+/// Where `feed` sits from the slowest (0) to the fastest (1); the middle when all are one feed.
+fn feed_place(feed: f64, (lo, hi): (f64, f64)) -> f32 {
+    if hi - lo > 1e-9 { ((feed - lo) / (hi - lo)).clamp(0.0, 1.0) as f32 } else { 0.5 }
+}
+
+/// The colour at `k` (0 slowest .. 1 fastest) of the theme's sequential scale.
+fn feed_colour(t: &Tokens, k: f32) -> Color32 {
+    let [a, b, c] = t.analysis.curvature;
+    let (from, to, f) = if k < 0.5 { (a, b, k * 2.0) } else { (b, c, k * 2.0 - 1.0) };
+    let mix = |i: usize| from[i] + (to[i] - from[i]) * f.clamp(0.0, 1.0);
+    solidcraft_theme::srgb([mix(0), mix(1), mix(2)])
+}
+
+/// The feed key for the viewport's legend corner while toolpaths are shown coloured by feed:
+/// the slowest, middle and fastest feed of the shown toolpaths, in the design's unit per minute.
+pub(crate) fn feed_legend(app: &SolveApp) -> Option<crate::viewport::AnalysisLegend> {
+    if !feed_colours() {
+        return None;
+    }
+    let toolpaths = shown_toolpaths(&app.session);
+    let range = feed_range(&toolpaths)?;
+    let t = Tokens::get();
+    let feed = |mm: f64| tr!("ui.cam.feed_per_minute", feed = &crate::prefs::show_mm(app, mm, 1)).to_string();
+    Some((
+        tr!("ui.cam.feed_legend"),
+        None,
+        vec![
+            (feed_colour(&t, 1.0), feed(range.1), false),
+            (feed_colour(&t, 0.5), feed(0.5 * (range.0 + range.1)), false),
+            (feed_colour(&t, 0.0), feed(range.0), false),
+        ],
+    ))
 }
 
 fn failures_id() -> egui::Id {
@@ -115,15 +178,23 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let t = Tokens::get();
     let picked = picked(painter.ctx());
     let mut budget = MAX_POINTS_PER_FRAME;
+    let by_feed = if feed_colours() { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
     for tp in rest.into_iter().chain(on_top) {
-        let look = look(&t, picked.as_deref(), &tp.operation);
+        let mut look = look(&t, picked.as_deref(), &tp.operation);
+        let dimmed = picked.as_deref().is_some_and(|p| p != tp.operation);
         for path in tp.paths.iter() {
             if budget < path.points.len() {
                 return;
             }
             budget -= path.points.len();
+            if let Some(range) = by_feed
+                && !path.rapid
+            {
+                let c = feed_colour(&t, feed_place(path.feed, range));
+                look.cut.color = if dimmed { faded(c) } else { c };
+            }
             draw(painter, proj, path, &look);
         }
         if let Some((at, axis)) = tp.axis {
@@ -171,7 +242,8 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
         FindingKind::EngagementOverLimit { angle, limit, length } => {
-            tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &millimetres(*length)).to_string()
+            tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &millimetres(*length))
+                .to_string()
         }
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &millimetres(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),

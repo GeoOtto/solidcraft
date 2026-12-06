@@ -301,7 +301,11 @@ fn program_view(
                 if found > 0 {
                     ui.horizontal(|ui| {
                         ui.add_space(indent * 2.0);
-                        ui_kit::text(ui, &tr!("ui.cam.findings_count", count = &found.to_string()), ui_kit::Text::Report(&format!("cam_findings_{oid}"), true));
+                        ui_kit::text(
+                            ui,
+                            &tr!("ui.cam.findings_count", count = &found.to_string()),
+                            ui_kit::Text::Report(&format!("cam_findings_{oid}"), true),
+                        );
                     });
                 }
                 if let Some(error) = crate::manufacture_toolpath_view::failure(ui.ctx(), &oid) {
@@ -399,6 +403,10 @@ fn program_view(
         let label = if shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
         if ui_kit::icon_label_button(ui, label, "hide", true, false).clicked() {
             crate::manufacture_toolpath_view::set_shown(ui.ctx(), !shown);
+        }
+        let mut by_feed = crate::manufacture_toolpath_view::feed_colours();
+        if ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut by_feed).changed() {
+            crate::manufacture_toolpath_view::set_feed_colours(by_feed);
         }
     });
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), true, |ui| {

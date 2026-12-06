@@ -262,7 +262,11 @@ fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
     assert_eq!((f[0].at.x, f[0].at.y, f[0].at.z, &f[0].kind), (100.0, 2.0, 5.0, &FindingKind::Unreached));
     // In a work plane (its X the WCS X, its Z the WCS -Y, so its Y is the WCS Z) the finding at
     // (1, 2, 3) is WCS (1, -3, 2), the design's (103, 1, 2).
-    let tilted = Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0])), findings: vec![Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::TooNarrow { needs: 4.0 } }], ..t };
+    let tilted = Toolpath {
+        work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0])),
+        findings: vec![Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::TooNarrow { needs: 4.0 } }],
+        ..t
+    };
     let f = placed_findings(&wcs, &tilted);
     assert!((f[0].at.x - 103.0).abs() < 1e-12 && (f[0].at.y - 1.0).abs() < 1e-12 && (f[0].at.z - 2.0).abs() < 1e-12, "{:?}", f[0].at);
 }
