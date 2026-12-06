@@ -144,6 +144,26 @@ impl DexelStock {
         (self.nx, self.ny)
     }
 
+    /// The box the material fills: the cells of the columns that hold any, by the lowest and
+    /// highest Z they hold; `None` when nothing is left.
+    #[must_use]
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut out: Option<(Vec3, Vec3)> = None;
+        let half = self.cell / 2.0;
+        for (k, c) in self.columns.iter().enumerate() {
+            let (Some(first), Some(last)) = (c.first(), c.last()) else { continue };
+            let (i, j) = (k % self.nx.max(1), k / self.nx.max(1));
+            let (x, y) = (self.x0 + i as f64 * self.cell, self.y0 + j as f64 * self.cell);
+            let lo = Vec3::new(x - half, y - half, first.0);
+            let hi = Vec3::new(x + half, y + half, last.1);
+            out = Some(match out {
+                None => (lo, hi),
+                Some((a, b)) => (Vec3::new(a.x.min(lo.x), a.y.min(lo.y), a.z.min(lo.z)), Vec3::new(b.x.max(hi.x), b.y.max(hi.y), b.z.max(hi.z))),
+            });
+        }
+        out
+    }
+
     /// The centre of column `(i, j)`.
     #[must_use]
     pub fn center(&self, i: usize, j: usize) -> (f64, f64) {

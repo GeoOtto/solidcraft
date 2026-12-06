@@ -195,13 +195,23 @@ fn rectangles(cells: &[(u32, u32)]) -> Vec<(u32, u32, u32, u32)> {
     out
 }
 
+/// A cell at which a stock of `triangles` at `cell` comes to at most `max` triangles. Walls grow
+/// as 1/cell and 3D-finished floors as 1/cell², so scaling the cell by the whole ratio is enough
+/// for both; rounded up to the next hundredth of a millimetre.
+#[must_use]
+pub fn coarser_cell(cell: f64, triangles: usize, max: usize) -> f64 {
+    let ratio = (triangles as f64 / max.max(1) as f64).max(1.0);
+    (cell * ratio * 100.0).ceil() / 100.0
+}
+
 impl DexelStock {
     /// The material as a closed mesh in the stock's own frame ([`crate::solid`]). Refuses before
     /// building it when it would hold more than `max_triangles`.
     ///
     /// # Errors
-    /// [`SimError::Stock`] for an empty stock, a grid too large to index, or a mesh past
-    /// `max_triangles` (naming its size, so the caller can pick a coarser cell).
+    /// [`SimError::Stock`] for an empty stock or a grid too large to index;
+    /// [`SimError::TooMuchWork`] for a mesh past `max_triangles`, naming its size and a cell that
+    /// fits ([`coarser_cell`]).
     pub fn solid_mesh(&self, max_triangles: usize) -> Result<ClosedMesh, SimError> {
         let (nx, ny) = self.dims();
         let (Ok(nx32), Ok(ny32)) = (u32::try_from(nx), u32::try_from(ny)) else {
@@ -313,10 +323,16 @@ impl DexelStock {
                 lines.between(f[k], f[(k + 1) % 4], &mut o);
             }
             triangles += if o.len() == 4 { 2 } else { o.len() };
-            if triangles > max_triangles {
-                return Err(SimError::Stock(format!("the stock as a solid would have more than {max_triangles} triangles")));
+            // Past the cap the rest are only counted, to say which cell would fit.
+            if triangles <= max_triangles {
+                outlines.push(o);
             }
-            outlines.push(o);
+        }
+        if triangles > max_triangles {
+            return Err(SimError::TooMuchWork(format!(
+                "the stock as a solid would have {triangles} triangles, more than {max_triangles}: a cell of {:.2} mm or coarser fits",
+                coarser_cell(self.cell(), triangles, max_triangles)
+            )));
         }
         // The mesh: shared corners, and a centre point for an outline of more than four.
         let (x0, y0) = self.center(0, 0);

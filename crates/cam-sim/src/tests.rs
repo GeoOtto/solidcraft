@@ -1596,8 +1596,17 @@ fn a_stock_becomes_a_closed_mesh_of_exactly_its_material() {
     // Flats are merged: the block with one slot through it is a few rectangles, not 16000 columns'.
     assert!(m.triangles.len() < 400, "{}", m.triangles.len());
     // Refused, before it is built, past the triangle cap.
+    let n = m.triangles.len();
     let e = s.solid_mesh(10).unwrap_err().to_string();
-    assert!(e.contains("more than 10 triangles"), "{e}");
+    assert!(e.contains(&format!("{n} triangles, more than 10")), "{e}");
+    let suggested = crate::solid::coarser_cell(s.cell(), n, 10);
+    assert!(e.contains(&format!("a cell of {suggested:.2} mm")), "{e}");
+    assert!(suggested >= s.cell() * n as f64 / 10.0 && suggested < s.cell() * n as f64 / 10.0 + 0.01, "{suggested}");
+    assert_eq!(crate::solid::coarser_cell(0.05, 50, 100), 0.05, "a mesh under the cap keeps its cell");
+    // The material's box: the block, which the slot does not reach the ends of.
+    let (lo, hi) = s.bounds().unwrap();
+    assert!(near(lo.x, 0.0, 1e-9) && near(lo.y, 0.0, 1e-9) && near(lo.z, 0.0, 1e-9), "{lo:?}");
+    assert!(near(hi.x, 100.0, 1e-9) && near(hi.y, 40.0, 1e-9) && near(hi.z, 20.0, 1e-9), "{hi:?}");
 }
 
 #[test]
@@ -1670,6 +1679,9 @@ fn a_stock_mesh_lands_in_design_coordinates_through_tilted_setups_and_saw_cuts()
     let m = done.after_setup("op1").unwrap().solid_mesh(10_000).unwrap();
     let (lo, hi) = mesh_bounds(&m);
     assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 10.0, 6.0]), "{lo:?} {hi:?}");
+    // The stock's own box, moved into the design, is the same box here (the turn is square).
+    let (blo, bhi) = done.after_setup("op1").unwrap().bounds().unwrap();
+    assert!(close3([blo.x, blo.y, blo.z], lo) && close3([bhi.x, bhi.y, bhi.z], hi), "{blo:?} {bhi:?}");
     let m = done.after_setup("op2").unwrap().solid_mesh(10_000).unwrap();
     let (lo, hi) = mesh_bounds(&m);
     assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 5.0, 6.0]), "{lo:?} {hi:?}");

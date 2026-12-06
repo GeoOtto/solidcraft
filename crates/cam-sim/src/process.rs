@@ -67,6 +67,22 @@ impl InProcessStock {
         self.dexels.volume()
     }
 
+    /// A box in the design's coordinates that holds the material: [`DexelStock::bounds`]'s
+    /// corners moved into the design; `None` when nothing is left.
+    #[must_use]
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let (lo, hi) = self.dexels.bounds()?;
+        let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for k in 0..8 {
+            let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+            let q = self.frame.point(c);
+            min = Vec3::new(min.x.min(q.x), min.y.min(q.y), min.z.min(q.z));
+            max = Vec3::new(max.x.max(q.x), max.y.max(q.y), max.z.max(q.z));
+        }
+        Some((min, max))
+    }
+
     /// The material as a closed mesh in the design's coordinates ([`DexelStock::solid_mesh`]).
     ///
     /// # Errors
