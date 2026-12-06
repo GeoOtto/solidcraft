@@ -216,6 +216,25 @@ fn default_tip_angle(kind: ToolKind) -> f64 {
 }
 
 impl Cutter {
+    /// The solid of a spindle probe for checking, never for cutting: the stylus as a ball of the
+    /// tool's diameter on a stem as wide as the ball up to the flute length (wider than a real
+    /// stem, so contact is never missed), the probe body as the shank and the holder as for any
+    /// tool. Its `Flutes` part is the stylus.
+    ///
+    /// # Errors
+    /// [`SimError::Tool`] for a tool that is not a probe, and for what [`Cutter::from_tool`]
+    /// refuses in a ball end mill of the same sizes.
+    pub fn probe(tool: &Tool) -> Result<Cutter, SimError> {
+        if tool.kind != ToolKind::Probe {
+            return Err(SimError::Tool { tool: tool.id.clone(), why: "not a probe".into() });
+        }
+        let mut ball = tool.clone();
+        ball.kind = ToolKind::BallEndMill;
+        ball.corner_radius = tool.diameter / 2.0;
+        ball.taper_angle = None;
+        Cutter::from_tool(&ball)
+    }
+
     /// The solid of a model tool: its tip shape and flutes, its shank up to the stick-out, and its
     /// holder's segments stacked up from the holder face (bottom segment first).
     ///

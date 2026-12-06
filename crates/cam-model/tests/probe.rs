@@ -197,3 +197,27 @@ fn a_probe_operation_round_trips_inside_an_operation() {
     let back: solidcraft_cam_model::Operation = serde_json::from_str(&serde_json::to_string(&op).unwrap()).unwrap();
     assert_eq!(back, op);
 }
+
+#[test]
+fn the_touch_moves_are_marked_and_only_they() {
+    let flags = |c: ProbeCycle, start: [f64; 3]| -> Vec<bool> {
+        let marked = c.expanded_touches(start, R, Q, RC, F).unwrap();
+        // The same moves as `expanded`, in the same order.
+        let plain = c.expanded(start, R, Q, RC, F).unwrap();
+        assert_eq!(marked.iter().map(|(m, _)| m.clone()).collect::<Vec<Move>>(), plain);
+        marked.into_iter().map(|(_, t)| t).collect()
+    };
+    // A surface: in to the face and back.
+    assert_eq!(flags(ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, [-8.08, 0.0, -4.0]), vec![true, true]);
+    // A web: per side out, down, in (touch), back (touch), up; then home.
+    let side = [false, false, true, true, false];
+    let mut web = side.repeat(2);
+    web.push(false);
+    assert_eq!(flags(ProbeCycle::Web { axis: ProbeAxis::Y, width: 20.0, z: -5.0 }, [0.0, 0.0, 10.0]), web);
+    // A boss: the same on four sides.
+    let mut boss = side.repeat(4);
+    boss.push(false);
+    assert_eq!(flags(ProbeCycle::Boss { diameter: 20.0, z: -5.0 }, [0.0, 0.0, 10.0]), boss);
+    // A bore: out to each wall and back, every move a touch.
+    assert_eq!(flags(ProbeCycle::Bore { diameter: 30.0 }, [0.0, 0.0, -5.0]), vec![true; 8]);
+}

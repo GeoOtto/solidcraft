@@ -175,6 +175,17 @@ impl ProbeCycle {
     /// already at or past the touch point, a web or boss whose `z` is not below the start,
     /// and a pocket or bore too narrow for the stylus.
     pub fn expanded(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<Move>, String> {
+        Ok(self.expanded_touches(start, stylus_radius, overtravel, clearance, feed)?.into_iter().map(|(m, _)| m).collect())
+    }
+
+    /// [`ProbeCycle::expanded`], each move marked `true` when it is a touch: the stylus going
+    /// toward the surface it measures, or coming straight back off it. On those the ball meeting
+    /// material is what the move is for; on every other move (out, down, up, home) a checker
+    /// treats any contact as a collision.
+    ///
+    /// # Errors
+    /// What [`ProbeCycle::expanded`] refuses.
+    pub fn expanded_touches(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<(Move, bool)>, String> {
         finite_positive("stylus radius", stylus_radius)?;
         finite_positive("overtravel", overtravel)?;
         finite_positive("clearance", clearance)?;
@@ -201,8 +212,8 @@ impl ProbeCycle {
                 if gap.abs() <= short {
                     return Err(format!("probe starts {:.4} mm from the surface, already at or past where the stylus touches it", gap.abs()));
                 }
-                out.push(lin(with(start, i, target - dir * short + dir * q), feed));
-                out.push(lin(start, feed));
+                out.push((lin(with(start, i, target - dir * short + dir * q), feed), true));
+                out.push((lin(start, feed), true));
             }
             ProbeCycle::Web { axis, width, z } => {
                 let i = external_axis(axis)?;
@@ -235,7 +246,7 @@ fn external_axis(axis: ProbeAxis) -> Result<usize, String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn external(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, z: f64, r: f64, q: f64, rc: f64, feed: f64) -> Result<(), String> {
+fn external(out: &mut Vec<(Move, bool)>, start: Vec3, axes: &[usize], width: f64, z: f64, r: f64, q: f64, rc: f64, feed: f64) -> Result<(), String> {
     if !z.is_finite() || z >= start[2] {
         return Err(format!("probe measuring height {z} must be below the start height {}", start[2]));
     }
@@ -244,21 +255,21 @@ fn external(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, z: f64
         for dir in [-1.0, 1.0] {
             let c = start[i];
             let outside = with(start, i, c + dir * (half + rc + r));
-            out.push(lin(outside, feed));
+            out.push((lin(outside, feed), false));
             let low = with(outside, 2, z);
-            out.push(lin(low, feed));
+            out.push((lin(low, feed), false));
             // Ball touching the wall at c + dir*half is centred at c + dir*(half + r); Q past it
             // is Q further in.
-            out.push(lin(with(low, i, c + dir * (half + r - q)), feed));
-            out.push(lin(low, feed));
-            out.push(lin(outside, feed));
+            out.push((lin(with(low, i, c + dir * (half + r - q)), feed), true));
+            out.push((lin(low, feed), true));
+            out.push((lin(outside, feed), false));
         }
     }
-    out.push(lin(start, feed));
+    out.push((lin(start, feed), false));
     Ok(())
 }
 
-fn internal(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, r: f64, q: f64, feed: f64) -> Result<(), String> {
+fn internal(out: &mut Vec<(Move, bool)>, start: Vec3, axes: &[usize], width: f64, r: f64, q: f64, feed: f64) -> Result<(), String> {
     let half = width / 2.0;
     if half <= r {
         return Err(format!("a feature {width} mm across has no room for a stylus of radius {r} mm"));
@@ -267,8 +278,8 @@ fn internal(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, r: f64
         for dir in [-1.0, 1.0] {
             let c = start[i];
             // Ball touching the wall at c + dir*half is centred at c + dir*(half - r).
-            out.push(lin(with(start, i, c + dir * (half - r + q)), feed));
-            out.push(lin(start, feed));
+            out.push((lin(with(start, i, c + dir * (half - r + q)), feed), true));
+            out.push((lin(start, feed), true));
         }
     }
     Ok(())
