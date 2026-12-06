@@ -1,0 +1,238 @@
+//! SolidCraft CAM: independent pieces of a long calculation spread over the machine's cores.
+//!
+//! Every function here gives **the answer one core gives**: results come back in item order, an
+//! error is the error of the lowest failing item (every item before it has run), and a panic in
+//! an item is raised again on the calling thread. Which thread ran which item is never visible,
+//! so a toolpath, a simulation or a check that uses these is the same on any machine.
+//!
+//! Plain scoped threads, no worker pool and no dependency: the pieces the CAM crates hand over are
+//! large (a pass over the part, a cutting level, a strip of the stock), so starting a thread per
+//! core per call costs nothing next to them. Don't use it for a loop whose whole run is under a
+//! millisecond.
+//!
+//! - The browser build (`wasm32`) has no threads: everything runs on the calling thread.
+//! - A piece that itself calls in here runs its own pieces on its thread (no threads squared).
+//! - `SOLIDCRAFT_CAM_THREADS=n` limits the cores used (read once); [`with_threads`] limits them
+//!   for one call, which is how tests compare one core with several.
+//! - Stopping is the caller's: a piece checks its stop flag and returns the error, and
+//!   [`try_map`] then hands out nothing past the failing item.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+#![forbid(unsafe_code)]
+
+use std::cell::Cell;
+use std::convert::Infallible;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The stack of a worker thread: a native main thread's, since the searches the workers run were
+/// written for it.
+const STACK: usize = 8 << 20;
+
+thread_local! {
+    /// This thread's limit on threads: set by [`with_threads`], and to one inside a worker.
+    static LIMIT: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// How many threads a call made now, on this thread, would use at most.
+#[must_use]
+pub fn threads() -> usize {
+    LIMIT.with(Cell::get).map_or_else(machine, |n| n.max(1))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn machine() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        match std::env::var("SOLIDCRAFT_CAM_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+            Some(n) if n >= 1 => n.min(cores),
+            _ => cores,
+        }
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn machine() -> usize {
+    1
+}
+
+/// Runs `f` with at most `n` threads for the calls it makes on this thread (`1`: everything on
+/// this thread). The limit before is put back afterwards, also when `f` panics.
+pub fn with_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
+    struct Back(Option<usize>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            LIMIT.with(|l| l.set(self.0));
+        }
+    }
+    let _back = Back(LIMIT.with(|l| l.replace(Some(n.max(1)))));
+    f()
+}
+
+/// `f(0), f(1), .. f(n - 1)`, in that order, worked out on several cores.
+pub fn map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    match try_map(n, |i| Ok::<R, Infallible>(f(i))) {
+        Ok(v) => v,
+        Err(e) => match e {},
+    }
+}
+
+/// As [`map`] for an `f` that can fail: the error of the lowest failing index, exactly as a loop
+/// that stops at the first error. Indexes below it have all run; indexes above it may or may not
+/// have (they are not started once the failure is known), so `f` must not be relied on for side
+/// effects.
+///
+/// # Errors
+/// The lowest failing index's error.
+pub fn try_map<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R, E> + Sync) -> Result<Vec<R>, E> {
+    let threads = threads().min(n);
+    if threads <= 1 {
+        return (0..n).map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(usize::MAX);
+    let work = || {
+        let mut done: Vec<(usize, Result<R, E>)> = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            // Indexes are handed out rising, so everything from here on is past the failure too.
+            if i >= n || i > failed.load(Ordering::Relaxed) {
+                return done;
+            }
+            let r = f(i);
+            if r.is_err() {
+                failed.fetch_min(i, Ordering::Relaxed);
+            }
+            done.push((i, r));
+        }
+    };
+    let mut slots: Vec<Option<Result<R, E>>> = (0..n).map(|_| None).collect();
+    for (i, r) in spread(threads, &work).into_iter().flatten() {
+        if let Some(s) = slots.get_mut(i) {
+            *s = Some(r);
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, s) in slots.into_iter().enumerate() {
+        // A slot is empty only past a failure, which returns before reaching it; were one empty
+        // anyway, it is worked out here rather than lost.
+        out.push(s.unwrap_or_else(|| f(i))?);
+    }
+    Ok(out)
+}
+
+/// `f(k, chunk)` for each `size`-long chunk of `data` (the last may be shorter), results in chunk
+/// order: for work that changes its own stretch of one long array, as the strips of a stock.
+pub fn map_chunks_mut<T: Send, R: Send>(data: &mut [T], size: usize, f: impl Fn(usize, &mut [T]) -> R + Sync) -> Vec<R> {
+    let size = size.max(1);
+    let n = data.len().div_ceil(size);
+    let threads = threads().min(n);
+    if threads <= 1 {
+        return data.chunks_mut(size).enumerate().map(|(k, c)| f(k, c)).collect();
+    }
+    let chunks = Mutex::new(data.chunks_mut(size).enumerate());
+    let work = || {
+        let mut done: Vec<(usize, R)> = Vec::new();
+        loop {
+            // A poisoned lock means another worker panicked while taking a chunk: stop here, the
+            // panic is raised again once the threads are joined.
+            let Some((k, chunk)) = chunks.lock().ok().and_then(|mut it| it.next()) else { return done };
+            done.push((k, f(k, chunk)));
+        }
+    };
+    let mut got: Vec<(usize, R)> = spread(threads, &work).into_iter().flatten().collect();
+    got.sort_by_key(|(k, _)| *k);
+    got.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Runs `work` on `threads` threads, this one included, each as a worker (its own calls into this
+/// crate stay on its thread); what each returned. A thread that cannot be started is done
+/// without; a worker's panic is raised again here once all have ended.
+#[cfg(not(target_arch = "wasm32"))]
+fn spread<D: Send>(threads: usize, work: &(impl Fn() -> D + Sync)) -> Vec<D> {
+    std::thread::scope(|scope| {
+        let started: Vec<_> = (1..threads)
+            .filter_map(|k| {
+                std::thread::Builder::new().name(format!("cam-worker-{k}")).stack_size(STACK).spawn_scoped(scope, || with_threads(1, work)).ok()
+            })
+            .collect();
+        let mut out = vec![with_threads(1, work)];
+        let mut panic = None;
+        for h in started {
+            match h.join() {
+                Ok(d) => out.push(d),
+                Err(p) => panic = Some(p),
+            }
+        }
+        if let Some(p) = panic {
+            std::panic::resume_unwind(p);
+        }
+        out
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spread<D: Send>(_threads: usize, work: &(impl Fn() -> D + Sync)) -> Vec<D> {
+    vec![with_threads(1, work)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn map_keeps_the_order_on_any_number_of_threads() {
+        let one = with_threads(1, || map(1000, |i| i * i));
+        for t in [2, 3, 8] {
+            assert_eq!(with_threads(t, || map(1000, |i| i * i)), one);
+        }
+        assert!(map(0, |i| i).is_empty());
+    }
+
+    #[test]
+    fn the_error_is_the_lowest_failing_items_and_everything_before_it_ran() {
+        for t in [1, 2, 8] {
+            let ran: Vec<AtomicBool> = (0..500).map(|_| AtomicBool::new(false)).collect();
+            let r = with_threads(t, || {
+                try_map(500, |i| {
+                    ran[i].store(true, Ordering::Relaxed);
+                    if i == 137 || i == 300 || i == 499 { Err(i) } else { Ok(i) }
+                })
+            });
+            assert_eq!(r, Err(137), "{t} threads");
+            assert!(ran[..137].iter().all(|b| b.load(Ordering::Relaxed)), "{t} threads");
+        }
+    }
+
+    #[test]
+    fn chunks_are_each_changed_once_and_answered_in_order() {
+        for t in [1, 2, 8] {
+            let mut data: Vec<u32> = (0..1003).collect();
+            let sums = with_threads(t, || {
+                map_chunks_mut(&mut data, 100, |k, c| {
+                    c.iter_mut().for_each(|v| *v += 1);
+                    (k, c.len())
+                })
+            });
+            assert_eq!(sums.len(), 11);
+            assert!(sums.iter().enumerate().all(|(k, s)| s.0 == k));
+            assert_eq!(sums.last(), Some(&(10, 3)));
+            assert!(data.iter().enumerate().all(|(i, v)| *v == i as u32 + 1));
+        }
+    }
+
+    #[test]
+    fn a_piece_that_calls_in_again_stays_on_its_thread() {
+        let inner = with_threads(4, || map(4, |_| threads()));
+        assert_eq!(inner, vec![1; 4]);
+        // and the caller's limit is back afterwards
+        assert_eq!(with_threads(4, threads), 4);
+    }
+
+    #[test]
+    fn a_panic_in_a_piece_reaches_the_caller() {
+        let r = std::panic::catch_unwind(|| with_threads(4, || map(64, |i| assert!(i != 40, "piece 40"))));
+        assert!(r.is_err());
+    }
+}
