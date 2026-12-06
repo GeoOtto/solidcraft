@@ -37,6 +37,7 @@ mod geom2;
 mod grow;
 pub mod offset;
 pub mod pocket;
+pub mod remaining;
 pub mod resolve;
 pub mod rough3d;
 pub mod slot;
