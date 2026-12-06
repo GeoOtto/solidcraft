@@ -10,7 +10,7 @@ use solidcraft_cam_toolpath::thread::{
 use solidcraft_cam_toolpath::{Feeds, Stop, ThreadHole, ToolpathError, Vec2};
 use std::f64::consts::TAU;
 
-const FEEDS: Feeds = Feeds { spindle_rpm: 6000.0, cutting: 400.0, plunge: 200.0, ramp: 200.0, coolant: Coolant::Flood };
+const FEEDS: Feeds = Feeds { spindle_rpm: 6000.0, cutting: 400.0, plunge: 200.0, ramp: 200.0, coolant: Coolant::Flood, feed_plane: None };
 const HEIGHTS: ThreadHeights = ThreadHeights { retract_above: 2.5, clearance: 15.0 };
 
 fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
