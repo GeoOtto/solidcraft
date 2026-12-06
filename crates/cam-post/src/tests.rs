@@ -1052,6 +1052,11 @@ fn an_older_file_that_parks_the_table_forward_still_parks_it_forward() {
     assert_eq!(read("{}"), ParkAtEnd::Stay);
     // A file that names `park_at_end` is taken at its word.
     assert_eq!(read(r#"{"park_table_forward":true,"park_at_end":"table_centre"}"#), ParkAtEnd::TableCentre);
+    // Every option reads through the same wire: Mazak's clearance park is on unless a file
+    // turns it off.
+    let clearance = |json: &str| serde_json::from_str::<PostOptions>(json).map(|o| o.clearance_park).unwrap_or_else(|e| panic!("{json}: {e}"));
+    assert!(clearance("{}") && clearance(r#"{"park_table_forward":true}"#));
+    assert!(!clearance(r#"{"clearance_park":false}"#));
     // So is a machine file's post_defaults, and a program from it parks forward.
     let mut v = serde_json::to_value(vf2()).unwrap_or_default();
     if let Some(obj) = v.as_object_mut() {

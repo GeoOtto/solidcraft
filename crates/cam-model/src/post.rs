@@ -88,6 +88,12 @@ pub struct PostOptions {
     /// orients the spindle by itself (Haas mill M-code reference, M06). A hand-loaded tool still
     /// retracts, since it has no M06.
     pub fast_tool_change: bool,
+    /// Before a tool change, and before the table turns to or from a tilted plane, move X to the
+    /// machine's `tool_change_position` (machine coordinates) so the spindle is clear of the
+    /// table, where the machine gives one. On by default; off saves the travel when the
+    /// programmer knows the part and fixture clear without it. Read by the Mazak post
+    /// (`G00 G53 X..`, after Z is home); the Haas post does not make this move and ignores it.
+    pub clearance_park: bool,
 }
 
 impl Default for PostOptions {
@@ -107,6 +113,7 @@ impl Default for PostOptions {
             optional_stop: false,
             rotary_clamps: false,
             fast_tool_change: false,
+            clearance_park: true,
         }
     }
 }
@@ -133,6 +140,7 @@ struct PostOptionsWire {
     optional_stop: bool,
     rotary_clamps: bool,
     fast_tool_change: bool,
+    clearance_park: bool,
 }
 
 impl Default for PostOptionsWire {
@@ -154,6 +162,7 @@ impl Default for PostOptionsWire {
             optional_stop: d.optional_stop,
             rotary_clamps: d.rotary_clamps,
             fast_tool_change: d.fast_tool_change,
+            clearance_park: d.clearance_park,
         }
     }
 }
@@ -180,6 +189,7 @@ impl From<PostOptionsWire> for PostOptions {
             optional_stop: w.optional_stop,
             rotary_clamps: w.rotary_clamps,
             fast_tool_change: w.fast_tool_change,
+            clearance_park: w.clearance_park,
         }
     }
 }
