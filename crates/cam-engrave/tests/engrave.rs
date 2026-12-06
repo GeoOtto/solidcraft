@@ -243,6 +243,7 @@ fn operation(kind: OperationKind) -> Operation {
         compensation: Compensation::Computer,
         kind,
         suppressed: false,
+        edits: Vec::new(),
     }
 }
 
