@@ -37,9 +37,18 @@ fn a_finding_of_a_kind_this_build_does_not_know_is_kept() {
 }
 
 #[test]
-fn a_note_finding_carries_its_sentence_and_round_trips() {
-    let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::Note { text: "Drilled 3.81 mm past the floor of a blind hole".into() } };
+fn a_note_finding_carries_its_sentence_and_lengths_and_round_trips() {
+    use solidcraft_cam_model::note_text;
+    let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]) };
     let json = serde_json::to_string(&f).unwrap();
-    assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"note","text":"Drilled 3.81 mm past the floor of a blind hole"}"#);
+    assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"note","text":"Drilled {} past the floor of a blind hole","lengths":[3.81]}"#);
     assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), f);
+    let inch = |mm: f64| format!("{:.4}\"", mm / 25.4);
+    let FindingKind::Note { text, lengths } = &f.kind else { unreachable!() };
+    assert_eq!(note_text(text, lengths, inch), "Drilled 0.1500\" past the floor of a blind hole");
+    // A note with no lengths reads as before, and a missing or extra length is never dropped.
+    let plain: Finding = serde_json::from_str(r#"{"at":[0.0,0.0,0.0],"kind":"note","text":"Nothing to face"}"#).unwrap();
+    assert_eq!(plain.kind, FindingKind::note("Nothing to face", &[]));
+    assert_eq!(note_text("{} and {}", &[25.4], inch), "1.0000\" and ?");
+    assert_eq!(note_text("Left", &[25.4], inch), "Left (1.0000\")");
 }
