@@ -23,7 +23,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
+use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
@@ -364,6 +366,82 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
     Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo }, 2.0 * radius))
 }
 
+/// A picked face as a probing target in `frame` (`cam_toolpath::probe`): a flat face facing up
+/// the tool axis, a flat wall square to the frame's X or Y, or a cylinder along the tool axis
+/// (a bore when its outward normal points at its axis).
+fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<ProbeFeature, String> {
+    let points = face_edge_points(&b.body, face);
+    let (bottom, top) = span(points.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
+    match solidcraft_kernel::face_surface(&b.body, face) {
+        Some(FaceSurface::Plane { normal, point }) => {
+            let n = arr(normal.vec());
+            if dot(n, frame.z) > 1.0 - 1e-9 {
+                return Ok(ProbeFeature::Top { z: frame.height(point), outline: floor(frame, b, face, reference)? });
+            }
+            let at = frame.point_in(arr(point));
+            for (axis, i, along_i, dir) in [(ProbeAxis::X, 0, 1, frame.x), (ProbeAxis::Y, 1, 0, frame.y)] {
+                let d = dot(n, dir);
+                if d.abs() > 1.0 - 1e-9 {
+                    let (lo, hi) = span(points.iter().map(|p| frame.point_in(arr(*p))[along_i]))
+                        .ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
+                    return Ok(ProbeFeature::Side { axis, outward: d.signum(), at: at[i], along: (lo, hi), bottom, top });
+                }
+            }
+            Err(format!("`{reference}` is not square to the setup's X, Y or Z: a probe measures along those axes"))
+        }
+        Some(FaceSurface::Cylinder { origin, axis, radius }) => {
+            if dot(arr(axis.vec()), frame.z).abs() < 1.0 - 1e-9 {
+                return Err(format!("`{reference}`: the cylinder is not along the tool axis"));
+            }
+            let c = frame.point_in(arr(origin));
+            // Which way the face looks: at a point of its edge, its outward normal against the
+            // way out from the axis.
+            let p = points.first().copied().ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
+            let normal = b
+                .body
+                .face_normal_at(face, p)
+                .map_err(|e| format!("`{reference}`: {e}"))?
+                .ok_or_else(|| format!("`{reference}`: the face's side could not be read"))?;
+            let q = frame.point_in(arr(p));
+            let n = frame.point_in(add(frame.origin, arr(normal)));
+            let internal = (q[0] - c[0]) * n[0] + (q[1] - c[1]) * n[1] < 0.0;
+            Ok(ProbeFeature::Cylinder { center: Vec2::new(c[0], c[1]), diameter: 2.0 * radius, internal, bottom, top })
+        }
+        _ => Err(format!("`{reference}` is neither flat nor a cylinder: a probe measures those")),
+    }
+}
+
+/// A body as a stack of prisms in `frame`: cut at every height a flat face of it lies at (facing
+/// up or down the tool axis), each slab is its section at the slab's middle. Exact for a body
+/// whose other faces are square to the tool axis (what 2.5D machines); a draft or a fillet is
+/// taken at its middle height.
+fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
+    let all = b.body.edge_faces_and_points();
+    let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
+        return Ok(Vec::new());
+    };
+    let mut levels = vec![lo, hi];
+    for face in 0..b.body.face_count() {
+        if let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, face)
+            && dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9
+        {
+            levels.push(frame.height(point));
+        }
+    }
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let mut out = Vec::new();
+    for w in levels.windows(2) {
+        let [bottom, top] = [w[0], w[1]];
+        let plane = frame.plane_at((bottom + top) / 2.0)?;
+        let regions = resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?;
+        if !regions.is_empty() {
+            out.push(Obstacle { kind, name: b.name.clone(), regions, bottom, top });
+        }
+    }
+    Ok(out)
+}
+
 /// The geometry `strategy` cuts, in `frame`, and the bodies it was read from.
 fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) -> std::result::Result<(Geometry, Vec<String>), String> {
     let bodies = &setup.part_bodies;
@@ -409,6 +487,29 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
                 let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
                 g.holes.push(hole(frame, b, i, reference)?.0);
                 used.push(b.name.clone());
+            }
+        }
+        Strategy::Probe(p) => {
+            if p.target.is_empty() {
+                return Err("pick the faces to probe".into());
+            }
+            for reference in &p.target {
+                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
+                g.probe_targets.push(ProbeTarget { name: reference.clone(), feature: probe_target(frame, b, i, reference)? });
+                used.push(b.name.clone());
+            }
+            // Every move of every cycle is checked against the part and the setup's fixture
+            // bodies. Fixtures from the fixture library are not read here yet: the simulation
+            // checks them on the program.
+            for (names, kind) in [(bodies, ObstacleKind::Part), (&setup.fixture_bodies, ObstacleKind::Fixture)] {
+                for name in names {
+                    let Some(b) = st.body(name) else { continue };
+                    if b.body.is_mesh() {
+                        return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
+                    }
+                    g.obstacles.extend(prisms(frame, b, kind)?);
+                    used.push(b.name.clone());
+                }
             }
         }
         // 3D strategies: their crate is not written yet, and generating says so.
