@@ -72,3 +72,60 @@ fn tip_angles_compare_within_a_tenth_of_a_degree() {
     b.tip_angle = Some(2.0);
     assert_eq!(shape_differences(&a, &b).first(), Some(&Field::Kind));
 }
+
+#[test]
+fn every_dimension_the_checks_use_is_compared() {
+    use solidcraft_cam_model::{Holder, HolderSegment};
+    let base = library().tools[0].clone();
+    let holder = Holder {
+        description: "ER32".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 50.0 }],
+    };
+    let cases: Vec<(Field, Box<dyn Fn(&mut Tool)>)> = vec![
+        (Field::ShankDiameter, Box::new(|t| t.shaft_diameter += 1.0)),
+        (Field::ShoulderLength, Box::new(|t| t.shoulder_length += 1.0)),
+        (Field::NeckDiameter, Box::new(|t| t.neck_diameter = Some(t.diameter * 0.9))),
+        (Field::TaperAngle, Box::new(|t| t.taper_angle = Some(0.05))),
+        (Field::ThreadPitch, Box::new(|t| t.thread_pitch = Some(1.5))),
+    ];
+    for (field, change) in cases {
+        let mut t = base.clone();
+        change(&mut t);
+        assert_eq!(shape_differences(&t, &base), vec![field]);
+    }
+    // A taper of 0 is the same as none.
+    let mut t = base.clone();
+    t.taper_angle = Some(0.0);
+    let mut b = base.clone();
+    b.taper_angle = None;
+    assert!(shape_differences(&t, &b).is_empty());
+    // Holders: missing on one side, another shape, another name.
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.holder = Some(holder.clone());
+    b.holder = None;
+    assert_eq!(shape_differences(&a, &b), vec![Field::Holder]);
+    b.holder = Some(holder.clone());
+    assert!(shape_differences(&a, &b).is_empty());
+    if let Some(h) = b.holder.as_mut() {
+        h.segments[0].height += 5.0;
+    }
+    assert_eq!(shape_differences(&a, &b), vec![Field::Holder]);
+    b.holder = Some(Holder { description: "Shrink fit".into(), ..holder });
+    assert_eq!(shape_differences(&a, &b), vec![Field::Holder]);
+}
+
+#[test]
+fn a_t_number_the_library_holds_twice_is_ambiguous() {
+    let mut lib = library();
+    let mut twin = lib.tools[1].clone();
+    twin.id = "twin".into();
+    twin.number = lib.tools[0].number;
+    lib.tools.push(twin);
+    match check_tool(&lib, &lib.tools[0].clone()) {
+        ToolCheck::Ambiguous { candidates } => {
+            assert_eq!(candidates.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec![lib.tools[0].id.as_str(), "twin"]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
