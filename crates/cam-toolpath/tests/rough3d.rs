@@ -9,7 +9,7 @@ use solidcraft_cam_surface::{Frame, Part3d, Stack, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
-use solidcraft_cam_toolpath::rough3d::{Rough3d, Rough3dError, levels, rough};
+use solidcraft_cam_toolpath::rough3d::{MAX_FLOOR_SKIN, Rough3d, Rough3dError, levels, rough};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::record::Vec3;
@@ -263,12 +263,13 @@ struct Ring {
     outer: f64,
     bottom: f64,
     top: f64,
+    skin: f64,
     asked: std::cell::RefCell<Vec<(f64, f64)>>,
 }
 
 impl Ring {
     fn new(inner: f64, outer: f64, bottom: f64, top: f64) -> Ring {
-        Ring { inner, outer, bottom, top, asked: Default::default() }
+        Ring { inner, outer, bottom, top, skin: 0.0, asked: Default::default() }
     }
 }
 
@@ -282,6 +283,9 @@ impl Remaining for Ring {
     }
     fn top(&self) -> Option<f64> {
         Some(self.top)
+    }
+    fn floor_skin(&self) -> f64 {
+        self.skin
     }
 }
 
@@ -368,4 +372,53 @@ fn rest_roughing_cuts_only_where_material_is_left() {
     // Nothing left: nothing is cut.
     let none = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&Nothing), None).unwrap();
     assert!(none.moves.is_empty(), "{} moves with nothing left", none.moves.len());
+}
+
+#[test]
+fn the_floor_skin_changes_only_which_band_is_read_never_the_cuts_links_or_rapids() {
+    // The ring is the same in every band it reaches, so with or without a skin each level reads
+    // the same section: every move, rapid and link must come out the same.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let plain = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+    let mut skinned = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+    skinned.skin = 0.2;
+    let run = |r: &Ring| match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(r), None) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let (a, b) = (run(&plain), run(&skinned));
+    assert!(!a.moves.is_empty());
+    assert_eq!(a.moves, b.moves, "the skin changed the toolpath");
+    // Only the bands moved up.
+    let (pa, pb) = (plain.asked.borrow(), skinned.asked.borrow());
+    assert_eq!(pa.len(), pb.len());
+    for (x, y) in pa.iter().zip(pb.iter()) {
+        assert!((y.0 - (x.0 + 0.2).min(x.1)).abs() < 1e-12 && y.1 == x.1, "{x:?} -> {y:?}");
+    }
+}
+
+#[test]
+fn a_large_floor_skin_is_capped_so_rest_never_leaves_much_on_a_floor() {
+    // A coarse stock grid would say 1.9 mm; the band is still read from at most 0.25 mm (or a
+    // quarter of the stepdown) above each level.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let mut ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+    ring.skin = 1.9;
+    let s = settings();
+    if let Err(e) = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), None) {
+        panic!("{e}");
+    }
+    let cap = MAX_FLOOR_SKIN.min(0.25 * s.stepdown);
+    let asked = ring.asked.borrow();
+    assert!(!asked.is_empty());
+    let zs = levels(s.top, s.bottom, s.stepdown).unwrap();
+    for &(low, high) in asked.iter() {
+        assert!(zs.iter().any(|z| (low - (z + cap).min(high)).abs() < 1e-12), "band {low}..{high} not read from a level plus {cap}");
+    }
 }

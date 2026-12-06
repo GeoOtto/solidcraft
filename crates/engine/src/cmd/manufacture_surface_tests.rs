@@ -270,3 +270,50 @@ fn rest_roughing_after_a_shallower_roughing_still_clears_the_levels_below_it() {
     assert!(b > 0.9 * a, "rest roughing cut {b} mm below 15 where the full roughing cut {a} mm");
     cuts_stay_off(&again, 5.0);
 }
+
+#[test]
+fn rest_roughing_still_cuts_a_ledge_just_thicker_than_the_floor_skin() {
+    use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, run};
+    let (mut s, setup_id) = boss();
+    // The first roughing stops 0.24 mm above the rest's bottom level: a real ledge, 0.05 mm more
+    // than the skin the stock reader shows over a cut floor at the automatic 0.1 mm cell.
+    let mut higher = adaptive(json!([]));
+    higher["passes"]["bottom"] = json!(11.24);
+    let first = add_op(&mut s, &setup_id, higher);
+    let (upper, _) = made(&s, &first).unwrap().expect("a 3D strategy");
+    let rest = add_op(&mut s, &setup_id, adaptive(json!([])));
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(&rest).unwrap();
+    let setup = &mfg.setups[si];
+    let op = &setup.operations[oi];
+    let tool = mfg.tool(&op.tool).unwrap();
+    let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
+    let runs = [SetupRun { setup, operations: vec![OperationRun { toolpath: &upper, tool }] }];
+    let stock = run(&runs, &[], &options, &|| false).unwrap();
+    let left = StockLeft::new(stock.after(&setup_id, &first).expect("the first operation's stock"), setup, None).unwrap();
+    assert!(0.24 > left.floor_skin() + 0.05 - 1e-9, "skin {}", left.floor_skin());
+    let (again, _) = generate_3d(&st, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
+    let (full, _) = generate_3d(&st, setup, op, tool, None, None).unwrap().expect("a 3D strategy");
+    let bottom = |t: &Toolpath| -> f64 {
+        let mut at: Option<[f64; 3]> = None;
+        let mut n = 0.0;
+        for m in &t.moves {
+            if matches!(m.kind, MoveKind::Section { .. }) {
+                continue;
+            }
+            if let Some(p) = at
+                && !matches!(m.kind, MoveKind::Rapid)
+                && (m.to[2] - 11.0).abs() < 1e-9
+                && (p[2] - 11.0).abs() < 1e-9
+            {
+                n += ((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2)).sqrt();
+            }
+            at = Some(m.to);
+        }
+        n
+    };
+    let (a, b) = (bottom(&full), bottom(&again));
+    assert!(a > 1000.0, "{a}");
+    assert!(b > 0.9 * a, "rest roughing cut {b} mm at 11 where the full roughing cut {a} mm: the 0.24 mm ledge is left");
+}

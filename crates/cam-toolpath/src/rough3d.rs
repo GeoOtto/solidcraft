@@ -30,6 +30,10 @@ const STEPS: f64 = 1.5;
 /// Most levels one operation may make.
 pub const MAX_LEVELS: usize = 2000;
 
+/// Most material a rest level may leave on a floor an earlier operation cut, mm (Verify Vera,
+/// 2026-12-06: at most this or a quarter of the stepdown, so the finisher's load stays small).
+pub const MAX_FLOOR_SKIN: f64 = 0.25;
+
 /// What a 3D adaptive roughing asks for, in the toolpath frame (mm, radians).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rough3d {
@@ -187,11 +191,17 @@ pub fn rough<K: Regions>(
                     continue;
                 }
                 let high = band_top.unwrap_or(s.top.max(top)).max(z);
-                // A floor cut at this height before shows as a skin up to `floor_skin` above it.
+                // A floor cut at this height before shows as a skin up to `floor_skin` above it,
+                // so the band is read from there. The skin only decides which band is read: the
+                // area, the engagement, every rapid and every stay-down still come from that
+                // section alone, so it can only make the level cut less. Capped, so it never
+                // leaves more than MAX_FLOOR_SKIN or a quarter of the stepdown as a floor layer
+                // (a coarser stock grid then clears its skin again in the air, which is safe).
                 let skin = r.floor_skin();
                 if !(skin.is_finite() && skin >= 0.0) {
                     return Err(ToolpathError::Parameter { name: "stock floor skin", value: skin }.into());
                 }
+                let skin = skin.min(MAX_FLOOR_SKIN).min(0.25 * s.stepdown);
                 let section = section_of(r, (z + skin).min(high), high, s.tolerance)?;
                 let rest = to_clear(kernel, boundary, &section, cutter.radius)?;
                 if rest.is_empty() {
