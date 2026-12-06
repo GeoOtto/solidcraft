@@ -24,7 +24,7 @@ So: thread milling as Fusion has it (internal and external, right and left hand,
 | `hand` | Right or left | Right |
 | `starts` | Number of starts `n` | 1 |
 | `major_diameter` | Thread major diameter (internal: the finished groove root; external: the stock OD) | from the hole feature when it carries one, else required |
-| `thread_depth` | Radial depth of the profile | from pitch and profile (60°: 0.6134 p internal, 0.6134 p external as a start; editable) |
+| `thread_depth` | Radial depth of the profile | from the class limits `cam-thread` computes for the named thread; with no class, 60° profile: internal 0.5413 p (5/8 H), external 0.6134 p (17/24 H); editable |
 | `top`, `bottom` | Thread start and end heights (bottom = usable thread depth) | from the hole |
 | `teeth_per_step` | How many of the tool's teeth each axial step uses, 1..t | as many as fit (Fusion's behaviour) |
 | `radial_passes` | Number of radial passes to full depth, equal chip area per pass | 1 |
@@ -33,14 +33,25 @@ So: thread milling as Fusion has it (internal and external, right and left hand,
 
 **Axial steps (George's ask).** With `m = teeth_per_step` the number of steps is `ceil(thread length / (m p))`, each step overlapping the last by at most one pitch so no tooth starts outside the thread. `m = 1` makes a multi-tooth tool cut like a single-profile one (lowest load, longest time); `m = t` is what Fusion does. The dialog shows the step count beside it, so "3 steps" and "8 teeth per step" are two views of one number.
 
-**Multi-start (George's ask).** Each start is the same helix turned by `360°/n` (equivalently shifted up by `p`). The path cuts start 1 completely (all axial steps and radial passes), then start 2, and so on. The helix rises by the lead `L` per orbit. A multi-tooth tool on a multi-start thread: its teeth are spaced at `p`, so tooth `k` lands on start `1 + k mod n`. One orbit at lead `L` therefore cuts several starts at once, and the steps above still hold with `m p` as the band height. This is exactly the case the complaint was about, and it is why the band is counted in teeth, not in turns.
+**Multi-start (George's ask).** Each start is the same helix turned by `360°/n` (equivalently shifted up by `p`), and the tool centre rises by the lead `L = n p` per orbit. With a multi-tooth tool whose teeth are spaced at `p`, tooth `k` (counted from the bottom) rides start `(k + s0) mod n`, where `s0` is the start the bottom tooth is on, and every tooth sweeps `L` per orbit. So:
+- `m >= n`: one orbit cuts every start. The band one orbit adds per start is `floor(m / n) L`, and the steps count bands of that height; there is no per-start repeat (it would only re-cut).
+- `m < n`: the step is cut once per group of starts: the path is turned by `m · 360°/n` between passes, `ceil(n / m)` passes, the last turned so its teeth fall only on starts not yet cut (it uses `n - m·(passes - 1)` fresh teeth; the rest ride grooves already at that radial depth).
+Coverage is proved per start and per radial pass: every point of each start's groove band is swept by some tooth at that pass's radial depth, and no start is cut twice at one depth except where stated.
 
-**Direction.** Seen from above with the spindle turning clockwise (M03):
-- Internal right-hand, climb: counter-clockwise orbit (G03), bottom to top.
-- External right-hand, climb: clockwise orbit (G02), top to bottom.
-- Left-hand reverses the Z direction; conventional reverses the orbit.
+**Direction.** Seen from above with the spindle turning clockwise (M03), climb on an internal thread orbits counter-clockwise (G03) and on an external one clockwise (G02); conventional reverses the orbit **and** the Z direction, so the groove keeps its hand. A G03 orbit rising (or G02 falling) traces a right-hand helix; G03 falling (or G02 rising) a left-hand one. All eight cases:
 
-**Entry and exit.** Internal: from the hole centre, a straight move to a point half a lead-in radius off the wall, then a quarter-turn helical arc in, tangent, rising an eighth of the lead; the mirror on the way out, back to the centre. External: the same from outside the major diameter. Every orbit is posted as helical arcs (`to.z != center z`), at most a half turn each, which the Haas NGC post already writes (ramps use them).
+| Thread | Hand | Climb | Conventional |
+|---|---|---|---|
+| Internal | Right | G03, bottom up | G02, top down |
+| Internal | Left | G03, top down | G02, bottom up |
+| External | Right | G02, top down | G03, bottom up |
+| External | Left | G02, bottom up | G03, top down |
+
+Each case is tested by the hand of the groove helix the path traces (the sign of Z rise against the orbit's turn), not by the G-code letter.
+
+**Blind holes and reach.** The lowest tooth plus the tool's tip length (the part below the lowest tooth) stays above the hole floor, and a step's overlap never puts a tooth below `bottom`. The neck and shank must clear the minor diameter (internal) at every height the tool goes, and the thread's bottom must be within the tool's reach; otherwise TooNarrow or Unreached with the depth reached.
+
+**Entry and exit.** Internal: from the hole centre, a straight move to a point half a lead-in radius off the wall, then a quarter-turn helical arc in, tangent, rising an eighth of the lead; the mirror on the way out, back to the centre. External: the same from outside the major diameter. The straight move and the lead arc stay within the hole radius minus the tool radius (internal), else the hole is skipped with a TooNarrow finding. Every orbit is posted as helical arcs (`to.z != center z`), at most a half turn each, which the Haas NGC post already writes (ramps use them).
 
 **Feeds.** The orbit is at the tool centre, so the cutting feed is corrected to the cutting edge: internal `F_centre = F_edge (D_thread - D_tool) / D_thread`, external `(D_thread + D_tool) / D_thread`. Fusion's sheet calls this the feed at the cutting edge; it is shop practice, and the setup sheet says which feed is posted.
 
@@ -57,6 +68,8 @@ Following George's rule (a toolpath by default, problems as findings): a hole wh
 ## 6. Proof (Vera)
 
 - Geometry: for internal and external, RH and LH, 1 and 3 starts, `m` = 1, 2, t: the swept tool tip covers the thread's helical groove band exactly once per start and per radial pass (sampled along the helix, every orbit and step), and no tooth ever starts above the thread top or below the bottom.
+- A near-floor case: a blind M8x1.25 with 1.5 pitches of tool tip below the lowest tooth, the thread bottom 0.2 mm above where the tip would touch: no tooth below `bottom`, the tip above the floor.
+- Direction: all eight cases of the table, by the groove helix's hand.
 - Numbers: the step count is `ceil(length / (m p))`; Z rises by exactly `L` per orbit; the edge-feed correction.
 - Posted: one M6 x 1 internal (single-profile and 3-tooth) and one 1/2-13 UNC external posted through the Haas NGC post and read back (G02/G03 with Z, I/J), checked against Haas's thread milling guidance in its manual. Shop acceptance (outside the repo): compare with Fusion's posted code for the same holes.
 
@@ -66,7 +79,7 @@ Following George's rule (a toolpath by default, problems as findings): a hole wh
 
 A small pure-math crate (`crates/cam-thread`, math only, no kernel) that the thread mill operation and a calculator panel (Workspace Wren) both use, so the operation is prefilled from the same numbers the machinist checks with:
 
-- **Sizes and limits** for a named thread: UN (coarse, fine, extra fine, and any TPI) in classes 1A/2A/3A and 1B/2B/3B, and metric (any pitch) in 6g/6H, plus 4g6g/6e and 5H/7H when asked. Gives major, pitch and minor diameter, each as min and max. These come from the formulas in ASME B1.1 (allowances and tolerances as functions of pitch, diameter and length of engagement) and ISO 965-1 (tolerance grades and fundamental deviations as functions of pitch and diameter). No tables are copied. Tests compare against a dozen published values per system (e.g. 1/4-20 UNC-2A, 1/2-13 UNC-2B, M6x1-6g/6H, M10x1.5).
+- **Sizes and limits** for a named thread: UN (coarse, fine, extra fine, and any TPI) in classes 1A/2A/3A and 1B/2B/3B, and metric (any pitch) in 6g/6H, plus 4g6g/6e and 5H/7H when asked. Gives major, pitch and minor diameter, each as min and max. These come from the formulas in ASME B1.1 (allowances and tolerances as functions of pitch, diameter and length of engagement) and ISO 965-1 (tolerance grades and fundamental deviations as functions of pitch and diameter). No tables are copied. Tests compare against a dozen values per system (e.g. 1/4-20 UNC-2A, 1/2-13 UNC-2B, M6x1-6g/6H, M10x1.5), each derived in the test comment from the standard's formula (step by step, so the reader can check it by hand) and cross-checked with a published table value whose source is cited in the comment, per the ground-rules skill (no table copied in bulk).
 - **Three-wire measurement**: best wire size `0.57735 p` (60°), the range of usable wires, and the measurement over wires for a given wire `M = E - 0.86603 p + 3 w` (E = pitch diameter), with the lead-angle correction where it matters (shown as a separate line). Min and max M follow from the pitch diameter limits, so the machinist reads "M over wires 0.2902 to 0.2933" directly.
 - **Tap drill** for a percentage of thread (default 75%) and the minor diameter it gives, and the thread mill's radial depth to the class limits.
 - **Thread mic** (pitch micrometer) reading: the pitch diameter limits themselves.
