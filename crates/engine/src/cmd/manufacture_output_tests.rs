@@ -713,3 +713,31 @@ fn a_stop_holds_the_post_even_posted_anyway_and_each_step_is_said() {
     assert!(steps.contains(&OutputStep::Stock), "{steps:?}");
     let _ = std::fs::remove_dir_all(&gcode);
 }
+
+#[test]
+fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_post() {
+    use std::cell::Cell;
+    let (mut s, setup, op) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    let gcode = scratch("stopped-inside");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    // The first ask (before the operation) says go on; every ask after it, inside the operation's
+    // check, says stop.
+    let asks = Cell::new(0u32);
+    let cancel = || {
+        asks.set(asks.get() + 1);
+        asks.get() > 1
+    };
+    let paths = crate::cmd::manufacture_toolpath::setup_toolpaths(&mut s, &setup).unwrap();
+    let check = crate::cmd::manufacture_part_check::part_gouges(&s, &setup, &paths, &cancel).unwrap();
+    assert!(check.cancelled, "{check:?}");
+    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("stopped partway")), "{check:?}");
+    // Post: held, even posted anyway, nothing written.
+    asks.set(0);
+    let w = Watch { cancel: &cancel, progress: &|_| {} };
+    let r = post_with(&mut s, &json!({"setup": setup, "anyway": true}), &w).unwrap();
+    assert_eq!(r["held"], json!(true), "{r}");
+    assert!(r["unchecked"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("stopped partway")), "{r}");
+    assert!(!gcode.join("OP20").exists(), "nothing written");
+    let _ = std::fs::remove_dir_all(&gcode);
+}
