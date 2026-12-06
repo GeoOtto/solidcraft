@@ -1957,7 +1957,11 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let r = tool().diameter / 2.0;
     let min_x = |moves: &[Move]| {
-        moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -1e-9).map(|m| m.to[0]).fold(f64::INFINITY, f64::min)
+        moves
+            .iter()
+            .filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -1e-9)
+            .map(|m| m.to[0])
+            .fold(f64::INFINITY, f64::min)
     };
     for rest in [true, false] {
         for s in [
