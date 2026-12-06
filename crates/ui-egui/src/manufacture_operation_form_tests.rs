@@ -241,7 +241,10 @@ fn every_strategy_makes_an_operation_the_program_takes() {
     }
     let p = program(&mut app);
     let strategies: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().map(|o| o["kind"]["strategy"].as_str().unwrap()).collect();
-    assert_eq!(strategies, ["face", "contour2d", "pocket2d", "drill", "drill", "drill", "drill", "drill", "slot", "chamfer2d", "engrave"]);
+    assert_eq!(
+        strategies,
+        ["face", "contour2d", "pocket2d", "adaptive2d", "drill", "drill", "drill", "drill", "drill", "thread_mill", "slot", "chamfer2d", "engrave"]
+    );
     let cycles: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().filter_map(|o| o["kind"]["cycle"]["cycle"].as_str()).collect();
     assert_eq!(cycles, ["drill", "peck", "chip_break", "tap", "bore"]);
 }
@@ -541,4 +544,89 @@ fn a_click_in_the_view_picks_straight_into_the_form() {
     assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
     assert_eq!(form.pick_into, PickInto::Geometry);
     assert!(app.session.selection.is_empty());
+}
+
+#[test]
+fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    assert_eq!(form.optimal_load, "1 mm", "10% of the 10 mm tool, its preset giving no stepover");
+    assert_eq!(form.heavy_bite, 0, "slow the feed unless asked");
+    let st = app.session.world_state().unwrap();
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    form.bottom = "12 mm".into();
+    form.optimal_load = "1.5 mm".into();
+    form.heavy_bite = 1;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let saved = &p["setups"][0]["operations"][0]["kind"];
+    assert_eq!(saved["strategy"], "adaptive2d");
+    assert_eq!(saved["optimal_load"], 1.5);
+    assert_eq!(saved["heavy_bite"], "even_bite");
+    assert_eq!(saved["from_outside"], false);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(back.strategy, StrategyChoice::Adaptive);
+    assert_eq!((back.optimal_load.as_str(), back.heavy_bite), ("1.5 mm", 1));
+}
+
+#[test]
+fn a_thread_mill_takes_the_thread_named_on_the_print_or_a_typed_pitch() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let holes = refs_from_selection(&wcs(&app, &st, &setup), &all, Geometry::Holes).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::ThreadMill);
+    form.geometry = holes.clone();
+
+    // The catalogue lists hole sizes by series; a size fills the thread.
+    let series = thread_series(true);
+    let unc = series.iter().position(|(_, name)| name == "UNC").expect("UNC is a hole series");
+    let sizes = thread_sizes(series[unc].0, true);
+    assert!(sizes.iter().any(|s| s == "1/2-13 UNC"), "{sizes:?}");
+
+    // Named: the pitch, starts, hand and major diameter are the thread's.
+    form.thread = "1/2-13 UNC-2B".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!(kind["strategy"], "thread_mill");
+    assert_eq!(kind["thread"], "1/2-13 UNC-2B");
+    assert!((kind["pitch"].as_f64().unwrap() - 25.4 / 13.0).abs() < 1e-9);
+    assert!((kind["major_diameter"].as_f64().unwrap() - 12.7).abs() < 1e-9);
+    assert_eq!((kind["starts"].as_u64(), kind["hand"].as_str(), kind["internal"].as_bool()), (Some(1), Some("right"), Some(true)));
+    assert_eq!(
+        (kind["top"].clone(), kind["thread_depth"].clone(), kind["teeth_per_step"].clone()),
+        (Value::Null, Value::Null, Value::Null),
+        "left to the hole"
+    );
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.strategy, back.thread.as_str(), back.thread_series), (StrategyChoice::ThreadMill, "1/2-13 UNC-2B", unc));
+    assert_eq!(back.thread_top, "", "an empty box stays empty");
+
+    // A shaft thread on a hole, and a name it can't read, are refused by name.
+    form.thread = "1/2-13 UNC-2A".into();
+    assert!(form.command(&app.session.doc).unwrap_err().contains("1/2-13 UNC-2A"));
+    form.thread = "1/2-13 UNQ".into();
+    assert!(form.command(&app.session.doc).unwrap_err().contains("1/2-13 UNQ"));
+
+    // Typed: the pitch in the design's unit, a left hand, two radial passes and a spring pass.
+    form.thread.clear();
+    form.pitch = "0.05".into();
+    form.hand = 1;
+    form.radial_passes = "2".into();
+    form.spring_pass = true;
+    form.thread_bottom = "0.25".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!(kind["thread"], Value::Null);
+    assert!((kind["pitch"].as_f64().unwrap() - 1.27).abs() < 1e-9);
+    assert!((kind["bottom"].as_f64().unwrap() - 6.35).abs() < 1e-9);
+    assert_eq!((kind["hand"].as_str(), kind["radial_passes"].as_u64(), kind["spring_pass"].as_bool()), (Some("left"), Some(2), Some(true)));
+    form.radial_passes = "two".into();
+    assert!(form.command(&app.session.doc).is_err());
 }

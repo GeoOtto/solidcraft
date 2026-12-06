@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+pub mod bore;
 mod build;
 pub mod chamfer;
 pub mod contour;
@@ -41,6 +42,7 @@ pub mod remaining;
 pub mod resolve;
 pub mod slot;
 pub mod thread;
+pub mod trace;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;

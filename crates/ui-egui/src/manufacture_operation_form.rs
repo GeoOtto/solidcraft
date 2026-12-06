@@ -1,5 +1,5 @@
 //! The Manufacture window's operation form: one form per strategy (Face, 2D Contour, 2D Pocket,
-//! Drill, Slot, 2D Chamfer), the tool and its speeds and feeds, the passes and heights, and the
+//! 2D Adaptive, Drill, Thread Mill, Slot, 2D Chamfer, Engrave), the tool and its speeds and feeds, the passes and heights, and the
 //! design geometry the strategy cuts, taken from the shared selection.
 //!
 //! The form only builds parameters: OK runs `cam.operation.create` or `cam.operation.update`.
@@ -22,8 +22,13 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{
-    Coolant, DrillCycle, Engrave, EngraveContent, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
+    Coolant, DrillCycle, Engrave, EngraveContent, HeavyBite, OperationKind, Passes, Setup, Side, Stock, Strategy, ThreadDirection, ThreadHand, Tool,
 };
+use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
+use solidcraft_kernel::threads as kernel_threads;
+use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level};
 
@@ -41,14 +46,18 @@ pub enum StrategyChoice {
     Slot,
     Chamfer,
     Engrave,
+    Adaptive,
+    ThreadMill,
 }
 
 impl StrategyChoice {
-    pub(crate) const ALL: [StrategyChoice; 7] = [
+    pub(crate) const ALL: [StrategyChoice; 9] = [
         StrategyChoice::Face,
         StrategyChoice::Contour,
         StrategyChoice::Pocket,
+        StrategyChoice::Adaptive,
         StrategyChoice::Drill,
+        StrategyChoice::ThreadMill,
         StrategyChoice::Slot,
         StrategyChoice::Chamfer,
         StrategyChoice::Engrave,
@@ -63,6 +72,8 @@ impl StrategyChoice {
             StrategyChoice::Slot => tr!("ui.cam_op_strategy_slot"),
             StrategyChoice::Chamfer => tr!("ui.cam_op_strategy_chamfer"),
             StrategyChoice::Engrave => tr!("ui.cam_op_strategy_engrave"),
+            StrategyChoice::Adaptive => tr!("ui.cam_op_strategy_adaptive"),
+            StrategyChoice::ThreadMill => tr!("ui.cam_op_strategy_thread_mill"),
         }
     }
 
@@ -71,15 +82,15 @@ impl StrategyChoice {
         match self {
             StrategyChoice::Face => Geometry::None,
             StrategyChoice::Contour | StrategyChoice::Slot | StrategyChoice::Chamfer => Geometry::Edges,
-            StrategyChoice::Pocket => Geometry::Floors,
+            StrategyChoice::Pocket | StrategyChoice::Adaptive => Geometry::Floors,
             StrategyChoice::Engrave => Geometry::Surface,
-            StrategyChoice::Drill => Geometry::Holes,
+            StrategyChoice::Drill | StrategyChoice::ThreadMill => Geometry::Holes,
         }
     }
 
     /// Whether the strategy cuts in passes (depths, stepdown, linking).
     fn has_passes(self) -> bool {
-        !matches!(self, StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave)
+        !matches!(self, StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave | StrategyChoice::ThreadMill)
     }
 
     fn of(s: &Strategy) -> Option<StrategyChoice> {
@@ -91,6 +102,8 @@ impl StrategyChoice {
             Strategy::Slot { .. } => StrategyChoice::Slot,
             Strategy::Chamfer2d { .. } => StrategyChoice::Chamfer,
             Strategy::Engrave(_) => StrategyChoice::Engrave,
+            Strategy::Adaptive2d { .. } => StrategyChoice::Adaptive,
+            Strategy::ThreadMill { .. } => StrategyChoice::ThreadMill,
             _ => return None,
         })
     }
@@ -114,6 +127,14 @@ pub enum Geometry {
 const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
 /// The coolant choices, in the Coolant list's order.
 const COOLANTS: [Coolant; 5] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
+/// What 2D adaptive does where a cut would bite harder than its load, in the list's order.
+const HEAVY_BITES: [HeavyBite; 2] = [HeavyBite::SlowFeed, HeavyBite::EvenBite];
+/// A thread's hands and a thread mill's directions, in their lists' order.
+const HANDS: [ThreadHand; 2] = [ThreadHand::Right, ThreadHand::Left];
+const DIRECTIONS: [ThreadDirection; 2] = [ThreadDirection::Climb, ThreadDirection::Conventional];
+/// 2D adaptive's radial load as a share of the tool's diameter, where the tool's preset gives no
+/// stepover (the integrator's pick, 2026-12-05).
+const ADAPTIVE_LOAD: f64 = 0.1;
 /// The contour sides, in the Side list's order.
 const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
 
@@ -226,6 +247,29 @@ pub struct OperationForm {
     /// The R plane above the face.
     pub engrave_clearance: String,
     pub sharp_corners: bool,
+    /// 2D adaptive: the radial width each cut takes, and what to do where it would bite more
+    /// (index into [`HEAVY_BITES`]). `from_outside` is kept as saved: the strategy does not cut
+    /// it yet, so the form does not offer it.
+    pub optimal_load: String,
+    pub heavy_bite: usize,
+    pub from_outside: bool,
+    /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
+    /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
+    /// optional box is left to the thread or the hole.
+    pub internal: bool,
+    pub thread_series: usize,
+    pub thread: String,
+    pub pitch: String,
+    pub major: String,
+    pub thread_depth: String,
+    pub thread_top: String,
+    pub thread_bottom: String,
+    pub hand: usize,
+    pub starts: String,
+    pub teeth_per_step: String,
+    pub radial_passes: String,
+    pub spring_pass: bool,
+    pub direction: usize,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -320,6 +364,23 @@ impl OperationForm {
             angle: "0 deg".into(),
             engrave_clearance: len(ENGRAVE_CLEARANCE),
             sharp_corners: true,
+            optimal_load: len(1.0),
+            heavy_bite: 0,
+            from_outside: false,
+            internal: true,
+            thread_series: 0,
+            thread: String::new(),
+            pitch: len(1.0),
+            major: String::new(),
+            thread_depth: String::new(),
+            thread_top: String::new(),
+            thread_bottom: String::new(),
+            hand: 0,
+            starts: "1".into(),
+            teeth_per_step: String::new(),
+            radial_passes: "1".into(),
+            spring_pass: false,
+            direction: 0,
             saved_passes: None,
             drag_grab: None,
             ask_again: None,
@@ -381,6 +442,48 @@ impl OperationForm {
             Strategy::Pocket2d { faces, passes } => {
                 self.geometry = faces.clone();
                 self.read_passes(doc, passes);
+            }
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite } => {
+                self.geometry = faces.clone();
+                self.read_passes(doc, passes);
+                self.optimal_load = len(*optimal_load);
+                self.from_outside = *from_outside;
+                self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
+            }
+            Strategy::ThreadMill {
+                holes,
+                internal,
+                pitch,
+                thread,
+                hand,
+                starts,
+                major_diameter,
+                thread_depth,
+                top,
+                bottom,
+                teeth_per_step,
+                radial_passes,
+                spring_pass,
+                direction,
+            } => {
+                let some = |v: &Option<f64>| v.map(len).unwrap_or_default();
+                self.geometry = holes.clone();
+                self.internal = *internal;
+                self.thread = thread.clone().unwrap_or_default();
+                if let Some(t) = named_thread(&self.thread) {
+                    self.thread_series = thread_series(*internal).iter().position(|(item, _)| *item == t.series).unwrap_or(0);
+                }
+                self.pitch = len(*pitch);
+                self.major = some(major_diameter);
+                self.thread_depth = some(thread_depth);
+                self.thread_top = some(top);
+                self.thread_bottom = some(bottom);
+                self.hand = HANDS.iter().position(|h| h == hand).unwrap_or(0);
+                self.starts = starts.to_string();
+                self.teeth_per_step = teeth_per_step.map(|m| m.to_string()).unwrap_or_default();
+                self.radial_passes = radial_passes.to_string();
+                self.spring_pass = *spring_pass;
+                self.direction = DIRECTIONS.iter().position(|d| d == direction).unwrap_or(0);
             }
             Strategy::Slot { edges, passes } => {
                 self.geometry = edges.clone();
@@ -479,6 +582,7 @@ impl OperationForm {
             self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
             self.stepdown = len(preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5));
             self.lead_radius = len(d * 0.25);
+            self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
     }
 
@@ -585,6 +689,14 @@ impl OperationForm {
                 Strategy::Contour2d { edges: geometry, passes: passes()?, side: SIDES.get(self.side).copied().unwrap_or(Side::Outside) }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
+            StrategyChoice::Adaptive => Strategy::Adaptive2d {
+                faces: geometry,
+                passes: passes()?,
+                optimal_load: len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?,
+                from_outside: self.from_outside,
+                heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
+            },
+            StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
                 edges: geometry,
@@ -614,6 +726,62 @@ impl OperationForm {
             (_, None) => return Err(tr!("ui.cam_op_plane_none").to_string()),
         };
         serde_json::to_value(kind).map_err(|e| e.to_string())
+    }
+
+    /// The thread milling the form describes. A named thread gives the pitch, starts, hand and
+    /// (unless one is typed) the major diameter, read through the app's thread service; the
+    /// strategy reads only numbers. Empty optional boxes are left to the thread or the hole.
+    fn thread_mill(&self, doc: &Document, holes: Vec<String>) -> Result<Strategy, String> {
+        let len = |text: &str, label: &str| -> Result<f64, String> {
+            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+        };
+        let maybe =
+            |text: &str, label: &str| -> Result<Option<f64>, String> { if text.trim().is_empty() { Ok(None) } else { len(text, label).map(Some) } };
+        let whole = |text: &str, label: &str| -> Result<u32, String> {
+            text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
+        };
+        let name = self.thread.trim();
+        let named = named_thread(name);
+        if !name.is_empty() && named.is_none() {
+            return Err(tr!("ui.cam_op_thread_unread", thread = name).to_string());
+        }
+        if let Some(t) = &named
+            && !on_side(t, self.internal)
+        {
+            return Err(if self.internal {
+                tr!("ui.cam_op_thread_not_hole", thread = name)
+            } else {
+                tr!("ui.cam_op_thread_not_shaft", thread = name)
+            });
+        }
+        let major = maybe(&self.major, tr!("ui.cam_op_major"))?;
+        let (pitch, starts, hand, major) = match &named {
+            Some(t) => (t.pitch, t.starts, if t.left_hand { ThreadHand::Left } else { ThreadHand::Right }, major.or(Some(t.major_diameter))),
+            None => (
+                len(&self.pitch, tr!("ui.cam_op_pitch"))?,
+                whole(&self.starts, tr!("ui.cam_op_starts"))?,
+                HANDS.get(self.hand).copied().unwrap_or_default(),
+                major,
+            ),
+        };
+        let teeth_per_step =
+            if self.teeth_per_step.trim().is_empty() { None } else { Some(whole(&self.teeth_per_step, tr!("ui.cam_op_teeth_per_step"))?) };
+        Ok(Strategy::ThreadMill {
+            holes,
+            internal: self.internal,
+            pitch,
+            thread: named.map(|_| name.to_string()),
+            hand,
+            starts,
+            major_diameter: major,
+            thread_depth: maybe(&self.thread_depth, tr!("ui.cam_op_thread_depth"))?,
+            top: maybe(&self.thread_top, tr!("ui.cam_op_thread_top"))?,
+            bottom: maybe(&self.thread_bottom, tr!("ui.cam_op_thread_bottom"))?,
+            teeth_per_step,
+            radial_passes: whole(&self.radial_passes, tr!("ui.cam_op_radial_passes"))?,
+            spring_pass: self.spring_pass,
+            direction: DIRECTIONS.get(self.direction).copied().unwrap_or_default(),
+        })
     }
 
     /// The engraving the form describes. Text and digits are checked by the program as the
@@ -831,6 +999,81 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
         }
     }
     out
+}
+
+thread_local! {
+    /// The thread service's answers the thread mill's rows ask every frame, kept: the last
+    /// designation read, the series on each side, and the sizes of the series last shown.
+    static READ: RefCell<Option<(String, Option<ScrewThread>)>> = const { RefCell::new(None) };
+    static SERIES: RefCell<Vec<(bool, Rc<[(ThreadItem, String)]>)>> = const { RefCell::new(Vec::new()) };
+    static SIZES: RefCell<Option<((ThreadItem, bool), Rc<[String]>)>> = const { RefCell::new(None) };
+}
+
+/// The thread a designation names, as the document reads it through the thread service; none for
+/// an empty box or text it reads no thread of.
+pub(crate) fn named_thread(text: &str) -> Option<ScrewThread> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    READ.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some((t, read)) = kept.as_ref()
+            && t == text
+        {
+            return read.clone();
+        }
+        let read = threads::read_thread(text).ok();
+        *kept = Some((text.to_string(), read.clone()));
+        read
+    })
+}
+
+/// Whether a named thread is cut on a side (a hole's when `internal`): the side of the class its
+/// name gives (`2A` a shaft's, `6H` a hole's; exact case first, as ISO's 6g and 6G differ), else
+/// whether the thread is made on that side at all.
+pub(crate) fn on_side(t: &ScrewThread, internal: bool) -> bool {
+    let side = side_of(internal);
+    let Some(class) = &t.class else { return t.takes_side(internal) };
+    let exact: Vec<_> = t.classes.iter().filter(|c| c.name == *class).collect();
+    let named: Vec<_> = if exact.is_empty() { t.classes.iter().filter(|c| c.name.eq_ignore_ascii_case(class)).collect() } else { exact };
+    if named.is_empty() { t.takes_side(internal) } else { named.iter().any(|c| c.side == side) }
+}
+
+fn side_of(internal: bool) -> ThreadSide {
+    if internal { ThreadSide::Internal } else { ThreadSide::External }
+}
+
+/// The catalogue's series with sizes on a side (a hole's when `internal`), in its order, with
+/// their names.
+pub(crate) fn thread_series(internal: bool) -> Rc<[(ThreadItem, String)]> {
+    SERIES.with(|kept| {
+        if let Some((_, list)) = kept.borrow().iter().find(|(side, _)| *side == internal) {
+            return list.clone();
+        }
+        let list: Rc<[(ThreadItem, String)]> = kernel_threads::items()
+            .into_iter()
+            .filter(|c| if internal { c.sides.internal } else { c.sides.external })
+            .filter(|c| !kernel_threads::designations_on(c.item, side_of(internal)).is_empty())
+            .map(|c| (c.item, c.name))
+            .collect();
+        kept.borrow_mut().push((internal, list.clone()));
+        list
+    })
+}
+
+/// A series' sizes as a hole (`internal`) or a shaft takes them, as the thread service lists them.
+pub(crate) fn thread_sizes(series: ThreadItem, internal: bool) -> Rc<[String]> {
+    SIZES.with(|kept| {
+        if let Some((key, list)) = kept.borrow().as_ref()
+            && *key == (series, internal)
+        {
+            return list.clone();
+        }
+        let list: Rc<[String]> = kernel_threads::designations_on(series, side_of(internal)).into();
+        *kept.borrow_mut() = Some(((series, internal), list.clone()));
+        list
+    })
 }
 
 /// The tool list's label for `tool`: its number, description and diameter.
@@ -1289,6 +1532,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
+        StrategyChoice::ThreadMill => draw_thread(app, ui, form),
         _ => {}
     }
 
@@ -1302,8 +1546,14 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         tip(ui, tr!("ui.cam_op_tip_top"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top));
         tip(ui, tr!("ui.cam_op_tip_bottom"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
         tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
-        if form.strategy != StrategyChoice::Slot {
-            tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover));
+        match form.strategy {
+            StrategyChoice::Slot => {}
+            StrategyChoice::Adaptive => {
+                tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_optimal_load"), &mut form.optimal_load));
+            }
+            _ => {
+                tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover));
+            }
         }
         tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock));
         tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock));
@@ -1322,6 +1572,15 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle));
             }
             tip(ui, tr!("ui.cam_op_tip_lead_radius"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius));
+        }
+        if form.strategy == StrategyChoice::Adaptive {
+            let bites = [tr!("ui.cam_op_heavy_bite_slow"), tr!("ui.cam_op_heavy_bite_even")];
+            tip(ui, tr!("ui.cam_op_tip_heavy_bite"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_heavy_bite"), "cam_op_heavy_bite", &mut form.heavy_bite, &bites)
+            });
+        }
+        if form.strategy == StrategyChoice::ThreadMill {
+            draw_thread_more(ui, form);
         }
         if form.strategy == StrategyChoice::Engrave {
             tip(ui, tr!("ui.cam_op_tip_engrave_clearance"), |ui| {
@@ -1352,6 +1611,94 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
 #[cfg(test)]
 #[path = "manufacture_operation_form_tests.rs"]
 mod tests;
+
+/// The thread mill's rows: a hole's or a shaft's thread, picked from the catalogue's series and
+/// sizes or typed (`1/2-13 UNC-2B`), else its pitch typed.
+fn draw_thread(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let doc = &app.session.doc;
+    let sides = [tr!("ui.cam_op_thread_inside"), tr!("ui.cam_op_thread_outside")];
+    let mut side = usize::from(!form.internal);
+    tip(ui, tr!("ui.cam_op_tip_thread_on"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_thread_on"), "cam_op_thread_on", &mut side, &sides));
+    if side != usize::from(!form.internal) {
+        form.internal = side == 0;
+        form.thread_series = 0;
+    }
+    let series = thread_series(form.internal);
+    if !series.is_empty() {
+        let names: Vec<&str> = series.iter().map(|(_, n)| n.as_str()).collect();
+        form.thread_series = form.thread_series.min(series.len() - 1);
+        tip(ui, tr!("ui.cam_op_tip_thread_series"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_thread_series"), "cam_op_thread_series", &mut form.thread_series, &names)
+        });
+        if let Some((item, _)) = series.get(form.thread_series) {
+            let sizes = thread_sizes(*item, form.internal);
+            let mut labels: Vec<&str> = vec![tr!("ui.cam_op_thread_size_pick")];
+            labels.extend(sizes.iter().map(String::as_str));
+            let mut index = sizes.iter().position(|s| s == form.thread.trim()).map_or(0, |i| i + 1);
+            let before = index;
+            tip(ui, tr!("ui.cam_op_tip_thread_size"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_thread_size"), "cam_op_thread_size", &mut index, &labels)
+            });
+            if index != before
+                && let Some(size) = index.checked_sub(1).and_then(|i| sizes.get(i))
+            {
+                form.thread = size.clone();
+            }
+        }
+    }
+    tip(ui, tr!("ui.cam_op_tip_thread"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread"), &mut form.thread, tr!("ui.cam_op_thread_hint")));
+    match named_thread(&form.thread) {
+        Some(t) => {
+            let pitch = length_input::shown(doc, t.pitch);
+            tip(ui, tr!("ui.cam_op_tip_pitch"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_pitch"), &tr!("ui.cam_op_from_thread", value = &pitch)));
+            if !on_side(&t, form.internal) {
+                let why = if form.internal {
+                    tr!("ui.cam_op_thread_not_hole", thread = form.thread.trim())
+                } else {
+                    tr!("ui.cam_op_thread_not_shaft", thread = form.thread.trim())
+                };
+                ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);
+            }
+        }
+        None => {
+            if !form.thread.trim().is_empty() {
+                ui_kit::status_line(ui, &tr!("ui.cam_op_thread_unread", thread = form.thread.trim()), ui_kit::StatusTone::Warning);
+            }
+            tip(ui, tr!("ui.cam_op_tip_pitch"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_pitch"), &mut form.pitch));
+        }
+    }
+}
+
+/// The thread mill's rarely changed rows, in the More fold. Empty boxes are left to the thread or
+/// the hole; a named thread gives its own hand and starts.
+fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let named = named_thread(&form.thread);
+    let auto = tr!("ui.cam_op_auto_hint");
+    match &named {
+        Some(t) => {
+            let hand = if t.left_hand { tr!("ui.cam_op_hand_left") } else { tr!("ui.cam_op_hand_right") };
+            tip(ui, tr!("ui.cam_op_tip_hand"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_hand"), &tr!("ui.cam_op_from_thread", value = hand)));
+            let starts = t.starts.to_string();
+            tip(ui, tr!("ui.cam_op_tip_starts"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_starts"), &tr!("ui.cam_op_from_thread", value = &starts)));
+        }
+        None => {
+            let hands = [tr!("ui.cam_op_hand_right"), tr!("ui.cam_op_hand_left")];
+            tip(ui, tr!("ui.cam_op_tip_hand"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_hand"), "cam_op_hand", &mut form.hand, &hands));
+            tip(ui, tr!("ui.cam_op_tip_starts"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_starts"), &mut form.starts, ""));
+        }
+    }
+    let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional")];
+    tip(ui, tr!("ui.cam_op_tip_direction"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_direction", &mut form.direction, &directions)
+    });
+    tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""));
+    tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
+    tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, auto));
+    tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, auto));
+    tip(ui, tr!("ui.cam_op_tip_thread_depth"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_depth"), &mut form.thread_depth, auto));
+    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, auto));
+    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, auto));
+}
 
 /// The engraving's rows: what to cut, where, and how big and deep.
 fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
