@@ -301,6 +301,9 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if let Some(workholding) = crate::manufacture_workholding::workholding_param(doc, &f.workholding)? {
         p.insert("workholding".into(), workholding);
     }
+    if let Some(bodies) = crate::manufacture_workholding::design_param(&f.workholding) {
+        p.insert("fixture_bodies".into(), bodies);
+    }
     Ok(Value::Object(p))
 }
 
@@ -646,6 +649,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     crate::manufacture_workholding::show(app, ui, &mut f.workholding);
+    crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
     if crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some())
         && let Ok(st) = app.session.world_state()

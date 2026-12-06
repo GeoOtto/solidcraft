@@ -145,3 +145,35 @@ fn no_library_folder_means_no_fixtures_and_no_error() {
     refresh(&mut h.app, &mut f);
     assert!(f.uses.is_empty() && f.library.is_empty() && f.library_note.is_none());
 }
+
+#[test]
+fn fixtures_in_the_design_are_sent_as_fixture_bodies_and_never_stay_part_of_the_part() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app
+        .run("solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [100, 0, 0], "operation": "new_body", "body_name": "Clamp"}))
+        .unwrap();
+    let mut f = new_fields();
+    assert_eq!(design_param(&f), None, "a new setup with none sends none");
+    f.design = vec!["Clamp".into()];
+    let mut p = json!({"part_bodies": ["Part"]});
+    p["fixture_bodies"] = design_param(&f).unwrap();
+    h.app.run("cam.setup.create", p).unwrap();
+    let setup = &h.app.session.doc.manufacture.setups[0];
+    assert_eq!(setup.fixture_bodies, vec!["Clamp".to_string()]);
+    assert_eq!(setup.part_bodies, vec!["Part".to_string()]);
+    // Opened for an edit it shows them, and sends them only once they change.
+    let mut edit = edit_fields(&h.app.session.doc, &serde_json::to_value(setup).unwrap());
+    assert_eq!(edit.design, vec!["Clamp".to_string()]);
+    assert_eq!(design_param(&edit), None);
+    // Ticked as the part again, it is no longer a fixture; untick all and an empty list clears them.
+    let bodies = vec!["Part".to_string(), "Clamp".to_string()];
+    let mut part = vec!["Part".to_string(), "Clamp".to_string()];
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show_design(ui, &mut edit, &bodies, &mut part));
+    out.textures_delta.clear();
+    assert!(edit.design.is_empty());
+    assert_eq!(part, bodies, "the part's ticks are left alone");
+    assert_eq!(design_param(&edit), Some(json!([])));
+}
