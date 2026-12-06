@@ -387,6 +387,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Chamfer2d { .. } => "2D Chamfer",
         S::Drill { .. } => "Drill",
         S::ThreadMill { .. } => "Thread Mill",
+        S::Bore { .. } => "Bore",
+        S::Trace { .. } => "Trace",
         S::Adaptive3d { .. } => "Adaptive Clearing",
         S::Parallel3d { .. } => "Parallel",
         S::Scallop3d { .. } => "Scallop",
