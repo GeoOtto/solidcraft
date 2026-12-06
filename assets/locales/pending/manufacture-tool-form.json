@@ -42,9 +42,16 @@
     "ui.cam_tool_kind_other": "Other",
     "ui.cam_tools_window": "Tools",
     "ui.cam_tools_open": "Tools…",
-    "ui.cam_tool_new_help": "Type in a tool by hand: its size, lengths, speed and feeds"
+    "ui.cam_tool_new_help": "Type in a tool by hand: its size, lengths, speed and feeds",
+    "ui.cam_tool_tip_diameter": "Tip diameter (flat at the point)",
+    "ui.cam_tool_tip_diameter_too_big": "Tip diameter: must be 0 or more and less than the tool's diameter.",
+    "ui.cam_tool_centre_cutting": "Center cutting (can plunge into solid)",
+    "ui.cam_tool_centre_cutting_unknown": "Not known",
+    "ui.cam_tool_centre_cutting_yes": "Yes",
+    "ui.cam_tool_centre_cutting_no": "No"
   },
   "en-GB": {
-    "ui.cam_tool_kind_center_drill": "Centre drill"
+    "ui.cam_tool_kind_center_drill": "Centre drill",
+    "ui.cam_tool_centre_cutting": "Centre cutting (can plunge into solid)"
   }
 }

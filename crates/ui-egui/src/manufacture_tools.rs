@@ -85,6 +85,11 @@ fn pointed(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
 }
 
+/// Kinds whose point can have a flat, whose tip diameter the form asks for.
+fn flat_tipped(kind: ToolKind) -> bool {
+    matches!(kind, ToolKind::ChamferMill | ToolKind::CounterSink | ToolKind::SpotDrill)
+}
+
 /// Kinds that cut a thread, whose pitch the form asks for.
 fn threading(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Tap | ToolKind::ThreadMill)
@@ -110,6 +115,10 @@ pub struct ToolForm {
     pub overall_length: String,
     pub shank_diameter: String,
     pub thread_pitch: String,
+    /// The flat at the point (chamfer mills, countersinks, spot drills); blank is not known.
+    pub tip_diameter: String,
+    /// Whether the end cuts to the centre: 0 not known, 1 yes, 2 no.
+    pub centre_cutting: usize,
     pub coolant: usize,
     pub manual_tool_change: bool,
     pub spindle_rpm: String,
@@ -172,6 +181,12 @@ impl ToolForm {
             overall_length: len(&tool["overall_length"]),
             shank_diameter: len(&tool["shaft_diameter"]),
             thread_pitch: opt(&tool["thread_pitch"], &|p| length_input::shown(doc, p)),
+            tip_diameter: opt(&tool["tip_diameter"], &|d| length_input::shown(doc, d)),
+            centre_cutting: match tool["centre_cutting"].as_bool() {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
             coolant: coolant.and_then(|c| COOLANTS.iter().position(|x| *x == c)).unwrap_or(0),
             manual_tool_change: tool["manual_tool_change"] == true,
             spindle_rpm: opt(&preset["spindle_rpm"], &trim_number),
@@ -220,6 +235,10 @@ impl ToolForm {
             v => v,
         };
         let tip = if pointed(kind) { optional(&self.tip_angle, tr!("ui.cam_tool_tip_angle"), ValueKind::Angle)? } else { None };
+        let tip_flat = if flat_tipped(kind) { optional(&self.tip_diameter, tr!("ui.cam_tool_tip_diameter"), ValueKind::Length)? } else { None };
+        if tip_flat.is_some_and(|d| !(d >= 0.0 && d < diameter)) {
+            return Err(tr!("ui.cam_tool_tip_diameter_too_big").to_string());
+        }
         let pitch = if threading(kind) { optional(&self.thread_pitch, tr!("ui.cam_tool_thread_pitch"), ValueKind::Length)? } else { None };
         let coolant = serde_json::to_value(COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off)).map_err(|e| e.to_string())?;
         let kind_json = serde_json::to_value(kind).map_err(|e| e.to_string())?;
@@ -261,6 +280,17 @@ impl ToolForm {
         set("overall_length", json!(overall));
         set("shaft_diameter", json!(shank));
         set("flutes", json!(flutes));
+        if flat_tipped(kind) || !same_kind {
+            set("tip_diameter", tip_flat.map_or(Value::Null, |d| json!(d)));
+        }
+        set(
+            "centre_cutting",
+            match self.centre_cutting {
+                1 => json!(true),
+                2 => json!(false),
+                _ => Value::Null,
+            },
+        );
         if threading(kind) || !same_kind {
             set("thread_pitch", pitch.map_or(Value::Null, |p| json!(p)));
         }
@@ -506,6 +536,9 @@ pub fn show(
     if pointed(kind) {
         ui_kit::expr_row(ui, tr!("ui.cam_tool_tip_angle"), &mut f.tip_angle);
     }
+    if flat_tipped(kind) {
+        ui_kit::expr_row(ui, tr!("ui.cam_tool_tip_diameter"), &mut f.tip_diameter);
+    }
     if threading(kind) {
         ui_kit::expr_row(ui, tr!("ui.cam_tool_thread_pitch"), &mut f.thread_pitch);
     }
@@ -516,6 +549,8 @@ pub fn show(
     ui_kit::expr_row(ui, tr!("ui.cam_tool_shank_diameter"), &mut f.shank_diameter);
     let coolants: Vec<&str> = COOLANTS.iter().map(|c| coolant_label(*c)).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_tool_coolant", &mut f.coolant, &coolants);
+    let centre = [tr!("ui.cam_tool_centre_cutting_unknown"), tr!("ui.cam_tool_centre_cutting_yes"), tr!("ui.cam_tool_centre_cutting_no")];
+    ui_kit::choice_row(ui, tr!("ui.cam_tool_centre_cutting"), "cam_tool_centre_cutting", &mut f.centre_cutting, &centre);
     ui_kit::checkbox(ui, tr!("ui.cam_tool_manual_change"), &mut f.manual_tool_change);
     ui_kit::text(ui, tr!("ui.cam_tool_feeds_note"), ui_kit::Text::Note("cam_tool_feeds_note"));
     ui_kit::text_row(ui, tr!("ui.cam_op_spindle"), &mut f.spindle_rpm, "");

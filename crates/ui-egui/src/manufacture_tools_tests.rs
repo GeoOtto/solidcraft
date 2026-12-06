@@ -190,3 +190,31 @@ fn tool_kinds_get_icons_by_their_cutting_end() {
     assert_eq!(kind_icon(ToolKind::Tap), "thread");
     assert_ne!(kind_icon(ToolKind::FlatEndMill), kind_icon(ToolKind::ChamferMill));
 }
+
+#[test]
+fn a_chamfer_mills_tip_flat_and_centre_cutting_go_through_the_form() {
+    let doc = inch_doc();
+    let tool = json!({
+        "id": "ch", "number": 12, "length_offset": 12, "diameter_offset": 12,
+        "kind": "chamfer_mill", "description": "1/2 90 chamfer", "diameter": 12.7, "corner_radius": 0.0,
+        "tip_angle": std::f64::consts::FRAC_PI_2, "tip_diameter": 0.508, "centre_cutting": false,
+        "flute_length": 6.0, "shoulder_length": 6.0, "body_length": 30.0, "overall_length": 60.0,
+        "shaft_diameter": 12.7, "flutes": 4, "coolant": "flood"
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&doc, &tool);
+    assert_eq!(f.centre_cutting, 2);
+    let t = params(&f, &program);
+    assert!(close(&t["tip_diameter"], 0.508), "{t}");
+    assert_eq!(t["centre_cutting"], json!(false));
+    f.centre_cutting = 0;
+    assert_eq!(params(&f, &program)["centre_cutting"], Value::Null);
+    f.tip_diameter = "1".into();
+    assert!(f.command(&doc, &program).is_err(), "a 1 inch flat on a 1/2 inch tool");
+    // An end mill doesn't show the box, so the stored flat stays while the kind doesn't change.
+    let mut mill = tool.clone();
+    mill["kind"] = json!("flat_end_mill");
+    let program = json!({"tools": [mill.clone()]});
+    let f = ToolForm::edit(&doc, &mill);
+    assert!(close(&params(&f, &program)["tip_diameter"], 0.508));
+}
