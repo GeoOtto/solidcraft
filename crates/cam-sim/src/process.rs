@@ -1,0 +1,633 @@
+//! In-process stock: the stock as it stands before and after every operation of every setup,
+//! carried from one setup into the next (a flip, a 3+2 setup) through the design's frame.
+//!
+//! Each setup starts from its own [`Stock`]: a box or cylinder in its WCS, a body of the design
+//! (any [`Obstacle`], sampled into dexels), or [`Stock::FromSetup`], what an earlier setup left.
+//! A stock keeps the frame it was made in; a later setup's toolpaths are moved into that frame
+//! (toolpath frame → WCS → design → stock), so a flipped part is cut from below and a 3+2
+//! toolpath along its tilted axis, without resampling the stock.
+//!
+//! [`StockView`] reads a stock in any frame (a setup's WCS or a work plane): what a toolpath
+//! strategy needs to skip air and machine only what is left. Its sections are a superset of the
+//! model's material, so a strategy that trusts them never misses stock the model holds.
+
+use serde::{Deserialize, Serialize};
+use solidcraft_cam_model::{Setup, Stock, Tool, Toolpath, Wcs};
+use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
+
+use crate::SimError;
+use crate::obstacle::Obstacle;
+use crate::sim::{SimOptions, SimReport, simulate_eroded};
+use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
+
+/// A setup's WCS as a motion from WCS coordinates to the design's.
+///
+/// # Errors
+/// [`SimError::Option`] when its X and Z are not unit vectors square to each other.
+pub fn wcs_frame(wcs: &Wcs) -> Result<Rigid3, SimError> {
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let (o, x, z) = (v(wcs.origin), v(wcs.x_axis), v(wcs.z_axis));
+    Rigid3::frame(o, x, z.cross(x))
+        .ok_or_else(|| SimError::Option { name: "wcs", why: format!("its X {x:?} and Z {z:?} are not unit vectors square to each other") })
+}
+
+/// A toolpath's own frame (its work plane, else its setup's WCS) as a motion to the design's.
+///
+/// # Errors
+/// As [`wcs_frame`], or a work plane whose axes are not square.
+pub fn toolpath_frame(wcs: &Wcs, toolpath: &Toolpath) -> Result<Rigid3, SimError> {
+    let to_design = wcs_frame(wcs)?;
+    let Some((o, x, z)) = toolpath.work_plane else { return Ok(to_design) };
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let (o, x, z) = (v(o), v(x), v(z));
+    let plane = Rigid3::frame(o, x, z.cross(x))
+        .ok_or_else(|| SimError::Option { name: "work_plane", why: format!("its X {x:?} and Z {z:?} are not unit vectors square to each other") })?;
+    Ok(plane.then(&to_design))
+}
+
+/// A stock and the frame it was made in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InProcessStock {
+    /// The material, in the stock's own frame.
+    pub dexels: DexelStock,
+    /// The stock's frame as a motion to the design's.
+    pub frame: Rigid3,
+}
+
+impl InProcessStock {
+    /// A display mesh in the design's coordinates.
+    #[must_use]
+    pub fn mesh(&self) -> StockMesh {
+        self.dexels.mesh().moved(&self.frame)
+    }
+
+    /// The material's volume, mm³.
+    #[must_use]
+    pub fn volume(&self) -> f64 {
+        self.dexels.volume()
+    }
+
+    /// The stock read in another frame, given as a motion from it to the design's (a
+    /// [`toolpath_frame`] or a [`wcs_frame`]).
+    #[must_use]
+    pub fn view(&self, frame: &Rigid3) -> StockView<'_> {
+        StockView { stock: &self.dexels, to_stock: frame.then(&self.frame.inverse()) }
+    }
+}
+
+/// One operation's toolpath and tool, in the order the operations run.
+#[derive(Clone, Copy, Debug)]
+pub struct OperationRun<'a> {
+    pub toolpath: &'a Toolpath,
+    pub tool: &'a Tool,
+}
+
+/// One setup and its operations' toolpaths, in the order the setups run.
+#[derive(Clone, Debug)]
+pub struct SetupRun<'a> {
+    pub setup: &'a Setup,
+    pub operations: Vec<OperationRun<'a>>,
+}
+
+/// How [`run`] models the stock.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProcessOptions {
+    /// The dexel grid, mm; `None` picks one giving about [`AUTO_COLUMNS`] columns for each new
+    /// stock (never finer than 0.1 mm).
+    pub cell: Option<f64>,
+    /// How each operation is simulated.
+    pub sim: SimOptions,
+    /// Which copy of the stock is built.
+    #[serde(default)]
+    pub model: StockModel,
+}
+
+/// Which copy of the stock [`run`] builds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockModel {
+    /// A column loses what the tool covers at its centre line: the closest picture of the stock,
+    /// for display and the simulation's findings. A wall or fin thinner than a cell can be lost
+    /// between two column centres.
+    #[default]
+    Centre,
+    /// A column loses only what the tool covers across its whole cell: each cut is made with the
+    /// flutes shrunk all round by half the cell's diagonal ([`conservative_erosion`]). So no
+    /// material the tool left is ever taken out, and a [`StockView`] of it (with its sections
+    /// grown by a cell and a half) holds all of the real material: this is the copy for
+    /// decisions such as turning a feed into a rapid or staying down. It shows more stock than
+    /// is there (about a cell more on every cut face), and its findings are measured against
+    /// that larger stock, so they can list contacts the centre copy does not.
+    Conservative,
+}
+
+/// How far [`StockModel::Conservative`] shrinks the flutes: half a cell's 3D diagonal, √3·cell/2
+/// (more than the half diagonal of its square, cell/√2, which is what covering a whole cell's
+/// cross-section needs).
+#[must_use]
+pub fn conservative_erosion(cell: f64) -> f64 {
+    3.0_f64.sqrt() * cell / 2.0
+}
+
+/// The columns an automatic grid aims for.
+pub const AUTO_COLUMNS: f64 = 250_000.0;
+
+/// What one operation left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OperationStock {
+    /// The operation's id (its toolpath's `operation`).
+    pub operation: String,
+    /// The stock after it (as cut so far when the simulation failed).
+    pub after: InProcessStock,
+    /// The simulation's findings, or why it could not run.
+    pub report: Result<SimReport, String>,
+}
+
+/// One setup's stock: where it started and what each operation left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetupStock {
+    pub setup: String,
+    pub start: InProcessStock,
+    pub operations: Vec<OperationStock>,
+}
+
+impl SetupStock {
+    /// The stock at the end of the setup.
+    #[must_use]
+    pub fn end(&self) -> &InProcessStock {
+        self.operations.last().map_or(&self.start, |o| &o.after)
+    }
+}
+
+/// The in-process stock of a whole job.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProcessStock {
+    pub setups: Vec<SetupStock>,
+    /// False when the run was cancelled: the setups and operations listed are those finished.
+    pub complete: bool,
+}
+
+impl ProcessStock {
+    fn setup(&self, setup: &str) -> Option<&SetupStock> {
+        self.setups.iter().find(|s| s.setup == setup)
+    }
+
+    /// The stock before an operation runs (what the operation before it left, or its setup's
+    /// start).
+    #[must_use]
+    pub fn before(&self, setup: &str, operation: &str) -> Option<&InProcessStock> {
+        let s = self.setup(setup)?;
+        let k = s.operations.iter().position(|o| o.operation == operation)?;
+        Some(match k.checked_sub(1).and_then(|p| s.operations.get(p)) {
+            Some(prev) => &prev.after,
+            None => &s.start,
+        })
+    }
+
+    /// The stock after an operation.
+    #[must_use]
+    pub fn after(&self, setup: &str, operation: &str) -> Option<&InProcessStock> {
+        self.operation(setup, operation).map(|o| &o.after)
+    }
+
+    /// An operation's record (its stock after and its simulation report).
+    #[must_use]
+    pub fn operation(&self, setup: &str, operation: &str) -> Option<&OperationStock> {
+        self.setup(setup)?.operations.iter().find(|o| o.operation == operation)
+    }
+
+    /// The stock at a setup's start.
+    #[must_use]
+    pub fn start(&self, setup: &str) -> Option<&InProcessStock> {
+        self.setup(setup).map(|s| &s.start)
+    }
+
+    /// The stock at a setup's end.
+    #[must_use]
+    pub fn after_setup(&self, setup: &str) -> Option<&InProcessStock> {
+        self.setup(setup).map(SetupStock::end)
+    }
+}
+
+/// The grid for a new stock covering `w × h` mm.
+fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> {
+    match options.cell {
+        Some(c) => crate::positive("cell", c),
+        None => Ok((w.abs() * h.abs() / AUTO_COLUMNS).sqrt().max(0.1)),
+    }
+}
+
+/// A setup's starting stock.
+fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacle)], options: &ProcessOptions) -> Result<InProcessStock, SimError> {
+    let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
+    let frame = wcs_frame(&setup.wcs)?;
+    match &setup.stock {
+        // A dovetail tenon is left as material (the conservative side, `cam_model::Tenon`).
+        Stock::Box { min, max, .. } => {
+            let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
+            Ok(InProcessStock { dexels: DexelStock::boxed(*min, *max, cell).map_err(|e| named(e.to_string()))?, frame })
+        }
+        Stock::Cylinder { center, radius, z_min, z_max } => {
+            let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
+            let dexels = DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell).map_err(|e| named(e.to_string()))?;
+            Ok(InProcessStock { dexels, frame })
+        }
+        Stock::Body { body } => {
+            let solid =
+                bodies.iter().find(|(name, _)| name == body).map(|(_, s)| *s).ok_or_else(|| named(format!("no solid was given for body {body}")))?;
+            // The body's box in the WCS: its design box's corners brought in, plus a margin.
+            let (lo, hi) = solid.bounds();
+            let back = frame.inverse();
+            let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+            let mut max = -min;
+            for k in 0..8 {
+                let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+                let p = back.point(c);
+                min = min.min(p);
+                max = max.max(p);
+            }
+            let cell = auto_cell(options, max.x - min.x, max.y - min.y)?;
+            let m = Vec3::new(cell, cell, cell);
+            let (min, max) = (min - m, max + m);
+            let dexels =
+                DexelStock::from_solid(solid, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(|e| named(e.to_string()))?;
+            Ok(InProcessStock { dexels, frame })
+        }
+        Stock::FromSetup { setup: earlier } => done
+            .iter()
+            .find(|s| &s.setup == earlier)
+            .map(|s| s.end().clone())
+            .ok_or_else(|| named(format!("its stock comes from setup {earlier}, which does not run before it"))),
+    }
+}
+
+/// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the
+/// motion from its own frame to the stock's, so cycles and arcs keep their meaning.
+fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -> Result<Toolpath, SimError> {
+    let m = toolpath_frame(wcs, toolpath)?.then(&stock_frame.inverse());
+    let a = |v: Vec3| [v.x, v.y, v.z];
+    Ok(Toolpath { work_plane: Some((a(m.shift), a(m.x), a(m.z))), ..toolpath.clone() })
+}
+
+/// Simulates every setup in order and keeps the stock before and after each operation.
+/// `bodies` gives a solid (in the design's coordinates) for each body a [`Stock::Body`] names.
+/// `cancel` is asked before each operation; once it answers true the run stops and says so.
+///
+/// An operation whose simulation fails keeps the stock as cut so far and its error; the run goes
+/// on, so later operations are still shown.
+///
+/// # Errors
+/// [`SimError`] for a setup whose stock cannot be made (it names the setup) or whose WCS is not
+/// a frame.
+pub fn run(
+    setups: &[SetupRun<'_>],
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<ProcessStock, SimError> {
+    let mut done: Vec<SetupStock> = Vec::new();
+    for s in setups {
+        if cancel() {
+            return Ok(ProcessStock { setups: done, complete: false });
+        }
+        let start = start_stock(s.setup, &done, bodies, options)?;
+        let mut current = start.clone();
+        let mut ops = Vec::new();
+        for op in &s.operations {
+            if cancel() {
+                done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
+                return Ok(ProcessStock { setups: done, complete: false });
+            }
+            let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
+                .and_then(|tp| {
+                    let erode = match options.model {
+                        StockModel::Centre => 0.0,
+                        StockModel::Conservative => conservative_erosion(current.dexels.cell()),
+                    };
+                    simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
+                })
+                .map_err(|e| e.to_string());
+            ops.push(OperationStock { operation: op.toolpath.operation.clone(), after: current.clone(), report });
+        }
+        done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
+    }
+    Ok(ProcessStock { setups: done, complete: true })
+}
+
+/// A stock read in another frame.
+#[derive(Clone, Copy, Debug)]
+pub struct StockView<'a> {
+    stock: &'a DexelStock,
+    /// From the view's frame to the stock's.
+    to_stock: Rigid3,
+}
+
+/// The most cells one section may sample.
+pub const MAX_SECTION_CELLS: usize = MAX_COLUMNS;
+
+impl StockView<'_> {
+    /// Whether `p` (in the view's frame) is material of the model.
+    #[must_use]
+    pub fn contains(&self, p: Vec3) -> bool {
+        self.stock.contains(self.to_stock.point(p))
+    }
+
+    /// The model's material along `p + t·d` (in the view's frame): the `t` intervals, low to high.
+    #[must_use]
+    pub fn line(&self, p: Vec3, d: Vec3) -> Vec<(f64, f64)> {
+        self.stock.line(self.to_stock.point(p), self.to_stock.vector(d))
+    }
+
+    /// Each material box of the model (a column's cell times one interval), grown by one cell
+    /// on every side: what [`StockView::top`] and [`StockView::section_at`] cover.
+    fn grown_boxes(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+        let s = self.stock;
+        let (nx, ny) = s.dims();
+        let g = s.cell() * 1.5;
+        (0..ny).flat_map(move |j| (0..nx).map(move |i| (i, j))).flat_map(move |(i, j)| {
+            let (x, y) = s.center(i, j);
+            s.column(i, j).iter().map(move |&(a, b)| (Vec3::new(x - g, y - g, a - s.cell()), Vec3::new(x + g, y + g, b + s.cell())))
+        })
+    }
+
+    /// No material is higher than this along the view's Z (the model's material grown by a cell,
+    /// so stock the model's grid only just misses is under it too), or `None` when none is left.
+    #[must_use]
+    pub fn top(&self) -> Option<f64> {
+        let up = self.to_stock.inverse();
+        let mut top: Option<f64> = None;
+        for (lo, hi) in self.grown_boxes() {
+            // The highest corner of the box seen in the view.
+            for k in 0..8 {
+                let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+                let z = up.point(c).z;
+                top = Some(top.map_or(z, |t: f64| t.max(z)));
+            }
+        }
+        top
+    }
+
+    /// No material is higher than this along the view's Z through `(x, y)` of the view (the
+    /// model's material grown by a cell, as for [`StockView::top`]), or `None` when none is over
+    /// that point. Too high is the safe side: a retract over it clears the stock.
+    ///
+    /// # Errors
+    /// [`SimError::Option`] when the view's Z is not along the stock's (up or down, as in its own
+    /// setup or flipped): a tilted view reads [`StockView::section_at`] instead.
+    pub fn top_at(&self, x: f64, y: f64) -> Result<Option<f64>, SimError> {
+        let zs = self.to_stock.vector(Vec3::Z);
+        let up = if (zs - Vec3::Z).len() < 1e-9 {
+            true
+        } else if (zs + Vec3::Z).len() < 1e-9 {
+            false
+        } else {
+            return Err(SimError::Option { name: "view", why: "its Z is not along the stock's: read sections in a tilted view".into() });
+        };
+        let p = self.to_stock.point(Vec3::new(x, y, 0.0));
+        let s = self.stock;
+        let cell = s.cell();
+        let g = cell * 1.5;
+        let (nx, ny) = s.dims();
+        let (c0, d0) = s.center(0, 0);
+        let idx = |v: f64, o: f64, n: usize| -> (usize, usize) {
+            let lo = ((v - g - o) / cell).ceil().max(0.0) as usize;
+            let hi = (((v + g - o) / cell).floor().max(-1.0) + 1.0) as usize;
+            (lo, hi.min(n))
+        };
+        let (i0, i1) = idx(p.x, c0, nx);
+        let (j0, j1) = idx(p.y, d0, ny);
+        let mut best: Option<f64> = None;
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let col = s.column(i, j);
+                // Up the view is up the stock: the highest top; flipped: the lowest bottom.
+                let v = if up { col.last().map(|iv| iv.1 + cell - p.z) } else { col.first().map(|iv| p.z - (iv.0 - cell)) };
+                if let Some(v) = v {
+                    best = Some(best.map_or(v, |b: f64| b.max(v)));
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// The material at height `z` of the view, as regions in the view's XY: a superset of the
+    /// model's material (every point of the model's material at that height is inside, the
+    /// material grown by one cell of the model's grid; then each sample square of `tol` touching
+    /// it is taken whole), as lines along the view's X and Y. Empty when no material is at that
+    /// height.
+    ///
+    /// # Errors
+    /// [`SimError::Option`] for a `tol` or `z` that is not a finite number above zero, and
+    /// [`SimError::TooMuchWork`] when the section would sample more than [`MAX_SECTION_CELLS`]
+    /// squares: it is never made smaller than asked to fit.
+    pub fn section_at(&self, z: f64, tol: f64) -> Result<Vec<Region2>, SimError> {
+        let tol = crate::positive("tol", tol)?;
+        let z = crate::finite("z", z)?;
+        let up = self.to_stock.inverse();
+        // The grown boxes that reach height z, and their extent in the view's XY.
+        let mut lo = Vec2::new(f64::INFINITY, f64::INFINITY);
+        let mut hi = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut any = false;
+        for (blo, bhi) in self.grown_boxes() {
+            let (mut zl, mut zh) = (f64::INFINITY, f64::NEG_INFINITY);
+            let mut corners = [Vec3::ZERO; 8];
+            for (k, c) in corners.iter_mut().enumerate() {
+                *c = up.point(Vec3::new(
+                    if k & 1 == 0 { blo.x } else { bhi.x },
+                    if k & 2 == 0 { blo.y } else { bhi.y },
+                    if k & 4 == 0 { blo.z } else { bhi.z },
+                ));
+                zl = zl.min(c.z);
+                zh = zh.max(c.z);
+            }
+            if zl <= z && z <= zh {
+                any = true;
+                for c in corners {
+                    lo = Vec2::new(lo.x.min(c.x), lo.y.min(c.y));
+                    hi = Vec2::new(hi.x.max(c.x), hi.y.max(c.y));
+                }
+            }
+        }
+        if !any {
+            return Ok(Vec::new());
+        }
+        let (fx, fy) = (((hi.x - lo.x) / tol).ceil().max(1.0), ((hi.y - lo.y) / tol).ceil().max(1.0));
+        if !(fx * fy <= MAX_SECTION_CELLS as f64) {
+            return Err(SimError::TooMuchWork(format!(
+                "a section of {fx} × {fy} squares of {tol} mm is more than {MAX_SECTION_CELLS}: use a larger tolerance"
+            )));
+        }
+        let (nx, ny) = (fx as usize, fy as usize);
+        let mut marked = vec![false; nx * ny];
+        let s = self.stock;
+        let cell = s.cell();
+        let (cnx, cny) = s.dims();
+        for b in 0..ny {
+            for a in 0..nx {
+                let (u0, v0) = (lo.x + a as f64 * tol, lo.y + b as f64 * tol);
+                // The square's box in the stock's frame.
+                let mut qlo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                let mut qhi = -qlo;
+                for (du, dv) in [(0.0, 0.0), (tol, 0.0), (0.0, tol), (tol, tol)] {
+                    let p = self.to_stock.point(Vec3::new(u0 + du, v0 + dv, z));
+                    qlo = qlo.min(p);
+                    qhi = qhi.max(p);
+                }
+                // Columns whose grown box can overlap it: centres within 1.5 cells of it.
+                let g = cell * 1.5;
+                let (c0, _) = s.center(0, 0);
+                let (_, d0) = s.center(0, 0);
+                let ri = |v: f64, o: f64, n: usize, up: bool| -> usize {
+                    let f = (v - o) / cell;
+                    let f = if up { f.floor() } else { f.ceil() };
+                    (f.max(0.0) as usize).min(n.saturating_sub(1))
+                };
+                if qhi.x + g < c0 - 1e-9 || qhi.y + g < d0 - 1e-9 {
+                    continue;
+                }
+                let (i0, i1) = (ri(qlo.x - g, c0, cnx, false), ri(qhi.x + g, c0, cnx, true));
+                let (j0, j1) = (ri(qlo.y - g, d0, cny, false), ri(qhi.y + g, d0, cny, true));
+                let mut hit = false;
+                'cols: for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        let (x, y) = s.center(i, j);
+                        if x + g < qlo.x || x - g > qhi.x || y + g < qlo.y || y - g > qhi.y {
+                            continue;
+                        }
+                        for &(za, zb) in s.column(i, j) {
+                            if za - cell <= qhi.z && zb + cell >= qlo.z {
+                                hit = true;
+                                break 'cols;
+                            }
+                        }
+                    }
+                }
+                if hit && let Some(m) = marked.get_mut(b * nx + a) {
+                    *m = true;
+                }
+            }
+        }
+        Ok(regions_of(&marked, nx, ny, lo, tol))
+    }
+}
+
+/// The regions a grid of marked squares covers: the boundary between marked and unmarked
+/// squares traced into loops (marked on the left, so outer loops run counter-clockwise and holes
+/// clockwise), squares touching only at a corner kept apart.
+fn regions_of(marked: &[bool], nx: usize, ny: usize, origin: Vec2, size: f64) -> Vec<Region2> {
+    let at = |a: i64, b: i64| {
+        a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < ny && marked.get(b as usize * nx + a as usize).copied().unwrap_or(false)
+    };
+    // Directed boundary edges between grid vertices, keyed by their start.
+    let mut out: std::collections::HashMap<(i64, i64), Vec<(i64, i64)>> = std::collections::HashMap::new();
+    let mut count = 0usize;
+    for b in 0..ny as i64 {
+        for a in 0..nx as i64 {
+            if !at(a, b) {
+                continue;
+            }
+            let mut edge = |from: (i64, i64), to: (i64, i64)| {
+                out.entry(from).or_default().push(to);
+                count += 1;
+            };
+            if !at(a, b - 1) {
+                edge((a, b), (a + 1, b));
+            }
+            if !at(a + 1, b) {
+                edge((a + 1, b), (a + 1, b + 1));
+            }
+            if !at(a, b + 1) {
+                edge((a + 1, b + 1), (a, b + 1));
+            }
+            if !at(a - 1, b) {
+                edge((a, b + 1), (a, b));
+            }
+        }
+    }
+    // Trace loops, turning left where two edges leave one vertex.
+    let mut loops: Vec<Vec<(i64, i64)>> = Vec::new();
+    let mut starts: Vec<(i64, i64)> = out.keys().copied().collect();
+    starts.sort_unstable();
+    for s in starts {
+        while let Some(first) = out.get_mut(&s).and_then(Vec::pop) {
+            let mut pts = vec![s];
+            let mut prev = s;
+            let mut cur = first;
+            let mut guard = 0usize;
+            while cur != s && guard <= count {
+                guard += 1;
+                pts.push(cur);
+                let dir = (cur.0 - prev.0, cur.1 - prev.1);
+                let Some(nexts) = out.get_mut(&cur) else { break };
+                // Left of (dx, dy) is (−dy, dx); then straight; then right.
+                let pick = [(-dir.1, dir.0), dir, (dir.1, -dir.0)]
+                    .iter()
+                    .find_map(|d| nexts.iter().position(|n| (n.0 - cur.0, n.1 - cur.1) == *d))
+                    .unwrap_or(0);
+                if pick >= nexts.len() {
+                    break;
+                }
+                let next = nexts.swap_remove(pick);
+                prev = cur;
+                cur = next;
+            }
+            loops.push(pts);
+        }
+    }
+    // Drop the corners where a loop runs straight on.
+    let simplify = |pts: &[(i64, i64)]| -> Vec<(i64, i64)> {
+        let n = pts.len();
+        (0..n)
+            .filter_map(|k| {
+                let p = *pts.get((k + n - 1) % n)?;
+                let c = *pts.get(k)?;
+                let q = *pts.get((k + 1) % n)?;
+                let cross = (c.0 - p.0) * (q.1 - c.1) - (c.1 - p.1) * (q.0 - c.0);
+                (cross != 0).then_some(c)
+            })
+            .collect()
+    };
+    let point = |v: (i64, i64)| Vec2::new(origin.x + v.0 as f64 * size, origin.y + v.1 as f64 * size);
+    let area = |pts: &[(i64, i64)]| -> f64 {
+        let n = pts.len();
+        (0..n).filter_map(|k| Some((*pts.get(k)?, *pts.get((k + 1) % n)?))).map(|(a, b)| (a.0 * b.1 - b.0 * a.1) as f64).sum::<f64>() / 2.0
+    };
+    let to_loop = |pts: &[(i64, i64)]| Loop2 {
+        segs: (0..pts.len()).filter_map(|k| Some(Seg2::Line { a: point(*pts.get(k)?), b: point(*pts.get((k + 1) % pts.len())?) })).collect(),
+    };
+    // Whether a point is inside a loop (crossings of a ray along +X).
+    let inside = |pts: &[(i64, i64)], x: f64, y: f64| -> bool {
+        let n = pts.len();
+        let mut c = false;
+        for k in 0..n {
+            let (Some(a), Some(b)) = (pts.get(k), pts.get((k + 1) % n)) else { continue };
+            let (ax, ay, bx, by) = (a.0 as f64, a.1 as f64, b.0 as f64, b.1 as f64);
+            if (ay > y) != (by > y) && x < ax + (y - ay) / (by - ay) * (bx - ax) {
+                c = !c;
+            }
+        }
+        c
+    };
+    let loops: Vec<Vec<(i64, i64)>> = loops.iter().map(|l| simplify(l)).filter(|l| l.len() >= 4).collect();
+    let mut outers: Vec<(Vec<(i64, i64)>, f64, Vec<Loop2>)> = Vec::new();
+    let mut holes: Vec<Vec<(i64, i64)>> = Vec::new();
+    for l in loops {
+        let a = area(&l);
+        if a > 0.0 {
+            outers.push((l, a, Vec::new()));
+        } else {
+            holes.push(l);
+        }
+    }
+    for h in holes {
+        // A square centre just left of the hole's first edge is marked, and in the hole's outer.
+        let (Some(a), Some(b)) = (h.first(), h.get(1)) else { continue };
+        let d = ((b.0 - a.0).signum(), (b.1 - a.1).signum());
+        let (x, y) = (a.0 as f64 + d.0 as f64 * 0.5 - d.1 as f64 * 0.5, a.1 as f64 + d.1 as f64 * 0.5 + d.0 as f64 * 0.5);
+        let best = outers.iter_mut().filter(|(o, _, _)| inside(o, x, y)).min_by(|p, q| p.1.total_cmp(&q.1));
+        if let Some((_, _, hs)) = best {
+            hs.push(to_loop(&h));
+        }
+    }
+    outers.into_iter().map(|(o, _, holes)| Region2 { outer: to_loop(&o), holes }).collect()
+}
