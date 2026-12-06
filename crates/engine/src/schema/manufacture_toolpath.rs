@@ -16,6 +16,10 @@ pub struct GenerateParams {
     /// A setup's id: every operation in it that is not suppressed, in program order.
     #[serde(default)]
     pub setup: Option<String>,
+    /// With `operation`: also the later rest roughing that starts from what it leaves (it is out
+    /// of date once the operation changes). Their failures are listed, not refused.
+    #[serde(default)]
+    pub dependents: bool,
 }
 
 /// Read one operation's generated toolpath.

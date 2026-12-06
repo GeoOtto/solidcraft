@@ -186,6 +186,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 mod manufacture_engrave_view;
+mod manufacture_generate;
 pub mod manufacture_operation_form;
 mod manufacture_toolpath_view;
 pub mod manufacture_window;

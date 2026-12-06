@@ -19,11 +19,13 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
 use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, ProcessStock, SetupRun, StockModel};
+use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
@@ -48,7 +50,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
-        .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
+        .params("operation?: id; setup?: id (every operation not suppressed); exactly one; dependents?: bool (false; with operation, also the rest roughing after it) → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup, or dependents)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
         .contract(&TOOLPATH)
         .output(output_schema_for::<ToolpathResult>)
@@ -544,6 +546,7 @@ fn stock_before(
     chain: &[usize],
     si: usize,
     oi: usize,
+    stop: Stop<'_>,
 ) -> std::result::Result<(ProcessStock, Vec<(String, String)>), String> {
     let mfg = &s.doc.manufacture;
     let mut skipped = Vec::new();
@@ -559,8 +562,9 @@ fn stock_before(
                 skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
                 continue;
             };
-            match toolpath_of(s, st, &o.id) {
+            match toolpath_with(s, st, &o.id, only_flag(stop)) {
                 Ok((t, _, _)) => runs.push((t, tool)),
+                Err(_) if stopped(stop) => return Err(STOPPED.into()),
                 Err(e) => skipped.push((o.name.clone(), e)),
             }
         }
@@ -584,8 +588,11 @@ fn stock_before(
         })
         .collect();
     let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
-    let stock = solidcraft_cam_sim::process::run(&setups, &bodies, &options, &|| false).map_err(|e| e.to_string())?;
-    Ok((stock, skipped))
+    let stock = solidcraft_cam_sim::process::run(&setups, &bodies, &options, &|| stopped(stop));
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
+    Ok((stock.map_err(|e| e.to_string())?, skipped))
 }
 
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
@@ -638,11 +645,37 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
         .find_map(|e| current(s, Some(st), e).then(|| (e.toolpath.clone(), e.stats.clone())))
 }
 
+/// What a stopped generate answers (never kept: a failure is never cached).
+const STOPPED: &str = "stopped";
+
+/// The share of a rest operation's progress bar spent on the stock its earlier operations leave.
+const STOCK_SHARE: f64 = 0.3;
+
+/// Whether `stop` asks the work to stop.
+fn stopped(stop: Stop<'_>) -> bool {
+    stop.flag().is_some_and(|f| f.load(Ordering::Relaxed))
+}
+
+/// `stop`'s flag alone, without its progress (for work that is one piece of a larger bar).
+fn only_flag(stop: Stop<'_>) -> Stop<'_> {
+    stop.flag().map_or(Stop::NEVER, Stop::on)
+}
+
 /// The toolpath of operation `op_id`, made now or taken from the session's toolpaths when nothing
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    toolpath_with(s, st, op_id, Stop::NEVER)
+}
+
+/// [`toolpath_of`], stopping when `stop`'s flag is set ([`STOPPED`]) and telling it how far it
+/// has got.
+fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
+        stop.report(1.0);
         return Ok((t, stats, true));
+    }
+    if stopped(stop) {
+        return Err(STOPPED.into());
     }
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
@@ -658,9 +691,17 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     // simulation's conservative stock (never less than is there).
     let chain = rest_chain(mfg, si, oi);
     let before = match &chain {
-        Some(chain) => Some(stock_before(s, st, chain, si, oi)?),
+        Some(chain) => {
+            stop.report(0.0);
+            let made = stock_before(s, st, chain, si, oi, stop)?;
+            stop.report(STOCK_SHARE);
+            Some(made)
+        }
         None => None,
     };
+    let from = if chain.is_some() { STOCK_SHARE } else { 0.0 };
+    let share = |f: f64| stop.report(from + (1.0 - from) * f);
+    let inner = only_flag(stop).with_progress(&share);
     let work_plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
@@ -673,7 +714,7 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     // The 3D strategies have their own entry (`manufacture_surface`), which answers `None` for
     // every other strategy.
     let (mut toolpath, mut used) =
-        match super::manufacture_surface::generate_3d(st, setup, op, tool, left.as_ref().map(|l| l as &dyn Remaining), None)? {
+        match super::manufacture_surface::generate_3d(st, &mfg.setups, setup, op, tool, left.as_ref().map(|l| l as &dyn Remaining), inner)? {
             Some(made) => made,
             None => {
                 let (geometry, used) = geometry(st, setup, &frame, strategy)?;
@@ -685,6 +726,7 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
                 (toolpath, used)
             }
         };
+    stop.report(1.0);
     let first = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
     toolpath.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));
     // A rest toolpath also depends on the bodies the setups before it cut and start from.
@@ -841,31 +883,140 @@ pub fn wcs_ray_on_plane(s: &Session, setup: &str, origin: Vec3, direction: Vec3,
 // ---------------------------------------------------------------------------------------------
 // Commands
 
+/// The later operations that start from what operation `op_id` leaves, so are out of date once it
+/// changes: rest roughing after it in its setup, or in a later setup whose stock comes (through
+/// others) from its setup. Not suppressed, in program order.
+pub fn dependent_operations(s: &Session, op_id: &str) -> Vec<String> {
+    let mfg = &s.doc.manufacture;
+    let Some((si, oi)) = mfg.find_operation(op_id) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (sj, su) in mfg.setups.iter().enumerate() {
+        for (oj, o) in su.operations.iter().enumerate() {
+            if o.suppressed || (sj, oj) <= (si, oi) {
+                continue;
+            }
+            if rest_chain(mfg, sj, oj).is_some_and(|chain| chain.contains(&si)) {
+                out.push(o.id.clone());
+            }
+        }
+    }
+    out
+}
+
+/// What one generate made, and the operations a stop left unmade.
+struct Made {
+    generated: Vec<Generated>,
+    failed: Vec<GenerateFailure>,
+    stopped: Vec<String>,
+}
+
+/// Makes each of `ops` in turn (taking those still current from the session's toolpaths),
+/// stopping when `flag` is set, and telling `progress` which one it is on (its index in `ops`)
+/// and how far that one has got (0 to 1).
+fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBool>, progress: &dyn Fn(usize, f64)) -> Made {
+    let mut made = Made { generated: Vec::new(), failed: Vec::new(), stopped: Vec::new() };
+    for (i, op) in ops.iter().enumerate() {
+        let report = |f: f64| progress(i, f);
+        let stop = flag.map_or(Stop::NEVER, Stop::on).with_progress(&report);
+        if stopped(stop) {
+            made.stopped.push(op.clone());
+            continue;
+        }
+        match toolpath_with(s, st, op, stop) {
+            Ok((t, stats, reused)) => made.generated.push(Generated { operation: op.clone(), reused, stats, findings: t.findings.clone() }),
+            Err(_) if stopped(stop) => made.stopped.push(op.clone()),
+            Err(error) => made.failed.push(GenerateFailure { operation: op.clone(), error }),
+        }
+    }
+    made
+}
+
+/// The operations a generate asks for: one (and, with `dependents`, the rest roughing that
+/// starts from it), or every operation of a setup that is not suppressed.
+fn operations_asked(s: &Session, r: &GenerateParams) -> Result<Vec<String>> {
+    const CMD: &str = "cam.operation.generate";
+    match (&r.operation, &r.setup) {
+        (Some(op), None) => {
+            if s.doc.manufacture.find_operation(op).is_none() {
+                return Err(bad(CMD, format!("no operation {op:?}")));
+            }
+            let mut ops = vec![op.clone()];
+            if r.dependents {
+                ops.extend(dependent_operations(s, op));
+            }
+            Ok(ops)
+        }
+        (None, Some(setup)) => {
+            let su = s.doc.manufacture.setup(setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
+            Ok(su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone()).collect())
+        }
+        _ => Err(bad(CMD, "give exactly one of `operation` and `setup`")),
+    }
+}
+
+/// The command's answer from what was made: a single operation that failed fails it (its
+/// dependents' failures are listed).
+fn answer(s: &Session, r: &GenerateParams, made: Made) -> Result<Value> {
+    const CMD: &str = "cam.operation.generate";
+    if let Some(op) = &r.operation
+        && let Some(f) = made.failed.iter().find(|f| f.operation == *op)
+    {
+        let name = s.doc.manufacture.find_operation(op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()).unwrap_or_default();
+        return Err(bad(CMD, format!("operation {name:?}: {}", f.error)));
+    }
+    Ok(json!({ "generated": made.generated, "failed": made.failed }))
+}
+
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.generate";
     let r: GenerateParams = crate::schema::read(CMD, p)?;
+    let ops = operations_asked(s, &r)?;
     let st = s.world_state()?;
-    match (r.operation, r.setup) {
-        (Some(op), None) => {
-            let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
-            let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
-            let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(json!({ "generated": [Generated { operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }))
-        }
-        (None, Some(setup)) => {
-            let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
-            let ops: Vec<String> = su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone()).collect();
-            let mut generated = Vec::new();
-            let mut failed = Vec::new();
-            for op in ops {
-                match toolpath_of(s, &st, &op) {
-                    Ok((t, stats, reused)) => generated.push(Generated { operation: op, reused, stats, findings: t.findings.clone() }),
-                    Err(error) => failed.push(GenerateFailure { operation: op, error }),
-                }
-            }
-            Ok(json!({ "generated": generated, "failed": failed }))
-        }
-        _ => Err(bad(CMD, "give exactly one of `operation` and `setup`")),
+    let made = make_all(s, &st, &ops, None, &|_, _| {});
+    answer(s, &r, made)
+}
+
+/// `cam.operation.generate` made off the window's thread, from a copy of the session: the
+/// toolpaths it makes join the session's own (the copy shares its design and revision), so the
+/// window shows them once [`GenerateJob::run`] returns.
+pub struct GenerateJob {
+    session: Session,
+    state: Arc<ModelState>,
+    params: GenerateParams,
+    operations: Vec<String>,
+}
+
+/// What a [`GenerateJob`] made.
+pub struct GenerateDone {
+    /// The command's answer (or its refusal), as `cam.operation.generate` gives it.
+    pub answer: Result<Value>,
+    /// The operations a stop left unmade (none failed: they are simply not made yet).
+    pub stopped: Vec<String>,
+}
+
+/// Starts `cam.operation.generate` with `params` for a worker thread: refused at once, like the
+/// command, when it asks for no operation.
+pub fn begin_generate(s: &Session, params: &Value) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let r: GenerateParams = crate::schema::read(CMD, params)?;
+    let operations = operations_asked(s, &r)?;
+    let state = s.world_state()?;
+    Ok(GenerateJob { session: s.scratch(), state, params: r, operations })
+}
+
+impl GenerateJob {
+    /// The operations it makes, in the order it makes them.
+    pub fn operations(&self) -> &[String] {
+        &self.operations
+    }
+
+    /// Makes them, on any thread; stops (between pieces of work) once `stop` is set, and tells
+    /// `progress` which operation it is on (index in [`Self::operations`]) and how far that one
+    /// has got (0 to 1).
+    pub fn run(self, stop: &AtomicBool, progress: &dyn Fn(usize, f64)) -> GenerateDone {
+        let made = make_all(&self.session, &self.state, &self.operations, Some(stop), progress);
+        let stopped = made.stopped.clone();
+        GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
     }
 }
 

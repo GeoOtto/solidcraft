@@ -49,6 +49,10 @@ pub struct ManufactureWindow {
     pub error: Option<String>,
     /// Toolpaths drawn coloured by feed (off until ticked).
     pub feed_colours: bool,
+    /// A Generate being made off the window's thread, with its progress and Stop.
+    pub(crate) generating: Option<crate::manufacture_generate::Generating>,
+    /// How many operations the last Generate's Stop left unmade.
+    stopped: usize,
 }
 
 impl ManufactureWindow {
@@ -63,7 +67,15 @@ pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {
         return;
     }
-    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false });
+    app.manufacture = Some(ManufactureWindow {
+        document: app.session.document_id.clone(),
+        pick: None,
+        form: None,
+        error: None,
+        feed_colours: false,
+        generating: None,
+        stopped: 0,
+    });
 }
 
 /// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
@@ -206,6 +218,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         app.manufacture = Some(w);
         return;
     }
+    if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
+        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        w.stopped = stopped.len();
+        w.error = result.err();
+    }
     let program = program(app);
     // A pick the program no longer has (undone, deleted) is dropped.
     let known =
@@ -234,11 +251,27 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 None => program_view(app, ui, &program, &mut w, &mut run, &mut import),
             }
         });
-    if let Some((id, params)) = run {
-        let result = app.run(id, params.clone());
-        if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
-            crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+    // Generate is made off the window's thread (where a thread can start): its answer is taken up
+    // by `tick` above once made.
+    let result = match run {
+        Some((id, params)) if id == crate::manufacture_toolpath_view::GENERATE_COMMAND => {
+            w.stopped = 0;
+            match crate::manufacture_generate::start(app, ctx, params.clone()) {
+                crate::manufacture_generate::Started::Working(job) => {
+                    w.generating = Some(job);
+                    w.error = None;
+                    None
+                }
+                crate::manufacture_generate::Started::Done(result) => {
+                    crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+                    Some(result)
+                }
+            }
         }
+        Some((id, params)) => Some(app.run(id, params)),
+        None => None,
+    };
+    if let Some(result) = result {
         match result {
             Ok(v) => {
                 w.error = None;
@@ -306,7 +339,16 @@ fn program_view(
                 if tree_row(ui, &oid, &operation_line(program, op), picked, op["suppressed"] == true, indent) {
                     w.pick = Some(Pick::Operation(oid.clone()));
                 }
-                if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
+                if let Some(state) = w.generating.as_ref().and_then(|job| job.row(&oid)) {
+                    let line = match state {
+                        Some(done) => tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string(),
+                        None => tr!("ui.cam.generate_waiting").to_string(),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.add_space(indent * 2.0);
+                        ui_kit::text(ui, &line, ui_kit::Text::Note(&format!("cam_generating_{oid}")));
+                    });
+                } else if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                     ui.horizontal(|ui| {
                         ui.add_space(indent * 2.0);
                         if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
@@ -397,14 +439,23 @@ fn program_view(
             None => {}
         }
         // Generate the picked operation, or every operation of the picked (or last) setup.
+        // An operation brings the rest roughing after it, which starts from what it leaves.
         let generate = match &w.pick {
-            Some(Pick::Operation(id)) => Some(json!({ "operation": id })),
+            Some(Pick::Operation(id)) => Some(json!({ "operation": id, "dependents": true })),
             _ => target.as_ref().map(|setup| json!({ "setup": setup })),
         };
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.generate"), "play", generate.is_some(), false).clicked()
+        let idle = w.generating.is_none();
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.generate"), "play", generate.is_some() && idle, false).clicked()
             && let Some(params) = generate
         {
             *run = Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params));
+        }
+        if let Some(job) = &w.generating {
+            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
+            crate::scenario::publish_target("cam:generate-stop", stop.rect);
+            if stop.clicked() {
+                job.stop();
+            }
         }
         let shown = crate::manufacture_toolpath_view::shown(ui.ctx());
         let label = if shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
@@ -413,6 +464,21 @@ fn program_view(
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
     });
+    if let Some(job) = &w.generating {
+        if let Some((op, at, count, done)) = job.now() {
+            let name = operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
+            let line = tr!(
+                "ui.cam.generating",
+                operation = &name,
+                at = &at.to_string(),
+                count = &count.to_string(),
+                percent = &crate::manufacture_generate::percent(done)
+            );
+            ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
+        }
+    } else if w.stopped > 0 {
+        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    }
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), true, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));
