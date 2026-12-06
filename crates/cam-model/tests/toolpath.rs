@@ -35,3 +35,11 @@ fn a_finding_of_a_kind_this_build_does_not_know_is_kept() {
     let t: Toolpath = serde_json::from_str(json).unwrap();
     assert_eq!(t.findings, vec![Finding { at: [4.0, 5.0, 6.0], kind: FindingKind::Other }]);
 }
+
+#[test]
+fn air_through_the_tool_is_saved_as_air_through_tool() {
+    assert_eq!(serde_json::to_string(&Coolant::AirThroughTool).unwrap(), r#""air_through_tool""#);
+    assert_eq!(serde_json::from_str::<Coolant>(r#""air_through_tool""#).unwrap(), Coolant::AirThroughTool);
+    // The older choices keep their names.
+    assert_eq!(serde_json::from_str::<Coolant>(r#""air""#).unwrap(), Coolant::Air);
+}

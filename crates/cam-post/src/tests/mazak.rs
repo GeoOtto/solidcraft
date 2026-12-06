@@ -308,6 +308,10 @@ fn what_is_not_confirmed_on_the_mazak_is_refused_with_its_reason() {
     let mut air = contour();
     air.coolant = Coolant::Air;
     assert!(refused(&mill(), 54, &[air], PostOptions::default()).contains("coolant"));
+    let mut blast = contour();
+    blast.coolant = Coolant::AirThroughTool;
+    let why = refused(&mill(), 54, &[blast], PostOptions::default());
+    assert!(why.contains("air through the tool") && why.contains("M132"), "{why}");
     let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
     assert!(refused(&mill(), 54, &[contour()], smooth).contains("G187"));
     let park = PostOptions { park_table_forward: true, ..PostOptions::default() };

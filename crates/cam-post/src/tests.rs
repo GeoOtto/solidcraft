@@ -443,6 +443,10 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
     let mut mist = path("Mist", "em", 5000.0, ok());
     mist.coolant = Coolant::Mist;
     assert!(err(&vf2(), mist, None).contains("no mist"));
+    // Air through the tool waits for Haas's own text for its codes (proshop-project #28).
+    let mut tab = path("Blast", "em", 5000.0, ok());
+    tab.coolant = Coolant::AirThroughTool;
+    assert!(err(&vf2(), tab, None).contains("air through the tool is not confirmed"));
     assert!(err(&vf2(), path("Fast", "em", 15000.0, ok()), None).contains("above the machine's 12000"));
     assert!(err(&vf2(), path("Missing", "nope", 5000.0, ok()), None).contains("not in the document's tools"));
     assert!(err(&vf2(), path("Plunge", "em", 5000.0, vec![line(p(0.0, 0.0, 0.0), 10.0)]), None).contains("start with a rapid"));

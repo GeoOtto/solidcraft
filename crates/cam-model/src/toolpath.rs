@@ -142,4 +142,7 @@ pub enum Coolant {
     Mist,
     ThroughTool,
     Air,
+    /// Air blown through the spindle and out of the tool (Haas Through-Tool Air Blast). Saved as
+    /// `air_through_tool`.
+    AirThroughTool,
 }
