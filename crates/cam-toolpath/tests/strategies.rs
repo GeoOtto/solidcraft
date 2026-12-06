@@ -1710,15 +1710,22 @@ fn descents_rapid_to_the_feed_height_then_feed() {
         p.feed_height = feed_height;
         generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p }), &tool(), &geo)
     };
-    // (lowest rapid end, longest straight-down feed move).
+    // (lowest rapid end, longest run of straight-down feed moves).
     let measure = |moves: &[Move]| {
         let mut at = [f64::NAN; 3];
-        let (mut low, mut plunge) = (f64::INFINITY, 0.0f64);
+        let (mut low, mut plunge, mut run) = (f64::INFINITY, 0.0f64, 0.0f64);
         for m in moves {
             match m.kind {
-                MoveKind::Rapid => low = low.min(m.to[2]),
-                MoveKind::Linear if m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] => plunge = plunge.max(at[2] - m.to[2]),
-                _ => {}
+                MoveKind::Rapid => {
+                    low = low.min(m.to[2]);
+                    run = 0.0;
+                }
+                MoveKind::Linear if m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] => {
+                    run += at[2] - m.to[2];
+                    plunge = plunge.max(run);
+                }
+                MoveKind::Section { .. } => {}
+                _ => run = 0.0,
             }
             if !matches!(m.kind, MoveKind::Section { .. }) {
                 at = m.to;
