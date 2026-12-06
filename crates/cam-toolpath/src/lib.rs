@@ -296,6 +296,7 @@ pub fn generate_until<K: Regions>(
         work_plane,
         moves,
         findings,
+        control_profile: None,
     })
 }
 

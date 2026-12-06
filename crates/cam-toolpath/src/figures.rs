@@ -117,7 +117,7 @@ pub fn figures(t: &Toolpath) -> Figures {
     for m in followed(&t.moves) {
         let time = |l: f64| if m.feed.is_finite() && m.feed > 0.0 { l / m.feed * 60.0 } else { 0.0 };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => continue,
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } => continue,
             MoveKind::Rapid => {
                 if let Some(p) = at {
                     f.rapid_length += len(sub(m.to, p));
@@ -206,7 +206,7 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
     let mut at: Option<P> = None;
     for m in followed(&t.moves) {
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => continue,
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } => continue,
             MoveKind::Rapid | MoveKind::Linear => {
                 if let Some(p) = at {
                     push(&mut out, matches!(m.kind, MoveKind::Rapid), m.feed, vec![p, m.to]);

@@ -123,6 +123,13 @@ pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Re
 /// [`spans`] in the toolpath's own frame (its work plane for a 3+2 toolpath).
 fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<Vec<Span>, SimError> {
     let chord_tol = crate::positive("chord_tol", chord_tol)?;
+    // `moves` is always the tool-centre path, a Control toolpath's too (its posted profile rides
+    // in `control_profile`, which only the post reads); markers must still sit where the post
+    // would accept them, so a hand-edited toolpath is refused here as well.
+    solidcraft_cam_model::compensation_spans(&toolpath.moves).map_err(|why| SimError::Move { index: 0, why })?;
+    if let Some(profile) = &toolpath.control_profile {
+        solidcraft_cam_model::check_control_profile(&toolpath.moves, profile).map_err(|why| SimError::Move { index: 0, why })?;
+    }
     let mut out: Vec<Span> = Vec::new();
     let mut at: Option<(Vec3, Vec3)> = match start {
         Some(s) => Some((point(0, s)?, Vec3::Z)),
@@ -138,7 +145,7 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
         Ok(())
     };
     for (index, m) in toolpath.moves.iter().enumerate() {
-        if matches!(m.kind, MoveKind::Section { .. }) {
+        if m.kind.is_marker() {
             continue;
         }
         // Engraved text runs as its strokes (cam-model: rapids and lines only, in this move's
@@ -177,7 +184,7 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
             feed: if rapid { 0.0 } else { feed },
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } => {}
             MoveKind::Rapid => push(&mut out, span(from, to, axis_from, axis, true))?,
             MoveKind::Linear => push(&mut out, span(from, to, axis_from, axis, false))?,
             MoveKind::Arc { center, normal, ccw } => {

@@ -225,7 +225,9 @@ pub(crate) fn split_moves(moves: &[Move]) -> Split {
                 }
                 pos = mv.to;
             }
-            MoveKind::Section { .. } => match open.as_mut() {
+            // A compensation marker rides like a section (no edit applies to a compensated
+            // toolpath anyway).
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } => match open.as_mut() {
                 Some(p) => p.items.push(Item::Section(mv.clone())),
                 // A section between passes rides with the next pass's link.
                 None if seen_cut => link.push(mv.clone()),

@@ -57,7 +57,7 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
         t.rapid_s += d.iter().fold(0.0_f64, |m, v| m.max(v.abs())) / rapid_rate * 60.0;
     };
     for (index, m) in toolpath.moves.iter().enumerate() {
-        if matches!(m.kind, MoveKind::Section { .. }) {
+        if m.kind.is_marker() {
             continue;
         }
         if !m.to.iter().all(|v| v.is_finite()) {
@@ -100,7 +100,7 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
             }
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } => {}
             MoveKind::Rapid => rapid(&mut t, from, m.to),
             MoveKind::Linear => {
                 let l = len(sub(m.to, from));

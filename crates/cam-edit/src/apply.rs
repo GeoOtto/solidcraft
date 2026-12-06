@@ -58,6 +58,9 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
         return Edited { toolpath: t.clone(), added: Vec::new(), applied: Vec::new() };
     }
     let mut s = split(t);
+    // A compensated toolpath is not edited yet: an edit could split a compensation span or turn
+    // its straight lead-in, and a Control profile would no longer match its centre path.
+    let compensated = t.control_profile.is_some() || t.moves.iter().any(|m| matches!(m.kind, MoveKind::Compensation { .. }));
     let mut findings = Vec::new();
     let mut applied = Vec::new();
     let sane = [ctx.retract, ctx.clearance, ctx.top, ctx.stepdown, ctx.plunge_feed, ctx.ramp_feed].iter().all(|v| v.is_finite())
@@ -74,7 +77,7 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
             skip(*why, at, &mut findings);
             continue;
         }
-        if s.tilted || !sane {
+        if s.tilted || !sane || compensated {
             skip(SkipReason::NotEditableHere, at, &mut findings);
             continue;
         }
@@ -115,6 +118,11 @@ fn key(m: &Move) -> Vec<u64> {
         MoveKind::Cycle { .. } => k.push(4),
         MoveKind::TextEngrave { .. } => k.push(5),
         MoveKind::Section { .. } => k.push(6),
+        MoveKind::Compensation { side } => k.push(match side {
+            None => 7,
+            Some(solidcraft_cam_model::CompSide::Left) => 8,
+            Some(solidcraft_cam_model::CompSide::Right) => 9,
+        }),
     }
     k
 }
