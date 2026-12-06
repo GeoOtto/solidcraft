@@ -150,6 +150,8 @@ fn mouse(app: &mut SolveApp, ui: &mut egui::Ui, t: &Tokens) {
         crate::scenario::publish_target("prefs:upright_orbit_unrolls", unrolls.rect);
         let mark = setting::mark_orbit_point(app, ui).backing_on_hover_text(tr!("nav.mark_orbit_point.help"));
         crate::scenario::publish_target("prefs:mark_orbit_point", mark.rect);
+        let crosshair = setting::crosshair_cursor(app, ui);
+        crate::scenario::publish_target("prefs:crosshair_cursor", crosshair.rect);
         setting::radial_context_menu(app, ui).backing_on_hover_text(tr!("prefs.navigation.radial_help"));
         setting::quick_menu_after_selection(app, ui);
         let label = tr!(app, "Middle double-click");
