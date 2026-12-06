@@ -85,29 +85,57 @@ pub fn map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
 /// # Errors
 /// The lowest failing index's error.
 pub fn try_map<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R, E> + Sync) -> Result<Vec<R>, E> {
+    try_map_watched(n, f, &mut |_| {})
+}
+
+/// [`try_map`], telling `watch` on the calling thread how many items have been started so far,
+/// now and then (at least once per item the calling thread itself takes): for a progress bar,
+/// which need not be shareable between threads. What `watch` is told depends on timing; the
+/// result does not.
+///
+/// # Errors
+/// The lowest failing index's error.
+pub fn try_map_watched<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R, E> + Sync, watch: &mut dyn FnMut(usize)) -> Result<Vec<R>, E> {
     let threads = threads().min(n);
     if threads <= 1 {
-        return (0..n).map(f).collect();
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            watch(i);
+            out.push(f(i)?);
+        }
+        return Ok(out);
     }
     let next = AtomicUsize::new(0);
     let failed = AtomicUsize::new(usize::MAX);
-    let work = || {
-        let mut done: Vec<(usize, Result<R, E>)> = Vec::new();
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            // Indexes are handed out rising, so everything from here on is past the failure too.
-            if i >= n || i > failed.load(Ordering::Relaxed) {
-                return done;
-            }
-            let r = f(i);
-            if r.is_err() {
-                failed.fetch_min(i, Ordering::Relaxed);
-            }
-            done.push((i, r));
+    let take = || {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        // Indexes are handed out rising, so everything from here on is past the failure too.
+        (i < n && i <= failed.load(Ordering::Relaxed)).then_some(i)
+    };
+    let one = |i: usize, done: &mut Vec<(usize, Result<R, E>)>| {
+        let r = f(i);
+        if r.is_err() {
+            failed.fetch_min(i, Ordering::Relaxed);
         }
+        done.push((i, r));
+    };
+    let work = || {
+        let mut done = Vec::new();
+        while let Some(i) = take() {
+            one(i, &mut done);
+        }
+        done
+    };
+    let mine = || {
+        let mut done = Vec::new();
+        while let Some(i) = take() {
+            watch(i);
+            one(i, &mut done);
+        }
+        done
     };
     let mut slots: Vec<Option<Result<R, E>>> = (0..n).map(|_| None).collect();
-    for (i, r) in spread(threads, &work).into_iter().flatten() {
+    for (i, r) in spread(threads, &work, mine).into_iter().flatten() {
         if let Some(s) = slots.get_mut(i) {
             *s = Some(r);
         }
@@ -140,23 +168,23 @@ pub fn map_chunks_mut<T: Send, R: Send>(data: &mut [T], size: usize, f: impl Fn(
             done.push((k, f(k, chunk)));
         }
     };
-    let mut got: Vec<(usize, R)> = spread(threads, &work).into_iter().flatten().collect();
+    let mut got: Vec<(usize, R)> = spread(threads, &work, work).into_iter().flatten().collect();
     got.sort_by_key(|(k, _)| *k);
     got.into_iter().map(|(_, r)| r).collect()
 }
 
-/// Runs `work` on `threads` threads, this one included, each as a worker (its own calls into this
-/// crate stay on its thread); what each returned. A thread that cannot be started is done
+/// Runs `work` on `threads - 1` new threads and `mine` on this one, each as a worker (its own
+/// calls into this crate stay on its thread); what each returned. A thread that cannot be started is done
 /// without; a worker's panic is raised again here once all have ended.
 #[cfg(not(target_arch = "wasm32"))]
-fn spread<D: Send>(threads: usize, work: &(impl Fn() -> D + Sync)) -> Vec<D> {
+fn spread<D: Send>(threads: usize, work: &(impl Fn() -> D + Sync), mine: impl FnOnce() -> D) -> Vec<D> {
     std::thread::scope(|scope| {
         let started: Vec<_> = (1..threads)
             .filter_map(|k| {
                 std::thread::Builder::new().name(format!("cam-worker-{k}")).stack_size(STACK).spawn_scoped(scope, || with_threads(1, work)).ok()
             })
             .collect();
-        let mut out = vec![with_threads(1, work)];
+        let mut out = vec![with_threads(1, mine)];
         let mut panic = None;
         for h in started {
             match h.join() {
@@ -172,8 +200,8 @@ fn spread<D: Send>(threads: usize, work: &(impl Fn() -> D + Sync)) -> Vec<D> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn spread<D: Send>(_threads: usize, work: &(impl Fn() -> D + Sync)) -> Vec<D> {
-    vec![with_threads(1, work)]
+fn spread<D: Send>(_threads: usize, _work: &(impl Fn() -> D + Sync), mine: impl FnOnce() -> D) -> Vec<D> {
+    vec![with_threads(1, mine)]
 }
 
 #[cfg(test)]
@@ -202,6 +230,22 @@ mod tests {
             });
             assert_eq!(r, Err(137), "{t} threads");
             assert!(ran[..137].iter().all(|b| b.load(Ordering::Relaxed)), "{t} threads");
+        }
+    }
+
+    #[test]
+    fn the_watcher_hears_on_the_calling_thread_and_the_answer_is_the_same() {
+        for t in [1, 4] {
+            let here = std::thread::current().id();
+            let mut heard = 0usize;
+            let r: Result<Vec<usize>, ()> = with_threads(t, || {
+                try_map_watched(200, Ok, &mut |_| {
+                    assert_eq!(std::thread::current().id(), here);
+                    heard += 1;
+                })
+            });
+            assert_eq!(r, Ok((0..200).collect()));
+            assert!(heard >= 1);
         }
     }
 
