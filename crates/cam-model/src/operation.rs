@@ -20,6 +20,10 @@ pub struct Operation {
     /// Where cutter radius compensation is done; most strategies use `Computer`.
     #[serde(default)]
     pub compensation: Compensation,
+    /// Fit runs of short feed moves with fewer lines and arcs after the strategy runs. `Off` when
+    /// absent, so saved files read as before.
+    #[serde(default)]
+    pub smoothing: Smoothing,
     pub kind: OperationKind,
     pub suppressed: bool,
 }
@@ -192,6 +196,20 @@ pub enum Compensation {
     Control,
     Wear,
     InverseWear,
+}
+
+/// Toolpath smoothing (plan `cam-plan/Plan - Toolpath smoothing (2026-12-06).md`). `On` replaces
+/// runs of short feed lines with lines and arcs in the toolpath frame's principal planes that stay
+/// within `tolerance` (mm, > 0, finite) of the original path. A fitted move replaces the points under
+/// it only when the strategy's guard proves it clear of the part; rapids, plunges, cycles, engraving
+/// and moves along the tool axis are never changed. The default for NEW operations is set by the
+/// forms (George's call); a file without the key reads as `Off`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum Smoothing {
+    #[default]
+    Off,
+    On { tolerance: f64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -54,6 +54,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         plunge_feed: 200.0,
         coolant: Coolant::Flood,
         compensation: Compensation::Computer,
+        smoothing: Default::default(),
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
     }

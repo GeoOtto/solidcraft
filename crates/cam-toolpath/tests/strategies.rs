@@ -1135,6 +1135,7 @@ fn op(strategy: Strategy) -> Operation {
         plunge_feed: 300.0,
         coolant: Coolant::Flood,
         compensation: Compensation::Computer,
+        smoothing: Default::default(),
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
     }

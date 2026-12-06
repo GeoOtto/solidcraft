@@ -701,6 +701,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         plunge_feed: 250.0,
         coolant: Coolant::Flood,
         compensation,
+        smoothing: Default::default(),
         kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
         suppressed: false,
     }

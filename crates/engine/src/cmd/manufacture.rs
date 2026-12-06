@@ -413,6 +413,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
             None => coolant,
         },
         compensation: Default::default(),
+        smoothing: Default::default(),
         kind,
         suppressed: false,
     };
