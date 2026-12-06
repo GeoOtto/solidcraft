@@ -428,3 +428,36 @@ fn a_strip_narrower_than_the_band_still_has_no_gap() {
     // The strip's floor (the tip on the plate between the walls) is cut.
     assert!(plate_moves(&plan.moves).iter().any(|(a, _)| a[0].abs() < 1.0), "nothing down the middle");
 }
+
+/// A mould-style cavity: a pocket with R6 corners and an R4 fillet round its floor.
+fn cavity() -> Part3d {
+    use solidcraft_kernel::BoolOp;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -24.0, -20.0), Vec3::new(30.0, 24.0, 0.0)));
+    let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(-18.0, -12.0, -10.0), Vec3::new(18.0, 12.0, 1.0)));
+    let cut = ok(solidcraft_kernel::ops::boolean(&block, &pocket, BoolOp::Cut)).expect("the pocket");
+    let corners: Vec<(Vec3, f64)> = [(-18.0, -12.0), (18.0, -12.0), (18.0, 12.0), (-18.0, 12.0)].iter().map(|&(x, y)| (Vec3::new(x, y, -5.0), 6.0)).collect();
+    let rounded = ok(solidcraft_kernel::fillet_radii(&cut, &corners));
+    let floor: Vec<(Vec3, f64)> = [(0.0, -12.0), (0.0, 12.0), (-18.0, 0.0), (18.0, 0.0)].iter().map(|&(x, y)| (Vec3::new(x, y, -10.0), 4.0)).collect();
+    let filleted = ok(solidcraft_kernel::fillet_radii(&rounded, &floor));
+    Part3d::read(&[filleted.record()], &Frame::IDENTITY).unwrap()
+}
+
+/// Pictures for George (not a check): the boss part and the cavity at 0, 15, 30 and 50% bands,
+/// written as JSON moves to `$BAND_PICTURES` (run with `--ignored`).
+#[test]
+#[ignore]
+fn band_pictures() {
+    let Ok(dir) = std::env::var("BAND_PICTURES") else { return };
+    for (name, part, region) in [("boss", boss_and_block(), square(30.0)), ("cavity", cavity(), vec![vec![[-17.0, -11.0], [17.0, -11.0], [17.0, 11.0], [-17.0, 11.0]]])] {
+        for share in [0.0, 0.15, 0.3, 0.5] {
+            let mut set = band_settings(share);
+            set.floor = -30.0;
+            let plan = steep_shallow(&part, &ball(10.0), &region, &set, Stop::NEVER).unwrap();
+            let moves: Vec<serde_json::Value> =
+                plan.moves.iter().map(|m| serde_json::json!({"kind": format!("{:?}", m.kind), "to": m.to})).collect();
+            let gaps = plan.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
+            let out = serde_json::json!({"part": name, "share": share, "moves": moves, "unreached": gaps});
+            std::fs::write(format!("{dir}/{name}-{}.json", (share * 100.0) as u32), out.to_string()).unwrap();
+        }
+    }
+}

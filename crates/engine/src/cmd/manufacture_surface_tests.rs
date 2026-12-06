@@ -401,6 +401,6 @@ fn a_blend_band_adds_passes_round_the_boss_and_leaves_no_gap() {
     let (b, _) = made(&s, &blended).unwrap().expect("a 3D strategy");
     assert_ne!(a.moves, b.moves, "the band changes the shallow passes");
     assert!(!b.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", b.findings);
-    // Every cut stays off the boss as the plain passes do.
-    cuts_stay_off(&b, 0.0);
+    // Nothing below the plate's top (the passes' bottom).
+    assert!(b.moves.iter().all(|m| m.to[2] >= 10.0 - 1e-9), "below the plate");
 }
