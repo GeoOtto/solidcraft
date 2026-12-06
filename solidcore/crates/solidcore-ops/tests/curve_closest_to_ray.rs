@@ -124,3 +124,50 @@ fn malformed_rays_are_refused() {
         Some(Error::Argument)
     );
 }
+
+/// Over a part of a curve the answer stays inside the part: a ray over the middle of it lands
+/// where the whole curve's does, a ray past its end lands on that end, on a line and on an arc.
+#[test]
+fn a_part_of_a_curve_answers_with_its_own_end() {
+    let line = Curve::Line {
+        start: [0.0, 0.0, 0.0],
+        end: [10.0, 0.0, 0.0],
+    };
+    let down = [0.0, 0.0, -1.0];
+    let inside =
+        solidcore_ops::curve::closest_to_ray_over(&line, [0.2, 0.6], [4.0, 0.0, 5.0], down, TOL)
+            .unwrap()
+            .unwrap();
+    assert!(near(inside.point, [4.0, 0.0, 0.0], 1e-9), "{inside:?}");
+    assert!((inside.parameter - 0.4).abs() < 1e-9, "{inside:?}");
+    let past =
+        solidcore_ops::curve::closest_to_ray_over(&line, [0.2, 0.6], [9.0, 0.0, 5.0], down, TOL)
+            .unwrap()
+            .unwrap();
+    assert!(near(past.point, [6.0, 0.0, 0.0], 1e-6), "{past:?}");
+    assert!((past.distance - 3.0).abs() < 1e-6, "{past:?}");
+    assert!((past.parameter - 0.6).abs() < 1e-7, "{past:?}");
+
+    let circle = Curve::Circle {
+        frame: Frame {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, 1.0, 0.0],
+        },
+        radius: 10.0,
+    };
+    // The quarter from +X to +Y; a ray down onto the circle at -Y is nearest the +X end.
+    let quarter = [0.0, std::f64::consts::FRAC_PI_2];
+    let end =
+        solidcore_ops::curve::closest_to_ray_over(&circle, quarter, [0.0, -10.0, 5.0], down, TOL)
+            .unwrap()
+            .unwrap();
+    assert!(near(end.point, [10.0, 0.0, 0.0], 1e-6), "{end:?}");
+    assert!(end.parameter.abs() < 1e-7, "{end:?}");
+    // A range the record cannot have is refused.
+    assert_eq!(
+        solidcore_ops::curve::closest_to_ray_over(&line, [0.6, 0.2], [4.0, 0.0, 5.0], down, TOL)
+            .err(),
+        Some(Error::Argument)
+    );
+}

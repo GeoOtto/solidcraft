@@ -653,7 +653,7 @@ pub use step_in::ImportIssue;
 pub use step_in::ImportReport;
 pub use step_in::ImportStore;
 pub use step_in::ImportedBody;
-pub use step_in::ImportedCurve;
+pub use step_in::{CurveRayHit, ImportedCurve};
 pub use step_in::IssueKind;
 pub use step_in::LeftOut;
 /// An import's limits, which every reader of an assembly applies alike: the deepest nesting

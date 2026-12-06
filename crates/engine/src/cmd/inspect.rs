@@ -21,9 +21,9 @@ use crate::schema::inspect::{
     DocumentBody, DocumentBodyDetail, DocumentInspectParams, DocumentInspectResult, DocumentParam, DocumentRevisionParams, DocumentSketch, FaceCone,
     FaceCylinder, FaceSphere, FaceTorus, KernelCounts, ListedMaterial, MaterialAssignParams, MaterialAssignResult, MaterialListParams,
     MaterialListResult, MeasureParams, MeasureResult, MeasureTotal, Measured, MeasuredBodies, MeasuredBody, ModelBodyFeatures, ModelCurve,
-    ModelCurves, ModelCurvesParams, ModelEdge, ModelEdges, ModelFace, ModelFaces, ModelThread, ModelThreads, ModelThreadsParams, PointFixedBy,
-    RevisionResult, SketchConstraint, SketchCurve, SketchInspectParams, SketchInspected, SketchPoint, SketchProfile, SketchWire, SplineTangentHandle,
-    SurfaceType, TimelineEntry, TimelineSummary, WireArcInfo, WireControlInfo,
+    ModelCurveAt, ModelCurveAtParams, ModelCurves, ModelCurvesParams, ModelEdge, ModelEdges, ModelFace, ModelFaces, ModelThread, ModelThreads,
+    ModelThreadsParams, PointFixedBy, RevisionResult, SketchConstraint, SketchCurve, SketchInspectParams, SketchInspected, SketchPoint,
+    SketchProfile, SketchWire, SplineTangentHandle, SurfaceType, TimelineEntry, TimelineSummary, WireArcInfo, WireControlInfo,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -33,6 +33,7 @@ const COLORED_COMPONENTS_CONTRACT: TypedContract<ColoredComponentsParams> = Type
 const BODY_LIST_CONTRACT: TypedContract<BodyListParams> = TypedContract::new();
 const THREADS_CONTRACT: TypedContract<ModelThreadsParams> = TypedContract::new();
 const CURVES_CONTRACT: TypedContract<ModelCurvesParams> = TypedContract::new();
+const CURVE_AT_CONTRACT: TypedContract<ModelCurveAtParams> = TypedContract::new();
 const BODY_FEATURES_CONTRACT: TypedContract<BodyFeaturesParams> = TypedContract::new();
 const MEASURE_CONTRACT: TypedContract<MeasureParams> = TypedContract::new();
 const DOCUMENT_INSPECT_CONTRACT: TypedContract<DocumentInspectParams> = TypedContract::new();
@@ -153,6 +154,18 @@ pub static COMMANDS: &[CommandSpec] = &[
              (scribe lines, marking and layout curves), per curve: reference (`<feature id>::<name>`, what a Scribe operation takes), feature, name, \
              chain (same number = pieces of one chain, in order), kind (line|arc|circle|ellipse|polyline|spline|other), start, end, closed, length (mm), \
              color?, layer?, hidden?",
+        ),
+    CommandSpec::new("model.curve_at", "Find Imported Curve", crate::checked!("model.curve_at", model_curve_at))
+        .icon("inspect")
+        .noundo()
+        .contract(&CURVE_AT_CONTRACT)
+        .output(output_schema_for::<ModelCurveAt>)
+        .params(
+            "origin: [x,y,z] where the ray starts (mm), direction: [x,y,z] the way it looks, reach: how far from the ray a curve may pass (mm), \
+             spread?: growth of reach per mm along the ray (default 0), max_depth?: leave out curves further along the ray (mm) → curve?: the \
+             imported curve the ray passes nearest (as `model.curves` lists it; found on the curve itself; hidden curves never), point?, distance?, \
+             depth? (mm); the ray does not run backwards (a curve behind its start is measured from the start, depth 0); nearest is judged as \
+             distance over the reach allowed at that depth; no `curve` when none is within reach",
         ),
     CommandSpec::new("model.body_features", "List Body Features", crate::checked!("model.body_features", body_features::model_body_features))
         .icon("inspect")
@@ -1140,10 +1153,105 @@ fn commands(s: &mut Session, _p: &Value) -> Result<Value> {
     typed_reply("engine.commands", list)
 }
 
+/// One imported curve as `model.curves` lists it.
+fn listed_curve(c: solidcraft_doc::import_curves::DesignCurve) -> ModelCurve {
+    use solidcraft_kernel::api::record::brep::Curve;
+    let [start, end] = c.curve.ends;
+    let drawn = c.curve.points(1e-3);
+    let length: f64 = drawn.windows(2).map(|w| (0..3).map(|k| (w[1][k] - w[0][k]).powi(2)).sum::<f64>().sqrt()).sum();
+    let closed = (0..3).all(|k| (start[k] - end[k]).abs() <= 1e-9) && length > 1e-9;
+    let [t0, t1] = c.curve.interval;
+    let kind = match &c.curve.curve {
+        Curve::Line { .. } => "line",
+        Curve::Circle { .. } if (t1 - t0).abs() >= std::f64::consts::TAU - 1e-9 => "circle",
+        Curve::Circle { .. } => "arc",
+        Curve::Ellipse { .. } => "ellipse",
+        Curve::Polyline { .. } => "polyline",
+        Curve::Spline { .. } | Curve::RationalSpline { .. } => "spline",
+        Curve::SurfaceIntersection { .. } => "other",
+    };
+    ModelCurve {
+        reference: c.reference(),
+        feature: c.feature,
+        name: c.name,
+        chain: c.curve.chain,
+        kind: kind.to_string(),
+        start,
+        end,
+        closed,
+        length,
+        color: c.curve.color,
+        layer: c.curve.layer,
+        hidden: c.curve.hidden,
+    }
+}
+
+/// The imported curve a ray through the view passes nearest, within reach: the click's pick.
+/// The nearest point is found on each curve itself by the kernel, never on a drawing of it.
+/// Hidden curves are not picked. The ray starts at `origin` and does not run backwards: a curve
+/// behind the start is measured from the start itself, at depth 0.
+fn model_curve_at(s: &mut Session, p: &Value) -> Result<Value> {
+    let q: ModelCurveAtParams = serde_json::from_value(p.clone()).map_err(|e| bad("model.curve_at", e.to_string()))?;
+    let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+    if !finite(&q.origin) || !finite(&q.direction) || q.direction.iter().all(|c| *c == 0.0) {
+        return Err(bad("model.curve_at", "`origin` and `direction` must be finite, and the direction must have a length"));
+    }
+    if !(q.reach.is_finite() && q.reach > 0.0) {
+        return Err(bad("model.curve_at", "`reach` must be a distance above zero (mm)"));
+    }
+    let spread = q.spread.unwrap_or(0.0);
+    if !(spread.is_finite() && spread >= 0.0) {
+        return Err(bad("model.curve_at", "`spread` must be zero or more"));
+    }
+    if q.max_depth.is_some_and(|d| !(d.is_finite() && d >= 0.0)) {
+        return Err(bad("model.curve_at", "`max_depth` must be zero or more (mm)"));
+    }
+    let mut warnings = Vec::new();
+    let mut best: Option<(solidcraft_kernel::CurveRayHit, f64, solidcraft_doc::import_curves::DesignCurve)> = None;
+    for owner in s.doc.curve_owners() {
+        let found = match s.doc.import_curves(owner) {
+            Ok(found) => found,
+            Err(e) => {
+                warnings.push(format!("feature {owner}: {e}"));
+                continue;
+            }
+        };
+        for c in found.into_iter().filter(|c| !c.curve.hidden) {
+            let Some(hit) = c.curve.nearest_to_ray(q.origin, q.direction, 1e-6) else { continue };
+            // How much of the reach allowed at its depth the curve uses: 0 under the pointer, 1
+            // at the edge of the pick. In a view with perspective a far curve is allowed a wider
+            // miss in millimetres, so the misses are compared as they look, not as they measure.
+            let allowed = q.reach + spread * hit.depth;
+            let used = hit.distance / allowed;
+            if !(used.is_finite() && used <= 1.0) || q.max_depth.is_some_and(|d| hit.depth > d) {
+                continue;
+            }
+            // Nearer the pointer wins; two as near as the solve can tell, the one nearer the
+            // ray's start.
+            let even = 1e-6 / allowed;
+            let better = best.as_ref().is_none_or(|(b, at, _)| used < at - even || ((used - at).abs() <= even && hit.depth < b.depth));
+            if better {
+                best = Some((hit, used, c));
+            }
+        }
+    }
+    let (hit, curve) = best.map(|(hit, _, curve)| (hit, curve)).unzip();
+    reply(
+        "model.curve_at",
+        ModelCurveAt {
+            curve: curve.map(listed_curve),
+            point: hit.map(|h| h.point),
+            distance: hit.map(|h| h.distance),
+            depth: hit.map(|h| h.depth),
+            warnings,
+            param_warnings: Vec::new(),
+        },
+    )
+}
+
 /// The curves the design's imports give on their own. An import that cannot be read for them
 /// is a warning, never the whole answer lost: the other imports' curves are still listed.
 fn model_curves(s: &mut Session, p: &Value) -> Result<Value> {
-    use solidcraft_kernel::api::record::brep::Curve;
     let owners = match p.get("feature").filter(|v| !v.is_null()) {
         Some(v) => {
             let id = v.as_u64().ok_or_else(|| bad("model.curves", "`feature` must be an Import feature's id"))?;
@@ -1163,36 +1271,7 @@ fn model_curves(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
         };
-        for c in found {
-            let [start, end] = c.curve.ends;
-            let drawn = c.curve.points(1e-3);
-            let length: f64 = drawn.windows(2).map(|w| (0..3).map(|k| (w[1][k] - w[0][k]).powi(2)).sum::<f64>().sqrt()).sum();
-            let closed = (0..3).all(|k| (start[k] - end[k]).abs() <= 1e-9) && length > 1e-9;
-            let [t0, t1] = c.curve.interval;
-            let kind = match &c.curve.curve {
-                Curve::Line { .. } => "line",
-                Curve::Circle { .. } if (t1 - t0).abs() >= std::f64::consts::TAU - 1e-9 => "circle",
-                Curve::Circle { .. } => "arc",
-                Curve::Ellipse { .. } => "ellipse",
-                Curve::Polyline { .. } => "polyline",
-                Curve::Spline { .. } | Curve::RationalSpline { .. } => "spline",
-                Curve::SurfaceIntersection { .. } => "other",
-            };
-            curves.push(ModelCurve {
-                reference: c.reference(),
-                feature: c.feature,
-                name: c.name,
-                chain: c.curve.chain,
-                kind: kind.to_string(),
-                start,
-                end,
-                closed,
-                length,
-                color: c.curve.color,
-                layer: c.curve.layer,
-                hidden: c.curve.hidden,
-            });
-        }
+        curves.extend(found.into_iter().map(listed_curve));
     }
     reply("model.curves", ModelCurves { curves, warnings, param_warnings: Vec::new() })
 }

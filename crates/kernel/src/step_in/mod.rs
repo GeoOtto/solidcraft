@@ -9,6 +9,7 @@
 
 mod checks;
 mod curves;
+pub use curves::CurveRayHit;
 pub mod p21;
 mod parallel;
 pub mod records;

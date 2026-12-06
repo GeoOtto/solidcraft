@@ -5,6 +5,21 @@ use solidcraft_geom::brep::eval::CurveEval;
 
 use super::ImportedCurve;
 
+/// Where a ray passes nearest an imported curve ([`ImportedCurve::nearest_to_ray`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveRayHit {
+    /// The curve's parameter there, as [`ImportedCurve::interval`] counts it.
+    pub parameter: f64,
+    /// The curve's point there, placed.
+    pub point: [f64; 3],
+    /// The ray's point nearest it.
+    pub on_ray: [f64; 3],
+    /// The distance between the two, millimetres.
+    pub distance: f64,
+    /// How far along the ray from its origin `on_ray` lies, millimetres.
+    pub depth: f64,
+}
+
 /// Most points one curve is drawn with.
 const MAX_POINTS: usize = 4096;
 /// How many times a span is halved before it is taken as it is.
@@ -69,6 +84,35 @@ impl ImportedCurve {
             previous = Some((t, p));
         }
         out
+    }
+
+    /// The point of the curve nearest the ray from `origin` along `direction` (both placed, as
+    /// the curve is; millimetres), found on the curve itself over the part the file gives, to
+    /// within `tolerance`: what a click through the view picks. `None` where the kernel finds
+    /// no point, refuses the curve or the ray, or the curve's placement skews it (a placement
+    /// turns, moves and scales evenly; under any other the nearest point is not kept).
+    pub fn nearest_to_ray(&self, origin: [f64; 3], direction: [f64; 3], tolerance: f64) -> Option<CurveRayHit> {
+        let m = &self.transform;
+        let dot = |u: [f64; 4], v: [f64; 4]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        let scale2 = dot(m[0], m[0]);
+        let even = |x: f64| (x - scale2).abs() <= 1e-9 * scale2;
+        let square = |x: f64| x.abs() <= 1e-9 * scale2;
+        if !(scale2.is_finite() && scale2 > 0.0 && even(dot(m[1], m[1])) && even(dot(m[2], m[2])))
+            || !(square(dot(m[0], m[1])) && square(dot(m[1], m[2])) && square(dot(m[2], m[0])))
+        {
+            return None;
+        }
+        let back = super::placement_inverse(m);
+        let moved = |p: [f64; 3], w: f64| [0, 1, 2].map(|r| back[0][r] * p[0] + back[1][r] * p[1] + back[2][r] * p[2] + back[3][r] * w);
+        // The tolerance where the file defines the curve: the placement's scale taken out.
+        let own = tolerance / scale2.sqrt();
+        let found = solidcore_ops::curve::closest_to_ray_over(&self.curve, self.interval, moved(origin, 1.0), moved(direction, 0.0), own).ok()??;
+        let (point, on_ray) = (self.place(found.point), self.place(found.on_ray));
+        let gap = [0, 1, 2].map(|k| point[k] - on_ray[k]);
+        let along = [0, 1, 2].map(|k| on_ray[k] - origin[k]);
+        let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let hit = CurveRayHit { parameter: found.parameter, point, on_ray, distance: norm(gap), depth: norm(along) };
+        [hit.parameter, hit.distance, hit.depth].iter().chain(&point).chain(&on_ray).all(|v| v.is_finite()).then_some(hit)
     }
 
     fn place(&self, p: [f64; 3]) -> [f64; 3] {
