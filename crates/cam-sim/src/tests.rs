@@ -10,7 +10,7 @@ use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::*;
 
-fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick: f64, shaft: f64) -> Tool {
+pub(crate) fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick: f64, shaft: f64) -> Tool {
     Tool {
         id: "t".into(),
         number: 1,
@@ -32,6 +32,8 @@ fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick: f64, shaf
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
         holder: None,
@@ -532,6 +534,7 @@ fn three_axis_machine() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
     }
 }

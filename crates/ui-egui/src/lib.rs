@@ -187,6 +187,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_calc;
+mod manufacture_engrave_view;
 pub mod manufacture_operation_form;
 pub mod manufacture_setup;
 pub mod manufacture_stock;

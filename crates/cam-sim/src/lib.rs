@@ -31,6 +31,7 @@
 
 pub mod cutter;
 pub mod kinematics;
+pub mod machine;
 pub mod motion;
 pub mod obstacle;
 pub mod process;

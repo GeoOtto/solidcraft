@@ -168,6 +168,11 @@ pub struct SetupCreateParams {
     /// Stock of fixed sizes placed on the part bodies.
     #[serde(default)]
     pub stock_fixed: Option<StockFixed>,
+    /// Fixtures from a fixture library and how each is set up, in the CAM model's form
+    /// (`[{def, config, at?}]`, see `cam.fixtures.library`). They are placed around the stock.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub workholding: Option<Vec<Value>>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -201,6 +206,10 @@ pub struct SetupUpdateParams {
     /// Make the stock of fixed sizes, placed on the part bodies.
     #[serde(default)]
     pub stock_fixed: Option<StockFixed>,
+    /// The setup's workholding, whole (see `cam.setup.create`); `[]` clears it.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub workholding: Option<Vec<Value>>,
 }
 
 /// Name one setup.
