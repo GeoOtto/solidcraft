@@ -449,3 +449,61 @@ fn through_spindle_coolant_is_m51_and_the_table_is_square_before_a_tool_change()
     // No % line anywhere: the O line opens the program and M30 ends it.
     assert!(text.starts_with("O01001 (TEST [PART])\n") && text.ends_with("\nM30\n") && !text.contains('%'), "{text}");
 }
+
+/// The shop's VC-Ez: its programs send X to machine X-27. for clearance.
+fn vcez_with_park() -> Machine {
+    let mut m = vcez();
+    m.tool_change_position = Some([-27.0 * IN, 0.0, 0.0]);
+    m
+}
+
+#[test]
+fn the_clearance_move_comes_before_a_tool_change_and_before_the_table_turns() {
+    // Top with T1, the side face with T1, then a drill (T2) on top. X goes to machine X-27.
+    // (-685.8 mm / 25.4) once Z is home: before the first tool change, before the table tilts,
+    // and before the second tool change, where the table also turns back square. The flat
+    // toolpath that starts square gets no move of its own.
+    let top = path("Top", "em", 6000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.0), 10.0)]);
+    let drill = path("Drill", "drill", 3000.0, vec![cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, 0.1, 8.0)]);
+    let paths = [top.clone(), side_face(), drill];
+    let text = run(&vcez_with_park(), &paths);
+    assert_block(&text, &["G00 G53 Z0.", "G00 G53 X-27.", "G00 G90 B0. C0.", "T1 T2 M06"]);
+    assert_block(&text, &["(TOP)", "G00 G90 G54 B0. C0.", "G00 X0. Y0. S6000 M03"]);
+    assert_block(&text, &["(SIDE)", "G00 G53 Z0.", "G00 G53 X-27.", "G00 G90 G54", "G49", "G68.2 X1. Y0. Z2. I90. J90. K0."]);
+    assert_block(&text, &["G00 G53 Z0.", "G69", "G00 G53 X-27.", "G00 G90 B0. C0.", "T2 T0 M06"]);
+    assert_eq!(text.matches("G53 X").count(), 3, "{text}");
+
+    // Coming back from a tilted plane with the same tool, the table turns: the move comes first.
+    let text = run(&vcez_with_park(), &[side_face(), top.clone()]);
+    assert_block(&text, &["(TOP)", "G00 G53 Z0.", "G69", "G00 G53 X-27.", "G00 G90 G54 B0. C0."]);
+    // A program that ends tilted turns the table back at the end.
+    let text = run(&vcez_with_park(), &[side_face()]);
+    assert_block(&text, &["M05", "G00 G53 Z0.", "G69", "G00 G53 X-27.", "G00 G90 B0. C0.", "M30"]);
+    // Metric programs carry the same place in millimetres.
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let text = match run_with(&vcez_with_park(), 54, &[top], options, Some(&TestTable)) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    assert_block(&text, &["G00 G53 Z0.", "G00 G53 X-685.8", "G00 G90 B0. C0."]);
+}
+
+#[test]
+fn the_clearance_move_can_be_turned_off_and_needs_a_position() {
+    let top = path("Top", "em", 6000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.0), 10.0)]);
+    let paths = [top, side_face()];
+    let on = run(&vcez_with_park(), &paths);
+    assert!(on.contains("G53 X"), "{on}");
+    // Off: the same program without those blocks, and nothing else changes.
+    let options = PostOptions { clearance_park: false, ..PostOptions::default() };
+    let off = match run_with(&vcez_with_park(), 54, &paths, options, Some(&TestTable)) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    assert!(!off.contains("G53 X"), "{off}");
+    assert_eq!(on.replace("G00 G53 X-27.\n", ""), off);
+    // A machine that names no position gets no move, on or off.
+    assert_eq!(run(&vcez(), &paths), off);
+    // On is the default, and a file saved before the option existed reads as on.
+    assert!(PostOptions::default().clearance_park);
+}
