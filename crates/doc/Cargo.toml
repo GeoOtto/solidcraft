@@ -27,6 +27,7 @@ solidcraft-viewport = { workspace = true }
 solidcore-record = { workspace = true }
 solidcraft-color = { workspace = true }
 solidcraft-geom = { workspace = true }
+solidcraft-iso-fits = { workspace = true }
 solidcraft-feature-sheet-metal = { workspace = true }
 solidcraft-sketch = { workspace = true }
 solidcraft-kernel = { workspace = true }
