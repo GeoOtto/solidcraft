@@ -917,13 +917,3 @@ fn parallel_passes_beside_vertical_walls_down_to_the_floor_are_made_and_never_be
         }
     }
 }
-
-#[test]
-#[ignore]
-fn bench_one_follow() {
-    let part = sphere_part(20.0);
-    let stack = ball(10.0);
-    let t = std::time::Instant::now();
-    let f = path::follow(&part, &stack, [-28.0, 3.0], [28.0, 3.0], 0.0, TOL, Stop::NEVER).unwrap();
-    eprintln!("follow {} points {:?}", f.points.len(), t.elapsed());
-}
