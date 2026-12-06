@@ -826,3 +826,36 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     edit.name_by_default(&app.session.doc, &p);
     assert_eq!(edit.name, "EM .5 R.03 Face");
 }
+
+#[test]
+fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!(
+        (&kind["stepovers"], &kind["finish_passes"], &kind["finish_stepover"]),
+        (&json!(1), &json!(0), &json!(0.0)),
+        "one pass on the wall, as before"
+    );
+
+    form.rough_passes = "3".into();
+    form.stepover = "2 mm".into();
+    form.finish_passes = "2".into();
+    form.finish_stepover = "0.25 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let saved = &p["setups"][0]["operations"][0]["kind"];
+    assert_eq!((&saved["stepovers"], &saved["finish_passes"], &saved["finish_stepover"]), (&json!(3), &json!(2), &json!(0.25)));
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.rough_passes.as_str(), back.finish_passes.as_str(), back.finish_stepover.as_str()), ("3", "2", "0.25 mm"));
+
+    // A count that isn't a whole number is refused by name.
+    form.finish_passes = "two".into();
+    assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
+}

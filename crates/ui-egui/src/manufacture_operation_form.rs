@@ -215,6 +215,10 @@ const ADAPTIVE_LOAD: f64 = 0.1;
 /// The contour sides, in the Side list's order.
 const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
 
+/// The finishing stepover a new contour starts with, mm (0.010 in, what the shop's adaptive
+/// roughing leaves on a wall).
+const FINISH_STEPOVER: f64 = 0.254;
+
 /// Clearance and retract heights above the top, mm, when nothing else gives them.
 const CLEARANCE_ABOVE: f64 = 10.0;
 const RETRACT_ABOVE: f64 = 5.0;
@@ -307,9 +311,11 @@ pub struct OperationForm {
     pub peck: String,
     pub dwell: String,
     pub rigid: bool,
-    /// Contour: roughing passes, finishing passes and the finishing stepover (mm), carried as
-    /// the operation has them (no controls yet).
-    pub contour_passes: (u32, u32, f64),
+    /// Contour: roughing passes at every depth (`stepover` apart), finishing passes at the final
+    /// depth, and the finishing stepover (a length).
+    pub rough_passes: String,
+    pub finish_passes: String,
+    pub finish_stepover: String,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Engrave a serial number the control counts (else the text).
@@ -456,7 +462,9 @@ impl OperationForm {
             peck: len(1.0),
             dwell: "0".into(),
             rigid: true,
-            contour_passes: (1, 0, 0.0),
+            rough_passes: "1".into(),
+            finish_passes: "0".into(),
+            finish_stepover: len(FINISH_STEPOVER),
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -557,7 +565,9 @@ impl OperationForm {
             Strategy::Face { passes } => self.read_passes(doc, passes),
             Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover } => {
                 self.geometry = edges.clone();
-                self.contour_passes = (*stepovers, *finish_passes, *finish_stepover);
+                self.rough_passes = stepovers.to_string();
+                self.finish_passes = finish_passes.to_string();
+                self.finish_stepover = len(*finish_stepover);
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
             }
@@ -909,7 +919,12 @@ impl OperationForm {
         let strategy = match self.strategy {
             StrategyChoice::Face => Strategy::Face { passes: passes()? },
             StrategyChoice::Contour => {
-                let (stepovers, finish_passes, finish_stepover) = self.contour_passes;
+                let whole = |text: &str, label: &str| -> Result<u32, String> {
+                    text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
+                };
+                let stepovers = whole(&self.rough_passes, tr!("ui.cam_op_rough_passes"))?;
+                let finish_passes = whole(&self.finish_passes, tr!("ui.cam_op_finish_passes"))?;
+                let finish_stepover = if finish_passes > 0 { len(&self.finish_stepover, tr!("ui.cam_op_finish_stepover").to_string())? } else { 0.0 };
                 Strategy::Contour2d {
                     edges: geometry,
                     passes: passes()?,
@@ -1948,6 +1963,14 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         StrategyChoice::Contour => {
             let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
             tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            // Roughing and finishing passes (Fusion habits survey, MD995101S match).
+            tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
+            tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
+            if form.finish_passes.trim().parse::<u32>().is_ok_and(|n| n > 0) {
+                tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
+                });
+            }
         }
         StrategyChoice::Chamfer => {
             tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width));
