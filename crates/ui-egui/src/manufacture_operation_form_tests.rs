@@ -132,8 +132,6 @@ fn level_edges_are_named_by_the_faces_they_separate() {
     // Between two faces `<a>|<b>`.
     assert!(got.refs.iter().any(|r| parse_geometry_ref(r).1.contains('|')), "{:?}", got.refs);
     assert!(got.refs.iter().all(|r| parse_geometry_ref(r).0 == Some("Part") && !parse_geometry_ref(r).1.is_empty()), "{:?}", got.refs);
-    // Show finds every one of them again.
-    assert_eq!(selection_of_refs(&st, &got.refs).len(), got.refs.len());
 }
 
 #[test]
@@ -490,4 +488,50 @@ fn switching_the_type_keeps_the_tool_heights_and_edges_that_still_apply() {
     assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("381", "254"));
     form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Face);
     assert_eq!(form.cutting_feed, "2000", "back to the tool's preset");
+}
+
+/// The edge of Part whose points all pass `on`, as a click in the view.
+fn click_edge(app: &mut SolveApp, on: impl Fn(&Vec3) -> bool) {
+    let st = app.session.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let i = b.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("edge");
+    run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]}]}));
+}
+
+#[test]
+fn a_click_in_the_view_picks_straight_into_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let front_top = |q: &Vec3| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9;
+    // An edge click brings the whole loop round the top, and clears the selection.
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 4, "{:?}", form.geometry);
+    assert!(app.session.selection.is_empty());
+    // The same click again takes the loop out.
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.geometry.is_empty());
+    // Alt: the edge alone.
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, true);
+    assert_eq!(form.geometry.len(), 1);
+    // An upright edge is not level: nothing is taken, and the form says what it wants.
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 1);
+    assert!(form.note.is_some());
+
+    // After Pick face, the next click makes the tool orientation, then picks go to the geometry.
+    let right =
+        faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.x > 0.99)).map(|(p, _)| p).unwrap();
+    form.orientation = 1;
+    form.pick_into = PickInto::PlaneFace;
+    let Sel::Face { index, .. } = right else { panic!("a face") };
+    run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [40.0, 15.0, 10.0]}]}));
+    live_pick(&mut app, &mut form, false);
+    assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
+    assert_eq!(form.pick_into, PickInto::Geometry);
+    assert!(app.session.selection.is_empty());
 }

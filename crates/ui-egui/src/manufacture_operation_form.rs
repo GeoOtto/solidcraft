@@ -178,6 +178,8 @@ pub struct OperationForm {
     pub plane_info: Option<String>,
     /// Why the last face or edge pick for the plane did not go through.
     pub plane_note: Option<String>,
+    /// Where the next click in the view goes.
+    pub pick_into: PickInto,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -277,6 +279,7 @@ impl OperationForm {
             plane_flip: false,
             plane_info: None,
             plane_note: None,
+            pick_into: PickInto::Geometry,
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -827,30 +830,6 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
     out
 }
 
-/// The selection items that show `refs` in the model (for Show): each named face or edge found
-/// on its body, at a point on it.
-pub(crate) fn selection_of_refs(st: &solidcraft_engine::doc::ModelState, refs: &[String]) -> Vec<Value> {
-    use solidcraft_engine::doc::naming;
-    let mut items = Vec::new();
-    for r in refs {
-        let (body, name) = parse_geometry_ref(r);
-        for b in st.bodies.iter().filter(|b| body.is_none_or(|n| b.name == n)) {
-            if let Some(index) = naming::face_names(b).iter().position(|n| n == name) {
-                if let Some(spot) = naming::face_spot(b, index) {
-                    items.push(json!({"type": "face", "body": b.name, "index": index, "point": [spot.point.x, spot.point.y, spot.point.z]}));
-                }
-            } else if let Some(index) = naming::edge_names(b).iter().position(|n| n == name) {
-                let mesh = b.mesh();
-                if let Some(points) = mesh.edges.get(index) {
-                    let p = crate::selection::polyline_mid(points);
-                    items.push(json!({"type": "edge", "body": b.name, "index": index, "point": [p.x, p.y, p.z]}));
-                }
-            }
-        }
-    }
-    items
-}
-
 /// The tool list's label for `tool`: its number, description and diameter.
 fn tool_label(doc: &Document, tool: &Tool) -> String {
     tr!(
@@ -881,6 +860,8 @@ pub(crate) fn show(
     if form.kept_kind.is_none() && form.plane().is_some() && form.plane_info.is_none() && form.plane_note.is_none() {
         pick_plane(app, form, PlaneChange::Check);
     }
+    let alone = ui.input(|i| i.modifiers.alt);
+    live_pick(app, form, alone);
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_op_form"));
     let press = draw(app, ui, program, form);
@@ -897,16 +878,17 @@ pub(crate) fn show(
     };
     match press {
         Press::None => {}
-        Press::UseSelection => use_selection(app, form),
-        Press::Clear => form.geometry.clear(),
-        Press::Show => {
-            if let Ok(st) = app.session.world_state() {
-                let items = selection_of_refs(&st, &form.geometry);
-                if let Err(e) = app.run("select.set", json!({"items": items})) {
-                    *error = Some(e);
-                }
+        Press::Clear => {
+            form.geometry.clear();
+            form.note = None;
+        }
+        Press::Remove(i) => {
+            if i < form.geometry.len() {
+                form.geometry.remove(i);
+                measure(app, form);
             }
         }
+        Press::PickInto(into) => form.pick_into = into,
         Press::Tool(id) => {
             if let Some(tool) = program_of(program).tool(&id) {
                 form.take_tool(&app.session.doc, tool);
@@ -926,25 +908,85 @@ pub(crate) fn show(
     open
 }
 
-/// Take the shared selection into the form's geometry, then its heights from the geometry.
-pub(crate) fn use_selection(app: &mut SolveApp, form: &mut OperationForm) {
-    let Ok(st) = app.session.world_state() else { return };
-    let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
-    let picked = refs_from_selection(&at, &app.session.selection, form.strategy.geometry());
-    form.note = match (picked.refs.is_empty(), picked.skipped) {
-        (true, _) => Some(match form.strategy.geometry() {
-            Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
-            Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
-            Geometry::Surface => tr!("ui.cam_op_need_face").to_string(),
-            _ => tr!("ui.cam_op_need_holes").to_string(),
-        }),
-        (false, 0) => None,
-        (false, n) => Some(tr!("ui.cam_op_skipped", count = &n.to_string())),
-    };
-    if !picked.refs.is_empty() {
-        form.geometry = picked.refs;
-        measure(app, form);
+/// Where a click in the view goes while the form is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PickInto {
+    /// The operation's geometry: a click adds what it hits, or takes it out when it is in.
+    #[default]
+    Geometry,
+    /// The face the tool points at (Tool orientation), then back to the geometry.
+    PlaneFace,
+    /// The edge X runs along, then back to the geometry.
+    PlaneEdge,
+}
+
+/// Take what was just clicked in the view into the form, then clear the selection, so picking
+/// needs no button (George, 2026-12-06). An edge click on a contour brings its whole level loop
+/// (George's pick); with `alone` (Alt held) the edge alone.
+pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
+    if form.kept_kind.is_some() || app.session.selection.is_empty() {
+        return;
     }
+    match form.pick_into {
+        PickInto::PlaneFace | PickInto::PlaneEdge => {
+            let change = if form.pick_into == PickInto::PlaneFace { PlaneChange::Face } else { PlaneChange::Edge };
+            form.pick_into = PickInto::Geometry;
+            pick_plane(app, form, change);
+        }
+        PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
+        PickInto::Geometry => toggle_picks(app, form, alone),
+    }
+    let _ = app.run("select.set", json!({"items": []}));
+}
+
+/// What the form says when a click picked nothing it takes.
+fn need_note(want: Geometry) -> String {
+    match want {
+        Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
+        Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
+        Geometry::Surface => tr!("ui.cam_op_need_face").to_string(),
+        _ => tr!("ui.cam_op_need_holes").to_string(),
+    }
+}
+
+/// Add the clicked items to the geometry, or take them out when all of them are in already.
+fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
+    use solidcraft_engine::cmd::manufacture_plane::edge_loop;
+    let Ok(st) = app.session.world_state() else { return };
+    let want = form.strategy.geometry();
+    let picked = {
+        let plane = form.plane();
+        let mut items = Vec::new();
+        for item in &app.session.selection {
+            match item {
+                Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
+                    for e in edge_loop(&st, &app.session, &form.setup, plane, body, *index) {
+                        items.push(Sel::Edge { body: body.clone(), index: e, point: *point });
+                    }
+                }
+                other => items.push(other.clone()),
+            }
+        }
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane };
+        refs_from_selection(&at, &items, want)
+    };
+    if picked.refs.is_empty() {
+        form.note = Some(need_note(want));
+        return;
+    }
+    form.note = (picked.skipped > 0).then(|| tr!("ui.cam_op_skipped", count = &picked.skipped.to_string()));
+    if want == Geometry::Surface {
+        form.geometry = picked.refs;
+    } else if picked.refs.iter().all(|r| form.geometry.contains(r)) {
+        form.geometry.retain(|g| !picked.refs.contains(g));
+    } else {
+        for r in picked.refs {
+            if !form.geometry.contains(&r) {
+                form.geometry.push(r);
+            }
+        }
+    }
+    measure(app, form);
 }
 
 /// Fill the heights from the exact geometry (`cam.geometry.measure`). Where that command is not
@@ -1077,9 +1119,9 @@ enum Press {
     None,
     Orientation(usize),
     Plane(PlaneChange),
-    UseSelection,
     Clear,
-    Show,
+    Remove(usize),
+    PickInto(PickInto),
     Tool(String),
     Strategy(StrategyChoice),
 }
@@ -1150,13 +1192,17 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             (None, None) => tr!("ui.cam_op_plane_no_face").to_string(),
         };
         tip(ui, tr!("ui.cam_op_tip_plane_face"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face));
-        if ui_kit::action_row(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face")) {
-            press = Press::Plane(PlaneChange::Face);
+        if form.pick_into == PickInto::PlaneFace {
+            ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_face"), ui_kit::StatusTone::Dim);
+        } else if ui_kit::action_row(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face")) {
+            press = Press::PickInto(PickInto::PlaneFace);
         }
         let x = if form.plane_x_edge.is_some() { tr!("ui.cam_op_plane_x_edge") } else { tr!("ui.cam_op_plane_x_wcs") };
         tip(ui, tr!("ui.cam_op_tip_plane_x"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_x"), x));
-        if ui_kit::action_row(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge")) {
-            press = Press::Plane(PlaneChange::Edge);
+        if form.pick_into == PickInto::PlaneEdge {
+            ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_edge"), ui_kit::StatusTone::Dim);
+        } else if ui_kit::action_row(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge")) {
+            press = Press::PickInto(PickInto::PlaneEdge);
         }
         if form.plane_x_edge.is_some() && ui_kit::action_row(ui, "cam_op_plane_wcs_x", tr!("ui.cam_op_plane_wcs_x")) {
             press = Press::Plane(PlaneChange::WcsX);
@@ -1184,16 +1230,22 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             _ => tr!("ui.cam_op_holes_picked", count = &count),
         };
         tip(ui, tr!("ui.cam_op_tip_geometry"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
-        if ui_kit::action_row(ui, "cam_op_use_selection", tr!("ui.cam_op_use_selection")) {
-            press = Press::UseSelection;
+        let how = if form.pick_into != PickInto::Geometry {
+            tr!("ui.cam_op_pick_geometry_back")
+        } else if geometry == Geometry::Edges {
+            tr!("ui.cam_op_pick_edges_how")
+        } else {
+            tr!("ui.cam_op_pick_how")
+        };
+        ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
+        for (i, r) in form.geometry.iter().enumerate() {
+            let name = parse_geometry_ref(r).1;
+            if ui_kit::row(ui, name, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_pick_remove"))).clicked() {
+                press = Press::Remove(i);
+            }
         }
-        if !form.geometry.is_empty() {
-            if ui_kit::action_row(ui, "cam_op_show", tr!("ui.cam_op_show")) {
-                press = Press::Show;
-            }
-            if ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
-                press = Press::Clear;
-            }
+        if form.geometry.len() > 1 && ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
+            press = Press::Clear;
         }
         if let Some(note) = &form.note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
@@ -1232,6 +1284,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
         _ => {}
+    }
+
+    // Cutter compensation (Paul, George 2026-12-06): computer on finishing walls; the control's
+    // choices come once the post writes them.
+    if matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Pocket) {
+        tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_compensation"), tr!("ui.cam_op_compensation_computer")));
     }
 
     if form.strategy.has_passes() {
