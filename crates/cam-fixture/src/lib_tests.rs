@@ -35,7 +35,11 @@ fn vise() -> FixtureDef {
         ],
         slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
         jaw_sets: vec![],
-        seat: Some(Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 40.0 }),
+        seat: Some(Seat {
+            frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
+            jaw_height: 40.0,
+            jaw_width: None,
+        }),
         mounts: vec![],
         stations: vec![],
         min_grip: Some(5.0),
@@ -46,7 +50,7 @@ fn vise() -> FixtureDef {
 
 #[test]
 fn a_library_round_trips_with_its_format_tag() {
-    let lib = FixtureLibrary { name: "Shop".into(), fixtures: vec![plate(), vise()] };
+    let lib = FixtureLibrary { name: "Shop".into(), fixtures: vec![plate(), vise()], default_fixture: Some("vise".into()) };
     let text = write(&lib).unwrap();
     assert!(text.contains(r#""format": "solidcraft-fixture-library/1""#), "{text}");
     let back = read(text.as_bytes()).unwrap();
@@ -59,7 +63,8 @@ fn a_damaged_fixture_is_left_out_and_the_rest_load() {
     let mut bad_path = vise();
     bad_path.id = "escape".into();
     bad_path.model.path = "../secrets.step".into();
-    let mut lib = serde_json::to_value(FixtureLibrary { name: "Shop".into(), fixtures: vec![plate(), bad_path, plate()] }).unwrap();
+    let mut lib =
+        serde_json::to_value(FixtureLibrary { name: "Shop".into(), fixtures: vec![plate(), bad_path, plate()], default_fixture: None }).unwrap();
     lib["fixtures"].as_array_mut().unwrap().push(serde_json::json!({"id": "junk", "kind": 7}));
     let back = read(serde_json::to_string(&lib).unwrap().as_bytes()).unwrap();
     assert_eq!(back.library.fixtures, vec![plate()]);
@@ -79,7 +84,7 @@ fn a_file_that_is_not_a_library_is_refused_whole() {
 fn write_refuses_a_fixture_that_would_not_read_back() {
     let mut v = vise();
     v.slide = Some(Slide { axis: [1.0, 0.0, 0.0], model_opening: 50.0, open_max: 200.0 });
-    let err = write(&FixtureLibrary { name: "x".into(), fixtures: vec![v] }).unwrap_err();
+    let err = write(&FixtureLibrary { name: "x".into(), fixtures: vec![v], default_fixture: None }).unwrap_err();
     assert!(err.to_string().contains("along the seat's Y"), "{err}");
 }
 
@@ -107,4 +112,18 @@ fn each_kind_needs_its_pieces() {
     let mut s = vise();
     s.seat.as_mut().unwrap().frame.z_axis = [0.0, 0.1, 1.0];
     assert!(check_fixture(&s).is_err());
+}
+
+#[test]
+fn a_default_fixture_must_be_in_the_library() {
+    let lib = FixtureLibrary { name: "Shop".into(), fixtures: vec![plate()], default_fixture: Some("kurt-6".into()) };
+    assert!(write(&lib).is_err());
+    // Read back, a default naming a fixture that was left out is kept as written.
+    let mut json = serde_json::to_value(FixtureLibrary { default_fixture: None, ..lib }).unwrap();
+    json["format"] = serde_json::json!("solidcraft-fixture-library/1");
+    json["default_fixture"] = serde_json::json!("kurt-6");
+    let back = read(json.to_string().as_bytes()).unwrap();
+    assert_eq!(back.library.default_fixture.as_deref(), Some("kurt-6"));
+    json["default_fixture"] = serde_json::json!(7);
+    assert!(read(json.to_string().as_bytes()).is_err());
 }

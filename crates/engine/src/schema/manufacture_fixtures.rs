@@ -24,6 +24,9 @@ pub struct FixtureAddParams {
     /// which must be in the folder at `model.path`.
     #[schemars(with = "Value")]
     pub fixture: Value,
+    /// Make it the fixture a new setup starts with.
+    #[serde(default)]
+    pub make_default: bool,
 }
 
 /// Save a named configuration on a library fixture, or replace the one with its name.
@@ -68,6 +71,8 @@ pub struct FixtureLibraryListing {
     pub problems: Vec<Value>,
     /// True when a newer SolidCraft wrote the file.
     pub newer: bool,
+    /// The fixture a new setup starts with, by id; `None` when none is set or it was left out.
+    pub default_fixture: Option<String>,
 }
 
 /// A fixture added to a library.
@@ -99,6 +104,9 @@ pub struct SetupPlacement {
     /// `[{fixture, body, frame}]`: every body of every fixture where it goes.
     #[schemars(with = "Vec<Value>")]
     pub bodies: Vec<Value>,
+    /// `[{fixture, min, max}]`: parallels under the stock, boxes in the WCS.
+    #[schemars(with = "Vec<Value>")]
+    pub parallels: Vec<Value>,
     /// Warnings in the CAM model's form (a shallow grip, an opening past the jaws' range, a tenon
     /// that does not fit, a model file missing or changed).
     #[schemars(with = "Vec<Value>")]

@@ -749,7 +749,7 @@ mod tests {
             ],
             slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
             jaw_sets: vec![],
-            seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0 }),
+            seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
             mounts: vec![],
             stations: vec![],
             min_grip: None,
@@ -757,7 +757,7 @@ mod tests {
             configs: vec![],
         };
         let plain =
-            || FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: Default::default(), on: None };
+            || FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: Default::default(), on: None, parallels: None };
         let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());

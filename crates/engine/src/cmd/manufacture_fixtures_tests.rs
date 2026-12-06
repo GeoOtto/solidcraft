@@ -35,7 +35,11 @@ fn vise() -> FixtureDef {
         ],
         slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
         jaw_sets: vec![],
-        seat: Some(Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 40.0 }),
+        seat: Some(Seat {
+            frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
+            jaw_height: 40.0,
+            jaw_width: None,
+        }),
         mounts: vec![],
         stations: vec![],
         min_grip: Some(5.0),
@@ -74,6 +78,9 @@ fn a_fixture_is_added_to_a_new_library_with_its_model_hash() {
     assert_eq!(again["replaced"], true);
     assert_eq!(run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}))["fixtures"].as_array().unwrap().len(), 1);
     assert!(!dir.path().join("library.json.saving").exists());
+    // The shop's default: a new setup starts with it.
+    run(&mut s, "cam.fixtures.add", json!({"folder": path(&dir), "fixture": vise_json(), "make_default": true}));
+    assert_eq!(run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}))["default_fixture"], "vise");
     // The library is not part of the design.
     assert_eq!(s.doc.manufacture, Default::default());
 }
@@ -127,9 +134,37 @@ fn a_setup_places_its_vise_around_the_stock() {
         assert!((a - b).abs() < 1e-9, "{placed}");
     }
     assert_eq!(placed["findings"], json!([]));
+    assert_eq!(placed["parallels"], json!([]));
     // The bodies placed are the vise's own, by name.
     let bodies: Vec<&str> = placed["bodies"].as_array().unwrap().iter().map(|b| b["body"].as_str().unwrap()).collect();
     assert!(bodies.contains(&"Body") && bodies.contains(&"Fixed") && bodies.contains(&"Moving"), "{placed}");
+}
+
+#[test]
+fn parallels_asked_for_in_the_setup_come_back_as_boxes() {
+    let mut s = Session::default();
+    let setup = setup_in_vise(&mut s, &hash_of(b"vise model"));
+    let mut use_ = json!({"def": vise_json(), "config": {"parallels": {"height": 25.0, "fixed_thickness": 3.0, "moving_thickness": 6.0}}});
+    use_["def"]["model"]["sha256"] = json!(hash_of(b"vise model"));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [use_]}));
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
+    // 40 mm jaws less 25 mm parallels: a 15 mm grip; the parallels from the jaw floor (z -55) to
+    // the stock's bottom (-30), along the stock's 60 mm in X.
+    assert!((placed["fixtures"][0]["grip"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{placed}");
+    assert_eq!(placed["parallels"][0], json!({"fixture": "vise", "min": [0.0, 0.0, -55.0], "max": [60.0, 3.0, -30.0]}));
+    assert_eq!(placed["parallels"][1], json!({"fixture": "vise", "min": [0.0, 44.0, -55.0], "max": [60.0, 50.0, -30.0]}));
+    // Taller than the jaws, or with a grip typed as well: refused, nothing changed.
+    let before = s.doc.manufacture.clone();
+    for config in [
+        json!({"parallels": {"height": 45.0, "fixed_thickness": 3.0, "moving_thickness": 6.0}}),
+        json!({"grip": 10.0, "parallels": {"height": 25.0, "fixed_thickness": 3.0, "moving_thickness": 6.0}}),
+        json!({"parallels": {"height": 25.0, "fixed_thickness": 30.0, "moving_thickness": 30.0}}),
+    ] {
+        let mut u = use_.clone();
+        u["config"] = config;
+        assert!(s.execute("cam.setup.update", &json!({"setup": setup, "workholding": [u]})).is_err());
+        assert_eq!(s.doc.manufacture, before);
+    }
 }
 
 #[test]
@@ -219,4 +254,26 @@ fn hostile_fixture_calls_change_nothing() {
     let damaged = std::fs::read(dir.path().join("library.json")).unwrap();
     let _ = s.execute("cam.fixtures.add", &json!({"folder": path(&dir), "fixture": vise_json()}));
     assert_eq!(std::fs::read(dir.path().join("library.json")).unwrap(), damaged);
+}
+
+#[test]
+fn a_library_saved_by_another_pc_meanwhile_is_not_overwritten() {
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), b"vise model").unwrap();
+    let mut s = Session::default();
+    run(&mut s, "cam.fixtures.add", json!({"folder": path(&dir), "fixture": vise_json()}));
+    let read = super::read_library("test", &path(&dir), true).unwrap();
+    // Another PC saves the shared folder after this one read it.
+    let theirs = std::fs::read(dir.path().join("library.json")).unwrap();
+    let mut theirs_text = String::from_utf8(theirs).unwrap();
+    theirs_text = theirs_text.replace("6 in vise", "6 in vise (theirs)");
+    std::fs::write(dir.path().join("library.json"), &theirs_text).unwrap();
+    let mut mine = read.imported.library.clone();
+    mine.name = "Mine".into();
+    assert!(super::write_library("test", &path(&dir), &read, &mine).is_err());
+    assert_eq!(std::fs::read_to_string(dir.path().join("library.json")).unwrap(), theirs_text);
+    assert!(!dir.path().join("library.json.saving").exists());
+    // Read again, the save goes through.
+    let read = super::read_library("test", &path(&dir), true).unwrap();
+    super::write_library("test", &path(&dir), &read, &mine).unwrap();
 }

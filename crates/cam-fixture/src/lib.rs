@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartRole};
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
-pub use place::{PlaceError, PlacedBody, PlacedFixture, Placement, StockBox, place};
+pub use place::{PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, place};
 
 /// The largest fixture library file read, in bytes.
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -134,6 +134,13 @@ pub fn read(bytes: &[u8]) -> Result<Imported, LibraryError> {
     if entries.len() > MAX_FIXTURES {
         return Err(LibraryError::TooLarge(format!("{} fixtures, the limit is {MAX_FIXTURES}", entries.len())));
     }
+    // A default naming a fixture left out below is kept, so a later fix brings it back; a reader
+    // falls back to no default when it names none of the fixtures read.
+    let default_fixture = match obj.remove("default_fixture") {
+        Some(Value::String(s)) => Some(s),
+        None | Some(Value::Null) => None,
+        Some(_) => return Err(LibraryError::Damaged("`default_fixture` is not text".into())),
+    };
     let mut problems = Vec::new();
     let mut fixtures: Vec<FixtureDef> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.into_iter().enumerate() {
@@ -151,7 +158,7 @@ pub fn read(bytes: &[u8]) -> Result<Imported, LibraryError> {
             Err(e) => problems.push(Problem { index, id, message: format!("does not read: {e}") }),
         }
     }
-    Ok(Imported { library: FixtureLibrary { name, fixtures }, problems, newer })
+    Ok(Imported { library: FixtureLibrary { name, fixtures, default_fixture }, problems, newer })
 }
 
 /// Write a fixture library file: pretty JSON with its format tag. Refused when any fixture fails
@@ -168,6 +175,11 @@ pub fn write(library: &FixtureLibrary) -> Result<String, LibraryError> {
         } else if let Err(message) = check_fixture(def) {
             problems.push(Problem { index, id, message });
         }
+    }
+    if let Some(d) = &library.default_fixture
+        && !library.fixtures.iter().any(|f| &f.id == d)
+    {
+        problems.push(Problem { index: library.fixtures.len(), id: Some(d.clone()), message: "the default fixture is not in the library".into() });
     }
     if !problems.is_empty() {
         return Err(LibraryError::Invalid(problems));
@@ -252,6 +264,10 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
     if let Some(seat) = &def.seat {
         frame("seat", &seat.frame)?;
         positive("jaw height", seat.jaw_height)?;
+        if let Some(w) = seat.jaw_width {
+            length("jaw width", w)?;
+            positive("jaw width", w)?;
+        }
     }
     if let Some(sl) = &def.slide {
         let Some(seat) = &def.seat else { return Err("a fixture with a slide needs a seat".into()) };
@@ -297,6 +313,10 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(seat) = &j.seat {
             frame("jaw set seat", &seat.frame)?;
             positive("jaw set's jaw height", seat.jaw_height)?;
+            if let Some(w) = seat.jaw_width {
+                length("jaw set's jaw width", w)?;
+                positive("jaw set's jaw width", w)?;
+            }
         }
     }
     for (i, c) in def.configs.iter().enumerate() {
@@ -312,6 +332,9 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(g) = c.grip {
             positive("grip", g)?;
         }
+        if let Some(p) = &c.parallels {
+            check_parallels(p, c.grip)?;
+        }
         if let solidcraft_cam_model::Opening::Value { mm } = c.opening {
             length("opening", mm)?;
             if mm < 0.0 {
@@ -325,6 +348,28 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         FixtureKind::Plate if def.stations.is_empty() => Err("a plate needs at least one station".into()),
         _ => Ok(()),
     }
+}
+
+/// A pair of parallels: lengths above 0, and no typed grip beside them (theirs decides it).
+///
+/// # Errors
+/// What is wrong, for the person who typed it.
+pub fn check_parallels(p: &solidcraft_cam_model::Parallels, grip: Option<f64>) -> Result<(), String> {
+    for (name, v) in [
+        ("parallel height", p.height),
+        ("fixed-jaw parallel's thickness", p.fixed_thickness),
+        ("moving-jaw parallel's thickness", p.moving_thickness),
+    ]
+    .into_iter()
+    .chain(p.length.map(|l| ("parallels' length", l)))
+    {
+        length(name, v)?;
+        positive(name, v)?;
+    }
+    if grip.is_some() {
+        return Err("give the parallels or the grip, not both: the parallels' height sets the grip".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
