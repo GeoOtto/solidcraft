@@ -278,6 +278,7 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         stock_rule: None,
         fixture_bodies,
         workholding,
+        findings: Vec::new(),
         part_bodies,
         operations: Vec::new(),
         material: r.material,
@@ -340,6 +341,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         // A new stock is checked against the workholding the setup has.
         None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(CMD, e))?,
     }
+    setup.clear_settled_findings();
     if setup == before {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
