@@ -395,6 +395,29 @@ pub struct OperationForm {
     /// over, the name is the person's and stays.
     pub auto_name: String,
     pub named_for: Option<(String, StrategyChoice)>,
+    /// The heights as the form last filled them itself. Measuring again (a pick added or taken
+    /// out, a new type or plane) refills only a height still holding that value: one the person
+    /// typed stays (Ben, 2026-12-06).
+    pub filled: Filled,
+}
+
+/// The heights the form filled in by itself, as text; `None` for one it never filled (an edited
+/// operation's saved heights are the person's).
+#[derive(Clone, Debug, Default)]
+pub struct Filled {
+    pub top: Option<String>,
+    pub bottom: Option<String>,
+    pub clearance: Option<String>,
+    pub retract: Option<String>,
+    pub engrave_top: Option<String>,
+}
+
+/// Put `value` in `field` when the person has not typed over what the form put there last.
+fn refill(field: &mut String, last: &mut Option<String>, value: String) {
+    if last.as_deref() == Some(field.as_str()) {
+        *field = value.clone();
+        *last = Some(value);
+    }
 }
 
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
@@ -515,6 +538,14 @@ impl OperationForm {
             note: None,
             auto_name: String::new(),
             named_for: None,
+            filled: Filled::default(),
+        };
+        form.filled = Filled {
+            top: Some(form.top.clone()),
+            bottom: Some(form.bottom.clone()),
+            clearance: Some(form.clearance.clone()),
+            retract: Some(form.retract.clone()),
+            engrave_top: Some(form.engrave_top.clone()),
         };
         if let Some(tool) = p.tools.iter().find(|t| strategy.takes_tool(t)) {
             form.take_tool(doc, tool);
@@ -530,6 +561,7 @@ impl OperationForm {
         let mut form = OperationForm::new(doc, program, &setup.id, StrategyChoice::Face);
         form.editing = Some(o.id.clone());
         form.measured = true;
+        form.filled = Filled::default();
         form.name = o.name.clone();
         form.tool = o.tool.clone();
         form.spindle_rpm = trim_number(o.spindle_rpm);
@@ -845,7 +877,7 @@ impl OperationForm {
 
     /// Fill the heights from `measure`, the answer of `cam.geometry.measure` for the form's
     /// geometry: the top of the part (the stock's for Face), the floor or lowest edge for the
-    /// bottom.
+    /// bottom. A height the person typed is kept.
     pub(crate) fn take_heights(&mut self, doc: &Document, measure: &Value) {
         let len = |mm: f64| length_input::shown(doc, mm);
         let z = |key: &str| measure.get(key).and_then(Value::as_f64);
@@ -854,7 +886,7 @@ impl OperationForm {
         if self.strategy == StrategyChoice::Engrave {
             // The picked face's height, else the top of the part.
             if let Some(t) = items.first().and_then(|i| i.get("z_max")).and_then(Value::as_f64).or(z("part_top")) {
-                self.engrave_top = len(t);
+                refill(&mut self.engrave_top, &mut self.filled.engrave_top, len(t));
             }
             return;
         }
@@ -865,12 +897,12 @@ impl OperationForm {
             _ => (z("part_top"), lowest),
         };
         if let Some(t) = top {
-            self.top = len(t);
-            self.clearance = len(t + CLEARANCE_ABOVE);
-            self.retract = len(t + RETRACT_ABOVE);
+            refill(&mut self.top, &mut self.filled.top, len(t));
+            refill(&mut self.clearance, &mut self.filled.clearance, len(t + CLEARANCE_ABOVE));
+            refill(&mut self.retract, &mut self.filled.retract, len(t + RETRACT_ABOVE));
         }
         if let Some(b) = bottom {
-            self.bottom = len(b);
+            refill(&mut self.bottom, &mut self.filled.bottom, len(b));
         }
     }
 
