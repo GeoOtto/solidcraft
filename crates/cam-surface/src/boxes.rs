@@ -42,6 +42,14 @@ impl Box3 {
         (0..3).map(|i| self.max[i] - self.min[i]).fold(0.0, f64::max)
     }
 
+    /// Whether the box is no wider than `w` across (in XY) and at least four times as tall as
+    /// wide: a piece of a near-upright wall, where halving along the axis can't settle a height
+    /// (the tool's side meets it: the height is ill-conditioned, the distance is not).
+    pub fn upright_within(&self, w: f64) -> bool {
+        let xy = (self.max[0] - self.min[0]).max(self.max[1] - self.min[1]);
+        xy <= w && self.max[2] - self.min[2] >= 4.0 * xy
+    }
+
     /// The XY distance from `(x, y)` to the box's XY rectangle (0 inside it).
     pub fn xy_distance(&self, x: f64, y: f64) -> f64 {
         let dx = (self.min[0] - x).max(0.0).max(x - self.max[0]);
