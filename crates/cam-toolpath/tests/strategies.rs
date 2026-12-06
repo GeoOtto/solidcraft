@@ -1154,6 +1154,7 @@ fn setup() -> Setup {
         stock_rule: None,
         fixture_bodies: vec![],
         workholding: vec![],
+        findings: vec![],
         part_bodies: vec![],
         operations: vec![],
     }
@@ -1604,4 +1605,51 @@ fn adaptive_clear_level_is_one_level_of_adaptive_from_a_floor_or_a_tool_centre_r
         adaptive::clear_level(&K, adaptive::Area::Floor(&floor), None, cutter, -3.0, ae, &feeds(), &high, style, Stop::NEVER),
         Err(ToolpathError::Parameter { .. })
     ));
+}
+
+/// Material left as fixed sections, for the rest-machining tests.
+struct Left(Vec<Region2>);
+
+impl solidcraft_cam_toolpath::remaining::Remaining for Left {
+    fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(self.0.clone())
+    }
+    fn top(&self) -> Option<f64> {
+        (!self.0.is_empty()).then_some(0.0)
+    }
+}
+
+#[test]
+fn rest_clears_only_where_the_cutter_could_touch_material_left() {
+    use solidcraft_cam_toolpath::remaining::{Nothing, Remaining, section_of, to_clear};
+    // Tool-centre area 0..60 x 0..40; material left only in the corner 0..10 x 0..10. A cutter of
+    // radius 5 standing anywhere within 5 of that corner could touch it: the area to clear is the
+    // corner grown by 5 (a rounded square), cut by the area.
+    let centres = vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
+    let left = Left(vec![region(rect(0.0, 0.0, 10.0, 10.0), vec![])]);
+    let got = to_clear(&K, &centres, &section_of(&left, 0.0, 1.0, 0.01).unwrap(), 5.0).unwrap();
+    // (10 + 5)² less the outer rounded corner's missing quarter (5² - pi 5²/4) on the far corner;
+    // the near sides are cut off by the area.
+    let want = 15.0 * 15.0 - (25.0 - PI * 25.0 / 4.0);
+    assert!((area(&got) - want).abs() < 1e-6, "area {} want {want}", area(&got));
+    // No material: nothing to clear. Bad values are refused by name.
+    assert!(to_clear(&K, &centres, &section_of(&Nothing, 0.0, 1.0, 0.01).unwrap(), 5.0).unwrap().is_empty());
+    assert!(Nothing.top().is_none() && left.top() == Some(0.0));
+    for (low, high, tol) in [(f64::NAN, 1.0, 0.01), (0.0, f64::INFINITY, 0.01), (2.0, 1.0, 0.01), (0.0, 1.0, 0.0), (0.0, 1.0, f64::INFINITY)] {
+        assert!(matches!(section_of(&left, low, high, tol), Err(ToolpathError::Parameter { .. })), "{low} {high} {tol}");
+    }
+    for r in [-1.0, f64::INFINITY, f64::NAN] {
+        assert!(matches!(to_clear(&K, &centres, &left.0, r), Err(ToolpathError::Parameter { .. })), "{r}");
+    }
+    // A section that can't be read is an error naming it, never "nothing left".
+    struct Broken;
+    impl Remaining for Broken {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Err("no stock".into())
+        }
+        fn top(&self) -> Option<f64> {
+            None
+        }
+    }
+    assert!(matches!(section_of(&Broken, 0.0, 1.0, 0.01), Err(ToolpathError::Remaining(_))));
 }

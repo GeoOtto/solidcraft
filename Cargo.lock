@@ -6334,6 +6334,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-par"
+version = "0.56.0"
+
+[[package]]
 name = "solidcraft-cam-part"
 version = "0.56.0"
 dependencies = [
@@ -6496,6 +6500,7 @@ dependencies = [
  "solidcraft-feature-weld",
  "solidcraft-format",
  "solidcraft-geom",
+ "solidcraft-iso-fits",
  "solidcraft-kernel",
  "solidcraft-profile",
  "solidcraft-render",
@@ -7095,6 +7100,7 @@ dependencies = [
  "solidcore-record",
  "solidcraft-bookmarks",
  "solidcraft-cam-engrave",
+ "solidcraft-cam-library",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-control-egui",

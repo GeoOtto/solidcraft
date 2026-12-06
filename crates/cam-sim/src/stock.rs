@@ -52,7 +52,7 @@ impl DexelStock {
             Stock::Body { body } => {
                 Err(SimError::Stock(format!("stock from body {body} is not supported yet: build the dexel stock from the body's exact sections")))
             }
-            Stock::FromSetup { setup } => Err(SimError::Stock(format!("stock from setup {setup}: pass that setup's simulated stock"))),
+            Stock::FromSetup { setup, .. } => Err(SimError::Stock(format!("stock from setup {setup}: pass that setup's simulated stock"))),
         }
     }
 
@@ -221,6 +221,41 @@ impl DexelStock {
         let after: f64 = out.iter().map(|(a, b)| b - a).sum();
         *col = out;
         (before - after).max(0.0)
+    }
+
+    /// A saw cut made by hand: takes away the material on the `normal` side of the plane through
+    /// `point` (both in this stock's coordinates); returns the volume removed, mm³. A column keeps
+    /// whatever any point of its cell keeps, so a slanted cut never takes material that is still
+    /// there (the stock left is a superset of the real one, which is the safe side for rest
+    /// machining and collision checks).
+    ///
+    /// # Errors
+    /// [`SimError::Stock`] for a point that is not finite or a normal that is zero.
+    pub fn saw_cut(&mut self, point: Vec3, normal: Vec3) -> Result<f64, SimError> {
+        let len = normal.length();
+        if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite() && len.is_finite() && len > 1e-12) {
+            return Err(SimError::Stock("a saw cut needs a point and a direction".to_owned()));
+        }
+        let n = normal / len;
+        let h = 0.5 * self.cell;
+        let mut removed = 0.0;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let (cx, cy) = self.center(i, j);
+                // The plane's value n·(q − point) at height z is a + n.z·z; `a` at its least
+                // over the cell, so material is taken only where the whole cell is beyond it.
+                let a = n.x * (cx - point.x) + n.y * (cy - point.y) - (n.x.abs() + n.y.abs()) * h - n.z * point.z;
+                let mut cut = if n.z.abs() < 1e-12 {
+                    if a > -1e-9 { vec![(f64::MIN, f64::MAX)] } else { continue }
+                } else if n.z > 0.0 {
+                    vec![(-a / n.z, f64::MAX)]
+                } else {
+                    vec![(f64::MIN, -a / n.z)]
+                };
+                removed += self.subtract(j * self.nx + i, &mut cut);
+            }
+        }
+        Ok(removed * self.cell * self.cell)
     }
 
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.

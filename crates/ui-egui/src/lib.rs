@@ -189,6 +189,7 @@ mod manufacture_engrave_view;
 pub mod manufacture_operation_form;
 pub mod manufacture_stock;
 mod manufacture_toolpath_view;
+pub mod manufacture_tools;
 pub mod manufacture_window;
 mod material_card_review;
 mod material_editor;
@@ -975,6 +976,8 @@ pub struct SolveApp {
     /// The Inspect Design window, when it is open (#20662).
     pub design_report: Option<design_report::DesignReport>,
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
+    /// The CAM Tools window, when open.
+    pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
     pub bom: Option<bom_panel::BomPanel>,
     material_card_review: Option<material_card_review::ReviewWindow>,
@@ -1459,6 +1462,7 @@ impl SolveApp {
             sketch_report: None,
             design_report: None,
             manufacture: None,
+            manufacture_tools: None,
             bom: None,
             material_card_review: None,
             menu: context_menu::MenuState::default(),
@@ -5919,6 +5923,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_tools::show_window(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
         mesh_units::show(self, ui.ctx());
