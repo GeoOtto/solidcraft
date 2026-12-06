@@ -24,7 +24,9 @@ fn end_mill() -> Tool {
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -114,6 +116,21 @@ fn a_tip_angle_must_be_between_0_and_a_half_turn() {
     assert_eq!(fields(&t, Severity::Error), Vec::<String>::new());
     t.tip_angle = None;
     assert_eq!(fields(&t, Severity::Warning), vec!["tip_angle"]);
+}
+
+#[test]
+fn a_tip_flat_must_be_smaller_than_the_tool() {
+    let mut t = end_mill();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    for good in [0.0, 0.5, 9.9] {
+        t.tip_diameter = Some(good);
+        assert_eq!(fields(&t, Severity::Error), Vec::<String>::new(), "{good}");
+    }
+    for bad in [-0.1, 10.0, 12.0, f64::NAN] {
+        t.tip_diameter = Some(bad);
+        assert_eq!(fields(&t, Severity::Error), vec!["tip_diameter"], "{bad}");
+    }
 }
 
 #[test]
