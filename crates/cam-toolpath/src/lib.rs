@@ -227,7 +227,12 @@ pub fn generate_with<K: Regions>(
                 // Carried stock holding nothing between the face's bottom and its top: nothing to
                 // face. Said as a finding at the face's bottom, never a silent empty toolpath (Ben, #158).
                 None => {
-                    findings.push(Finding { at: [0.0, 0.0, passes.bottom], kind: FindingKind::Other });
+                    findings.push(Finding {
+                        at: [0.0, 0.0, passes.bottom],
+                        kind: FindingKind::Note {
+                            text: "Nothing to face: the stock carried from the setup before stands no higher than the face's bottom".into(),
+                        },
+                    });
                     Vec::new()
                 }
             }

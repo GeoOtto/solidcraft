@@ -2016,7 +2016,11 @@ fn face_of_stock_carried_from_another_setup_reads_the_in_process_stock() {
     let above = op(Strategy::Face { passes: passes(4.0, 3.0, 1.0, 8.0) });
     let tp = generate_with(&K, &s, &above, &tool(), &Geometry::default(), Some(&Left), Stop::NEVER).unwrap();
     assert!(tp.moves.is_empty(), "{:?}", tp.moves);
-    assert!(matches!(tp.findings.as_slice(), [f] if f.kind == FindingKind::Other && (f.at[2] - 3.0).abs() < 1e-9), "{:?}", tp.findings);
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text } if text.starts_with("Nothing to face")) && (f.at[2] - 3.0).abs() < 1e-9),
+        "{:?}",
+        tp.findings
+    );
     let geo = Geometry { holes: vec![Hole { at: v(20.0, 20.0), top: 0.0, depth: 5.0 }], ..Default::default() };
     let drill = op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } });
     assert!(matches!(generate(&K, &s, &drill, &tool(), &geo), Err(ToolpathError::Unsupported(_))));
