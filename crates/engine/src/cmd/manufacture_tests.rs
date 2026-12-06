@@ -209,6 +209,26 @@ fn hostile_calls_are_refused_and_change_nothing() {
         ("cam.setup.create", json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [1e300, 1, 1]}})),
         ("cam.setup.create", json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [0, 1, 1]}})),
         ("cam.setup.create", json!({"stock": {"kind": "sphere"}})),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 4, "angle": 2.0, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 70, "height": 4, "angle": 0.35, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 40, "angle": 0.35, "along": "x"}}}),
+        ),
+        (
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": 12.7, "height": 4, "angle": 0.35, "along": "z"}}}),
+        ),
+        (
+            "cam.setup.update",
+            json!({"setup": setup, "stock": {"kind": "box", "min": [0, 0, -30], "max": [80, 60, 0], "tenon": {"width": -1, "height": 4, "angle": 0.35, "along": "x"}}}),
+        ),
         ("cam.setup.create", json!({"stock_around": {"side": -1.0}})),
         ("cam.setup.create", json!({"name": "  "})),
         ("cam.setup.create", json!({"machine": "umc-750"})),

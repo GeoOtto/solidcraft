@@ -83,6 +83,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-edit", Class::Layer(1)),
     // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
     ("cam-sheet", Class::Layer(1)),
+    // CAM: fixture library files and placing workholding around a setup's stock, on cam-model and math
+    ("cam-fixture", Class::Layer(1)),
     ("feature-cell-grid", Class::Layer(1)),
     ("feature-drawing", Class::Layer(1)),
     ("feature-fabrication", Class::Layer(1)),
