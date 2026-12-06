@@ -10,7 +10,9 @@ use solidcraft_cam_model::{
 };
 
 use crate::format::{comment_text, num};
-use crate::{ControlSmoothing, Piece, PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Units, plan_programs, post, post_programs};
+use crate::{
+    ControlSmoothing, ParkAtEnd, Piece, PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Units, plan_programs, post, post_programs,
+};
 
 const IN: f64 = 25.4;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -41,6 +43,7 @@ fn vf2() -> Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
+        home_centre: None,
         proshop_resources: Vec::new(),
     }
 }
@@ -920,6 +923,8 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     let cases = [
         (r#"{"sequence_numbers":0}"#, "sequence_numbers"),
         (r#"{"sequence_numbers":1001}"#, "sequence_numbers"),
+        (r#"{"sequence_start":0}"#, "sequence_start"),
+        (r#"{"sequence_start":100000}"#, "sequence_start"),
         (r#"{"smoothing":{"rough":0,"finish":3}}"#, "smoothing.rough"),
         (r#"{"smoothing":{"rough":1,"finish":4}}"#, "smoothing.finish"),
         (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":-0.01}}"#, "smoothing.tolerance"),
@@ -949,4 +954,70 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     .unwrap_or_default();
     assert_eq!(ok.check(), Ok(()));
     assert_eq!(PostOptions::default().check(), Ok(()));
+}
+
+#[test]
+fn the_shops_block_numbers_start_at_10_by_5_and_words_can_run_together() {
+    let moves = vec![rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.1), 20.0)];
+    let options = PostOptions {
+        sequence_numbers: Some(5),
+        sequence_start: Some(10),
+        spaces_between_words: false,
+        write_machine_name: false,
+        ..PostOptions::default()
+    };
+    let text = run_with(&vf2(), 54, &[path("Face", "em", 5000.0, moves.clone())], options, None).unwrap_or_default();
+    // Comments keep their spaces; the machine's name is left out.
+    assert_block(&text, &["N10G20", "N15G00G17G40G49G80G90G94G98", "(OP10 - TOP)", "N20G00G53Z0.", "N25T1M06"]);
+    assert!(!text.contains(&format!("({})", comment_text(&vf2().name))), "{text}");
+    // The defaults post as before: spaces, the machine's name, numbers from the step.
+    let options = PostOptions { sequence_numbers: Some(5), ..PostOptions::default() };
+    let text = run_with(&vf2(), 54, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
+    assert_block(&text, &["N5 G20", "N10 G00 G17 G40 G49 G80 G90 G94 G98"]);
+    assert!(text.contains(&format!("({})", comment_text(&vf2().name))), "{text}");
+}
+
+#[test]
+fn xy_goes_home_before_the_table_turns_and_the_table_parks_where_asked() {
+    // Same side hole as the 3+2 test: the table turns to B-90 from an unknown angle, so X and Y
+    // go home after Z first; at the end it turns back to zero, so they go home again.
+    let side = || {
+        let mut tp = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+        tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        tp
+    };
+    let mut m = umc();
+    // Table centre at machine X-10" Y-5" (mm in the file).
+    m.home_centre = Some([-254.0, -127.0, 0.0]);
+    let options = PostOptions { home_xy_before_index: true, park_at_end: ParkAtEnd::TableCentre, ..PostOptions::default() };
+    let text = run_with(&m, 54, &[side()], options, Some(&TestTable)).unwrap_or_default();
+    assert_block(&text, &["G00 G53 X0. Y0.", "G00 G90 G54 B-90. C0.", "G254"]);
+    assert_block(&text, &["G255", "G00 G53 Z0.", "G00 G53 X0. Y0.", "G00 G90 B0. C0.", "G00 G53 X-10. Y-5.", "M30"]);
+    let z = text.find("T2 M06").unwrap_or(usize::MAX);
+    let xy = text.find("G00 G53 X0. Y0.").unwrap_or(0);
+    assert!(z < xy, "Z goes home (with the tool change) before X and Y:\n{text}");
+
+    // A 3-axis toolpath: one homing for the first turn to zero, none at the end (already zero).
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let options = PostOptions { home_xy_before_index: true, park_at_end: ParkAtEnd::TableForward, ..PostOptions::default() };
+    let text = run_with(&m, 54, std::slice::from_ref(&face), options, Some(&TestTable)).unwrap_or_default();
+    assert_eq!(text.matches("G53 X0. Y0.").count(), 1, "{text}");
+    assert_block(&text, &["G00 G90 B0. C0.", "G53 Y0.", "M30"]);
+
+    // Off (the default): no homing and no parking.
+    let text = run_with(&m, 54, &[face], PostOptions::default(), Some(&TestTable)).unwrap_or_default();
+    assert!(!text.contains("G53 X") && !text.contains("G53 Y"), "{text}");
+}
+
+#[test]
+fn parking_at_the_table_centre_is_refused_for_a_machine_with_no_centre() {
+    let options = PostOptions { park_at_end: ParkAtEnd::TableCentre, ..PostOptions::default() };
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let r = run_with(&umc(), 54, &[face], options.clone(), Some(&TestTable));
+    assert!(matches!(&r, Err(PostError::Options(w)) if w.contains("`park_at_end`") && w.contains("home_centre")), "{r:?}");
+    // The options alone are fine; only the machine lacks the centre.
+    assert_eq!(options.check(), Ok(()));
+    let mut m = umc();
+    m.home_centre = Some([0.0, 0.0, 0.0]);
+    assert_eq!(options.check_for(&m), Ok(()));
 }

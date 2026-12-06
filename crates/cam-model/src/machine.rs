@@ -50,6 +50,11 @@ pub struct Machine {
     /// them per program. Missing from a file: the post's own defaults.
     #[serde(default)]
     pub post_defaults: crate::PostOptions,
+    /// Where the table sits under the spindle, as `G53` machine coordinates in mm (X and Y are
+    /// posted; Z is ignored, since a program parks with Z home). Measured on the machine by
+    /// whoever sets it up. `None` (the default): not known, and parking at the centre is refused.
+    #[serde(default)]
+    pub home_centre: Option<Vec3>,
     /// The machine's ProShop resource (work cell) names, for example `["VM-05"]` or `["5X-01"]`,
     /// so a Work Order's planned resource can be checked against the setup's machine before
     /// posting. Matched ignoring case and only up to the first `_`. Empty when not set.
@@ -84,6 +89,8 @@ struct MachineWire {
     proshop_resources: Vec<String>,
     #[serde(default)]
     post_defaults: crate::PostOptions,
+    #[serde(default)]
+    home_centre: Option<Vec3>,
 }
 
 impl From<MachineWire> for Machine {
@@ -106,6 +113,7 @@ impl From<MachineWire> for Machine {
             pivot_measured: w.pivot_measured,
             proshop_resources: w.proshop_resources,
             post_defaults: w.post_defaults,
+            home_centre: w.home_centre,
         };
         let axes: Vec<(char, Option<String>)> = m.head_axes.iter().chain(&m.table_axes).map(|a| (a.address, a.model.clone())).collect();
         for b in &mut m.models {

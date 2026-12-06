@@ -38,7 +38,7 @@ use solidcraft_math::Vec3Geom;
 use crate::arc::Arc;
 use crate::format::{comment_text, int, num};
 use crate::writer::Writer;
-use crate::{PostError, PostJob, Units};
+use crate::{ParkAtEnd, PostError, PostJob, Units};
 
 /// The corner tolerance asked of the control (`G187 P3 E`) around engraved text with sharp
 /// corners: 0.0005 in (0.0127 mm), this post's choice, small beside a letter's stroke.
@@ -187,7 +187,7 @@ struct Run {
 /// hand-loaded tool, or between two hand-loaded tools.
 fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     // Every entry point (post, post_programs, plan_programs) comes through here first.
-    job.options.check().map_err(PostError::Options)?;
+    job.options.check_for(job.machine).map_err(PostError::Options)?;
     let mut runs: Vec<Run> = Vec::new();
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
@@ -288,7 +288,7 @@ impl<'a> Haas<'a> {
         let n = rotaries.len();
         Self {
             job,
-            w: Writer::new(job.options.sequence_numbers),
+            w: Writer::new(job.options.sequence_numbers, job.options.sequence_start, job.options.spaces_between_words),
             units: job.options.units,
             rotaries,
             motion: None,
@@ -421,6 +421,19 @@ impl<'a> Haas<'a> {
         self.lin = [None, None, None];
     }
 
+    /// With [`PostOptions::home_xy_before_index`](crate::PostOptions), `G00 G53 X0. Y0.` (Z home
+    /// first) before the rotaries turn to `to`, unless they are known to be there already.
+    fn home_xy_before(&mut self, to: &[f64]) {
+        if !self.job.options.home_xy_before_index || self.angles.as_deref() == Some(to) {
+            return;
+        }
+        self.cancel_cycle();
+        self.retract_z();
+        self.w.block(&["G00", "G53", "X0.", "Y0."]);
+        self.lin = [None, None, None];
+        self.pos = None;
+    }
+
     fn zeros(&self) -> Vec<f64> {
         vec![0.0; self.rotaries.len()]
     }
@@ -462,7 +475,9 @@ impl<'a> Haas<'a> {
         } else {
             self.w.raw(format!("O{:05} ({name})", job.program_number));
         }
-        self.w.comment(&job.machine.name);
+        if job.options.write_machine_name {
+            self.w.comment(&job.machine.name);
+        }
         let mut listed: Vec<u32> = Vec::new();
         for t in &order {
             if !listed.contains(&t.number) {
@@ -509,12 +524,21 @@ impl<'a> Haas<'a> {
         self.retract_z();
         if !self.rotaries.is_empty() {
             let zeros = self.zeros();
+            self.home_xy_before(&zeros);
             let mut words = vec!["G00".to_string(), "G90".to_string()];
             words.extend(self.rot_words(&zeros, true));
             self.w.block(&words);
         }
-        if self.job.options.park_table_forward {
-            self.w.block(&["G53", "Y0."]);
+        match self.job.options.park_at_end {
+            ParkAtEnd::Stay => {}
+            ParkAtEnd::TableForward => self.w.block(&["G53", "Y0."]),
+            ParkAtEnd::TableCentre => {
+                // `runs` refused a machine with no centre before anything was written.
+                if let Some(c) = self.machine().home_centre {
+                    let words = ["G00".to_string(), "G53".to_string(), format!("X{}", self.len(c[0])), format!("Y{}", self.len(c[1]))];
+                    self.w.block(&words);
+                }
+            }
         }
         if let Some(t) = self.hand_loaded {
             self.w.comment(&format!("REMOVE T{t} FROM THE SPINDLE"));
@@ -759,6 +783,9 @@ impl<'a> Haas<'a> {
             Frame::Plane { dwo: Some(a), .. } => a.clone(),
             _ => self.zeros(),
         };
+        if !self.rotaries.is_empty() {
+            self.home_xy_before(&approach_angles);
+        }
         let mut head: Vec<String> = vec![self.force_motion("G00"), "G90".into()];
         head.extend(offset.iter().cloned());
         if !self.rotaries.is_empty() {
