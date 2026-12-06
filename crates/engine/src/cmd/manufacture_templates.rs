@@ -440,21 +440,31 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let text = serde_json::to_string_pretty(&template).map_err(|e| bad(CMD, e.to_string()))?;
     std::fs::create_dir_all(&dir).map_err(|e| bad(CMD, format!("can't make {dir:?}: {e}")))?;
-    // Remove a file whose name differs only in case, then write the new one in one step.
+    // Write the new file aside first, then remove a file whose name differs only in case, then
+    // put the new one in place in one step. A failed write leaves the old template as it was.
+    let path = dir.join(format!("{id}.json"));
+    let temp = dir.join(format!(".{id}.json.{}.tmp", std::process::id()));
+    std::fs::write(&temp, text.as_bytes()).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        bad(CMD, format!("can't write {temp:?}: {e}"))
+    })?;
+    let mut removed = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.eq_ignore_ascii_case(&format!("{id}.json")) && n != format!("{id}.json") {
-                let _ = std::fs::remove_file(e.path());
+            if n.eq_ignore_ascii_case(&format!("{id}.json")) && n != format!("{id}.json") && std::fs::remove_file(e.path()).is_ok() {
+                removed.push(n);
             }
         }
     }
-    let path = dir.join(format!("{id}.json"));
-    let temp = dir.join(format!(".{id}.json.{}.tmp", std::process::id()));
-    std::fs::write(&temp, text.as_bytes()).map_err(|e| bad(CMD, format!("can't write {temp:?}: {e}")))?;
     std::fs::rename(&temp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&temp);
-        bad(CMD, format!("can't write {path:?}: {e}"))
+        let lost = if removed.is_empty() {
+            String::new()
+        } else {
+            format!("; the old template file {} was already removed, so save again to put it back", removed.join(", "))
+        };
+        bad(CMD, format!("can't write {path:?}: {e}{lost}"))
     })?;
     Ok(json!({ "template": id, "replaced": replaced }))
 }
