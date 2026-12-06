@@ -212,7 +212,9 @@ pub enum Boundary3d {
 /// Faces a 3D strategy treats their own way, instead of as `faces` and `passes` say (George,
 /// 2026-12-06: he keeps the tool off some surfaces and adds helper surfaces, such as caps over
 /// holes, for it to ride over). A face is in at most one group. Every part face not in a group
-/// is still avoided as `faces` says; adding a group can only lift the tool, never let it lower.
+/// is still avoided as `faces` says. `Avoid` and `Ride` groups can only lift the tool; a `Cut`
+/// group with less stock than the operation's lets the tool lower onto its own faces only, never
+/// onto any other face.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceGroup {
     /// Design faces (`<body>::<face>`), from the part bodies or, for `Ride`, any body.
