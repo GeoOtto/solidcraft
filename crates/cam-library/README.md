@@ -47,7 +47,8 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 `corner_radius`, `flute_length`, `shoulder_length`, `body_length`, `overall_length`,
 `shaft_diameter`, `flutes` and `coolant`. Optional, left out or
 `null` when the tool has none: `vendor`, `product_id`, `tip_angle`, `thread_pitch`, `material`,
-`neck_diameter`, `taper_angle`, `centre_cutting`, `manual_tool_change` (false), `holder`, `presets` (empty), `extra`.
+`neck_diameter`, `taper_angle`, `thread_teeth`, `profile_angle`, `tip_diameter`, `centre_cutting`,
+`manual_tool_change` (false), `holder`, `presets` (empty), `extra`.
 
 - `id` is the exporter's stable id for the tool. A re-import matches tools by it, so it must not
   change when the tool is renumbered or edited, and it must be unique in the library.
@@ -59,6 +60,11 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
   `air`.
 - `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
   angle of a point.
+- `tip_diameter` (mm) is the flat at the point of a chamfer mill, countersink or engraving
+  point; 0 or left out is a sharp point on a spot drill or drill, and not known on other kinds.
+  It must be less than `diameter`.
+- `thread_teeth` (rows of teeth) and `profile_angle` (included angle of the tooth profile,
+  radians) are read only on a `thread_mill`.
 - `centre_cutting` is `true` when the end cuts to the centre (the tool may plunge or ramp
   straight into solid), `false` when it does not; left out when the library does not say.
 - `manual_tool_change` marks a tool the operator loads by hand; the post stops for it.

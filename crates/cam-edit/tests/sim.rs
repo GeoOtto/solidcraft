@@ -36,6 +36,7 @@ fn tool() -> Tool {
         thread_teeth: None,
         centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         holder: None,

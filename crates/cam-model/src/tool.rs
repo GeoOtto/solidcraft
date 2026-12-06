@@ -67,6 +67,11 @@ pub struct Tool {
     /// Whitworth); read only for `ToolKind::ThreadMill`.
     #[serde(default)]
     pub profile_angle: Option<f64>,
+    /// Diameter of the flat at the point, mm, for chamfer mills, countersinks and engraving
+    /// points (0 or `None` when the point is sharp). `None` means sharp on a spot drill or drill
+    /// and not known on other kinds. Decided 2026-12-06 (integrator).
+    #[serde(default)]
+    pub tip_diameter: Option<f64>,
     pub material: Option<String>,
     pub coolant: crate::toolpath::Coolant,
     /// The operator loads this tool by hand (too big or heavy for the changer): the post stops
