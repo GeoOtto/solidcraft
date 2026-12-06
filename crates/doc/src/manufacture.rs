@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{Boundary3d, Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{Boundary3d, Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -275,9 +275,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
             non_negative_length("optimal_load", *optimal_load)?;
-            check_3d(faces, passes, *tolerance, boundary)
+            check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Chamfer2d { edges, width, tip_offset } => {
             refs("edges", edges)?;
@@ -292,18 +292,18 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("holes", holes)?;
             non_negative_length("pitch", *pitch)
         }
-        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, .. } => {
+        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, .. } => {
             finite("angle", *angle)?;
-            check_3d(faces, passes, *tolerance, boundary)
+            check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Scallop3d { faces, passes, tolerance, boundary, .. }
-        | Strategy::Pencil3d { faces, passes, tolerance, boundary }
-        | Strategy::Contour3d { faces, passes, tolerance, boundary, .. } => check_3d(faces, passes, *tolerance, boundary),
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, .. } => {
+        Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
+        | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
+        | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, .. } => {
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
             }
-            check_3d(faces, passes, *tolerance, boundary)
+            check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Engrave(e) => check_engrave(e),
     }
@@ -315,8 +315,26 @@ pub const MAX_TOLERANCE_3D: f64 = 5.0;
 pub const MAX_BOUNDARY_POINTS: usize = 100_000;
 
 /// What every 3D strategy shares: faces (empty is every part face), passes, tolerance, boundary.
-fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Boundary3d) -> Result<(), Refusal> {
+fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Boundary3d, surfaces: &[SurfaceGroup]) -> Result<(), Refusal> {
     refs("faces", faces)?;
+    let mut seen = std::collections::HashSet::new();
+    for g in surfaces {
+        if g.faces.is_empty() {
+            return Err("a surface group must name at least one face".into());
+        }
+        refs("surfaces.faces", &g.faces)?;
+        if let Some(f) = g.faces.iter().find(|f| !seen.insert(f.as_str())) {
+            return Err(format!("face `{f}` is in two surface groups"));
+        }
+        match &g.role {
+            SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
+                non_negative_length("surfaces.radial_stock_to_leave", *radial_stock_to_leave)?;
+                non_negative_length("surfaces.axial_stock_to_leave", *axial_stock_to_leave)?;
+            }
+            SurfaceRole::Avoid { clearance } => non_negative_length("surfaces.clearance", *clearance)?,
+            SurfaceRole::Ride { offset } => non_negative_length("surfaces.offset", *offset)?,
+        }
+    }
     check_passes(passes)?;
     if !(tolerance.is_finite() && tolerance > 0.0 && tolerance <= MAX_TOLERANCE_3D) {
         return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
@@ -586,6 +604,7 @@ mod tests {
             slope,
             tolerance,
             boundary,
+            surfaces: vec![],
             direction: solidcraft_cam_model::CutDirection::Both,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
@@ -605,7 +624,25 @@ mod tests {
             optimal_load: 1.0,
             tolerance: 0.1016,
             boundary: Boundary3d::Stock,
+            surfaces: vec![],
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
+        let grouped = |surfaces: Vec<SurfaceGroup>| Strategy::Pencil3d {
+            faces: vec![],
+            passes: passes(),
+            tolerance: 0.01,
+            boundary: Boundary3d::Stock,
+            surfaces,
+        };
+        let g = |faces: &[&str], role: SurfaceRole| SurfaceGroup { faces: faces.iter().map(|f| f.to_string()).collect(), role };
+        let avoid = SurfaceRole::Avoid { clearance: 0.5 };
+        let ride = SurfaceRole::Ride { offset: 0.0 };
+        assert!(check_strategy(&grouped(vec![g(&["b::f1"], avoid.clone()), g(&["cap::f1"], ride.clone())])).is_ok());
+        assert!(check_strategy(&grouped(vec![g(&["b::f1"], avoid.clone()), g(&["b::f1"], ride)])).is_err(), "one face, two groups");
+        assert!(check_strategy(&grouped(vec![g(&[], avoid)])).is_err(), "no faces");
+        assert!(check_strategy(&grouped(vec![g(&["b::f2"], SurfaceRole::Avoid { clearance: -1.0 })])).is_err(), "negative clearance");
+        assert!(
+            check_strategy(&grouped(vec![g(&["b::f2"], SurfaceRole::Cut { radial_stock_to_leave: f64::NAN, axial_stock_to_leave: 0.0 })])).is_err()
+        );
     }
 }

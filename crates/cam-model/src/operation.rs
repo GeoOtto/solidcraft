@@ -86,7 +86,8 @@ pub enum Strategy {
     /// (`top`, `bottom`), the stock to leave, the linking heights and the entry, and its
     /// `stepover` and `stepdown` where the strategy steps. `tolerance` is how far the path may
     /// stand from the exact one, never into the part (mm). Decided 2026-12-05 (integrator): no
-    /// saved file held a 3D operation before, so `passes` is required.
+    /// saved file held a 3D operation before, so `passes` is required. `surfaces` sets faces apart
+    /// to cut with their own stock, to stay clear of, or to ride on ([`SurfaceGroup`]).
     ///
     /// 3D adaptive roughing: level by level from `passes.top` down to `passes.bottom` every
     /// `passes.stepdown`, each level cleared like `Adaptive2d` at `passes.stepover` radial width.
@@ -98,6 +99,8 @@ pub enum Strategy {
         tolerance: f64,
         #[serde(default)]
         boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.
@@ -110,6 +113,8 @@ pub enum Strategy {
         #[serde(default)]
         boundary: Boundary3d,
         #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
         direction: CutDirection,
     },
     /// Scallop finishing: passes `passes.stepover` apart measured along the surface.
@@ -121,6 +126,8 @@ pub enum Strategy {
         #[serde(default)]
         boundary: Boundary3d,
         #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
         direction: CutDirection,
     },
     /// Pencil: along the inside corners where the tool touches two faces at once.
@@ -131,6 +138,8 @@ pub enum Strategy {
         tolerance: f64,
         #[serde(default)]
         boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
     },
     /// Contour (waterline) finishing: closed passes at heights `passes.stepdown` apart.
     Contour3d {
@@ -140,6 +149,8 @@ pub enum Strategy {
         tolerance: f64,
         #[serde(default)]
         boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
     },
@@ -154,6 +165,8 @@ pub enum Strategy {
         tolerance: f64,
         #[serde(default)]
         boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
     },
@@ -185,6 +198,30 @@ pub enum Boundary3d {
     /// XY under `Positional`, in mm. Outer loops counter-clockwise, holes clockwise; the first
     /// point is not repeated.
     Region { loops: Vec<Vec<[f64; 2]>> },
+}
+
+/// Faces a 3D strategy treats their own way, instead of as `faces` and `passes` say (George,
+/// 2026-12-06: he keeps the tool off some surfaces and adds helper surfaces, such as caps over
+/// holes, for it to ride over). A face is in at most one group. Every part face not in a group
+/// is still avoided as `faces` says; adding a group can only lift the tool, never let it lower.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SurfaceGroup {
+    /// Design faces (`<body>::<face>`), from the part bodies or, for `Ride`, any body.
+    pub faces: Vec<String>,
+    pub role: SurfaceRole,
+}
+
+/// What a [`SurfaceGroup`] is for (mm, never negative).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum SurfaceRole {
+    /// Machine these faces, leaving this stock on them instead of the operation's.
+    Cut { radial_stock_to_leave: f64, axial_stock_to_leave: f64 },
+    /// Do not machine these faces: the tool, holder included, stays at least `clearance` off them.
+    Avoid { clearance: f64 },
+    /// Helper faces, not part of the part: the tool rides on them as if they were solid, `offset`
+    /// above them (a cap over a hole keeps the tool from dropping in). Never cut.
+    Ride { offset: f64 },
 }
 
 /// Which way a 3D finishing pass cuts. Decided 2026-12-05 (integrator); the 2.5D strategies and

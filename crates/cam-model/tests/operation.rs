@@ -34,3 +34,21 @@ fn a_region_boundary_and_direction_round_trip() {
     let json = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
 }
+
+#[test]
+fn surface_groups_read_with_their_role_and_default_to_none() {
+    use solidcraft_cam_model::{SurfaceGroup, SurfaceRole};
+    let s: Strategy = serde_json::from_str(&format!(
+        r#"{{"strategy":"pencil3d","faces":[],{PASSES},"surfaces":[
+            {{"faces":["part::f7"],"role":{{"role":"avoid","clearance":0.5}}}},
+            {{"faces":["cap::f1"],"role":{{"role":"ride","offset":0.0}}}},
+            {{"faces":["part::f2"],"role":{{"role":"cut","radial_stock_to_leave":0.1,"axial_stock_to_leave":0.05}}}}]}}"#
+    ))
+    .unwrap();
+    let Strategy::Pencil3d { surfaces, .. } = &s else { panic!("{s:?}") };
+    assert_eq!(surfaces[0], SurfaceGroup { faces: vec!["part::f7".into()], role: SurfaceRole::Avoid { clearance: 0.5 } });
+    assert_eq!(surfaces[1].role, SurfaceRole::Ride { offset: 0.0 });
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    let plain: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pencil3d","faces":[],{PASSES}}}"#)).unwrap();
+    assert!(matches!(plain, Strategy::Pencil3d { ref surfaces, .. } if surfaces.is_empty()));
+}
