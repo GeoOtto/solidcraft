@@ -137,6 +137,11 @@ fn axes(m: &Machine) -> Vec<&solidcraft_cam_model::Axis> {
 fn parts(m: &Machine, tool: Option<&SpindleTool>) -> Result<(Vec<Part>, Vec<String>), SceneError> {
     let all = axes(m);
     let heads = m.head_axes.len();
+    // The tool is placed at the gauge line along machine Z by the head Z's pose; a head that tilts
+    // would need the tool's pose to follow the head chain, which is not written yet.
+    if let Some(a) = m.head_axes.iter().find(|a| a.kind == AxisKind::Rotary) {
+        return Err(SceneError::Bad(format!("machine {}: a rotary head axis ({}) is not checked yet", m.name, a.address)));
+    }
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     for b in &m.models {
@@ -179,18 +184,21 @@ fn parts(m: &Machine, tool: Option<&SpindleTool>) -> Result<(Vec<Part>, Vec<Stri
                 let tip = [g[0], g[1], g[2] - t.length];
                 let shapes: Vec<Convex> = cutter_convexes(t.cutter, tip, [0.0, 0.0, 1.0])?.into_iter().map(|p| p.shape).collect();
                 let spheres = shapes.iter().map(Convex::bounding).collect();
-                out.push(Part { name: "tool".to_owned(), side: Side::Head, axis: Some(z), shapes, spheres, chain: (0..heads).collect() });
+                out.push(Part { name: "tool".to_owned(), side: Side::Head, axis: Some(z), shapes, spheres, chain: (0..heads).rev().collect() });
             }
         },
     }
     Ok((out, skipped))
 }
 
-/// The axes that carry a body: every axis of its side up to and including its own, base first.
-/// Taking more than the true chain only adds displacement (the safe side).
+/// The axes that carry a body, machine base first. Head axes are listed from the spindle back to
+/// the frame (as `body_transforms` places them), so a head body on axis `i` is carried by `i` and
+/// every head axis after it; table axes are listed base first, so a table body on axis `i` is
+/// carried by every table axis up to and including it. Taking more than the true chain only adds
+/// displacement (the safe side).
 fn chain_of(side: Side, axis: Option<usize>, heads: usize, total: usize) -> Vec<usize> {
     match (side, axis) {
-        (Side::Head, Some(i)) => (0..=i).collect(),
+        (Side::Head, Some(i)) => (i..heads).rev().collect(),
         (Side::Table, Some(i)) => (heads..=i.min(total.saturating_sub(1))).collect(),
         _ => Vec::new(),
     }
@@ -529,6 +537,46 @@ mod tests {
         assert_eq!(hits(&c), vec![("tool".to_owned(), "table".to_owned(), 2)]);
         // Without a tool, the check says the tool was not checked.
         assert!(run(&m, &[at(0.0, 0.0, 1, false)], None).not_checked.iter().any(|s| s.starts_with("tool")));
+    }
+
+    /// Head axes are listed from the spindle back: Z rides on X. The head body is on Z, so an
+    /// X-only move carries it too.
+    struct HeadOnX;
+    impl MachineKinematics for HeadOnX {
+        fn joints(&self, _: [f64; 3], _: [f64; 3], _: Option<&[f64]>) -> Result<Vec<f64>, KinematicsError> {
+            Err(KinematicsError::Unreachable("not used".into()))
+        }
+        fn body_transforms(&self, j: &[f64]) -> Result<Vec<RigidPose>, KinematicsError> {
+            let z = RigidPose { origin: [j[1], 0.0, j[0]], ..RigidPose::IDENTITY };
+            let x = RigidPose { origin: [j[1], 0.0, 0.0], ..RigidPose::IDENTITY };
+            Ok(vec![z, x])
+        }
+    }
+
+    #[test]
+    fn a_head_body_on_z_is_carried_by_the_head_axes_behind_it() {
+        // Head axes [Z, X], no table axes. A post fixed to the frame stands 100 mm to the +X side
+        // of the head (head x −50..50, post x 150..170). An X-only move of +120 puts the head 20 mm
+        // into it; only Z's own travel counted (no displacement for X) would prove it clear.
+        let mut m = machine(RapidMode::PerAxis);
+        let x = m.table_axes.remove(0);
+        m.head_axes.push(x);
+        m.models = vec![
+            body("head", BodyMount::Axis { address: 'Z' }, BodyRole::Head, [-50.0, -50.0, 100.0], [50.0, 50.0, 300.0]),
+            body("post", BodyMount::Frame, BodyRole::Other, [150.0, -20.0, 0.0], [170.0, 20.0, 200.0]),
+        ];
+        for rapid in [false, true] {
+            let path = [at(-10.0, 0.0, 1, rapid), at(-10.0, 120.0, 2, rapid)];
+            let c = check_path(&m, &HeadOnX, &path, None, SceneOptions::default(), &|| false).unwrap();
+            assert_eq!(hits(&c), vec![("head".to_owned(), "post".to_owned(), 2)], "rapid {rapid}");
+            // Stopping 2 mm short is clear.
+            let short = [at(-10.0, 0.0, 1, rapid), at(-10.0, 98.0, 2, rapid)];
+            assert!(hits(&check_path(&m, &HeadOnX, &short, None, SceneOptions::default(), &|| false).unwrap()).is_empty());
+        }
+        // A rotary head axis is refused by name until the tool follows the head chain.
+        m.head_axes[1].kind = AxisKind::Rotary;
+        let e = check_path(&m, &HeadOnX, &[at(0.0, 0.0, 1, false)], None, SceneOptions::default(), &|| false).unwrap_err();
+        assert!(e.to_string().contains("rotary head axis (X)"), "{e}");
     }
 
     #[test]
