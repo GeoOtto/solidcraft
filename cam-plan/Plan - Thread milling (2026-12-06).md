@@ -77,11 +77,11 @@ Following George's rule (a toolpath by default, problems as findings): a hole wh
 
 > "Maybe having thread calculators for thread wires and different measuring stuff for threads built in would be nice, because I usually have to go to a separate website to do that, and it's just math."
 
-A small pure-math crate (`crates/cam-calc`, math only, no kernel; module `thread`) that the thread mill operation and a calculator panel (Workspace Wren) both use, so the operation is prefilled from the same numbers the machinist checks with:
+**One thread table: the app's.** SolidCraft already has a thread service in the kernel (`solidcraft_kernel::threads`, reached through `kernel-api`'s `Threads` trait, read in `crates/doc/src/thread_forms.rs` by `read_thread` / `tapped_thread`): series, sizes, every class's limits of size, tap drills, hand, starts, from the standards' rules. Thread milling and the calculators read threads through it and keep no table of their own; a thread reaches CAM as its designation string (`1/2-13 UNC-2B`, `M8x1.25-6H`, `M16xPh3P1.5-LH`) plus depth and side, as the app's tapped holes and imported PMI holes (the PMI thread) carry it. What the service doesn't do lives in a small pure-math crate, `crates/cam-calc` (math only, the thread service through `kernel-api`):
 
-- **Sizes and limits** for a named thread: UN (coarse, fine, extra fine, and any TPI) in classes 1A/2A/3A and 1B/2B/3B, and metric (any pitch) in 6g/6H, plus 4g6g/6e and 5H/7H when asked. Gives major, pitch and minor diameter, each as min and max. These come from the formulas in ASME B1.1 (allowances and tolerances as functions of pitch, diameter and length of engagement) and ISO 965-1 (tolerance grades and fundamental deviations as functions of pitch and diameter). No tables are copied. Tests compare against a dozen values per system (e.g. 1/4-20 UNC-2A, 1/2-13 UNC-2B, M6x1-6g/6H, M10x1.5), each derived in the test comment from the standard's formula (step by step, so the reader can check it by hand) and cross-checked with a published table value whose source is cited in the comment, per the ground-rules skill (no table copied in bulk).
+- **Sizes and limits** for a named thread: read from the service (major, pitch and minor diameter min and max for the class written, or each class it lists).
 - **Three-wire measurement**: best wire size `0.57735 p` (60°), the range of usable wires, and the measurement over wires for a given wire `M = E - 0.86603 p + 3 w` (E = pitch diameter), with the lead-angle correction where it matters (shown as a separate line). Min and max M follow from the pitch diameter limits, so the machinist reads "M over wires 0.2902 to 0.2933" directly.
-- **Tap drill** for a percentage of thread (default 75%) and the minor diameter it gives, and the thread mill's radial depth to the class limits.
+- **Tap drill**: the service's table drill, and for a percentage of thread (default 75%) and the minor diameter it gives, and the thread mill's radial depth to the class limits.
 - **Thread mic** (pitch micrometer) reading: the pitch diameter limits themselves.
 
 The thread mill operation takes the thread by name (`1/2-13 UNC-2B`, `M6x1-6H`) and fills major diameter, pitch, depth and limits from it; every field stays editable. The panel is one command, `cam.thread_calc`, so it works from the dialog and from the MCP and CLI.
@@ -90,7 +90,7 @@ The thread mill operation takes the thread by name (`1/2-13 UNC-2B`, `M6x1-6H`) 
 
 > "Different tolerance charts like the ISO limits and fits chart."
 
-Module `fits` in the same crate, one "Shop calculators" panel with threads and fits, command `cam.fits_calc`:
+Nothing in the app computes ISO 286 yet (a drawing dimension's `Tolerance::Fit` holds the code alone, "no ISO 286 deviation table is supplied"). So the fits module is not CAM's: it goes where drawings can use it too (a crate of its own or the doc crate's tolerance module, the integrator's and upstream's call), and the calculator panel calls it. One "Shop calculators" panel with threads and fits, one "Shop calculators" panel with threads and fits, command `cam.fits_calc`:
 
 - **Tolerance for a size and class**, hole or shaft (`25 H7`, `25 g6`, any letter a to zc / A to ZC and grade IT01 to IT18, sizes up to 3150 mm): upper and lower deviation and limits, in mm and in inches (an inch size is converted, worked in mm as the standard is, and shown in both).
 - **A fit** (`25 H7/g6`): clearance, transition or interference, with the largest and smallest clearance (or interference).
