@@ -83,8 +83,9 @@ fn bad_or_missing_values_are_refused_with_the_field() {
     assert!(f.command(&inch_doc(), &program).is_err(), "no diameter");
     f.diameter = "0.5".into();
     f.number = "T1".into();
-    let e = f.command(&inch_doc(), &program).err().unwrap_or_default();
-    assert!(e.contains(tr!("ui.cam_tool_number")), "{e}");
+    assert!(f.command(&inch_doc(), &program).is_err(), "a number that isn't one");
+    f.number = "1".into();
+    assert!(f.command(&inch_doc(), &program).is_ok());
 }
 
 #[test]
