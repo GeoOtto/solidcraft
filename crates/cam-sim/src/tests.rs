@@ -998,7 +998,7 @@ fn a_flipped_setup_cuts_what_the_first_left_from_below() {
     let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     // Flipped about X: WCS x = x, y = 40 − y, z = −z (its origin at design (0, 40, 0)).
-    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into() });
+    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
     let tool = flat(10.0);
     let (a, b) = (slot("slot-top", 20.0, 15.0), slot("slot-bottom", 20.0, -5.0));
     let runs = [
@@ -1185,7 +1185,7 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
     // A body with no solid, and stock from a setup that has not run, are refused by name.
     assert!(process::run(&runs, &[], &opts, &|| false).unwrap_err().to_string().contains("op1"));
-    let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into() });
+    let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
     assert!(process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).is_err());
 }
 
@@ -1443,6 +1443,53 @@ fn a_rapid_back_through_its_own_cut_touches_only_the_conservative_skin() {
     let r = back_along(StockModel::Centre, 9.0);
     assert!(!r.events.is_empty() && r.events.iter().all(|e| !e.within_erosion));
     assert!(!serde_json::to_string(&r).unwrap().contains("within_erosion"));
+}
+
+#[test]
+fn a_saw_cut_takes_the_offcut_and_never_material_that_is_still_there() {
+    // Straight across X at 60 on a 100 × 50 × 20 box at a 1 mm grid: columns whose cells lie
+    // wholly past x = 60 go, 40 × 50 columns of 20 = 40 000 mm³, exactly.
+    let mut s = DexelStock::boxed([0.0; 3], [100.0, 50.0, 20.0], 1.0).unwrap();
+    let removed = s.saw_cut(Vec3::new(60.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)).unwrap();
+    assert!(near(removed, 40_000.0, 1e-6) && near(s.volume(), 60_000.0, 1e-6), "{removed}");
+    assert!(s.contains(Vec3::new(59.6, 10.0, 10.0)) && !s.contains(Vec3::new(60.6, 10.0, 10.0)));
+    // A slanted cut, x + z > 60: the true offcut is ∫₀²⁰ (40 + z) dz × 50 = 50 000 mm³. A column
+    // keeps what any point of its cell keeps, so less goes, by at most a cell's slope band.
+    let mut s = DexelStock::boxed([0.0; 3], [100.0, 50.0, 20.0], 1.0).unwrap();
+    let removed = s.saw_cut(Vec3::new(60.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0)).unwrap();
+    assert!((50_000.0 - 50.0 * 20.0..=50_000.0 + 1e-6).contains(&removed), "{removed}");
+    // Every point really kept is still stock.
+    for (x, z) in [(59.9, 0.05), (50.0, 9.9), (40.5, 19.4), (10.0, 10.0)] {
+        assert!(s.contains(Vec3::new(x, 25.0, z)), "({x}, {z})");
+    }
+    assert!(!s.contains(Vec3::new(90.0, 25.0, 10.0)));
+    // A cut from below and one that misses: the flat bottom, z < 5, goes; nothing above z 30.
+    let mut s = DexelStock::boxed([0.0; 3], [100.0, 50.0, 20.0], 1.0).unwrap();
+    assert!(near(s.saw_cut(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0)).unwrap(), 25_000.0, 1e-6));
+    assert_eq!(s.saw_cut(Vec3::new(0.0, 0.0, 30.0), Vec3::new(0.0, 0.0, 1.0)).unwrap(), 0.0);
+    assert!(s.saw_cut(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)).is_err());
+    assert!(s.saw_cut(Vec3::new(f64::NAN, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).is_err());
+}
+
+#[test]
+fn the_next_setup_gets_the_stock_less_the_saw_cuts_made_between() {
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    // Sawn off at design x = 70 (the +X side is the offcut), then flipped as above. The cut is
+    // given in the design, not in either setup's WCS.
+    let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
+    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut] });
+    let tool = flat(10.0);
+    let a = slot("slot-top", 20.0, 15.0);
+    let runs =
+        [SetupRun { setup: &top, operations: vec![OperationRun { toolpath: &a, tool: &tool }] }, SetupRun { setup: &flip, operations: vec![] }];
+    let p = process::run(&runs, &[], &opts, &|| false).unwrap();
+    let after_top = p.after_setup("op1").unwrap().volume();
+    let start = p.start("op2").unwrap().volume();
+    // The slot runs the length; the offcut is 30 of the 100 long: 30% of what OP10 left.
+    assert!(near(start, after_top * 0.7, 0.01 * after_top), "{start} vs {after_top}");
+    let design = p.start("op2").unwrap().view(&Rigid3::IDENTITY);
+    assert!(design.contains(Vec3::new(69.0, 5.0, 10.0)) && !design.contains(Vec3::new(71.0, 5.0, 10.0)));
 }
 
 #[test]
