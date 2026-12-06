@@ -397,9 +397,20 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, .. } => {
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, .. } => {
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
+            }
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            if let Some(o) = overlap {
+                non_negative_length("overlap", *o)?;
+            }
+            if shallow_angle.is_some_and(|a| !a.is_finite()) {
+                return Err("`shallow_angle` must be an angle in radians".into());
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
@@ -946,6 +957,9 @@ mod tests {
             boundary,
             surfaces: vec![],
             direction: solidcraft_cam_model::CutDirection::Both,
+            cusp: None,
+            overlap: None,
+            shallow_angle: None,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -958,6 +972,17 @@ mod tests {
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![] })).is_err(), "no loops");
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]]] })).is_err());
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Faces { faces: vec![] })).is_err(), "no faces");
+        let with = |cusp: Option<f64>, overlap: Option<f64>, shallow_angle: Option<f64>| match steep(0.7, 0.01016, Boundary3d::Stock) {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => {
+                Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cusp, overlap, shallow_angle }
+            }
+            other => other,
+        };
+        assert!(check_strategy(&with(Some(0.005), Some(0.0), Some(-0.5))).is_ok());
+        assert!(check_strategy(&with(Some(0.0), None, None)).is_err(), "no cusp height");
+        assert!(check_strategy(&with(Some(f64::NAN), None, None)).is_err());
+        assert!(check_strategy(&with(None, Some(-0.1), None)).is_err(), "negative overlap");
+        assert!(check_strategy(&with(None, None, Some(f64::INFINITY))).is_err());
         let rough = Strategy::Adaptive3d {
             faces: vec![],
             passes: Passes { bottom: 5.0, ..passes() },
