@@ -60,6 +60,19 @@ Following George's rule (a toolpath by default, problems as findings): a hole wh
 - Numbers: the step count is `ceil(length / (m p))`; Z rises by exactly `L` per orbit; the edge-feed correction.
 - Posted: one M6 x 1 internal (single-profile and 3-tooth) and one 1/2-13 UNC external posted through the Haas NGC post and read back (G02/G03 with Z, I/J), checked against Haas's thread milling guidance in its manual. Shop acceptance (outside the repo): compare with Fusion's posted code for the same holes.
 
-## 7. Order
+## 7. Thread calculators (George, 2026-12-06)
+
+> "Maybe having thread calculators for thread wires and different measuring stuff for threads built in would be nice, because I usually have to go to a separate website to do that, and it's just math."
+
+A small pure-math crate (`crates/cam-thread`, math only, no kernel) that the thread mill operation and a calculator panel (Workspace Wren) both use, so the operation is prefilled from the same numbers the machinist checks with:
+
+- **Sizes and limits** for a named thread: UN (coarse, fine, extra fine, and any TPI) in classes 1A/2A/3A and 1B/2B/3B, and metric (any pitch) in 6g/6H, plus 4g6g/6e and 5H/7H when asked. Gives major, pitch and minor diameter, each as min and max. These come from the formulas in ASME B1.1 (allowances and tolerances as functions of pitch, diameter and length of engagement) and ISO 965-1 (tolerance grades and fundamental deviations as functions of pitch and diameter). No tables are copied. Tests compare against a dozen published values per system (e.g. 1/4-20 UNC-2A, 1/2-13 UNC-2B, M6x1-6g/6H, M10x1.5).
+- **Three-wire measurement**: best wire size `0.57735 p` (60°), the range of usable wires, and the measurement over wires for a given wire `M = E - 0.86603 p + 3 w` (E = pitch diameter), with the lead-angle correction where it matters (shown as a separate line). Min and max M follow from the pitch diameter limits, so the machinist reads "M over wires 0.2902 to 0.2933" directly.
+- **Tap drill** for a percentage of thread (default 75%) and the minor diameter it gives, and the thread mill's radial depth to the class limits.
+- **Thread mic** (pitch micrometer) reading: the pitch diameter limits themselves.
+
+The thread mill operation takes the thread by name (`1/2-13 UNC-2B`, `M6x1-6H`) and fills major diameter, pitch, depth and limits from it; every field stays editable. The panel is one command, `cam.thread_calc`, so it works from the dialog and from the MCP and CLI.
+
+## 8. Order
 
 clear_level for 3D adaptive first (the 3D thread waits on it), then this, then the stay-down linking and in-process stock.
