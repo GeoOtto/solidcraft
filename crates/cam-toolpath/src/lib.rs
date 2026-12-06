@@ -41,6 +41,7 @@ pub mod offset;
 pub mod pocket;
 pub mod remaining;
 pub mod resolve;
+pub mod rest;
 pub mod slot;
 pub mod thread;
 pub mod trace;
