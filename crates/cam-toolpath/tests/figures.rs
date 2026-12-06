@@ -93,6 +93,26 @@ fn hostile_moves_never_panic_and_drawing_stops_at_its_budget() {
 }
 
 #[test]
+fn a_probe_cycle_is_counted_and_drawn_as_its_expanded_path() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // Down 24 to X-8.08 Z-4, an X touch to X7.16 (15.24 out, cam-model's probe tests) and back,
+    // up 24: 78.48 mm at feed, the lowest Z -4.
+    let probe =
+        MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 };
+    let t = toolpath(vec![
+        mv(MoveKind::Rapid, [-8.08, 0.0, 20.0]),
+        mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0]),
+        mv(probe, [-8.08, 0.0, -4.0]),
+        mv(MoveKind::ProbeMove, [-8.08, 0.0, 20.0]),
+    ]);
+    let f = figures(&t);
+    assert!((f.cutting_length - 78.48).abs() < 1e-9, "{f:?}");
+    assert!((f.z_min + 4.0).abs() < 1e-12, "{f:?}");
+    let drawn: Vec<[f64; 3]> = polylines(&t, 10_000).into_iter().filter(|p| !p.rapid).flat_map(|p| p.points).collect();
+    assert!(drawn.iter().any(|p| (p[0] - 7.16).abs() < 1e-9), "{drawn:?}");
+}
+
+#[test]
 fn a_change_of_feed_starts_a_new_drawn_line_and_rapids_have_none() {
     let at = |kind, to, feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
     let t = toolpath(vec![

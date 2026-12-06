@@ -308,6 +308,10 @@ pub enum Strategy {
         edge_band: f64,
     },
     Engrave(Engrave),
+    /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
+    /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
+    /// speed and no coolant.
+    Probe(crate::probe::Probe),
 }
 
 /// The widest edge band a steep and shallow operation may ask for, as a share of the tool's

@@ -872,6 +872,10 @@ impl<'a> Haas<'a> {
             MoveKind::Section { name, finishing } => self.section(name, *finishing),
             // Refused for the whole toolpath before any move is written (`toolpath`).
             MoveKind::Compensation { .. } => return Err(err(COMP_NOT_YET.into())),
+            // Refused by `validate` before any line is written.
+            MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+                return Err(err("this post does not write probing yet".into()));
+            }
             MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
                 self.cancel_cycle();
                 let e = Engraving {
@@ -1180,7 +1184,8 @@ impl<'a> Haas<'a> {
         let axis_end =
             Frame::plane_to_wcs(plane, Vec3::from(m.axis), false).normalized().ok_or_else(|| err("a move's tool axis has no direction".into()))?;
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => {}
+            // Probe moves never reach here: `validate` refuses them first.
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {}
             MoveKind::Rapid | MoveKind::Linear => {
                 let p = Frame::plane_to_wcs(plane, to, true);
                 let angles = self.solve(kin, tp, axis_end)?;
@@ -1308,6 +1313,11 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
     for (i, m) in tp.moves.iter().enumerate() {
         if m.kind.is_marker() {
             continue;
+        }
+        // Probing (plan: cam-plan/Plan - Probing) is posted from the next PR on; until then a
+        // probe move is refused, never written as a plain line.
+        if matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. }) {
+            return Err(format!("move {} is a probe move; this post does not write probing yet", i + 1));
         }
         if !finite(&m.to) || !finite(&m.axis) {
             return Err(format!("move {} has a coordinate that is not a number", i + 1));

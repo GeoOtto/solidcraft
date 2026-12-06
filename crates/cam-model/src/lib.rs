@@ -22,6 +22,7 @@ pub mod fixture;
 pub mod machine;
 pub mod operation;
 pub mod post;
+pub mod probe;
 pub mod setup;
 pub mod tool;
 pub mod toolpath;
@@ -36,6 +37,7 @@ pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, MAX_EDGE_BAND, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, TraceChamfer,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
+pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
 pub use toolpath::{CompSide, CompSpan, Coolant, Finding, FindingKind, Move, MoveKind, Toolpath, check_control_profile, compensation_spans};

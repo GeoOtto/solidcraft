@@ -279,6 +279,7 @@ pub fn generate_until<K: Regions>(
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
         // control's engraving cycle), not here.
         Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),
+        Strategy::Probe(_) => return Err(ToolpathError::Unsupported("probing (its strategy comes after the post)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }
