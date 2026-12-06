@@ -191,6 +191,8 @@ pub struct OperationForm {
     pub break_through: f64,
     pub chamfer_width: String,
     pub tip_offset: String,
+    /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
+    pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -283,6 +285,7 @@ impl OperationForm {
             break_through: 0.0,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
+            rest: false,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -350,8 +353,9 @@ impl OperationForm {
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
             }
-            Strategy::Pocket2d { faces, passes } => {
+            Strategy::Pocket2d { faces, passes, rest } => {
                 self.geometry = faces.clone();
+                self.rest = *rest;
                 self.read_passes(doc, passes);
             }
             Strategy::Slot { edges, passes } => {
@@ -529,7 +533,7 @@ impl OperationForm {
             StrategyChoice::Contour => {
                 Strategy::Contour2d { edges: geometry, passes: passes()?, side: SIDES.get(self.side).copied().unwrap_or(Side::Outside) }
             }
-            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
+            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
                 edges: geometry,

@@ -201,3 +201,14 @@ fn a_scribe_strategy_round_trips_under_its_own_tag() {
     let json = serde_json::to_string(&tilted).unwrap();
     assert_eq!(serde_json::from_str::<OperationKind>(&json).unwrap(), tilted);
 }
+
+#[test]
+fn pocket_and_adaptive_rest_read_off_from_older_files_and_round_trip() {
+    const PASSES: &str = r#""passes":{"top":0,"bottom":-5,"stepdown":2,"stepover":4,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let p: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pocket2d","faces":["f1"],{PASSES}}}"#)).unwrap();
+    assert!(matches!(p, Strategy::Pocket2d { rest: false, .. }), "{p:?}");
+    let a: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"adaptive2d","faces":["f1"],{PASSES},"optimal_load":1.0,"rest":true}}"#)).unwrap();
+    assert!(matches!(a, Strategy::Adaptive2d { rest: true, .. }), "{a:?}");
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&a).unwrap()).unwrap(), a);
+}
