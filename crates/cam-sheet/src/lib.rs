@@ -16,16 +16,17 @@
 
 pub mod job;
 pub mod motion;
+pub mod pictures;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3,
-    WorkOffset,
+    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath,
+    Vec3, WorkOffset,
 };
 
-pub use job::{JobContext, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -196,6 +197,15 @@ pub struct SheetSetup {
     pub tools: Vec<SheetTool>,
     /// The operations in machining order (suppressed ones left out).
     pub operations: Vec<SheetOperation>,
+    /// What the person at the machine should know about how the setup itself was made (a
+    /// fixture the library did not have, a grip too shallow), from `Setup.findings`. `at` is
+    /// always `None`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<SheetFinding>,
+    /// Steps done by hand off the machine before this setup is loaded, in order (saw cuts made
+    /// after the earlier setup this one takes its stock from), worded for the machinist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_loading: Vec<String>,
 }
 
 /// One tool, as used in one setup.
@@ -439,7 +449,91 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         plan_picture: extras.plan_picture,
         tools,
         operations,
+        findings: setup.findings.iter().map(|f| setup_finding(f, input.display_units)).collect(),
+        before_loading: saw_steps(input, setup),
     }
+}
+
+/// Each saw cut made between the earlier setup and this one, as the machinist reads it: in the
+/// earlier setup's WCS when the sheet has that setup (the part was last held that way), else in
+/// the design's coordinates. A cut square to an axis reads "Saw off at X 2.750 in ... keep the
+/// −X side"; any other reads as a plane through a point.
+fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
+    let Stock::FromSetup { setup: earlier, cuts } = &setup.stock else { return Vec::new() };
+    let units = input.display_units;
+    let from = input.setups.iter().find(|s| s.id == *earlier);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    cuts.iter()
+        .map(|c| {
+            let (p, n, frame) = match from {
+                Some(f) => {
+                    let (o, x, z) = (f.wcs.origin, f.wcs.x_axis, f.wcs.z_axis);
+                    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+                    let d = [c.point[0] - o[0], c.point[1] - o[1], c.point[2] - o[2]];
+                    let name = f.op_number.or_else(|| op_number_in(&f.name)).map_or_else(|| f.name.clone(), |n| format!("OP{n}"));
+                    let offset = work_offset_code(f.wcs.offset).unwrap_or_default();
+                    (
+                        [dot(d, x), dot(d, y), dot(d, z)],
+                        [dot(c.normal, x), dot(c.normal, y), dot(c.normal, z)],
+                        format!("{name} {offset}").trim().to_string(),
+                    )
+                }
+                None => (c.point, c.normal, "design coordinates".to_string()),
+            };
+            let len = dot(n, n).sqrt();
+            let axis = (0..3).find(|&i| len > 0.0 && (n[i].abs() / len) > 1.0 - 1e-9);
+            let step = match axis {
+                Some(i) => {
+                    let letter = ['X', 'Y', 'Z'][i];
+                    let keep = if n[i] > 0.0 { '−' } else { '+' };
+                    format!("Saw off at {letter} {} ({frame}); keep the {keep}{letter} side", length(p[i], units, true))
+                }
+                None => format!(
+                    "Saw off along the plane through X {} Y {} Z {} ({frame}); keep the side away from ({:.3}, {:.3}, {:.3})",
+                    length(p[0], units, true),
+                    length(p[1], units, true),
+                    length(p[2], units, true),
+                    n[0] / len.max(1e-300),
+                    n[1] / len.max(1e-300),
+                    n[2] / len.max(1e-300)
+                ),
+            };
+            if c.note.trim().is_empty() { step } else { format!("{step}. {}", c.note.trim()) }
+        })
+        .collect()
+}
+
+/// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
+/// an unknown one as a plain warning.
+pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
+    let (kind, text) = match f {
+        SetupFinding::GripTooShallow { fixture, grip, min } => (
+            "grip_too_shallow",
+            format!("{fixture}: the stock sits only {} in the jaws (at least {})", length(*grip, units, true), length(*min, units, true)),
+        ),
+        SetupFinding::OpeningOutOfRange { fixture, needed, max } => (
+            "opening_out_of_range",
+            format!("{fixture}: needs an opening of {}, the jaws open to {}", length(*needed, units, true), length(*max, units, true)),
+        ),
+        SetupFinding::TenonDoesNotFit { fixture, reason } => ("tenon_does_not_fit", format!("{fixture}: the tenon does not fit ({reason})")),
+        SetupFinding::ModelMissing { fixture, path } => {
+            ("model_missing", format!("{fixture}: model file {path} is not in the fixture library, so it is not checked"))
+        }
+        SetupFinding::ModelChanged { fixture, path } => ("model_changed", format!("{fixture}: model file {path} changed since the setup was made")),
+        SetupFinding::PartInWorkholding { fixture, body, volume } => {
+            let cube = match units {
+                DisplayUnits::Inches => format!("{:.4} cu in", volume / (25.4 * 25.4 * 25.4)),
+                DisplayUnits::Millimetres => format!("{volume:.1} mm³"),
+            };
+            ("part_in_workholding", format!("{fixture}: part {body} reaches into the grip ({cube})"))
+        }
+        SetupFinding::FixtureMissing { fixture } => (
+            "fixture_missing",
+            format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
+        ),
+        SetupFinding::Other => ("other", "Setup warning".to_string()),
+    };
+    SheetFinding { kind: kind.to_string(), at: None, text }
 }
 
 /// The longest picture file name kept, in characters.
@@ -449,15 +543,21 @@ pub const MAX_PICTURE_NAME_LEN: usize = 128;
 /// separators, no drive, not `.` or `..`, no control characters, not over the length limit. The
 /// reader opens it beside the sheet, so anything else could reach outside the job's folder.
 fn plain_file_name(setup: &str, name: &str, warnings: &mut Vec<String>) -> Option<String> {
-    let ok = !name.is_empty()
-        && name.chars().count() <= MAX_PICTURE_NAME_LEN
-        && name != "."
-        && name != ".."
-        && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'));
+    let ok = is_plain_file_name(name);
     if !ok {
         warnings.push(format!("{setup}: picture {name:?} is not a plain file name, so it was left out"));
     }
     ok.then(|| name.to_string())
+}
+
+/// Whether `name` is a plain file name a reader may open beside the sheet (see
+/// [`plain_file_name`]).
+pub(crate) fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_PICTURE_NAME_LEN
+        && name != "."
+        && name != ".."
+        && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
 }
 
 fn finite3(v: &Vec3) -> bool {
@@ -541,6 +641,22 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
+        FindingKind::EditSkipped { edit, why } => {
+            use solidcraft_cam_model::SkipReason;
+            let why = match why {
+                SkipReason::PassNotFound => "its pass is no longer in the toolpath",
+                SkipReason::LeftNothing => "the trim would leave nothing",
+                SkipReason::WouldGouge => "the motion it adds would gouge or collide",
+                SkipReason::NotEditableHere => "this toolpath cannot be edited that way",
+                SkipReason::CutsUnclearedLevel => "it would cut a level before the one above it is cleared",
+                SkipReason::BoundaryUnreadable => "its boundary could not be read from the model",
+                SkipReason::Other => "a reason this version does not know",
+            };
+            ("edit_skipped", format!("Hand edit {edit} not applied {place}: {why}"))
+        }
+        FindingKind::EditLeftUncut { length: run, .. } => {
+            ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
@@ -611,11 +727,11 @@ fn stock_size(stock: &Stock) -> Option<[f64; 3]> {
     stock_box(stock).and_then(box_size)
 }
 
-/// A box or cylinder stock's bounding box; its coordinates are the setup's WCS already.
+/// A box, cylinder or tube stock's bounding box; its coordinates are the setup's WCS already.
 fn stock_box(stock: &Stock) -> Option<BoxWcs> {
     let b = match stock {
         Stock::Box { min, max, .. } => BoxWcs { min: *min, max: *max },
-        Stock::Cylinder { center, radius, z_min, z_max } => {
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
             BoxWcs { min: [center[0] - radius, center[1] - radius, *z_min], max: [center[0] + radius, center[1] + radius, *z_max] }
         }
         Stock::Body { .. } | Stock::FromSetup { .. } => return None,

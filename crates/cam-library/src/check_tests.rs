@@ -23,6 +23,10 @@ fn end_mill() -> Tool {
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        centre_cutting: None,
+        profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -112,6 +116,44 @@ fn a_tip_angle_must_be_between_0_and_a_half_turn() {
     assert_eq!(fields(&t, Severity::Error), Vec::<String>::new());
     t.tip_angle = None;
     assert_eq!(fields(&t, Severity::Warning), vec!["tip_angle"]);
+}
+
+#[test]
+fn a_pointed_tools_angle_is_its_tip_angle_never_a_side_taper() {
+    let mut t = end_mill();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    t.taper_angle = Some(std::f64::consts::FRAC_PI_4);
+    assert_eq!(fields(&t, Severity::Error), vec!["taper_angle"]);
+    let message = check_tool(0, &t).into_iter().map(|p| p.message).collect::<Vec<_>>().join(" ");
+    assert!(message.contains("45 degrees") && message.contains("tip_angle"), "{message}");
+    for kind in [ToolKind::Drill, ToolKind::SpotDrill, ToolKind::CenterDrill, ToolKind::CounterSink] {
+        t.kind = kind;
+        assert_eq!(fields(&t, Severity::Error), vec!["taper_angle"], "{kind:?}");
+    }
+    // 0 is no taper, and tapered and dovetail mills keep theirs.
+    t.taper_angle = Some(0.0);
+    assert_eq!(fields(&t, Severity::Error), Vec::<String>::new());
+    t.taper_angle = Some(std::f64::consts::FRAC_PI_4);
+    for kind in [ToolKind::TaperedMill, ToolKind::DovetailMill] {
+        t.kind = kind;
+        assert_eq!(fields(&t, Severity::Error), Vec::<String>::new(), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_tip_flat_must_be_smaller_than_the_tool() {
+    let mut t = end_mill();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    for good in [0.0, 0.5, 9.9] {
+        t.tip_diameter = Some(good);
+        assert_eq!(fields(&t, Severity::Error), Vec::<String>::new(), "{good}");
+    }
+    for bad in [-0.1, 10.0, 12.0, f64::NAN] {
+        t.tip_diameter = Some(bad);
+        assert_eq!(fields(&t, Severity::Error), vec!["tip_diameter"], "{bad}");
+    }
 }
 
 #[test]

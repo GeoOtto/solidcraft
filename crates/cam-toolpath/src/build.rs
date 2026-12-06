@@ -28,6 +28,10 @@ impl Path {
         self.pos
     }
 
+    pub fn plunge_feed(&self) -> f64 {
+        self.feeds.plunge
+    }
+
     pub fn section(&mut self, name: &str, finishing: bool) {
         let Some(to) = self.pos else {
             self.pending = Some((name.to_owned(), finishing));
@@ -84,6 +88,43 @@ impl Path {
         let f = self.feeds.cutting;
         for s in segs {
             self.seg(s, z, z, f);
+        }
+    }
+
+    /// Cuts `segs` at `z`, at the cutting feed times the factor of each stretch in `slow`
+    /// (`(from, to, factor)` in mm along `segs`, sorted and apart; the cutting feed elsewhere).
+    pub fn segs_at_slowed(&mut self, segs: &[Seg2], z: f64, slow: &[(f64, f64, f64)]) {
+        if slow.is_empty() {
+            self.segs_at(segs, z);
+            return;
+        }
+        let f = self.feeds.cutting;
+        let mut along = 0.0;
+        for s in segs {
+            let len = s.length();
+            // The cuts inside this segment, as parameters, with the factor after each.
+            let mut marks: Vec<(f64, f64)> = vec![(0.0, factor_at(slow, along + 0.5 * len.min(TOL)))];
+            for &(a, b, k) in slow {
+                for (x, after) in [(a, k), (b, factor_at(slow, b + TOL))] {
+                    let t = (x - along) / len.max(TOL);
+                    if t > 1e-9 && t < 1.0 - 1e-9 && (x - along) > TOL && (along + len - x) > TOL {
+                        marks.push((t, after));
+                    }
+                }
+            }
+            marks.sort_by(|p, q| p.0.total_cmp(&q.0));
+            if marks.len() == 1 {
+                self.seg(s, z, z, f * marks[0].1);
+            } else {
+                for (i, &(t0, k)) in marks.iter().enumerate() {
+                    let t1 = marks.get(i + 1).map_or(1.0, |m| m.0);
+                    if t1 - t0 <= 1e-12 {
+                        continue;
+                    }
+                    self.seg(&s.part(t0, t1), z, z, f * k);
+                }
+            }
+            along += len;
         }
     }
 
@@ -191,6 +232,11 @@ impl Path {
         }
         self.moves
     }
+}
+
+/// The feed factor at `x` mm along: the factor of the stretch of `slow` holding it, else 1.
+fn factor_at(slow: &[(f64, f64, f64)], x: f64) -> f64 {
+    slow.iter().find(|(a, b, _)| *a <= x && x < *b).map_or(1.0, |s| s.2)
 }
 
 fn same(a: Vec3, b: Vec3) -> bool {

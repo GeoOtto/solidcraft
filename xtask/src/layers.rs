@@ -51,6 +51,9 @@ pub const TABLE: &[(&str, Class)] = &[
     ("kernel-probe", Class::Testkit),
     // the derive macros (proc-macro, no workspace dependencies)
     ("derive", Class::Standalone),
+    // ISO 286 limits and fits: standard tolerances, hole and shaft deviations, fits (pure tables
+    // and rules, no workspace dependencies; drawings and the shop calculators read it)
+    ("iso-fits", Class::Standalone),
     // `msg!`: message ids checked against the English catalog at compile time (proc-macro, no
     // workspace dependencies)
     ("ui-text-macros", Class::Standalone),
@@ -64,6 +67,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("design-preview", Class::Standalone),
     // machining (CAM): the shared plain-data model every CAM crate talks through (serde only)
     ("cam-model", Class::Standalone),
+    // machining (CAM): independent pieces of a long calculation spread over the cores, same answer as one core (no dependencies)
+    ("cam-par", Class::Standalone),
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
     ("cam-kinematics", Class::Layer(1)),
     ("sketch", Class::Layer(1)),
@@ -79,6 +84,10 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-post", Class::Layer(1)),
     // CAM: stock removal, gouge, collision and travel checks, cycle time (cam-model and math only)
     ("cam-sim", Class::Layer(1)),
+    // CAM: hand edits of a generated toolpath (trim, delete, split, reverse, reorder, links) on cam-model alone
+    ("cam-edit", Class::Layer(1)),
+    // CAM: the design's bodies as exact cam-sim obstacles, through the kernel adapter
+    ("cam-part", Class::Layer(1)),
     // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
     ("cam-sheet", Class::Layer(1)),
     // CAM: fixture library files and placing workholding around a setup's stock, on cam-model and math
@@ -98,6 +107,11 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-toolpath", Class::Layer(1)),
     // CAM: 3D milling on exact surfaces (the tool lowered onto a body's faces, proved-clear moves), through kernel-api
     ("cam-surface", Class::Layer(1)),
+    // CAM shop calculators: thread wires, percent of thread, tap drills and thread mill depth, on the
+    // app's thread service through kernel-api (no thread table of its own)
+    ("cam-calc", Class::Layer(1)),
+    // CAM: toolpath smoothing (lines and arcs fitted to runs of feed moves, each proved by the strategy's guard), on cam-model alone
+    ("cam-smooth", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend
@@ -181,6 +195,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-kinematics", "cam-post"],
     // the post checks engraved text by the engraving crate's own rules
     &["cam-engrave", "cam-post"],
+    // the edit crate's tests simulate edited toolpaths (a dev-dependency)
+    &["cam-sim", "cam-edit"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],
@@ -198,8 +214,13 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["kernel", "feature-shaft-spline"],
     // cam-toolpath reaches the kernel through kernel-api; it runs its tests on the adapter (a dev-dependency)
     &["kernel", "cam-toolpath"],
+    // the part check measures the design's bodies through the kernel adapter
+    &["kernel", "cam-part"],
+    &["cam-sim", "cam-part"],
     // cam-surface reads bodies' records through kernel-api; its tests build them with the adapter (a dev-dependency)
     &["kernel", "cam-surface"],
+    // cam-calc reads threads through kernel-api; its tests read them from the adapter (a dev-dependency)
+    &["kernel", "cam-calc"],
     &["kernel", "feature-sheet-metal"],
     &["feature-holes", "feature-fabrication"],
     &["feature-sheet-metal", "feature-plastic"],

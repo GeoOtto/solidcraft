@@ -1,0 +1,125 @@
+//! Machine bodies: old files still read, and `check_bodies` refuses what a simulation can't use.
+
+use solidcraft_cam_model::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
+
+fn axis(address: char, model: Option<&str>) -> Axis {
+    Axis {
+        address,
+        kind: AxisKind::Rotary,
+        direction: [0.0, 0.0, 1.0],
+        pivot: [0.0; 3],
+        limits: RotaryLimits { min: None, max: None },
+        model: model.map(str::to_owned),
+        near_limit: Some(0.1),
+    }
+}
+
+fn platter() -> MachineBody {
+    MachineBody {
+        id: "platter".into(),
+        name: "Platter".into(),
+        source: "builder's layout drawing".into(),
+        on: BodyMount::Axis { address: 'C' },
+        role: BodyRole::Platter,
+        shape: BodyShape::Primitives {
+            shapes: vec![Primitive::Cylinder { base: [0.0, 0.0, -50.0], axis: [0.0, 0.0, 1.0], radius: 250.0, height: 50.0 }],
+        },
+        envelope: vec![],
+    }
+}
+
+fn machine(models: Vec<MachineBody>) -> Machine {
+    Machine {
+        id: "m".into(),
+        name: "M".into(),
+        post: "haas-ngc".into(),
+        head_axes: vec![],
+        table_axes: vec![axis('C', Some("platter"))],
+        max_spindle_rpm: 8100.0,
+        max_feed: 10000.0,
+        rapid_feed: 20000.0,
+        tool_change_position: None,
+        tcpc: true,
+        dynamic_work_offset: true,
+        models,
+        rapid: RapidMode::default(),
+        spindle_gauge: [0.0; 3],
+        pivot_measured: false,
+        proshop_resources: vec![],
+        post_defaults: Default::default(),
+    }
+}
+
+#[test]
+fn an_old_string_list_reads_as_unhashed_files_and_rapids_default_per_axis() {
+    let mut v = serde_json::to_value(machine(vec![])).unwrap();
+    v["models"] = serde_json::json!(["machines/umc750.step"]);
+    let obj = v.as_object_mut().unwrap();
+    obj.remove("rapid");
+    obj.remove("spindle_gauge");
+    for a in obj["table_axes"].as_array_mut().unwrap() {
+        a.as_object_mut().unwrap().remove("near_limit");
+    }
+    let m: Machine = serde_json::from_value(v).unwrap();
+    assert_eq!(m.rapid, RapidMode::PerAxis);
+    assert_eq!(m.spindle_gauge, [0.0; 3]);
+    assert_eq!(m.table_axes[0].near_limit, None);
+    assert_eq!(m.models.len(), 1);
+    assert_eq!(m.models[0].id, "machines/umc750.step");
+    assert_eq!(m.models[0].on, BodyMount::Unassigned);
+    assert_eq!(m.models[0].shape, BodyShape::File { path: "machines/umc750.step".into(), sha256: None, component: None });
+}
+
+#[test]
+fn an_old_string_an_axis_named_goes_on_that_axis_and_the_rest_stay_unassigned() {
+    let mut v = serde_json::to_value(machine(vec![])).unwrap();
+    v["models"] = serde_json::json!(["head.step", "table.step"]);
+    v["table_axes"][0]["model"] = serde_json::json!("table.step");
+    let m: Machine = serde_json::from_value(v).unwrap();
+    assert_eq!(m.models[0].id, "head.step");
+    assert_eq!(m.models[0].on, BodyMount::Unassigned);
+    assert_eq!(m.models[1].id, "table.step");
+    assert_eq!(m.models[1].on, BodyMount::Axis { address: 'C' });
+    assert!(check_bodies(&m).is_ok());
+}
+
+#[test]
+fn a_new_body_without_on_is_refused_at_read() {
+    let mut v = serde_json::to_value(machine(vec![platter()])).unwrap();
+    v["models"][0].as_object_mut().unwrap().remove("on");
+    assert!(serde_json::from_value::<Machine>(v).is_err());
+}
+
+#[test]
+fn bodies_round_trip() {
+    let m = machine(vec![platter()]);
+    let back: Machine = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    assert_eq!(back, m);
+    assert!(check_bodies(&m).is_ok());
+}
+
+#[test]
+fn check_bodies_refuses_what_a_simulation_cannot_use() {
+    let bad = |f: &dyn Fn(&mut Machine)| {
+        let mut m = machine(vec![platter()]);
+        f(&mut m);
+        check_bodies(&m).is_err()
+    };
+    assert!(bad(&|m| m.models.push(platter())));
+    assert!(bad(&|m| m.models[0].on = BodyMount::Axis { address: 'B' }));
+    assert!(bad(&|m| m.models[0].on = BodyMount::Frame));
+    assert!(bad(&|m| m.table_axes[0].model = Some("nothing".into())));
+    assert!(bad(&|m| m.table_axes[0].near_limit = Some(-1.0)));
+    assert!(bad(&|m| m.spindle_gauge = [f64::NAN, 0.0, 0.0]));
+    assert!(bad(&|m| m.models[0].shape = BodyShape::Primitives { shapes: vec![] }));
+    assert!(bad(&|m| m.models[0].shape = BodyShape::Primitives { shapes: vec![Primitive::Box { min: [0.0; 3], max: [1.0, 0.0, 1.0] }] }));
+    assert!(bad(&|m| m.models[0].envelope = vec![Primitive::Cylinder { base: [0.0; 3], axis: [0.0, 0.0, 2.0], radius: 1.0, height: 1.0 }]));
+    assert!(bad(&|m| m.models[0].envelope = vec![Primitive::Frustum { base: [0.0; 3], axis: [0.0, 0.0, 1.0], r0: 0.0, r1: 0.0, height: 1.0 }]));
+    for path in ["../x.step", "/abs.step", "C:/x.step", "a\\b.step", ""] {
+        assert!(bad(&|m| m.models[0].shape = BodyShape::File { path: path.into(), sha256: None, component: None }), "{path}");
+    }
+    assert!(bad(&|m| m.models[0].shape = BodyShape::File { path: "umc.step".into(), sha256: Some("AB".repeat(32)), component: None }));
+    let mut ok = machine(vec![platter()]);
+    ok.models[0].shape = BodyShape::File { path: "machines/umc.step".into(), sha256: Some("ab".repeat(32)), component: Some("Platter".into()) };
+    assert!(check_bodies(&ok).is_ok());
+}

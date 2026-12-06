@@ -1,8 +1,8 @@
 //! How workholding and dovetail stock are written and read.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole, QuarterTurn,
-    Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
+    QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
 };
 
 fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
@@ -15,13 +15,16 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         stock,
         fixture_bodies: vec![],
         workholding,
+        findings: vec![],
+        stock_rule: None,
         part_bodies: vec!["Part".into()],
         operations: vec![],
     }
 }
 
 fn vise() -> FixtureDef {
-    let seat = Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 44.45 };
+    let seat =
+        Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 44.45, jaw_width: None };
     FixtureDef {
         id: "vise-6".into(),
         name: "6 in vise".into(),
@@ -44,9 +47,10 @@ fn vise() -> FixtureDef {
             name: "soft, 90".into(),
             jaw_set: Some("soft".into()),
             opening: Opening::ToStock,
-            grip: Some(10.0),
+            grip: None,
             turn: QuarterTurn::R90,
             on: None,
+            parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
         }],
     }
 }
@@ -96,6 +100,7 @@ fn workholding_and_a_tenon_round_trip() {
                     grip: None,
                     turn: QuarterTurn::R0,
                     on: None,
+                    parallels: None,
                 },
                 at: Some(Frame::IDENTITY),
             },
@@ -112,7 +117,18 @@ fn workholding_and_a_tenon_round_trip() {
 #[test]
 fn a_config_with_only_a_name_takes_the_defaults() {
     let c: FixtureConfig = serde_json::from_str(r#"{"name":"plain"}"#).unwrap();
-    assert_eq!(c, FixtureConfig { name: "plain".into(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None });
+    assert_eq!(
+        c,
+        FixtureConfig {
+            name: "plain".into(),
+            jaw_set: None,
+            opening: Opening::ToStock,
+            grip: None,
+            turn: QuarterTurn::R0,
+            on: None,
+            parallels: None
+        }
+    );
 }
 
 #[test]
@@ -121,4 +137,32 @@ fn a_setup_finding_of_an_unknown_kind_is_kept_as_other() {
     assert_eq!(f, SetupFinding::Other);
     let g = SetupFinding::GripTooShallow { fixture: "vise-6".into(), grip: 2.0, min: 3.0 };
     assert_eq!(serde_json::from_str::<SetupFinding>(&serde_json::to_string(&g).unwrap()).unwrap(), g);
+}
+
+#[test]
+fn a_missing_fixture_finding_is_written_by_kind_and_left_out_when_there_is_none() {
+    let mut s = setup(Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None }, vec![]);
+    assert!(!serde_json::to_string(&s).unwrap().contains("findings"));
+    s.findings = vec![SetupFinding::FixtureMissing { fixture: "vise-6".into() }];
+    let out = serde_json::to_string(&s).unwrap();
+    assert!(out.contains(r#""findings":[{"kind":"fixture_missing","fixture":"vise-6"}]"#), "{out}");
+    assert_eq!(serde_json::from_str::<Setup>(&out).unwrap(), s);
+}
+
+#[test]
+fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
+    let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
+    let mut s = setup(stock.clone(), vec![]);
+    s.findings = vec![
+        SetupFinding::FixtureMissing { fixture: "vise-6".into() },
+        SetupFinding::FixtureMissing { fixture: "riser".into() },
+        SetupFinding::Other,
+    ];
+    s.clear_settled_findings();
+    assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
+    let def = vise();
+    let config = def.configs[0].clone();
+    s.workholding = vec![FixtureUse { def, config, at: None }];
+    s.clear_settled_findings();
+    assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }
