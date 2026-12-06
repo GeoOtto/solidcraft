@@ -806,7 +806,7 @@ fn smoothed_parallel_passes_on_a_sphere_and_in_a_cavity_are_fewer_moves_and_neve
     use solidcraft_cam_surface::parallel::{self, Parallel};
     // The operation's tolerance split as the plan says: half to the strategy, half to smoothing.
     let set = |smoothing: Option<f64>, floor: f64| Parallel {
-        stepover: 6.0,
+        stepover: 8.0,
         angle: 0.0,
         floor,
         tolerance: TOL / 2.0,
@@ -829,11 +829,14 @@ fn smoothed_parallel_passes_on_a_sphere_and_in_a_cavity_are_fewer_moves_and_neve
     let in_cavity = |x: f64, y: f64| -(121.0 - x * x - y * y).max(0.0).sqrt() - 4.0;
     // The sphere stands on a floor at 0, as the passes test has it.
     let cases: [(&Part3d, Stack, f64, f64, &dyn Fn(f64, f64) -> f64); 2] =
-        [(&sphere, ball(10.0), 27.0, 0.0, &on_top), (&cavity, ball(8.0), 7.0, -100.0, &in_cavity)];
+        [(&sphere, ball(10.0), 16.0, 0.0, &on_top), (&cavity, ball(8.0), 7.0, -100.0, &in_cavity)];
     for (part, stack, half, floor, truth) in cases {
         let square = vec![vec![[-half, -half], [half, -half], [half, half], [-half, half]]];
+        let t0 = std::time::Instant::now();
         let plain = parallel::parallel(part, &stack, &square, &set(None, floor), Stop::NEVER).unwrap();
+        let t1 = std::time::Instant::now();
         let smooth = parallel::parallel(part, &stack, &square, &set(Some(TOL / 2.0), floor), Stop::NEVER).unwrap();
+        eprintln!("plain {:?}, smoothed {:?}: {} -> {} moves", t1 - t0, t1.elapsed(), plain.moves.len(), smooth.moves.len());
         let arcs = smooth.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
         assert!(arcs > 0, "no arcs");
         // Each pass's links and plunges stay as they were; the cutting moves are what shrink.

@@ -88,6 +88,21 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
             _ => p,
         };
         match search::check_move(part, stack, p, q, half * 0.5, stop)? {
+            // Clear, but in a hollow the chord can stand off the surface by more than the
+            // tolerance between its ends (it sags away from a concave surface, into the air):
+            // halve it too, so the path keeps the tolerance both ways.
+            MoveCheck::Clear if depth < MAX_SPLIT && (q[0] - p[0]).hypot(q[1] - p[1]) > tolerance => {
+                let mut seen = Followed::default();
+                let m = tip(0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), &mut seen)?;
+                if 0.5 * (p[2] + q[2]) - m[2] > half {
+                    out.unsettled.extend(seen.unsettled);
+                    out.held.extend(seen.held);
+                    work.push((m, q, depth + 1));
+                    work.push((p, m, depth + 1));
+                } else {
+                    out.points.push(q);
+                }
+            }
             MoveCheck::Clear => out.points.push(q),
             // Halve, unless the stretch is already shorter than the tolerance across (a steep wall,
             // where lifting the tip by the tolerance doesn't move the tool's side off it).
