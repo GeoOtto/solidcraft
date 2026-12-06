@@ -125,6 +125,10 @@ fn clearance_of(
     if bodies.is_empty() {
         return Ok(None);
     }
+    // Also asked here: a move far from the part may never ask the part anything.
+    if stop.load(Ordering::Relaxed) {
+        return Err("stopped: the pick was replaced".into());
+    }
     let part = PartSolid::new(bodies).map_err(|e| format!("the part's faces: {e}"))?.with_exact_within(CLEARANCE_LIMIT);
     let framed = Framed { inner: &part, frame };
     let placed = Stoppable { inner: &framed, stop };
