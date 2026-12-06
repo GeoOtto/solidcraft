@@ -2,12 +2,12 @@
 //! jaws hold, and the dovetail blank's volume against the hand formula.
 
 use serde_json::Value;
-use solidcore_record::Vec3;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{
     FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, Parallels, PartRole, QuarterTurn, Seat, Setup, Slide,
     Stock, StockAxis, Tenon,
 };
+use solidcraft_math::Vec3;
 
 use super::*;
 use crate::Session;

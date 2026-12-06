@@ -14,21 +14,21 @@
 
 use std::path::Path;
 
-use solidcore_record::Vec3;
 use solidcraft_cam_fixture::{PlacedParallel, StockBox, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
 use solidcraft_doc::manufacture::model::{Frame, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
+use solidcraft_math::Vec3;
 
 /// Common volume over which a part body counts as reaching into the workholding, mm³.
-pub(crate) const PART_IN_WORKHOLDING_VOLUME: f64 = 1e-3;
+pub const PART_IN_WORKHOLDING_VOLUME: f64 = 1e-3;
 
 /// The largest fixture model file read, in bytes.
-pub(crate) const MAX_MODEL_TEXT: u64 = 256 << 20;
+pub const MAX_MODEL_TEXT: u64 = 256 << 20;
 
 /// One body of a fixture, in the WCS.
-pub(crate) struct FixtureSolid {
+pub struct FixtureSolid {
     pub fixture: String,
     /// The body's name in the fixture's model.
     pub body: String,
@@ -37,13 +37,13 @@ pub(crate) struct FixtureSolid {
 
 /// A fixture with no solids, and why.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Unchecked {
+pub struct Unchecked {
     pub fixture: String,
     pub reason: String,
 }
 
 /// A setup's workholding as solids.
-pub(crate) struct FixtureSolids {
+pub struct FixtureSolids {
     pub solids: Vec<FixtureSolid>,
     pub parallels: Vec<PlacedParallel>,
     /// Placement findings, then a `ModelMissing` or `ModelChanged` per fixture whose file is so.
@@ -52,14 +52,14 @@ pub(crate) struct FixtureSolids {
 }
 
 /// The column-major matrix of a frame: model coordinates to the frame's parent.
-pub(crate) fn frame_matrix(f: &Frame) -> [[f64; 4]; 4] {
+pub fn frame_matrix(f: &Frame) -> [[f64; 4]; 4] {
     let (x, z) = (f.x_axis, f.z_axis);
     let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
     [[x[0], x[1], x[2], 0.0], [y[0], y[1], y[2], 0.0], [z[0], z[1], z[2], 0.0], [f.origin[0], f.origin[1], f.origin[2], 1.0]]
 }
 
 /// The column-major matrix taking design coordinates into the WCS.
-pub(crate) fn design_to_wcs(w: &Wcs) -> [[f64; 4]; 4] {
+pub fn design_to_wcs(w: &Wcs) -> [[f64; 4]; 4] {
     let (x, z) = (w.x_axis, w.z_axis);
     let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -69,7 +69,7 @@ pub(crate) fn design_to_wcs(w: &Wcs) -> [[f64; 4]; 4] {
 }
 
 /// The SHA-256 of `bytes`, in lower-case hex.
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -80,7 +80,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 ///
 /// # Errors
 /// The placement's refusal (`cam-fixture`'s [`place`]), in words.
-pub(crate) fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>) -> Result<FixtureSolids, String> {
+pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>) -> Result<FixtureSolids, String> {
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids { solids: Vec::new(), parallels: placed.parallels.clone(), findings: placed.findings.clone(), unchecked: Vec::new() };
     for u in &setup.workholding {
@@ -146,7 +146,7 @@ pub(crate) fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Op
 ///
 /// # Errors
 /// A fixture body the kernel can't measure, in words.
-pub(crate) fn fixture_obstacles(solids: &FixtureSolids) -> Result<Vec<(String, Box<dyn Obstacle>)>, String> {
+pub fn fixture_obstacles(solids: &FixtureSolids) -> Result<Vec<(String, Box<dyn Obstacle>)>, String> {
     let mut out: Vec<(String, Box<dyn Obstacle>)> = Vec::new();
     let mut ids: Vec<&str> = Vec::new();
     for s in &solids.solids {
@@ -169,7 +169,7 @@ pub(crate) fn fixture_obstacles(solids: &FixtureSolids) -> Result<Vec<(String, B
 /// The zones a part must stay out of, as WCS boxes, each with its fixture: for a fixture with a
 /// seat, the stock's width between the jaws over the grip depth from the stock's bottom; for a
 /// dovetail stock, the whole box up to the tenon's top.
-pub(crate) fn held_zones(setup: &Setup, stock_box: Option<StockBox>) -> Result<Vec<(String, StockBox)>, String> {
+pub fn held_zones(setup: &Setup, stock_box: Option<StockBox>) -> Result<Vec<(String, StockBox)>, String> {
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let b = match (&setup.stock, stock_box) {
         (Stock::Box { min, max, .. }, _) => (*min, *max),
@@ -198,7 +198,7 @@ pub(crate) fn held_zones(setup: &Setup, stock_box: Option<StockBox>) -> Result<V
 ///
 /// # Errors
 /// A boolean or volume the kernel can't give, in words: the check is then not made, never passed.
-pub(crate) fn part_in_workholding(setup: &Setup, parts: &[(String, Body)], stock_box: Option<StockBox>) -> Result<Vec<SetupFinding>, String> {
+pub fn part_in_workholding(setup: &Setup, parts: &[(String, Body)], stock_box: Option<StockBox>) -> Result<Vec<SetupFinding>, String> {
     let zones = held_zones(setup, stock_box)?;
     let mut findings = Vec::new();
     if zones.is_empty() {
@@ -229,7 +229,7 @@ pub(crate) fn part_in_workholding(setup: &Setup, parts: &[(String, Body)], stock
 ///
 /// # Errors
 /// The kernel's refusal, in words.
-pub(crate) fn box_stock_solid(stock: &Stock) -> Result<Option<Body>, String> {
+pub fn box_stock_solid(stock: &Stock) -> Result<Option<Body>, String> {
     let Stock::Box { min, max, tenon } = stock else { return Ok(None) };
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let whole = solidcraft_kernel::box_solid(v(*min), v(*max)).map_err(|e| format!("the stock: {e}"))?;
