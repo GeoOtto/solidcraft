@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -89,31 +89,41 @@ impl Obstacle for Framed<'_> {
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
 fn stock_to_leave(op: &Operation) -> (f64, f64) {
-    fn strategy_passes(st: &Strategy) -> Option<&Passes> {
+    fn strategy_passes(st: &Strategy) -> Option<(&Passes, &[SurfaceGroup])> {
         match st {
             Strategy::Face { passes }
             | Strategy::Contour2d { passes, .. }
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }
-            | Strategy::Slot { passes, .. }
-            | Strategy::Adaptive3d { passes, .. } => Some(passes),
-            Strategy::Chamfer2d { .. }
-            | Strategy::Drill { .. }
-            | Strategy::ThreadMill { .. }
-            | Strategy::Parallel3d { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Slot { passes, .. } => Some((passes, &[])),
+            Strategy::Adaptive3d { passes, surfaces, .. }
+            | Strategy::Parallel3d { passes, surfaces, .. }
+            | Strategy::Scallop3d { passes, surfaces, .. }
+            | Strategy::Pencil3d { passes, surfaces, .. }
+            | Strategy::Contour3d { passes, surfaces, .. }
+            | Strategy::SteepShallow3d { passes, surfaces, .. } => Some((passes, surfaces)),
+            Strategy::Chamfer2d { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Engrave(_) => None,
         }
     }
-    let passes = match &op.kind {
+    let found = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
-        OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
+        OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some((passes, &[][..])),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
-    passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
+    let Some((p, groups)) = found else { return (0.0, 0.0) };
+    let (op_r, op_a) = (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave));
+    // A `Cut` surface group may leave less stock on its own faces than the operation does. The
+    // check reads one stock for every face, so it takes the least, but a group never takes it
+    // below min(operation's, 0): a group cut under size would otherwise hide a gouge that deep
+    // on every other face (Vera on #48). Per-face stock is a follow-up.
+    let relax = |op: f64, group: f64| op.min(finite(group).max(op.min(0.0)));
+    groups.iter().fold((op_r, op_a), |(r, a), g| match g.role {
+        SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
+            (r.min(relax(op_r, radial_stock_to_leave)), a.min(relax(op_a, axial_stock_to_leave)))
+        }
+        SurfaceRole::Avoid { .. } | SurfaceRole::Ride { .. } => (r, a),
+    })
 }
 
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
