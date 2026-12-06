@@ -20,6 +20,15 @@ pub struct AssistantParams {}
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AssistantResult {}
 
+/// Show or hide the top bar's key tips in the connected app. No parameters.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct KeyTipsParams {}
+
+/// Headless sessions refuse key tip requests and produce no result.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct KeyTipsResult {}
+
 /// Reset the connected app's saved application bar. No design or parameters are needed.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
