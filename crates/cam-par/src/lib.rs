@@ -90,7 +90,8 @@ pub fn try_map<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R, E> + S
 }
 
 /// [`try_map`], telling `watch` on the calling thread how many items have been started so far,
-/// now and then (at least once per item the calling thread itself takes): for a progress bar,
+/// now and then (once per item the calling thread itself takes, and it always takes at least
+/// one, claimed before the other threads start): for a progress bar,
 /// which need not be shareable between threads. What `watch` is told depends on timing; the
 /// result does not.
 ///
@@ -127,8 +128,15 @@ pub fn try_map_watched<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R
         }
         done
     };
+    // The calling thread claims its first item before any worker is started: with quick items
+    // the workers could otherwise take every index, and the watcher would hear nothing.
+    let first = take();
     let mine = || {
         let mut done = Vec::new();
+        if let Some(i) = first {
+            watch(i);
+            one(i, &mut done);
+        }
         while let Some(i) = take() {
             watch(i);
             one(i, &mut done);
@@ -247,6 +255,18 @@ mod tests {
             });
             assert_eq!(r, Ok((0..200).collect()));
             assert!(heard >= 1);
+        }
+    }
+
+    #[test]
+    fn the_watcher_hears_even_when_the_other_threads_could_take_every_item() {
+        // Items that cost nothing: before the calling thread claimed one first, the workers
+        // often took them all and the watcher heard nothing.
+        for round in 0..300 {
+            let mut heard = 0usize;
+            let r: Result<Vec<usize>, ()> = with_threads(4, || try_map_watched(4, Ok, &mut |_| heard += 1));
+            assert_eq!(r, Ok((0..4).collect()), "round {round}");
+            assert!(heard >= 1, "round {round}");
         }
     }
 
