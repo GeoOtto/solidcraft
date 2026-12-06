@@ -1,0 +1,207 @@
+//! Fixture solids from a STEP model, the obstacles made of them, the part check against what the
+//! jaws hold, and the dovetail blank's volume against the hand formula.
+
+use serde_json::Value;
+use solidcore_record::Vec3;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{
+    FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, Parallels, PartRole, QuarterTurn, Seat, Setup, Slide,
+    Stock, StockAxis, Tenon,
+};
+
+use super::*;
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+fn folder() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("solidcraft-fixture-solids-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A vise of three boxes, written as `vise.step` in `dir`: the base below the jaw floor (z 50), the
+/// fixed jaw behind y = 0, the moving jaw from y 50 (the drawn opening), jaws 40 high, 120 long.
+/// Returns the file's hash.
+fn write_vise(dir: &std::path::Path) -> String {
+    let mut s = Session::default();
+    for (name, corner, size) in
+        [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
+    {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name}),
+        );
+    }
+    let path = dir.join("vise.step");
+    run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
+    sha256_hex(&std::fs::read(&path).unwrap())
+}
+
+fn vise(sha256: &str) -> FixtureDef {
+    FixtureDef {
+        id: "vise".into(),
+        name: "Vise".into(),
+        kind: FixtureKind::Vise,
+        source: "test boxes".into(),
+        model: ModelRef { path: "vise.step".into(), sha256: sha256.into() },
+        parts: vec![
+            FixturePart { name: "base".into(), bodies: vec!["Body".into()], role: PartRole::Base },
+            FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
+            FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
+        ],
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        jaw_sets: vec![],
+        seat: Some(Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 40.0 }),
+        mounts: vec![],
+        stations: vec![],
+        min_grip: None,
+        dovetail: None,
+        configs: vec![],
+    }
+}
+
+fn plain() -> FixtureConfig {
+    FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
+}
+
+/// A setup with the default WCS (the design's), `stock`, and the vise in `config`.
+fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    run(&mut s, "cam.setup.create", json!({}));
+    let mut setup = s.doc.manufacture.setups[0].clone();
+    setup.stock = stock;
+    setup.workholding = vec![FixtureUse { def, config, at: None }];
+    setup
+}
+
+fn near(a: Vec3, b: [f64; 3]) -> bool {
+    (a.x - b[0]).abs() < 1e-6 && (a.y - b[1]).abs() < 1e-6 && (a.z - b[2]).abs() < 1e-6
+}
+
+#[test]
+fn a_vises_bodies_are_read_and_moved_round_the_stock() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    // 60 x 50 x 30 stock from z -30 to 0; the jaws close on its 50 mm (opening 50, as drawn) and
+    // grip all 40 mm: the jaw floor at the stock's bottom, the vise frame at (30, 0, -80).
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    let solids = fixture_solids(&st, Some(dir.path()), None).unwrap();
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    assert_eq!(solids.solids.len(), 3);
+    let bounds = |name: &str| solids.solids.iter().find(|s| s.body == name).unwrap().solid.exact_bounds().unwrap();
+    let fixed = bounds("Fixed");
+    assert!(near(fixed.min, [-30.0, -20.0, -30.0]) && near(fixed.max, [90.0, 0.0, 10.0]), "{fixed:?}");
+    let moving = bounds("Moving");
+    assert!(near(moving.min, [-30.0, 50.0, -30.0]) && near(moving.max, [90.0, 70.0, 10.0]), "{moving:?}");
+    let base = bounds("Body");
+    assert!(near(base.min, [-30.0, -40.0, -80.0]) && near(base.max, [90.0, 90.0, -30.0]), "{base:?}");
+
+    // As obstacles: inside the fixed jaw is below 0, the stock's middle is clear of every jaw.
+    let obstacles = fixture_obstacles(&solids).unwrap();
+    assert_eq!(obstacles.len(), 1);
+    let (id, vise) = &obstacles[0];
+    assert_eq!(id, "vise");
+    assert!(vise.signed_distance(Vec3::new(30.0, -10.0, -10.0)).unwrap() < 0.0);
+    let middle = vise.signed_distance(Vec3::new(30.0, 25.0, -10.0)).unwrap();
+    assert!(middle > 0.0 && middle <= 25.0 + 1e-6, "{middle}");
+}
+
+#[test]
+fn parallels_are_box_obstacles() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0 }), ..plain() };
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), config);
+    let solids = fixture_solids(&st, Some(dir.path()), None).unwrap();
+    let obstacles = fixture_obstacles(&solids).unwrap();
+    assert_eq!(obstacles.len(), 3);
+    // The fixed-jaw parallel: y 0 to 3, z -55 to -30.
+    assert!(obstacles[1].1.signed_distance(Vec3::new(30.0, 1.5, -40.0)).unwrap() < 0.0);
+    assert!(obstacles[2].1.signed_distance(Vec3::new(30.0, 47.0, -40.0)).unwrap() < 0.0);
+    assert!(obstacles[1].1.signed_distance(Vec3::new(30.0, 25.0, -40.0)).unwrap() > 0.0);
+}
+
+#[test]
+fn a_fixture_whose_model_cant_be_read_is_unchecked_never_absent() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    let unchecked = |def: FixtureDef, folder: Option<&std::path::Path>| {
+        let s = fixture_solids(&setup(stock.clone(), def, plain()), folder, None).unwrap();
+        assert!(s.solids.is_empty());
+        assert_eq!(s.unchecked.len(), 1);
+        (s.unchecked[0].reason.clone(), s.findings)
+    };
+    let (why, _) = unchecked(vise(&hash), None);
+    assert!(why.contains("folder"), "{why}");
+    let (_, findings) = unchecked(vise(&"0".repeat(64)), Some(dir.path()));
+    assert_eq!(findings, vec![SetupFinding::ModelChanged { fixture: "vise".into(), path: "vise.step".into() }]);
+    let mut gone = vise(&hash);
+    gone.model.path = "gone.step".into();
+    let (_, findings) = unchecked(gone, Some(dir.path()));
+    assert_eq!(findings, vec![SetupFinding::ModelMissing { fixture: "vise".into(), path: "gone.step".into() }]);
+    let mut renamed = vise(&hash);
+    renamed.parts[1].bodies = vec!["Jaw".into()];
+    let (why, _) = unchecked(renamed, Some(dir.path()));
+    assert!(why.contains("\"Jaw\"") && why.contains("Fixed"), "{why}");
+    std::fs::write(dir.path().join("vise.f3d"), b"not ours").unwrap();
+    let mut f3d = vise(&sha256_hex(b"not ours"));
+    f3d.model.path = "vise.f3d".into();
+    let (why, _) = unchecked(f3d, Some(dir.path()));
+    assert!(why.contains("STEP"), "{why}");
+}
+
+#[test]
+fn a_part_reaching_into_the_grip_is_found_by_its_common_volume() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let part = {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+        let st = s.world_state().unwrap();
+        vec![("Part".to_owned(), st.body("Part").unwrap().body.clone())]
+    };
+    // Stock from z -5 to 20 round the 40 x 30 x 20 part. 25 mm parallels in 40 mm jaws: a 15 mm
+    // grip, from -5 to 10, so the part's bottom 10 mm is held: 40 x 30 x 10 = 12000 mm³.
+    let stock = Stock::Box { min: [-10.0, -10.0, -5.0], max: [50.0, 40.0, 20.0], tenon: None };
+    let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 3.0 }), ..plain() };
+    let found = part_in_workholding(&setup(stock, vise(&hash), config.clone()), &part, None).unwrap();
+    let [SetupFinding::PartInWorkholding { fixture, body, volume }] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!((fixture.as_str(), body.as_str()), ("vise", "Part"));
+    assert!((volume - 12000.0).abs() < 1e-3, "{volume}");
+    // The stock 15 mm lower: the grip ends at -5, just under the part; nothing in common.
+    let stock = Stock::Box { min: [-10.0, -10.0, -20.0], max: [50.0, 40.0, 20.0], tenon: None };
+    assert_eq!(part_in_workholding(&setup(stock, vise(&hash), config), &part, None).unwrap(), vec![]);
+}
+
+#[test]
+fn a_dovetail_blank_keeps_only_the_tenon_below_its_top() {
+    // 80 x 60 x 30 stock, a 0.080 in tenon at 45°: the bottom h of the box narrows to the tenon,
+    // a trapezoid w wide at its top and w + 2 h tan a at its foot, so the slab beside it goes:
+    // L · h · (across − w − h tan a).
+    let (h, a) = (0.080 * 25.4, 45f64.to_radians());
+    let removed = |length: f64, across: f64, w: f64| length * h * (across - w - h * a.tan());
+    for (along, length, across, w) in [
+        (StockAxis::X, 80.0, 60.0, 20.0),
+        (StockAxis::Y, 60.0, 80.0, 20.0),
+        // A foot as wide as the box: only the two flank wedges go, 2 · ½ · h · (h tan a) · L.
+        (StockAxis::X, 80.0, 60.0, 60.0 - 2.0 * h * a.tan()),
+    ] {
+        let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: Some(Tenon { width: w, height: h, angle: a, along }) };
+        let blank = box_stock_solid(&stock).unwrap().unwrap();
+        let want = 80.0 * 60.0 * 30.0 - removed(length, across, w);
+        let got = blank.volume_at(0.0).unwrap();
+        assert!((got - want).abs() < 1e-6 * want, "{along:?} {w}: {got} vs {want}");
+        if (across - w - 2.0 * h * a.tan()).abs() < 1e-9 {
+            assert!((removed(length, across, w) - 2.0 * 0.5 * h * (h * a.tan()) * length).abs() < 1e-9);
+        }
+        let b = blank.exact_bounds().unwrap();
+        assert!(near(b.max, [80.0, 60.0, 0.0]) && (b.min.z + 30.0).abs() < 1e-6, "{b:?}");
+    }
+    let plain = Stock::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0], tenon: None };
+    assert!((box_stock_solid(&plain).unwrap().unwrap().volume_at(0.0).unwrap() - 6.0).abs() < 1e-9);
+    assert!(box_stock_solid(&Stock::Body { body: "Part".into() }).unwrap().is_none());
+}
