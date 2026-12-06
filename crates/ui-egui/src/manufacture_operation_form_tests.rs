@@ -220,6 +220,9 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         (pick(std::slice::from_ref(&edge), Geometry::Edges), pick(&all, Geometry::Floors), pick(&all, Geometry::Holes))
     };
     for &choice in StrategyChoice::ALL {
+        if choice == StrategyChoice::Probe {
+            continue; // needs a probe: its own test
+        }
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         form.bottom = "15 mm".into();
         form.text = "OP 20".into();
@@ -704,4 +707,61 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     assert_eq!(kind["direction"], "both");
     assert_eq!(kind["surfaces"][0]["role"], json!({"role": "cut", "radial_stock_to_leave": 0.2, "axial_stock_to_leave": 0.1}));
     run(&mut app, "cam.operation.update", params);
+}
+
+#[test]
+fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let mut probe = end_mill();
+    probe["id"] = json!("probe6");
+    probe["number"] = json!(24);
+    probe["length_offset"] = json!(24);
+    probe["diameter_offset"] = json!(24);
+    probe["kind"] = json!("probe");
+    probe["description"] = json!("6 mm stylus");
+    probe["diameter"] = json!(6.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [probe]}));
+    let p = program(&mut app);
+
+    // A cutting operation never offers the probe; a probing one offers only it.
+    let pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    assert_eq!(pocket.tool, "em10");
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Probe);
+    assert_eq!(form.tool, "probe6");
+    // The shop's settings: 0.4 in overtravel at 40 in/min.
+    assert_eq!((form.overtravel.as_str(), form.probe_feed.as_str()), ("0.4 in", "40"));
+    assert_eq!(super::offset_name(solidcraft_engine::doc::manufacture::model::WorkOffset::Extended { p: 3 }), "G154 P3");
+
+    assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
+    form.from_stock = true;
+    assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
+    form.from_stock = false;
+    let st = app.session.world_state().unwrap();
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs;
+    form.spindle_rpm = "5000".into();
+    form.coolant = 1;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!((kind["strategy"].as_str(), kind["probe"].as_str()), (Some("probe"), Some("surface_z")));
+    assert!((kind["overtravel"].as_f64().unwrap() - 10.16).abs() < 1e-9);
+    assert!((kind["feed"].as_f64().unwrap() - 1016.0).abs() < 1e-9);
+    assert_eq!((params["spindle_rpm"].as_f64(), params["coolant"].as_str()), (Some(0.0), Some("off")), "a probe never spins or runs coolant");
+    assert!((params["cutting_feed"].as_f64().unwrap() - 1016.0).abs() < 1e-9);
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    let p = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.strategy, back.tool.as_str(), back.geometry.clone()), (StrategyChoice::Probe, "probe6", form.geometry.clone()));
+    back.probe_kind = 7; // bore
+    back.overtravel = "0.3".into();
+    let (_, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["probe"], "bore");
+    assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
+
+    // Leaving probing drops the probe: the tool row then takes the first cutter.
+    let probe_tool = p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "probe6").cloned().unwrap();
+    let probe_tool: solidcraft_engine::doc::manufacture::model::Tool = serde_json::from_value(probe_tool).unwrap();
+    back.switch_strategy(&app.session.doc, Some(&probe_tool), StrategyChoice::Pocket);
+    assert_eq!((back.tool.as_str(), back.geometry.len()), ("", 0));
 }

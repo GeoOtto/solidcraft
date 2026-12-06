@@ -1,6 +1,6 @@
 //! The Manufacture window's operation form: one form per strategy (Face, 2D Contour, 2D Pocket,
 //! 2D Adaptive, Drill, Thread Mill, Slot, 2D Chamfer, Engrave, 3D Adaptive, Parallel, Steep and
-//! Shallow), the tool and its speeds and feeds, the passes and heights, and the
+//! Shallow, Probe), the tool and its speeds and feeds, the passes and heights, and the
 //! design geometry the strategy cuts, taken from the shared selection.
 //!
 //! The form only builds parameters: OK runs `cam.operation.create` or `cam.operation.update`.
@@ -25,8 +25,9 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::{
     Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, OperationKind, Passes, Setup, Side, Stock, Strategy,
-    SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool,
+    Probe, ProbeKind, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, WorkOffset,
 };
+use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
 use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
@@ -42,6 +43,7 @@ use crate::ui_kit;
 /// The strategies with a form, in the order the Strategy list shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrategyChoice {
+    Probe,
     Face,
     Contour,
     Pocket,
@@ -58,6 +60,7 @@ pub enum StrategyChoice {
 
 impl StrategyChoice {
     pub(crate) const ALL: &[StrategyChoice] = &[
+        StrategyChoice::Probe,
         StrategyChoice::Face,
         StrategyChoice::Contour,
         StrategyChoice::Pocket,
@@ -83,6 +86,7 @@ impl StrategyChoice {
             StrategyChoice::Engrave => tr!("ui.cam_op_strategy_engrave"),
             StrategyChoice::Adaptive => tr!("ui.cam_op_strategy_adaptive"),
             StrategyChoice::ThreadMill => tr!("ui.cam_op_strategy_thread_mill"),
+            StrategyChoice::Probe => tr!("ui.cam_op_strategy_probe"),
             StrategyChoice::Adaptive3d => tr!("ui.cam_op_strategy_adaptive3d"),
             StrategyChoice::Parallel => tr!("ui.cam_op_strategy_parallel"),
             StrategyChoice::SteepShallow => tr!("ui.cam_op_strategy_steep_shallow"),
@@ -97,13 +101,22 @@ impl StrategyChoice {
             StrategyChoice::Pocket | StrategyChoice::Adaptive => Geometry::Floors,
             StrategyChoice::Engrave => Geometry::Surface,
             StrategyChoice::Drill | StrategyChoice::ThreadMill => Geometry::Holes,
-            StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow => Geometry::Surfaces,
+            StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Probe => Geometry::Surfaces,
         }
     }
 
     /// Whether the strategy cuts in passes (depths, stepdown, linking).
     fn has_passes(self) -> bool {
-        !matches!(self, StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave | StrategyChoice::ThreadMill)
+        !matches!(
+            self,
+            StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave | StrategyChoice::ThreadMill | StrategyChoice::Probe
+        )
+    }
+
+    /// Whether the strategy can use `tool`: a probing operation only a probe, every other one
+    /// anything but a probe (the program refuses the rest).
+    pub(crate) fn takes_tool(self, tool: &Tool) -> bool {
+        (self == StrategyChoice::Probe) == (tool.kind == ToolKind::Probe)
     }
 
     /// Whether the strategy follows the part's 3D faces (tolerance, boundary, surface groups).
@@ -127,6 +140,7 @@ impl StrategyChoice {
             Strategy::Engrave(_) => StrategyChoice::Engrave,
             Strategy::Adaptive2d { .. } => StrategyChoice::Adaptive,
             Strategy::ThreadMill { .. } => StrategyChoice::ThreadMill,
+            Strategy::Probe(_) => StrategyChoice::Probe,
             Strategy::Adaptive3d { .. } => StrategyChoice::Adaptive3d,
             Strategy::Parallel3d { .. } => StrategyChoice::Parallel,
             Strategy::SteepShallow3d { .. } => StrategyChoice::SteepShallow,
@@ -161,6 +175,23 @@ pub struct GroupForm {
     pub first: String,
     pub second: String,
 }
+
+/// The probe types, in the Type list's order: the shop's, most used first (the model's order).
+const PROBE_KINDS: [ProbeKind; 13] = [
+    ProbeKind::SurfaceZ,
+    ProbeKind::RectBoss,
+    ProbeKind::WebX,
+    ProbeKind::WebY,
+    ProbeKind::AngleX,
+    ProbeKind::SurfaceX,
+    ProbeKind::SurfaceY,
+    ProbeKind::Bore,
+    ProbeKind::AngleY,
+    ProbeKind::Boss,
+    ProbeKind::PocketX,
+    ProbeKind::PocketY,
+    ProbeKind::RectPocket,
+];
 
 /// The surface groups' roles, in the Role list's order.
 const ROLES: [&str; 3] = ["avoid", "cut", "ride"];
@@ -329,6 +360,13 @@ pub struct OperationForm {
     pub boundary_faces: Vec<String>,
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
     pub groups: Vec<GroupForm>,
+    /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths),
+    /// the feed (per minute, as the other feeds), and whether the stock box is measured.
+    pub probe_kind: usize,
+    pub overtravel: String,
+    pub probe_feed: String,
+    pub probe_clearance: String,
+    pub from_stock: bool,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -448,13 +486,18 @@ impl OperationForm {
             boundary_faces: Vec::new(),
             boundary_region: None,
             groups: Vec::new(),
+            probe_kind: 0,
+            overtravel: len(DEFAULT_OVERTRAVEL),
+            probe_feed: mm_per_min(doc, DEFAULT_PROBE_FEED),
+            probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
+            from_stock: false,
             saved_passes: None,
             drag_grab: None,
             ask_again: None,
             measured: false,
             note: None,
         };
-        if let Some(tool) = p.tools.first() {
+        if let Some(tool) = p.tools.iter().find(|t| strategy.takes_tool(t)) {
             form.take_tool(doc, tool);
         }
         form
@@ -593,6 +636,14 @@ impl OperationForm {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
+            Strategy::Probe(probe) => {
+                self.geometry = probe.target.clone();
+                self.probe_kind = PROBE_KINDS.iter().position(|k| *k == probe.probe).unwrap_or(0);
+                self.overtravel = len(probe.overtravel);
+                self.probe_feed = mm_per_min(doc, probe.feed);
+                self.probe_clearance = len(probe.clearance);
+                self.from_stock = probe.from_stock;
+            }
             Strategy::Engrave(e) => {
                 self.geometry = e.face.iter().cloned().collect();
                 match &e.content {
@@ -686,6 +737,11 @@ impl OperationForm {
             self.plunge_feed = mm_per_min(doc, p.plunge_feed);
         }
         self.coolant = COOLANTS.iter().position(|c| *c == tool.coolant).unwrap_or(self.coolant);
+        if self.strategy == StrategyChoice::Probe {
+            self.spindle_rpm = "0".into();
+            self.coolant = 0;
+            return;
+        }
         if self.strategy == StrategyChoice::Engrave {
             self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
             self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
@@ -718,7 +774,11 @@ impl OperationForm {
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
             self.tolerance = length_input::shown(doc, choice.tolerance());
         }
-        if choice.geometry() != was.geometry() {
+        if tool.is_some_and(|t| !choice.takes_tool(t)) || (choice == StrategyChoice::Probe) != (was == StrategyChoice::Probe) {
+            // Probes and cutters don't swap: the tool row takes the first one that fits.
+            self.tool.clear();
+        }
+        if choice.geometry() != was.geometry() || choice == StrategyChoice::Probe || was == StrategyChoice::Probe {
             self.geometry.clear();
         }
         if (choice == StrategyChoice::Engrave) != (was == StrategyChoice::Engrave) {
@@ -775,6 +835,9 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
+        if self.strategy == StrategyChoice::Probe && !self.from_stock && self.geometry.is_empty() {
+            return Err(tr!("ui.cam_op_need_probe_target").to_string());
+        }
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
             return Err(match self.strategy.geometry() {
                 Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
@@ -820,6 +883,7 @@ impl OperationForm {
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
+            StrategyChoice::Probe => Strategy::Probe(self.probe(doc, geometry)?),
             StrategyChoice::Adaptive3d => {
                 let optimal_load = len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
@@ -873,6 +937,22 @@ impl OperationForm {
             (_, None) => return Err(tr!("ui.cam_op_plane_none").to_string()),
         };
         serde_json::to_value(kind).map_err(|e| e.to_string())
+    }
+
+    /// The probing the form describes; the feed is per minute in the design's unit, as the
+    /// other feeds.
+    fn probe(&self, doc: &Document, target: Vec<String>) -> Result<Probe, String> {
+        let len = |text: &str, label: &str| -> Result<f64, String> {
+            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+        };
+        Ok(Probe {
+            probe: PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ),
+            target: if self.from_stock { Vec::new() } else { target },
+            overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
+            feed: len(&self.probe_feed, tr!("ui.cam_op_probe_feed"))?,
+            clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
+            from_stock: self.from_stock,
+        })
     }
 
     /// A 3D operation's tolerance, boundary and surface groups as the form describes them. A
@@ -1068,9 +1148,16 @@ impl OperationForm {
         let feed = |text: &str, label: String| {
             length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        let cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
-        let plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
-        let coolant = serde_json::to_value(COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off)).map_err(|e| e.to_string())?;
+        let mut cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
+        let mut plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
+        let mut coolant = COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off);
+        let mut rpm = rpm;
+        if self.strategy == StrategyChoice::Probe && self.kept_kind.is_none() {
+            // A probe is never spun and never wet (the probing plan): its one feed is the probe's.
+            let probe_feed = feed(&self.probe_feed, tr!("ui.cam_op_probe_feed").to_string())?;
+            (rpm, cutting, plunge, coolant) = (0.0, probe_feed, probe_feed, Coolant::Off);
+        }
+        let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
         let mut p = json!({
             "tool": self.tool,
             "spindle_rpm": rpm,
@@ -1614,20 +1701,23 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         ui_kit::status_line(ui, tr!("ui.cam_op_no_form"), ui_kit::StatusTone::Dim);
     }
 
-    // Tool.
-    let labels: Vec<String> = p.tools.iter().map(|t| tool_label(doc, t)).collect();
+    // Tool: probes for probing, anything else for cutting.
+    let strategy = if form.kept_kind.is_some() { StrategyChoice::Face } else { form.strategy };
+    let tools: Vec<&Tool> = p.tools.iter().filter(|t| strategy.takes_tool(t)).collect();
+    let labels: Vec<String> = tools.iter().map(|t| tool_label(doc, t)).collect();
     if labels.is_empty() {
-        ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
+        let none = if strategy == StrategyChoice::Probe { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
+        ui_kit::status_line(ui, none, ui_kit::StatusTone::Warning);
     } else {
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let mut index = p.tools.iter().position(|t| t.id == form.tool).unwrap_or(usize::MAX);
+        let mut index = tools.iter().position(|t| t.id == form.tool).unwrap_or(usize::MAX);
         let before = index;
         if index == usize::MAX {
             index = 0;
         }
         tip(ui, tr!("ui.cam_op_tip_tool"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_tool"), "cam_op_tool", &mut index, &refs));
         if (index != before || form.tool.is_empty())
-            && let Some(t) = p.tools.get(index)
+            && let Some(t) = tools.get(index)
         {
             press = Press::Tool(t.id.clone());
         }
@@ -1689,6 +1779,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
+            Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => tr!("ui.cam_op_probe_none_picked").to_string(),
             Geometry::Surfaces if form.geometry.is_empty() => tr!("ui.cam_op_all_faces").to_string(),
             Geometry::Surfaces => tr!("ui.cam_op_faces_picked", count = &count),
             _ => tr!("ui.cam_op_holes_picked", count = &count),
@@ -1753,6 +1844,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
         StrategyChoice::ThreadMill => draw_thread(app, ui, form),
+        StrategyChoice::Probe => draw_probe(app, ui, &p, form),
         StrategyChoice::Parallel => {
             tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle));
         }
@@ -1790,7 +1882,13 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     // Everything else: feeds, heights, entry. Closed until opened.
     ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
         ui_kit::status_line(ui, tr!("ui.cam_op_tip_more"), ui_kit::StatusTone::Dim);
-        draw_feeds(app, ui, form);
+        if form.strategy == StrategyChoice::Probe {
+            tip(ui, tr!("ui.cam_op_tip_probe_clearance"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_clearance"), &mut form.probe_clearance)
+            });
+        } else {
+            draw_feeds(app, ui, form);
+        }
         if form.strategy.has_passes() {
             ui_kit::status_line(ui, tr!("ui.cam_op_heights_note"), ui_kit::StatusTone::Dim);
             tip(ui, tr!("ui.cam_op_tip_clearance"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance));
@@ -1901,6 +1999,46 @@ fn draw_thread(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
             tip(ui, tr!("ui.cam_op_tip_pitch"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_pitch"), &mut form.pitch));
         }
     }
+}
+
+/// The work offset register as the control names it (`G55`, `G154 P3`).
+fn offset_name(offset: WorkOffset) -> String {
+    match offset {
+        WorkOffset::Standard { number } => format!("G{number}"),
+        WorkOffset::Extended { p } => format!("G154 P{p}"),
+    }
+}
+
+/// The probe's rows: what it measures, from the model or the stock box, the work offset it
+/// updates (the setup's own, shown, not chosen), the overtravel and the feed.
+fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm) {
+    let kinds = [
+        tr!("ui.cam_op_probe_surface_z"),
+        tr!("ui.cam_op_probe_rect_boss"),
+        tr!("ui.cam_op_probe_web_x"),
+        tr!("ui.cam_op_probe_web_y"),
+        tr!("ui.cam_op_probe_angle_x"),
+        tr!("ui.cam_op_probe_surface_x"),
+        tr!("ui.cam_op_probe_surface_y"),
+        tr!("ui.cam_op_probe_bore"),
+        tr!("ui.cam_op_probe_angle_y"),
+        tr!("ui.cam_op_probe_boss"),
+        tr!("ui.cam_op_probe_pocket_x"),
+        tr!("ui.cam_op_probe_pocket_y"),
+        tr!("ui.cam_op_probe_rect_pocket"),
+    ];
+    tip(ui, tr!("ui.cam_op_tip_probe_kind"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut form.probe_kind, &kinds));
+    if matches!(PROBE_KINDS.get(form.probe_kind), Some(ProbeKind::AngleX | ProbeKind::AngleY)) {
+        ui_kit::status_line(ui, tr!("ui.cam_op_probe_angle_not_posted"), ui_kit::StatusTone::Warning);
+    }
+    tip(ui, tr!("ui.cam_op_tip_probe_from_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_probe_from_stock"), &mut form.from_stock));
+    let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
+    tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+    let unit = length_input::unit(&app.session.doc).to_string();
+    tip(ui, tr!("ui.cam_op_tip_overtravel"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_overtravel"), &mut form.overtravel));
+    tip(ui, tr!("ui.cam_op_tip_probe_feed"), |ui| {
+        ui_kit::expr_row_positive(ui, &tr!("ui.cam_op_probe_feed_unit", unit = &unit), &mut form.probe_feed)
+    });
 }
 
 /// A 3D operation's rarely changed rows: the tolerance, the finishing direction, where the tool

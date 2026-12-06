@@ -105,6 +105,7 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::SteepShallow3d { .. }
+            | Strategy::Probe(_)
             | Strategy::Engrave(_) => None,
         }
     }
