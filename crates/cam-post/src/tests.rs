@@ -16,7 +16,7 @@ const IN: f64 = 25.4;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn axis(address: char, kind: AxisKind, direction: [f64; 3]) -> Axis {
-    Axis { address, kind, direction, pivot: [0.0; 3], limits: RotaryLimits { min: None, max: None }, model: None }
+    Axis { address, kind, direction, pivot: [0.0; 3], limits: RotaryLimits { min: None, max: None }, model: None, near_limit: None }
 }
 
 fn vf2() -> Machine {
@@ -37,7 +37,10 @@ fn vf2() -> Machine {
         tcpc: false,
         dynamic_work_offset: false,
         models: vec![],
+        rapid: Default::default(),
+        spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        proshop_resources: Vec::new(),
     }
 }
 
@@ -131,6 +134,7 @@ fn setup(offset: u32) -> Setup {
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset },
         stock: Stock::Box { min: [0.0; 3], max: [IN; 3], tenon: None },
+        stock_rule: None,
         fixture_bodies: vec![],
         workholding: vec![],
         part_bodies: vec![],
