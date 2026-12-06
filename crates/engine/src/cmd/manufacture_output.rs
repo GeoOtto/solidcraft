@@ -544,8 +544,18 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
             .then(|| setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id)).map(|m| m.post.clone()))
             .flatten(),
     };
-    let built = build_sheet(s, &setup, &toolpaths, Some(&program_record));
+    let mut built = build_sheet(s, &setup, &toolpaths, Some(&program_record));
     warnings.extend(built.warnings.iter().cloned());
+    // The machinist reading the sheet sees that the program was posted past a hold.
+    let mut anyway_notes = Vec::new();
+    if !part_hits.is_empty() {
+        let n = part_hits.len();
+        anyway_notes.push(format!("Posted anyway with {n} part hit{}", if n == 1 { "" } else { "s" }));
+    }
+    if let Some(first) = unchecked.first() {
+        anyway_notes.push(format!("Posted anyway, not fully checked: {first}"));
+    }
+    built.warnings.splice(0..0, anyway_notes);
     let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;

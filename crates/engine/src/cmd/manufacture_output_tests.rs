@@ -194,6 +194,7 @@ fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
     assert_eq!(read.job.work_order.as_deref(), Some("26-1177"));
     assert_eq!(read.program.and_then(|p| p.number), Some(20), "the op number is the program number by default");
     assert_eq!(read.setups.len(), 1);
+    assert!(read.warnings.first().is_some_and(|w| w.starts_with("Posted anyway, not fully checked")), "{:?}", read.warnings);
     let _ = std::fs::remove_dir_all(&gcode);
 }
 
@@ -506,6 +507,8 @@ fn a_gouge_holds_the_post_until_it_is_posted_anyway() {
     assert!(path.is_file() && dir.join("OP10.sheet.json").is_file());
     assert!(posted["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("posted anyway")), "{posted}");
     assert!(!posted["part_hits"].as_array().unwrap().is_empty());
+    let sheet = std::fs::read_to_string(dir.join("OP10.sheet.json")).unwrap();
+    assert!(sheet.contains("Posted anyway with"), "the sheet says it: {sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
