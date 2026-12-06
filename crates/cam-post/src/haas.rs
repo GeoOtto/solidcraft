@@ -1255,11 +1255,9 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
         Coolant::Flood => Ok(("M08", "M09")),
         Coolant::ThroughTool => Ok(("M88", "M89")),
         Coolant::Air => Ok(("M83", "M84")),
-        // Through-Tool Air Blast: refused until Haas's own text for its codes is quoted
-        // (GeoOtto/proshop-project#28); nothing is guessed onto a real machine.
-        Coolant::AirThroughTool => Err(
-            "the Haas code for air through the tool is not confirmed from Haas's own text yet; choose air, flood or through-tool for now".into(),
-        ),
+        // Through-Tool Air Blast: M73 on, M74 off (George, 2026-12-06: "Haas one is correct",
+        // for the shop's Haas mills; GeoOtto/proshop-project#28). Off wherever flood goes off.
+        Coolant::AirThroughTool => Ok(("M73", "M74")),
         Coolant::Mist => Err("Haas mills have no mist coolant code; choose flood, through-tool or air".into()),
     }
 }
