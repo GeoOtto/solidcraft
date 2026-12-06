@@ -643,9 +643,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
     crate::manufacture_stock::show(ui, &mut f.stock);
-    crate::manufacture_workholding::show(app, ui, &mut f.workholding);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
+    crate::manufacture_workholding::show(app, ui, &mut f.workholding);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
     if crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some())
         && let Ok(st) = app.session.world_state()
