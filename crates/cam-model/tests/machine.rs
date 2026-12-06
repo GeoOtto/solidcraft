@@ -47,6 +47,7 @@ fn machine(models: Vec<MachineBody>) -> Machine {
         pivot_measured: false,
         proshop_resources: vec![],
         tool_library: None,
+        post_defaults: Default::default(),
     }
 }
 

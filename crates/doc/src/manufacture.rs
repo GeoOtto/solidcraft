@@ -237,6 +237,36 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The most fixtures one setup's workholding may hold.
+pub const MAX_WORKHOLDING: usize = 50;
+
+/// A setup's workholding: each fixture's definition checked as a library entry would be
+/// (`solidcraft_cam_fixture::check_fixture`), each id once, and every reference it makes (jaw
+/// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
+/// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
+/// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
+/// opening past the jaws' range, a tenon that does not fit) are not refusals.
+pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock: &Stock) -> Result<(), Refusal> {
+    if workholding.len() > MAX_WORKHOLDING {
+        return Err(format!("`workholding` holds more than {MAX_WORKHOLDING} fixtures"));
+    }
+    for (i, u) in workholding.iter().enumerate() {
+        solidcraft_cam_fixture::check_fixture(&u.def).map_err(|e| format!("`workholding[{i}]` ({}): {e}", u.def.id))?;
+        if let Some(at) = &u.at {
+            solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
+            point("workholding.at", &at.origin)?;
+        }
+    }
+    if workholding.is_empty() {
+        return Ok(());
+    }
+    let stand_in = match stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -1.0], [1.0, 1.0, 0.0])),
+        _ => None,
+    };
+    solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
+}
+
 /// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
 pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
     let (StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to }) = r;
@@ -323,6 +353,13 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         | Strategy::Adaptive3d { passes, .. } => Some(passes),
         _ => None,
     }
+}
+
+/// Checks a machine as it is taken into a design: its post defaults (`PostOptions::check`), which
+/// a machine file may carry with any values.
+pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
+    check_tool_library(m.tool_library.as_deref()).map_err(|e| format!("machine {:?}: {e}", m.id))?;
+    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
 }
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
@@ -772,6 +809,60 @@ mod tests {
     }
 
     #[test]
+    fn workholding_is_checked_against_its_stock() {
+        use solidcraft_cam_model::{
+            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide,
+        };
+        let vise = FixtureDef {
+            id: "vise".into(),
+            name: "Vise".into(),
+            kind: FixtureKind::Vise,
+            source: "test".into(),
+            model: ModelRef { path: "vise.step".into(), sha256: "0".repeat(64) },
+            parts: vec![
+                FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
+                FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
+            ],
+            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+            jaw_sets: vec![],
+            seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
+            mounts: vec![],
+            stations: vec![],
+            min_grip: None,
+            dovetail: None,
+            configs: vec![],
+        };
+        let plain = || FixtureConfig {
+            name: String::new(),
+            jaw_set: None,
+            opening: Opening::ToStock,
+            grip: None,
+            turn: Default::default(),
+            on: None,
+            parallels: None,
+        };
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
+        let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
+        assert!(check_workholding(&[], &stock).is_ok());
+        assert!(check_workholding(&held(plain(), None), &stock).is_ok());
+        // A body stock is placed against a stand-in box: the check is of the workholding alone.
+        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
+        let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
+        let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
+        for bad in [
+            held(FixtureConfig { grip: Some(-1.0), ..plain() }, None),
+            held(FixtureConfig { grip: Some(41.0), ..plain() }, None),
+            held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
+            held(plain(), Some(bad_at)),
+            held(plain(), Some(far_at)),
+            vec![FixtureUse { def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
+            vec![FixtureUse { def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+        ] {
+            assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn an_empty_program_is_not_saved() {
         let m = Manufacture::default();
         assert!(m.is_empty());
@@ -831,6 +922,21 @@ mod tests {
         for bad in ["", " 500", "a/b", "a\\b", "K:x", "..", ".", "a\nb"] {
             assert!(check_tool_library(Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_machine_check_refuses_a_tool_library_name_that_leaves_the_folder() {
+        let mut m: Machine = serde_json::from_value(serde_json::json!({
+            "id": "m1", "name": "VF-2SS", "post": "haas-ngc", "head_axes": [], "table_axes": [],
+            "max_spindle_rpm": 12000.0, "max_feed": 16510.0, "rapid_feed": 25400.0, "tool_change_position": null,
+            "tcpc": false, "dynamic_work_offset": false, "models": []
+        }))
+        .unwrap();
+        assert_eq!(check_machine(&m), Ok(()));
+        m.tool_library = Some("_VF2ss".into());
+        assert_eq!(check_machine(&m), Ok(()));
+        m.tool_library = Some("../x".into());
+        assert!(check_machine(&m).is_err());
     }
 
     #[test]
