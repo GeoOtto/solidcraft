@@ -51,6 +51,10 @@ pub struct Tool {
     #[serde(default)]
     pub taper_angle: Option<f64>,
     pub flutes: u32,
+    /// The end cuts to the centre, so the tool can plunge or ramp straight down into solid
+    /// material. `None`: not known (the library did not say). Decided 2026-12-06 (integrator).
+    #[serde(default)]
+    pub centre_cutting: Option<bool>,
     /// Thread pitch, mm, for taps and thread mills. On a multi-tooth thread mill it is the
     /// spacing of the tooth rows; `None` on a single-profile mill, which cuts any pitch its profile
     /// allows.

@@ -100,6 +100,7 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
         tip_diameter: None,
         manual_tool_change: false,

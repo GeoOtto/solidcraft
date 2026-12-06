@@ -43,6 +43,7 @@ fn tool(kind: ToolKind, diameter: f64, flutes: u32, stick_out: f64) -> Tool {
         flutes,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
         tip_diameter: None,
         material: Some("Carbide".into()),
