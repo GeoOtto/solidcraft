@@ -119,6 +119,29 @@ fn a_tip_angle_must_be_between_0_and_a_half_turn() {
 }
 
 #[test]
+fn a_pointed_tools_angle_is_its_tip_angle_never_a_side_taper() {
+    let mut t = end_mill();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    t.taper_angle = Some(std::f64::consts::FRAC_PI_4);
+    assert_eq!(fields(&t, Severity::Error), vec!["taper_angle"]);
+    let message = check_tool(0, &t).into_iter().map(|p| p.message).collect::<Vec<_>>().join(" ");
+    assert!(message.contains("45 degrees") && message.contains("tip_angle"), "{message}");
+    for kind in [ToolKind::Drill, ToolKind::SpotDrill, ToolKind::CenterDrill, ToolKind::CounterSink] {
+        t.kind = kind;
+        assert_eq!(fields(&t, Severity::Error), vec!["taper_angle"], "{kind:?}");
+    }
+    // 0 is no taper, and tapered and dovetail mills keep theirs.
+    t.taper_angle = Some(0.0);
+    assert_eq!(fields(&t, Severity::Error), Vec::<String>::new());
+    t.taper_angle = Some(std::f64::consts::FRAC_PI_4);
+    for kind in [ToolKind::TaperedMill, ToolKind::DovetailMill] {
+        t.kind = kind;
+        assert_eq!(fields(&t, Severity::Error), Vec::<String>::new(), "{kind:?}");
+    }
+}
+
+#[test]
 fn a_tip_flat_must_be_smaller_than_the_tool() {
     let mut t = end_mill();
     t.kind = ToolKind::ChamferMill;
