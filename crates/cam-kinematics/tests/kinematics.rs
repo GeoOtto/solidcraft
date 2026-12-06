@@ -4,7 +4,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use solidcraft_cam_kinematics::{
-    KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, pivot_is_nominal, umc_500, umc_750, with_mrzp,
+    KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, mazak_vc_ez_16x, pivot_is_nominal, umc_500, umc_750, with_mrzp,
 };
 use solidcraft_cam_model::{AxisKind, Machine};
 
@@ -52,6 +52,35 @@ fn machines_are_table_table_with_the_published_ranges() {
     let travel = |m: &Machine, c: char| -m.head_axes.iter().find(|a| a.address == c).unwrap().limits.min.unwrap();
     assert!(close(travel(&umc_750(), 'X'), 762.0) && close(travel(&umc_750(), 'Y'), 508.0) && close(travel(&umc_750(), 'Z'), 508.0));
     assert!(close(travel(&umc_500(), 'X'), 609.6) && close(travel(&umc_500(), 'Y'), 406.4) && close(travel(&umc_500(), 'Z'), 406.4));
+}
+
+#[test]
+fn the_mazak_reaches_planes_only_within_its_b_travel() {
+    let m = mazak_vc_ez_16x();
+    assert_eq!(m.post, "mazak-smooth");
+    assert!(!m.tcpc && !m.dynamic_work_offset && pivot_is_nominal(&m));
+    assert!(m.post_defaults.smoothing.is_none() && !m.post_defaults.park_table_forward);
+    m.post_defaults.check().unwrap();
+    let travel = |c: char| -m.head_axes.iter().find(|a| a.address == c).unwrap().limits.min.unwrap();
+    assert!(close(travel('X'), 705.0) && close(travel('Y'), 410.0) && close(travel('Z'), 410.0));
+    let k = TableTable::new(&m, WorkOffset::default()).unwrap();
+    let (min, max) = ((-110.0f64).to_radians(), 40.0f64.to_radians());
+    // A 30 degree plane fits either way; past +40 only the negative tilt is left, at every azimuth.
+    for tilt in [30.0f64, 60.0, 90.0, 110.0] {
+        for azimuth in [0.0, 1.0, 2.5, -2.0] {
+            let b = k.solve(axis(tilt.to_radians(), azimuth), None).unwrap()[0];
+            assert!(b >= min - EPS && b <= max + EPS, "tilt {tilt} azimuth {azimuth}: B {}", b.to_degrees());
+            assert!(close(b.abs(), tilt.to_radians()), "tilt {tilt}: B {}", b.to_degrees());
+            if tilt > 40.0 {
+                assert!(b < 0.0, "tilt {tilt} must go negative");
+            }
+        }
+    }
+    // Past 110 degrees neither tilt is within travel: the post's reach check refuses the plane.
+    for tilt in [111.0f64, 135.0, 180.0] {
+        let err = k.solve(axis(tilt.to_radians(), 0.7), None).unwrap_err();
+        assert!(matches!(err, KinematicsError::OutOfLimits { .. }), "tilt {tilt}: {err}");
+    }
 }
 
 #[test]
