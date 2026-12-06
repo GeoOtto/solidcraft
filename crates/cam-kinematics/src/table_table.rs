@@ -269,6 +269,12 @@ impl TableTable {
         self.head.iter().map(|a| a.address).chain(self.rotary.iter().map(|r| r.address)).collect()
     }
 
+    /// The rotary (table) axes' posted addresses in joint order, for example `['B', 'C']`.
+    #[must_use]
+    pub fn rotary_addresses(&self) -> Vec<char> {
+        self.rotary.iter().map(|r| r.address).collect()
+    }
+
     /// Every rotary solution for a tool axis given in the WCS (unit, tip to shank), in limits or
     /// not, each unwound towards `previous` (rotary angles in `table_axes` order). At most two.
     pub fn rotary_solutions(&self, tool_axis_wcs: Vec3, previous: Option<&[f64]>) -> Result<Vec<RotarySolution>, KinematicsError> {

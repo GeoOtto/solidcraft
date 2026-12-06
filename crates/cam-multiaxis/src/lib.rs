@@ -7,7 +7,9 @@
 //! the kernel. Units follow the model: millimetres and radians, everything in the setup's WCS.
 
 pub mod indexed;
+pub mod machine;
 pub mod wrap;
 
 pub use indexed::{IndexedError, Position, join_indexed, position_operation, positions};
+pub use machine::Unready;
 pub use wrap::{Cylinder, WrapError, flat_tool_radius, wall_stock, wrap};

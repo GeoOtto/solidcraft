@@ -13,11 +13,21 @@
 //! split so that each chord turns at most `2 acos(ρ / (ρ + tolerance))`, and every vertex is
 //! placed out from the axis by `1 / cos(δ/2)`: every point of every chord is then at or outside
 //! the radius the flat path asks for (`|(1-t)a n_i + t b n_j| >= cos(δ/2) ((1-t)a + t b)`), and
-//! no vertex is more than `tolerance` proud. Stock is left, never a gouge.
+//! no vertex is more than `tolerance` proud. Radially, stock is left, never a gouge.
+//!
+//! Across the face it is the flat path's own tolerance: a flat arc is split into chords that lie
+//! inside it by up to `tolerance` (in s and v), as any arc a control is given as lines is. A
+//! pocket wall cut by an arc can stand in by that much, no more.
+//!
+//! Travel is checked at the vertices, with C solved there. Between two vertices C turns, so the
+//! machine's linear axes do not move in straight lines: they can run past a vertex's values by
+//! about the chord's sagitta in machine terms. The check is the CAM's estimate; the post's output
+//! and the machine simulation make the final call.
 
 use std::f64::consts::TAU;
 use std::fmt;
 
+use crate::machine::{Unready, held_rotary};
 use solidcraft_cam_kinematics::frame::{add, cross, dot, norm, scale, sub, unit};
 use solidcraft_cam_kinematics::{KinematicsError, TableTable};
 use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, RotaryLock, Toolpath, Vec3};
@@ -42,6 +52,8 @@ pub enum WrapError {
     Machine(KinematicsError),
     /// The flat toolpath would wrap into more than [`MAX_WRAPPED_MOVES`] chords.
     TooMuchWork(usize),
+    /// The kinematics cannot check the wrap's travel (no tool length, not two rotaries).
+    Unready(Unready),
 }
 
 impl fmt::Display for WrapError {
@@ -54,6 +66,7 @@ impl fmt::Display for WrapError {
             ),
             WrapError::Machine(e) => write!(f, "machine: {e}"),
             WrapError::TooMuchWork(n) => write!(f, "the wrap would make over {n} moves: raise the tolerance"),
+            WrapError::Unready(why) => write!(f, "{why}"),
         }
     }
 }
@@ -142,7 +155,9 @@ fn floor_radius(radius: f64, tool_radius: f64, depth: f64) -> Result<f64, WrapEr
 /// [`WrapError::Invalid`] for a bad cylinder, tolerance or move; [`WrapError::Unsupported`] for a
 /// flat toolpath with a work plane, a cycle or engraved text, or a B other than 90°;
 /// [`WrapError::Machine`] when the machine cannot hold B at `b` or its C axis is not the
-/// cylinder's; [`WrapError::TooMuchWork`].
+/// cylinder's; [`WrapError::Unready`] for kinematics with no tool length above 0 (the caller
+/// sets the operation tool's gauge length with [`TableTable::with_tool_length`]: travel is
+/// measured at the gauge line) or without exactly two rotaries; [`WrapError::TooMuchWork`].
 pub fn wrap(kinematics: &TableTable, cylinder: &Cylinder, b: f64, flat: &Toolpath, tolerance: f64) -> Result<Toolpath, WrapError> {
     cylinder.check()?;
     if !(tolerance.is_finite() && tolerance > 0.0) {
@@ -154,6 +169,7 @@ pub fn wrap(kinematics: &TableTable, cylinder: &Cylinder, b: f64, flat: &Toolpat
     if flat.work_plane.is_some() || flat.rotary_lock.is_some() {
         return Err(WrapError::Unsupported("the flat toolpath must be in (s, v, z), with no work plane or held rotary".into()));
     }
+    let lock_address = held_rotary(kinematics).map_err(WrapError::Unready)?;
     check_c_axis(kinematics, cylinder)?;
     let mut out = Toolpath {
         operation: flat.operation.clone(),
@@ -163,7 +179,7 @@ pub fn wrap(kinematics: &TableTable, cylinder: &Cylinder, b: f64, flat: &Toolpat
         work_plane: None,
         moves: Vec::new(),
         findings: Vec::new(),
-        rotary_lock: Some(RotaryLock { address: lock_address(kinematics), angle: b }),
+        rotary_lock: Some(RotaryLock { address: lock_address, angle: b }),
     };
     let r = cylinder.radius;
     // Flat vertices first, each with the turn of the chord that ends at it; sections in place.
@@ -225,9 +241,10 @@ pub fn wrap(kinematics: &TableTable, cylinder: &Cylinder, b: f64, flat: &Toolpat
             out.moves.push(Move { kind: s.kind.clone(), to: tip, axis: radial, feed: s.feed });
         }
     }
-    // Sections before the first vertex.
-    if let Some(&first) = geometric.first() {
-        let lead: Vec<Move> = verts.iter().take(first).map(|s| Move { kind: s.kind.clone(), to: s.p, axis: s.axis, feed: s.feed }).collect();
+    // Sections before the first vertex take its tip and axis (their own `to` is flat).
+    if let (Some(&first), Some(head)) = (geometric.first(), out.moves.first()) {
+        let (to, axis) = (head.to, head.axis);
+        let lead: Vec<Move> = verts.iter().take(first).map(|s| Move { kind: s.kind.clone(), to, axis, feed: s.feed }).collect();
         out.moves.splice(0..0, lead);
     } else {
         out.moves.extend(verts.iter().map(|s| Move { kind: s.kind.clone(), to: s.p, axis: s.axis, feed: s.feed }));
@@ -247,11 +264,6 @@ fn check_c_axis(kinematics: &TableTable, cylinder: &Cylinder) -> Result<(), Wrap
         ))));
     }
     Ok(())
-}
-
-fn lock_address(kinematics: &TableTable) -> char {
-    let a = kinematics.addresses();
-    a.get(a.len().saturating_sub(2)).copied().unwrap_or('B')
 }
 
 /// Rotaries per move by the held-B solve, carried along; travel checked per move.

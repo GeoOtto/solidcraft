@@ -7,7 +7,7 @@ use solidcraft_cam_kinematics::{TableTable, WorkOffset, frame, umc_750};
 use solidcraft_cam_model::{
     Compensation, Coolant, DrillCycle, FindingKind, Move, MoveKind, Operation, OperationKind, Passes, RotaryLock, Strategy, Toolpath,
 };
-use solidcraft_cam_multiaxis::{IndexedError, Position, join_indexed, position_operation, positions};
+use solidcraft_cam_multiaxis::{IndexedError, Position, Unready, join_indexed, position_operation, positions};
 
 const HALF: f64 = 20.0;
 
@@ -259,4 +259,65 @@ fn hostile_params_never_panic() {
         bad.moves.push(mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: v }, depth: v, retract: v }, [0.0, v, 0.0], v));
         let _ = join_indexed(&o, &k, &[(ps[0].clone(), bad)]);
     }
+}
+
+#[test]
+fn an_arc_is_checked_where_it_bulges_past_travel_not_only_at_its_ends() {
+    let o = op(FRAC_PI_2, vec![0.0], [0.0, 0.0, 1.0]);
+    let k = kin();
+    let ps = positions(&o, &k).unwrap();
+    let p = &ps[0];
+    let angles = p.plane.angles.clone();
+    // The UMC's head chain lists Z, Y, X: find X by its address.
+    let xi = k.addresses().iter().position(|a| *a == 'X').unwrap();
+    let x_of = |tip: [f64; 3]| k.joints_at(tip, &angles).unwrap()[xi];
+    let x_max = umc_750().head_axes.iter().find(|a| a.address == 'X').unwrap().limits.max.unwrap();
+    // The plane's own X and Y in the WCS, and the in-plane direction along which machine X grows
+    // fastest (X is affine in the tip with B and C held).
+    let px = p.x_axis;
+    let py = frame::cross(p.z_axis, p.x_axis);
+    let on = |a: f64, b: f64| frame::add(frame::add(frame::scale(px, a), frame::scale(py, b)), frame::scale(p.z_axis, HALF));
+    let centre = on(0.0, 0.0);
+    let gx = x_of(on(1.0, 0.0)) - x_of(centre);
+    let gy = x_of(on(0.0, 1.0)) - x_of(centre);
+    let g = gx.hypot(gy);
+    assert!(g > 0.5, "machine X runs across this plane");
+    let (dx, dy) = (gx / g, gy / g);
+    // A radius putting the arc's middle 10 mm past X travel; its ends, 60° either side, sit at
+    // half that rise from the centre, well inside.
+    let radius = (x_max + 10.0 - x_of(centre)) / g;
+    let at = |deg: f64| {
+        let (s, c) = deg.to_radians().sin_cos();
+        // The direction (dx, dy) turned by deg in the plane.
+        [radius * (dx * c - dy * s), radius * (dx * s + dy * c), HALF]
+    };
+    let (start, end, middle) = (at(-60.0), at(60.0), at(0.0));
+    let plane = |q: [f64; 3]| on(q[0], q[1]);
+    assert!(x_of(plane(start)) < x_max && x_of(plane(end)) < x_max, "the ends are inside X travel");
+    let mut tp = flat(&o, p);
+    tp.moves = vec![mv(MoveKind::Rapid, start, 0.0), mv(MoveKind::Arc { center: [0.0, 0.0, HALF], normal: [0.0, 0.0, 1.0], ccw: true }, end, 800.0)];
+    let out = join_indexed(&o, &k, &[(p.clone(), tp.clone())]).unwrap();
+    let x = out.findings.iter().find(|f| matches!(f.kind, FindingKind::OutOfTravel { address: 'X', .. }));
+    let Some(x) = x else { panic!("no X finding: {:?}", out.findings) };
+    assert!(close3(x.at, plane(middle)), "found at {:?}, the middle is {:?}", x.at, plane(middle));
+    assert!(matches!(x.kind, FindingKind::OutOfTravel { value, .. } if (value - (x_max + 10.0)).abs() < 1e-6));
+    // The same arc the other way round (clockwise from start to end) goes round the far side,
+    // where X is lower, and does not reach past X travel.
+    tp.moves[1].kind = MoveKind::Arc { center: [0.0, 0.0, HALF], normal: [0.0, 0.0, 1.0], ccw: false };
+    let other = join_indexed(&o, &k, &[(p.clone(), tp)]).unwrap();
+    assert!(!other.findings.iter().any(|f| matches!(f.kind, FindingKind::OutOfTravel { address: 'X', max: Some(_), value, .. } if value > x_max)));
+}
+
+#[test]
+fn travel_is_not_checked_without_the_tool_gauge_length() {
+    let o = four_sides();
+    let m = umc_750();
+    let k0 = TableTable::new(&m, WorkOffset::at(m.table_axes[0].pivot)).unwrap();
+    let ps = positions(&o, &k0).unwrap();
+    let parts: Vec<_> = ps.iter().map(|p| (p.clone(), flat(&o, p))).collect();
+    let refused = join_indexed(&o, &k0, &parts);
+    assert_eq!(refused, Err(IndexedError::Machine(Unready::NoToolLength)));
+    assert!(refused.unwrap_err().to_string().contains("gauge length"));
+    // The same path with the 100 mm gauge length is joined.
+    assert!(join_indexed(&o, &kin(), &parts).is_ok());
 }

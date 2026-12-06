@@ -7,7 +7,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use solidcraft_cam_kinematics::frame::{add, cross, dot, norm, scale, sub};
 use solidcraft_cam_kinematics::{TableTable, WorkOffset, umc_750};
 use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Toolpath, Vec3};
-use solidcraft_cam_multiaxis::{Cylinder, WrapError, flat_tool_radius, wall_stock, wrap};
+use solidcraft_cam_multiaxis::{Cylinder, Unready, WrapError, flat_tool_radius, wall_stock, wrap};
 
 const R: f64 = 25.0;
 const TOL: f64 = 0.01;
@@ -230,4 +230,70 @@ fn hostile_params_never_panic() {
         let _ = wall_stock(R, v, 1.0);
     }
     let _ = cross([0.0; 3], [0.0; 3]);
+}
+
+#[test]
+fn a_wrapped_arc_stays_within_the_tolerance_of_the_flat_arc_across_the_face() {
+    let c = cylinder();
+    // A half circle of radius 10 in (s, v), from s 30 to s 50 round v 10.
+    let (centre, rad) = ([40.0, 10.0], 10.0);
+    let tp = wrap(
+        &kin(),
+        &c,
+        FRAC_PI_2,
+        &flat(vec![
+            mv(MoveKind::Rapid, [30.0, 10.0, -1.0], 0.0),
+            mv(MoveKind::Arc { center: [40.0, 10.0, -1.0], normal: [0.0, 0.0, 1.0], ccw: false }, [50.0, 10.0, -1.0], 400.0),
+        ]),
+        TOL,
+    )
+    .unwrap();
+    // Each tip back in (s, v): s from its angle round the axis (all inside one turn here).
+    let flat_of = |p: Vec3| {
+        let (_, h) = radial(&c, p);
+        let d = sub(p, c.axis_point);
+        [R * d[1].atan2(d[0]), h]
+    };
+    let pts: Vec<[f64; 2]> = tp.moves.iter().filter(|m| m.kind != MoveKind::Rapid).map(|m| flat_of(m.to)).collect();
+    assert!(pts.len() > 10);
+    let off = |q: [f64; 2]| (q[0] - centre[0]).hypot(q[1] - centre[1]);
+    for q in &pts {
+        assert!((off(*q) - rad).abs() < 1e-9, "a vertex off the arc: {}", off(*q));
+    }
+    // Between vertices the path is a chord: inside the arc by no more than the tolerance.
+    for w in pts.windows(2) {
+        let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
+        assert!(off(mid) >= rad - TOL - 1e-9 && off(mid) <= rad + 1e-9, "a chord {} inside", rad - off(mid));
+    }
+}
+
+#[test]
+fn a_section_before_the_first_move_takes_that_moves_tip() {
+    let c = cylinder();
+    let tp = wrap(
+        &kin(),
+        &c,
+        FRAC_PI_2,
+        &flat(vec![
+            mv(MoveKind::Section { name: "Slot".into(), finishing: false }, [7.0, 7.0, 7.0], 0.0),
+            mv(MoveKind::Rapid, [10.0, 5.0, 3.0], 0.0),
+            mv(MoveKind::Linear, [10.0, 5.0, -1.0], 100.0),
+        ]),
+        TOL,
+    )
+    .unwrap();
+    assert!(matches!(tp.moves[0].kind, MoveKind::Section { .. }));
+    assert_eq!(tp.moves[0].to, tp.moves[1].to, "the section sits where the first move goes, not at its flat point");
+    assert_eq!(tp.moves[0].axis, tp.moves[1].axis);
+}
+
+#[test]
+fn the_wrap_needs_the_tool_gauge_length_to_check_travel() {
+    let m = umc_750();
+    let k0 = TableTable::new(&m, WorkOffset::at(m.table_axes[0].pivot)).unwrap();
+    let ok = flat(vec![mv(MoveKind::Linear, [0.0, 0.0, -1.0], 100.0)]);
+    let refused = wrap(&k0, &cylinder(), FRAC_PI_2, &ok, TOL);
+    assert_eq!(refused, Err(WrapError::Unready(Unready::NoToolLength)));
+    assert!(refused.unwrap_err().to_string().contains("gauge length"));
+    assert!(wrap(&kin(), &cylinder(), FRAC_PI_2, &ok, TOL).is_ok());
 }
