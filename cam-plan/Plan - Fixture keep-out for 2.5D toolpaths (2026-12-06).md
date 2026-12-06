@@ -15,8 +15,10 @@ Today a 2.5D toolpath knows the stock and the part, but not the vise jaws, clamp
    - `generate_with(.., fixtures: Option<&FixtureView>)`, where `FixtureView { sections: &dyn Remaining, unchecked: Vec<String>, names: ... }`.
    - `sections.section(low, high, tol)` is a **superset** of fixture material anywhere in the Z band, in the operation's frame (the WCS, or the work plane for 3+2). `top()` is the highest fixture point.
    - Each returned region carries the fixture id it came from (a parallel `Vec<String>`), so findings can name the fixture.
-3. **First adapter (engine, Generate thread):** each body's exact bounding box in the operation's frame, cut to the band. This is a superset, and it is exact for jaws, parallels and plates, which are boxes. It uses exact geometry, not meshes (the mesh-decisions rule). If George finds it too cautious on round or angled fixtures, a later PR swaps in the kernel's planar section of the body over the band, with the same interface.
-4. **Unchecked fixtures** count as unknown, never as clear. Every operation in the setup gets one finding per unchecked fixture ("fixture X not checked: its model is missing"), and cuts as if that fixture were absent. `fixtures: None` (the engine passed nothing) behaves the same with one finding when the setup has workholding. A setup with no workholding and no fixture bodies gets no finding: nothing is modelled, and nothing is claimed.
+3. **First adapter (engine, Generate thread):** each body's exact bounding box in the operation's frame, cut to the band. This is a superset, and it is exact for jaws, parallels and plates, which are boxes. It uses exact geometry, not meshes (the mesh-decisions rule).
+   - For a 3+2 operation, the box is taken in the work plane's frame. A jaw seen from the side is a box there only when it is square to that frame. Otherwise the box is larger than the jaw, but still a superset, so it is safe (Vera, point 5). The adapter's doc says so. If George finds it too cautious on round or angled fixtures, a later PR swaps in the kernel's planar section of the body over the band, with the same interface.
+4. **Unchecked fixtures** count as unknown, never as clear. Every operation in the setup gets one finding per unchecked fixture ("fixture X not checked: its model is missing"), and cuts as if that fixture were absent.
+   - This is acceptable only because Post already holds on an unchecked fixture. A `FixtureUnchecked` from a toolpath also goes on Post's "not fully checked" list, so that program is held and needs Post's own OK (Vera, point 4). The engine PR has a test for it. `fixtures: None` (the engine passed nothing) behaves the same with one finding when the setup has workholding. A setup with no workholding and no fixture bodies gets no finding: nothing is modelled, and nothing is claimed.
 
 ## Contract (integrator first, then Vera)
 
@@ -37,12 +39,15 @@ At depth z, the tool occupies a column. Each tool part i (flutes of radius r, th
 ## Per strategy
 
 - **Area clearing (pocket, 2D adaptive, face, rest):** the tool-centre region becomes `C − K_z`. Each piece of `C` the subtraction removes or cuts off becomes one `FixtureBlocked` finding at a point in it, naming the fixture. The rest is cut as today.
-- **Path following (contour, chamfer, slot, trace, bore and thread mill orbits):** spans of the centre path that enter `K_z` are cut out. The tool lifts over them with a link (below), and each dropped span becomes one finding with its length.
-- **Holes (drill, bore, thread mill):** a hole whose tool column meets `K_z` at any of its depths is skipped with one finding. The cycle never runs partway.
-- **Links, retracts and rapids:**
-  - A move at the retract height whose path, grown by the holder's radius, crosses a fixture section standing above that height is raised to that fixture's top plus the clearance.
+- **Path following (contour, chamfer, slot, trace):** spans of the centre path that enter `K_z` are cut out. The tool lifts over them with a link (below), and each dropped span becomes one finding with its length.
+- **Re-entry after a dropped span** (Vera, point 3). The path comes down at the span's far end by the operation's entry rules: a ramp or helix, or a plunge at feed onto a point proven already cleared (Conservative stock), counted as engagement. It never plunges into uncut material just because the contour resumes there. If no entry fits, the rest of that contour piece is dropped too, up to the next place an entry fits, and its length goes into the finding.
+- **Holes (drill, bore, thread mill):** a hole whose tool column meets `K_z` at any of its depths is skipped with one finding. The cycle never runs partway. For bore and thread mill, the whole orbit and its lead arcs are tested against `K_z` at every depth, and the hole is skipped if any part touches (Vera, point 6).
+- **Links, retracts and rapids** use the full keep-out rule, not the holder alone (Vera, point 1):
+  - A move at height h has the whole tool above its tip: flutes, shank and holder, each over its own heights from h. Its path must stay out of `K_h`, built exactly as at a cutting level. A shank or flutes passing a jaw whose top is just above the retract height count, not only the holder.
+  - A move whose path enters `K_h` is raised until its path is clear.
   - The clearance plane becomes the higher of the operation's value and the tallest fixture under any rapid plus the clearance.
   - Raising a move is safe and gives no finding; the setup sheet shows the clearance plane used.
+- **Every descent is checked down the whole column** (Vera, point 2): plunges, ramps, helixes, the rapid down to the feed height, and the re-entry after a dropped span. The tool centre must lie outside `K_z` at every height it passes on the way down, not only at the bottom level. A helix circle must fit in `C − K_z` at every height it passes. A ramp that would run beside a jaw is moved to where it fits, or becomes a finding.
 - **Stay-down links (#145):** `K_z` joins the obstacles the link router avoids. A link that cannot stay down lifts as above.
 - **Feed height (the next contract):** the rapid down stops at the higher of the feed height and the fixture top under the move plus the clearance.
 - **2D adaptive from outside (plan #159):** this is its fixture input. The air region is `A − K_z`, and the floor is cut by the same `K_z`.
@@ -58,6 +63,11 @@ At depth z, the tool occupies a column. Each tool part i (flutes of radius r, th
 5. An unchecked fixture: one `FixtureUnchecked` finding; the moves are as with no fixture.
 6. A 3+2 operation: the sections come in the work plane's frame (a jaw seen from the side).
 7. Sampled check: no tool position at any level has its centre in `K_z` (with tolerance), across all the strategies above.
+8. A link at retract height where the jaw top lies between the retract height and the shank top: the link is raised (Vera).
+9. An entry ramp that would run next to a jaw: moved, or a finding (Vera).
+10. A contour whose dropped span ends in uncut stock: it re-enters by a ramp or helix, or the drop grows and is named (Vera).
+11. An unchecked fixture reaches Post's hold list (engine PR, Vera).
+12. A bore orbit whose lead arc alone touches a clamp: the hole is skipped (Vera).
 
 ## Order
 
