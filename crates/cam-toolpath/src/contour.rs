@@ -127,8 +127,14 @@ pub fn contour_passes<K: Regions>(
             Err(e) => Err(e),
         }
     };
-    let rough: Vec<Option<CentreLoops>> = rough.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
-    let finish: Vec<Option<CentreLoops>> = finish.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
+    let rough_left = rough;
+    let finish_left = finish;
+    let rough: Vec<Option<CentreLoops>> = rough_left.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
+    let finish: Vec<Option<CentreLoops>> = finish_left.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
+    // How far past each finish pass the roughing cleared (centre to centre): the outermost kept
+    // roughing pass's stock less the finish pass's. A finish lead reaches about its radius off
+    // the path, so it is shortened to fit there (Ben, #168).
+    let cleared = rough_left.iter().zip(&rough).filter(|(_, p)| p.is_some()).map(|(l, _)| *l).fold(f64::NEG_INFINITY, f64::max);
     if dropped > 0
         && let (Some(&z), Some(p)) = (levels.last(), edge.loops.first().and_then(|l| l.segs.first()).map(|s| s.start()))
     {
@@ -146,7 +152,7 @@ pub fn contour_passes<K: Regions>(
         let finishing = i + 1 == last && finish.is_empty();
         path.section(&format!("depth {}", i + 1), finishing);
         for paths in rough.iter().flatten() {
-            pass_round(kernel, &mut path, paths, passes, z_above, z, false, stop)?;
+            pass_round(kernel, &mut path, paths, passes, passes.lead_radius, z_above, z, false, stop)?;
         }
         z_above = z;
     }
@@ -156,8 +162,20 @@ pub fn contour_passes<K: Regions>(
         // The finishing band stands the whole height of the wall: enter on a lead from the
         // roughed side when one fits, else down a ramp from the top, else as contour does.
         path.section("finish", true);
-        for paths in finish.iter().flatten() {
-            pass_round(kernel, &mut path, paths, passes, passes.top, z, true, stop)?;
+        let mut plunged = None;
+        for (left, paths) in finish_left.iter().zip(&finish) {
+            let Some(paths) = paths else { continue };
+            let room = (cleared - left).max(0.0);
+            let lead = passes.lead_radius.min(room);
+            let lead = if lead > MIN_LEAD { lead } else { 0.0 };
+            let entered = pass_round(kernel, &mut path, paths, passes, lead, passes.top, z, true, stop)?;
+            if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
+                plunged = plunged.or(entered);
+            }
+        }
+        if let Some(p) = plunged {
+            let text = "Finish pass plunges at its start: the roughing cleared no room for its lead".to_string();
+            findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::Note { text } });
         }
     }
     Ok((path.finish(passes.clearance_height), findings))
@@ -200,23 +218,30 @@ pub fn stock_past_outermost<K: Regions>(
 /// Most roughing (or finishing) passes a contour takes (as `doc` caps them).
 pub const MAX_PASSES: u32 = 50;
 
+/// Shortest lead arc a finish pass takes (mm); a shorter room gives no lead.
+const MIN_LEAD: f64 = 0.05;
+
 /// One pass round every loop of `paths` at `z`, entered from `z_above` by a ramp along the
-/// loop, or a lead arc (first, when `lead_first`), or straight down.
+/// loop, or a lead arc of at most `lead_radius` (first, when `lead_first`), or straight down.
+/// Returns where the first loop was entered.
 #[allow(clippy::too_many_arguments)]
 fn pass_round<K: Regions>(
     kernel: &K,
     path: &mut Path,
     paths: &CentreLoops,
     passes: &Passes,
+    lead_radius: f64,
     z_above: f64,
     z: f64,
     lead_first: bool,
     stop: Stop,
-) -> Result<(), ToolpathError> {
+) -> Result<Option<Vec2>, ToolpathError> {
+    let mut first = None;
     for lp in &paths.loops {
         stop.check()?;
-        let (segs, lead) = start_and_lead(kernel, lp, paths, passes.lead_radius)?;
+        let (segs, lead) = start_and_lead(kernel, lp, paths, lead_radius)?;
         let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
+        first.get_or_insert(p);
         // A lead arc when asked first, or when there is no ramp to come down on.
         let ramp = passes.ramp_angle.filter(|_| z_above > z && !(lead_first && lead.is_some()));
         match (ramp, lead) {
@@ -237,7 +262,7 @@ fn pass_round<K: Regions>(
             }
         }
     }
-    Ok(())
+    Ok(first)
 }
 
 /// The tool-centre loops of a contour, oriented for climb milling (material on the tool's

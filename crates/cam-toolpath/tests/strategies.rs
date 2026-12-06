@@ -1747,6 +1747,39 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
 }
 
 #[test]
+fn a_finish_lead_fits_in_what_the_roughing_cleared() {
+    // Outside a 40 square, one roughing pass and one finish pass 0.5 in from it, lead radius 5:
+    // the roughing cleared only 0.5 past the finish path, so the finish lead is cut down to fit
+    // and no finish move strays farther than r + 0.5 from the square (Ben, #168).
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let r = tool().diameter / 2.0;
+    let contour = |finish_stepover: f64| {
+        let mut p = passes(0.0, -5.0, 5.0, 2.0);
+        p.lead_radius = 5.0;
+        let s = Strategy::Contour2d { edges: vec![], passes: p, side: Side::Outside, stepovers: 1, finish_passes: 1, finish_stepover };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let off = |m: &Move| {
+        let dx = ((m.to[0] - 20.0).abs() - 20.0).max(0.0);
+        let dy = ((m.to[1] - 20.0).abs() - 20.0).max(0.0);
+        dx.hypot(dy)
+    };
+    let tp = contour(0.5);
+    let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+    let finish: Vec<&Move> = tp.moves[start..].iter().filter(|m| m.to[2] < -5.0 + 1e-9 && !matches!(m.kind, MoveKind::Section { .. })).collect();
+    assert!(!finish.is_empty());
+    assert!(finish.iter().all(|m| off(m) <= r + 0.5 + 1e-6), "{:?}", finish.iter().map(|m| off(m)).fold(0.0, f64::max));
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    // No room at all (the finish pass on the roughing pass's own path): it plunges, and says so.
+    let tp = contour(0.0);
+    assert!(
+        tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text } if text.starts_with("Finish pass plunges"))),
+        "{:?}",
+        tp.findings
+    );
+}
+
+#[test]
 fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     // MD995101S: the plate's outline and its 19 mm hole picked as separate edges, with the shop's
     // .25 90° chamfer mill (width 0.254, tip offset 1.016, so d = 1.016). The hole comes as an
