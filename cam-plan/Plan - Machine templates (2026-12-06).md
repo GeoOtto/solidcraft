@@ -48,3 +48,10 @@ The most used in his Fusion files: UMC-500 A (V562M on RL96A-2715), UMC-750 A (V
 ## Tests
 
 Engine: a template makes the same setup as the form sending those fields; a missing fixture gives a finding and a setup; save then read gives the same template; hostile ids and names refused. UI: From template opens the form filled; Save as template round trip.
+
+## Vera's points (review of #76, 2026-12-06), taken into the build
+
+- A template naming a fixture the library doesn't have: the setup is made, and the finding also reaches the setup sheet and the simulation summary ("fixtures not checked"), not only the command's answer.
+- Unknown fields are kept on write as well as on read (a newer build's template survives Save as template from an older one).
+- Template ids are unique ignoring case (two PCs on Windows share the folder; "umc500-a" and "UMC500-A" would be one file).
+- The fixture STEP files stay in the library folder on K:; templates only name them.

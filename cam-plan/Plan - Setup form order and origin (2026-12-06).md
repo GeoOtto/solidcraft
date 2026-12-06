@@ -39,3 +39,9 @@ When the stock is sized around the part (stock_rule), Update Stock keeps the ori
 ## Machine template plan (integrator's ask)
 
 Separate file, cam-plan/machine-templates.md, written with the fixtures thread after this lands: per machine (UMC-500 A-F, UMC-750 A-G, VF-2SS B-D, EZ16x, SMM2) a saved setup recipe = machine, stock rule, fixture, orientation, origin rule, offset, plus probe ops; "New setup from template" fills this same form.
+
+## Vera's points (review of #76, 2026-12-06), taken into the build
+
+- A stock point on a stock from an earlier setup is refused by name ("no box to put zero on yet") until simulation hands on the in-process stock: OP1 may have faced the top off, so that box's top is air. The form puts zero on the part's box at the same corner instead, which is also what a later setup gets by default.
+- Changing a setup's axes (or origin) keeps its stock where it is in the design: a box is re-expressed (its tenon keeps its direction), a cylinder or tube only while its axis stays along Z, otherwise refused with "size the stock again".
+- Work offset default: G54 (one choice, not the next free one).
