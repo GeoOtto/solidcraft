@@ -130,8 +130,9 @@ fn setup(offset: u32) -> Setup {
         op_number: Some(10),
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset },
-        stock: Stock::Box { min: [0.0; 3], max: [IN; 3] },
+        stock: Stock::Box { min: [0.0; 3], max: [IN; 3], tenon: None },
         fixture_bodies: vec![],
+        workholding: vec![],
         part_bodies: vec![],
         operations: vec![],
     }
