@@ -126,7 +126,7 @@ pub fn check_material(material: Option<&str>, material_text: Option<&str>) -> Re
         if let Some(v) = value
             && !name_is_valid(v)
         {
-            return Err(format!("`{field}` must not be blank or longer than {MAX_NAME_CHARS} characters").into());
+            return Err(format!("`{field}` must not be blank or longer than {MAX_NAME_CHARS} characters"));
         }
     }
     Ok(())
@@ -636,7 +636,10 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
                     for l in loops {
                         let closed = l.iter().zip(l.iter().cycle().skip(1)).all(|(a, b)| {
                             let (e, s) = (seg_end(a), seg_start(b));
-                            (e[0] - s[0]).hypot(e[1] - s[1]) <= 1e-6
+                            // Plain values typed into the design, compared within a micron
+                            // (no body's geometry): squared, so no square root is needed.
+                            let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
+                            dx * dx + dy * dy <= 1e-12
                         });
                         if !closed {
                             return Err("each loop of a drawn trim boundary must be closed: every piece ends where the next starts, the last where the first starts".into());

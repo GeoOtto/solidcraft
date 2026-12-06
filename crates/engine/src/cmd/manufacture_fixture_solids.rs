@@ -10,7 +10,7 @@
 //!
 //! Reading a model and building its solids is slow (a STEP import, then per-face bounds): call
 //! this off the window thread, with a cancel the caller's Cancel button sets. The last
-//! [`MODELS_KEPT`] models read are kept by path and hash, so a check run again (each press of
+//! [`MODELS_KEPT`] models read (up to [`MODELS_KEPT_BYTES`] of text) are kept by path and hash, so a check run again (each press of
 //! Post) imports none of them again; a file that changed has another hash and is read afresh.
 
 use std::path::{Path, PathBuf};
@@ -32,23 +32,41 @@ pub const MAX_MODEL_TEXT: u64 = 256 << 20;
 /// How many fixture models stay read between calls.
 pub const MODELS_KEPT: usize = 8;
 
-/// The models read lately: the file, its hash, its import. Newest last.
-static MODELS: Mutex<Vec<(PathBuf, String, Arc<solidcraft_kernel::StepImport>)>> = Mutex::new(Vec::new());
+/// The most STEP text, in bytes, whose imports stay read between calls (an import holds several
+/// times its text): the oldest go first.
+pub const MODELS_KEPT_BYTES: usize = 128 << 20;
+
+/// A model kept: the file, its hash, its text's size, its import.
+type Kept<T> = (PathBuf, String, usize, T);
+
+/// The models read lately. Newest last.
+static MODELS: Mutex<Vec<Kept<Arc<solidcraft_kernel::StepImport>>>> = Mutex::new(Vec::new());
+
+/// Drop the oldest kept models until at most [`MODELS_KEPT`] are kept, holding at most
+/// [`MODELS_KEPT_BYTES`] of text. One model bigger than that is not kept at all.
+fn trim_kept<T>(kept: &mut Vec<Kept<T>>) {
+    let mut bytes: usize = kept.iter().map(|k| k.2).sum();
+    let mut drop = 0;
+    while drop < kept.len() && (kept.len() - drop > MODELS_KEPT || bytes > MODELS_KEPT_BYTES) {
+        bytes -= kept[drop].2;
+        drop += 1;
+    }
+    kept.drain(..drop);
+}
 
 /// The model at `file` with hash `sha256`, read again only when it isn't kept.
 fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
     if let Ok(kept) = MODELS.lock()
-        && let Some((_, _, import)) = kept.iter().find(|(f, h, _)| f == file && h == sha256)
+        && let Some((_, _, _, import)) = kept.iter().find(|(f, h, _, _)| f == file && h == sha256)
     {
         return Ok(import.clone());
     }
     let import = solidcraft_kernel::step_import_shared(&String::from_utf8_lossy(text)).map_err(|e| e.to_string())?;
     // A poisoned lock only means nothing is kept this time.
     if let Ok(mut kept) = MODELS.lock() {
-        kept.retain(|(f, _, _)| f != file);
-        kept.push((file.to_path_buf(), sha256.to_string(), import.clone()));
-        let extra = kept.len().saturating_sub(MODELS_KEPT);
-        kept.drain(..extra);
+        kept.retain(|(f, _, _, _)| f != file);
+        kept.push((file.to_path_buf(), sha256.to_string(), text.len(), import.clone()));
+        trim_kept(&mut kept);
     }
     Ok(import)
 }
