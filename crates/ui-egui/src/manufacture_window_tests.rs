@@ -18,6 +18,7 @@ fn a_setup_form_sends_its_stock_growth_in_millimetres() {
         offset: "55".into(),
         stock: crate::manufacture_stock::StockFields { side: "0.1".into(), top: "0.05".into(), bottom: "".into(), ..Default::default() },
         place: crate::manufacture_setup::Placement { part: vec!["Part".into()], ..Default::default() },
+        workholding: Default::default(),
         refit: false,
         editing: None,
     };

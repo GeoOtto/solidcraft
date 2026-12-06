@@ -189,6 +189,7 @@ pub mod manufacture_operation_form;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
 pub mod manufacture_window;
+pub mod manufacture_workholding;
 mod material_card_review;
 mod material_editor;
 
