@@ -22,7 +22,7 @@ What George sees, after pressing **Simulate** with "Machine" ticked:
 George's calls (my pick first). Until he answers, the build goes ahead on the pick.
 
 1. **Rapid moves.** How a Haas runs G00 decides what a rapid can hit. (a) Treat every rapid as the control might run it: each axis at its own rapid rate, so the tool can lead with any axis. The check covers every such path; it is conservative and may warn about a rapid that is in fact fine. (b) Treat rapids as straight lines, which is right only if the control is set to linear rapids. Pick (a), unless the ProShop project confirms the machines run linear rapids. I'll ask the ProShop project which Haas setting is on and what it's set to on each machine.
-2. **Machine body models.** (a) Build each machine's moving and fixed bodies from simple exact shapes (boxes, cylinders, cones) sized from Haas's published layout drawings and spec pages: the head and spindle nose, the trunnion, the platter, the table, the travel envelope. Clearances are reported to those shapes, a little larger than the real metal. (b) Use full 3D models of the machines, from STEP files George or Haas supplies. Pick (a) first. It is exact, fast and buildable now. (b) is welcome on top, wherever a model exists (step 4).
+2. **Machine body models. DECIDED (George, 2026-12-06): his full STEP machine models.** He already uses full STEP models of the machines, and they carry things simple shapes would miss, such as the tool setter probe on the table. So each machine's bodies come from his STEP model, exported once into the shop library folder on K: (as the fixtures are), split into one body per thing that moves: fixed frame (with the probe and anything else bolted down), each linear axis, the trunnion, the platter. The checks are exact on the model's B-rep through the kernel (`PartSolid`), never on its mesh. Simple shapes from Haas's drawings stay as (i) a fast first pass around every STEP body, so the exact check runs only where two bodies come within the margin, and (ii) the fallback for a machine with no STEP model yet, said as a finding. George has STEP models for every one of his machines (2026-12-06). Where they are now is found read-only on his PC first; copying them onto K: waits for his OK.
 3. **Tool lengths.** (a) Use the tool record's length (stick-out plus holder) and say it is nominal. (b) Read the measured H offsets from the machine or ProShop. Pick (a) now. Being nominal is a finding of its own, like the pivots. (b) is a later Link Lou piece once the shop says where the measured lengths live.
 
 ## 2. Read first
@@ -49,8 +49,9 @@ George's calls (my pick first). Until he answers, the build goes ahead on the pi
 - **`cam-model` `MachineBody`**, the replacement for the free strings in `Machine.models`. Each has:
   - `id`, `name`, `source` (the drawing or page it was sized from, or George's word);
   - `on`: `Frame` (fixed to the machine) or `Axis(address)` (moves with that axis);
-  - `role`: `Head` | `SpindleNose` | `Table` | `Trunnion` | `Platter` | `Enclosure` | `Other`;
-  - `shape`: `Primitives(Vec<Primitive>)` or `File { path, sha256 }`;
+  - `role`: `Head` | `SpindleNose` | `Table` | `Trunnion` | `Platter` | `ToolSetter` | `Enclosure` | `Other`;
+  - `shape`: `File { path, sha256, component }` (George's STEP model, the default; `component` names the part of the assembly this body is) or `Primitives(Vec<Primitive>)` (the fallback);
+  - `envelope`: `Vec<Primitive>`, simple shapes that hold the whole body, for the fast first pass (made from the model's bounding boxes when the file is read, or sized by hand);
   - `Primitive`: `Box { min, max }` | `Cylinder { base, axis, radius, height }` | `Frustum { base, axis, r0, r1, height }`, each in the body's own frame.
 
   `Machine.models` stays readable through serde: an old string becomes a `File` with no hash. `Axis.model` then names a `MachineBody` id.
@@ -80,8 +81,9 @@ George's calls (my pick first). Until he answers, the build goes ahead on the pi
 - **What the control computes is what we compute**, per mode:
   - `Machine`: the program words are the joints.
   - `Work`: the joints are the work offset plus the words. Rotaries are taken as given; the offset is the setup's WCS through the machine's work offset.
-  - `Dwo`: Haas moves the plane with the rotaries. The joints come from the words through `TableTable::table_rotate` with the pivot.
-  - `Tcpc`: the words are the tool tip in the part. The joints come from `TableTable::joints` with the H length, B and C from the words.
+  - `Dwo` (Finn, 2026-12-06): the work offset O is probed at B0 C0. B's line is parallel to Y at X = S255, Z = S257; C's line is vertical at B0 through X = S255, Y = S256. Then O' = A_B(b)(A_C(c)(O)), and the words are machine-aligned from O': joints = O' + words + H·Z. Finn adds `TableTable::dwo_joints(words, angles)`.
+  - `Tcpc`: the words are the tool tip in the part. Finn adds `TableTable::tcpc_joints(words, angles)`, with the H length and B and C from the words.
+  - The posted words never contain the pivot P; the simulated joints do. So one function per mode, and the replay calls it. Open for George on Monday: how Settings 255-257 show on the control (units, sign, measured from home); `with_mrzp` takes mm in machine coordinates.
 - **How a move runs between blocks**, per mode, from Haas's G234 and G00 pages:
   - Under TCPC the tip runs straight in the part while B and C run linearly in angle.
   - G01/G02/G03 without TCPC run straight or round in the joints.
@@ -93,13 +95,9 @@ George's calls (my pick first). Until he answers, the build goes ahead on the pi
 ### Step 3: the kinematics side (Finn, through the integrator)
 
 - An adapter `impl MachineKinematics for TableTable`, the one memory already lists. Then `body_transforms(joints)` gives one rigid pose per axis, local to machine, which places every `MachineBody` with `on: Axis(address)`.
-- **A vertical mill builder** beside `umc_750`/`umc_500`: `haas_vertical(name, travel, table, nose_to_table)` for the VF-2SS, the VM-3s, VF-9, VM-6 and SMM2SS. It uses three linear axes on the head with the table fixed (on a Haas VF the table carries X and Y; the builder says which, from Haas's drawings) and `ThreeAxis` kinematics. Numbers come from Haas's spec pages, with sources per number, as `umc.rs` does.
-- **Machine bodies per machine** (Primitives, from layout drawings):
-  - the spindle nose and head housing (as far up as the travel can bring them near the work);
-  - the table, or the UMC trunnion cradle and platter;
-  - the travel envelope as a finding rather than a body.
-
-  Finn owns the numbers; this plan owns how they are checked.
+- **A vertical mill builder** (Finn, 2026-12-06): `haas_vertical(VerticalSpec { id, name, travel, table, nose_to_table: (min, max), max_rpm, rapid, cut })`, a source per number, values in mm, plus named `vf_2ss()`, `vm_3_2013()`, `vm_3_2017()`, `vf_9()`, `vm_6()`, `smm2ss()`. On a Haas VF/VM the head carries Z, the saddle Y and the table X: `head_axes [Z]`, `table_axes [Y, X]`.
+- **New `Cartesian` kinematics in cam-kinematics** (Finn): joints in the Machine's order, Haas machine coordinates; a table-carried linear axis moves its body by −j·d. Same `joints` / `forward` / `body_transforms` / `limit_violations` as `TableTable`. cam-sim's `ThreeAxis` is wrong for real machines (it zips X,Y,Z against Z,Y,X in `check_travel`, and moves every body with the head), so it becomes test-only, and `check_travel` goes through the adapter. Both `MachineKinematics` adapters stay in cam-sim.
+- **Machine bodies per machine:** from George's STEP model where he has one (decision 2), split by what moves. Where there is none, Finn's primitives from Haas's drawings. Haas's drawings don't give the head housing, so those primitives are conservative (a false alarm, never a miss); Finn asks the ProShop project for the spindle nose diameter, the head width at the nose and the UMC cradle cheeks. Finn owns the numbers and the split; this plan owns how they are checked.
 
 ### Step 4: what moves, and what it can hit
 
@@ -108,8 +106,9 @@ At each sample, everything is placed in machine coordinates:
 - **Tool, shank and holder:** `Cutter` at the spindle gauge line, placed by the head's pose.
 - **Head bodies** (`Head`, `SpindleNose`) by the head axes' poses.
 - **Table bodies** (`Table`, `Trunnion`, `Platter`) by the table axes' poses.
+- **Fixed to the machine frame:** whatever George's model has bolted down there, the tool setter probe first among them (decision 2). Checked against the tool, holder and head like any machine body.
 - **Riding on the table** (moved with the platter on a UMC):
-  - the fixtures, as stream I's `place` puts them in the WCS;
+  - the fixtures, as stream I's `place(&setup.workholding, &setup.stock, stock_box)` puts them: a pure function per setup, every frame and box in that setup's WCS (fixtures, bodies by model body name with the model→WCS frame, parallels as WCS boxes from stream I's next PR). `stock_box` is needed only for Body / FromSetup stock. On a UMC all workholding rides the platter, so WCS→machine through the C pose ∘ work offset moves all of it (an off-platter fixture would need a new model flag; not needed today). The engine wrapper is `cam.setup.placement` (PR #62); kernel-backed obstacles per fixture body come after it;
   - the in-process stock (`process::run` with `StockModel::Conservative`, so a holder is never let through stock that is really there);
   - the part (`PartSolid`).
 
@@ -119,13 +118,14 @@ The pairs checked:
 |---|---|---|
 | Flutes, on a feed | part (grown by stock to leave) | `Gouge` (as cam-sim today) |
 | Flutes, on a rapid; shank and holder, always | stock, part, fixtures | `RapidIntoStock`, `StockCollision`, `PartCollision`, `FixtureCollision` |
-| Tool, holder | table, trunnion, platter | new `MachineCollision { part, body }` |
-| Head, spindle nose | table, trunnion, platter, fixtures, stock, part | new `MachineCollision { part: Head, body }` |
+| Tool, holder | table, trunnion, platter, tool setter and other frame bodies | new `MachineCollision { part, body }` |
+| Head, spindle nose | table, trunnion, platter, tool setter, fixtures, stock, part | new `MachineCollision { part: Head, body }` |
 | Trunnion and platter swinging (B) | head bodies, fixed frame bodies | `MachineCollision` |
 
 ### Step 5: how a pair is checked (the same conservative rules as cam-sim)
 
-- **Never a mesh.** Machine bodies are exact primitives, or exact `PartSolid`s from a STEP model (decision 2 (b)). Tool pieces are `Cutter`'s exact pieces. Stock is the dexel model's boxes, from the conservative copy.
+- **Never a mesh.** Machine bodies are exact `PartSolid`s from George's STEP model (decision 2), or exact primitives where there is no model. Tool pieces are `Cutter`'s exact pieces. Stock is the dexel model's boxes, from the conservative copy.
+- **Speed with full models (two passes).** A pair is first checked against the bodies' `envelope` primitives, which is cheap. Only where the envelopes come within the margin does the exact check on the B-rep run, and there `PartSolid` already skips faces by their boxes. A whole machine model has thousands of faces, and nearly every sample is decided by the first pass. The budget in section 4 is held by a test that counts exact solves on a full program, not by the clock.
 - **At a sample**, a convex-pair distance for primitive pairs (box, cylinder or frustum against box, cylinder or frustum; exact, a GJK-type distance with a certified gap). Where one side is an `Obstacle` (part, fixtures, stock), cam-sim's branch and bound over the other side's surface, as `check_part` does now.
 - **Between samples**, a sweep is certified clear when the gap at the start exceeds the farthest any point of either body moves in the step, plus the clearance margin. Otherwise the step is halved, down to `resolution`. So a contact between samples is never missed, and the work grows only where things come close (like `pose_step` today, but proved, not sampled).
 - **PerAxis rapids** (decision 1 (a)): the joints may be anywhere in the box spanned by their start and end values. Each body pair is checked against the region swept over that whole box: in its frame, the union of poses over the box of joint values, bounded through the same "farthest any point moves" measure. A rapid that only clears on its straight line is reported as `RapidPathDepends { line }`, a warning naming the rapid. It is not a crash.
@@ -147,7 +147,15 @@ For each operation, compare the posted tool tip and axis (from step 2's forward 
 
 ### Step 7: the display (the "Wire up Simulate and Post buttons" thread)
 
-`MachinePath` carries the samples (joints, line, time, tool tip) and the findings with lines. `MachineScene::at(time)` gives each body's pose and a display mesh per body. Meshes are made once per body from its primitives or file, and are for display only. The stock is shown as `process::run`'s mesh at operation boundaries, cut further on screen from the samples. The panel, line list, readout and slider are that thread's to draw. The run is a command (`cam.simulate` with `machine: true`), off the window thread, and cancellable.
+What the Simulate thread needs to draw from (their answer, 2026-12-06), all as plain data:
+
+1. **`MachinePath`** has the total duration. For any time it gives the NC line index (into the posted program text they hold) and every axis value. It also has a line → start time map, for click-to-jump.
+2. **Each axis** carries its limits and a near-limit margin (`Axis.limits`, plus `near_limit` per axis, default 5% of travel or 10° on a rotary), so the readout bars can warn.
+3. **Findings** carry the NC line, the time and the bodies involved (body ids and names) as plain data. That thread words them for George.
+4. **`MachineScene::at(time)`** gives each body's transform by body id. Display meshes are made once per body (from its STEP file or primitives), uploaded once, and are for display only. The cut stock at that time is given if cheap; otherwise `process::run`'s mesh at operation boundaries, and the thread draws that.
+5. **The build is cancellable** (`&dyn Fn() -> bool`) with progress (fraction of program time replayed), runs off the window thread as a command (`cam.simulate` with `machine: true`), and `at(time)` is cheap enough to call every frame while scrubbing (a binary search on sample times plus one forward-kinematics call, no geometry).
+
+The panel, line list, readout and slider are that thread's to draw.
 
 ## 4. Budget
 
@@ -198,20 +206,21 @@ The work is bounded by `pose_step` and `resolution`, never by time. A typical 30
 
 | Machine | Have | Missing |
 |---|---|---|
-| UMC-750 (5X-01) | travel, B/C limits and directions, nominal pivot, feeds, TCPC/DWO (`umc.rs`) | MRZP Settings 255-257 off the machine; head and spindle nose shape; trunnion cradle and platter shape (500 mm, T-slots); the control's rapid mode; `models` empty |
+| UMC-750 (5X-01) | travel, B/C limits and directions, nominal pivot, feeds, TCPC/DWO (`umc.rs`) | MRZP Settings 255-257 off the machine; George's STEP model of the machine (he has it; copy to K: on his OK); the control's rapid mode; `models` empty |
 | UMC-500 (5X-02) | as the 750, platter 400 mm | the same, plus its own rapid and cutting feeds (the 750's are used); confirm it is the SS model (Fusion's Hub names it UMC-500SS, issue #5) |
-| VF-2SS, VM-3 (2013, 2017), VF-9, VM-6, SMM2SS | the post (NGC dialect on all) | a `Machine` each: travel, table size and T-slots, spindle nose to table range, rapid and cutting feeds, which axes the table carries, head shape. The 2013 VM-3 is on the older control, and its G-code is the same as far as the post is concerned (George). |
+| VF-2SS, VM-3 (2013, 2017), VF-9, VM-6, SMM2SS | the post (NGC dialect on all); Finn's `haas_vertical` builders (coming) | George's STEP model (he has one for every machine; copy to K: on his OK). The 2013 VM-3 is on the older control, and its G-code is the same as far as the post is concerned (George). |
 | Mazak VC-Ez 16X | nothing | no post yet (issue #7), so it's out of scope until there is one |
 
 The numbers come from Haas's published spec pages and layout drawings; Finn sources each one. The MRZP values and rapid mode come from the machines through the ProShop project (one issue per question, as before).
 
 ## 9. cam-model fields this plan needs
 
-`MachineBody` and `Primitive`, with `Machine.models` read into them; `Machine.rapid`; `Machine.spindle_gauge`; the new `EventKind`s (`MachineCollision { part, body }`, `RapidPathDepends`, `PostDeviation`, `PostAxisDeviation`, `NotChecked { from_line, to_line, why }`). Later, with George's call 3 (b): `Tool.measured_length: Option<f64>` plus its date and source.
+`MachineBody` (with `File { path, sha256, component }`, `envelope` and role `ToolSetter`) and `Primitive`, with `Machine.models` read into them; `Axis.near_limit`; `Machine.rapid`; `Machine.spindle_gauge`; the new `EventKind`s (`MachineCollision { part, body }`, `RapidPathDepends`, `PostDeviation`, `PostAxisDeviation`, `NotChecked { from_line, to_line, why }`). Later, with George's call 3 (b): `Tool.measured_length: Option<f64>` plus its date and source.
 
 ## Open questions for other threads (through the integrator)
 
 - **Paul:** is `NcMotion` as above what the reader can give? Do we post anything I haven't listed (G10, G65 macros, M97 subprograms)?
-- **Finn:** the vertical builder's shape, who owns the `MachineBody` numbers, and the exact control math for G254 with a measured MRZP. The posted DWO program must not depend on it, but the sim does.
-- **Stream I:** is `place` callable per setup with the workholding in the WCS, and does the platter carry it on a UMC (yes, unless a fixture sits off the platter)?
-- **Simulate thread:** is `MachinePath` + `MachineScene::at(time)` enough to draw from?
+- **Finn:** answered 2026-12-06 (steps 2 and 3). Still open: how to split George's STEP models by axis (a naming rule for the components, or a one-time mapping per machine in the library file).
+- **Stream I:** answered 2026-12-06 (step 4).
+- **Simulate thread:** answered 2026-12-06 (step 7).
+- **George:** answered, he has STEP models for every machine. Still to do: find them read-only on his PC, then his OK to copy them to K:.
