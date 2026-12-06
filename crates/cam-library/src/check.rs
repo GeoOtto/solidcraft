@@ -202,6 +202,13 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     {
         c.warning("neck_diameter", "is larger than the cutting diameter");
     }
+    if let Some(tip) = tool.tip_diameter
+        && c.length("tip_diameter", tip)
+        && diameter_ok
+        && tip >= tool.diameter
+    {
+        c.error("tip_diameter", format!("{tip} mm is not less than the diameter, {} mm", tool.diameter));
+    }
     match tool.taper_angle {
         Some(angle) if !(angle.is_finite() && (0.0..FRAC_PI_2).contains(&angle)) => {
             c.error("taper_angle", format!("{angle} rad is not from 0 up to a quarter turn"))
