@@ -148,7 +148,10 @@ pub(crate) fn fit_deviations(class: &str, nominal: f64, kind: expr::Kind) -> Opt
         return None;
     }
     let class = solidcraft_iso_fits::Class::parse(class).ok()?;
-    let d = solidcraft_iso_fits::deviations(class, nominal.abs()).ok()?;
+    // The tables' steps end at whole sizes: a measured 30.000000000002 (or an inch size stored
+    // in mm) is 30, so the size is rounded to a micrometre-thousandth before the lookup.
+    let size = (nominal.abs() * 1e6).round() / 1e6;
+    let d = solidcraft_iso_fits::deviations(class, size).ok()?;
     Some((d.upper / 1000.0, d.lower / 1000.0))
 }
 

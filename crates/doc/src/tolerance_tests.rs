@@ -489,6 +489,11 @@ fn fits_shown_as_limits_come_from_the_iso_286_tables() {
     let mut b = value(25.4, Tolerance::Fit { class: "H7".into() });
     b.presentation = TolerancePresentation::Limits;
     assert_eq!(format_dimension(&b, &inch).unwrap().tolerance, ToleranceText::Limits { upper: "1,0008".into(), lower: "1,0000".into() });
+    // A size a hair over a step's end is in that step: 30 ± 1e-9 is over 18 up to 30 (H7
+    // +21 µm); 30.001 is over 30 up to 50 (H7 +25 µm).
+    for (size, upper) in [(30.0 + 1e-9, 0.021), (30.0 - 1e-9, 0.021), (30.000_000_000_002, 0.021), (30.001, 0.025)] {
+        assert_eq!(crate::tolerance::fit_deviations("H7", size, Kind::Length), Some((upper, 0.0)), "{size}");
+    }
     // Where the standard gives none, the code alone: g6 above 500 mm, and any fit on an angle.
     let big = DimensionValue { nominal: 600.0, ..v.clone() };
     assert_eq!(format_dimension(&big, &s).unwrap().tolerance, ToleranceText::Code("g6".into()));
