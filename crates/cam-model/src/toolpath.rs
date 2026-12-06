@@ -59,6 +59,11 @@ pub enum FindingKind {
     /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
     /// edge is left uncut.
     TooNarrow { needs: f64 },
+    /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
+    /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
+    /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
+    /// (integrator).
+    HolderLimited { lift: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]

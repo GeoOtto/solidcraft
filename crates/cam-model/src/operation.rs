@@ -80,28 +80,123 @@ pub enum Strategy {
         internal: bool,
         pitch: f64,
     },
+    /// 3D strategies (made by cam-surface; `cam-plan/Plan - 3D milling toolpaths (2026-12-05).md`).
+    /// For each: `faces` are the faces to machine, and empty means every face of the setup's part
+    /// bodies; every other part face is still avoided, never cut into. `passes` gives the heights
+    /// (`top`, `bottom`), the stock to leave, the linking heights and the entry, and its
+    /// `stepover` and `stepdown` where the strategy steps. `tolerance` is how far the path may
+    /// stand from the exact one, never into the part (mm). Decided 2026-12-05 (integrator): no
+    /// saved file held a 3D operation before, so `passes` is required.
+    ///
+    /// 3D adaptive roughing: level by level from `passes.top` down to `passes.bottom` every
+    /// `passes.stepdown`, each level cleared like `Adaptive2d` at `passes.stepover` radial width.
     Adaptive3d {
         faces: Vec<String>,
         passes: Passes,
         optimal_load: f64,
+        #[serde(default = "rough_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
     },
+    /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
+    /// counter-clockwise from +X seen from +Z), followed over the faces.
     Parallel3d {
         faces: Vec<String>,
-        stepover: f64,
+        passes: Passes,
         angle: f64,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        direction: CutDirection,
     },
+    /// Scallop finishing: passes `passes.stepover` apart measured along the surface.
     Scallop3d {
         faces: Vec<String>,
-        stepover: f64,
+        passes: Passes,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        direction: CutDirection,
     },
+    /// Pencil: along the inside corners where the tool touches two faces at once.
     Pencil3d {
         faces: Vec<String>,
+        passes: Passes,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
     },
+    /// Contour (waterline) finishing: closed passes at heights `passes.stepdown` apart.
     Contour3d {
         faces: Vec<String>,
-        stepdown: f64,
+        passes: Passes,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        direction: CutDirection,
+    },
+    /// Steep and shallow finishing: contour passes `passes.stepdown` apart where the surface is
+    /// steeper than `slope` (radians from flat), and passes `passes.stepover` apart on the rest.
+    /// `slope` has no default until George names his usual one (integrator, 2026-12-05).
+    SteepShallow3d {
+        faces: Vec<String>,
+        passes: Passes,
+        slope: f64,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        direction: CutDirection,
     },
     Engrave(Engrave),
+}
+
+/// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
+pub fn rough_tolerance() -> f64 {
+    0.1016
+}
+
+/// Default 3D finishing tolerance: 0.0004 in (George's pick, 2026-12-05).
+pub fn finish_tolerance() -> f64 {
+    0.01016
+}
+
+/// Where a 3D strategy may put the tool's centre, seen along the tool axis. Decided 2026-12-05
+/// (integrator).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "boundary", rename_all = "snake_case")]
+pub enum Boundary3d {
+    /// Within the setup's stock outline.
+    #[default]
+    Stock,
+    /// Within the silhouette of these design faces.
+    Faces { faces: Vec<String> },
+    /// Within these closed loops, exact as given (straight lines, no arcs: a screen that draws
+    /// curves splits them within the operation's tolerance), in the WCS's XY, or the work plane's
+    /// XY under `Positional`, in mm. Outer loops counter-clockwise, holes clockwise; the first
+    /// point is not repeated.
+    Region { loops: Vec<Vec<[f64; 2]>> },
+}
+
+/// Which way a 3D finishing pass cuts. Decided 2026-12-05 (integrator); the 2.5D strategies and
+/// `Engrave` do not read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutDirection {
+    #[default]
+    Climb,
+    Conventional,
+    /// Both ways, the tool staying down between passes where it can.
+    Both,
 }
 
 /// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its
