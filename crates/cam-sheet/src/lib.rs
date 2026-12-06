@@ -564,6 +564,11 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::EditLeftUncut { length: run, .. } => {
             ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
         }
+        FindingKind::OutOfTravel { address, value, nominal, .. } => {
+            let value = if matches!(address, 'A' | 'B' | 'C') { deg(*value) } else { length(*value, units, true) };
+            let estimate = if *nominal { " (estimate: rotary centres not measured yet)" } else { "" };
+            ("out_of_travel", format!("Past {address} travel {place} ({value}){estimate}"))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

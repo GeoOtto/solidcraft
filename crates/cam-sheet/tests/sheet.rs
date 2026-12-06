@@ -813,6 +813,14 @@ fn findings_are_listed_in_shop_words() {
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
         Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
+        Finding {
+            at: [1.0, 2.0, 3.0],
+            kind: FindingKind::OutOfTravel { address: 'X', value: -770.5, min: Some(-762.0), max: Some(0.0), nominal: true },
+        },
+        Finding {
+            at: [1.0, 2.0, 3.0],
+            kind: FindingKind::OutOfTravel { address: 'B', value: deg(125.0), min: Some(deg(-35.0)), max: Some(deg(120.0)), nominal: false },
+        },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).
@@ -837,7 +845,7 @@ fn findings_are_listed_in_shop_words() {
     };
     let sheet = build_in(DisplayUnits::Millimetres);
     let ops = &sheet.setups[0].operations;
-    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 5, 1, 0));
+    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 7, 1, 0));
     let texts: Vec<&str> = ops[1].findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(
         texts,
@@ -847,6 +855,8 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)",
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
+            "Past X travel at X1.000 Y2.000 Z3.000 (-770.500 mm) (estimate: rotary centres not measured yet)",
+            "Past B travel at X1.000 Y2.000 Z3.000 (125°)",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);

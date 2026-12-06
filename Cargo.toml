@@ -48,6 +48,7 @@ solidcraft-cam-surface = { path = "crates/cam-surface" }
 solidcraft-cam-calc = { path = "crates/cam-calc" }
 solidcraft-cam-smooth = { path = "crates/cam-smooth" }
 solidcraft-cam-kinematics = { path = "crates/cam-kinematics" }
+solidcraft-cam-multiaxis = { path = "crates/cam-multiaxis" }
 solidcraft-cam-sheet = { path = "crates/cam-sheet" }
 solidcraft-cam-fixture = { path = "crates/cam-fixture" }
 solidcraft-cam-toolpath = { path = "crates/cam-toolpath" }

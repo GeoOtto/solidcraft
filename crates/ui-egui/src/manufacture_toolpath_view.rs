@@ -250,6 +250,16 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
         FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
         FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
+        FindingKind::OutOfTravel { address, value, nominal, .. } => {
+            let axis = address.to_string();
+            // A rotary's value is radians; a linear one's mm.
+            let value = if matches!(address, 'A' | 'B' | 'C') { format!("{}°", degrees(*value)) } else { format!("{} mm", millimetres(*value)) };
+            if *nominal {
+                tr!("ui.cam.finding.out_of_travel_nominal", axis = &axis, value = &value).to_string()
+            } else {
+                tr!("ui.cam.finding.out_of_travel", axis = &axis, value = &value).to_string()
+            }
+        }
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }

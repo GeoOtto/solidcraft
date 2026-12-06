@@ -80,6 +80,12 @@ pub enum FindingKind {
     /// cut is left: later passes and later operations meet it. `at` is the middle of the stretch
     /// removed, `length` its length at feed (mm).
     EditLeftUncut { edit: String, length: f64 },
+    /// A move that takes an axis of the machine outside its travel (`address`; `value` in mm for
+    /// a linear axis, radians for a rotary), from the machine's kinematics with the setup's work
+    /// offset. `nominal` is true while the machine's rotary pivots are not its measured ones
+    /// (`Machine.pivot_measured` false): the answer is then an estimate, not a real travel check.
+    /// The move is kept; the post and the machine simulation make the final call.
+    OutOfTravel { address: char, value: f64, min: Option<f64>, max: Option<f64>, nominal: bool },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]

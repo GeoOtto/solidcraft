@@ -193,6 +193,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["math", "geom"],
     // the post asks the kinematics for rotary angles
     &["cam-kinematics", "cam-post"],
+    // the 4th-axis and 5-axis strategies place their planes and check travel with the kinematics
+    &["cam-kinematics", "cam-multiaxis"],
     // the post checks engraved text by the engraving crate's own rules
     &["cam-engrave", "cam-post"],
     // the edit crate's tests simulate edited toolpaths (a dev-dependency)

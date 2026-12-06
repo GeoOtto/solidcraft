@@ -6334,6 +6334,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-multiaxis"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-kinematics",
+ "solidcraft-cam-model",
+]
+
+[[package]]
 name = "solidcraft-cam-part"
 version = "0.56.0"
 dependencies = [
