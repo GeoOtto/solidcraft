@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use solidcraft_cam_model::{Coolant, MoveKind, Tool, ToolKind};
 use solidcraft_cam_surface::{Frame, Part3d, Stack};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
+use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{Rough3d, Rough3dError, fit_outline, levels, regions_of, rough};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -110,7 +111,7 @@ fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
     let s = settings();
-    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None) {
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, None) {
         Ok(g) => g,
         Err(e) => panic!("{e}"),
     };
@@ -153,7 +154,7 @@ fn a_stop_ends_the_roughing_and_bad_values_are_refused() {
     let cutter = Cutter::of(&tool).unwrap();
     let stop = AtomicBool::new(true);
     stop.store(true, Ordering::Relaxed);
-    let r = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&stop));
+    let r = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Some(&stop));
     assert!(matches!(r, Err(Rough3dError::Toolpath(ToolpathError::Cancelled)) | Err(Rough3dError::Surface(_))), "{r:?}");
     for bad in [
         Rough3d { tolerance: 0.0, ..settings() },
@@ -162,9 +163,9 @@ fn a_stop_ends_the_roughing_and_bad_values_are_refused() {
         Rough3d { retract_height: f64::INFINITY, ..settings() },
         Rough3d { bottom: 20.0, ..settings() },
     ] {
-        assert!(rough(&K, &part, &stack, cutter, &[square(30.0)], &bad, &feeds(), None).is_err(), "{bad:?} should be refused");
+        assert!(rough(&K, &part, &stack, cutter, &[square(30.0)], &bad, &feeds(), None, None).is_err(), "{bad:?} should be refused");
     }
-    assert!(rough(&K, &part, &stack, cutter, &[], &settings(), &feeds(), None).is_err(), "no boundary");
+    assert!(rough(&K, &part, &stack, cutter, &[], &settings(), &feeds(), None, None).is_err(), "no boundary");
 }
 
 /// Points along a fitted loop, arcs by their angle.
@@ -234,4 +235,67 @@ fn holes_go_in_the_smallest_outline_that_holds_them() {
     let total: f64 = regions.iter().map(|r| r.area()).sum();
     let want = 60.0f64.powi(2) - 40.0f64.powi(2) + 20.0f64.powi(2) - 10.0f64.powi(2);
     assert!((total - want).abs() < 1e-6, "area {total}, want {want}");
+}
+
+/// Material left as a ring round the dome, the same at every height, up to `top`.
+struct Ring {
+    inner: f64,
+    outer: f64,
+    top: f64,
+}
+
+impl Remaining for Ring {
+    fn section(&self, z: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if z > self.top {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), self.outer), holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), self.inner)] }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
+    }
+}
+
+#[test]
+fn rest_roughing_cuts_only_where_material_is_left() {
+    // Material is left only in a ring 14..18 from the axis, up to 10 high: the levels at 12 and
+    // above have nothing to cut, and at 8 and 4 the tool's centre stays within 18 + 5 of the axis.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let ring = Ring { inner: 14.0, outer: 18.0, top: 10.0 };
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ring), None) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let mut cuts = 0;
+    let mut last = [0.0, 0.0, 25.0];
+    for m in &got.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if !matches!(m.kind, MoveKind::Rapid) && (m.to[2] - last[2]).abs() < 1e-9 && m.to[2] < 11.0 {
+            cuts += 1;
+            for p in [last, m.to] {
+                let rho = p[0].hypot(p[1]);
+                assert!(rho <= 23.0 + 1e-6, "a cut at {p:?} is {rho} from the axis, beyond the ring's reach");
+                let need = 5.0 + (SPHERE * SPHERE - p[2] * p[2]).sqrt();
+                assert!(rho >= need - 1e-6, "a cut at {p:?} is inside the dome's {need}");
+            }
+        }
+        // Level feed moves only where material is left (ramps come down through the air at feed:
+        // the material left never turns a feed into a rapid).
+        let level = (m.to[2] - last[2]).abs() < 1e-9;
+        assert!(
+            matches!(m.kind, MoveKind::Rapid) || !level || m.to[2] <= 10.0 + 1e-9 || m.to[2] >= 16.0 - 1e-9,
+            "a feed move at {:?} above the material",
+            m.to
+        );
+        last = m.to;
+    }
+    assert!(cuts > 0, "the ring is cut");
+    // Nothing left: nothing is cut.
+    let none = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&Nothing), None).unwrap();
+    assert!(none.moves.is_empty(), "{} moves with nothing left", none.moves.len());
 }

@@ -18,6 +18,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
 use crate::adaptive::{Area, Entry, FrontStyle, clear_level};
+use crate::remaining::{Remaining, section_of, to_clear};
 use crate::{Cutter, Feeds, Loop2, Region2, Seg2, Stop, ToolpathError, Vec2};
 
 /// How far a level's outline stands in from the exact one, in cells: it is traced along the cells
@@ -348,6 +349,11 @@ fn extent(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
 
 /// 3D adaptive roughing of `part` with `stack` (the tool and its stock to leave, groups included)
 /// inside `boundary` (regions the tool's centre may be in, in the toolpath frame's XY).
+///
+/// `remaining`: the material the operations before left (rest roughing), or `None` to clear
+/// everything inside the stock. With it, each level clears only where the cutter could touch
+/// that material ([`crate::remaining::to_clear`]) and measures engagement against it; levels
+/// above its top are skipped. It never turns a feed into a rapid or keeps the tool down.
 #[allow(clippy::too_many_arguments)]
 pub fn rough<K: Regions>(
     kernel: &K,
@@ -357,6 +363,7 @@ pub fn rough<K: Regions>(
     boundary: &[Region2],
     s: &Rough3d,
     feeds: &Feeds,
+    remaining: Option<&dyn Remaining>,
     flag: Option<&AtomicBool>,
 ) -> Result<Roughed, Rough3dError> {
     if !(s.tolerance.is_finite() && s.tolerance > 0.0) {
@@ -399,6 +406,23 @@ pub fn rough<K: Regions>(
     let mut from = s.top;
     for z in zs {
         stop.check()?;
+        // Rest roughing: only where the cutter could touch the material left at this level.
+        let (rest, material) = match remaining {
+            None => (None, None),
+            Some(r) => {
+                if r.top().is_none_or(|t| z > t + s.tolerance) {
+                    continue;
+                }
+                let section = section_of(r, z, s.tolerance)?;
+                let rest = to_clear(kernel, boundary, &section, cutter.radius)?;
+                if rest.is_empty() {
+                    continue;
+                }
+                (Some(rest), Some(section))
+            }
+        };
+        let bounds = rest.as_deref().unwrap_or(boundary);
+        let (at_lo, at_hi) = extent(bounds).unwrap_or((lo, hi));
         let entry = Entry {
             from,
             ramp_angle: s.ramp_angle,
@@ -411,7 +435,7 @@ pub fn rough<K: Regions>(
         let mut cleared = false;
         for (k, &slack) in slacks.iter().enumerate() {
             let grown = stack.widened(margin + slack);
-            let level = waterline::level(part, &grown, z - margin - slack, lo, hi, cell, s.tolerance, surface_stop)?;
+            let level = waterline::level(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?;
             if k == 0
                 && let Some(&p) = level.unsettled.first()
             {
@@ -424,12 +448,12 @@ pub fn rough<K: Regions>(
             };
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
-            let Ok(area) = kernel.region_boolean(&here, boundary, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE) else { continue };
+            let Ok(area) = kernel.region_boolean(&here, bounds, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE) else { continue };
             if area.is_empty() {
                 cleared = true;
                 break;
             }
-            match clear_level(kernel, Area::ToolCentre(&area), None, cutter, z, s.ae, feeds, &entry, s.style, stop) {
+            match clear_level(kernel, Area::ToolCentre(&area), material.as_deref(), cutter, z, s.ae, feeds, &entry, s.style, stop) {
                 Ok((moves, findings)) => {
                     out.moves.extend(moves);
                     out.findings.extend(findings);
