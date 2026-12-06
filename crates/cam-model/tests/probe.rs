@@ -199,25 +199,44 @@ fn a_probe_operation_round_trips_inside_an_operation() {
 }
 
 #[test]
-fn the_touch_moves_are_marked_and_only_they() {
+fn the_touch_moves_are_marked_and_split_at_the_expected_contact() {
+    use solidcraft_cam_model::probe::TOUCH_TOL;
+    let marked = |c: &ProbeCycle, start: [f64; 3]| c.expanded_touches(start, R, Q, RC, F).unwrap();
     let flags = |c: ProbeCycle, start: [f64; 3]| -> Vec<bool> {
-        let marked = c.expanded_touches(start, R, Q, RC, F).unwrap();
-        // The same moves as `expanded`, in the same order.
+        let m = marked(&c, start);
+        // `expanded`'s moves, in order, with only the split points added: dropping each `false`
+        // move that a touch in and its way back follow gives `expanded` back.
         let plain = c.expanded(start, R, Q, RC, F).unwrap();
-        assert_eq!(marked.iter().map(|(m, _)| m.clone()).collect::<Vec<Move>>(), plain);
-        marked.into_iter().map(|(_, t)| t).collect()
+        let kept: Vec<Move> = m
+            .iter()
+            .enumerate()
+            .filter(|(i, (_, t))| *t || !(m.get(i + 1).is_some_and(|(_, n)| *n) && m.get(i + 2).is_some_and(|(_, n)| *n)))
+            .map(|(_, (mv, _))| mv.clone())
+            .collect();
+        assert_eq!(kept, plain);
+        m.into_iter().map(|(_, t)| t).collect()
     };
-    // A surface: in to the face and back.
-    assert_eq!(flags(ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, [-8.08, 0.0, -4.0]), vec![true, true]);
-    // A web: per side out, down, in (touch), back (touch), up; then home.
-    let side = [false, false, true, true, false];
+    // A surface in X from X−8.08 toward a face at X0: the ball meets it with the tip at X−3, so
+    // the stretch to X−3 − 0.1 is checked like any protected move, then in to X7.16 and back.
+    let surface = ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 };
+    let m = marked(&surface, [-8.08, 0.0, -4.0]);
+    close(&m.iter().map(|(mv, _)| mv.to).collect::<Vec<_>>(), &[[-3.0 - TOUCH_TOL, 0.0, -4.0], [7.16, 0.0, -4.0], [-8.08, 0.0, -4.0]]);
+    assert_eq!(flags(surface, [-8.08, 0.0, -4.0]), vec![false, true, true]);
+    // A web: per side out, down, the stretch before contact, in (touch), back (touch), up; home.
+    let side = [false, false, false, true, true, false];
     let mut web = side.repeat(2);
     web.push(false);
     assert_eq!(flags(ProbeCycle::Web { axis: ProbeAxis::Y, width: 20.0, z: -5.0 }, [0.0, 0.0, 10.0]), web);
+    // The web's split points: a wall at Y±10 is met with the tip at ±13.
+    let m = marked(&ProbeCycle::Web { axis: ProbeAxis::Y, width: 20.0, z: -5.0 }, [0.0, 0.0, 10.0]);
+    close(&[m[2].0.to, m[8].0.to], &[[0.0, -13.0 - TOUCH_TOL, -5.0], [0.0, 13.0 + TOUCH_TOL, -5.0]]);
     // A boss: the same on four sides.
     let mut boss = side.repeat(4);
     boss.push(false);
     assert_eq!(flags(ProbeCycle::Boss { diameter: 20.0, z: -5.0 }, [0.0, 0.0, 10.0]), boss);
-    // A bore: out to each wall and back, every move a touch.
-    assert_eq!(flags(ProbeCycle::Bore { diameter: 30.0 }, [0.0, 0.0, -5.0]), vec![true; 8]);
+    // A bore 30 across: from the centre the ball meets the wall with the tip at 12, so each
+    // direction is the stretch to 11.9, the touch to 22.16, and back.
+    assert_eq!(flags(ProbeCycle::Bore { diameter: 30.0 }, [0.0, 0.0, -5.0]), [false, true, true].repeat(4));
+    let m = marked(&ProbeCycle::Bore { diameter: 30.0 }, [0.0, 0.0, -5.0]);
+    close(&[m[0].0.to, m[1].0.to], &[[-12.0 + TOUCH_TOL, 0.0, -5.0], [-22.16, 0.0, -5.0]]);
 }

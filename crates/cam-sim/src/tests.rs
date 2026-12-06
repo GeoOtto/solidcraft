@@ -241,7 +241,11 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     ]);
     let s = motion::spans(&p, None, 0.01).unwrap();
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
-    assert_eq!(ends, vec![[-8.08, 0.0, -4.0], [7.16, 0.0, -4.0], [-8.08, 0.0, -4.0], [-8.08, 0.0, 20.0]]);
+    // The touch is split 0.1 short of where the ball meets the face (tip at X−3; cam-model
+    // `TOUCH_TOL`), the same path.
+    assert_eq!(ends.len(), 5);
+    let want = [[-8.08, 0.0, -4.0], [-3.1, 0.0, -4.0], [7.16, 0.0, -4.0], [-8.08, 0.0, -4.0], [-8.08, 0.0, 20.0]];
+    assert!(ends.iter().zip(want).all(|(a, b)| (0..3).all(|i| near(a[i], b[i], 1e-9))), "{ends:?}");
     assert!(s.iter().all(|s| !s.rapid && s.feed == 1016.0));
     // 24 down, 15.24 out and back, 24 up = 78.48 mm at 1016 mm/min.
     let t = cycle_time(&p, 6000.0, None).unwrap();
@@ -1651,4 +1655,53 @@ fn a_block_in_a_vise_probed_across_the_jaws_hits_a_jaw_and_along_them_is_clear()
     let narrow = check_part(&web(ProbeAxis::Y, 10.0, [25.0, 15.0]), &probe_tool(), Some(&part_block()), None, &opts).unwrap();
     assert!(narrow.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Flutes })), "{:?}", narrow.events);
     assert!(narrow.first_gouge().is_none());
+}
+
+#[test]
+fn a_part_met_before_the_expected_contact_trips_the_probe_early() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let opts = PartCheckOptions::default();
+    // The web in X across the 50-wide block, as along the jaws above but with no jaws: clear.
+    let web_x = web(ProbeAxis::X, 50.0, [25.0, 15.0]);
+    let r = check_part(&web_x, &probe_tool(), Some(&part_block()), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // A ledge 5 wide and 17 high on the block's X0 side. The drop at X−8.08 keeps the ball
+    // (X −11.08 .. −5.08) clear of it, but going in at Z15 the ball meets the ledge's face at X−5
+    // with the tip at X−8, before the wall at X0 it is meant to find (tip at X−3): the probe would
+    // trip there and measure the ledge.
+    let ledge = Prism::new(&Region2 { outer: rect(-5.0, 0.0, 0.0, 30.0), holes: vec![] }, 0.0, 17.0).unwrap();
+    let stepped = Union(vec![Box::new(part_block()), Box::new(ledge)]);
+    let r = check_part(&web_x, &probe_tool(), Some(&stepped), None, &opts).unwrap();
+    let e = r.events.iter().find(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Flutes })).unwrap();
+    assert_eq!(e.move_index, 1);
+    assert!(!r.events.iter().any(|e| e.kind == EventKind::Gouge));
+    // A bore 30 across, 20 deep, probed with the tip at Z9 (the ball Z9..15): clear. With a lip
+    // 24 across from Z8 to 12 at the probe height, the ball meets it with the tip 9 out from the
+    // centre, before the bore's wall (tip at 12): it trips early.
+    let bore = |lip: bool| -> Box<dyn Obstacle> {
+        let plate =
+            Prism::new(&Region2 { outer: rect(-40.0, -40.0, 40.0, 40.0), holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), 15.0)] }, 0.0, 20.0).unwrap();
+        if !lip {
+            return Box::new(plate);
+        }
+        let ring = Prism::new(
+            &Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 15.0), holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), 12.0)] },
+            8.0,
+            12.0,
+        )
+        .unwrap();
+        Box::new(Union(vec![Box::new(plate), Box::new(ring)]))
+    };
+    let at = [0.0, 0.0, 9.0];
+    let p = path(vec![
+        rapid([0.0, 0.0, 40.0]),
+        mv(MoveKind::ProbeMove, at, 1016.0),
+        mv(MoveKind::Probe { cycle: ProbeCycle::Bore { diameter: 30.0 }, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 }, at, 1016.0),
+        mv(MoveKind::ProbeMove, [0.0, 0.0, 40.0], 1016.0),
+    ]);
+    let r = check_part(&p, &probe_tool(), Some(bore(false).as_ref()), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&p, &probe_tool(), Some(bore(true).as_ref()), None, &opts).unwrap();
+    let e = r.events.iter().find(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Flutes })).unwrap();
+    assert_eq!(e.move_index, 2);
 }

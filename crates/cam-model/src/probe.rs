@@ -22,6 +22,12 @@ pub const DEFAULT_PROBE_FEED: f64 = 1016.0;
 /// the manual's default R (p. 3-3, "5 mm (0.200 in)"), taken at its inch value because the shop
 /// works in inches. mm.
 pub const DEFAULT_PROBE_CLEARANCE: f64 = 5.08;
+/// How far short of a touch's expected contact the part may be met without counting as the
+/// probe tripping early on another surface, mm ([`ProbeCycle::expanded_touches`]). Above the
+/// simulation's part-check tolerance and resolution (0.01 + 0.05), so a surface exactly where
+/// it is expected never reads as early; small beside the shop's 10.16 mm overtravel and below
+/// anything a programmer would mean as a different surface.
+pub const TOUCH_TOL: f64 = 0.1;
 
 /// What a probing operation measures: the 12 types the shop uses (survey, in order of use) plus
 /// the rectangular pocket that pairs with the rectangular boss. The size of a web, pocket, bore or
@@ -175,17 +181,42 @@ impl ProbeCycle {
     /// already at or past the touch point, a web or boss whose `z` is not below the start,
     /// and a pocket or bore too narrow for the stylus.
     pub fn expanded(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<Move>, String> {
-        Ok(self.expanded_touches(start, stylus_radius, overtravel, clearance, feed)?.into_iter().map(|(m, _)| m).collect())
+        Ok(self.marked(start, stylus_radius, overtravel, clearance, feed)?.into_iter().map(|(m, _)| m).collect())
     }
 
-    /// [`ProbeCycle::expanded`], each move marked `true` when it is a touch: the stylus going
-    /// toward the surface it measures, or coming straight back off it. On those the ball meeting
-    /// material is what the move is for; on every other move (out, down, up, home) a checker
-    /// treats any contact as a collision.
+    /// [`ProbeCycle::expanded`] with each move marked `true` where the stylus meeting material is
+    /// what the move is for, and every touch split where that starts. A touch in runs from where
+    /// it starts, past the expected contact, to the overtravel; the ball should first meet the
+    /// part at the contact, so the stretch before it, up to [`TOUCH_TOL`] short of it, is its own
+    /// move marked `false` (a part met there trips the probe early, on the wrong surface: a
+    /// silently wrong measurement). From [`TOUCH_TOL`] short of the contact through the overtravel,
+    /// and the move straight back off it, are `true`. The out, down, up and home moves are
+    /// `false`: a checker treats contact on any `false` move as a collision. The moves end where
+    /// `expanded`'s do, with the split points added.
     ///
     /// # Errors
     /// What [`ProbeCycle::expanded`] refuses.
     pub fn expanded_touches(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<(Move, bool)>, String> {
+        let mut out = Vec::new();
+        let mut from = start;
+        for (m, mark) in self.marked(start, stylus_radius, overtravel, clearance, feed)? {
+            if mark == Mark::In {
+                // The move ends `overtravel` past the contact, straight on from `from`.
+                let d = [m.to[0] - from[0], m.to[1] - from[1], m.to[2] - from[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let before = len - overtravel - TOUCH_TOL;
+                if before > 0.0 {
+                    let k = before / len;
+                    out.push((lin([from[0] + d[0] * k, from[1] + d[1] * k, from[2] + d[2] * k], feed), false));
+                }
+            }
+            from = m.to;
+            out.push((m, mark != Mark::Free));
+        }
+        Ok(out)
+    }
+
+    fn marked(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<(Move, Mark)>, String> {
         finite_positive("stylus radius", stylus_radius)?;
         finite_positive("overtravel", overtravel)?;
         finite_positive("clearance", clearance)?;
@@ -212,8 +243,8 @@ impl ProbeCycle {
                 if gap.abs() <= short {
                     return Err(format!("probe starts {:.4} mm from the surface, already at or past where the stylus touches it", gap.abs()));
                 }
-                out.push((lin(with(start, i, target - dir * short + dir * q), feed), true));
-                out.push((lin(start, feed), true));
+                out.push((lin(with(start, i, target - dir * short + dir * q), feed), Mark::In));
+                out.push((lin(start, feed), Mark::Back));
             }
             ProbeCycle::Web { axis, width, z } => {
                 let i = external_axis(axis)?;
@@ -238,6 +269,14 @@ impl ProbeCycle {
     }
 }
 
+/// How a move of an expanded cycle meets material: not at all, a touch going in, or coming back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Free,
+    In,
+    Back,
+}
+
 fn external_axis(axis: ProbeAxis) -> Result<usize, String> {
     match axis {
         ProbeAxis::Z => Err("a web or pocket is measured in X or Y, not Z".into()),
@@ -246,7 +285,7 @@ fn external_axis(axis: ProbeAxis) -> Result<usize, String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn external(out: &mut Vec<(Move, bool)>, start: Vec3, axes: &[usize], width: f64, z: f64, r: f64, q: f64, rc: f64, feed: f64) -> Result<(), String> {
+fn external(out: &mut Vec<(Move, Mark)>, start: Vec3, axes: &[usize], width: f64, z: f64, r: f64, q: f64, rc: f64, feed: f64) -> Result<(), String> {
     if !z.is_finite() || z >= start[2] {
         return Err(format!("probe measuring height {z} must be below the start height {}", start[2]));
     }
@@ -255,21 +294,21 @@ fn external(out: &mut Vec<(Move, bool)>, start: Vec3, axes: &[usize], width: f64
         for dir in [-1.0, 1.0] {
             let c = start[i];
             let outside = with(start, i, c + dir * (half + rc + r));
-            out.push((lin(outside, feed), false));
+            out.push((lin(outside, feed), Mark::Free));
             let low = with(outside, 2, z);
-            out.push((lin(low, feed), false));
+            out.push((lin(low, feed), Mark::Free));
             // Ball touching the wall at c + dir*half is centred at c + dir*(half + r); Q past it
             // is Q further in.
-            out.push((lin(with(low, i, c + dir * (half + r - q)), feed), true));
-            out.push((lin(low, feed), true));
-            out.push((lin(outside, feed), false));
+            out.push((lin(with(low, i, c + dir * (half + r - q)), feed), Mark::In));
+            out.push((lin(low, feed), Mark::Back));
+            out.push((lin(outside, feed), Mark::Free));
         }
     }
-    out.push((lin(start, feed), false));
+    out.push((lin(start, feed), Mark::Free));
     Ok(())
 }
 
-fn internal(out: &mut Vec<(Move, bool)>, start: Vec3, axes: &[usize], width: f64, r: f64, q: f64, feed: f64) -> Result<(), String> {
+fn internal(out: &mut Vec<(Move, Mark)>, start: Vec3, axes: &[usize], width: f64, r: f64, q: f64, feed: f64) -> Result<(), String> {
     let half = width / 2.0;
     if half <= r {
         return Err(format!("a feature {width} mm across has no room for a stylus of radius {r} mm"));
@@ -278,8 +317,8 @@ fn internal(out: &mut Vec<(Move, bool)>, start: Vec3, axes: &[usize], width: f64
         for dir in [-1.0, 1.0] {
             let c = start[i];
             // Ball touching the wall at c + dir*half is centred at c + dir*(half - r).
-            out.push((lin(with(start, i, c + dir * (half - r + q)), feed), true));
-            out.push((lin(start, feed), true));
+            out.push((lin(with(start, i, c + dir * (half - r + q)), feed), Mark::In));
+            out.push((lin(start, feed), Mark::Back));
         }
     }
     Ok(())
