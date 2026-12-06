@@ -46,6 +46,7 @@ George asked whether SolidCraft can use tool wear (2026-12-06). Today the post r
 - Control paths are checked like Computer (George): `moves` is the nominal tool-centre path, and the posted profile rides beside it in `control_profile` (see below). Nothing simulates a profile as the tool centre.
 
 ## Toolpath editing (cam-edit): decision
+- Edits on a toolpath with a `control_profile` are **refused** for now (Ida's choice). Applying every edit to both lists in step can come later.
 - An edit that would leave a comp-on marker without its off marker, or that cuts, trims or deletes the lead-in or lead-out move, is **refused** with its reason.
 - Deleting a whole span from the comp-on marker through the lead-out is allowed. Trimming moves strictly between the lead-in and the lead-out is allowed.
 
@@ -58,6 +59,7 @@ A Control program is checked exactly as if it were Computer comp: on the tool-ce
 - The profile the post writes for Control comes in `Toolpath.control_profile: Option<Vec<Move>>` (serde default): the same moves, markers and leads one for one, with each compensated move's `to` (and an arc's centre) on the part profile plus radial stock. Stream C makes both from the exact offset it already computes for the offsettable check. Every reader except the post ignores it.
 - The post, for Control, checks that `control_profile` matches `moves` move for move (same kinds and markers; the point before the lead-in and the lead-out's end are the same point in both, since comp is off there; every point from the lead-in's end to the lead-out's start is exactly R from its centre-path point, on the side away from the marked side), then posts `control_profile`. A mismatch is refused. That way the program that runs is the one that was checked.
 - Sim and gouge checks no longer refuse Control.
+- Rules (Ida, Vera): `control_profile` is `Some` only when the operation's compensation is Control. It then has exactly the count, kinds and markers of `moves`, one for one, and the post refuses a mismatch, naming the operation. doc checks the same on load. Every `Toolpath` literal in the merged crates gets the field in the contract PR.
 
 ## Forms (stream G)
 "Compensation: Computer / Wear / Inverse wear / Control" on contour and pocket finishing forms only. Computer is the default (George). A choice the post can't yet post is shown greyed out with its reason.
