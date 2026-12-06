@@ -372,3 +372,20 @@ fn steep_and_shallow_contours_the_boss_and_links_over_a_fixture_taller_than_the_
     let low = lowest_crossing(&t).expect("links");
     assert!(low >= 40.0, "a link crosses at {low}, below the clamp's top (40)");
 }
+
+/// A scallop height asked of a flat end mill (no round end, so no ridge height to space by):
+/// the same passes as the typed stepdown and stepover, and a warning at the first cut.
+#[test]
+fn a_cusp_height_on_a_flat_end_mill_keeps_the_typed_spacing_and_says_so() {
+    let (mut s, setup) = boss();
+    let plain = add_op(&mut s, &setup, steep_shallow());
+    let mut asked = steep_shallow();
+    asked["cusp"] = json!(0.005);
+    let with_cusp = add_op(&mut s, &setup, asked);
+    let (a, _) = made(&s, &plain).unwrap().expect("a 3D strategy");
+    let (b, _) = made(&s, &with_cusp).unwrap().expect("a 3D strategy");
+    assert_eq!(a.moves, b.moves);
+    let first_cut = b.moves.iter().find(|m| m.kind != MoveKind::Rapid).unwrap().to;
+    assert_eq!(b.findings.first().map(|f| (f.at, f.kind.clone())), Some((first_cut, FindingKind::Other)));
+    assert_eq!(b.findings.len(), a.findings.len() + 1);
+}

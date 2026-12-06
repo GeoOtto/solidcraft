@@ -18,6 +18,7 @@
 
 pub mod bezier;
 mod boxes;
+pub mod cusp;
 mod error;
 pub mod parallel;
 pub mod part;
