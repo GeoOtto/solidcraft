@@ -580,14 +580,17 @@ fn avoided_and_cut_groups_keep_their_own_offsets() {
     let cut = Stack::grouped(&t, Offset::stock(0.0), &[Offset { radial: 0.5, axial: 0.2, holder: 0.0 }]).unwrap();
     assert_drop(drop_z(&part, &cut, 15.0, 15.0), 0.2, "cut top");
     assert_drop(drop_z(&part, &cut, 0.0, 0.0), -9.8, "cut floor");
-    // Never lower than the plain tool anywhere.
+    // Never lower than the plain tool anywhere. Some grid points graze the hole's wall exactly
+    // (the plain ball at (-2, 0)), where a drop may say it is unsettled: never lower holds there
+    // too.
     let plain = Stack::of(&t, 0.0).unwrap();
+    let any = |s: &Stack, x: f64, y: f64| search::drop(&part, s, x, y, TOL, Stop::NEVER).unwrap().z.unwrap();
     for i in 0..15 {
         for j in 0..15 {
             let (x, y) = (-14.0 + 2.0 * i as f64, -14.0 + 2.0 * j as f64);
-            let base = drop_z(&part, &plain, x, y);
-            assert!(drop_z(&part, &avoid, x, y) >= base - 1e-9, "avoid lower at ({x}, {y})");
-            assert!(drop_z(&part, &cut, x, y) >= base - 1e-9, "cut lower at ({x}, {y})");
+            let base = any(&plain, x, y);
+            assert!(any(&avoid, x, y) >= base - 1e-9, "avoid lower at ({x}, {y})");
+            assert!(any(&cut, x, y) >= base - 1e-9, "cut lower at ({x}, {y})");
         }
     }
 }
@@ -1012,4 +1015,28 @@ fn the_plane_bound_of_a_piece_is_never_below_the_tool_resting_on_it() {
     }
     assert!(checked > 1000, "{checked} checks");
     assert!(tighter * 4 > checked, "the plane bound should beat the box often: {tighter} of {checked}");
+}
+
+/// A ball grazing an upright boss's side (within a quarter of the tolerance, not touching): the
+/// drop is the true height (the plate) or is said to be unsettled, never a silent jump up the
+/// wall (Verify Vera, 2026-12-06).
+#[test]
+fn a_drop_grazing_an_upright_wall_is_the_true_height_or_unsettled_never_a_silent_jump() {
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let mut checked = 0;
+    for k in 0..16 {
+        let a = k as f64 * std::f64::consts::PI / 8.0 + 0.01;
+        for gap in [1e-6, 0.05 * TOL, 0.125 * TOL, 0.24 * TOL] {
+            let rho = 13.0 + gap;
+            let d = search::drop(&part, &stack, rho * a.cos(), rho * a.sin(), TOL, Stop::NEVER).unwrap();
+            let z = d.z.expect("over the plate");
+            assert!(z >= -1e-9, "below the plate at {a} {gap}: {z}");
+            assert!(z <= TOL || !d.settled, "at angle {a}, {gap} off the wall the drop is {z}, called settled");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 64);
 }

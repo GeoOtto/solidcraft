@@ -27,11 +27,10 @@ use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{
-    Boundary3d, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
-};
+use solidcraft_doc::manufacture::model::{Boundary3d, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath};
 use solidcraft_kernel::Solidcore;
 
+use super::manufacture_ceiling::setup_ceiling;
 use super::manufacture_toolpath::{Frame, RefKind, locate};
 
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
@@ -40,10 +39,12 @@ const PLUNGE_FROM: f64 = 2.54;
 /// The 3D toolpath of `op` (with `tool`, in `setup`), and the bodies it read (for keeping it until
 /// one of them changes); `None` when `op` is not a 3D strategy. `stock`: the material the
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
-/// the boundary. `cancel` stops it at the next level or pass. An error says why, in the person's
+/// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
+/// stay above). `cancel` stops it at the next level or pass. An error says why, in the person's
 /// words.
 pub(crate) fn generate_3d(
     st: &ModelState,
+    setups: &[Setup],
     setup: &Setup,
     op: &Operation,
     tool: &Tool,
@@ -81,8 +82,9 @@ pub(crate) fn generate_3d(
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
     let stop = cancel.map_or(Stop::NEVER, Stop::on);
     // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
-    // 2026-12-06): the tip crosses at the operation's retract height or above all of them.
-    let link_z = match setup_ceiling(st, setup, work_plane.as_ref(), &frame, stock)? {
+    // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
+    // tool's reach below its tip and the tolerance added.
+    let link_z = match setup_ceiling(st, setups, setup, &frame)?.top {
         Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
         None => passes.retract_height,
     };
@@ -162,51 +164,6 @@ pub(crate) fn generate_3d(
         control_profile: None,
     };
     Ok(Some((toolpath, used)))
-}
-
-/// The highest point of the setup's stock and fixture bodies in the toolpath's frame (`None` when
-/// neither can be read: links then clear the part and the retract height only). A box, cylinder
-/// or tube stock is exact; a body stock and the fixture bodies are read from their exact faces;
-/// stock left by an earlier setup counts as high as the in-process stock (`left`) says, when the
-/// operation reads one. Library fixtures (the setup's workholding) are not counted here: the
-/// part and fixture check before posting names any move that touches them.
-fn setup_ceiling(
-    st: &ModelState,
-    setup: &Setup,
-    work_plane: Option<&face::WorkPlane>,
-    frame: &Frame,
-    left: Option<&dyn Remaining>,
-) -> Result<Option<f64>, String> {
-    let mut top: Option<f64> = None;
-    let mut higher = |z: f64| top = Some(top.map_or(z, |t: f64| t.max(z)));
-    let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
-    let body_top = |name: &str| -> Result<Option<f64>, String> {
-        let b = st.body(name).ok_or_else(|| format!("the setup's body {name:?} is not in the design"))?;
-        if b.body.is_mesh() {
-            return Err(format!("the body {name:?} is a mesh, so the height to link over it can't be worked out exactly"));
-        }
-        let read = Part3d::read(&[b.body.record()], &surface_frame).map_err(|e| e.to_string())?;
-        Ok(read.bounds().map(|b| b.max[2]))
-    };
-    match &setup.stock {
-        Stock::Body { body } => {
-            if let Some(z) = body_top(body)? {
-                higher(z);
-            }
-        }
-        Stock::FromSetup { .. } => {
-            if let Some(z) = left.and_then(|l| l.top()) {
-                higher(z);
-            }
-        }
-        stock => higher(face::stock_top(stock, work_plane).map_err(|e| e.to_string())?),
-    }
-    for name in &setup.fixture_bodies {
-        if let Some(z) = body_top(name)? {
-            higher(z);
-        }
-    }
-    Ok(top)
 }
 
 /// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`
