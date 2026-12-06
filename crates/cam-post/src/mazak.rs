@@ -33,6 +33,10 @@
 //!   posted in the plane's own coordinates, exactly as the toolpath holds them, so arcs stay
 //!   arcs and cycles stay cycles. After the toolpath Z goes home and `G69` cancels the plane.
 //! - Before a tool change the rotary axes go to zero, so the table is square under the changer.
+//! - The clearance move: where the machine has a `tool_change_position`, X goes there in machine
+//!   coordinates (`G00 G53 X-27.` on the shop's VC-Ez, as its programs do today) once Z is home,
+//!   before each tool change and before the table turns to or from a tilted plane. Only X moves.
+//!   `PostOptions.clearance_park` (on by default) turns it off to save the travel.
 //! - Rapids that move Z and XY go in two blocks, Z first going up and XY first going down.
 //! - Engraved text as the strokes of SolidCraft's own single-line font; a serial number is
 //!   refused (only a control's own cycle can count one).
@@ -139,6 +143,10 @@ struct Mazak<'a> {
     rpm: f64,
     /// Z is at machine home and nothing has moved it since.
     retracted: bool,
+    /// X is at the clearance position and nothing has moved X or Y since.
+    parked: bool,
+    /// The table is known to be square (every rotary axis at zero).
+    square: bool,
     clamp_noted: bool,
     handover: Option<u32>,
     hand_loaded: Option<u32>,
@@ -171,6 +179,8 @@ impl<'a> Mazak<'a> {
             pos: None,
             rpm: 0.0,
             retracted: false,
+            parked: false,
+            square: false,
             clamp_noted: false,
             handover: None,
             hand_loaded: None,
@@ -248,6 +258,8 @@ impl<'a> Mazak<'a> {
                 *slot = Some(s);
                 if letter == 'Z' {
                     self.retracted = false;
+                } else {
+                    self.parked = false;
                 }
             }
         }
@@ -285,9 +297,28 @@ impl<'a> Mazak<'a> {
         self.lin = [None, None, None];
     }
 
+    /// The clearance move: X to the machine's tool change position, in machine coordinates, so the
+    /// spindle is clear of the table before a tool change or before the table turns. Z is at home
+    /// and no inclined plane is active (`retract_z` comes first). Nothing is written when the
+    /// programmer turned `clearance_park` off, when the machine names no position, or when X is
+    /// there already.
+    fn park(&mut self) {
+        if !self.job.options.clearance_park || self.parked {
+            return;
+        }
+        if let Some(p) = self.machine().tool_change_position {
+            let x = self.len(p[0]);
+            self.w.block(&["G00".to_string(), "G53".to_string(), format!("X{x}")]);
+            self.motion = Some("G00");
+            self.lin = [None, None, None];
+            self.parked = true;
+        }
+    }
+
     /// The rotary axes to zero, so the table is square. Z is at home.
     fn square_table(&mut self) {
         if !self.rotaries.is_empty() {
+            self.square = true;
             let mut words = vec![self.force_motion("G00"), "G90".to_string()];
             words.extend(self.rotaries.iter().map(|r| format!("{r}0.")));
             self.w.block(&words);
@@ -368,6 +399,10 @@ impl<'a> Mazak<'a> {
         self.coolant_off();
         self.w.block(&["M05"]);
         self.retract_z();
+        // A program that ends on a tilted plane turns the table back: clear of it first.
+        if !self.rotaries.is_empty() && !self.square {
+            self.park();
+        }
         self.square_table();
         if let Some(t) = self.hand_loaded {
             self.w.comment(&format!("REMOVE T{t} FROM THE SPINDLE"));
@@ -495,6 +530,7 @@ impl<'a> Mazak<'a> {
         self.cancel_cycle();
         self.coolant_off();
         self.retract_z();
+        self.park();
         self.square_table();
         if self.job.options.optional_stop && self.tool.is_some() {
             self.w.block(&["M01"]);
@@ -534,6 +570,7 @@ impl<'a> Mazak<'a> {
         head.extend(offset.iter().cloned());
         match frame {
             Frame::Tilted { origin, euler, expect } => {
+                self.park();
                 self.w.block(&head);
                 head.clear();
                 // Mazak's sample cancels tool length before G68.2 and calls G43 again after G53.1.
@@ -557,13 +594,19 @@ impl<'a> Mazak<'a> {
                 // Turns B and C until the tool stands along the plane's Z. Z is at home.
                 self.w.block(&["G53.1"]);
                 self.inclined = true;
+                self.square = false;
             }
             Frame::Wcs | Frame::Flat { .. } => {
                 // Rotary axes square to the spindle for 3-axis work, before anything else moves.
                 if !self.rotaries.is_empty() {
+                    // Coming back from a tilted plane the table turns here: clear of it first.
+                    if !self.square {
+                        self.park();
+                    }
                     head.extend(self.rotaries.iter().map(|r| format!("{r}0.")));
                     self.w.block(&head);
                     head.clear();
+                    self.square = true;
                 }
                 self.angles = None;
             }
