@@ -226,13 +226,44 @@ impl Patch {
     /// Which direction to halve first: the one along which the control net spreads more.
     pub fn longer_along_u(&self) -> bool {
         let p = |h: &H| if h[3] > 0.0 { [h[0] / h[3], h[1] / h[3], h[2] / h[3]] } else { [0.0; 3] };
+        // Height counts a quarter: halving a piece along the tool axis seldom tightens a bound (an
+        // upright wall's highest point is its top whatever the halving), so a tall narrow wall
+        // piece is halved across, where its band narrows. A piece at least as tall as it is wide
+        // whose net runs in straight lines one way (a cylinder's or an extruded or drafted wall's
+        // rulings) counts no height at all: there only its spread across can tighten a bound, so
+        // a straight upright wall is never halved along its height (a drafted one is, as its
+        // draft spreads it across). With the quarter weight alone, halving keeps such a piece
+        // about four times as tall as wide, just short of the search's "upright" stop, and halves
+        // the wall all the way along its height. A curved piece (a sphere's) keeps the quarter
+        // weight: its height does matter. Only the order of the search changes, never an answer.
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for q in self.pts.iter().flatten().map(p) {
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        let across = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        let eps = 1e-9 * (1.0 + (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max));
+        // Whether the points lie on the straight line through the first and the last.
+        let straight = |line: &mut dyn Iterator<Item = [f64; 3]>| -> bool {
+            let q: Vec<[f64; 3]> = line.collect();
+            let (Some(a), Some(b)) = (q.first(), q.last()) else { return true };
+            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let l2 = ab.iter().map(|c| c * c).sum::<f64>();
+            q.iter().all(|c| {
+                let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let t = if l2 > 0.0 { (ac[0] * ab[0] + ac[1] * ab[1] + ac[2] * ab[2]) / l2 } else { 0.0 };
+                (0..3).map(|k| (ac[k] - t * ab[k]).powi(2)).sum::<f64>().sqrt() <= eps
+            })
+        };
+        let cols = self.pts.first().map_or(0, |r| r.len());
+        let ruled_v = self.pts.iter().all(|row| straight(&mut row.iter().map(p)));
+        let ruled_u = (0..cols).all(|j| straight(&mut self.pts.iter().filter_map(|row| row.get(j)).map(p)));
+        let w = if hi[2] - lo[2] >= across && (ruled_u || ruled_v) { 0.0 } else { 0.25 };
         let d = |a: &H, b: &H| {
             let (a, b) = (p(a), p(b));
-            // Height counts a quarter: halving a piece along the tool axis seldom tightens a
-            // bound (an upright wall's highest point is its top whatever the halving), so a tall
-            // narrow wall piece is halved across, where its band narrows (only the order of the
-            // search changes, never an answer).
-            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (0.25 * (a[2] - b[2])).powi(2)).sqrt()
+            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (w * (a[2] - b[2])).powi(2)).sqrt()
         };
         let mut du = 0.0f64;
         let mut dv = 0.0f64;
@@ -253,6 +284,20 @@ impl Patch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A straight upright wall piece is halved across even when it is only as tall as it is wide
+    /// (a cylinder's quarter-weight halving would keep it about four times as tall as wide, just
+    /// short of the search's upright stop, and halve the wall along its whole height); a curved
+    /// piece of the same size keeps the quarter weight and is halved along its height.
+    #[test]
+    fn a_straight_upright_wall_is_halved_across_and_a_bulging_one_along_its_height() {
+        // u across (an arc 0.25 wide), v up 2.
+        let arc = |z: f64, bulge: f64| vec![[10.0 + bulge, 0.0, z, 1.0], [10.0 + bulge, 0.125, z, 1.0], [9.997 + bulge, 0.25, z, 1.0]];
+        let column = |b: [f64; 3]| Patch { pts: (0..3).map(|i| vec![arc(0.0, 0.0)[i], arc(1.0, b[1])[i], arc(2.0, b[2])[i]]).collect() };
+        // Rows along u at fixed v; pts[i][j]: i along u, j along v.
+        assert!(column([0.0, 0.0, 0.0]).longer_along_u(), "straight wall: across");
+        assert!(!column([0.0, 0.2, 0.0]).longer_along_u(), "bulging wall: along its height");
+    }
 
     /// The stack-buffer de Casteljau gives exactly what the allocating one gave, for every row
     /// length a piece can have and one longer.

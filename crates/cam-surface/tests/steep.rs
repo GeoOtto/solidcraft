@@ -200,7 +200,7 @@ fn contours_round_an_upright_boss_stand_a_radius_off_its_wall() {
         if a[2] > 3.0 && a[2] < 12.0 {
             for p in [a, b] {
                 let rho = p[0].hypot(p[1]);
-                assert!(rho >= 13.0 - 1e-9 && rho <= 13.0 + TOL, "{p:?} is {rho} from the axis, want 13");
+                assert!((13.0 - 1e-9..=13.0 + TOL).contains(&rho), "{p:?} is {rho} from the axis, want 13");
             }
             on_wall += 1;
         }
@@ -247,28 +247,4 @@ fn bad_values_are_refused_by_name_and_a_stop_ends_it() {
         Err(SurfaceError::Cancelled) => {}
         other => panic!("{other:?}"),
     }
-}
-
-#[test]
-fn bench_fits_beside_wall() {
-    use solidcraft_cam_surface::search;
-    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
-    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
-    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
-    let stack = ball(6.0).widened(0.005);
-    for d in [1.0, 0.1, 0.02, 0.01, 0.005, 0.002, 0.0, -0.002, -0.01, -0.1] {
-        let t = std::time::Instant::now();
-        let f = search::fits(&part, &stack, 13.005 + d, 0.3, 11.0, TOL, Stop::NEVER).unwrap();
-        eprintln!("BENCH d {d}: {:?} {:?}", t.elapsed(), f);
-    }
-    for z in [7.0, 3.7, 0.5] {
-        for d in [0.1, 0.01, 0.002, 0.0, -0.002, -0.004, -0.008] {
-            let t = std::time::Instant::now();
-            let f = search::fits(&part, &stack, 13.005 + d, 0.3, z, TOL, Stop::NEVER).unwrap();
-            eprintln!("BENCH z{z} d {d}: {:?} {:?}", t.elapsed(), f);
-        }
-    }
-    let t = std::time::Instant::now();
-    let m = search::check_move(&part, &ball(6.0), [13.004, 0.3, 3.7], [12.99, 1.0, 3.7], 0.0025, Stop::NEVER).unwrap();
-    eprintln!("BENCH move {:?} {m:?}", t.elapsed());
 }

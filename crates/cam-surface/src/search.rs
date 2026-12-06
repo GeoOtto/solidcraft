@@ -267,7 +267,7 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
             }
             best = higher(best, z);
         }
-        if n.bounds.size() <= tolerance * 0.25 {
+        if n.bounds.size() <= tolerance * 0.25 || n.bounds.upright_within(tolerance * 0.25) {
             // Within a quarter of the tolerance of the face in every direction: its bound stays in
             // the answer. Where the tool's side meets a steep wall the height may then stand more
             // than the tolerance above the true one, but the tool is within the tolerance of
@@ -392,7 +392,7 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
                 return Ok(MoveCheck::Hit);
             }
         }
-        if n.bounds.size() <= resolve || n.depth >= MAX_DEPTH || opened >= MAX_NODES {
+        if n.bounds.size() <= resolve || n.bounds.upright_within(resolve) || n.depth >= MAX_DEPTH || opened >= MAX_NODES {
             return Ok(MoveCheck::Unsure);
         }
         for (patch, rect, near, side) in halves(part, &n) {

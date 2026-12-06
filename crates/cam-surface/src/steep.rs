@@ -15,12 +15,13 @@
 //!
 //! **Steep passes.** At each height, the loops of `waterline::level` (inside the set where the
 //! tool, widened by half the tolerance, may stand) are pushed out to the part: each point is moved
-//! along the loop's outward normal by bisection on [`search::fits`] until it is clear, and a
-//! quarter of the tolerance further is not (an unsure answer counts as not clear). So each point
-//! is clear by construction, and within the tolerance of the contour along its normal. A point with
-//! nothing to touch within reach is not a contact and is left out (contact only). Each move
-//! between neighbours is proved with [`search::check_move`]; a move that is not proved, or that
-//! stands off the part by more than half the tolerance in the middle, is halved with a new pushed
+//! along the loop's outward normal by bisection on [`search::fits`] (the tool widened by half the
+//! tolerance) until it is clear, and a tenth of the tolerance further is not (an unsure answer
+//! counts as not clear). So each point is clear by construction, and within the tolerance of the
+//! contour along its normal. A point with nothing to touch within reach is not a contact and is
+//! left out (contact only). Each move between neighbours is proved with [`search::check_move`]
+//! with the plain tool; a move that is not proved, or that bows off the pushed contour by more
+//! than a fifth of the tolerance in the middle, is halved with a new pushed
 //! point, and a stretch that still can't be proved ends the pass there and is named. Only the
 //! stretches in the steep cells (grown) and inside the boundary are kept.
 //!
@@ -83,14 +84,6 @@ pub struct SteepShallow {
 }
 
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
-thread_local! {
-    static FITS: std::cell::Cell<(usize, f64)> = const { std::cell::Cell::new((0, 0.0)) };
-    static MOVES: std::cell::Cell<(usize, f64)> = const { std::cell::Cell::new((0, 0.0)) };
-    static HELD: std::cell::Cell<(usize, f64)> = const { std::cell::Cell::new((0, 0.0)) };
-}
-fn tally(c: &'static std::thread::LocalKey<std::cell::Cell<(usize, f64)>>, t: std::time::Instant) {
-    c.with(|v| { let (n, s) = v.get(); v.set((n + 1, s + t.elapsed().as_secs_f64())); });
-}
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
     Move { kind, to, axis: AXIS, feed }
@@ -225,7 +218,9 @@ pub fn steep_shallow(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     if !(s.slope > 0.0 && s.slope < std::f64::consts::FRAC_PI_2) {
         return Err(SurfaceError::Parameter { name: "slope (between flat and upright)", value: s.slope });
     }
-    for (name, v) in [("stepdown", s.stepdown), ("stepover", s.stepover), ("tolerance", s.tolerance), ("feed", s.feed), ("plunge feed", s.plunge_feed)] {
+    for (name, v) in
+        [("stepdown", s.stepdown), ("stepover", s.stepover), ("tolerance", s.tolerance), ("feed", s.feed), ("plunge feed", s.plunge_feed)]
+    {
         if !(v > 0.0) {
             return Err(SurfaceError::Parameter { name, value: v });
         }
@@ -242,13 +237,10 @@ pub fn steep_shallow(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     let Some((min, max)) = extent(region) else { return Ok(Planned::default()) };
     let link_z = part.bounds().map_or(s.link_z, |b| (b.max[2] + stack.below_tip() + s.tolerance).max(s.link_z));
 
-    let t0 = std::time::Instant::now();
     let sp = split(part, stack, min, max, s, stop)?;
-    eprintln!("TIME split {:?} cells {}x{} cell {}", t0.elapsed(), sp.n, sp.m, sp.cell);
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
     steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
-    eprintln!("TIME steep {:?} moves {}", t0.elapsed(), out.moves.len());
     shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
     if let Some(end) = at
         && end[2] < link_z
@@ -354,10 +346,7 @@ fn push(
     let at = |t: f64| [p[0] + t * n[0], p[1] + t * n[1]];
     let clear = |t: f64| -> Result<bool, SurfaceError> {
         let q = at(t);
-        let t0 = std::time::Instant::now();
-        let r = search::fits(part, wide, q[0], q[1], z, tol, stop)? == Fit::Proved;
-        tally(&FITS, t0);
-        Ok(r)
+        Ok(search::fits(part, wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
     };
     let guess = guess.clamp(step, reach);
     let (mut lo, mut hi);
@@ -482,9 +471,7 @@ fn steep_passes(
         stop.check()?;
         stop.report(0.1 + 0.5 * k as f64 / count as f64);
         let z = zhi - dz * k as f64;
-        let tl = std::time::Instant::now();
         let level = crate::waterline::level(part, &wide, z, lo, hi, sp.cell, s.tolerance, stop)?;
-        eprintln!("TIME level z {z} {:?} loops {} pts {}", tl.elapsed(), level.loops.len(), level.loops.iter().map(|l| l.len()).sum::<usize>());
         if let Some(&p) = level.unsettled.first() {
             out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
         }
@@ -534,13 +521,11 @@ fn steep_passes(
                 while let Some((a, b, depth)) = work.pop() {
                     let (pa, pb) = ([a.p[0], a.p[1], z], [b.p[0], b.p[1], z]);
                     let len = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
-                    let t0 = std::time::Instant::now();
                     // Proved at the coarser resolution where the contact is upright, else at the
                     // finer one a sloped contact needs.
                     let ok = crate::region::holds(region, a.p, b.p, 1e-9)
                         && (search::check_move(part, stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
                             || search::check_move(part, stack, pa, pb, resolve, stop)? == MoveCheck::Clear);
-                    tally(&MOVES, t0);
                     let mid = || -> Result<Option<Pushed>, SurfaceError> {
                         let m = [0.5 * (a.p[0] + b.p[0]), 0.5 * (a.p[1] + b.p[1])];
                         let (dx, dy) = (b.p[0] - a.p[0], b.p[1] - a.p[1]);
@@ -549,7 +534,8 @@ fn steep_passes(
                     };
                     if ok {
                         // Clear, but on a hollow wall the chord can stand off it: halve it too.
-                        if depth < MAX_SPLIT && len > s.tolerance
+                        if depth < MAX_SPLIT
+                            && len > s.tolerance
                             && let Some(m) = mid()?
                             && (m.p[0] - 0.5 * (a.p[0] + b.p[0])).hypot(m.p[1] - 0.5 * (a.p[1] + b.p[1])) > sag
                             && sp.steep_at(m.p)
@@ -586,12 +572,8 @@ fn steep_passes(
         }
         // Holder or shank held a piece off the wall: named once per piece (read before the
         // pieces are turned for the cut direction, while the part is on their right).
-        eprintln!("TIME fits {:?} moves {:?}", FITS.with(|v| v.get()), MOVES.with(|v| v.get()));
         for piece in &proved {
-            let t0 = std::time::Instant::now();
-            let hh = held_off(part, &flutes, piece, s, stop)?;
-            tally(&HELD, t0);
-            if let Some(found) = hh {
+            if let Some(found) = held_off(part, &flutes, piece, s, stop)? {
                 out.findings.push(found);
             }
         }
@@ -621,7 +603,6 @@ fn steep_passes(
                 .map(|(i, p)| (i, (p[0][0] - from[0]).hypot(p[0][1] - from[1])))
                 .fold((0, f64::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc });
             let piece = left.swap_remove(best);
-            eprintln!("TIME held {:?} piece {}", HELD.with(|v| v.get()), piece.len());
             let mut section = Vec::new();
             link(*at, piece[0], link_z, s, &mut section);
             let cut_from = section.len();

@@ -310,7 +310,13 @@ impl Strip {
         let (u, v) = ([lambda - syy, sxy], [sxy, lambda - sxx]);
         let w = if u[0].hypot(u[1]) >= v[0].hypot(v[1]) { u } else { v };
         let l = w[0].hypot(w[1]);
-        let n = if l > 0.0 && l.is_finite() { [w[0] / l, w[1] / l] } else if sxx <= syy { [1.0, 0.0] } else { [0.0, 1.0] };
+        let n = if l > 0.0 && l.is_finite() {
+            [w[0] / l, w[1] / l]
+        } else if sxx <= syy {
+            [1.0, 0.0]
+        } else {
+            [0.0, 1.0]
+        };
         let c = n[0] * m[0] + n[1] * m[1];
         let e = pts.iter().map(|p| (n[0] * p[0] + n[1] * p[1] - c).abs()).fold(0.0f64, f64::max);
         // Padded for rounding: a few ulps of the largest coordinate met.
