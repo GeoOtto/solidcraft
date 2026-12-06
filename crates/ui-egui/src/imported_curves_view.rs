@@ -15,6 +15,7 @@ const MAX_POINTS: usize = 400_000;
 /// One curve as drawn: its points in the design's frame, and the colour its file gives it.
 pub(crate) struct Drawn {
     /// How the curve is named elsewhere (`<feature id>::<name>`), as `model.curve_at` answers it.
+    #[expect(dead_code, reason = "read by the Scribe form when it highlights the curves picked")]
     pub reference: String,
     pub color: Option<[f32; 3]>,
     pub points: Vec<[f32; 3]>,
