@@ -829,14 +829,32 @@ fn a_broken_slot_chain_is_refused() {
 #[test]
 fn chamfer_depth_and_offset_follow_the_tool_angle() {
     // 90 degree tool: a 1 mm chamfer, tip 0.5 below it: tip 1.5 down, centre 0.5 off the edge.
-    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0).unwrap();
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, 0.0).unwrap();
     assert!((h - 1.5).abs() < 1e-12 && (d - 0.5).abs() < 1e-12);
     // 60 degree tool (half angle 30): tip 1/tan30 + 0.2 down, centre 0.2 tan30 off.
     let t = (PI / 6.0).tan();
-    let (h, d) = chamfer::chamfer_geometry(1.0, 0.2, PI / 6.0, 5.0).unwrap();
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.2, PI / 6.0, 5.0, 0.0).unwrap();
     assert!((h - (1.0 / t + 0.2)).abs() < 1e-12 && (d - 0.2 * t).abs() < 1e-12);
     // A cone of radius 1 can't reach a chamfer that needs 1.5 at the top face.
-    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0, 0.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    // A 90 degree tool with a 0.4 mm tip flat (radius 0.2): the same 1.5 depth, the centre 0.2
+    // further out (0.7): the cone leaves the flat at 0.2, is at 0.2 + 0.5 = 0.7 where the wall
+    // leg ends and at 0.2 + 1.5 = 1.7 = 0.7 + 1 on the top face.
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, 0.2).unwrap();
+    assert!((h - 1.5).abs() < 1e-12 && (d - 0.7).abs() < 1e-12);
+    // Its cone must still reach the top face: 0.2 + 1.5 > 1.6.
+    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.6, 0.2).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    // A flat as wide as the tool is no cone.
+    assert!(matches!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, 5.0), Err(ToolpathError::Parameter { .. })));
+    // The axis on the edge (a trace): the cone meets the top face at f + h tan a = width, so a
+    // 1 mm chamfer is 1 deep with a sharp point and 0.8 deep with the 0.2 flat; at 60 degrees
+    // (0.8) / tan 30.
+    assert!((chamfer::edge_chamfer_depth(1.0, PI / 4.0, 5.0, 0.0).unwrap() - 1.0).abs() < 1e-12);
+    assert!((chamfer::edge_chamfer_depth(1.0, PI / 4.0, 5.0, 0.2).unwrap() - 0.8).abs() < 1e-12);
+    assert!((chamfer::edge_chamfer_depth(1.0, PI / 6.0, 5.0, 0.2).unwrap() - 0.8 / t).abs() < 1e-12);
+    // Not wider than the flat's radius: no chamfer that wide can be cut with the axis on the edge.
+    assert!(matches!(chamfer::edge_chamfer_depth(0.2, PI / 4.0, 5.0, 0.2), Err(ToolpathError::Parameter { .. })));
+    assert_eq!(chamfer::edge_chamfer_depth(6.0, PI / 4.0, 5.0, 0.2).unwrap_err(), ToolpathError::ToolDoesNotFit);
 }
 
 #[test]
@@ -1075,7 +1093,8 @@ fn hostile_params_never_panic() {
             let _ = adaptive::adaptive(&K, &r, c, &p, 0.3, &feeds(), Stop::NEVER);
         }
         let _ = pocket::pocket(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER);
-        let _ = chamfer::chamfer_geometry(x, x, x, x);
+        let _ = chamfer::chamfer_geometry(x, x, x, x, x);
+        let _ = chamfer::edge_chamfer_depth(x, x, x, x);
         let _ = adaptive::adaptive(&K, &r, c, &passes(0.0, -1.0, 1.0, 1.0), x, &feeds(), Stop::NEVER);
         let _ = adaptive::adaptive(&K, &r, Cutter { radius: x }, &passes(0.0, -1.0, 1.0, 1.0), 0.3, &feeds(), Stop::NEVER);
         let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x }], DrillCycle::Peck { peck: x }, x, x, x);
