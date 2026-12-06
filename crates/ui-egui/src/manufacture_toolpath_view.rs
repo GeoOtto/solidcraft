@@ -178,6 +178,7 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
         FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
+        FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
         FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
