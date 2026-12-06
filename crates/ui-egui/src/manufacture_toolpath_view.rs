@@ -254,6 +254,8 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::WorkholdingNotChecked { fixtures } => {
             tr!("ui.cam.finding.workholding_not_checked", fixtures = &fixtures.join(", ")).to_string()
         }
+        // The strategy's own sentence (cam-model `FindingKind::Note`).
+        FindingKind::Note { text } => text.clone(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }

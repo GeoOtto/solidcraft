@@ -49,7 +49,7 @@ pub use obstacle::{BoxSolid, CylinderSolid, Difference, HalfSpace, Obstacle, Obs
 pub use process::{
     InProcessStock, OperationRun, OperationStock, ProcessOptions, ProcessStock, SetupRun, SetupStock, StockModel, StockView, conservative_erosion,
 };
-pub use sim::{EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, simulate};
+pub use sim::{EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, simulate};
 pub use stock::{DexelStock, StockMesh};
 pub use time::{CycleTime, cycle_time};
 

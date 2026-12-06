@@ -354,6 +354,7 @@ fn probe_op(p: Probe) -> Operation {
         kind: OperationKind::ThreeAxis(Strategy::Probe(p)),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
@@ -371,6 +372,8 @@ fn probe_setup() -> Setup {
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 

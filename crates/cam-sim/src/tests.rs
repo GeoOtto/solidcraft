@@ -485,6 +485,30 @@ fn a_finish_pass_on_the_wall_is_clear_and_reaches_it() {
 }
 
 #[test]
+fn a_cancelled_part_check_stops_and_says_it_was_not_finished() {
+    let opts = PartCheckOptions::default();
+    let tp = wall_pass(-4.9);
+    let full = check_part(&tp, &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    assert!(!full.cancelled && full.first_gouge().is_some());
+    // A cancel that never fires changes nothing.
+    let same = check_part_cancellable(&tp, &flat(10.0), Some(&part_block()), None, &opts, &|| false).unwrap();
+    assert_eq!(same, full);
+    // Stopped before the first pose: nothing checked, and it says so rather than reading clear.
+    let none = check_part_cancellable(&tp, &flat(10.0), Some(&part_block()), None, &opts, &|| true).unwrap();
+    assert!(none.cancelled && none.events.is_empty() && none.cells_searched == 0);
+    assert!(none.min_clearance.iter().all(Option::is_none));
+    // Stopped on its second ask: within the operation, after CANCEL_EVERY_POSES poses.
+    let asked = std::cell::Cell::new(0);
+    let part_way = check_part_cancellable(&tp, &flat(10.0), Some(&part_block()), None, &opts, &|| {
+        asked.set(asked.get() + 1);
+        asked.get() >= 2
+    })
+    .unwrap();
+    assert_eq!(asked.get(), 2);
+    assert!(part_way.cancelled && part_way.cells_searched < full.cells_searched, "{} vs {}", part_way.cells_searched, full.cells_searched);
+}
+
+#[test]
 fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     let opts = PartCheckOptions::default();
     let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
@@ -593,6 +617,7 @@ fn three_axis_machine() -> Machine {
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -967,6 +992,8 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
+        material: None,
+        material_text: None,
     }
 }
 

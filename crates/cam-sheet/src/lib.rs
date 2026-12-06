@@ -675,6 +675,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             "workholding_not_checked",
             format!("Workholding not checked against the probe's moves: {} {place}. Check the probe clears it before running.", fixtures.join(", ")),
         ),
+        FindingKind::Note { text } => ("note", format!("Warning {place}: {text}")),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

@@ -339,6 +339,11 @@ pub struct PartReport {
     pub min_clearance: Vec<Option<f64>>,
     /// How many surface cells (and whole flat discs) were measured: the work the check took.
     pub cells_searched: u64,
+    /// The check was stopped by its `cancel` ([`check_part_cancellable`]) before the end: the
+    /// events found so far are listed, but the moves after them were not checked, so a cancelled
+    /// report must be shown as not checked, never as clear.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 impl PartReport {
@@ -687,6 +692,26 @@ pub fn check_part(
     fixtures: Option<&dyn Obstacle>,
     options: &PartCheckOptions,
 ) -> Result<PartReport, SimError> {
+    check_part_cancellable(toolpath, tool, part, fixtures, options, &|| false)
+}
+
+/// How many poses [`check_part_cancellable`] checks between asking its `cancel`.
+pub const CANCEL_EVERY_POSES: usize = 16;
+
+/// [`check_part`], asking `cancel` before the first pose and every [`CANCEL_EVERY_POSES`] poses
+/// after it; once it answers true the check stops and the report says
+/// [`PartReport::cancelled`].
+///
+/// # Errors
+/// As [`check_part`].
+pub fn check_part_cancellable(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    part: Option<&dyn Obstacle>,
+    fixtures: Option<&dyn Obstacle>,
+    options: &PartCheckOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<PartReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let tol = crate::positive("tolerance", options.tolerance)?;
     let resolution = crate::positive("resolution", options.resolution)?;
@@ -704,9 +729,15 @@ pub fn check_part(
     let mut events = Events { cap: options.max_events, ..Events::default() };
     let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
     let mut cells = 0u64;
+    let mut posed = 0usize;
     for span in &spans {
         let n = span_samples(span, step, reach)?;
         for i in 0..=n {
+            if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
+                let truncated = events.full();
+                return Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled: true });
+            }
+            posed += 1;
             let pose = span.at(i as f64 / n as f64);
             let frame = Frame::new(pose.tip, pose.axis);
             for (part_kind, surf) in &by_part {
@@ -738,5 +769,5 @@ pub fn check_part(
         }
     }
     let truncated = events.full();
-    Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells })
+    Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled: false })
 }
