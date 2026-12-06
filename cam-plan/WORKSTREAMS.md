@@ -78,6 +78,28 @@ in the design file through a new format-pending entry. Every action a `cam.*` co
 schemas, UI strings in `assets/locales/pending/`, theme colours only, original icons only.
 Interfaces: owns persistence of `Setup`/`Operation`; calls C, E, B through their crate APIs.
 
+## I. Fixtures and workholding (`cam-fixtures`, crate `crates/cam-fixture`)
+A shop fixture library (vises, base plates, dovetail fixtures, fixtures made for one part) picked
+in the setup instead of inserted in the design (George, 2026-12-05), each set up by values: jaw set,
+opening to the stock, grip, quarter turn, on a plate's station; saved configurations; dovetail
+stock (`Stock::Box.tenon`). The library is a folder (`solidcraft-fixture-library/1` JSON plus STEP
+or SolidCraft model files) set in Preferences; the shop's own models stay in that folder, never in
+the repository. The crate reads and checks library files and places the workholding around the
+fixed stock (pure maths); the app reads the models through `kernel-api`, gives simulation an exact
+obstacle, and owns the part-in-workholding check. Plan: `cam-plan/Plan - Fixture library (2026-12-05).md`.
+Interfaces: produces `FixtureDef`, `FixtureUse`, `Tenon`, `SetupFinding`; the setup form's
+Workholding section is agreed with G, simulation use with E, the sheet with F.
+
+## J. 3D milling toolpaths (`cam-toolpath-3d`, crate `crates/cam-surface`)
+Stage 4: 3D adaptive roughing first (George's pick, 2026-12-05), then rest machining, parallel,
+contour, steep and shallow, scallop and pencil, for ball, bull and flat end mills, every one also on
+a 3+2 work plane. Built on an exact core with no meshes: the whole tool stack (flutes widened by the
+stock to leave, shank, holder) lowered onto a body's faces read from its record as rational Bézier
+patches with their trims, never below the true height; every move proved clear from the convex
+sweep of each tool piece. 3D adaptive clears each level through `cam_toolpath::adaptive`'s
+`clear_level` (stream C) and reads stock through cam-toolpath's `Remaining` (in-process stock, E).
+Plan: `cam-plan/Plan - 3D milling toolpaths (2026-12-05).md`. Thread "Build 3D milling toolpaths".
+
 ## Order and dependencies
 - Start now, independently: A, B (with stub toolpaths), C, D, E (with hand-made toolpaths), G
   (with stub generate), F (sheet JSON and CLI open).
