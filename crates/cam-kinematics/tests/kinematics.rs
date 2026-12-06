@@ -4,7 +4,8 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use solidcraft_cam_kinematics::{
-    KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, mazak_vc_ez_16x, pivot_is_nominal, umc_500, umc_750, with_mrzp,
+    KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, haas_verticals, mazak_vc_ez_16x, pivot_is_nominal, umc_500, umc_750,
+    vf_2ss, vf_9, with_mrzp,
 };
 use solidcraft_cam_model::{AxisKind, Machine};
 
@@ -417,4 +418,31 @@ fn locked_and_indexed_inputs_never_panic() {
     assert!(k.solve_locked([0.0, 0.0, 1.0], (2, 0.0), None).is_err());
     assert!(k.solve_locked([0.0, 0.0, 0.0], (0, 0.0), None).is_err());
     assert!(k.solve_locked([0.0, 0.0, 1.0], (0, f64::NAN), None).is_err());
+}
+
+#[test]
+fn the_verticals_carry_their_published_travel_and_feeds() {
+    let all = haas_verticals();
+    assert_eq!(all.len(), 6);
+    assert_eq!(all[0].id, "haas-vf-2ss");
+    let mut ids: Vec<_> = all.iter().map(|m| m.id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 6);
+    for m in &all {
+        assert_eq!(m.post, "haas-ngc");
+        assert!(m.table_axes.is_empty() && !m.tcpc && !m.dynamic_work_offset);
+        assert!(!solidcraft_cam_kinematics::pivot_is_nominal(m), "{}: no rotary, nothing nominal", m.id);
+        assert_eq!(m.head_axes.len(), 3);
+        assert!(m.max_feed <= m.rapid_feed && m.max_spindle_rpm > 0.0);
+        assert_eq!(m.proshop_resources.len(), 1);
+    }
+    let vf2 = vf_2ss();
+    let travel = |m: &Machine, a: char| m.head_axes.iter().find(|x| x.address == a).and_then(|x| x.limits.min).unwrap();
+    assert!((travel(&vf2, 'X') + 762.0).abs() < 1e-9);
+    assert!((travel(&vf2, 'Y') + 406.4).abs() < 1e-9);
+    assert!((travel(&vf2, 'Z') + 508.0).abs() < 1e-9);
+    assert!((vf2.rapid_feed - 1400.0 * 25.4).abs() < 1e-9);
+    assert_eq!(vf2.proshop_resources, ["VM-05"]);
+    assert!((travel(&vf_9(), 'X') + 84.0 * 25.4).abs() < 1e-9);
 }
