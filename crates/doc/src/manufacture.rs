@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn a_probe_operation_needs_a_probe_and_positive_settings() {
-        use solidcraft_cam_model::{Probe, ProbeKind, Tool, ToolKind};
+        use solidcraft_cam_model::{Probe, ProbeKind, Tool};
         let probe = |overtravel: f64, feed: f64, clearance: f64, target: &str| {
             Strategy::Probe(Probe { probe: ProbeKind::SurfaceZ, target: vec![target.into()], overtravel, feed, clearance, from_stock: false })
         };

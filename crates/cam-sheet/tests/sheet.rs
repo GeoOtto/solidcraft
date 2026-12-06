@@ -336,6 +336,8 @@ fn machine() -> Machine {
         tcpc: true,
         dynamic_work_offset: true,
         models: Vec::new(),
+        rapid: Default::default(),
+        spindle_gauge: [0.0; 3],
         pivot_measured: false,
         proshop_resources: Vec::new(),
     }
