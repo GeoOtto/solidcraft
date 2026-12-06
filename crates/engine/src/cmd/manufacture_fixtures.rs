@@ -1,0 +1,217 @@
+//! Fixture library commands (`cam.fixtures.*`) and a setup's placed workholding
+//! (`cam.setup.placement`). A fixture library is a folder: `library.json` and the model files its
+//! fixtures name (`solidcraft-cam-fixture`). These commands read and write that folder, never the
+//! design; a setup's workholding is set with `cam.setup.create` / `cam.setup.update`, which keep a
+//! copy of each fixture's definition (its model by path and hash, no geometry).
+//!
+//! Called from a script or the MCP server they open nothing; the Manufacture workspace opens its
+//! Fixtures window from `cam.fixtures.library` itself.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureLibrary, SetupFinding, Stock};
+
+use super::CommandSpec;
+use crate::params::bad;
+use crate::schema::manufacture_fixtures::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+/// The largest fixture model file hashed, in bytes.
+pub const MAX_MODEL_BYTES: u64 = 1 << 30;
+
+const LIBRARY: TypedContract<FixtureLibraryParams> = TypedContract::new();
+const ADD: TypedContract<FixtureAddParams> = TypedContract::new();
+const CONFIG_SAVE: TypedContract<FixtureConfigSaveParams> = TypedContract::new();
+const PLACEMENT: TypedContract<SetupPlacementParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.fixtures.library", "Fixtures", crate::checked!("cam.fixtures.library", library))
+        .icon("list")
+        .contract(&LIBRARY)
+        .output(output_schema_for::<FixtureLibraryListing>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("folder: the fixture library folder → name, fixtures: [CAM-model fixture], problems: [{index, id?, message}], newer"),
+    CommandSpec::new("cam.fixtures.add", "Add Fixture", crate::checked!("cam.fixtures.add", add))
+        .icon("import")
+        .contract(&ADD)
+        .output(output_schema_for::<FixtureAdded>)
+        .noundo()
+        .doc_only()
+        .params("folder: the fixture library folder; fixture: CAM-model fixture (its model file must be in the folder; its sha256 is worked out) → fixture: id, replaced, sha256"),
+    CommandSpec::new("cam.fixtures.config.save", "Save Fixture Setup", crate::checked!("cam.fixtures.config.save", config_save))
+        .contract(&CONFIG_SAVE)
+        .output(output_schema_for::<FixtureConfigSaved>)
+        .noundo()
+        .doc_only()
+        .params("folder; fixture: id; config: CAM-model fixture configuration with a name → fixture, config, replaced"),
+    CommandSpec::new("cam.setup.placement", "Workholding Placement", crate::checked!("cam.setup.placement", placement))
+        .contract(&PLACEMENT)
+        .output(output_schema_for::<SetupPlacement>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("setup: id; folder?: the fixture library folder (to check each model file); stock_box?: [[min], [max]] for a body stock → fixtures, bodies, findings"),
+];
+
+fn library_path(cmd: &str, folder: &str) -> Result<PathBuf> {
+    let dir = Path::new(folder);
+    if folder.trim().is_empty() || !dir.is_dir() {
+        return Err(bad(cmd, format!("{folder:?} is not a folder")));
+    }
+    Ok(dir.join(LIBRARY_FILE))
+}
+
+/// The library in `folder`; an empty one when the folder has no library file yet.
+fn read_library(cmd: &str, folder: &str, must_exist: bool) -> Result<fixture::Imported> {
+    let path = library_path(cmd, folder)?;
+    if !path.exists() {
+        if must_exist {
+            return Err(bad(cmd, format!("no {LIBRARY_FILE} in {folder:?}")));
+        }
+        return Ok(fixture::Imported { library: FixtureLibrary::default(), problems: Vec::new(), newer: None });
+    }
+    let bytes = crate::slicer_icon::read_capped(&path, fixture::MAX_FILE_BYTES as u64)
+        .ok_or_else(|| bad(cmd, format!("can't read {path:?} (unreadable or over {} MB)", fixture::MAX_FILE_BYTES >> 20)))?;
+    fixture::read(&bytes).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// Write the library, refusing when the file holds fixtures this build left out (they would be
+/// lost) or was written by a newer SolidCraft.
+fn write_library(cmd: &str, folder: &str, read: &fixture::Imported, library: &FixtureLibrary) -> Result<()> {
+    if !read.problems.is_empty() {
+        return Err(bad(
+            cmd,
+            format!("{LIBRARY_FILE} has {} fixtures this build can't read; fix them before saving, or they would be lost", read.problems.len()),
+        ));
+    }
+    if read.newer.is_some() {
+        return Err(bad(cmd, format!("{LIBRARY_FILE} was saved by a newer SolidCraft; saving here would drop what it added")));
+    }
+    let text = fixture::write(library).map_err(|e| bad(cmd, e.to_string()))?;
+    let path = library_path(cmd, folder)?;
+    let tmp = path.with_extension("json.saving");
+    let done = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(bad(cmd, format!("can't save {path:?}: {e}")));
+    }
+    Ok(())
+}
+
+/// The SHA-256 of a fixture's model file, or why it can't be read.
+fn model_hash(folder: &Path, model_path: &str) -> std::result::Result<String, String> {
+    if !fixture::model_path_is_valid(model_path) {
+        return Err("the model's path must be relative to the library folder".into());
+    }
+    let path = folder.join(model_path);
+    let bytes =
+        crate::slicer_icon::read_capped(&path, MAX_MODEL_BYTES).ok_or_else(|| format!("can't read {path:?} (missing, unreadable or over 1 GB)"))?;
+    Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn library(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.library";
+    let r: FixtureLibraryParams = crate::schema::read(CMD, p)?;
+    let read = read_library(CMD, &r.folder, false)?;
+    let fixtures = read.library.fixtures.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
+    let problems = read.problems.iter().map(|p| json!({"index": p.index, "id": p.id, "message": p.message})).collect::<Vec<_>>();
+    Ok(json!({"name": read.library.name, "fixtures": fixtures, "problems": problems, "newer": read.newer.is_some()}))
+}
+
+fn add(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.add";
+    let r: FixtureAddParams = crate::schema::read(CMD, p)?;
+    let mut def: FixtureDef = serde_json::from_value(r.fixture).map_err(|e| bad(CMD, format!("`fixture`: {e}")))?;
+    let read = read_library(CMD, &r.folder, false)?;
+    def.model.sha256 = model_hash(Path::new(&r.folder), &def.model.path).map_err(|e| bad(CMD, format!("`fixture.model`: {e}")))?;
+    fixture::check_fixture(&def).map_err(|e| bad(CMD, format!("`fixture`: {e}")))?;
+    let mut library = read.library.clone();
+    let replaced = match library.fixtures.iter_mut().find(|f| f.id == def.id) {
+        Some(old) => {
+            *old = def.clone();
+            true
+        }
+        None => {
+            if library.fixtures.len() >= fixture::MAX_FIXTURES {
+                return Err(bad(CMD, "the library is full"));
+            }
+            library.fixtures.push(def.clone());
+            false
+        }
+    };
+    write_library(CMD, &r.folder, &read, &library)?;
+    Ok(json!({"fixture": def.id, "replaced": replaced, "sha256": def.model.sha256}))
+}
+
+fn config_save(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.config.save";
+    let r: FixtureConfigSaveParams = crate::schema::read(CMD, p)?;
+    let config: FixtureConfig = serde_json::from_value(r.config).map_err(|e| bad(CMD, format!("`config`: {e}")))?;
+    let read = read_library(CMD, &r.folder, true)?;
+    let mut library = read.library.clone();
+    let def =
+        library.fixtures.iter_mut().find(|f| f.id == r.fixture).ok_or_else(|| bad(CMD, format!("no fixture {:?} in the library", r.fixture)))?;
+    let replaced = match def.configs.iter_mut().find(|c| c.name == config.name) {
+        Some(old) => {
+            *old = config.clone();
+            true
+        }
+        None => {
+            def.configs.push(config.clone());
+            false
+        }
+    };
+    fixture::check_fixture(def).map_err(|e| bad(CMD, format!("`config`: {e}")))?;
+    write_library(CMD, &r.folder, &read, &library)?;
+    Ok(json!({"fixture": r.fixture, "config": config.name, "replaced": replaced}))
+}
+
+fn frame_json(f: &solidcraft_doc::manufacture::model::Frame) -> Value {
+    json!({"origin": f.origin, "x_axis": f.x_axis, "z_axis": f.z_axis})
+}
+
+fn placement(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.placement";
+    let r: SetupPlacementParams = crate::schema::read(CMD, p)?;
+    let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
+    let stock_box = match (&setup.stock, r.stock_box) {
+        (Stock::Body { .. } | Stock::FromSetup { .. }, Some([min, max])) => Some((min, max)),
+        (_, Some(_)) => return Err(bad(CMD, "`stock_box` is only for a body stock or an earlier setup's result")),
+        (_, None) => None,
+    };
+    let placed = fixture::place(&setup.workholding, &setup.stock, stock_box).map_err(|e| bad(CMD, e.to_string()))?;
+    let mut findings = placed.findings.clone();
+    if let Some(folder) = &r.folder {
+        let dir = Path::new(folder);
+        if !dir.is_dir() {
+            return Err(bad(CMD, format!("{folder:?} is not a folder")));
+        }
+        for u in &setup.workholding {
+            match model_hash(dir, &u.def.model.path) {
+                Err(_) => findings.push(SetupFinding::ModelMissing { fixture: u.def.id.clone(), path: u.def.model.path.clone() }),
+                Ok(h) if h != u.def.model.sha256 => {
+                    findings.push(SetupFinding::ModelChanged { fixture: u.def.id.clone(), path: u.def.model.path.clone() })
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+    let fixtures =
+        placed.fixtures.iter().map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip})).collect::<Vec<_>>();
+    let bodies = placed.bodies.iter().map(|b| json!({"fixture": b.fixture, "body": b.body, "frame": frame_json(&b.frame)})).collect::<Vec<_>>();
+    let findings = findings.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
+    Ok(json!({"fixtures": fixtures, "bodies": bodies, "findings": findings}))
+}
+
+#[cfg(test)]
+#[path = "manufacture_fixtures_tests.rs"]
+mod tests;
