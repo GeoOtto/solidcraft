@@ -127,3 +127,22 @@ pub fn holds(loops: &[Vec<[f64; 2]>], a: [f64; 2], b: [f64; 2], slack: f64) -> b
     }
     odd || on
 }
+
+/// Whether the band of half-width `s` round the segment `a`-`b` lies in the region: the segment
+/// holds and no loop's line comes within `s` of it.
+pub fn holds_band(loops: &[Vec<[f64; 2]>], a: [f64; 2], b: [f64; 2], s: f64) -> bool {
+    if !holds(loops, a, b, 0.0) {
+        return false;
+    }
+    loops.iter().all(|lp| (0..lp.len()).all(|k| segment_gap(a, b, lp[k], lp[(k + 1) % lp.len()]) > s))
+}
+
+/// The least distance between two segments.
+fn segment_gap(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> f64 {
+    let (d1, d2, d3, d4) = (cross(a, b, c), cross(a, b, d), cross(c, d, a), cross(c, d, b));
+    let crosses = |u: f64, v: f64| (u > 0.0 && v < 0.0) || (u < 0.0 && v > 0.0);
+    if crosses(d1, d2) && crosses(d3, d4) {
+        return 0.0;
+    }
+    to_segment(a, c, d).min(to_segment(b, c, d)).min(to_segment(c, a, b)).min(to_segment(d, a, b))
+}

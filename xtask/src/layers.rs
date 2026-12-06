@@ -207,6 +207,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-sim", "cam-part"],
     // cam-surface reads bodies' records through kernel-api; its tests build them with the adapter (a dev-dependency)
     &["kernel", "cam-surface"],
+    // 3D strategies smooth their paths with the shared fitter, proving each fitted move with their own guard
+    &["cam-smooth", "cam-surface"],
     &["kernel", "feature-sheet-metal"],
     &["feature-holes", "feature-fabrication"],
     &["feature-sheet-metal", "feature-plastic"],

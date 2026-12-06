@@ -24,6 +24,7 @@ pub mod part;
 pub mod path;
 pub mod region;
 pub mod search;
+pub mod smooth;
 pub mod stack;
 pub mod trim;
 pub mod verify;

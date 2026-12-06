@@ -53,13 +53,40 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
         }
         Ok(p)
     };
-    let pa = tip(a[0], a[1], &mut out)?;
+    // A point the last check could not prove (a placement within its quarter-tolerance of a steep
+    // side, where the drop's half-tolerance lift does not move the tool's side off it) is lifted
+    // until it is proved, a quarter of the tolerance at first and doubling, up to 8 times the
+    // tolerance. Beside a vertical wall no lift helps: then it is dropped again with the tool
+    // widened by half the tolerance and lifted by half. Every piece is open upward, so the tool
+    // there, grown by a ball of that radius, lies inside the widened tool as dropped, and so does
+    // the tool anywhere straight above it (George, 2026-12-06: never stuck).
+    let room = half;
+    let wide = widened(stack, room);
+    let proved = |p: [f64; 3]| -> Result<[f64; 3], SurfaceError> {
+        let mut lift = 0.0;
+        while lift <= 8.0 * tolerance {
+            let q = [p[0], p[1], p[2] + lift];
+            if search::check_move(part, stack, q, q, half * 0.5, stop)? == MoveCheck::Clear {
+                return Ok(q);
+            }
+            lift = if lift == 0.0 { 0.25 * tolerance } else { 2.0 * lift };
+        }
+        let d = search::drop(part, &wide, p[0], p[1], 0.25 * tolerance, stop)?;
+        Ok([p[0], p[1], d.z.map_or(floor, |z| (z + room).max(floor)).max(p[2])])
+    };
+    let pa = proved(tip(a[0], a[1], &mut out)?)?;
     let pb = tip(b[0], b[1], &mut out)?;
     out.points.push(pa);
-    // Depth-first halving, keeping the order.
+    // Depth-first halving, keeping the order. `moved`: a point a bridge had to put higher, which
+    // the next stretch starts from instead.
     let mut work = vec![(pa, pb, 0u32)];
+    let mut moved: Option<([f64; 3], [f64; 3])> = None;
     while let Some((p, q, depth)) = work.pop() {
         stop.check()?;
+        let p = match moved {
+            Some((old, new)) if old == p => new,
+            _ => p,
+        };
         match search::check_move(part, stack, p, q, half * 0.5, stop)? {
             MoveCheck::Clear => out.points.push(q),
             // Halve, unless the stretch is already shorter than the tolerance across (a steep wall,
@@ -72,17 +99,23 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
             _ => {
                 // Bridge: the widened tool's drop at the middle is above every placement along it.
                 let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
-                let w = widened(stack, 0.5 * len);
+                let w = widened(stack, 0.5 * len + room);
                 let d = search::drop(part, &w, 0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), half, stop)?;
+                let landing = proved(q)?;
+                if landing != q {
+                    moved = Some((q, landing));
+                }
+                // Across at `top`, then straight to the landing, up or down: clear either way above it.
                 let top = d.z.map_or(floor, |z| z + half).max(p[2]).max(q[2]);
                 out.points.push([p[0], p[1], top]);
                 out.points.push([q[0], q[1], top]);
-                out.points.push(q);
+                out.points.push(landing);
                 if !d.settled {
                     out.unsettled.push([q[0], q[1], top]);
                 }
             }
         }
     }
+    out.points.dedup();
     Ok(out)
 }

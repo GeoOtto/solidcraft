@@ -43,6 +43,10 @@ pub struct Parallel {
     /// mm/min.
     pub feed: f64,
     pub plunge_feed: f64,
+    /// Smooth each pass with lines and arcs within this tolerance (mm), every fitted move proved
+    /// by [`crate::smooth::SurfaceGuard`]; `None` for no smoothing. The caller runs the strategy at
+    /// the operation's tolerance minus this, so the smoothed path keeps the operation's.
+    pub smoothing: Option<f64>,
 }
 
 /// The passes and what the strategy has to say about them.
@@ -124,7 +128,14 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
     let link_z = part.bounds().map_or(s.link_z, |b| (b.max[2] + stack.below_tip() + s.tolerance).max(s.link_z));
     let flutes = stack.only(Part::Flutes);
 
+    if let Some(t) = s.smoothing
+        && !(t.is_finite() && t > 0.0 && t <= solidcraft_cam_smooth::MAX_TOLERANCE)
+    {
+        return Err(SurfaceError::Parameter { name: "smoothing tolerance", value: t });
+    }
     let mut out = Planned::default();
+    // Where each pass's cutting moves start: smoothing never joins two passes, or a pass and its link.
+    let mut pass_starts = Vec::new();
     let mut last: Option<[f64; 3]> = None;
     let mut forward = true;
     for k in 0..=n {
@@ -147,7 +158,9 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
             let (a, b) = if towards_plus { ([x0, c], [x1, c]) } else { ([x1, c], [x0, c]) };
             let f = follow(part, stack, back(a), back(b), s.floor, s.tolerance, stop)?;
             let (Some(&first), Some(&end)) = (f.points.first(), f.points.last()) else { continue };
+            pass_starts.push(out.moves.len());
             link(part, stack, region, &mut out, last, first, link_z, s, stop)?;
+            pass_starts.push(out.moves.len());
             for &p in &f.points[1..] {
                 out.moves.push(mv(MoveKind::Linear, p, s.feed));
             }
@@ -164,6 +177,17 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
     }
     if let Some(end) = last {
         out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
+    }
+    if let Some(t) = s.smoothing {
+        let guard = crate::smooth::SurfaceGuard { part, stack, region: Some(region), tolerance: s.tolerance, stop };
+        let cancelled = || stop.check().is_err();
+        let smoothed = solidcraft_cam_smooth::smooth(&out.moves, None, t, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled).map_err(
+            |e| match e {
+                solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
+                solidcraft_cam_smooth::SmoothError::Tolerance(v) => SurfaceError::Parameter { name: "smoothing tolerance", value: v },
+            },
+        )?;
+        out.moves = smoothed.moves;
     }
     crate::verify::verify(part, stack, Some(region), &out.moves, None, s.tolerance, stop)?;
     stop.report(1.0);

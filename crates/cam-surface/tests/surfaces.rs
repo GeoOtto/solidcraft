@@ -221,7 +221,15 @@ fn a_followed_line_over_a_sphere_is_never_below_it_anywhere_along_its_moves() {
     }
     // Every point puts the ball within the tolerance of touching the sphere (its centre within
     // S + R + TOL of the sphere's centre), or sits on the floor clear of it.
-    for p in &f.points {
+    // Bridge corners (a point straight above or below its neighbour) stand higher by design.
+    let corner = |i: usize| {
+        let same = |j: usize| f.points.get(j).is_some_and(|q| q[0] == f.points[i][0] && q[1] == f.points[i][1]);
+        (i > 0 && same(i - 1)) || same(i + 1)
+    };
+    for (i, p) in f.points.iter().enumerate() {
+        if corner(i) {
+            continue;
+        }
         let centre = (p[0] * p[0] + p[1] * p[1] + (p[2] + 5.0).powi(2)).sqrt();
         assert!(p[2] <= -25.0 + TOL || centre <= s + 5.0 + TOL + 1e-9, "point {p:?} is more than the tolerance off the sphere");
     }
@@ -488,6 +496,7 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
             direction,
             feed: 1000.0,
             plunge_feed: 300.0,
+            smoothing: None,
         };
         let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
         assert!(plan.findings.is_empty(), "{:?}", plan.findings);
@@ -620,6 +629,7 @@ fn parallel_reports_progress_and_stops_at_the_next_pass_once_cancelled() {
         direction: CutDirection::Climb,
         feed: 1000.0,
         plunge_feed: 300.0,
+        smoothing: None,
     };
     // Uncancelled: fractions rise from 0 to 1.
     let seen = RefCell::new(Vec::new());
@@ -687,6 +697,7 @@ fn the_last_check_stops_a_move_into_an_avoided_face_or_outside_the_boundary() {
         direction: CutDirection::Both,
         feed: 1000.0,
         plunge_feed: 300.0,
+        smoothing: None,
     };
     let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
     assert!(!plan.moves.is_empty());
@@ -752,4 +763,154 @@ fn the_holder_treats_helper_faces_as_solid_in_drops_and_moves() {
     // Far off the slab, above it.
     let r = search::check_move(&part, &stack, [-40.0, 0.0, 22.0], [-20.0, 0.0, 22.0], 0.002, Stop::NEVER).unwrap();
     assert_eq!(r, MoveCheck::Clear);
+}
+
+/// Every point along `moves` (lines and arcs, every 0.002 mm), from the first move's end.
+fn densely(moves: &[solidcraft_cam_model::Move]) -> Vec<[f64; 3]> {
+    use solidcraft_cam_model::MoveKind;
+    let mut out = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    for m in moves {
+        if let Some(p) = at {
+            match m.kind {
+                MoveKind::Arc { center, normal, ccw } => {
+                    let arc = solidcraft_cam_smooth::Arc { to: m.to, center, normal, ccw };
+                    // Chords sagging 1e-9: their points are on the arc to within that.
+                    let mut a = p;
+                    for q in arc.points(p, 1e-9) {
+                        let n = (((q[0] - a[0]).powi(2) + (q[1] - a[1]).powi(2) + (q[2] - a[2]).powi(2)).sqrt() / 0.002).ceil().max(1.0) as usize;
+                        out.extend((0..=n).map(|i| lerp3(a, q, i as f64 / n as f64)));
+                        a = q;
+                    }
+                }
+                MoveKind::Linear => {
+                    let n =
+                        (((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2) + (m.to[2] - p[2]).powi(2)).sqrt() / 0.002).ceil().max(1.0) as usize;
+                    out.extend((0..=n).map(|i| lerp3(p, m.to, i as f64 / n as f64)));
+                }
+                _ => {}
+            }
+        }
+        at = Some(m.to);
+    }
+    out
+}
+
+fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+#[test]
+fn smoothed_parallel_passes_on_a_sphere_and_in_a_cavity_are_fewer_moves_and_never_below() {
+    use solidcraft_cam_model::{CutDirection, MoveKind};
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    // The operation's tolerance split as the plan says: half to the strategy, half to smoothing.
+    let set = |smoothing: Option<f64>, floor: f64| Parallel {
+        stepover: 6.0,
+        angle: 0.0,
+        floor,
+        tolerance: TOL / 2.0,
+        link_z: 5.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Climb,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing,
+    };
+    let s = 20.0;
+    let sphere = sphere_part(s);
+    let on_top = |x: f64, y: f64| {
+        let rho = x.hypot(y);
+        if rho < s + 5.0 { on_sphere(s, 5.0, 5.0, rho).max(0.0) } else { 0.0 }
+    };
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -30.0), Vec3::new(30.0, 30.0, 0.0)));
+    let bowl = ok(solidcraft_kernel::sphere(Vec3::ZERO, 15.0));
+    let cavity = Part3d::read(&[ok(solidcraft_kernel::boolean(&block, &bowl, BoolOp::Cut)).unwrap().record()], &Frame::IDENTITY).unwrap();
+    let in_cavity = |x: f64, y: f64| -(121.0 - x * x - y * y).max(0.0).sqrt() - 4.0;
+    // The sphere stands on a floor at 0, as the passes test has it.
+    let cases: [(&Part3d, Stack, f64, f64, &dyn Fn(f64, f64) -> f64); 2] =
+        [(&sphere, ball(10.0), 27.0, 0.0, &on_top), (&cavity, ball(8.0), 7.0, -100.0, &in_cavity)];
+    for (part, stack, half, floor, truth) in cases {
+        let square = vec![vec![[-half, -half], [half, -half], [half, half], [-half, half]]];
+        let plain = parallel::parallel(part, &stack, &square, &set(None, floor), Stop::NEVER).unwrap();
+        let smooth = parallel::parallel(part, &stack, &square, &set(Some(TOL / 2.0), floor), Stop::NEVER).unwrap();
+        let arcs = smooth.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
+        assert!(arcs > 0, "no arcs");
+        // Each pass's links and plunges stay as they were; the cutting moves are what shrink.
+        assert!(smooth.moves.len() * 4 < plain.moves.len() * 3, "{} moves smoothed, {} before", smooth.moves.len(), plain.moves.len());
+        for m in &smooth.moves {
+            if let MoveKind::Arc { normal, .. } = m.kind {
+                // Passes along X: their arcs stand in XZ.
+                assert_eq!(normal, [0.0, 1.0, 0.0]);
+            }
+        }
+        for p in densely(&smooth.moves) {
+            assert!(p[2] >= truth(p[0], p[1]) - 1e-9, "smoothed path below at {p:?}: {}", truth(p[0], p[1]));
+        }
+    }
+}
+
+#[test]
+fn the_last_check_takes_a_proved_arc_and_stops_one_that_cuts_in() {
+    use solidcraft_cam_model::{Move, MoveKind};
+    use solidcraft_cam_surface::verify::verify;
+    // Over a sphere of radius 20 with a 10 mm ball: the tip's true height is a circle of radius
+    // 25 about the centre, less 5. An XZ arc of radius 25.5 about the sphere's centre, 5 lower,
+    // is 0.5 above it; one of radius 24.5 is 0.5 into it.
+    let part = sphere_part(20.0);
+    let stack = ball(10.0);
+    let arc_move = |r: f64| {
+        let (a, b) = (0.4f64, -0.4f64);
+        let start = [r * a.sin(), 0.0, r * a.cos() - 5.0];
+        let to = [r * b.sin(), 0.0, r * b.cos() - 5.0];
+        // In XZ about +Y, (u, v) = (Z, X): from angle 0.4 to -0.4 is clockwise.
+        let m =
+            Move { kind: MoveKind::Arc { center: [0.0, 0.0, -5.0], normal: [0.0, 1.0, 0.0], ccw: false }, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        (start, m)
+    };
+    let (start, ok_arc) = arc_move(25.5);
+    assert!(verify(&part, &stack, None, &[ok_arc], Some(start), TOL, Stop::NEVER).is_ok());
+    let (start, bad_arc) = arc_move(24.5);
+    assert!(matches!(verify(&part, &stack, None, &[bad_arc], Some(start), TOL, Stop::NEVER), Err(SurfaceError::Unsafe { .. })));
+    // Outside a boundary that stops at x = 5: refused for that alone.
+    let (start, ok_arc) = arc_move(25.5);
+    let narrow = vec![vec![[-30.0, -1.0], [5.0, -1.0], [5.0, 1.0], [-30.0, 1.0]]];
+    assert!(matches!(verify(&part, &stack, Some(&narrow), &[ok_arc], Some(start), TOL, Stop::NEVER), Err(SurfaceError::Unsafe { .. })));
+}
+
+#[test]
+fn parallel_passes_beside_vertical_walls_down_to_the_floor_are_made_and_never_below() {
+    // A 20 mm block 10 high on a plate whose top is at 0: the passes run down the block's walls to
+    // the plate. Every point a pass stops beside a wall must still pass the last check, so the
+    // toolpath is made (George, 2026-12-06: never stuck), and it is never below the true height.
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 10.0)));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let part = Part3d::read(&[block.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let truth = |x: f64, y: f64| {
+        let (dx, dy) = ((x.abs() - 10.0).max(0.0), (y.abs() - 10.0).max(0.0));
+        let d = dx.hypot(dy);
+        if d < 3.0 { 10.0 + (9.0 - d * d).sqrt() - 3.0 } else { 0.0 }
+    };
+    let square = vec![vec![[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]]];
+    for (angle, smoothing) in [(0.0, None), (0.3, None), (0.0, Some(TOL / 2.0))] {
+        let set = Parallel {
+            stepover: 5.0,
+            angle,
+            floor: 0.0,
+            tolerance: TOL / 2.0,
+            link_z: 15.0,
+            plunge_from: 2.0,
+            direction: CutDirection::Climb,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            smoothing,
+        };
+        let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
+        for p in densely(&plan.moves) {
+            assert!(p[2] >= truth(p[0], p[1]) - 1e-9, "angle {angle}: below at {p:?}: {}", truth(p[0], p[1]));
+        }
+    }
 }
