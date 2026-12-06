@@ -185,7 +185,8 @@ fn a_setup_used_as_stock_is_kept() {
     assert!(s.execute("cam.setup.update", &json!({"setup": two, "stock": {"kind": "from_setup", "setup": two}})).is_err());
     run(&mut s, "cam.setup.delete", json!({"setup": two}));
     run(&mut s, "cam.setup.delete", json!({"setup": one}));
-    assert!(s.doc.manufacture.is_empty());
+    // The machine the setups ran on stays in the program.
+    assert!(s.doc.manufacture.setups.is_empty());
 }
 
 #[test]

@@ -90,7 +90,10 @@ pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<Strin
     }
     let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> = serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
     f.workholding = crate::manufacture_workholding::template_fields(doc, &uses);
-    f.machine = preview["machine"].as_str().map(str::to_string);
+    // A template with no machine keeps the one the form shows.
+    if let Some(m) = preview["machine"].as_str() {
+        f.machine = Some(m.to_string());
+    }
     Ok(answer["findings"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
 }
 
@@ -153,9 +156,6 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
         if f.template.pick != f.template.applied {
             apply(app, f);
         }
-    }
-    if let Some(m) = &f.machine {
-        ui_kit::value_row(ui, tr!("ui.cam.machine"), m);
     }
     for note in &f.template.notes {
         ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);

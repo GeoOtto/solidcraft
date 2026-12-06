@@ -222,9 +222,9 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
     let mut missing = Vec::new();
     let mut params = Map::new();
     let machine = match &t.machine {
-        Some(m) if s.doc.manufacture.machines.iter().any(|x| &x.id == m) => Some(m.clone()),
+        Some(m) if super::manufacture_machines::known(s, m) => Some(m.clone()),
         Some(m) => {
-            findings.push(format!("machine {m:?} is not in the program: the setup is made without a machine"));
+            findings.push(format!("machine {m:?} is not in the program or the shop's machines: the setup gets the default machine"));
             None
         }
         None => None,

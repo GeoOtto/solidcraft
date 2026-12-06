@@ -51,13 +51,13 @@ fn from_template_opens_the_setup_form_filled_in() {
     assert_eq!(f.template.list.iter().map(|(id, _, _)| id.as_str()).collect::<Vec<_>>(), ["umc-500-a", "vf-2ss-b"]);
     assert_eq!(f.template.pick, 1, "the first template is picked");
     assert_eq!(f.offset, "G55");
-    // The program has no UMC-500 yet: said, and the setup is made without a machine.
+    // Neither the program nor the shop has a "umc-500": said, and the form keeps its machine.
     assert!(f.template.notes.iter().any(|n| n.contains("umc-500")), "{:?}", f.template.notes);
     let p = setup_params(&h.app.session.doc, &f).unwrap();
     assert_eq!(p["stock_around"]["side"], 5.0, "{p}");
     assert_eq!(p["wcs"]["z_axis"], json!([0.0, -1.0, 0.0]), "{p}");
     assert_eq!(p["wcs"]["offset"], json!({"kind": "standard", "number": 55}), "{p}");
-    assert!(p.get("machine").is_none(), "{p}");
+    assert_eq!(p["machine"], "haas-umc-750", "{p}");
     // Nothing is made until Save.
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     h.app.run("cam.setup.create", p).unwrap();

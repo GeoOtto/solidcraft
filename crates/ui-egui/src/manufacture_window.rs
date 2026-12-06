@@ -35,8 +35,12 @@ pub struct SetupForm {
     pub workholding: crate::manufacture_workholding::WorkholdingFields,
     /// The setup's stock was sized around the part, so Update Stock can size it again.
     pub refit: bool,
-    /// The machine a new setup is made on (its template's, else the last setup's).
+    /// The machine a setup is made on (its template's, else the last setup's, else the program's or
+    /// the shop's first); `Some("")` for none. `None` until the Machine row has shown: the engine
+    /// then picks the same default.
     pub machine: Option<String>,
+    /// The Machine row's choices, `(id, name)`: the program's machines, then the shop's.
+    pub machines: Vec<(String, String)>,
     /// A new setup's Template row.
     pub template: crate::manufacture_templates::TemplateChoice,
 }
@@ -210,10 +214,66 @@ pub(crate) fn parse_offset(text: &str) -> Option<Value> {
     (54..=59).contains(&n).then(|| json!({"kind": "standard", "number": n}))
 }
 
-fn setup_line(s: &Value) -> String {
+/// A setup's row in the tree: its name, work offset, operations and the machine it runs on.
+fn setup_line(program: &Value, s: &Value) -> String {
     let ops = s["operations"].as_array().map_or(0, Vec::len);
     let offset = offset_text(&s["wcs"]["offset"]);
-    tr!("ui.cam.setup_line", name = text(&s["name"]), offset = &offset, count = &ops.to_string()).to_string()
+    let line = tr!("ui.cam.setup_line", name = text(&s["name"]), offset = &offset, count = &ops.to_string()).to_string();
+    match machine_name(program, &s["machine"]) {
+        Some(m) => format!("{line} · {m}"),
+        None => line,
+    }
+}
+
+/// The name of machine `id` in the program, else the id itself; `None` for no machine.
+fn machine_name(program: &Value, id: &Value) -> Option<String> {
+    let id = id.as_str().filter(|m| !m.is_empty())?;
+    let named = program["machines"].as_array().into_iter().flatten().find(|m| m["id"] == id).and_then(|m| m["name"].as_str());
+    Some(named.unwrap_or(id).to_string())
+}
+
+/// The Machine row's choices, read once; a new setup with no machine yet gets the first (the
+/// program's first machine, else the shop's), the one the engine would give it.
+fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
+    if !f.machines.is_empty() {
+        return;
+    }
+    if let Ok(answer) = app.session.execute("cam.machines.shop", &json!({})) {
+        f.machines = answer["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                let id = m["id"].as_str()?.to_string();
+                Some((id.clone(), m["name"].as_str().unwrap_or(&id).to_string()))
+            })
+            .collect();
+    }
+    if f.machine.is_none() {
+        f.machine = f.machines.first().map(|(id, _)| id.clone());
+    }
+}
+
+/// The Machine row: the program's machines, then the shop's (picking one of those adds it to the
+/// program on Save), then No machine. A new setup shows the machine it will get.
+fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
+    if f.machines.is_empty() {
+        return;
+    }
+    let mut names: Vec<String> = f.machines.iter().map(|(_, name)| name.clone()).collect();
+    // A machine the list lacks (a file from elsewhere) still shows.
+    let current = f.machine.clone().unwrap_or_default();
+    if !current.is_empty() && !f.machines.iter().any(|(id, _)| *id == current) {
+        f.machines.push((current.clone(), current.clone()));
+        names.push(current.clone());
+    }
+    names.push(tr!("ui.cam.machine_none").to_string());
+    let mut pick = f.machines.iter().position(|(id, _)| *id == current).unwrap_or(f.machines.len());
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.machine_tip"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam.machine"), "cam_setup_machine", &mut pick, &names);
+    });
+    f.machine = Some(f.machines.get(pick).map(|(id, _)| id.clone()).unwrap_or_default());
 }
 
 fn operation_line(program: &Value, op: &Value) -> String {
@@ -255,6 +315,7 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         // A plain New Setup on a machine that has templates starts from its first (George's card,
         // 2026-12-06): the machine is the last setup's.
         machine: program["setups"].as_array().and_then(|s| s.last()).and_then(|s| s["machine"].as_str()).map(str::to_string),
+        machines: Vec::new(),
         template: crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::MachineFirst),
     }
     .with_origin_on_the_part_after_earlier_setups()
@@ -285,7 +346,8 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
         workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
         refit: s["stock_rule"].is_object(),
-        machine: s["machine"].as_str().map(str::to_string),
+        machine: Some(s["machine"].as_str().unwrap_or_default().to_string()),
+        machines: Vec::new(),
         template: Default::default(),
     }
 }
@@ -299,9 +361,8 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if !f.name.trim().is_empty() {
         p.insert("name".into(), json!(f.name.trim()));
     }
-    if f.editing.is_none()
-        && let Some(m) = &f.machine
-    {
+    // "" is no machine; left out, a new setup gets the default one.
+    if let Some(m) = &f.machine {
         p.insert("machine".into(), json!(m));
     }
     if !f.op_number.trim().is_empty() || f.editing.is_some() {
@@ -593,7 +654,7 @@ fn program_view(
     for s in &setups {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let row = tree_row(ui, &id, &setup_line(s), picked, false, 0.0);
+        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0);
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
         }
@@ -674,11 +735,13 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         if f.editing.is_some() { tr!("cmd.cam.setup.update") } else { tr!("cmd.cam.setup.create") },
         ui_kit::Text::Heading("cam_setup_form"),
     );
+    load_machines(app, f);
     if f.editing.is_none() {
         crate::manufacture_templates::show(app, ui, f);
     }
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
+    machine_row(ui, f);
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
     crate::manufacture_stock::show(ui, &mut f.stock);

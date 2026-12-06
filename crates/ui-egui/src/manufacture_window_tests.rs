@@ -52,10 +52,17 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.frames(2);
     let w = h.app.manufacture.as_ref().expect("New Setup opens the window");
     let Some(Form::Setup(f)) = w.form.clone() else { panic!("on a new setup's form") };
+    // A new program's first setup shows the machine it runs on: the shop's first, then the rest.
+    assert_eq!(f.machine.as_deref(), Some("haas-umc-750"));
+    assert!(f.machines.len() >= 2 && f.machines[0].1 == "Haas UMC-750", "{:?}", f.machines);
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
+    assert_eq!(h.app.session.doc.manufacture.setups[0].machine.as_deref(), Some("haas-umc-750"));
+    // Its tree row names the machine.
+    let prog = program(&mut h.app);
+    assert!(setup_line(&prog, &prog["setups"][0]).ends_with(" · Haas UMC-750"), "{}", setup_line(&prog, &prog["setups"][0]));
     // A new setup's zero is on top of the stock at its front-left corner: the stock box runs
     // from 0 up in X and Y and down from 0 in Z.
     let setup = &h.app.session.doc.manufacture.setups[0];
