@@ -792,6 +792,7 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
                     },
                 ),
             ];
+            items.retain(|item| !crate::fork_options::hides(&item.id));
             items.extend(crate::plugin_workspaces::switcher_items(app));
             items
         }
