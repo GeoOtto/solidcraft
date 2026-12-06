@@ -10,10 +10,12 @@
 #![forbid(unsafe_code)]
 
 pub mod frame;
+pub mod mazak;
 pub mod table_table;
 pub mod umc;
 
 pub use frame::{Mat3, Pose, Vec3};
+pub use mazak::mazak_vc_ez_16x;
 pub use table_table::{
     DEFAULT_SINGULAR_TOLERANCE, KinematicsError, LimitViolation, RotarySolution, TableTable, TiltPreference, TiltedPlane, WorkOffset,
 };

@@ -952,3 +952,5 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     assert_eq!(ok.check(), Ok(()));
     assert_eq!(PostOptions::default().check(), Ok(()));
 }
+
+mod mazak;
