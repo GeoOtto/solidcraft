@@ -219,7 +219,8 @@ pub enum QuarterTurn {
 /// A station of another fixture in the setup's workholding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mount {
-    /// The other fixture's `FixtureUse.def.id`.
+    /// The other fixture's `FixtureUse.def.id`. A fixture's id is used once in a setup's
+    /// workholding (placing refuses it twice), so this names one fixture.
     pub fixture: String,
     /// Its station, from 1.
     pub station: u32,
