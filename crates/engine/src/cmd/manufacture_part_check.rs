@@ -95,7 +95,9 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Contour2d { passes, .. }
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }
-            | Strategy::Slot { passes, .. } => Some((passes, &[])),
+            | Strategy::Slot { passes, .. }
+            | Strategy::Bore { passes, .. }
+            | Strategy::Trace { passes, .. } => Some((passes, &[])),
             Strategy::Adaptive3d { passes, surfaces, .. }
             | Strategy::Parallel3d { passes, surfaces, .. }
             | Strategy::Scallop3d { passes, surfaces, .. }
