@@ -32,6 +32,7 @@ fn mill(diameter: f64) -> Tool {
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
@@ -201,7 +202,7 @@ fn round_a_boss_the_tool_goes_down_clear_of_the_stock_and_says_it_assumes_it_cut
             assert!((b.feed - FEEDS.plunge).abs() < 1e-9, "{b:?}");
         }
     }
-    assert!(matches!(findings.as_slice(), [f] if f.kind == FindingKind::Other));
+    assert!(matches!(findings.as_slice(), [f] if f.kind == FindingKind::EntryAssumesCleared));
 }
 
 #[test]
@@ -332,4 +333,25 @@ fn a_pilot_smaller_than_the_tool_never_puts_a_ring_past_the_wall() {
             }
         }
     }
+}
+
+#[test]
+fn boring_from_solid_with_a_tool_that_does_not_cut_at_the_centre_is_named() {
+    // From solid in a 30 mm hole the first ring (edge 7.5, orbit 2.5) helixes the whole end
+    // down: one NotCentreCutting Helix at the bottom of that ring. Over a 16 mm drilled hole
+    // the rings only widen it: nothing. Not known or centre cutting: nothing.
+    use solidcraft_cam_model::EntryKind;
+    let mut t = mill(10.0);
+    t.centre_cutting = Some(false);
+    let named = |h: BoreHole, t: &Tool| -> Vec<solidcraft_cam_model::Finding> {
+        run(&[h], &spec(true), &passes(), t).1.into_iter().filter(|f| matches!(f.kind, FindingKind::NotCentreCutting { .. })).collect()
+    };
+    let found = named(hole(30.0, None), &t);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, FindingKind::NotCentreCutting { entry: EntryKind::Helix });
+    assert!((found[0].at[0] - (AT.x + 2.5)).abs() < 1e-9 && (found[0].at[2] + 15.0).abs() < 1e-9, "{:?}", found[0]);
+    assert!(named(hole(30.0, Some(16.0)), &t).is_empty());
+    assert!(named(hole(30.0, None), &mill(10.0)).is_empty());
+    t.centre_cutting = Some(true);
+    assert!(named(hole(30.0, None), &t).is_empty());
 }

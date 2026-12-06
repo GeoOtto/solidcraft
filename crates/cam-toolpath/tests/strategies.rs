@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, EntryKind, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
+    Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -1652,4 +1652,64 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
         }
     }
     assert!(matches!(section_of(&Broken, 0.0, 1.0, 0.01), Err(ToolpathError::Remaining(_))));
+}
+
+#[test]
+fn a_tool_that_does_not_cut_at_the_centre_is_named_where_it_goes_down_into_metal() {
+    // A 100 x 50 pocket, top 0, bottom -10 by 5: two levels. Plunging, each level's entry goes
+    // straight down below the top: two Plunge findings, at -5 and -10. Going down to the top
+    // itself is in air, so a slot entered at the top and then ramped is named only for its ramps.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], ..Default::default() };
+    let mut no_centre = tool();
+    no_centre.centre_cutting = Some(false);
+    let plunged = passes(0.0, -10.0, 5.0, 4.0);
+    let found = |strategy: Strategy, t: &Tool, g: &Geometry| -> Vec<FindingKind> {
+        generate(&K, &setup(), &op(strategy), t, g)
+            .unwrap()
+            .findings
+            .into_iter()
+            .filter(|f| matches!(f.kind, FindingKind::NotCentreCutting { .. }))
+            .map(|f| f.kind)
+            .collect()
+    };
+    let pocket = |p: &Passes| Strategy::Pocket2d { faces: vec![], passes: p.clone() };
+    let tp = generate(&K, &setup(), &op(pocket(&plunged)), &no_centre, &geo).unwrap();
+    let lows: Vec<f64> = tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::NotCentreCutting { .. })).map(|f| f.at[2]).collect();
+    assert_eq!(lows, vec![-5.0, -10.0], "{:?}", tp.findings);
+    assert!(tp.findings.iter().all(|f| f.kind == FindingKind::NotCentreCutting { entry: EntryKind::Plunge }));
+    // Not known, or known to cut at the centre: nothing.
+    assert!(found(pocket(&plunged), &tool(), &geo).is_empty());
+    let mut centre = tool();
+    centre.centre_cutting = Some(true);
+    assert!(found(pocket(&plunged), &centre, &geo).is_empty());
+    // A ramped pocket ramps round its first ring: Ramp at each level.
+    let ramped = Passes { ramp_angle: Some(3f64.to_radians()), ..plunged.clone() };
+    let kinds = found(pocket(&ramped), &no_centre, &geo);
+    assert_eq!(kinds.len(), 2, "{kinds:?}");
+    assert!(kinds.iter().all(|k| *k == FindingKind::NotCentreCutting { entry: EntryKind::Ramp }), "{kinds:?}");
+    // A 2D adaptive enters on a helix with a ramp angle: Helix.
+    let kinds = found(
+        Strategy::Adaptive2d { faces: vec![], passes: ramped.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() },
+        &no_centre,
+        &geo,
+    );
+    // One helix a level; its fronts' links come back down onto metal already cut: not entries.
+    assert_eq!(kinds, vec![FindingKind::NotCentreCutting { entry: EntryKind::Helix }; 2]);
+    // A pocket round an island: its innermost rings are two pieces, one each side of the island,
+    // each entered at each level (4 entries); the moves between rings land on cut metal.
+    let island = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(v(50.0, 30.0), 10.0)])], ..Default::default() };
+    let tp = generate(&K, &setup(), &op(pocket(&plunged)), &no_centre, &island).unwrap();
+    let mut at: Vec<(f64, bool)> = tp.findings.iter().map(|f| (f.at[2], f.at[0] < 50.0)).collect();
+    at.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    assert_eq!(at, vec![(-10.0, false), (-10.0, true), (-5.0, false), (-5.0, true)], "{:?}", tp.findings);
+    // A slot along a 40 mm line, plunged: two plunges; ramped at 3°: ramps (zigzag along it).
+    let line = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 0.0), b: v(40.0, 0.0) }]], ..Default::default() };
+    let slot = |p: &Passes| Strategy::Slot { edges: vec![], passes: p.clone() };
+    assert_eq!(found(slot(&plunged), &no_centre, &line), vec![FindingKind::NotCentreCutting { entry: EntryKind::Plunge }; 2]);
+    let kinds = found(slot(&ramped), &no_centre, &line);
+    assert_eq!(kinds, vec![FindingKind::NotCentreCutting { entry: EntryKind::Ramp }; 2]);
+    // The toolpath is the same either way: findings never change the moves.
+    let a = generate(&K, &setup(), &op(slot(&ramped)), &no_centre, &line).unwrap();
+    let b = generate(&K, &setup(), &op(slot(&ramped)), &tool(), &line).unwrap();
+    assert_eq!(a.moves, b.moves);
 }

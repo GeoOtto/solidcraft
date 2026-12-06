@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3,
-    WorkOffset,
+    Compensation, Coolant, EntryKind, Finding, FindingKind, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath,
+    Vec3, WorkOffset,
 };
 
 pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
@@ -563,6 +563,17 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         }
         FindingKind::EditLeftUncut { length: run, .. } => {
             ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
+        }
+        FindingKind::NotCentreCutting { entry } => {
+            let how = match entry {
+                EntryKind::Plunge => "plunges",
+                EntryKind::Ramp => "ramps",
+                EntryKind::Helix => "helixes",
+            };
+            ("not_centre_cutting", format!("Tool does not cut at the centre but {how} into metal {place}"))
+        }
+        FindingKind::EntryAssumesCleared => {
+            ("entry_assumes_cleared", format!("Goes down beside the part {place}: check the metal there is already cut"))
         }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };

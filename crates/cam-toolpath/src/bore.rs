@@ -14,13 +14,14 @@
 //! turns made whole, so the pitch never grows), once round flat at the bottom, out on a lead
 //! arc. Inside, it goes in from the hole's centre and back to it, and up the centre; outside,
 //! from and back to a point beside the boss, which assumes the stock round the boss is already
-//! cut (a finding says so).
+//! cut (an `EntryAssumesCleared` finding says so). A tool that does not cut at the centre is
+//! named where it bores from solid.
 //!
 //! **Direction.** With M03, climb is counter-clockwise inside a hole and clockwise round a boss;
 //! conventional turns the other way.
 
 use cad_values::{Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Tool, ToolKind};
+use solidcraft_cam_model::{EntryKind, Finding, FindingKind, Move, Passes, Tool, ToolKind};
 use std::f64::consts::PI;
 
 use crate::build::Path;
@@ -240,7 +241,16 @@ pub fn bore(
         let outer = hole.start_diameter.map_or(wall, |s| (s / 2.0).max(wall));
         if !spec.internal {
             // The way down beside the boss is not checked against stock: it assumes it is cut.
-            findings.push(Finding { at: [hole.at.x + outer + r + LEAD_CLEARANCE, hole.at.y, top], kind: FindingKind::Other });
+            findings.push(Finding { at: [hole.at.x + outer + r + LEAD_CLEARANCE, hole.at.y, top], kind: FindingKind::EntryAssumesCleared });
+        }
+        // From solid, the first ring's helix takes the tool's whole end down into metal.
+        if spec.internal
+            && pilot.is_none()
+            && crate::centre::not_centre_cutting(tool)
+            && let Some(first) = edges.first()
+        {
+            findings
+                .push(Finding { at: [hole.at.x + first - r, hole.at.y, bottom], kind: FindingKind::NotCentreCutting { entry: EntryKind::Helix } });
         }
         path.section("bore", false);
         for edge in &edges {

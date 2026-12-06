@@ -1,6 +1,6 @@
 //! How a toolpath's findings are written and read.
 
-use solidcraft_cam_model::{Coolant, Finding, FindingKind, Toolpath};
+use solidcraft_cam_model::{Coolant, EntryKind, Finding, FindingKind, Toolpath};
 
 fn path(findings: Vec<Finding>) -> Toolpath {
     Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 1000.0, coolant: Coolant::Flood, work_plane: None, moves: vec![], findings }
@@ -21,8 +21,12 @@ fn findings_round_trip_with_their_kind_beside_the_point() {
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
+        Finding { at: [1.0, 1.0, -5.0], kind: FindingKind::NotCentreCutting { entry: EntryKind::Helix } },
+        Finding { at: [1.0, 1.0, 0.0], kind: FindingKind::EntryAssumesCleared },
     ]);
     let json = serde_json::to_string(&t).unwrap();
+    assert!(json.contains(r#"{"at":[1.0,1.0,-5.0],"kind":"not_centre_cutting","entry":"helix"}"#), "{json}");
+    assert!(json.contains(r#"{"at":[1.0,1.0,0.0],"kind":"entry_assumes_cleared"}"#), "{json}");
     assert!(json.contains(r#""at":[1.0,2.0,-3.0],"kind":"corner_engagement","angle":1.5"#), "{json}");
     assert!(json.contains(r#"{"at":[5.0,5.0,-3.0],"kind":"unreached"}"#), "{json}");
     assert_eq!(serde_json::from_str::<Toolpath>(&json).unwrap(), t);
