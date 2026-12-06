@@ -25,8 +25,8 @@ pub mod tool;
 pub mod toolpath;
 
 pub use fixture::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole,
-    QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening,
+    Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
 };
 pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
 pub use operation::{

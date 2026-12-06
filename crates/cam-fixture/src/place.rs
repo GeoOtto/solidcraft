@@ -61,6 +61,15 @@ pub struct PlacedFixture {
     pub grip: Option<f64>,
 }
 
+/// A parallel where it goes: a box in the WCS, as long as the stock along the jaws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedParallel {
+    /// The vise's id.
+    pub fixture: String,
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+}
+
 /// The workholding placed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
@@ -68,6 +77,8 @@ pub struct Placement {
     pub fixtures: Vec<PlacedFixture>,
     /// Every body to draw and check: each fixture's parts and the fitted jaw set's bodies.
     pub bodies: Vec<PlacedBody>,
+    /// Parallels under the stock, fixed-jaw one first, fixture by fixture.
+    pub parallels: Vec<PlacedParallel>,
     pub findings: Vec<SetupFinding>,
 }
 
@@ -87,6 +98,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
     let mut moving: Vec<Option<Rigid3>> = vec![None; workholding.len()];
     let mut info: Vec<(Option<f64>, Option<f64>)> = vec![(None, None); workholding.len()];
     let mut findings = Vec::new();
+    let mut parallels = Vec::new();
     for (i, u) in workholding.iter().enumerate() {
         if workholding[..i].iter().any(|o| o.def.id == u.def.id) {
             return bad(format!("fixture `{}` is in the workholding twice", u.def.id));
@@ -101,6 +113,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         placed[i] = Some(s.fixture);
         moving[i] = s.moving;
         info[i] = (s.opening, Some(s.grip));
+        parallels.extend(s.parallels.into_iter().map(|(min, max)| PlacedParallel { fixture: u.def.id.clone(), min, max }));
     }
 
     // 2. What they stand on, and what that stands on, until nothing more is placed.
@@ -166,7 +179,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         }
         fixtures.push(PlacedFixture { id: u.def.id.clone(), frame: frame_of(&f), opening: info[i].0, grip: info[i].1 });
     }
-    Ok(Placement { fixtures, bodies, findings })
+    Ok(Placement { fixtures, bodies, parallels, findings })
 }
 
 struct ByStock {
@@ -174,6 +187,7 @@ struct ByStock {
     moving: Option<Rigid3>,
     opening: Option<f64>,
     grip: f64,
+    parallels: Vec<StockBox>,
 }
 
 /// A fixture with a seat placed by the stock.
@@ -183,10 +197,18 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
     if !(seat.jaw_height.is_finite() && seat.jaw_height > 0.0) {
         return bad(format!("`{}`: the seat's jaw height must be a length above 0", def.id));
     }
-    let grip = match u.config.grip {
-        None => seat.jaw_height,
-        Some(g) if g.is_finite() && g > 0.0 && g <= seat.jaw_height => g,
-        Some(_) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", def.id, seat.jaw_height)),
+    let grip = match (u.config.grip, &u.config.parallels) {
+        (None, Some(p)) => {
+            crate::check_parallels(p, None).map_err(|e| PlaceError(format!("`{}`: {e}", def.id)))?;
+            if p.height >= seat.jaw_height {
+                return bad(format!("`{}`: the parallels must be lower than the jaws, {} mm", def.id, seat.jaw_height));
+            }
+            seat.jaw_height - p.height
+        }
+        (Some(_), Some(_)) => return bad(format!("`{}`: give the parallels or the grip, not both: the parallels' height sets the grip", def.id)),
+        (None, None) => seat.jaw_height,
+        (Some(g), None) if g.is_finite() && g > 0.0 && g <= seat.jaw_height => g,
+        (Some(_), None) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", def.id, seat.jaw_height)),
     };
     if let Some(min) = def.min_grip {
         if !(min.is_finite() && min >= 0.0) {
@@ -268,7 +290,23 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
             (Some(slide.then(&fixture)), Some(used))
         }
     };
-    Ok(ByStock { fixture, moving, opening, grip })
+    // Parallels: on the jaw floor, one against each jaw, as long as the stock along the jaws.
+    let mut parallels = Vec::new();
+    if let Some(p) = &u.config.parallels {
+        let gap = opening.unwrap_or(hi - lo);
+        if p.fixed_thickness + p.moving_thickness > gap {
+            return bad(format!(
+                "`{}`: the parallels ({} + {} mm thick) don't fit in the {gap} mm between the jaws",
+                def.id, p.fixed_thickness, p.moving_thickness
+            ));
+        }
+        let corner = |x: f64, s: f64, z: f64| x_t * x + s_dir * s + z_t * z;
+        for (s0, s1) in [(lo, lo + p.fixed_thickness), (lo + gap - p.moving_thickness, lo + gap)] {
+            let (a, c) = (corner(mx_lo, s0, oz), corner(mx_hi, s1, oz + p.height));
+            parallels.push(([a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)], [a.x.max(c.x), a.y.max(c.y), a.z.max(c.z)]));
+        }
+    }
+    Ok(ByStock { fixture, moving, opening, grip, parallels })
 }
 
 /// Checks a tenon against a dovetail fixture's rule, adding a finding for each mismatch. True when

@@ -563,7 +563,7 @@ mod tests {
             configs: vec![],
         };
         let plain =
-            || FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: Default::default(), on: None };
+            || FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: Default::default(), on: None, parallels: None };
         let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());

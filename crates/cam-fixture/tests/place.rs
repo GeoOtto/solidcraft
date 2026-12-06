@@ -2,8 +2,8 @@
 
 use solidcraft_cam_fixture::{PlaceError, Placement, place};
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole, QuarterTurn,
-    Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
+    QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
 };
 
 const EPS: f64 = 1e-9;
@@ -87,7 +87,7 @@ fn dovetail() -> FixtureDef {
 }
 
 fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip, turn, on: None }
+    FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip, turn, on: None, parallels: None }
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
@@ -290,4 +290,53 @@ fn hostile_values_never_panic() {
         let _ = place(&[uses(t, c)], &s, Some(([v; 3], [v; 3])));
         let _ = place(&[uses(vise(), config(QuarterTurn::R0, None))], &Stock::Cylinder { center: [v; 3], radius: v, z_min: v, z_max: -v }, None);
     }
+}
+
+fn with_parallels(turn: QuarterTurn, height: f64, fixed: f64, moving: f64) -> FixtureConfig {
+    FixtureConfig { parallels: Some(Parallels { height, fixed_thickness: fixed, moving_thickness: moving }), ..config(turn, None) }
+}
+
+#[test]
+fn parallels_set_the_grip_and_stand_against_each_jaw() {
+    let p = place(&[uses(vise(), with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0))], &stock(), None).unwrap();
+    // 20 mm parallels in 40 mm jaws: a 20 mm grip, so the vise sits as in the first test.
+    assert_eq!(p.fixtures[0].grip, Some(20.0));
+    assert_frame(&p.fixtures[0].frame, [40.0, 0.0, -100.0], X);
+    // On the jaw floor (z -50) up to the stock's bottom (-30), the stock's 80 mm along the jaws;
+    // the fixed one 3 mm from y 0, the moving one 5 mm back from the moving jaw at y 60.
+    assert_eq!(p.parallels.len(), 2);
+    assert!(p.parallels.iter().all(|b| b.fixture == "vise"));
+    assert!(near(p.parallels[0].min, [0.0, 0.0, -50.0]) && near(p.parallels[0].max, [80.0, 3.0, -30.0]), "{:?}", p.parallels);
+    assert!(near(p.parallels[1].min, [0.0, 55.0, -50.0]) && near(p.parallels[1].max, [80.0, 60.0, -30.0]), "{:?}", p.parallels);
+}
+
+#[test]
+fn parallels_turn_with_the_vise() {
+    let p = place(&[uses(vise(), with_parallels(QuarterTurn::R90, 20.0, 3.0, 5.0))], &stock(), None).unwrap();
+    // Turned 90°: the fixed jaw meets the stock's +X side, the moving jaw its -X side; the
+    // parallels run along Y, the stock's 60 mm.
+    assert!(near(p.parallels[0].min, [77.0, 0.0, -50.0]) && near(p.parallels[0].max, [80.0, 60.0, -30.0]), "{:?}", p.parallels);
+    assert!(near(p.parallels[1].min, [0.0, 0.0, -50.0]) && near(p.parallels[1].max, [5.0, 60.0, -30.0]), "{:?}", p.parallels);
+}
+
+#[test]
+fn parallels_that_cannot_be_are_refused() {
+    let mut both = with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0);
+    both.grip = Some(20.0);
+    for c in [
+        with_parallels(QuarterTurn::R0, 40.0, 3.0, 5.0),
+        with_parallels(QuarterTurn::R0, 0.0, 3.0, 5.0),
+        with_parallels(QuarterTurn::R0, 20.0, -3.0, 5.0),
+        with_parallels(QuarterTurn::R0, 20.0, 3.0, f64::NAN),
+        with_parallels(QuarterTurn::R0, 20.0, 31.0, 30.0),
+        both,
+    ] {
+        assert!(place(&[uses(vise(), c.clone())], &stock(), None).is_err(), "{c:?}");
+    }
+    // A saved configuration is checked the same way.
+    let mut v = vise();
+    v.configs = vec![FixtureConfig { name: "both".into(), grip: Some(10.0), ..with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0) }];
+    assert!(solidcraft_cam_fixture::check_fixture(&v).is_err());
+    v.configs[0].grip = None;
+    assert!(solidcraft_cam_fixture::check_fixture(&v).is_ok());
 }

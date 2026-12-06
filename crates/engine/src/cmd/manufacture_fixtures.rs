@@ -37,14 +37,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder: the fixture library folder → name, fixtures: [CAM-model fixture], problems: [{index, id?, message}], newer"),
+        .params("folder: the fixture library folder → name, fixtures: [CAM-model fixture], problems: [{index, id?, message}], newer, default_fixture"),
     CommandSpec::new("cam.fixtures.add", "Add Fixture", crate::checked!("cam.fixtures.add", add))
         .icon("import")
         .contract(&ADD)
         .output(output_schema_for::<FixtureAdded>)
         .noundo()
         .doc_only()
-        .params("folder: the fixture library folder; fixture: CAM-model fixture (its model file must be in the folder; its sha256 is worked out) → fixture: id, replaced, sha256"),
+        .params("folder: the fixture library folder; fixture: CAM-model fixture (its model file must be in the folder; its sha256 is worked out); make_default? → fixture: id, replaced, sha256"),
     CommandSpec::new("cam.fixtures.config.save", "Save Fixture Setup", crate::checked!("cam.fixtures.config.save", config_save))
         .contract(&CONFIG_SAVE)
         .output(output_schema_for::<FixtureConfigSaved>)
@@ -57,7 +57,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("setup: id; folder?: the fixture library folder (to check each model file); stock_box?: [[min], [max]] for a body stock → fixtures, bodies, findings"),
+        .params("setup: id; folder?: the fixture library folder (to check each model file); stock_box?: [[min], [max]] for a body stock → fixtures, bodies, parallels, findings"),
 ];
 
 fn library_path(cmd: &str, folder: &str) -> Result<PathBuf> {
@@ -124,7 +124,8 @@ fn library(_s: &mut Session, p: &Value) -> Result<Value> {
     let read = read_library(CMD, &r.folder, false)?;
     let fixtures = read.library.fixtures.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
     let problems = read.problems.iter().map(|p| json!({"index": p.index, "id": p.id, "message": p.message})).collect::<Vec<_>>();
-    Ok(json!({"name": read.library.name, "fixtures": fixtures, "problems": problems, "newer": read.newer.is_some()}))
+    let default = read.library.default_fixture.as_ref().filter(|d| read.library.fixtures.iter().any(|f| &f.id == *d));
+    Ok(json!({"name": read.library.name, "fixtures": fixtures, "problems": problems, "newer": read.newer.is_some(), "default_fixture": default}))
 }
 
 fn add(_s: &mut Session, p: &Value) -> Result<Value> {
@@ -148,6 +149,9 @@ fn add(_s: &mut Session, p: &Value) -> Result<Value> {
             false
         }
     };
+    if r.make_default {
+        library.default_fixture = Some(def.id.clone());
+    }
     write_library(CMD, &r.folder, &read, &library)?;
     Ok(json!({"fixture": def.id, "replaced": replaced, "sha256": def.model.sha256}))
 }
@@ -208,8 +212,9 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     let fixtures =
         placed.fixtures.iter().map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip})).collect::<Vec<_>>();
     let bodies = placed.bodies.iter().map(|b| json!({"fixture": b.fixture, "body": b.body, "frame": frame_json(&b.frame)})).collect::<Vec<_>>();
+    let parallels = placed.parallels.iter().map(|b| json!({"fixture": b.fixture, "min": b.min, "max": b.max})).collect::<Vec<_>>();
     let findings = findings.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
-    Ok(json!({"fixtures": fixtures, "bodies": bodies, "findings": findings}))
+    Ok(json!({"fixtures": fixtures, "bodies": bodies, "parallels": parallels, "findings": findings}))
 }
 
 #[cfg(test)]

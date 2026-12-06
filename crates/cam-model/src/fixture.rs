@@ -40,6 +40,9 @@ impl Frame {
 pub struct FixtureLibrary {
     pub name: String,
     pub fixtures: Vec<FixtureDef>,
+    /// The fixture a new setup starts with, by id (the shop's: a 6" Kurt vise); `None` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fixture: Option<String>,
 }
 
 /// One fixture. Everything in it is in the fixture's own frame, the frame of its model file.
@@ -193,6 +196,21 @@ pub struct FixtureConfig {
     /// What it stands on: a station of another fixture in the same setup, else the table.
     #[serde(default)]
     pub on: Option<Mount>,
+    /// Parallels under the stock, asked each time (a shop keeps all sorts). With them the grip is
+    /// the jaw height less their height, so `grip` is left `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallels: Option<Parallels>,
+}
+
+/// A pair of parallels in a vise: one against each jaw, standing on the jaw floor, the stock on
+/// both. One height; each its own thickness (across the jaws), since a pair can differ. mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parallels {
+    pub height: f64,
+    /// The one against the fixed jaw.
+    pub fixed_thickness: f64,
+    /// The one against the moving jaw.
+    pub moving_thickness: f64,
 }
 
 /// The jaw opening.
