@@ -338,7 +338,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _ } => {
             non_negative_length("optimal_load", *optimal_load)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
@@ -965,6 +965,7 @@ mod tests {
             tolerance: 0.1016,
             boundary: Boundary3d::Stock,
             surfaces: vec![],
+            rest: true,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
         let grouped = |surfaces: Vec<SurfaceGroup>| Strategy::Pencil3d {

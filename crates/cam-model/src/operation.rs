@@ -137,6 +137,11 @@ pub enum Strategy {
     ///
     /// 3D adaptive roughing: level by level from `passes.top` down to `passes.bottom` every
     /// `passes.stepdown`, each level cleared like `Adaptive2d` at `passes.stepover` radial width.
+    /// `rest`: cut only where the operations before this one left material (the simulation's
+    /// conservative stock, which never shows less than is there); off clears everything inside
+    /// the boundary. Saved files read off; a new operation starts with it on (the shop's
+    /// roughing is rest roughing on almost every job). First in its setup, it reads the setup's
+    /// stock, which is ordinary roughing.
     Adaptive3d {
         faces: Vec<String>,
         passes: Passes,
@@ -147,6 +152,8 @@ pub enum Strategy {
         boundary: Boundary3d,
         #[serde(default)]
         surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        rest: bool,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.
