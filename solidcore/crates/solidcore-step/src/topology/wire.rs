@@ -56,7 +56,10 @@ pub fn is_curve_set(name: &str) -> bool {
 }
 
 fn spline_name(name: &str) -> bool {
-    matches!(name, "B_SPLINE_CURVE_WITH_KNOTS" | "B_SPLINE_CURVE" | "BEZIER_CURVE" | "UNIFORM_CURVE" | "QUASI_UNIFORM_CURVE" | "RATIONAL_B_SPLINE_CURVE")
+    matches!(
+        name,
+        "B_SPLINE_CURVE_WITH_KNOTS" | "B_SPLINE_CURVE" | "BEZIER_CURVE" | "UNIFORM_CURVE" | "QUASI_UNIFORM_CURVE" | "RATIONAL_B_SPLINE_CURVE"
+    )
 }
 
 /// Whether `e` is a curve with an extent of its own: one a representation may list as an item
@@ -122,7 +125,8 @@ fn read_into(ex: &Exchange, reader: &mut Reader<'_>, id: u64, chain: u64, chain_
     let e = entity(ex, id)?;
     let own = name_of(e);
     let name = if own.is_empty() { chain_name } else { own };
-    let composite = if e.is_complex() { e.record("COMPOSITE_CURVE") } else { (e.name() == "COMPOSITE_CURVE").then(|| e.params().get(1..).unwrap_or(&[])) };
+    let composite =
+        if e.is_complex() { e.record("COMPOSITE_CURVE") } else { (e.name() == "COMPOSITE_CURVE").then(|| e.params().get(1..).unwrap_or(&[])) };
     if let Some(p) = composite {
         // The record's own parameters: its segments first (a simple instance's name is skipped above).
         let segments = refs(p.first(), "composite curve segments")?;
@@ -168,7 +172,10 @@ fn trim_point(basis: &Curve, trims: &[Trim]) -> R<P3> {
         Trim::Parameter(t) => Some(*t),
         Trim::Point(_) => None,
     });
-    point.or_else(|| basis.point(parameter?)).filter(|p| p.iter().all(|x| x.is_finite())).ok_or_else(|| "a trim with no point on its curve".to_string())
+    point
+        .or_else(|| basis.point(parameter?))
+        .filter(|p| p.iter().all(|x| x.is_finite()))
+        .ok_or_else(|| "a trim with no point on its curve".to_string())
 }
 
 /// The curve below its wrappers (a surface curve's 3D curve, a replica moved), and the trims

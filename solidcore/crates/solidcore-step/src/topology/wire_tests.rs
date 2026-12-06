@@ -74,9 +74,8 @@ fn a_circle_trimmed_by_parameters_is_that_arc_either_way_round() {
 
 #[test]
 fn a_bare_circle_is_its_whole_turn_and_a_bare_line_is_refused_alone() {
-    let data = format!(
-        "{CIRCLE}#6=CARTESIAN_POINT('',(0.,0.,0.));\n#7=VECTOR('',#3,1.);\n#8=LINE('axis',#6,#7);\n#9=GEOMETRIC_CURVE_SET('',(#8,#5,#6));\n"
-    );
+    let data =
+        format!("{CIRCLE}#6=CARTESIAN_POINT('',(0.,0.,0.));\n#7=VECTOR('',#3,1.);\n#8=LINE('axis',#6,#7);\n#9=GEOMETRIC_CURVE_SET('',(#8,#5,#6));\n");
     let (wires, failures) = read(&data, 9);
     let [w] = wires.as_slice() else { panic!("{wires:?}") };
     assert_eq!(w.name, "ring");
@@ -132,7 +131,9 @@ fn a_composite_curve_is_one_chain_run_as_its_segments_say() {
 #[test]
 fn a_composite_curve_is_read_whole_or_not_at_all() {
     // Its second segment is a line with no trim.
-    let data = format!("{ELL}#12=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#10);\n#13=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#9);\n#14=COMPOSITE_CURVE('',(#12,#13),.F.);\n#15=GEOMETRIC_CURVE_SET('',(#14,#11));\n");
+    let data = format!(
+        "{ELL}#12=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#10);\n#13=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#9);\n#14=COMPOSITE_CURVE('',(#12,#13),.F.);\n#15=GEOMETRIC_CURVE_SET('',(#14,#11));\n"
+    );
     let (wires, failures) = read(&data, 15);
     assert_eq!(wires.iter().map(|w| w.item).collect::<Vec<_>>(), [11]);
     assert_eq!(failures.iter().map(|f| f.item).collect::<Vec<_>>(), [14]);
@@ -163,7 +164,10 @@ fn hostile_curves_are_failures() {
 
 #[test]
 fn only_curves_with_an_extent_are_wires_as_items() {
-    let ex = parse(&format!("{ELL}{}", "#20=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#2),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n#21=POLYLINE('',(#1,#2));\n"));
+    let ex = parse(&format!(
+        "{ELL}{}",
+        "#20=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#2),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n#21=POLYLINE('',(#1,#2));\n"
+    ));
     let is = |id: u64| is_bounded_curve(ex.get(id).unwrap());
     assert!(is(10) && is(20) && is(21));
     assert!(!is(8) && !is(1));
