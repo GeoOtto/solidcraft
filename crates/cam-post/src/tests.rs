@@ -703,6 +703,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         compensation,
         kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
         suppressed: false,
+        edits: Vec::new(),
     }
 }
 
