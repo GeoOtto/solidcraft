@@ -66,8 +66,10 @@ pub struct SimEvent {
     /// move that showed it, the flutes and shank shrunk by that run's erosion (see
     /// [`crate::Cutter::shrunk`]) were clear of the stock. That copy keeps a skin up to the erosion
     /// thick along every cut, which the full tool back in its own sweep touches; so this says
-    /// the overlap is no deeper than about the erosion (plus a cell) into real material. It is NOT
-    /// proof of clearance. The holder is never shrunk: it is wider than the cut, so it never sits
+    /// the overlap is no deeper into real material than the erosion plus half the
+    /// [`SimOptions::collision_step`] (the check runs at sampled poses), plus the dexel cell's
+    /// error. Run with a collision step no larger than the cell for "the erosion plus a cell". It
+    /// is NOT proof of clearance. The holder is never shrunk: it is wider than the cut, so it never sits
     /// in the skin of a sweep the tool made itself, and a holder event is never within it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub within_erosion: bool,
