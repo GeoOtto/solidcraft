@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock,
-    Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
+    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -1492,4 +1492,29 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
         // links and ramps the whole cycle 2% and 9% (the plan's budget is 15%).
         assert!(slow_time < 1.25 * full_time, "{slow_time} min vs {full_time} min at the cutting feed");
     }
+}
+
+#[test]
+fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
+    // George (2026-12-06): "choose either". SlowFeed (the default) is the sharp fronts with the
+    // feed slowed over the heavy spots; EvenBite is the rounded fronts. Each matches adaptive_with
+    // in that style, and each names its spots as findings.
+    let floor = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let geo = Geometry { regions: floor.clone(), holes: vec![], ..Default::default() };
+    let mut p = passes(0.0, -3.0, 3.0, 1.0);
+    p.ramp_angle = Some(3f64.to_radians());
+    let run = |heavy_bite: HeavyBite| {
+        let s = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let (slow, even) = (run(HeavyBite::SlowFeed), run(HeavyBite::EvenBite));
+    assert_eq!(HeavyBite::default(), HeavyBite::SlowFeed);
+    let cutter = Cutter { radius: tool().diameter / 2.0 };
+    for (tp, style) in [(&slow, adaptive::FrontStyle::Sharp), (&even, adaptive::FrontStyle::Rounded)] {
+        let (moves, _) = adaptive::adaptive_with(&K, &floor, cutter, &p, 1.0, &feeds(), style, Stop::NEVER).unwrap();
+        let cuts = |ms: &[Move]| ms.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count();
+        assert_eq!(cuts(&tp.moves), cuts(&moves), "{style:?}");
+    }
+    assert!(slow.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.feed < feeds().cutting - 1e-9));
+    assert!(slow.moves.len() != even.moves.len());
 }
