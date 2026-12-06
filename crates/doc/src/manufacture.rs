@@ -132,6 +132,45 @@ pub fn check_material(material: Option<&str>, material_text: Option<&str>) -> Re
     Ok(())
 }
 
+/// Checks a setup's material fields ([`check_material`]); every command that changes a setup
+/// runs it, and a loaded design is cleaned with [`drop_bad_names`].
+pub fn check_setup_material(setup: &Setup) -> Result<(), Refusal> {
+    check_material(setup.material.as_deref(), setup.material_text.as_deref())
+}
+
+/// The file a machine's tool library is read from, inside the shared tool library folder:
+/// `<name>.json`, after [`check_tool_library`]. Whatever opens a machine's library builds the
+/// path only through this, so a name that skipped the machine check still can't leave the folder.
+pub fn library_file_name(name: &str) -> Result<String, Refusal> {
+    check_tool_library(Some(name))?;
+    Ok(format!("{name}.json"))
+}
+
+/// Clears the setup materials and machine tool library names a loaded design holds that fail
+/// [`check_setup_material`] or [`check_tool_library`], so a hostile file opens with those fields
+/// unset instead of failing to open (the design's real work is kept). Returns what was cleared,
+/// one line each.
+pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
+    let mut dropped = Vec::new();
+    for setup in &mut m.setups {
+        if check_material(setup.material.as_deref(), None).is_err() {
+            setup.material = None;
+            dropped.push(format!("setup {:?}: material cleared", setup.name));
+        }
+        if check_material(None, setup.material_text.as_deref()).is_err() {
+            setup.material_text = None;
+            dropped.push(format!("setup {:?}: material text cleared", setup.name));
+        }
+    }
+    for machine in &mut m.machines {
+        if check_tool_library(machine.tool_library.as_deref()).is_err() {
+            machine.tool_library = None;
+            dropped.push(format!("machine {:?}: tool library name cleared", machine.name));
+        }
+    }
+    dropped
+}
+
 /// Checks a machine's tool library name: a plain file name in the shared tool library folder,
 /// never a path (no slashes, no `..`, no drive letter).
 pub fn check_tool_library(name: Option<&str>) -> Result<(), Refusal> {
@@ -792,5 +831,38 @@ mod tests {
         for bad in ["", " 500", "a/b", "a\\b", "K:x", "..", ".", "a\nb"] {
             assert!(check_tool_library(Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_library_file_name_never_leaves_the_folder() {
+        assert_eq!(library_file_name("_VF2ss"), Ok("_VF2ss.json".to_string()));
+        for bad in ["../x", "..", "a/b", "C:\\x", ""] {
+            assert!(library_file_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_loaded_design_drops_bad_material_and_library_names_and_keeps_the_rest() {
+        let json = serde_json::json!({
+            "tools": [],
+            "machines": [{"id": "m1", "name": "VF-2SS", "post": "haas-ngc", "head_axes": [], "table_axes": [],
+                          "max_spindle_rpm": 12000.0, "max_feed": 16510.0, "rapid_feed": 25400.0, "tool_change_position": null,
+                          "tcpc": false, "dynamic_work_offset": false, "models": [], "tool_library": "../x"}],
+            "setups": [{"id": "s1", "name": "OP1", "op_number": 1, "machine": "m1",
+                        "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+                        "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                        "fixture_bodies": [], "part_bodies": [], "operations": [],
+                        "material": " ", "material_text": "6061-T6"}]
+        });
+        let mut m: Manufacture = match serde_json::from_value(json) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        assert_eq!(m.setups[0].material, None);
+        assert_eq!(m.setups[0].material_text.as_deref(), Some("6061-T6"));
+        assert_eq!(m.machines[0].tool_library, None);
+        assert!(drop_bad_names(&mut m).is_empty());
     }
 }

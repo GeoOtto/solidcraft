@@ -262,9 +262,10 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         workholding: Vec::new(),
         part_bodies,
         operations: Vec::new(),
-        material: None,
-        material_text: None,
+        material: r.material,
+        material_text: r.material_text,
     };
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }
@@ -293,6 +294,13 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
             setup.machine = Some(m.clone());
         }
     }
+    if let Some(m) = r.material {
+        setup.material = (!m.is_empty()).then_some(m);
+    }
+    if let Some(t) = r.material_text {
+        setup.material_text = (!t.is_empty()).then_some(t);
+    }
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     setup.wcs = wcs_from(CMD, r.wcs.as_ref(), setup.wcs)?;
     let known = body_names(s)?;
     if let Some(b) = r.part_bodies {

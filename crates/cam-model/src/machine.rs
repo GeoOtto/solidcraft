@@ -82,6 +82,8 @@ struct MachineWire {
     pivot_measured: bool,
     #[serde(default)]
     proshop_resources: Vec<String>,
+    #[serde(default)]
+    tool_library: Option<String>,
 }
 
 impl From<MachineWire> for Machine {
@@ -103,6 +105,7 @@ impl From<MachineWire> for Machine {
             spindle_gauge: w.spindle_gauge,
             pivot_measured: w.pivot_measured,
             proshop_resources: w.proshop_resources,
+            tool_library: w.tool_library,
         };
         let axes: Vec<(char, Option<String>)> = m.head_axes.iter().chain(&m.table_axes).map(|a| (a.address, a.model.clone())).collect();
         for b in &mut m.models {
