@@ -222,7 +222,8 @@ fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth: usize) -> 
         Stock::Cylinder { center, radius, z_min, z_max } => Ok(round(center, *radius, *z_min, *z_max)),
         Stock::Tube { center, outer_radius, z_min, z_max, .. } => Ok(round(center, *outer_radius, *z_min, *z_max)),
         Stock::Body { body } => part_bounds(cmd, s, wcs, std::slice::from_ref(body)),
-        Stock::FromSetup { setup } => {
+        // Saw cuts only take stock away, so the earlier setup's box still holds what is left.
+        Stock::FromSetup { setup, .. } => {
             if depth >= mfg::MAX_SETUPS {
                 return Err(bad(cmd, "the setups' stocks come from each other in a loop"));
             }
