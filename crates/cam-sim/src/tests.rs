@@ -938,6 +938,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: Vec::new(),
+        findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
     }
@@ -1442,4 +1443,60 @@ fn a_rapid_back_through_its_own_cut_touches_only_the_conservative_skin() {
     let r = back_along(StockModel::Centre, 9.0);
     assert!(!r.events.is_empty() && r.events.iter().all(|e| !e.within_erosion));
     assert!(!serde_json::to_string(&r).unwrap().contains("within_erosion"));
+}
+
+#[test]
+fn a_simulation_is_the_same_on_one_core_and_on_many() {
+    use solidcraft_cam_par::with_threads;
+    // Wavy passes with a ball over a block of 120 rows (so thirty strips), a pass leaning 20° that
+    // is cut pose by pose, a rapid through the stock and a pass deep enough to bury the shank.
+    let mut moves = vec![rapid([0.0, 0.0, 40.0])];
+    for k in 0..=12 {
+        let y = 2.5 * k as f64;
+        let xs: Vec<f64> = (0..=20).map(|i| if k % 2 == 0 { 3.0 * i as f64 } else { 60.0 - 3.0 * i as f64 }).collect();
+        moves.push(rapid([xs[0], y, 40.0]));
+        moves.extend(xs.iter().map(|&x| line([x, y, 20.0 + 3.0 * (0.2 * x).sin() * (0.3 * y).cos()])));
+        moves.push(rapid([xs[20], y, 40.0]));
+    }
+    let lean = [0.0, 20f64.to_radians().sin(), 20f64.to_radians().cos()];
+    moves.push(Move { kind: MoveKind::Rapid, to: [5.0, 10.0, 40.0], axis: lean, feed: 0.0 });
+    moves.push(Move { kind: MoveKind::Linear, to: [5.0, 10.0, 22.0], axis: lean, feed: 500.0 });
+    moves.push(Move { kind: MoveKind::Linear, to: [55.0, 14.0, 22.0], axis: lean, feed: 500.0 });
+    moves.push(rapid([55.0, 14.0, 40.0]));
+    moves.push(rapid([30.0, 15.0, 10.0]));
+    moves.push(line([45.0, 15.0, -8.0]));
+    let t = path(moves);
+    let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
+    for (erode, max_events) in [(0.0, 1000), (0.2, 1000), (0.2, 2)] {
+        let run = |cores: usize| {
+            let mut s = DexelStock::boxed([0.0, 0.0, 0.0], [60.0, 30.0, 30.0], 0.25).unwrap();
+            let options = SimOptions { max_events, ..SimOptions::default() };
+            let r = with_threads(cores, || crate::sim::simulate_eroded(&t, &ball, &mut s, &options, erode)).unwrap();
+            (s, r)
+        };
+        let (stock, report) = run(1);
+        assert!(report.removed_volume > 1000.0 && !report.events.is_empty(), "{report:?}");
+        assert_eq!(report.truncated, max_events == 2);
+        for cores in [2, 3, 7] {
+            let (s, r) = run(cores);
+            assert!(s == stock, "{cores} cores, erosion {erode}: another stock");
+            assert_eq!(r, report, "{cores} cores, erosion {erode}");
+        }
+    }
+}
+
+#[test]
+fn a_move_that_cannot_be_sampled_ends_the_simulation_with_the_moves_before_it_cut() {
+    // At a step of 5e-6 mm the 1 mm move is 200 000 poses and is cut; the 120 mm move after it
+    // would be 24 million, past MAX_POSES, and ends the run.
+    let t = path(vec![rapid([4.0, 20.0, 15.0]), line([5.0, 20.0, 15.0]), line([125.0, 20.0, 15.0])]);
+    let options = SimOptions { collision_step: 5.0e-6, ..SimOptions::default() };
+    let mut s = block();
+    let before = s.volume();
+    let r = simulate(&t, &flat(10.0), &mut s, &options);
+    assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
+    assert!(before - s.volume() > 100.0, "the first move was not cut");
+    // Under the first move the floor is at 15; where only the second would have gone, untouched.
+    assert_eq!(s.column(9, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(100, 40), &[(0.0, 20.0)]);
 }
