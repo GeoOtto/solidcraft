@@ -89,6 +89,15 @@ setup sheet shows), `overall_length`, `holder`,
 `min_z`, `max_z`, `cutting_distance`, `rapid_distance`, `feed_time`, `rapid_time`, `generated`
 (false: no toolpath yet, numbers are zero).
 
+`finding_count` and `findings`: every problem spot the strategy reported about its toolpath (a
+toolpath is always made, and its problem spots must reach the person). Each finding is `kind`
+(`corner_engagement`, `engagement_over_limit`, `no_entry`, `unreached`, `too_narrow`, or `other`
+for a kind this build does not know), `at` (`[x, y, z]` in the setup's WCS, mm, or null when not
+known) and `text`, ready to print in the display units, such as
+`Heavier bite in corner at X12.700 Y3.175 Z-6.350 (94°)`,
+`Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)` or
+`Warning at X0.000 Y4.000 Z13.000`. Print every one under its operation; never drop one.
+
 ## How the numbers are worked out
 
 - Lines by length, arcs and helices by their true length (`hypot(r × sweep, rise)`), never by

@@ -138,11 +138,14 @@ pub fn check_wcs(wcs: &mut Wcs) -> Result<(), Refusal> {
 /// the design's bodies and setups.
 pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
     match stock {
-        Stock::Box { min, max } => {
+        Stock::Box { min, max, tenon } => {
             point("stock.min", min)?;
             point("stock.max", max)?;
             if (0..3).any(|i| max[i] - min[i] <= 1e-9) {
                 return Err("`stock.max` must be above `stock.min` on every axis".into());
+            }
+            if let Some(t) = tenon {
+                check_tenon(t, min, max)?;
             }
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
@@ -157,6 +160,32 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
         Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
         Stock::FromSetup { setup } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
         Stock::Body { .. } | Stock::FromSetup { .. } => {}
+    }
+    Ok(())
+}
+
+/// A dovetail tenon on box stock: its sizes, and room for it in the box. The tenon is the box's
+/// bottom `height`, `width` wide at its top and widening down at `angle`; its foot must fit across
+/// the box, so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
+fn check_tenon(t: &solidcraft_cam_model::Tenon, min: &[f64; 3], max: &[f64; 3]) -> Result<(), Refusal> {
+    length("stock.tenon.width", t.width)?;
+    length("stock.tenon.height", t.height)?;
+    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
+        return Err("`stock.tenon.angle` must be from 0 up to a right angle (radians)".into());
+    }
+    if t.width <= 1e-9 {
+        return Err("`stock.tenon.width` must be above 0".into());
+    }
+    if t.height <= 1e-9 || t.height > max[2] - min[2] {
+        return Err("`stock.tenon.height` must be above 0 and at most the stock's height".into());
+    }
+    let across = match t.along {
+        solidcraft_cam_model::StockAxis::X => max[1] - min[1],
+        solidcraft_cam_model::StockAxis::Y => max[0] - min[0],
+    };
+    let foot = t.width + 2.0 * t.height * t.angle.tan();
+    if !(foot.is_finite() && foot <= across) {
+        return Err("the dovetail tenon is wider at its foot than the stock across it".into());
     }
     Ok(())
 }
@@ -181,7 +210,41 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
     {
         return Err("`passes.ramp_angle` must be above 0 and at most a right angle (radians)".into());
     }
+    if let Some(d) = p.helix_diameter {
+        non_negative_length("passes.helix_diameter", d)?;
+        if d <= 0.0 {
+            return Err("`passes.helix_diameter` must be above 0".into());
+        }
+    }
     non_negative_length("passes.lead_radius", p.lead_radius)
+}
+
+/// The passes an operation cuts with, when its strategy has them.
+fn passes_of(kind: &OperationKind) -> Option<&Passes> {
+    let strategy = match kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::MultiAxis(solidcraft_cam_model::MultiAxisStrategy::Swarf { passes, .. }) => return Some(passes),
+        OperationKind::MultiAxis(_) => return None,
+    };
+    match strategy {
+        Strategy::Face { passes }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. }
+        | Strategy::Adaptive3d { passes, .. } => Some(passes),
+        _ => None,
+    }
+}
+
+/// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
+pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
+    if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
+        && d <= tool.diameter
+    {
+        return Err(format!("`passes.helix_diameter` must be wider than tool {}'s {} mm diameter", tool.id, tool.diameter));
+    }
+    Ok(())
 }
 
 fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
@@ -347,6 +410,15 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     if let Some(p) = t.thread_pitch {
         non_negative_length("thread_pitch", p).map_err(|e| format!("tool {id}: {e}"))?;
     }
+    if let Some(n) = t.neck_diameter {
+        non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    // Never negative: the tool's kind gives the taper's direction.
+    if let Some(a) = t.taper_angle
+        && !(a.is_finite() && (0.0..std::f64::consts::FRAC_PI_2).contains(&a))
+    {
+        return Err(format!("tool {id}: `taper_angle` must be at least 0 and below a right angle (radians)"));
+    }
     if t.presets.len() > 1000 {
         return Err(format!("tool {id}: too many presets"));
     }
@@ -401,11 +473,39 @@ mod tests {
 
     #[test]
     fn stock_must_have_volume() {
-        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 10.0] }).is_ok());
-        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0] }).is_err());
-        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0] }).is_err());
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 10.0], tenon: None }).is_ok());
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
         assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+    }
+
+    #[test]
+    fn a_dovetail_tenon_must_fit_its_stock() {
+        use solidcraft_cam_model::{StockAxis, Tenon};
+        let boxed = |width: f64, height: f64, deg: f64, along| Stock::Box {
+            min: [0.0, 0.0, -30.0],
+            max: [80.0, 60.0, 0.0],
+            tenon: Some(Tenon { width, height, angle: deg.to_radians(), along }),
+        };
+        assert!(check_stock(&boxed(12.7, 4.0, 20.0, StockAxis::X)).is_ok());
+        // Foot: 50 + 2 * 4 * tan 45° = 58 fits 60 across Y; 54 + 8 = 62 does not.
+        assert!(check_stock(&boxed(50.0, 4.0, 45.0, StockAxis::X)).is_ok());
+        assert!(check_stock(&boxed(54.0, 4.0, 45.0, StockAxis::X)).is_err());
+        // Along Y the width is across X, 80 mm.
+        assert!(check_stock(&boxed(70.0, 4.0, 45.0, StockAxis::Y)).is_ok());
+        for bad in [
+            boxed(0.0, 4.0, 20.0, StockAxis::X),
+            boxed(12.7, 0.0, 20.0, StockAxis::X),
+            boxed(12.7, 31.0, 20.0, StockAxis::X),
+            boxed(12.7, 4.0, 90.0, StockAxis::X),
+            boxed(12.7, 4.0, -1.0, StockAxis::X),
+            boxed(f64::NAN, 4.0, 20.0, StockAxis::X),
+            boxed(12.7, f64::INFINITY, 20.0, StockAxis::X),
+            boxed(12.7, 4.0, f64::NAN, StockAxis::X),
+        ] {
+            assert!(check_stock(&bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

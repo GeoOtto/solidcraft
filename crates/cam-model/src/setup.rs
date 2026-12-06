@@ -16,8 +16,13 @@ pub struct Setup {
     pub machine: Option<String>,
     pub wcs: Wcs,
     pub stock: Stock,
-    /// Bodies of the design that are fixtures (vise jaws, plates); used for collision checks.
+    /// Bodies of the design that are fixtures (vise jaws, plates); used for collision checks. When
+    /// `workholding` is also set, it decides placement and the setup sheet, and these are extra
+    /// obstacles.
     pub fixture_bodies: Vec<String>,
+    /// Fixtures from the fixture library and how they are set up, placed around the stock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workholding: Vec<crate::FixtureUse>,
     /// Bodies of the design that are the part to cut.
     pub part_bodies: Vec<String>,
     pub operations: Vec<crate::Operation>,
@@ -38,8 +43,13 @@ pub struct Wcs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Stock {
-    /// A box in WCS coordinates.
-    Box { min: Vec3, max: Vec3 },
+    /// A box in WCS coordinates, with a dovetail tenon on its bottom when the blank has one.
+    Box {
+        min: Vec3,
+        max: Vec3,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tenon: Option<crate::Tenon>,
+    },
     /// A cylinder along the WCS Z axis.
     Cylinder { center: Vec3, radius: f64, z_min: f64, z_max: f64 },
     /// A body of the design (a casting, or the previous setup's result).

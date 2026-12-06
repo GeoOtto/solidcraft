@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3, WorkOffset,
+    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3,
+    WorkOffset,
 };
 
 pub use job::{JobContext, op_folder, take_job_args};
@@ -261,6 +262,25 @@ pub struct SheetOperation {
     pub rapid_time: Option<f64>,
     /// False when the operation has no toolpath yet; its numbers are then zero.
     pub generated: bool,
+    /// How many problem spots the strategy reported (the length of `findings`).
+    #[serde(default)]
+    pub finding_count: u32,
+    /// Each place the toolpath could not hold a limit or left uncut, in the strategy's order.
+    #[serde(default)]
+    pub findings: Vec<SheetFinding>,
+}
+
+/// One problem spot a strategy reported about its toolpath, for the person at the machine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetFinding {
+    /// The strategy's kind (`corner_engagement`, `engagement_over_limit`, `no_entry`,
+    /// `unreached`, `too_narrow`), or `other` for a kind this build does not know.
+    pub kind: String,
+    /// Where, in the setup's WCS, mm; `None` when the strategy gave no usable point.
+    pub at: Option<Vec3>,
+    /// The spot in plain shop words, in the sheet's display units, ready to print:
+    /// `Heavier bite in corner at X12.700 Y3.175 Z-6.350 (94°)`.
+    pub text: String,
 }
 
 /// Everything a sheet is built from.
@@ -385,6 +405,8 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             feed_time: m.feed_time,
             rapid_time: m.rapid_time(rapid),
             generated: path.is_some(),
+            finding_count: path.map_or(0, |t| u32::try_from(t.findings.len()).unwrap_or(u32::MAX)),
+            findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.display_units)).collect()).unwrap_or_default(),
         });
     }
     let rapid_time = total.rapid_time(rapid);
@@ -498,6 +520,47 @@ fn work_offset_code(offset: WorkOffset) -> Option<String> {
     })
 }
 
+/// A finding in shop words. Every kind is shown, an unknown one as a plain warning, and a point
+/// that is not finite is said to be unknown rather than the finding being dropped.
+fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> SheetFinding {
+    let at = motion::to_wcs(toolpath, f.at);
+    let place = match at {
+        Some(p) => format!("at X{} Y{} Z{}", length(p[0], units, false), length(p[1], units, false), length(p[2], units, false)),
+        None => "(place not known)".to_string(),
+    };
+    let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
+    let (kind, text) = match &f.kind {
+        FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
+        FindingKind::EngagementOverLimit { angle, limit, length: run } => {
+            ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))
+        }
+        FindingKind::NoEntry { helix_diameter } => {
+            ("no_entry", format!("Not cut: no room to helix in {place} (needs a {} hole)", length(*helix_diameter, units, true)))
+        }
+        FindingKind::Unreached => ("unreached", format!("Not cut: the tool could not reach this floor {place}")),
+        FindingKind::TooNarrow { needs } => {
+            ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
+        }
+        FindingKind::Other => ("other", format!("Warning {place}")),
+    };
+    SheetFinding { kind: kind.to_string(), at, text }
+}
+
+/// A length in mm written in the sheet's display units (3 places in mm, 4 in inches), with the
+/// unit when `unit` is set.
+fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
+    if !mm.is_finite() {
+        return "?".to_string();
+    }
+    let (v, places, name) = match units {
+        DisplayUnits::Millimetres => (mm, 3, " mm"),
+        DisplayUnits::Inches => (mm / 25.4, 4, "\""),
+    };
+    // No "-0.000".
+    let v = if (v * 10f64.powi(places)).round() == 0.0 { 0.0 } else { v };
+    format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
+}
+
 fn sheet_tool(t: &Tool) -> SheetTool {
     SheetTool {
         id: t.id.clone(),
@@ -551,7 +614,7 @@ fn stock_size(stock: &Stock) -> Option<[f64; 3]> {
 /// A box or cylinder stock's bounding box; its coordinates are the setup's WCS already.
 fn stock_box(stock: &Stock) -> Option<BoxWcs> {
     let b = match stock {
-        Stock::Box { min, max } => BoxWcs { min: *min, max: *max },
+        Stock::Box { min, max, .. } => BoxWcs { min: *min, max: *max },
         Stock::Cylinder { center, radius, z_min, z_max } => {
             BoxWcs { min: [center[0] - radius, center[1] - radius, *z_min], max: [center[0] + radius, center[1] + radius, *z_max] }
         }

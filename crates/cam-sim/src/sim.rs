@@ -135,15 +135,30 @@ const PARTS: [ToolPart; 3] = [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holde
 /// [`SimError`] for a tool, move or option that cannot be simulated; the stock is left as cut so
 /// far.
 pub fn simulate(toolpath: &Toolpath, tool: &Tool, stock: &mut DexelStock, options: &SimOptions) -> Result<SimReport, SimError> {
+    simulate_eroded(toolpath, tool, stock, options, 0.0)
+}
+
+/// [`simulate`], but the material is taken out by the flutes shrunk by `erode` all round
+/// ([`Cutter::eroded_flutes`]); the events are still found with the whole tool.
+pub(crate) fn simulate_eroded(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    stock: &mut DexelStock,
+    options: &SimOptions,
+    erode: f64,
+) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
+    let shrunk = if erode > 0.0 { Cutter::eroded_flutes(tool, erode)? } else { Some(cutter.clone()) };
     let step = crate::positive("collision_step", options.collision_step)?;
     let spans = spans(toolpath, options.start, options.chord_tol)?;
     let reach = cutter.length();
     let mut events = Events { cap: options.max_events, ..Events::default() };
     let mut removed = 0.0;
     for span in &spans {
-        if !span.rapid {
-            removed += stock.cut_span(&cutter, span);
+        if !span.rapid
+            && let Some(c) = &shrunk
+        {
+            removed += stock.cut_span(c, span);
         }
         let n = span_samples(span, step, reach)?;
         for i in 0..=n {
@@ -219,7 +234,9 @@ pub struct PartReport {
     /// grown by the stock to leave on feed moves, to the part (never below the true value, at most
     /// `resolution` above it), capped at
     /// `clearance_limit`; `None` for a move that does not move the tool or with no part given.
-    /// A finishing pass that reaches its wall shows about 0 here.
+    /// A finishing pass that reaches its wall shows about 0 here: where the tool touches, a
+    /// least distance between `-tolerance` and `resolution` (no gouge) is given only as some value
+    /// between it and `resolution`.
     pub min_clearance: Vec<Option<f64>>,
     /// How many surface cells (and whole flat discs) were measured: the work the check took.
     pub cells_searched: u64,
@@ -325,7 +342,9 @@ const MAX_CELLS: usize = 400_000;
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
 /// bound (a cell is opened only while it could hold a point nearer than the best so far), and
-/// capped at `limit`.
+/// capped at `limit`. Once something within `tol` of touching is found, the answer only has to
+/// say whether the surfaces go deeper than `touch`: a true least distance between `-touch` and
+/// `tol` is then answered by any value from it up to `tol`.
 fn least_distance(
     obstacle: &dyn Obstacle,
     surfaces: &[Surface],
@@ -333,12 +352,13 @@ fn least_distance(
     radial: f64,
     axial: f64,
     tol: f64,
+    touch: f64,
     limit: f64,
     cells: &mut u64,
 ) -> Result<f64, SimError> {
     let mut best = limit;
-    // (surface, s0, s1, θ0, θ1)
-    let mut stack: Vec<(usize, f64, f64, f64, f64)> = Vec::new();
+    // (surface, s0, s1, θ0, θ1, the least the cell can hold as far as known)
+    let mut stack: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
     for (k, surface) in surfaces.iter().enumerate() {
         // A flat disc is answered whole when the solid can (a flat of the tool lying on a flat of
         // the part leaves branch and bound nothing to prune).
@@ -358,11 +378,15 @@ fn least_distance(
         }
         for q in 0..8 {
             let t0 = std::f64::consts::TAU * q as f64 / 8.0;
-            stack.push((k, 0.0, 1.0, t0, t0 + std::f64::consts::TAU / 8.0));
+            stack.push((k, 0.0, 1.0, t0, t0 + std::f64::consts::TAU / 8.0, f64::NEG_INFINITY));
         }
     }
     let mut opened = 0usize;
-    while let Some((k, s0, s1, t0, t1)) = stack.pop() {
+    while let Some((k, s0, s1, t0, t1, known)) = stack.pop() {
+        // Bounded when it was split off, and nothing nearer than that can be found in it.
+        if known >= best - tol {
+            continue;
+        }
         opened += 1;
         *cells += 1;
         if opened > MAX_CELLS {
@@ -370,28 +394,113 @@ fn least_distance(
         }
         let Some(surface) = surfaces.get(k) else { continue };
         let (sm, tm) = ((s0 + s1) / 2.0, (t0 + t1) / 2.0);
-        let d = obstacle.signed_distance(surface_point(surface, sm, tm, radial, axial, frame))?;
+        let centre = surface_point(surface, sm, tm, radial, axial, frame);
+        let d = obstacle.signed_distance(centre)?;
         if !d.is_finite() {
             return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
         }
         best = best.min(d);
         let (rs, rt) = surface_rates(surface, radial, axial);
+        let (ls, lt) = (rs * (s1 - s0), rt * (t1 - t0));
         // No point of the cell is further from its centre than this.
         // (The parameters are orthogonal, so the straight line in (s, θ) from the centre to a
         // corner is no longer on the surface than this.)
-        let reach = (rs * (s1 - s0)).hypot(rt * (t1 - t0)) / 2.0;
-        if d - reach >= best - tol || reach < tol {
+        let reach = ls.hypot(lt) / 2.0;
+        let low = known.max(d - reach);
+        // Once the tool touches (within the resolution), a cell that cannot go deeper than
+        // `touch` changes nothing that is reported.
+        if low >= best - tol || reach < tol || (best <= tol && low >= -touch) {
             continue;
         }
-        if rs * (s1 - s0) >= rt * (t1 - t0) {
-            stack.push((k, s0, sm, t0, t1));
-            stack.push((k, sm, s1, t0, t1));
+        // The halves either way. Where the solid bounds a box, split the way that clears the
+        // most (a flank cell lying along a wall is split across the wall, not along it; one
+        // whose foot rests on a floor is split along the axis), and give each half its bound.
+        let halves = [((s0, sm), (t0, t1)), ((sm, s1), (t0, t1)), ((s0, s1), (t0, tm)), ((s0, s1), (tm, t1))];
+        let mut lows = [f64::NEG_INFINITY; 4];
+        for (l, (hs, ht)) in lows.iter_mut().zip(halves) {
+            let (bmin, bmax) = cell_box(surface, hs, ht, radial, axial, frame);
+            match obstacle.box_bounds(bmin, bmax) {
+                Some(b) => *l = b?.0.max(low),
+                None => break,
+            }
+        }
+        let (by_s, by_t) = (lows[0].max(lows[1]), lows[2].max(lows[3]));
+        let split_s = if lt < tol / 2.0 {
+            true
+        } else if ls < tol / 2.0 || by_t > by_s {
+            false
         } else {
-            stack.push((k, s0, s1, t0, tm));
-            stack.push((k, s0, s1, tm, t1));
+            by_s > by_t || ls >= lt
+        };
+        let pick = if split_s { 0 } else { 2 };
+        for i in [pick, pick + 1] {
+            if let (Some(((a, b), (c, e))), Some(&l)) = (halves.get(i), lows.get(i)) {
+                stack.push((k, *a, *b, *c, *e, l.max(low)));
+            }
         }
     }
     Ok(best)
+}
+
+/// The range of `cos` over `[a, b]`.
+fn cos_range(a: f64, b: f64) -> (f64, f64) {
+    let (ca, cb) = (a.cos(), b.cos());
+    let (mut lo, mut hi) = (ca.min(cb), ca.max(cb));
+    // A multiple of 2π inside gives the top, an odd multiple of π the bottom.
+    if (b - a) >= std::f64::consts::TAU || (a / std::f64::consts::TAU).ceil() * std::f64::consts::TAU <= b {
+        hi = 1.0;
+    }
+    let k = ((a - std::f64::consts::PI) / std::f64::consts::TAU).ceil();
+    if (b - a) >= std::f64::consts::TAU || std::f64::consts::PI + k * std::f64::consts::TAU <= b {
+        lo = -1.0;
+    }
+    (lo, hi)
+}
+
+/// The range of `x·y` for `x` in `a` and `y` in `b`.
+fn mul_range(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let p = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
+    (p.iter().copied().fold(f64::INFINITY, f64::min), p.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+}
+
+/// A box holding every point of a surface cell (`s` in `s`, `θ` in `t`): the cell's height and
+/// radius ranges about the axis, taken apart (a slightly larger box, never a smaller one).
+fn cell_box(surface: &Surface, s: (f64, f64), t: (f64, f64), radial: f64, axial: f64, frame: &Frame) -> (Vec3, Vec3) {
+    let span = |a: f64, b: f64| (a.min(b), a.max(b));
+    let (h, rho) = match *surface {
+        Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => {
+            let (dh, dr) = (h1 - h0, r1 - r0);
+            let len = dh.hypot(dr).max(1e-300);
+            let (nh, nr) = (-dr / len, dh / len);
+            (span(h0 + dh * s.0 + nh * axial, h0 + dh * s.1 + nh * axial), span(r0 + dr * s.0 + nr * radial, r0 + dr * s.1 + nr * radial))
+        }
+        Surface::Side(Piece::Sphere { hc, radius, h0, h1 }) => {
+            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).asin());
+            let (a, b) = span(p0 + (p1 - p0) * s.0, p0 + (p1 - p0) * s.1);
+            // φ stays within ±π/2, where sin rises and cos peaks at 0.
+            let sin = (a.sin(), b.sin());
+            let cos = (a.cos().min(b.cos()), if a <= 0.0 && b >= 0.0 { 1.0 } else { a.cos().max(b.cos()) });
+            let hh = mul_range(sin, (radius + axial, radius + axial));
+            let rr = mul_range(cos, (radius + radial, radius + radial));
+            ((hc + hh.0, hc + hh.1), rr)
+        }
+        Surface::Ring { h, r_in, r_out, down } => {
+            let hh = if down { h - axial } else { h + axial };
+            ((hh, hh), span(r_in + (r_out - r_in) * s.0, r_in + (r_out - r_in) * s.1))
+        }
+    };
+    let coord = |i: usize| -> (f64, f64) {
+        let pick = |v: Vec3| [v.x, v.y, v.z].get(i).copied().unwrap_or(0.0);
+        let (a, e1, e2, o) = (pick(frame.axis), pick(frame.e1), pick(frame.e2), pick(frame.tip));
+        let amp = e1.hypot(e2);
+        let phase = e2.atan2(e1);
+        let c = cos_range(t.0 - phase, t.1 - phase);
+        let round = mul_range(rho, (amp * c.0, amp * c.1));
+        let up = mul_range(h, (a, a));
+        (o + up.0 + round.0 - 1e-9, o + up.1 + round.1 + 1e-9)
+    };
+    let (x, y, z) = (coord(0), coord(1), coord(2));
+    (Vec3::new(x.0, y.0, z.0), Vec3::new(x.1, y.1, z.1))
 }
 
 fn overlaps(a: (Vec3, Vec3), b: (Vec3, Vec3), margin: f64) -> bool {
@@ -449,7 +558,7 @@ pub fn check_part(
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                     let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                     let near = overlaps(bounds, obstacle.bounds(), limit + grown);
-                    let d = if near { least_distance(obstacle, surf, &frame, r, a, resolution, limit, &mut cells)? } else { limit };
+                    let d = if near { least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut cells)? } else { limit };
                     if *part_kind == ToolPart::Flutes
                         && let Some(c) = clearance.get_mut(pose.move_index)
                     {
@@ -463,7 +572,7 @@ pub fn check_part(
                 if let Some(obstacle) = fixtures
                     && overlaps(bounds, obstacle.bounds(), tol)
                 {
-                    let d = least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, limit, &mut cells)?;
+                    let d = least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut cells)?;
                     if d < -tol {
                         events.add(&pose, EventKind::FixtureCollision { part: *part_kind }, -d);
                     }

@@ -193,6 +193,7 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
     let stock = Stock::Box {
         min: [min[0] - around.side, min[1] - around.side, min[2] - around.bottom],
         max: [max[0] + around.side, max[1] + around.side, max[2] + around.top],
+        tenon: None,
     };
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok(stock)
@@ -249,8 +250,18 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         None => stock_around(CMD, s, &wcs, &part_bodies, r.stock_around.unwrap_or_default())?,
     };
     let id = new_id(s, "setup")?;
-    let setup =
-        Setup { id: id.clone(), name, op_number: r.op_number, machine: r.machine, wcs, stock, fixture_bodies, part_bodies, operations: Vec::new() };
+    let setup = Setup {
+        id: id.clone(),
+        name,
+        op_number: r.op_number,
+        machine: r.machine,
+        wcs,
+        stock,
+        fixture_bodies,
+        workholding: Vec::new(),
+        part_bodies,
+        operations: Vec::new(),
+    };
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }
@@ -406,6 +417,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         suppressed: false,
     };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
+    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
     manufacture(s).setups[si].operations.insert(at, op);
@@ -463,6 +475,8 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         op.suppressed = v;
     }
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
+    let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
+    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
     if op == before {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }

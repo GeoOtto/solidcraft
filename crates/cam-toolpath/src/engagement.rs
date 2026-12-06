@@ -23,7 +23,8 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::ToolpathError;
-use crate::geom2::{arc_meets_seg, check_regions};
+use crate::adaptive::split_at_points;
+use crate::geom2::{arc_meets_seg, check_regions, seg_meets_seg, split_full_circles};
 
 /// The engagement angle (radians, 0 to 2 pi; 0 to pi with a direction) of a tool of `radius` at
 /// `centre` against `material`. With `direction`, only the half of the circle ahead of the
@@ -86,6 +87,213 @@ pub fn engagement<K: Regions>(kernel: &K, material: &[Region2], centre: Vec2, ra
         }
     }
     Ok(total)
+}
+
+/// The engagement angle (radians, 0 to pi) of a tool of `radius` at `centre`, travelling along
+/// `direction`, against the material that is inside `floor`, outside `removed` and farther than
+/// `radius` from every segment of `swept` (tool-centre paths already run): the same exact measure
+/// as [`engagement`] on that material, without building it by region booleans. The tool circle is
+/// cut wherever it meets a loop of `floor` or `removed` or a curve that can carry the boundary of
+/// a segment's sweep (its two offsets at `radius` and the circles round its ends: a superset of
+/// the sweep's boundary, so some cuts are spare and only split a piece in two); each piece is
+/// then placed by its middle point, exactly as [`engagement`] places it.
+///
+/// A region grown by `radius` (what a tool centred anywhere in it clears) is passed as the region
+/// in `removed` and its boundary's segments in `swept`.
+pub fn engagement_after<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    removed: &[Region2],
+    swept: &[Seg2],
+    centre: Vec2,
+    radius: f64,
+    direction: Vec2,
+) -> Result<f64, ToolpathError> {
+    let material = Material::new(kernel, floor, removed, swept, centre, radius)?;
+    let Some(front) = direction.normalized().map(|u| u.angle()) else {
+        return Err(ToolpathError::Parameter { name: "direction of travel", value: 0.0 });
+    };
+    let circle = Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU };
+    let mut cuts: Vec<f64> = Vec::new();
+    for s in material.curves() {
+        for q in arc_meets_seg(&circle, &s) {
+            cuts.push((q - centre).angle().rem_euclid(TAU));
+        }
+    }
+    cuts.push((front - FRAC_PI_2).rem_euclid(TAU));
+    cuts.push((front + FRAC_PI_2).rem_euclid(TAU));
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+    let mut total = 0.0;
+    for (i, &a0) in cuts.iter().enumerate() {
+        let a1 = cuts.get(i + 1).copied().unwrap_or(cuts[0] + TAU);
+        let span = a1 - a0;
+        if span <= 1e-12 {
+            continue;
+        }
+        let mid = a0 + span / 2.0;
+        if angle_gap(mid, front) > FRAC_PI_2 {
+            continue;
+        }
+        if material.holds(centre + Vec2::from_angle(mid) * radius)? {
+            total += span;
+        }
+    }
+    Ok(total)
+}
+
+/// The area (mm²) of the material of [`engagement_after`] inside the disc of `radius` round
+/// `centre`, exactly, by the shoelace integral round the material's boundary inside the disc:
+/// every curve that can carry that boundary (the disc's circle, the loops of `floor` and
+/// `removed`, the sweeps' offsets and end circles) is split where it meets any other, and each
+/// piece counts, with its sign, when the material lies on just one side of it (judged a
+/// micrometre either side of its middle). No region booleans.
+pub fn uncut_area<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    removed: &[Region2],
+    swept: &[Seg2],
+    centre: Vec2,
+    radius: f64,
+) -> Result<f64, ToolpathError> {
+    let material = Material::new(kernel, floor, removed, swept, centre, radius)?;
+    let reach = radius + 1e-9;
+    let mut curves: Vec<Seg2> = vec![Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU }];
+    for c in material.curves() {
+        if c.distance_to(centre) > reach {
+            continue;
+        }
+        // The same full circle twice (two sweeps' end circles at one point, or one on the
+        // disc's own circle) would count its pieces twice.
+        let twin = |o: &Seg2| match (o, &c) {
+            (Seg2::Arc { center: c1, radius: r1, sweep: w1, .. }, Seg2::Arc { center: c2, radius: r2, sweep: w2, .. }) => {
+                w1.abs() >= TAU - 1e-12 && w2.abs() >= TAU - 1e-12 && c1.dist(*c2) <= 1e-12 && (r1 - r2).abs() <= 1e-12
+            }
+            _ => false,
+        };
+        if !curves.iter().any(twin) {
+            curves.push(c);
+        }
+    }
+    let curves = split_full_circles(curves);
+    let mut pieces: Vec<Seg2> = Vec::new();
+    for (i, a) in curves.iter().enumerate() {
+        let mut points = Vec::new();
+        for (j, b) in curves.iter().enumerate() {
+            if i != j {
+                points.extend(seg_meets_seg(a, b));
+            }
+        }
+        for piece in split_at_points(a, &points) {
+            let (m0, m1) = (piece.start(), piece.end());
+            let dup = pieces.iter().any(|p| {
+                let same = p.start().dist(m0) <= 1e-9 && p.end().dist(m1) <= 1e-9;
+                let flipped = p.start().dist(m1) <= 1e-9 && p.end().dist(m0) <= 1e-9;
+                (same || flipped) && p.mid().dist(piece.mid()) <= 1e-9
+            });
+            if !dup && piece.length() > 1e-12 {
+                pieces.push(piece);
+            }
+        }
+    }
+    let mut area = 0.0;
+    for piece in &pieces {
+        let Some(n) = piece.derivative(0.5).normalized().map(|u| u.perp()) else { continue };
+        let m = piece.point_at(0.5);
+        let side = |q: Vec2| -> Result<bool, ToolpathError> { Ok(q.dist(centre) < radius && material.holds(q)?) };
+        let (left, right) = (side(m + n * 1e-6)?, side(m - n * 1e-6)?);
+        if left && !right {
+            area += piece.area_term();
+        } else if right && !left {
+            area -= piece.area_term();
+        }
+    }
+    Ok(area.max(0.0))
+}
+
+/// Rounding (mm) in judging a point against a sweep's edge.
+const SWEEP_SLACK: f64 = 1e-9;
+
+/// The material [`engagement_after`] and [`uncut_area`] measure near one tool position.
+struct Material<'a, K> {
+    kernel: &'a K,
+    floor: &'a [Region2],
+    removed: &'a [Region2],
+    /// The swept segments near enough to reach the tool's disc.
+    near: Vec<&'a Seg2>,
+    radius: f64,
+}
+
+impl<'a, K: Regions> Material<'a, K> {
+    fn new(kernel: &'a K, floor: &'a [Region2], removed: &'a [Region2], swept: &'a [Seg2], centre: Vec2, radius: f64) -> Result<Self, ToolpathError> {
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err(ToolpathError::Parameter { name: "tool radius", value: radius });
+        }
+        if !(centre.x.is_finite() && centre.y.is_finite()) {
+            return Err(ToolpathError::Parameter { name: "tool centre", value: f64::NAN });
+        }
+        check_regions(floor)?;
+        check_regions(removed)?;
+        if swept.iter().any(|s| !matches!(s, Seg2::Line { .. } | Seg2::Arc { .. })) {
+            return Err(ToolpathError::FreeForm);
+        }
+        // Only a segment within two radii of the centre can sweep any of the tool's disc.
+        let near = swept.iter().filter(|s| s.distance_to(centre) < 2.0 * radius + 1e-9).collect();
+        Ok(Material { kernel, floor, removed, near, radius })
+    }
+
+    /// Every curve that can carry the material's boundary near the tool.
+    fn curves(&self) -> Vec<Seg2> {
+        let mut out: Vec<Seg2> = self.floor.iter().chain(self.removed).flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()).collect();
+        for s in &self.near {
+            out.extend(sweep_boundary(s, self.radius));
+        }
+        out
+    }
+
+    /// Whether `q` is material: inside the floor, outside what is removed, beyond every sweep.
+    /// A point on a sweep's boundary, to rounding, is on the material's boundary and not in it,
+    /// as a point on a region's loop is (so a tool circle lying along a swept arc meets nothing).
+    fn holds(&self, q: Vec2) -> Result<bool, ToolpathError> {
+        if self.near.iter().any(|s| s.distance_to(q) <= self.radius + SWEEP_SLACK) {
+            return Ok(false);
+        }
+        for region in self.removed {
+            if self.kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                return Ok(false);
+            }
+        }
+        for region in self.floor {
+            if self.kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Curves that hold the boundary of the set of points within `r` of `s` (a line or an arc): its
+/// offsets on both sides and the circles round its ends.
+fn sweep_boundary(s: &Seg2, r: f64) -> Vec<Seg2> {
+    let mut out =
+        vec![Seg2::Arc { center: s.start(), radius: r, start: 0.0, sweep: TAU }, Seg2::Arc { center: s.end(), radius: r, start: 0.0, sweep: TAU }];
+    match *s {
+        Seg2::Line { a, b } => {
+            if let Some(u) = (b - a).normalized() {
+                let n = u.perp() * r;
+                out.push(Seg2::Line { a: a + n, b: b + n });
+                out.push(Seg2::Line { a: a - n, b: b - n });
+            }
+        }
+        Seg2::Arc { center, radius, start, sweep } => {
+            out.push(Seg2::Arc { center, radius: radius + r, start, sweep });
+            if radius > r {
+                out.push(Seg2::Arc { center, radius: radius - r, start, sweep });
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// The engagement angle of a straight side cut of radial width `ae` with a tool of radius `r`:
