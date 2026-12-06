@@ -67,7 +67,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("import")
         .contract(&TOOLS_IMPORT)
         .output(output_schema_for::<ToolsAdded>)
-        .params("path: a tool library file in the CAM model's JSON ({name, source, tools}) → added, replaced"),
+        .params("path: a tool library file (solidcraft-tool-library; every tool must pass its check, or nothing is added) → added, replaced"),
     CommandSpec::new("cam.tool.remove", "Remove Tool", crate::checked!("cam.tool.remove", tool_remove))
         .contract(&TOOL_REMOVE)
         .output(output_schema_for::<Deleted>)
@@ -280,7 +280,10 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         workholding,
         part_bodies,
         operations: Vec::new(),
+        material: r.material,
+        material_text: r.material_text,
     };
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }
@@ -309,6 +312,13 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
             setup.machine = Some(m.clone());
         }
     }
+    if let Some(m) = r.material {
+        setup.material = (!m.is_empty()).then_some(m);
+    }
+    if let Some(t) = r.material_text {
+        setup.material_text = (!t.is_empty()).then_some(t);
+    }
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     setup.wcs = wcs_from(CMD, r.wcs.as_ref(), setup.wcs)?;
     let known = body_names(s)?;
     if let Some(b) = r.part_bodies {
@@ -440,6 +450,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         kind,
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
@@ -554,8 +565,14 @@ fn tools_import(s: &mut Session, p: &Value) -> Result<Value> {
     let r: ToolsImportParams = crate::schema::read(CMD, p)?;
     let bytes = crate::slicer_icon::read_capped(std::path::Path::new(&r.path), MAX_LIBRARY_BYTES)
         .ok_or_else(|| bad(CMD, format!("can't read {:?} (missing, unreadable or over {} MB)", r.path, MAX_LIBRARY_BYTES >> 20)))?;
-    let library: Value = serde_json::from_slice(&bytes).map_err(|e| bad(CMD, format!("not a tool library: {e}")))?;
-    let tools = library.get("tools").and_then(Value::as_array).cloned().ok_or_else(|| bad(CMD, "not a tool library: it has no `tools` list"))?;
+    let imported = solidcraft_cam_library::read(&bytes).map_err(|e| bad(CMD, e.to_string()))?;
+    // All or nothing: a tool the file holds but this build can't use is named, and nothing is added.
+    let left_out: Vec<String> = imported.left_out().map(|p| p.to_string()).collect();
+    if !left_out.is_empty() {
+        return Err(bad(CMD, format!("{} tools in the file can't be used, so none were added: {}", left_out.len(), left_out.join("; "))));
+    }
+    let tools =
+        imported.library.tools.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| bad(CMD, e.to_string()))?;
     add_tools(CMD, s, tools)
 }
 
