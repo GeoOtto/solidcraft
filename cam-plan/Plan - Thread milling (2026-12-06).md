@@ -24,7 +24,7 @@ So: thread milling as Fusion has it (internal and external, right and left hand,
 | `hand` | Right or left | Right |
 | `starts` | Number of starts `n` | 1 |
 | `major_diameter` | Thread major diameter (internal: the finished groove root; external: the stock OD) | from the hole feature when it carries one, else required |
-| `thread_depth` | Radial depth of the profile | from the class limits `cam-thread` computes for the named thread; with no class, 60° profile: internal 0.5413 p (5/8 H), external 0.6134 p (17/24 H); editable |
+| `thread_depth` | Radial depth of the profile | from the class limits `cam-calc` computes for the named thread; with no class, 60° profile: internal 0.5413 p (5/8 H), external 0.6134 p (17/24 H); editable |
 | `top`, `bottom` | Thread start and end heights (bottom = usable thread depth) | from the hole |
 | `teeth_per_step` | How many of the tool's teeth each axial step uses, 1..t | as many as fit (Fusion's behaviour) |
 | `radial_passes` | Number of radial passes to full depth, equal chip area per pass | 1 |
@@ -77,7 +77,7 @@ Following George's rule (a toolpath by default, problems as findings): a hole wh
 
 > "Maybe having thread calculators for thread wires and different measuring stuff for threads built in would be nice, because I usually have to go to a separate website to do that, and it's just math."
 
-A small pure-math crate (`crates/cam-thread`, math only, no kernel) that the thread mill operation and a calculator panel (Workspace Wren) both use, so the operation is prefilled from the same numbers the machinist checks with:
+A small pure-math crate (`crates/cam-calc`, math only, no kernel; module `thread`) that the thread mill operation and a calculator panel (Workspace Wren) both use, so the operation is prefilled from the same numbers the machinist checks with:
 
 - **Sizes and limits** for a named thread: UN (coarse, fine, extra fine, and any TPI) in classes 1A/2A/3A and 1B/2B/3B, and metric (any pitch) in 6g/6H, plus 4g6g/6e and 5H/7H when asked. Gives major, pitch and minor diameter, each as min and max. These come from the formulas in ASME B1.1 (allowances and tolerances as functions of pitch, diameter and length of engagement) and ISO 965-1 (tolerance grades and fundamental deviations as functions of pitch and diameter). No tables are copied. Tests compare against a dozen values per system (e.g. 1/4-20 UNC-2A, 1/2-13 UNC-2B, M6x1-6g/6H, M10x1.5), each derived in the test comment from the standard's formula (step by step, so the reader can check it by hand) and cross-checked with a published table value whose source is cited in the comment, per the ground-rules skill (no table copied in bulk).
 - **Three-wire measurement**: best wire size `0.57735 p` (60°), the range of usable wires, and the measurement over wires for a given wire `M = E - 0.86603 p + 3 w` (E = pitch diameter), with the lead-angle correction where it matters (shown as a separate line). Min and max M follow from the pitch diameter limits, so the machinist reads "M over wires 0.2902 to 0.2933" directly.
@@ -85,6 +85,19 @@ A small pure-math crate (`crates/cam-thread`, math only, no kernel) that the thr
 - **Thread mic** (pitch micrometer) reading: the pitch diameter limits themselves.
 
 The thread mill operation takes the thread by name (`1/2-13 UNC-2B`, `M6x1-6H`) and fills major diameter, pitch, depth and limits from it; every field stays editable. The panel is one command, `cam.thread_calc`, so it works from the dialog and from the MCP and CLI.
+
+### Limits and fits (George, 2026-12-06)
+
+> "Different tolerance charts like the ISO limits and fits chart."
+
+Module `fits` in the same crate, one "Shop calculators" panel with threads and fits, command `cam.fits_calc`:
+
+- **Tolerance for a size and class**, hole or shaft (`25 H7`, `25 g6`, any letter a to zc / A to ZC and grade IT01 to IT18, sizes up to 3150 mm): upper and lower deviation and limits, in mm and in inches (an inch size is converted, worked in mm as the standard is, and shown in both).
+- **A fit** (`25 H7/g6`): clearance, transition or interference, with the largest and smallest clearance (or interference).
+- **How it is computed**: ISO 286-1's standard tolerance unit `i = 0.45 ∛D + 0.001 D` (D the geometric mean of the size range's limits) and the grade multipliers, with the standard's rounding rules; the fundamental deviations from its formulas per letter, with the Δ rule for holes K to ZC at grades up to IT8 (and the special cases the standard lists: js symmetric, J and j from their own table, the IT ≤ 8 exceptions). Where the standard gives a value that no formula reproduces (the J/j column, some small sizes), the value is entered once with its source cited, per the ground-rules skill.
+- **Tests**: H7, g6, h6, k6, p6, s6, F8 at sizes across the ranges (3, 10, 25, 80, 250, 500 mm) against ISO 286-2 values, each derived in the test comment and cross-checked with a cited published value; and the fit H7/g6 at 25 mm as a whole.
+
+Speeds and feeds are the tool library's (Tooling Tess), not here.
 
 ## 8. Order
 
