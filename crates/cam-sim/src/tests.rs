@@ -502,6 +502,7 @@ fn three_axis_machine() -> Machine {
         dynamic_work_offset: false,
         models: vec![],
         pivot_measured: false,
+        proshop_resources: Vec::new(),
     }
 }
 
