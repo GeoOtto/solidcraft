@@ -19,10 +19,14 @@ use crate::{Region2, ToolpathError};
 /// The material left before an operation, in the operation's frame (the setup's WCS, or the work
 /// plane for 3+2).
 pub trait Remaining {
-    /// The material's section at height `z`: regions in the frame's XY plane holding every point
-    /// of the true material at heights within `tol` of `z` (a superset; it may hold air too).
-    /// An empty list: no material there.
-    fn section(&self, z: f64, tol: f64) -> Result<Vec<Region2>, String>;
+    /// The material in the band of heights `low..=high`, seen along the frame's Z: regions in
+    /// the frame's XY plane holding every point of the true material at any height in the band,
+    /// widened by `tol` (a superset; it may hold air too). Outside it, the whole band is air.
+    /// An empty list: no material in the band. A strategy that cuts at one level reads the band
+    /// from that level up to the level above it (or to [`Remaining::top`] for the first), so
+    /// material left between two levels is cleared, and measured, at the lower one (Verify Vera,
+    /// 2026-12-06).
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String>;
     /// A height at or above the highest point of the material, if any is left.
     fn top(&self) -> Option<f64>;
 }
@@ -32,7 +36,7 @@ pub trait Remaining {
 pub struct Nothing;
 
 impl Remaining for Nothing {
-    fn section(&self, _z: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+    fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
         Ok(Vec::new())
     }
     fn top(&self) -> Option<f64> {
@@ -41,9 +45,9 @@ impl Remaining for Nothing {
 }
 
 /// The part of `area` (tool-centre regions) where a cutter of radius `radius` standing there
-/// could touch `section`, a section of the material left ([`Remaining::section`]):
-/// `area` ∩ (`section` ⊕ `radius`). Everything outside it is air to the tool by
-/// [`Remaining`]'s promise, so the strategy need not clear it.
+/// could touch `section`, the material left in a band of heights ([`Remaining::section`]):
+/// `area` ∩ (`section` ⊕ `radius`). Everything outside it is air for that band by
+/// [`Remaining`]'s promise, so the strategy need not clear it there.
 ///
 /// # Errors
 /// A radius not finite or below zero, or the kernel refused a region operation.
@@ -61,17 +65,23 @@ pub fn to_clear<K: Regions>(kernel: &K, area: &[Region2], section: &[Region2], r
     kernel.region_boolean(area, &reach, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
 }
 
-/// [`Remaining::section`], its refusal as a [`ToolpathError`] that names it (never "nothing
-/// left"), and a height or tolerance that is not usable refused by name.
+/// [`Remaining::section`] for the band `low..=high`, its refusal as a [`ToolpathError`] that
+/// names it (never "nothing left"), and heights or a tolerance that are not usable refused by
+/// name.
 ///
 /// # Errors
 /// As above.
-pub fn section_of(remaining: &dyn Remaining, z: f64, tol: f64) -> Result<Vec<Region2>, ToolpathError> {
-    if !z.is_finite() {
-        return Err(ToolpathError::Parameter { name: "height", value: z });
+pub fn section_of(remaining: &dyn Remaining, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, ToolpathError> {
+    for (name, v) in [("band bottom", low), ("band top", high)] {
+        if !v.is_finite() {
+            return Err(ToolpathError::Parameter { name, value: v });
+        }
+    }
+    if low > high {
+        return Err(ToolpathError::Parameter { name: "band bottom (above its top)", value: low });
     }
     if !(tol.is_finite() && tol > 0.0) {
         return Err(ToolpathError::Parameter { name: "tolerance", value: tol });
     }
-    remaining.section(z, tol).map_err(ToolpathError::Remaining)
+    remaining.section(low, high, tol).map_err(ToolpathError::Remaining)
 }
