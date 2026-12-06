@@ -567,6 +567,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::EditLeftUncut { length: run, .. } => {
             ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
         }
+        FindingKind::RestSkipped { operation, why } => {
+            ("rest_skipped", format!("Rest roughing does not count what {operation} cuts ({why}): it may cut air {place}"))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
