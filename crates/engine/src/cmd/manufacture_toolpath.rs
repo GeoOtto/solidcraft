@@ -260,8 +260,9 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
 /// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
 /// holding the edge is kept, a hole's loop turned round so it encloses the hole.
-/// The loops' regions, the bodies they came from and the height of the first edge.
-type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
+/// The loops' regions (each with whether it is a hole's loop, turned round), the bodies they
+/// came from and the height of the first edge.
+type EdgeLoops = (Vec<(Region2, bool)>, Vec<String>, Option<f64>);
 
 fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
     let mut level_z = None;
@@ -315,7 +316,7 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
                     let key = (b.name.clone(), face, ri, li);
                     if !picked.contains(&key) {
                         picked.push(key);
-                        out.push(alone);
+                        out.push((alone, li > 0));
                     }
                 }
             }
@@ -385,8 +386,15 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
             if edges.is_empty() {
                 return Err("pick the edges to follow".into());
             }
-            let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
-            g.regions = regions;
+            let (loops, from, z) = edge_loops(st, bodies, frame, edges)?;
+            // A chamfer cuts a picked hole's loop from inside (an opening: material outside
+            // it); a contour follows every loop as an area, its side chosen by the operation.
+            for (region, hole) in loops {
+                match strategy {
+                    Strategy::Chamfer2d { .. } if hole => g.openings.push(region),
+                    _ => g.regions.push(region),
+                }
+            }
             // A chamfer is cut at the height of the face its edges are on.
             g.top = z;
             used.extend(from);
