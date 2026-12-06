@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Smoothing, Stock, Strategy, Tool, Wcs};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -348,6 +348,11 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    if let Smoothing::On { tolerance } = op.smoothing
+        && (!tolerance.is_finite() || tolerance <= 0.0)
+    {
+        return Err("smoothing `tolerance` must be a finite length above 0".into());
+    }
     match &mut op.kind {
         OperationKind::ThreeAxis(s) => check_strategy(s),
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
@@ -505,6 +510,43 @@ mod tests {
             boxed(12.7, 4.0, f64::NAN, StockAxis::X),
         ] {
             assert!(check_stock(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn smoothing_needs_a_positive_finite_tolerance() {
+        use solidcraft_cam_model::{Coolant, Passes};
+        let passes = Passes {
+            top: 0.0,
+            bottom: -1.0,
+            stepdown: 1.0,
+            stepover: 1.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 10.0,
+            retract_height: 2.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+        };
+        let op = |smoothing| Operation {
+            id: "op".into(),
+            name: "Face".into(),
+            tool: "t".into(),
+            preset: None,
+            spindle_rpm: 1000.0,
+            cutting_feed: 100.0,
+            plunge_feed: 50.0,
+            coolant: Coolant::Flood,
+            compensation: Default::default(),
+            smoothing,
+            kind: OperationKind::ThreeAxis(Strategy::Face { passes: passes.clone() }),
+            suppressed: false,
+        };
+        assert!(check_operation(&mut op(Smoothing::Off)).is_ok());
+        assert!(check_operation(&mut op(Smoothing::On { tolerance: 0.005 })).is_ok());
+        for bad in [0.0, -0.01, f64::NAN, f64::INFINITY] {
+            assert!(check_operation(&mut op(Smoothing::On { tolerance: bad })).is_err(), "{bad}");
         }
     }
 

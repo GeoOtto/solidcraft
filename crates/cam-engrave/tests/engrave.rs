@@ -241,6 +241,7 @@ fn operation(kind: OperationKind) -> Operation {
         plunge_feed: 250.0,
         coolant: Coolant::Flood,
         compensation: Compensation::Computer,
+        smoothing: Default::default(),
         kind,
         suppressed: false,
     }
