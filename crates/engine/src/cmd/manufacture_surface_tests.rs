@@ -317,3 +317,58 @@ fn rest_roughing_still_cuts_a_ledge_just_thicker_than_the_floor_skin() {
     assert!(a > 1000.0, "{a}");
     assert!(b > 0.9 * a, "rest roughing cut {b} mm at 11 where the full roughing cut {a} mm: the 0.24 mm ledge is left");
 }
+
+fn steep_shallow() -> Value {
+    json!({"kind": "three_axis", "strategy": "steep_shallow3d", "faces": [], "slope": 45f64.to_radians(),
+           "passes": {"top": 21.0, "bottom": 10.0, "stepdown": 2.5, "stepover": 3.0, "radial_stock_to_leave": 0.0,
+                      "axial_stock_to_leave": 0.0, "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0}})
+}
+
+/// The highest a rapid that moves across stands (both its ends), or `None` with no such rapid.
+fn lowest_crossing(t: &Toolpath) -> Option<f64> {
+    let mut at: Option<[f64; 3]> = None;
+    let mut low: Option<f64> = None;
+    for m in &t.moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Rapid
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+        {
+            let z = p[2].min(m.to[2]);
+            low = Some(low.map_or(z, |l: f64| l.min(z)));
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = Some(m.to);
+        }
+    }
+    low
+}
+
+/// Steep and shallow round the boss: contours a radius off its sides, and the links between
+/// passes cross over a fixture body taller than the part (a clamp 40 high beside the plate), not
+/// at the operation's retract height through it (Verify Vera, 2026-12-06).
+#[test]
+fn steep_and_shallow_contours_the_boss_and_links_over_a_fixture_taller_than_the_part() {
+    let (mut s, setup) = boss();
+    let op = add_op(&mut s, &setup, steep_shallow());
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let tol = 0.0004 * 25.4;
+    let mut contour = 0;
+    for m in &t.moves {
+        if m.kind == MoveKind::Linear && m.to[2] > 10.5 && m.to[2] < 19.5 {
+            let d = off_boss(m.to);
+            assert!(d >= 5.0 - 1e-6 && d <= 5.0 + tol, "{:?} is {d} off the boss, want 5", m.to);
+            contour += 1;
+        }
+    }
+    assert!(contour > 8, "only {contour} contour moves");
+    assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    let low = lowest_crossing(&t).expect("links");
+    assert!(low < 40.0, "with no fixture the links cross at {low}");
+
+    // The same with a clamp 40 high beside the plate as a fixture body of the setup.
+    run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 40, "corner": [44, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let low = lowest_crossing(&t).expect("links");
+    assert!(low >= 40.0, "a link crosses at {low}, below the clamp's top (40)");
+}

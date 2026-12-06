@@ -220,6 +220,55 @@ fn contours_round_an_upright_boss_stand_a_radius_off_its_wall() {
     assert!(cw > 10 * ccw.max(1), "climb contours ran {cw} clockwise, {ccw} counter-clockwise");
 }
 
+/// In a work plane tilted 30° (a 3+2 setup): a ball on a plate seen along a tilted tool axis,
+/// so the plate is a 30° slope (shallow) and the ball's steep band runs round it at a slant. The
+/// passes never come into the ball or the plate, the last check passes, nothing is left unreached,
+/// and both kinds of pass are made.
+#[test]
+fn in_a_work_plane_tilted_30_degrees_passes_stay_out_of_a_ball_on_a_plate() {
+    let (s, r) = (12.0, 3.0);
+    let ball_body = ok(solidcraft_kernel::sphere(Vec3::ZERO, s));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-60.0, -60.0, -5.0), Vec3::new(60.0, 60.0, 0.0)));
+    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, sn, cs]).unwrap();
+    let part = Part3d::read(&[ball_body.record(), plate.record()], &frame).unwrap();
+    // The plate's top (body Z up) seen in the frame: its unit normal.
+    let up = frame.map([0.0, 0.0, 1.0, 0.0]);
+    let up = [up[0], up[1], up[2]];
+    let stack = ball(2.0 * r);
+    let region = square(22.0);
+    let mut set = settings();
+    set.stepdown = 2.0;
+    set.stepover = 2.0;
+    set.floor = -20.0;
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", plan.findings);
+    for p in densely(&plan.moves) {
+        // The ball end's centre: out of the ball grown by r, and r or more over the plate.
+        let c = [p[0], p[1], p[2] + r];
+        let from_centre = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        assert!(from_centre >= s + r - 1e-9, "into the ball at {p:?} ({from_centre})");
+        let over = c[0] * up[0] + c[1] * up[1] + c[2] * up[2];
+        assert!(over >= r - 1e-9, "into the plate at {p:?} ({over})");
+    }
+    let levels = level_moves(&plan.moves).len();
+    let mut slanted = 0;
+    let mut at: Option<[f64; 3]> = None;
+    for m in &plan.moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Linear
+            && (m.to[2] - p[2]).abs() > 1e-9
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+        {
+            slanted += 1;
+        }
+        at = Some(m.to);
+    }
+    assert!(levels > 50, "only {levels} contour moves");
+    assert!(slanted > 50, "only {slanted} pass moves over the slope");
+}
+
 #[test]
 fn bad_values_are_refused_by_name_and_a_stop_ends_it() {
     let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, 10.0)).record()], &Frame::IDENTITY).unwrap();

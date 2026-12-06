@@ -1,5 +1,5 @@
 //! The 3D strategies made from an operation (`solidcraft-cam-surface` and `cam-toolpath`'s
-//! [`rough3d`]): 3D adaptive roughing and parallel finishing, on the exact faces of the setup's
+//! [`rough3d`]): 3D adaptive roughing, parallel and steep-and-shallow finishing, on the exact faces of the setup's
 //! part bodies, never on a mesh.
 //!
 //! [`generate_3d`] is the one entry point: `cam.operation.generate` calls it before the 2.5D
@@ -20,13 +20,16 @@ use std::sync::atomic::AtomicBool;
 use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::parallel::{self, Parallel};
+use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{Boundary3d, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath};
+use solidcraft_doc::manufacture::model::{
+    Boundary3d, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+};
 use solidcraft_kernel::Solidcore;
 
 use super::manufacture_toolpath::{Frame, RefKind, locate};
@@ -54,11 +57,11 @@ pub(crate) fn generate_3d(
     };
     let (faces, passes, tolerance, boundary, surfaces) = match strategy {
         Strategy::Adaptive3d { faces, passes, tolerance, boundary, surfaces, .. }
-        | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
+        | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
+        | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
         Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
         Strategy::Contour3d { .. } => return Err("3D contour finishing is not built yet".into()),
-        Strategy::SteepShallow3d { .. } => return Err("steep and shallow finishing is not built yet".into()),
         _ => return Ok(None),
     };
     if !faces.is_empty() {
@@ -77,6 +80,12 @@ pub(crate) fn generate_3d(
     let region = boundary_loops(setup, boundary, work_plane.as_ref())?;
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
     let stop = cancel.map_or(Stop::NEVER, Stop::on);
+    // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
+    // 2026-12-06): the tip crosses at the operation's retract height or above all of them.
+    let link_z = match setup_ceiling(st, setup, work_plane.as_ref(), &frame, stock)? {
+        Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
+        None => passes.retract_height,
+    };
 
     let (moves, findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, .. } => {
@@ -106,7 +115,7 @@ pub(crate) fn generate_3d(
                 angle: *angle,
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
-                link_z: passes.retract_height,
+                link_z,
                 plunge_from: PLUNGE_FROM,
                 direction: *direction,
                 feed: feeds.cutting,
@@ -114,6 +123,30 @@ pub(crate) fn generate_3d(
                 smoothing: Some(smoothing),
             };
             let got = parallel::parallel(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            (got.moves, got.findings)
+        }
+        Strategy::SteepShallow3d { slope, direction, .. } => {
+            // Smoothed at half the tolerance as parallel is. Until the operation carries them
+            // (its own contract change): each kind of pass reaches half a stepover into the
+            // other's part, and the shallow passes run along X.
+            let smoothing = 0.5 * tolerance;
+            let s = SteepShallow {
+                slope: *slope,
+                stepdown: passes.stepdown,
+                stepover: passes.stepover,
+                overlap: 0.5 * passes.stepover,
+                shallow_angle: 0.0,
+                top: passes.top,
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = steep::steep_shallow(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         _ => return Ok(None),
@@ -129,6 +162,51 @@ pub(crate) fn generate_3d(
         control_profile: None,
     };
     Ok(Some((toolpath, used)))
+}
+
+/// The highest point of the setup's stock and fixture bodies in the toolpath's frame (`None` when
+/// neither can be read: links then clear the part and the retract height only). A box, cylinder
+/// or tube stock is exact; a body stock and the fixture bodies are read from their exact faces;
+/// stock left by an earlier setup counts as high as the in-process stock (`left`) says, when the
+/// operation reads one. Library fixtures (the setup's workholding) are not counted here: the
+/// part and fixture check before posting names any move that touches them.
+fn setup_ceiling(
+    st: &ModelState,
+    setup: &Setup,
+    work_plane: Option<&face::WorkPlane>,
+    frame: &Frame,
+    left: Option<&dyn Remaining>,
+) -> Result<Option<f64>, String> {
+    let mut top: Option<f64> = None;
+    let mut higher = |z: f64| top = Some(top.map_or(z, |t: f64| t.max(z)));
+    let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
+    let body_top = |name: &str| -> Result<Option<f64>, String> {
+        let b = st.body(name).ok_or_else(|| format!("the setup's body {name:?} is not in the design"))?;
+        if b.body.is_mesh() {
+            return Err(format!("the body {name:?} is a mesh, so the height to link over it can't be worked out exactly"));
+        }
+        let read = Part3d::read(&[b.body.record()], &surface_frame).map_err(|e| e.to_string())?;
+        Ok(read.bounds().map(|b| b.max[2]))
+    };
+    match &setup.stock {
+        Stock::Body { body } => {
+            if let Some(z) = body_top(body)? {
+                higher(z);
+            }
+        }
+        Stock::FromSetup { .. } => {
+            if let Some(z) = left.and_then(|l| l.top()) {
+                higher(z);
+            }
+        }
+        stock => higher(face::stock_top(stock, work_plane).map_err(|e| e.to_string())?),
+    }
+    for name in &setup.fixture_bodies {
+        if let Some(z) = body_top(name)? {
+            higher(z);
+        }
+    }
+    Ok(top)
 }
 
 /// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`
