@@ -6,8 +6,9 @@
 //! Every level's area is proved on the exact faces with the tool grown by a margin, so each move
 //! the clearing makes in it stands at least that margin off the part; a level's area lies inside
 //! the one above it, so its entry from the level above is clear too. Links rise above the whole
-//! part. Last, every move is proved again ([`verify`]): an avoided face is a hard rule (George,
-//! 2026-12-06). A level that can't be cleared is named as a finding and the rest is still made.
+//! part. Every level's moves, with the link into it, are proved again ([`verify`]) before they are
+//! kept: an avoided face is a hard rule (George, 2026-12-06). A level that can't be cleared, or
+//! whose moves fail that proof, is left out and named as a finding; the rest is still made.
 
 use std::sync::atomic::AtomicBool;
 
@@ -206,6 +207,7 @@ pub fn rough<K: Regions>(
             radial_stock: 0.0,
         };
         let mut left_at = None;
+        let mut unsafe_at = None;
         let mut cleared = false;
         for (k, &slack) in slacks.iter().enumerate() {
             let grown = stack.widened(margin + slack);
@@ -229,6 +231,18 @@ pub fn rough<K: Regions>(
             }
             match clear_level(kernel, Area::ToolCentre(&area), material.as_deref(), cutter, z, s.ae, feeds, &entry, s.style, stop) {
                 Ok((moves, findings)) => {
+                    // Every move of the level is proved before it is kept (George: avoided faces
+                    // are never touched). A level that fails is tried again with the coarser
+                    // outline, then left and named, so the rest of the toolpath is still made.
+                    let start = out.moves.last().map(|m| m.to);
+                    match verify(part, stack, None, &moves, start, s.tolerance, surface_stop) {
+                        Ok(()) => {}
+                        Err(SurfaceError::Unsafe { x, y, z: uz, .. }) => {
+                            unsafe_at = Some([x, y, uz]);
+                            continue;
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
                     out.moves.extend(moves);
                     out.findings.extend(findings);
                     from = z;
@@ -245,10 +259,11 @@ pub fn rough<K: Regions>(
         // from the last one cleared.
         if cleared {
             done_at = Some(z);
+        } else if let Some(p) = unsafe_at {
+            out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
         } else if let Some(p) = left_at {
             out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
         }
     }
-    verify(part, stack, None, &out.moves, None, s.tolerance, surface_stop)?;
     Ok(out)
 }

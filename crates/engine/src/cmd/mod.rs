@@ -255,6 +255,7 @@ mod machinability;
 mod manufacture;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
+pub(crate) mod manufacture_surface;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
 mod material_properties;

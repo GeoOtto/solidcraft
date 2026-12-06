@@ -4,8 +4,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, MoveKind, Tool, ToolKind};
-use solidcraft_cam_surface::{Frame, Part3d, Stack};
+use solidcraft_cam_model::{Coolant, FindingKind, MoveKind, Tool, ToolKind};
+use solidcraft_cam_surface::{Frame, Part3d, Stack, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
@@ -158,6 +158,11 @@ fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
     for m in got.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)) {
         assert!(m.to[2] >= 4.0 - 1e-9);
     }
+    // Each level was proved with the link into it, so the kept moves pass as one toolpath too,
+    // and no level was left out.
+    let whole = verify(&part, &stack, None, &got.moves, None, s.tolerance, solidcraft_cam_surface::Stop::NEVER);
+    assert!(whole.is_ok(), "{whole:?}");
+    assert!(got.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", got.findings);
 }
 
 #[test]
