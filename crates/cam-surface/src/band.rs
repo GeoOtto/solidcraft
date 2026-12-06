@@ -165,42 +165,24 @@ pub(crate) fn plan(
     let e = 0.5 * sp.cell;
     let count = ((band.width / step).ceil() as usize).max(1);
     let levels: Vec<f64> = (0..count).map(|k| e + k as f64 * step).collect();
-    let reach = levels.last().copied().unwrap_or(e) + 2.0 * cb;
+    let reach = levels.last().copied().unwrap_or(e) + 2.0 * cb + sp.cell;
     let nb = ((span[0] / cb).ceil() as usize).max(1);
     let mb = ((span[1] / cb).ceil() as usize).max(1);
     let corner = |i: usize, j: usize| [sp.origin[0] + i as f64 * cb, sp.origin[1] + j as f64 * cb];
 
-    // Exact distance from each corner to the nearest steep cell: zero inside one, else to the
-    // nearest steep cell next to a shallow one (the nearest point of the steep part lies on one).
+    // The steep part's edge, smoothed: the outline of the steep cells (read through the cells'
+    // middles, so its corners are cut) fitted with lines and arcs within a cell. The cells
+    // themselves are a staircase, and loops measured from a staircase wave with it (the first
+    // pictures for George showed it). `d` is the exact distance to that edge, zero in a steep
+    // cell. Only where passes go depends on it: coverage rests on the drawn runs.
+    let edge = steep_edge(sp, tol);
     let mut d = vec![f64::INFINITY; (nb + 1) * (mb + 1)];
-    let steep = |i: usize, j: usize| !sp.shallow[i * sp.m + j];
-    for i in 0..sp.n {
+    for a in 0..=nb {
         stop.check()?;
-        for j in 0..sp.m {
-            if !steep(i, j) {
-                continue;
-            }
-            let border = (i > 0 && !steep(i - 1, j))
-                || (i + 1 < sp.n && !steep(i + 1, j))
-                || (j > 0 && !steep(i, j - 1))
-                || (j + 1 < sp.m && !steep(i, j + 1));
-            let r = if border { reach } else { 0.0 };
-            let x0 = sp.origin[0] + i as f64 * sp.cell;
-            let y0 = sp.origin[1] + j as f64 * sp.cell;
-            let (x1, y1) = (x0 + sp.cell, y0 + sp.cell);
-            let a0 = (((x0 - r - sp.origin[0]) / cb).floor().max(0.0) as usize).min(nb);
-            let a1 = (((x1 + r - sp.origin[0]) / cb).ceil().max(0.0) as usize).min(nb);
-            let b0 = (((y0 - r - sp.origin[1]) / cb).floor().max(0.0) as usize).min(mb);
-            let b1 = (((y1 + r - sp.origin[1]) / cb).ceil().max(0.0) as usize).min(mb);
-            for a in a0..=a1 {
-                for b in b0..=b1 {
-                    let p = corner(a, b);
-                    let dx = (x0 - p[0]).max(p[0] - x1).max(0.0);
-                    let dy = (y0 - p[1]).max(p[1] - y1).max(0.0);
-                    let k = a * (mb + 1) + b;
-                    d[k] = d[k].min(dx.hypot(dy));
-                }
-            }
+        for b in 0..=mb {
+            let p = corner(a, b);
+            let k = a * (mb + 1) + b;
+            d[k] = if sp.index_of(p).is_some_and(|c| !sp.shallow[c]) { 0.0 } else { edge.near(p, reach, &|_| false) };
         }
     }
 
@@ -268,6 +250,31 @@ impl Band {
             self.index.near(p, half, &|_| false) > half
         })
     }
+}
+
+/// The steep cells' outline as fitted polylines, in an index for distances.
+fn steep_edge(sp: &Split, tol: f64) -> SegIndex {
+    // The mask at the cells' middles, with a ring of shallow round it so every outline closes.
+    let (n, m) = (sp.n + 2, sp.m + 2);
+    let mut v = vec![0.0; (n + 1) * (m + 1)];
+    for i in 0..sp.n {
+        for j in 0..sp.m {
+            if !sp.shallow[i * sp.m + j] {
+                v[(i + 1) * (m + 1) + j + 1] = 1.0;
+            }
+        }
+    }
+    let middle = |i: usize, j: usize| [sp.origin[0] + (i as f64 - 0.5) * sp.cell, sp.origin[1] + (j as f64 - 0.5) * sp.cell];
+    let lo = middle(0, 0);
+    let hi = middle(n, m);
+    let mut index = SegIndex::new(lo, hi, 2.0 * sp.cell);
+    for (pts, closed) in contours(&v, n, m, 0.5, &middle) {
+        // The shallow side is on the outline's left: the fit may cut into the steep cells by half
+        // a cell but barely out over the shallow ground, so the first loop stays near the edge.
+        let line = if closed && pts.len() >= 3 { closed_up(sampled(&fit_band(&pts, 0.1 * sp.cell, 0.5 * sp.cell).segs, tol)) } else { pts };
+        index.add(&line, 0);
+    }
+    index
 }
 
 /// Marching squares on the corner values `d - level`: polylines with the near side (below the
@@ -497,14 +504,15 @@ mod tests {
         let band = EdgeBand { width: 3.0, tool_diameter: 10.0 };
         let Planned::Band(b) = plan(&region(), &split(), &band, 1.0, 0.01, true, Stop::NEVER).unwrap() else { panic!("no band") };
         assert!(b.runs.len() >= 3, "{} runs", b.runs.len());
-        // Each run is closed and keeps its own distance from the square (to the band cell and
-        // the tolerance), and runs counter-clockwise round it (the square on the left).
+        // Each run is closed and keeps its own distance from the square (to the band cell, the
+        // tolerance and a split cell, the smoothed edge cutting the square's corners), and
+        // runs counter-clockwise round it (the square on the left).
         let to_square = |p: [f64; 2]| (8.0 - p[0]).max(p[0] - 12.0).max(0.0).hypot((8.0 - p[1]).max(p[1] - 12.0).max(0.0));
         for run in &b.runs {
             assert!(is_closed(run));
             let d0 = to_square(run[0]);
             for &p in run {
-                assert!((to_square(p) - d0).abs() <= b.cell + 0.01, "{p:?}: {} vs {d0}", to_square(p));
+                assert!((to_square(p) - d0).abs() <= b.cell + 0.01 + 1.0, "{p:?}: {} vs {d0}", to_square(p));
             }
             let area: f64 = run.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum();
             assert!(area > 0.0, "clockwise round the steep square");

@@ -112,6 +112,9 @@ impl Split {
         let steep: Vec<bool> = shallow.iter().map(|&b| !b).collect();
         Split { origin, cell, n, m, shallow_grown: shallow.clone(), shallow, steep_grown: steep, steep_z: None }
     }
+    pub(crate) fn index_of(&self, p: [f64; 2]) -> Option<usize> {
+        self.index(p)
+    }
     fn index(&self, p: [f64; 2]) -> Option<usize> {
         let i = ((p[0] - self.origin[0]) / self.cell).floor();
         let j = ((p[1] - self.origin[1]) / self.cell).floor();
