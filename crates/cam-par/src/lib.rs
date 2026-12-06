@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The stack of a worker thread: a native main thread's, since the searches the workers run were
 /// written for it.
+#[cfg(not(target_arch = "wasm32"))]
 const STACK: usize = 8 << 20;
 
 thread_local! {
