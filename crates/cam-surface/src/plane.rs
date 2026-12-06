@@ -273,3 +273,64 @@ fn clip(p: [f64; 2], ux: f64, uy: f64, x: f64, y: f64, r: f64) -> Option<(f64, f
     let (t0, t1) = (((-qb - s) / (2.0 * qa)).max(0.0), ((-qb + s) / (2.0 * qa)).min(1.0));
     (t0 <= t1).then_some((t0, t1))
 }
+
+/// The band `|n · (x, y) − c| ≤ e` (with `n` a unit vector across it) that holds a piece's XY:
+/// fitted across the control points, `e` the furthest control point from its middle line. Every
+/// point of the piece lies in its control points' hull when its weights are positive, and the
+/// distance across the band is affine, so the piece lies in the band. A tool piece whose axis is
+/// further than its radius from the band can't touch the piece: for a curved upright wall this
+/// prunes where the box (which a curved strip's chord corner fills out) can't, because the band's
+/// width shrinks with the square of the piece's size (Plan - 3D steep and shallow, 2026-12-06).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strip {
+    n: [f64; 2],
+    c: f64,
+    e: f64,
+}
+
+impl Strip {
+    /// The band of a patch piece, when its weights are positive.
+    pub fn of(patch: &Patch) -> Option<Strip> {
+        let pts: Vec<[f64; 2]> = patch.pts.iter().flatten().map(|h| (h[3] > 0.0).then(|| [h[0] / h[3], h[1] / h[3]])).collect::<Option<Vec<_>>>()?;
+        if pts.is_empty() {
+            return None;
+        }
+        let k = pts.len() as f64;
+        let m = pts.iter().fold([0.0; 2], |s, p| [s[0] + p[0] / k, s[1] + p[1] / k]);
+        let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
+        for p in &pts {
+            let (x, y) = (p[0] - m[0], p[1] - m[1]);
+            sxx += x * x;
+            sxy += x * y;
+            syy += y * y;
+        }
+        // The direction of least spread: the eigenvector of the smaller eigenvalue. Any unit
+        // vector gives a true band; this one gives the narrowest.
+        let lambda = 0.5 * (sxx + syy) - (0.25 * (sxx - syy).powi(2) + sxy * sxy).sqrt();
+        let (u, v) = ([lambda - syy, sxy], [sxy, lambda - sxx]);
+        let w = if u[0].hypot(u[1]) >= v[0].hypot(v[1]) { u } else { v };
+        let l = w[0].hypot(w[1]);
+        let n = if l > 0.0 && l.is_finite() { [w[0] / l, w[1] / l] } else if sxx <= syy { [1.0, 0.0] } else { [0.0, 1.0] };
+        let c = n[0] * m[0] + n[1] * m[1];
+        let e = pts.iter().map(|p| (n[0] * p[0] + n[1] * p[1] - c).abs()).fold(0.0f64, f64::max);
+        // Padded for rounding: a few ulps of the largest coordinate met.
+        let size = pts.iter().flatten().fold(c.abs(), |s, v| s.max(v.abs()));
+        let e = e + 16.0 * f64::EPSILON * size;
+        (e.is_finite() && c.is_finite()).then_some(Strip { n, c, e })
+    }
+
+    /// A lower bound on the XY distance from `(x, y)` to any point of the piece (0 or less inside
+    /// the band).
+    pub fn distance(&self, x: f64, y: f64) -> f64 {
+        (self.n[0] * x + self.n[1] * y - self.c).abs() - self.e
+    }
+
+    /// A lower bound on the XY distance from any point of the segment `a`-`b` to the piece.
+    pub fn segment_distance(&self, a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (da, db) = (self.n[0] * a[0] + self.n[1] * a[1] - self.c, self.n[0] * b[0] + self.n[1] * b[1] - self.c);
+        if (da > 0.0) != (db > 0.0) {
+            return -self.e;
+        }
+        da.abs().min(db.abs()) - self.e
+    }
+}
