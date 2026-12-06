@@ -72,6 +72,16 @@ George's calls (my pick first). Until he answers, the build goes ahead on the pi
 - **Canned cycles are expanded** into their rapids, feeds and dwells per the Haas cycle pages, with G98/G99 and R absolute. G83 and G73 pecks use Q, and G84 tapping becomes a feed down and a feed up at the pitch.
 - **G47 (engraving)** is not expanded: its letter shapes are the control's own. It becomes `NcMotion::Engrave { line, depth, extent }` with a finding that says it was checked from the toolpath's engrave moves, which `cam-engrave` already holds, plus the box the text fills.
 - **G187** is read and ignored for motion (smoothing stays within its corner tolerance). The tolerance comparison in step 6 allows for it.
+- **Paul's answers (2026-12-06):**
+  - The arc normal comes from G17/18/19, and the centre from incremental IJK.
+  - The mode comes from G54-59 / G154 Pn, G53, G254 (cleared by G255) and G234 H (cleared by G49).
+  - `ToolChange { by_hand }` is read from our LOAD Tn BY HAND comments; there is no M06.
+  - Under TCPC our post writes a rapid as G01 at the machine's top feed, and the reader marks it as `Rapid` by that value. The replay runs it as a TCPC move (the tip straight in the part), not as a PerAxis G00.
+  - `Dwell` appears only inside expanded G82/G89 (P in seconds).
+  - `section` comes from the operation comment before each toolpath.
+  - Modal words with no motion are read: G20/21, G17-19, G40, G80, G90, G94, G98, G187 E, M01, M03/M05, M08/M88/M83/M09, a T alone (prestage), M30. G53 Y0. at program end is a `Machine` motion.
+  - Cutter comp: with Wear or InverseWear, the posted XY is the nominal centre and is read as is. With Control, the posted XY is the profile, so a finding says it was checked from the toolpath's centre path (like G47).
+  - Not posted today: G10, G65, M97, G93, probing. Each gets a reader arm, or a refusal plus a finding, in the PR that adds it.
 - **Paul's tests:** every program our post writes reads back to the motions it posted from. A round trip on every post test fixture.
 
 ### Step 2: the replay (cam-sim, new module `machine`)
@@ -233,7 +243,7 @@ The numbers come from Haas's published spec pages and layout drawings; Finn sour
 
 ## Open questions for other threads (through the integrator)
 
-- **Paul:** is `NcMotion` as above what the reader can give? Do we post anything I haven't listed (G10, G65 macros, M97 subprograms)?
+- **Paul:** answered 2026-12-06 (step 1). Step 0 is being built on branch `cam-model-machine-bodies`. The new EventKinds stay in cam-sim.
 - **Finn:** answered 2026-12-06 (steps 2 and 3).
 - **Stream I:** answered 2026-12-06 (step 4).
 - **Simulate thread:** answered 2026-12-06 (step 7).
