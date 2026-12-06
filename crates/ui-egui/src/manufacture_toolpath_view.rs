@@ -93,7 +93,13 @@ pub(crate) fn feed_legend(app: &SolveApp) -> Option<crate::viewport::AnalysisLeg
     let toolpaths = shown_toolpaths(&app.session);
     let range = feed_range(&toolpaths)?;
     let t = Tokens::get();
-    let feed = |mm: f64| tr!("ui.cam.feed_per_minute", feed = &crate::prefs::show_mm(app, mm, 1)).to_string();
+    let feed = |mm: f64| {
+        tr!(
+            "ui.cam.feed_per_minute",
+            feed = &solidcraft_engine::doc::display_units::format_length(mm, crate::length_input::unit(&app.session.doc), 1)
+        )
+        .to_string()
+    };
     Some((
         tr!("ui.cam.feed_legend"),
         None,
