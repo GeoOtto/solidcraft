@@ -52,3 +52,19 @@ fn surface_groups_read_with_their_role_and_default_to_none() {
     let plain: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pencil3d","faces":[],{PASSES}}}"#)).unwrap();
     assert!(matches!(plain, Strategy::Pencil3d { ref surfaces, .. } if surfaces.is_empty()));
 }
+
+#[test]
+fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
+    use solidcraft_cam_model::TraceChamfer;
+    let b: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"bore","holes":["part::f3"],{PASSES}}}"#)).unwrap();
+    let Strategy::Bore { internal, pitch, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
+    assert_eq!((*internal, *pitch, *finishing_passes, *spring_pass, *direction), (true, None, 1, false, CutDirection::Climb));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
+    let t: Strategy = serde_json::from_str(&format!(
+        r#"{{"strategy":"trace","curves":["sketch1::line2"],{PASSES},"chamfer":{{"width":0.5,"tip_offset":0.2}}}}"#
+    ))
+    .unwrap();
+    let Strategy::Trace { axial_offset, chamfer, .. } = &t else { panic!("{t:?}") };
+    assert_eq!((*axial_offset, *chamfer), (0.0, Some(TraceChamfer { width: 0.5, tip_offset: 0.2 })));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+}
