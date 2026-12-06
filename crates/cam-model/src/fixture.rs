@@ -162,6 +162,10 @@ pub struct Seat {
     pub frame: Frame,
     /// Height of the jaw faces above the seat, mm: the most grip the seat gives.
     pub jaw_height: f64,
+    /// Width of the jaws along the seat's X, centred on its origin, mm: how long parallels under
+    /// the stock run unless a length is given. `None` when not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaw_width: Option<f64>,
 }
 
 /// The tenon a dovetail fixture grips: its width at the grip line, its height and the flanks' angle
@@ -203,7 +207,8 @@ pub struct FixtureConfig {
 }
 
 /// A pair of parallels in a vise: one against each jaw, standing on the jaw floor, the stock on
-/// both. One height; each its own thickness (across the jaws), since a pair can differ. mm.
+/// both. One height; each its own thickness (across the jaws), since a pair can differ. They run
+/// the jaws' length, so they stick out past a short stock. mm.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Parallels {
     pub height: f64,
@@ -211,6 +216,10 @@ pub struct Parallels {
     pub fixed_thickness: f64,
     /// The one against the moving jaw.
     pub moving_thickness: f64,
+    /// Their length along the jaws, centred on them; `None` for the jaws' width (`Seat::jaw_width`),
+    /// else the stock's length there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
 }
 
 /// The jaw opening.

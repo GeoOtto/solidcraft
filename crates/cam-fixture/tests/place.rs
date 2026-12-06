@@ -33,7 +33,7 @@ fn vise() -> FixtureDef {
         ],
         slide: Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0 }),
         jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None }],
-        seat: Some(Seat { frame: f([0.0, 0.0, 50.0], X, Z), jaw_height: 40.0 }),
+        seat: Some(Seat { frame: f([0.0, 0.0, 50.0], X, Z), jaw_height: 40.0, jaw_width: None }),
         mounts: vec![],
         stations: vec![],
         min_grip: Some(5.0),
@@ -77,7 +77,7 @@ fn dovetail() -> FixtureDef {
         ],
         slide: Some(Slide { axis: Y, model_opening: 20.0, open_max: 40.0 }),
         jaw_sets: vec![],
-        seat: Some(Seat { frame: f([0.0, 0.0, 20.0], X, Z), jaw_height: 4.0 }),
+        seat: Some(Seat { frame: f([0.0, 0.0, 20.0], X, Z), jaw_height: 4.0, jaw_width: None }),
         mounts: vec![],
         stations: vec![],
         min_grip: None,
@@ -268,7 +268,7 @@ fn wrong_references_are_refused_by_name() {
     b.config.on = Some(Mount { fixture: "plate".into(), station: 2, turn: QuarterTurn::R0 });
     assert!(refused(vec![uses(plate(), config(QuarterTurn::R0, None)), a, b]).contains("two different ways"));
     let mut skew = vise();
-    skew.seat = Some(Seat { frame: f([0.0, 0.0, 50.0], [1.0, 0.0, 0.1], Z), jaw_height: 40.0 });
+    skew.seat = Some(Seat { frame: f([0.0, 0.0, 50.0], [1.0, 0.0, 0.1], Z), jaw_height: 40.0, jaw_width: None });
     let e: PlaceError = place(&[uses(skew, config(QuarterTurn::R0, None))], &stock(), None).unwrap_err();
     assert!(e.0.contains("unit"), "{e}");
 }
@@ -278,7 +278,7 @@ fn hostile_values_never_panic() {
     let bad = [f64::NAN, f64::INFINITY, -f64::INFINITY, -1.0, 0.0, 1e308, -1e308, f64::MIN_POSITIVE];
     for &v in &bad {
         let mut d = vise();
-        d.seat = Some(Seat { frame: f([v, 0.0, v], [v, 0.0, 0.0], Z), jaw_height: v });
+        d.seat = Some(Seat { frame: f([v, 0.0, v], [v, 0.0, 0.0], Z), jaw_height: v, jaw_width: None });
         d.slide = Some(Slide { axis: [0.0, v, 0.0], model_opening: v, open_max: v });
         d.min_grip = Some(v);
         let mut c = config(QuarterTurn::R90, Some(v));
@@ -293,7 +293,7 @@ fn hostile_values_never_panic() {
 }
 
 fn with_parallels(turn: QuarterTurn, height: f64, fixed: f64, moving: f64) -> FixtureConfig {
-    FixtureConfig { parallels: Some(Parallels { height, fixed_thickness: fixed, moving_thickness: moving }), ..config(turn, None) }
+    FixtureConfig { parallels: Some(Parallels { height, fixed_thickness: fixed, moving_thickness: moving, length: None }), ..config(turn, None) }
 }
 
 #[test]
@@ -339,4 +339,39 @@ fn parallels_that_cannot_be_are_refused() {
     assert!(solidcraft_cam_fixture::check_fixture(&v).is_err());
     v.configs[0].grip = None;
     assert!(solidcraft_cam_fixture::check_fixture(&v).is_ok());
+}
+
+#[test]
+fn parallels_run_the_jaws_width_past_a_short_stock() {
+    // A 30 mm long stock in a vise with 150 mm jaws: the parallels run the jaws, centred on them
+    // (the stock's middle, x 15), from x -60 to 90.
+    let short = Stock::Box { min: [0.0, 0.0, -30.0], max: [30.0, 60.0, 0.0], tenon: None };
+    let mut v = vise();
+    if let Some(seat) = v.seat.as_mut() {
+        seat.jaw_width = Some(150.0);
+    }
+    let p = place(&[uses(v.clone(), with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0))], &short, None).unwrap();
+    assert!(near(p.parallels[0].min, [-60.0, 0.0, -50.0]) && near(p.parallels[0].max, [90.0, 3.0, -30.0]), "{:?}", p.parallels);
+    assert!(near(p.parallels[1].min, [-60.0, 55.0, -50.0]) && near(p.parallels[1].max, [90.0, 60.0, -30.0]), "{:?}", p.parallels);
+    // A length given wins: 6 in parallels.
+    let mut c = with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0);
+    if let Some(par) = c.parallels.as_mut() {
+        par.length = Some(152.4);
+    }
+    let p = place(&[uses(v.clone(), c)], &short, None).unwrap();
+    assert!(near(p.parallels[0].min, [15.0 - 76.2, 0.0, -50.0]) && near(p.parallels[0].max, [15.0 + 76.2, 3.0, -30.0]), "{:?}", p.parallels);
+    // Turned 90°, they run along Y, centred on the stock's middle there (y 30).
+    let p = place(&[uses(v.clone(), with_parallels(QuarterTurn::R90, 20.0, 3.0, 5.0))], &short, None).unwrap();
+    assert!(near(p.parallels[0].min, [27.0, -45.0, -50.0]) && near(p.parallels[0].max, [30.0, 105.0, -30.0]), "{:?}", p.parallels);
+    // A jaw width or length that is not a length is refused.
+    let mut bad = v.clone();
+    if let Some(seat) = bad.seat.as_mut() {
+        seat.jaw_width = Some(-1.0);
+    }
+    assert!(solidcraft_cam_fixture::check_fixture(&bad).is_err());
+    let mut c = with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0);
+    if let Some(par) = c.parallels.as_mut() {
+        par.length = Some(f64::NAN);
+    }
+    assert!(place(&[uses(v, c)], &short, None).is_err());
 }

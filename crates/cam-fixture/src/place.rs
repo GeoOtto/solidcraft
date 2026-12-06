@@ -61,7 +61,8 @@ pub struct PlacedFixture {
     pub grip: Option<f64>,
 }
 
-/// A parallel where it goes: a box in the WCS, as long as the stock along the jaws.
+/// A parallel where it goes: a box in the WCS, centred on the jaws, as long as the parallels'
+/// length, else the jaws' width, else the stock along the jaws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedParallel {
     /// The vise's id.
@@ -300,9 +301,17 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
                 def.id, p.fixed_thickness, p.moving_thickness
             ));
         }
+        // Along the jaws: the length given, else the jaws' width, else the stock's; centred on
+        // the jaws (the seat's origin, at the stock's middle).
+        let long = match (p.length, seat.jaw_width) {
+            (Some(l), _) => l,
+            (None, Some(w)) if w.is_finite() && w > 0.0 => w,
+            (None, Some(_)) => return bad(format!("`{}`: the seat's jaw width must be a length above 0", def.id)),
+            (None, None) => mx_hi - mx_lo,
+        };
         let corner = |x: f64, s: f64, z: f64| x_t * x + s_dir * s + z_t * z;
         for (s0, s1) in [(lo, lo + p.fixed_thickness), (lo + gap - p.moving_thickness, lo + gap)] {
-            let (a, c) = (corner(mx_lo, s0, oz), corner(mx_hi, s1, oz + p.height));
+            let (a, c) = (corner(mx - long / 2.0, s0, oz), corner(mx + long / 2.0, s1, oz + p.height));
             parallels.push(([a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)], [a.x.max(c.x), a.y.max(c.y), a.z.max(c.z)]));
         }
     }
