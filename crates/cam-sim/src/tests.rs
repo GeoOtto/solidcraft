@@ -514,6 +514,7 @@ fn three_axis_machine() -> Machine {
         pivot: [0.0; 3],
         limits: RotaryLimits { min: Some(min), max: Some(max) },
         model: None,
+        near_limit: None,
     };
     Machine {
         id: "m".into(),
@@ -528,6 +529,8 @@ fn three_axis_machine() -> Machine {
         tcpc: false,
         dynamic_work_offset: false,
         models: vec![],
+        rapid: Default::default(),
+        spindle_gauge: [0.0; 3],
         pivot_measured: false,
         proshop_resources: Vec::new(),
     }
@@ -729,6 +732,7 @@ fn travel_on_a_machine_with_unmeasured_pivots_is_nominal() {
         pivot: [0.0; 3],
         limits: RotaryLimits { min: None, max: None },
         model: None,
+        near_limit: None,
     });
     struct WithC(ThreeAxis);
     impl MachineKinematics for WithC {
