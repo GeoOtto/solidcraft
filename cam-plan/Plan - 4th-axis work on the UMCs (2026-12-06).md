@@ -16,21 +16,9 @@ In the Manufacture workspace George sees two new operation kinds beside 3-axis a
 Generate, Show, Simulate and Post work as they do for every operation. The toolpath shows wrapped on the part, and the setup sheet names it as "4th axis, B fixed at β".
 
 **George's calls** (card text for the coordinator; my pick first):
-- **Q1.** *How should a wrapped or rotary-indexed program post on the UMC?*
-  - (a) **Under TCPC (G234)**, with B set once and only C turning (my pick). TCPC is already on for both UMCs, the program doesn't depend on the pivot, and the feed is the tip's feed.
-  - (b) As a classic 4th-axis program without TCPC: work zero on the C axis, C in degrees, feed in inverse time (G93).
-  - (c) Both, chosen per operation.
-- **Q2.** *When C turns past 360° in one operation, should it keep winding or come back the short way?*
-  - (a) Keep winding during the cut and unwind with one rapid at the end, if the shop's rollover setting allows it (my pick: no reversal mid-cut).
-  - (b) Shortest path every move.
-
-  This needs the UMCs' rotary rollover setting from the ProShop project (asked as an issue).
-- **Q3.** *What do you use a B tilt other than 90° for?*
-  - (a) Cones and tapers.
-  - (b) Clearance (the tool leans so the holder misses the part).
-  - (c) Both.
-
-  This decides whether the cone wrap or the leaning tool comes first. My pick is to build the 90° cylinder first, then whichever he says.
+- **Q1. ANSWERED (George, 2026-12-06, through the integrator):** post under TCPC (G234), with B set once and C turning. Build only that; there is no classic G93 mode.
+- **Q2. Built to the pick (integrator, 2026-12-06):** keep winding during the cut, then unwind with one rapid at the end. The UMCs' C rollover setting is confirmed through GeoOtto/proshop-project issue #23.
+- **Q3. ANSWERED (George, 2026-12-06): "Both".** Cones and tapers (tilted wrapping) and tool clearance (a leaning tool) are both built in step 6. His Q4 part numbers decide which comes first.
 - **Q4.** *Which real parts?* One or two part numbers for test pieces, sent through the ProShop project as an issue. We never use a vendor model or a posted program from Fusion as a test value; comparing with the shop's Fusion program is George's acceptance check at the shop.
 
 ## 2. Read first
@@ -51,6 +39,14 @@ Generate, Show, Simulate and Post work as they do for every operation. The toolp
 - `OperationKind::RotaryIndexed { b: f64, c_positions: Vec<f64>, plane_x: Vec3, strategy: Strategy }`. Radians, in the setup's WCS at B0 C0. Each position runs `strategy` in the plane that `TableTable::index_plane(b, c)` gives (step 1).
 - `OperationKind::Wrapped { b: f64, face: String, axis_point: Vec3, flat: Strategy, tolerance: f64 }`. `face` is a cylinder or cone face of the part. `axis_point` is a point on the C axis in the WCS, which `cam-multiaxis` checks against the face's axis. `flat` is a 2D strategy run on the unwrapped face. `tolerance` is the chord tolerance (default: the 3D finishing tolerance, 0.0004 in).
 - `Toolpath.rotary_lock: Option<RotaryLock { address: char, angle: f64 }>` with serde default None. The post then holds B exactly at `angle` instead of re-solving it per move, which could drift by 1e-12.
+- **Rotary indexed and `work_plane` (Vera's point 4).** `Toolpath.work_plane` is one plane per toolpath, and a rotary-indexed operation has one plane per C position. Decision: a rotary-indexed toolpath keeps `work_plane: None` and carries its moves in the setup's WCS, with each move's `axis` set to that position's plane Z. This is the meaning `Move.axis` already has. The post sees a section of constant non-Z axis and posts it as 3+2 under DWO, solving B/C from the axis. One toolpath per operation stays the contract, with no new plane kind and no per-section plane. Each reader must confirm, in the contract PR, that it honours a per-move axis with `work_plane: None`, or say what it needs:
+  - cam-post (`haas.rs`)
+  - cam-sim (`motion.rs`, `process.rs`)
+  - cam-sheet (`motion.rs`)
+  - cam-edit (`apply.rs`)
+  - cam-smooth
+  - the engine's `manufacture_toolpath`
+  - ui-egui's toolpath display
 - INTERFACES rows for the above; serde defaults so older files read.
 
 ### Step 1: kinematics (cam-kinematics, Finn; PR 1)
@@ -68,36 +64,46 @@ Generate, Show, Simulate and Post work as they do for every operation. The toolp
 ### Step 3: rotary indexed (cam-multiaxis; PR 2)
 - `indexed(operation, setup, kinematics) -> Toolpath`. For each C position it takes the plane from `index_plane` and runs the strategy, exactly as `Positional` does today: same strategy crates, same linking. The toolpaths are joined with a safe retract in between: up to the clearance height, an index move of C only, then down.
 - Reach: β must be inside B's limits. Every position's joints are checked with `limit_violations`, and while `pivot_is_nominal()` each result is marked nominal.
-- `rotary_lock = B at β`, and `work_plane` per section. Each section is a `Section` move named `C=<deg>`.
+- `rotary_lock = B at β`. Each position's moves are in the WCS with the position's plane Z as `axis` (step 0's decision), and each section is a `Section` move named `C=<deg>`.
 
 ### Step 4: the unwrap (cam-multiaxis; PR 3)
 - From the picked face (kernel-api), read the surface type and its axis, and check it is coaxial with the C axis as the setup places it. If not, refuse, with the offset and angle measured.
 - **Cylinder** of radius r: the flat plane is (s, v) = (r·u, v). The face's edges map through their pcurves, exactly (lines stay lines; a helix becomes a straight line).
 - **Cone** (step 6): the exact sector development.
-- The flat region (face boundary plus picked edges) goes to cam-toolpath's 2D strategy (contour, slot, pocket, chamfer) or to cam-engrave, giving a flat toolpath in (s, v, depth).
+- The flat region (face boundary plus picked edges) goes to cam-toolpath's 2D strategy (contour, slot, pocket, chamfer) or to cam-engrave, giving a flat toolpath in (s, v, depth), **run with zero tool radius**. The wrap owns the side offset (step 5); a flat offset of R_t in s at the face radius gouges the walls below the face.
 
 ### Step 5: the wrap (cam-multiaxis; PR 3)
 - Each flat move (s, v, d) maps to a tip and an axis in the WCS.
   - Angle θ = s / r. Point on the axis at height v. Radial direction n(θ).
   - For a cylinder with the tool radial (β = 90°): tip = axis_point + v·k + (r − d)·n(θ), axis = n(θ).
   - The depth d is measured along the tool axis into the face.
-- **Lean** (β ≠ 90° on a cylinder, if Q3 says so): the axis tilts in the plane of k and n by (90° − β). For a ball cutter the tip is offset along the axis so the ball touches the same point; a flat or bull cutter with lean gives a finding for any floor it would scallop.
-- **Densify.** Under TCPC the control moves the tip straight in the part between blocks (Haas G234). So each flat move is split until the sagitta `(r − d)(1 − cos(Δθ/2))` and the flat path's own chord are both within `tolerance`. A flat arc is split the same way.
-- Every move's joints go through `solve_locked` (B = β) and `limit_violations`. A move that can't be reached becomes a `Finding` at its point; the rest is still cut (George's rule, INTERFACES).
-- Feed: the flat toolpath's feed is the tip's feed on the surface. Under TCPC that is what F means (Haas G234). For Q1 (b), Paul converts to G93 from the joint path.
+- **The side offset is the wrap's (Vera's point 1).** With a radial tool, the walls a wrapped contour, slot or pocket cuts are radial planes through the C axis. A point of the tool's axis at radius ρ, turned Δθ from a wall, is ρ·sin(Δθ) from it. The tool must clear the wall at every radius it reaches, and the least distance is at the floor radius ρ_f = r − d. So the wall side is offset in angle by Δθ = asin(R_t / ρ_f), not by R_t / r in s. If R_t ≥ ρ_f, the wall is refused, with the reason given.
+  - The wall then stands proud of the radial plane by up to (r − ρ_f)·sin(Δθ) at the face. That is stock left, never a gouge. A finding gives the amount when it exceeds the tolerance.
+  - The form says walls are radial, so a keyway with parallel walls is a Y-offset job (3+2 at C fixed, or the leaning tool of step 6), not a wrap.
+- **Lean** (β ≠ 90° on a cylinder, from Q3 (b)): the axis tilts in the plane of k and n by (90° − β). For a ball cutter the tip is offset along the axis so the ball touches the same point; a flat or bull cutter with lean gives a finding for any floor it would scallop.
+- **Densify, one-sided outward (Vera's point 2).** Under TCPC the control moves the tip straight in the part between blocks (Haas G234). A straight chord between two points on the floor radius ρ_f dips *into* the part by the sagitta ρ_f(1 − cos(Δθ/2)) at its middle, which would gouge the floor. So:
+  - each flat move is split until the sagitta, and the flat path's own chord, are within `tolerance` (a flat arc is split the same way);
+  - each posted vertex is then placed out from the axis by that move's sagitta, so the chord's deepest point sits on the floor and its vertices up to `tolerance` proud.
 
-### Step 6: cones and tools that lean (after Q3)
+  The error is one-sided: stock left, never cut below the floor. The setup sheet and the form say the tolerance is "leave up to tol, never gouge".
+- Every move's joints go through `solve_locked` (B = β) and `limit_violations`. A move that can't be reached becomes a `Finding` at its point; the rest is still cut (George's rule, INTERFACES).
+- Feed: the flat toolpath's feed is the tip's feed on the surface. Under TCPC that is what F means (Haas G234).
+
+### Step 6: cones and tools that lean (both, per Q3; order by Q4's parts)
 - The cone development and wrap. The tool is normal to the cone when β = 90° − the half angle.
 - The leaning tool on a cylinder for clearance.
 - Each with its analytic tests.
 
 ### Step 7: post (Paul, cam-post; after PR 3)
-- `rotary_lock` set: B is posted once, then C plus XYZ under G234 (Q1 a), or the G93 form (Q1 b).
+- `rotary_lock` set: B is posted once, then C plus XYZ under G234 (Q1, George's pick; no G93 form).
 - The C unwinding follows Q2 and the machine's rollover setting.
 - Rotary indexed posts each position as 3+2 under DWO (G254), as `Positional` does, with only C changing between them.
 
-### Step 8: simulation (Simone)
-Nothing new: the posted program replays through the machine-simulation plan. The wrap's own check is the analytic chord bound in step 5.
+### Step 8: simulation (Simone; before PR 3 posts, Vera's point 3)
+The posted program replays through the machine-simulation plan. One thing is new:
+- Under G234 the tool axis turns along each block, linearly in the joints (B and C), while the tip runs straight in the part.
+- So cam-sim's `check_part` must sweep each move with a joint-linear axis, not a fixed one. Simone confirms how it does this, and a test proves a wrapped move's sweep against the analytic cylinder before PR 3 posts anything.
+- The wrap's own analytic chord bound (step 5) stays as the generator's check.
 
 ## 4. Budget
 - A wrap is linear in the number of moves after densifying. A 50 mm diameter, 100 mm long cylinder with a 1 mm-deep groove fully round, at 0.01 mm tolerance, gives a step of about 2.3° and about 160 moves per turn: well under 10 ms.
@@ -120,7 +126,8 @@ Nothing new: the posted program replays through the machine-simulation plan. The
 - **Wrap, cylinder r = 25 mm:**
   - A flat straight slot along s of length 2πr wraps into a full circle at v = const. Every tip is at distance r − d from the axis, and every axis is radial.
   - A flat diagonal line wraps into a helix with lead = Δv per turn.
-  - Every chord's sagitta is ≤ tolerance, checked by the test, not trusted from the generator.
+  - Every chord's sagitta is ≤ tolerance, and at every chord's deepest point (its middle) the tip is at or outside the floor radius ρ_f, never inside. Checked by the test, not trusted from the generator.
+  - **Side at every radius:** for a wrapped slot of width w, the tool's distance from each wall plane, sampled from floor to face, is ≥ R_t everywhere and = R_t at the floor.
 - **Unwrap:** a cylinder face with a helical edge unwraps to a straight line (pcurve exact).
 - **Joints:** every move round-trips through `forward(joints)`. With B locked, B is exactly β (`==` equality on the posted value).
 - **Hostile:** the crate's `hostile_params_never_panic` entry.
@@ -132,6 +139,6 @@ Nothing new: the posted program replays through the machine-simulation plan. The
 3. PR 2, cam-multiaxis with rotary indexed (Vera, with Simone's travel check).
 4. PR 3, unwrap and wrap on cylinders (Vera).
 5. Paul's post PR for `rotary_lock` (Vera against the Haas G234/G93 pages).
-6. Step 6 once Q3 is answered.
+6. Step 6 (cones, and the leaning tool), in the order Q4's parts need.
 
 Workspace forms are Wren's, after PR 2. The machine trial is an air cut on the UMC-750 with George's go, after Settings 255-257 are in.
