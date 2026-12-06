@@ -118,6 +118,6 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
     assert_eq!(
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
-        tr!("ui.cam.finding.edit_left_uncut", length = "12.50").to_string()
+        tr!("ui.cam.finding.edit_left_uncut", edit = "e1", length = "12.50").to_string()
     );
 }

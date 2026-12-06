@@ -79,6 +79,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-post", Class::Layer(1)),
     // CAM: stock removal, gouge, collision and travel checks, cycle time (cam-model and math only)
     ("cam-sim", Class::Layer(1)),
+    // CAM: hand edits of a generated toolpath (trim, delete, split, reverse, reorder, links) on cam-model alone
+    ("cam-edit", Class::Layer(1)),
     // CAM: the design's bodies as exact cam-sim obstacles, through the kernel adapter
     ("cam-part", Class::Layer(1)),
     // machining (CAM): the setup sheet data file and the job a design was opened for, on cam-model
@@ -183,6 +185,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-kinematics", "cam-post"],
     // the post checks engraved text by the engraving crate's own rules
     &["cam-engrave", "cam-post"],
+    // the edit crate's tests simulate edited toolpaths (a dev-dependency)
+    &["cam-sim", "cam-edit"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],
