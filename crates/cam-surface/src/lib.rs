@@ -81,14 +81,9 @@ impl<'a> Stop<'a> {
         }
     }
 
-    /// The stop flag alone: what a piece of work handed to another core takes along
-    /// ([`Stop::quiet`]). The progress report stays on the calling thread, so it need not be
-    /// shareable between threads.
-    pub(crate) fn flag(&self) -> Option<&'a AtomicBool> {
-        self.flag
-    }
-
-    /// A `Stop` on `flag` that reports no progress.
+    /// A `Stop` on `flag` that reports no progress: what a piece of work handed to another core
+    /// is given ([`Stop::flag`] is taken along; the progress report stays on the calling thread,
+    /// so it need not be shareable between threads).
     pub(crate) fn quiet(flag: Option<&'a AtomicBool>) -> Stop<'a> {
         Stop { flag, progress: None }
     }
