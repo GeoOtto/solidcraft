@@ -36,7 +36,7 @@ pub struct SetupForm {
 
 #[derive(Clone, Debug)]
 pub enum Form {
-    Setup(SetupForm),
+    Setup(Box<SetupForm>),
     Operation(Box<crate::manufacture_operation_form::OperationForm>),
 }
 
@@ -75,7 +75,7 @@ pub fn start(app: &mut SolveApp, id: &str) {
             let p = program(app);
             let form = new_setup_form(app, &p, n);
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Setup(form));
+                w.form = Some(Form::Setup(Box::new(form)));
             }
         }
         "cam.tools.import" => import_tools(app),
@@ -344,7 +344,7 @@ fn program_view(
     };
     ui.horizontal_wrapped(|ui| {
         if ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.create"), "new", true, false).clicked() {
-            w.form = Some(Form::Setup(new_setup_form(app, program, setups.len())));
+            w.form = Some(Form::Setup(Box::new(new_setup_form(app, program, setups.len()))));
         }
         let can_add = target.is_some() && !tools.is_empty();
         let add = ui_kit::icon_label_button(ui, tr!("cmd.cam.operation.create"), "new", can_add, false);
@@ -370,7 +370,7 @@ fn program_view(
                 if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", true, false).clicked()
                     && let Some(s) = setups.iter().find(|s| s["id"] == id.as_str())
                 {
-                    w.form = Some(Form::Setup(edit_setup_form(app, program, s)));
+                    w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s))));
                 }
                 if ui_kit::icon_label_button(ui, tr!("ui.cam.delete"), "delete", true, true).clicked() {
                     *run = Some(("cam.setup.delete", json!({ "setup": id })));
@@ -455,7 +455,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
-    crate::manufacture_stock::show(ui, &mut f.stock);
+    crate::manufacture_stock::show(app, ui, &mut f.stock);
     if let Some(id) = &f.editing
         && f.refit
         && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "", true, false).clicked()

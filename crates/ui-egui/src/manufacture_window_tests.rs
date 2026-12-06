@@ -138,3 +138,52 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     let (_, p) = stock_param(&doc, &typed).unwrap().unwrap();
     assert!(close(&p["tenon"]["height"], 2.032) && close(&p["tenon"]["angle"], 45f64.to_radians()) && p["tenon"]["along"] == "x", "{p}");
 }
+
+/// A saw cut typed in the earlier setup's WCS goes to the model as a plane in design
+/// coordinates, comes back as the same words when the setup is edited, and a flip keeps the
+/// other side; a face cut needs one flat face selected.
+#[test]
+fn saw_cuts_on_a_stock_from_an_earlier_setup() {
+    use crate::manufacture_stock::{STOCK_TYPES, StockFields, StockType, add_cut, edit_fields, read_cuts, stock_param};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let made = h.app.run("cam.setup.create", json!({})).unwrap();
+    let first = made["setup"].as_str().unwrap().to_string();
+    let kind = STOCK_TYPES.iter().position(|(t, _)| *t == StockType::FromSetup).unwrap();
+    let mut f = StockFields { kind, setups: vec![(first.clone(), "OP10".into())], cut_at: "12".into(), ..Default::default() };
+    add_cut(&mut h.app, &mut f, false);
+    assert_eq!(f.cut_error, None);
+    assert_eq!(f.cuts.len(), 1);
+    let read = f.cuts[0].read.unwrap();
+    assert_eq!((read.0, read.2), (0, false));
+    let at = read.1;
+    f.cuts[0].note = "band saw, leave 0.050".into();
+    let (_, p) = stock_param(&h.app.session.doc, &f).unwrap().unwrap();
+    assert_eq!(p["kind"], "from_setup");
+    let cut = &p["cuts"][0];
+    assert_eq!(cut["note"], "band saw, leave 0.050");
+    let normal: Vec<f64> = cut["normal"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let wcs_x = h.app.session.doc.manufacture.setups[0].wcs.x_axis;
+    assert!(normal.iter().zip(wcs_x).all(|(a, b)| (a - b).abs() < 1e-9), "the offcut is on the + side: {p}");
+    // The engine takes it, and an edit shows the cut as it was typed.
+    let second = h.app.run("cam.setup.create", json!({"stock": p})).unwrap();
+    let id = second["setup"].as_str().unwrap();
+    let stored = serde_json::to_value(h.app.session.doc.manufacture.setup(id).unwrap()).unwrap();
+    let mut e = edit_fields(&h.app.session.doc, &stored, vec![], vec![(first.clone(), "OP10".into())]);
+    assert_eq!(e.cuts.len(), 1);
+    assert_eq!(e.cuts[0].read, None, "not read in the WCS until the form shows it");
+    read_cuts(&mut h.app, &mut e, &first);
+    let back = e.cuts[0].read.unwrap();
+    assert_eq!((back.0, back.2), (0, false));
+    assert!((back.1 - at).abs() < 1e-9);
+    assert_eq!(stock_param(&h.app.session.doc, &e).unwrap(), None, "nothing changed");
+    // Flipping keeps the other side; removing sends no cuts.
+    e.cuts[0].normal = e.cuts[0].normal.map(|x| -x);
+    assert!(stock_param(&h.app.session.doc, &e).unwrap().is_some());
+    e.cuts.clear();
+    assert!(stock_param(&h.app.session.doc, &e).unwrap().unwrap().1.get("cuts").is_none());
+    // A face cut with nothing selected says what to do.
+    add_cut(&mut h.app, &mut e, true);
+    assert!(e.cuts.is_empty() && e.cut_error.is_some());
+}

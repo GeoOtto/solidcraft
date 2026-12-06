@@ -166,7 +166,7 @@ pub(crate) fn to_wcs(w: &Wcs, p: [f64; 3]) -> [f64; 3] {
 
 /// The part bodies' exact bounds in WCS coordinates: the corners of each body's exact box (not its
 /// display mesh), so a stock never changes with the mesh quality.
-fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) -> Result<([f64; 3], [f64; 3])> {
+pub(super) fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) -> Result<([f64; 3], [f64; 3])> {
     if bodies.is_empty() {
         return Err(bad(cmd, "there are no part bodies to size the stock on: give `part_bodies` or `stock`"));
     }
