@@ -10,6 +10,10 @@
 //! positioning through Dynamic Work Offset (G254) and simultaneous 5-axis through Tool Center
 //! Point Control (G234) on B/C trunnion machines.
 //!
+//! The second is the Mazak post ([`mazak`]) for MAZATROL Smooth controls running EIA/ISO programs:
+//! 3-axis milling, canned cycles and 3+2 positioning through inclined-plane machining (G68.2 with
+//! G53.1), written from Mazak's own published programming data.
+//!
 //! Independence (AGENTS.md ground rules): no code, layout or expected output here comes from any
 //! other CAM product's posts. Every G-code and its rules come from the control builder's public
 //! manuals; every test value is worked out by hand from the toolpath's own geometry.
@@ -20,6 +24,7 @@ mod arc;
 mod format;
 pub mod haas;
 mod kinematics;
+pub mod mazak;
 mod writer;
 
 #[cfg(test)]
@@ -59,7 +64,7 @@ pub struct PostSetup<'a> {
 /// Why a program could not be posted. Every message says what to change.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PostError {
-    #[error("no post named `{0}`: this version posts `haas-ngc`")]
+    #[error("no post named `{0}`: this version posts `haas-ngc` and `mazak-smooth`")]
     UnknownPost(String),
     #[error("post options: {0}")]
     Options(String),
@@ -120,7 +125,8 @@ pub struct Piece {
 /// [`haas::plan_programs`]).
 pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<Piece>, PostError> {
     match job.machine.post.as_str() {
-        "haas-ngc" => haas::plan_programs(job),
+        // The split into programs does not depend on the control.
+        "haas-ngc" | "mazak-smooth" => haas::plan_programs(job),
         other => Err(PostError::UnknownPost(other.to_string())),
     }
 }
@@ -130,6 +136,7 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<Piece>, PostError> {
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<Program>, PostError> {
     match job.machine.post.as_str() {
         "haas-ngc" => haas::post_programs(job),
+        "mazak-smooth" => mazak::post_programs(job),
         other => Err(PostError::UnknownPost(other.to_string())),
     }
 }
@@ -139,6 +146,7 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<Program>, PostError> {
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
     match job.machine.post.as_str() {
         "haas-ngc" => haas::post(job),
+        "mazak-smooth" => mazak::post(job),
         other => Err(PostError::UnknownPost(other.to_string())),
     }
 }

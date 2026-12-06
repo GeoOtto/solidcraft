@@ -257,6 +257,7 @@ mod manufacture;
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
+pub mod manufacture_part_check;
 mod manufacture_templates;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
