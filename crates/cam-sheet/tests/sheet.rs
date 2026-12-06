@@ -57,6 +57,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
@@ -319,6 +320,8 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: ops,
+        material: None,
+        material_text: None,
     }
 }
 
@@ -338,6 +341,7 @@ fn machine() -> Machine {
         models: Vec::new(),
         pivot_measured: false,
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 

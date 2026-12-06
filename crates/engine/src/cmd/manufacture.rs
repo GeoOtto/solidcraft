@@ -262,6 +262,8 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         workholding: Vec::new(),
         part_bodies,
         operations: Vec::new(),
+        material: None,
+        material_text: None,
     };
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
@@ -417,6 +419,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         kind,
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;

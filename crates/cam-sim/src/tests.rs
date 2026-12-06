@@ -530,6 +530,7 @@ fn three_axis_machine() -> Machine {
         models: vec![],
         pivot_measured: false,
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -902,6 +903,8 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
+        material: None,
+        material_text: None,
     }
 }
 

@@ -37,6 +37,10 @@ pub struct Machine {
     /// posting. Matched ignoring case and only up to the first `_`. Empty when not set.
     #[serde(default)]
     pub proshop_resources: Vec<String>,
+    /// The file name (without `.json`) of this machine's tool library in the shop's shared tool
+    /// library folder, for example `_VF2ss` or `500`. `None`: no library is checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_library: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

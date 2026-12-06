@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{FeedsSource, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -116,6 +116,30 @@ pub fn unit(v: [f64; 3]) -> [f64; 3] {
 /// A name a person typed: not blank, not too long.
 pub fn name_is_valid(name: &str) -> bool {
     !name.trim().is_empty() && name.chars().count() <= MAX_NAME_CHARS
+}
+
+/// Checks a setup's material: the materials-file id and the job's own words, each not blank and
+/// not too long when set. Whether the id is in the shop's file is not known here; an unknown id
+/// is treated as no material when feeds are worked out.
+pub fn check_material(material: Option<&str>, material_text: Option<&str>) -> Result<(), Refusal> {
+    for (field, value) in [("material", material), ("material_text", material_text)] {
+        if let Some(v) = value
+            && !name_is_valid(v)
+        {
+            return Err(format!("`{field}` must not be blank or longer than {MAX_NAME_CHARS} characters").into());
+        }
+    }
+    Ok(())
+}
+
+/// Checks a machine's tool library name: a plain file name in the shared tool library folder,
+/// never a path (no slashes, no `..`, no drive letter).
+pub fn check_tool_library(name: Option<&str>) -> Result<(), Refusal> {
+    let Some(n) = name else { return Ok(()) };
+    if !name_is_valid(n) || n.trim() != n || n.contains(['/', '\\', ':']) || n == "." || n.contains("..") || n.chars().any(char::is_control) {
+        return Err("`tool_library` must be a plain library file name, not a path".into());
+    }
+    Ok(())
 }
 
 /// Checks a work coordinate system and makes its axes unit length. X and Z must be at right angles.
@@ -370,6 +394,12 @@ fn check_cycle(c: &solidcraft_cam_model::DrillCycle) -> Result<(), Refusal> {
 /// Checks what an operation asks for (not its tool, which the caller looks up) and makes its
 /// directions unit length.
 pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
+    // `feeds_source` follows `preset`: `Preset` exactly when a preset is named.
+    op.feeds_source = match (op.preset, op.feeds_source) {
+        (Some(_), _) => FeedsSource::Preset,
+        (None, FeedsSource::Preset) => FeedsSource::Typed,
+        (None, other) => other,
+    };
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
@@ -747,5 +777,20 @@ mod tests {
         assert!(check_edits(&[edit("a", EditKind::DeletePasses { passes: vec![] })]).is_err());
         let many: Vec<_> = (0..=MAX_EDITS).map(|i| edit(&format!("e{i}"), EditKind::Reverse { pass: pass.clone() })).collect();
         assert!(check_edits(&many).is_err());
+    }
+
+    #[test]
+    fn material_and_tool_library_names_are_checked() {
+        assert!(check_material(None, None).is_ok());
+        assert!(check_material(Some("al-6061"), Some("6061-T6")).is_ok());
+        assert!(check_material(Some(" "), None).is_err());
+        assert!(check_material(None, Some(&"x".repeat(MAX_NAME_CHARS + 1))).is_err());
+        assert!(check_tool_library(None).is_ok());
+        for good in ["_VF2ss", "500", "Super Mini Mill 2"] {
+            assert!(check_tool_library(Some(good)).is_ok(), "{good}");
+        }
+        for bad in ["", " 500", "a/b", "a\\b", "K:x", "..", ".", "a\nb"] {
+            assert!(check_tool_library(Some(bad)).is_err(), "{bad:?}");
+        }
     }
 }

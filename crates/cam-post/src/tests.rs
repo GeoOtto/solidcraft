@@ -39,6 +39,7 @@ fn vf2() -> Machine {
         models: vec![],
         pivot_measured: false,
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -137,6 +138,8 @@ fn setup(offset: u32) -> Setup {
         workholding: vec![],
         part_bodies: vec![],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
@@ -706,6 +709,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 

@@ -26,6 +26,24 @@ pub struct Operation {
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<crate::edit::ToolpathEdit>,
+    /// Where the speeds and feeds came from, so the post check and the setup sheet can say
+    /// "calculated, no shop preset". Kept in step with `preset`: `Preset` exactly when `preset`
+    /// is set. Older designs read `Typed`.
+    #[serde(default)]
+    pub feeds_source: FeedsSource,
+}
+
+/// Where an operation's speeds and feeds came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedsSource {
+    /// Typed by the programmer (or from a design saved before this was kept).
+    #[default]
+    Typed,
+    /// The tool's preset named by `Operation::preset`.
+    Preset,
+    /// Worked out from the materials file for the setup's material.
+    Calculated,
 }
 
 /// How the tool is oriented for the whole operation.
