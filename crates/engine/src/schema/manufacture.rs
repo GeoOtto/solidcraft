@@ -66,7 +66,8 @@ pub struct SetupCreateParams {
     #[serde(default)]
     pub fixture_bodies: Option<Vec<String>>,
     /// The stock, in the CAM model's form: `{"kind": "box", "min": [x,y,z], "max": [x,y,z]}`
-    /// (WCS, mm), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
+    /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
+    /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
     /// `{"kind": "body", "body"}` or `{"kind": "from_setup", "setup"}`. Without it: a box around
     /// the part bodies, grown by `stock_around`.
     #[serde(default)]
