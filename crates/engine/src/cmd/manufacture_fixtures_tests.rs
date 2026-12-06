@@ -141,6 +141,41 @@ fn a_setup_places_its_vise_around_the_stock() {
 }
 
 #[test]
+fn an_earlier_setups_stock_is_gripped_after_the_saw_cuts_and_never_called_checked() {
+    let mut s = Session::default();
+    let first = setup_in_vise(&mut s, &hash_of(b"vise model"));
+    // Sawn between the setups: everything past y = 40 is the offcut. The vise must close on the
+    // 40 mm left, not on the first setup's 50 mm.
+    let mut def = vise_json();
+    def["model"]["sha256"] = json!(hash_of(b"vise model"));
+    let use_ = json!({"def": def, "config": {}});
+    let second = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock": {"kind": "from_setup", "setup": first, "cuts": [{"point": [0.0, 40.0, 0.0], "normal": [0.0, 1.0, 0.0]}]}, "workholding": [use_]}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": second}));
+    let vise = &placed["fixtures"][0];
+    assert!((vise["opening"].as_f64().unwrap() - 40.0).abs() < 1e-9, "{placed}");
+    // What the first setup milled away is still in the box, so the fixture is not called clear.
+    let unchecked = placed["unchecked"].as_array().unwrap();
+    assert_eq!(unchecked.len(), 1, "{placed}");
+    assert_eq!(unchecked[0]["fixture"], "vise");
+    assert!(unchecked[0]["reason"].as_str().unwrap().contains("earlier setup"), "{placed}");
+    // Asking for the models to be checked does not check them on that box either.
+    let dir = folder();
+    let checked = run(&mut s, "cam.setup.placement", json!({"setup": second, "folder": path(&dir), "check_models": true}));
+    assert_eq!(checked["unchecked"], placed["unchecked"]);
+    // A box the caller gives still wins.
+    let given = run(&mut s, "cam.setup.placement", json!({"setup": second, "stock_box": [[0, 0, -30], [60, 30, 0]]}));
+    assert!((given["fixtures"][0]["opening"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{given}");
+    assert_eq!(given["unchecked"], json!([]));
+}
+
+#[test]
 fn parallels_asked_for_in_the_setup_come_back_as_boxes() {
     let mut s = Session::default();
     let setup = setup_in_vise(&mut s, &hash_of(b"vise model"));
