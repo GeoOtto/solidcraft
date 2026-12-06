@@ -35,12 +35,17 @@ pub struct SetupForm {
     pub workholding: crate::manufacture_workholding::WorkholdingFields,
     /// The setup's stock was sized around the part, so Update Stock can size it again.
     pub refit: bool,
+    /// The machine a new setup is made on (its template's, else the last setup's).
+    pub machine: Option<String>,
+    /// A new setup's Template row.
+    pub template: crate::manufacture_templates::TemplateChoice,
 }
 
 #[derive(Clone, Debug)]
 pub enum Form {
     Setup(Box<SetupForm>),
     Operation(Box<crate::manufacture_operation_form::OperationForm>),
+    SaveTemplate(Box<crate::manufacture_templates::SaveTemplateForm>),
 }
 
 /// The open window.
@@ -91,10 +96,13 @@ pub fn start(app: &mut SolveApp, id: &str) {
 fn start_in_unit(app: &mut SolveApp, id: &str) {
     open(app);
     match id {
-        "cam.setup.create" => {
+        "cam.setup.create" | "cam.setup.from_template" => {
             let n = app.session.doc.manufacture.setups.len();
             let p = program(app);
-            let form = new_setup_form(app, &p, n);
+            let mut form = new_setup_form(app, &p, n);
+            if id == "cam.setup.from_template" {
+                form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
+            }
             if let Some(w) = &mut app.manufacture {
                 w.form = Some(Form::Setup(Box::new(form)));
             }
@@ -244,6 +252,10 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         workholding: crate::manufacture_workholding::new_fields(),
         refit: false,
+        // A plain New Setup on a machine that has templates starts from its first (George's card,
+        // 2026-12-06): the machine is the last setup's.
+        machine: program["setups"].as_array().and_then(|s| s.last()).and_then(|s| s["machine"].as_str()).map(str::to_string),
+        template: crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::MachineFirst),
     }
     .with_origin_on_the_part_after_earlier_setups()
 }
@@ -273,6 +285,8 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
         workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
         refit: s["stock_rule"].is_object(),
+        machine: s["machine"].as_str().map(str::to_string),
+        template: Default::default(),
     }
 }
 
@@ -284,6 +298,11 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     }
     if !f.name.trim().is_empty() {
         p.insert("name".into(), json!(f.name.trim()));
+    }
+    if f.editing.is_none()
+        && let Some(m) = &f.machine
+    {
+        p.insert("machine".into(), json!(m));
     }
     if !f.op_number.trim().is_empty() || f.editing.is_some() {
         let op: u32 =
@@ -341,6 +360,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let title = match &w.form {
         Some(Form::Setup(f)) if f.editing.is_some() => tr!("cmd.cam.setup.update").to_string(),
         Some(Form::Setup(_)) => tr!("cmd.cam.setup.create").to_string(),
+        Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
         _ => tr!("ui.cam.operation_title").to_string(),
     };
     let mut run: Option<(&'static str, Value)> = None;
@@ -353,6 +373,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
             Some(Form::Operation(mut f)) => {
                 w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+            }
+            Some(Form::SaveTemplate(mut f)) => {
+                w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
             }
             None => {}
         }
@@ -455,6 +478,7 @@ pub(crate) enum RowAction {
     EditSetup(String),
     NewOperation(String),
     EditOperation(String),
+    SaveTemplate(String),
     Run(&'static str, Value),
 }
 
@@ -467,6 +491,7 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
         ),
+        (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "save"), RowAction::SaveTemplate(id.into())),
         (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.setup.delete", json!({ "setup": id }))),
     ]
 }
@@ -538,6 +563,10 @@ pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWin
                 );
                 w.form = Some(Form::Operation(Box::new(form)));
             }
+        }
+        RowAction::SaveTemplate(setup) => {
+            let name = program["setups"].as_array().into_iter().flatten().find(|s| s["id"] == *setup).map(|s| text(&s["name"]).to_string()).unwrap_or_default();
+            w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
         RowAction::EditOperation(id) => {
             w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
@@ -638,6 +667,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         if f.editing.is_some() { tr!("cmd.cam.setup.update") } else { tr!("cmd.cam.setup.create") },
         ui_kit::Text::Heading("cam_setup_form"),
     );
+    if f.editing.is_none() {
+        crate::manufacture_templates::show(app, ui, f);
+    }
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.

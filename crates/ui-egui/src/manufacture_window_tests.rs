@@ -21,6 +21,7 @@ fn a_setup_form_sends_its_stock_growth_in_millimetres() {
         workholding: Default::default(),
         refit: false,
         editing: None,
+        ..Default::default()
     };
     let p = setup_params(&inch_doc(), &f).unwrap();
     assert_eq!(p["name"], "Vise");
@@ -83,12 +84,13 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     h.frames(1);
     let w = h.app.manufacture.as_ref().unwrap();
     assert!(w.form.is_none() && w.error.as_deref() == Some(tr!("ui.cam.no_setup")), "{:?}", w.error);
-    // A setup's menu edits it, starts an operation in it, or deletes it.
+    // A setup's menu edits it, starts an operation in it, saves it as a template, or deletes it.
     let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let menu = setup_menu(&s);
-    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:delete"]);
+    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]);
     assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
-    assert_eq!(menu[3].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu[3].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[4].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // An operation's menu moves it only where it can go.
     let first = operation_menu("op-1", false, &["op-1", "op-2"]);
     let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();

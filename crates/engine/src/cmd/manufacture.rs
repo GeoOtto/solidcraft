@@ -541,7 +541,7 @@ fn check_machine(cmd: &str, s: &Session, machine: &str) -> Result<()> {
     }
 }
 
-fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
+pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.create";
     let r: SetupCreateParams = crate::schema::read(CMD, p)?;
     if s.doc.manufacture.setups.len() >= mfg::MAX_SETUPS {
