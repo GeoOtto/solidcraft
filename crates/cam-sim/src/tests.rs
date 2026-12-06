@@ -567,6 +567,7 @@ fn three_axis_machine() -> Machine {
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -941,6 +942,8 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
+        material: None,
+        material_text: None,
     }
 }
 

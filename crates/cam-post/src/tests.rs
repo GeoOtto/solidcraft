@@ -42,6 +42,7 @@ fn vf2() -> Machine {
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -145,6 +146,8 @@ fn setup(offset: u32) -> Setup {
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
@@ -718,6 +721,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 

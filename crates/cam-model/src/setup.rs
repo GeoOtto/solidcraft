@@ -31,6 +31,14 @@ pub struct Setup {
     /// Bodies of the design that are the part to cut.
     pub part_bodies: Vec<String>,
     pub operations: Vec<crate::Operation>,
+    /// The work material: the id of a material in the shop's materials file (`cam-library`'s
+    /// `materials`), which starting feeds and speeds are worked out for. `None`: not chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// The material as the job states it (ProShop's Part Stock Material and Grade), kept as
+    /// written for the setup sheet even when no material in the file matches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_text: Option<String>,
     /// What a person should know about how the setup was made, for causes nothing can see again
     /// later (a template's fixture the library did not have). Findings that placing the fixtures
     /// works out each time (a shallow grip) are not kept here. Cleared when the cause goes away
