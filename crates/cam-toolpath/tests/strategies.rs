@@ -10,7 +10,7 @@ use solidcraft_cam_model::{
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
     Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, adaptive, chamfer, contour, depth_levels, drill,
-    engagement, face, generate, generate_until, pocket, slot,
+    engagement, face, generate, generate_until, link, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -1652,4 +1652,119 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
         }
     }
     assert!(matches!(section_of(&Broken, 0.0, 1.0, 0.01), Err(ToolpathError::Remaining(_))));
+}
+
+/// Lifts (moves up to the retract height) and a cycle estimate (feed lengths over their feeds,
+/// rapids free) of a toolpath.
+fn lifts_and_minutes(moves: &[Move], retract: f64) -> (usize, f64) {
+    let mut at = [f64::NAN; 3];
+    let (mut lifts, mut minutes) = (0, 0.0);
+    for m in moves {
+        match m.kind {
+            MoveKind::Rapid if (m.to[2] - retract).abs() < 1e-9 && at[2] < retract - 1e-9 => lifts += 1,
+            MoveKind::Linear | MoveKind::Arc { .. } if at[0].is_finite() && m.feed > 0.0 => minutes += move_length(at, m) / m.feed,
+            _ => {}
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    (lifts, minutes)
+}
+
+fn reference_floors() -> Vec<(&'static str, Vec<Region2>)> {
+    let l_shape = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 50.0, 20.0), vec![])],
+            &[region(rect(0.0, 0.0, 20.0, 50.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Union,
+            1e-6,
+        )
+        .unwrap();
+    vec![
+        ("square", vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])]),
+        ("round", vec![region(circle(v(0.0, 0.0), 20.0), vec![])]),
+        ("island", vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![circle(v(30.0, 20.0), 6.0)])]),
+        ("L", l_shape),
+        ("two", vec![region(rect(0.0, 0.0, 30.0, 30.0), vec![]), region(rect(50.0, 0.0, 80.0, 30.0), vec![])]),
+    ]
+}
+
+#[test]
+fn a_link_round_an_inside_corner_goes_by_the_corner() {
+    // An L of tool centres: from (15, 5) to (5, 15) the straight link touches the inside corner
+    // (10, 10), so the route goes by that corner moved TOL_LINK into the region along its
+    // bisector: (10 - d, 10 - d), d = TOL_LINK / sqrt 2, length 2 sqrt((5 + d)^2 + (5 - d)^2).
+    let l = [region(Loop2::polygon(&[v(0.0, 0.0), v(20.0, 0.0), v(20.0, 10.0), v(10.0, 10.0), v(10.0, 20.0), v(0.0, 20.0)]), vec![])];
+    let (a, b) = (v(15.0, 5.0), v(5.0, 15.0));
+    let pts = link::route(&K, &l, None, a, b, 100.0).unwrap().unwrap();
+    let d = link::TOL_LINK / 2f64.sqrt();
+    assert_eq!(pts.len(), 2, "{pts:?}");
+    assert!(pts[0].dist(v(10.0 - d, 10.0 - d)) < 1e-9, "{pts:?}");
+    assert_eq!(pts[1], b);
+    let want = 2.0 * ((5.0 + d).powi(2) + (5.0 - d).powi(2)).sqrt();
+    let got = a.dist(pts[0]) + pts[0].dist(b);
+    assert!((got - want).abs() < 1e-9, "{got} {want}");
+    // Not worth it within a shorter budget; a straight link inside needs no corner.
+    assert!(link::route(&K, &l, None, a, b, want - 0.01).unwrap().is_none());
+    assert_eq!(link::route(&K, &l, None, a, v(15.0, 8.0), 100.0).unwrap(), Some(vec![v(15.0, 8.0)]));
+    // The budget against a lift: a 10 mm descent at plunge 300 is worth 10 x 1000 / 300 mm of
+    // cutting at 1000.
+    assert!((link::stay_down_budget(10.0, 1000.0, 300.0) - 100.0 / 3.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_link_round_an_island_hugs_it_on_tangent_lines() {
+    // From (10, 20) to (30, 20) past a round island r 5 at (20, 20): the shortest way is the two
+    // tangents (each sqrt(10^2 - 5^2)) and the arc between their touching points, 5 (pi - 2 acos
+    // (5 / 10)); the route on tangent lines round the island is a little longer, never shorter,
+    // and every leg stays clear of the island.
+    let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![circle(v(20.0, 20.0), 5.0)])];
+    let (a, b) = (v(10.0, 20.0), v(30.0, 20.0));
+    let pts = link::route(&K, &floor, None, a, b, 100.0).unwrap().unwrap();
+    let mut len = 0.0;
+    let mut at = a;
+    for &p in &pts {
+        assert!(link::clear(&K, &floor, at, p).unwrap(), "{at:?} {p:?}");
+        // No leg comes nearer the island's centre than its radius.
+        let t = ((v(20.0, 20.0) - at).dot(p - at) / (p - at).dot(p - at)).clamp(0.0, 1.0);
+        assert!(at.lerp(p, t).dist(v(20.0, 20.0)) >= 5.0, "{at:?} {p:?}");
+        len += at.dist(p);
+        at = p;
+    }
+    let exact = 2.0 * 75f64.sqrt() + 5.0 * (PI - 2.0 * 0.5f64.acos());
+    assert!(len >= exact && len < exact + 0.05, "{len} {exact}");
+}
+
+#[test]
+fn stay_down_links_cut_lifts_keep_the_tool_in_cut_material_and_never_slow_a_cycle() {
+    // Measured on cam 5bd5482a before routing (tool r 5, ae 1, two levels to -6, 3° ramps,
+    // retract 5, feeds 1000 / plunge 300): adaptive lifts and minutes, pocket lifts and minutes.
+    let before: [(&str, usize, f64, usize, f64); 5] = [
+        ("square", 52, 5.1928, 0, 0.8773),
+        ("round", 0, 2.7546, 0, 0.7346),
+        ("island", 115, 9.9873, 3, 1.3406),
+        ("L", 84, 7.5842, 0, 0.8243),
+        ("two", 83, 6.5059, 3, 1.1702),
+    ];
+    for ((name, floor), (bname, a_lifts, a_min, p_lifts, p_min)) in reference_floors().into_iter().zip(before) {
+        assert_eq!(name, bname);
+        // check_adaptive holds every cut point at a level inside the tool-centre region (no
+        // gouge), the floor cleared, and every descent a ramp or a landing on cut floor.
+        let moves = check_adaptive(&floor, 1.0);
+        let (l, m) = lifts_and_minutes(&moves, 5.0);
+        let mut pp = passes(0.0, -6.0, 3.0, 4.0);
+        pp.ramp_angle = Some(3f64.to_radians());
+        let pm = pocket::pocket(&K, &floor, Cutter { radius: 5.0 }, &pp, &feeds(), Stop::NEVER).unwrap();
+        let (pl, pmin) = lifts_and_minutes(&pm, pp.retract_height);
+        eprintln!("{name}: adaptive lifts {a_lifts} -> {l}, min {a_min:.4} -> {m:.4}; pocket lifts {p_lifts} -> {pl}, min {p_min:.4} -> {pmin:.4}");
+        assert!(l <= a_lifts && m <= a_min + 1e-4, "{name} adaptive");
+        assert!(pl <= p_lifts && pmin <= p_min + 1e-4, "{name} pocket");
+        let allowed = offset_regions(&K, &floor, -(5.0 - 1e-6)).unwrap();
+        for z in depth_levels(&pp).unwrap() {
+            for q in cut_points_at(&pm, z, 0.25) {
+                assert!(allowed.iter().any(|a| K.region_place(a, q).unwrap() != RegionPlace::Outside), "{name} pocket gouge at {q:?}");
+            }
+        }
+    }
 }
