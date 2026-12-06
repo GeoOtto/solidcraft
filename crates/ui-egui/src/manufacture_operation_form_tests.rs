@@ -42,6 +42,26 @@ fn job() -> (SolveApp, String) {
     (SolveApp::new(s, Services::default()), setup)
 }
 
+/// Picks judged in the setup's WCS.
+fn wcs<'a>(app: &'a SolveApp, st: &'a solidcraft_engine::doc::ModelState, setup: &'a str) -> Level<'a> {
+    Level { session: &app.session, state: st, setup, plane: None }
+}
+
+/// The level edges of Part (round the top and bottom), as picks.
+fn level_edges(app: &SolveApp, setup: &str) -> Vec<Sel> {
+    let st = app.session.world_state().unwrap();
+    let n = solidcraft_engine::doc::naming::edge_names(st.body("Part").unwrap()).len();
+    (0..n)
+        .map(|i| Sel::Edge { body: "Part".into(), index: i, point: Vec3::new(0.0, 0.0, 0.0) })
+        .filter(|e| refs_from_selection(&wcs(app, &st, setup), std::slice::from_ref(e), Geometry::Edges).refs.len() == 1)
+        .collect()
+}
+
+/// The block's top face, as a pick.
+fn top(app: &SolveApp) -> Sel {
+    faces(app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.z > 0.99)).map(|(p, _)| p).unwrap()
+}
+
 fn program(app: &mut SolveApp) -> Value {
     run(app, "cam.program", json!({}))["program"].clone()
 }
@@ -66,8 +86,8 @@ fn a_reference_splits_at_the_last_separator() {
 }
 
 #[test]
-fn floors_take_flat_faces_and_holes_take_round_walls_by_name() {
-    let (app, _) = job();
+fn floors_take_flat_faces_facing_the_tool_and_holes_round_walls_along_it_by_name() {
+    let (app, setup) = job();
     let picks = faces(&app);
     let flat: Vec<Sel> = picks.iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Plane { .. }))).map(|(p, _)| p.clone()).collect();
     let round: Vec<Sel> = picks.iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).map(|(p, _)| p.clone()).collect();
@@ -77,38 +97,41 @@ fn floors_take_flat_faces_and_holes_take_round_walls_by_name() {
     let st = app.session.world_state().unwrap();
     let names = solidcraft_engine::doc::naming::face_names(st.body("Part").unwrap());
 
-    let floors = refs_from_selection(&st, &all, Geometry::Floors);
+    let at = wcs(&app, &st, &setup);
+    let floors = refs_from_selection(&at, &all, Geometry::Floors);
     assert_eq!(floors.refs.len() + floors.skipped, all.len());
-    assert_eq!(floors.skipped, round.len());
+    // Only the top faces up the tool axis: the sides and the bottom are left out, as are the
+    // hole's walls.
+    assert_eq!(floors.refs.len(), 1);
     for r in &floors.refs {
         let (body, name) = parse_geometry_ref(r);
         assert_eq!(body, Some("Part"));
         assert!(names.iter().any(|n| n == name), "{r} is a face name of Part");
     }
-    let holes = refs_from_selection(&st, &all, Geometry::Holes);
+    let holes = refs_from_selection(&at, &all, Geometry::Holes);
     assert_eq!(holes.skipped, flat.len());
     assert!(!holes.refs.is_empty());
     // Faces are not edges; a pick twice is one reference.
-    assert_eq!(refs_from_selection(&st, &flat, Geometry::Edges).refs.len(), 0);
-    let twice = vec![flat[0].clone(), flat[0].clone()];
-    assert_eq!(refs_from_selection(&st, &twice, Geometry::Floors).refs.len(), 1);
+    assert_eq!(refs_from_selection(&at, &flat, Geometry::Edges).refs.len(), 0);
+    let twice = vec![top(&app), top(&app)];
+    assert_eq!(refs_from_selection(&at, &twice, Geometry::Floors).refs.len(), 1);
 }
 
 #[test]
-fn edges_are_named_by_the_faces_they_separate() {
-    let (app, _) = job();
+fn level_edges_are_named_by_the_faces_they_separate() {
+    let (app, setup) = job();
     let st = app.session.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let edge_names = solidcraft_engine::doc::naming::edge_names(b);
     assert!(!edge_names.is_empty());
     let picks: Vec<Sel> = (0..edge_names.len()).map(|i| Sel::Edge { body: "Part".into(), index: i, point: Vec3::new(0.0, 0.0, 0.0) }).collect();
-    let got = refs_from_selection(&st, &picks, Geometry::Edges);
-    assert_eq!(got.skipped, 0);
-    // Between two faces `<a>|<b>`; a round face's seam by its face alone.
+    let got = refs_from_selection(&wcs(&app, &st, &setup), &picks, Geometry::Edges);
+    // The four upright edges (and the hole's seam) are not level to the tool: left out.
+    assert!(got.skipped >= 4, "{got:?}");
+    assert_eq!(got.refs.len() + got.skipped, picks.len());
+    // Between two faces `<a>|<b>`.
     assert!(got.refs.iter().any(|r| parse_geometry_ref(r).1.contains('|')), "{:?}", got.refs);
     assert!(got.refs.iter().all(|r| parse_geometry_ref(r).0 == Some("Part") && !parse_geometry_ref(r).1.is_empty()), "{:?}", got.refs);
-    // Show finds every one of them again.
-    assert_eq!(selection_of_refs(&st, &got.refs).len(), got.refs.len());
 }
 
 #[test]
@@ -127,8 +150,7 @@ fn a_new_pocket_is_made_from_the_form_and_reads_back_the_same() {
     assert!(form.command(&app.session.doc).is_err());
 
     let st = app.session.world_state().unwrap();
-    let flat: Vec<Sel> = faces(&app).into_iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Plane { .. }))).map(|(p, _)| p).collect();
-    form.geometry = refs_from_selection(&st, &flat[..1], Geometry::Floors).refs;
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
     form.bottom = "12 mm".into();
     form.name = "Pocket the top".into();
     let (id, params) = form.command(&app.session.doc).unwrap();
@@ -190,16 +212,23 @@ fn every_strategy_makes_an_operation_the_program_takes() {
     let p = program(&mut app);
     let st = app.session.world_state().unwrap();
     let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
-    let edge = Sel::Edge { body: "Part".into(), index: 0, point: Vec3::new(0.0, 0.0, 0.0) };
+    let edge = level_edges(&app, &setup).remove(0);
+    // What each kind of geometry picks, worked out before the loop runs commands on the app.
+    let (edges, floors, holes) = {
+        let at = wcs(&app, &st, &setup);
+        let pick = |sel: &[Sel], g| refs_from_selection(&at, sel, g).refs;
+        (pick(std::slice::from_ref(&edge), Geometry::Edges), pick(&all, Geometry::Floors), pick(&all, Geometry::Holes))
+    };
     for choice in StrategyChoice::ALL {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         form.bottom = "15 mm".into();
         form.text = "OP 20".into();
         form.geometry = match choice.geometry() {
             Geometry::None => Vec::new(),
-            Geometry::Edges => refs_from_selection(&st, std::slice::from_ref(&edge), Geometry::Edges).refs,
+            Geometry::Edges => edges.clone(),
             Geometry::Surface => Vec::new(),
-            g => refs_from_selection(&st, &all, g).refs,
+            Geometry::Floors => floors.clone(),
+            Geometry::Holes => holes.clone(),
         };
         for cycle in 0..5 {
             form.cycle = cycle;
@@ -294,8 +323,8 @@ fn an_engraving_starts_from_the_shops_defaults_and_reads_back() {
     // A face gives the height and is kept by name.
     let st = app.session.world_state().unwrap();
     let flat: Vec<Sel> = faces(&app).into_iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Plane { .. }))).map(|(p, _)| p).collect();
-    let one = refs_from_selection(&st, &flat, Geometry::Surface);
-    assert_eq!((one.refs.len(), one.skipped), (1, flat.len() - 1), "one face, the first picked");
+    let one = refs_from_selection(&wcs(&app, &st, &setup), &flat, Geometry::Surface);
+    assert_eq!((one.refs.len(), one.skipped), (1, flat.len() - 1), "one face, the top");
     form.geometry = one.refs;
     form.engrave_top = "20 mm".into();
     form.text = "26-1177 REV A".into();
@@ -362,4 +391,154 @@ fn editing_keeps_what_the_form_does_not_show() {
     // A new operation has none.
     let fresh = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
     assert_eq!(fresh.command(&app.session.doc).unwrap().1["kind"]["passes"]["helix_diameter"], Value::Null);
+}
+
+#[test]
+fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let right = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.x > 0.99)).unwrap().0;
+    let bottom = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.z < -0.99)).unwrap().0;
+
+    // Select face with nothing picked yet: Save says what to do.
+    form.take_plane(&app.session.doc, 1, None);
+    form.geometry = vec!["Part::anything".into()];
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_plane_none"));
+    form.geometry.clear();
+    app.session.selection = vec![];
+    pick_plane(&mut app, &mut form, PlaneChange::Face);
+    assert_eq!(form.plane_note.as_deref(), Some(tr!("ui.cam_op_plane_need_face")));
+
+    // The right side (x = 40): the tool along +X, the WCS origin moved onto it, X from WCS Y.
+    app.session.selection = vec![right.clone()];
+    pick_plane(&mut app, &mut form, PlaneChange::Face);
+    assert_eq!(form.plane_note, None);
+    assert_eq!(form.work_plane, Some(([40.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0])));
+    assert!(form.plane_info.as_deref().is_some_and(|i| i.contains("no machine")), "{:?}", form.plane_info);
+    assert!(form.plane_face.is_some());
+    pick_plane(&mut app, &mut form, PlaneChange::Flip);
+    assert_eq!(form.work_plane.map(|p| p.1), Some([0.0, -1.0, 0.0]));
+
+    // In that plane the side is a floor and the top is not.
+    let st = app.session.world_state().unwrap();
+    let at = Level { session: &app.session, state: &st, setup: &setup, plane: form.plane() };
+    assert_eq!(refs_from_selection(&at, &[top(&app)], Geometry::Floors).refs.len(), 0);
+    let floor = refs_from_selection(&at, std::slice::from_ref(&right), Geometry::Floors).refs;
+    assert_eq!(floor.len(), 1);
+    form.geometry = floor;
+    form.bottom = "-5 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["kind"], "positional");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((again.orientation, again.work_plane), (1, form.work_plane));
+
+    // The bottom faces down: with no machine to tilt that far, refused and the plane kept.
+    app.session.selection = vec![bottom];
+    let kept = form.work_plane;
+    pick_plane(&mut app, &mut form, PlaneChange::Face);
+    assert!(form.plane_note.as_deref().is_some_and(|n| n.contains("points down")), "{:?}", form.plane_note);
+    assert_eq!(form.work_plane, kept);
+
+    // Back to the setup's WCS: the plane and the picks made for it go.
+    form.take_plane(&app.session.doc, 0, None);
+    assert_eq!((form.work_plane, form.geometry.len(), form.plane_face.clone()), (None, 0, None));
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_picks_cleared")));
+}
+
+#[test]
+fn switching_the_type_keeps_the_tool_heights_and_edges_that_still_apply() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    form.top = "20 mm".into();
+    form.bottom = "14 mm".into();
+    form.stepdown = "1.5 mm".into();
+    form.cutting_feed = "1234".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    // Edit it and turn the contour into a slot along the same edge.
+    let p = program(&mut app);
+    let tool = serde_json::from_value::<solidcraft_engine::doc::manufacture::Manufacture>(p.clone()).unwrap().tools[0].clone();
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    let edges = form.geometry.clone();
+    assert_eq!(edges.len(), 1);
+    form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Slot);
+    assert_eq!(form.geometry, edges, "a slot takes edges too");
+    assert_eq!((form.top.as_str(), form.bottom.as_str(), form.stepdown.as_str()), ("20 mm", "14 mm", "1.5 mm"));
+    assert_eq!((form.tool.as_str(), form.cutting_feed.as_str()), ("em10", "1234"), "the tool and the typed feed stay");
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(id, "cam.operation.update");
+    run(&mut app, id, params);
+    let saved = &program(&mut app)["setups"][0]["operations"][0]["kind"];
+    assert_eq!(saved["strategy"], "slot");
+    assert_eq!(saved["edges"], json!(edges));
+
+    // A pocket takes floors: the edges go, the heights stay. Engraving brings its own feeds.
+    form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Pocket);
+    assert!(form.geometry.is_empty());
+    assert_eq!(form.bottom, "14 mm");
+    form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Engrave);
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("381", "254"));
+    form.switch_strategy(&app.session.doc, Some(&tool), StrategyChoice::Face);
+    assert_eq!(form.cutting_feed, "2000", "back to the tool's preset");
+}
+
+/// The edge of Part whose points all pass `on`, as a click in the view.
+fn click_edge(app: &mut SolveApp, on: impl Fn(&Vec3) -> bool) {
+    let st = app.session.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let i = b.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("edge");
+    run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]}]}));
+}
+
+#[test]
+fn a_click_in_the_view_picks_straight_into_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let front_top = |q: &Vec3| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9;
+    // An edge click brings the whole loop round the top, and clears the selection.
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 4, "{:?}", form.geometry);
+    assert!(app.session.selection.is_empty());
+    // The same click again takes the loop out.
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.geometry.is_empty());
+    // Alt: the edge alone.
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, true);
+    assert_eq!(form.geometry.len(), 1);
+    // The Single edges switch does what Alt does, for PCs whose window manager keeps Alt.
+    form.geometry.clear();
+    form.single_edges = true;
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 1);
+    form.single_edges = false;
+    // An upright edge is not level: nothing is taken, and the form says what it wants.
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 1);
+    assert!(form.note.is_some());
+
+    // After Pick face, the next click makes the tool orientation, then picks go to the geometry.
+    let right =
+        faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.x > 0.99)).map(|(p, _)| p).unwrap();
+    form.orientation = 1;
+    form.pick_into = PickInto::PlaneFace;
+    let Sel::Face { index, .. } = right else { panic!("a face") };
+    run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [40.0, 15.0, 10.0]}]}));
+    live_pick(&mut app, &mut form, false);
+    assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
+    assert_eq!(form.pick_into, PickInto::Geometry);
+    assert!(app.session.selection.is_empty());
 }

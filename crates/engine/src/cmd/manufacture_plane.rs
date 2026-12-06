@@ -1,0 +1,284 @@
+//! 3+2 work planes for the operation forms: `cam.work_plane` makes one from a picked flat face
+//! (the tool along its outward normal) and checks that the setup's machine can turn the part to
+//! it, and the helpers here place points and pick rays in a work plane and say which faces and
+//! edges sit level to it, so the form never does geometry maths itself.
+//!
+//! A work plane is given in the setup's WCS, as `OperationKind::Positional` stores it: origin,
+//! X axis and Z axis (the tool axis, from the tip to the spindle). `None` is the WCS itself.
+
+use serde_json::{Value, json};
+
+use solidcraft_cam_kinematics::{KinematicsError, TableTable, WorkOffset};
+use solidcraft_doc::ModelState;
+use solidcraft_doc::manufacture::model::{Machine, Setup};
+use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel_api::Vec3;
+
+use super::CommandSpec;
+use super::manufacture_toolpath::{Frame, RefKind, locate};
+use crate::params::bad;
+use crate::schema::manufacture_plane::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+const WORK_PLANE: TypedContract<CamWorkPlaneParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.work_plane", "Work Plane", crate::checked!("cam.work_plane", work_plane))
+    .contract(&WORK_PLANE)
+    .output(output_schema_for::<WorkPlaneResult>)
+    .noundo()
+    .read_only()
+    .params("setup: id; face?: flat face ref (tool along its outward normal); x_edge?: straight edge ref for X; flip?: bool (turn X round); plane?: {origin, x_axis, z_axis} to check; exactly one of face and plane → origin, x_axis, z_axis (WCS), rotary [{address, degrees}], note? (refused when the setup's machine can't reach it)")];
+
+/// A work plane in a setup's WCS: origin, X axis, Z axis.
+pub type Plane = ([f64; 3], [f64; 3], [f64; 3]);
+
+/// How far from level (as the sine of the angle) still counts as level: the toolpath resolver's
+/// own test.
+const LEVEL: f64 = 1e-9;
+/// Edge points this far apart along the tool axis (mm) are not level.
+const LEVEL_MM: f64 = 1e-6;
+/// Shorter than this (mm, or as a unit vector's length) is no direction.
+const TINY: f64 = 1e-6;
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn unit(a: [f64; 3], min: f64) -> Option<[f64; 3]> {
+    let l = dot(a, a).sqrt();
+    (l.is_finite() && l > min).then(|| scale(a, 1.0 / l))
+}
+fn arr(v: Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+/// `v` with its part along unit `n` taken out.
+fn flatten(v: [f64; 3], n: [f64; 3]) -> [f64; 3] {
+    sub(v, scale(n, dot(v, n)))
+}
+/// Components this close to 0 or ±1 read as exactly that, so a plane square to the WCS saves as
+/// clean numbers.
+fn tidy(v: [f64; 3]) -> [f64; 3] {
+    v.map(|c| {
+        if c.abs() < 1e-12 {
+            0.0
+        } else if (c.abs() - 1.0).abs() < 1e-12 {
+            c.signum()
+        } else {
+            c
+        }
+    })
+}
+
+/// The frame of `plane` in `setup` (design coordinates), or of the WCS for `None`.
+fn frame_of(setup: &Setup, plane: Option<&Plane>) -> Option<Frame> {
+    let wcs = Frame::of_wcs(&setup.wcs).ok()?;
+    match plane {
+        Some((o, x, z)) => Frame::new(wcs.point_out(*o), wcs.dir_out(*x), wcs.dir_out(*z)).ok(),
+        None => Some(wcs),
+    }
+}
+
+/// A point given in `plane`'s coordinates (in `setup`; `None` = its WCS), in design coordinates:
+/// for drawing a work plane's axes or an engraving's box.
+pub fn plane_to_design(s: &Session, setup: &str, plane: Option<&Plane>, p: [f64; 3]) -> Option<Vec3> {
+    let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
+    let d = f.point_out(p);
+    Some(Vec3::new(d[0], d[1], d[2]))
+}
+
+/// Where a design ray (the viewport's pick ray) meets the plane `Z = z` of `plane`, as the plane's
+/// X and Y. `None` for an unknown setup, a ray along the plane, or one meeting it behind its start.
+pub fn plane_ray(s: &Session, setup: &str, plane: Option<&Plane>, origin: Vec3, direction: Vec3, z: f64) -> Option<[f64; 2]> {
+    let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
+    let o = f.point_in(arr(origin));
+    let d = [dot(arr(direction), f.x), dot(arr(direction), f.y), dot(arr(direction), f.z)];
+    if d[2].abs() < 1e-12 || !z.is_finite() {
+        return None;
+    }
+    let t = (z - o[2]) / d[2];
+    (t.is_finite() && t >= 0.0).then(|| [o[0] + d[0] * t, o[1] + d[1] * t])
+}
+
+/// How a face sits against a work plane's tool axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceLevel {
+    /// A flat face whose outward normal is the tool axis: a floor or top the tool faces.
+    Facing,
+    /// A cylinder whose axis is the tool axis: a hole's wall.
+    Along,
+    /// Anything else.
+    Other,
+}
+
+/// How face `face` of `body` sits against `plane` (in `setup`; `None` = its WCS).
+pub fn face_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> FaceLevel {
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return FaceLevel::Other };
+    let Some(f) = frame_of(su, plane) else { return FaceLevel::Other };
+    match solidcraft_kernel::face_surface(&b.body, face) {
+        Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), f.z) > 1.0 - LEVEL => FaceLevel::Facing,
+        Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), f.z).abs() > 1.0 - LEVEL => FaceLevel::Along,
+        _ => FaceLevel::Other,
+    }
+}
+
+/// Whether edge `edge` of `body` lies at one height along `plane`'s tool axis (a contour's or a
+/// slot's edge must).
+pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> bool {
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return false };
+    let Some(f) = frame_of(su, plane) else { return false };
+    let all = b.body.edge_faces_and_points();
+    let Some((_, pts)) = all.get(edge) else { return false };
+    let heights: Vec<f64> = pts.iter().map(|p| f.point_in(arr(*p))[2]).collect();
+    match heights.first() {
+        Some(h0) => heights.iter().all(|h| (h - h0).abs() <= LEVEL_MM),
+        None => false,
+    }
+}
+
+/// The edges one click on contour edge `edge` stands for: the whole loop it lies in, round a
+/// face beside it (the face the tool looks at first), when every edge of that loop lies level
+/// to the plane; else the edge alone. Alt-click asks for the edge alone and skips this.
+pub fn edge_loop(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
+    let Some(b) = st.body(body) else { return vec![edge] };
+    let all = b.body.edge_faces_and_points();
+    let Some((faces, _)) = all.get(edge) else { return vec![edge] };
+    let mut faces: Vec<usize> = faces.iter().map(|f| *f as usize).collect();
+    faces.sort_by_key(|f| face_level(st, s, setup, plane, body, *f) != FaceLevel::Facing);
+    for f in faces {
+        for lp in b.body.topology().face_edge_loops(f).unwrap_or_default() {
+            let edges: Vec<usize> = lp.iter().map(|(e, _)| *e as usize).collect();
+            if edges.contains(&edge) && edges.iter().all(|e| edge_is_level(st, s, setup, plane, body, *e)) {
+                return edges;
+            }
+        }
+    }
+    vec![edge]
+}
+
+/// The plane a flat face gives in the setup's WCS: Z its outward normal, the WCS origin moved
+/// onto it along Z, X from `x_edge` or the WCS X (else Y) laid into the plane, turned round by
+/// `flip`.
+fn plane_of_face(st: &ModelState, setup: &Setup, face: &str, x_edge: Option<&str>, flip: bool) -> std::result::Result<Plane, String> {
+    let wcs = Frame::of_wcs(&setup.wcs)?;
+    let (b, index) = locate(st, &setup.part_bodies, face, RefKind::Face)?;
+    let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, index) else {
+        return Err(format!("`{face}` is not a flat face: the tool axis is taken square to a flat face"));
+    };
+    let n = arr(normal.vec());
+    let z = unit([dot(n, wcs.x), dot(n, wcs.y), dot(n, wcs.z)], TINY).ok_or_else(|| format!("`{face}` has no normal"))?;
+    let on = wcs.point_in(arr(point));
+    let origin = scale(z, dot(on, z));
+    let x = match x_edge {
+        Some(edge) => {
+            let (eb, ei) = locate(st, &setup.part_bodies, edge, RefKind::Edge)?;
+            let all = eb.body.edge_faces_and_points();
+            let pts: Vec<[f64; 3]> = all.get(ei).map(|(_, p)| p.iter().map(|q| wcs.point_in(arr(*q))).collect()).unwrap_or_default();
+            let (Some(a), Some(e)) = (pts.first().copied(), pts.last().copied()) else {
+                return Err(format!("`{edge}`: the edge could not be read"));
+            };
+            let along = sub(e, a);
+            let l = dot(along, along).sqrt();
+            if !(l > TINY) || pts.iter().any(|p| dot(cross(sub(*p, a), along), cross(sub(*p, a), along)).sqrt() / l > TINY) {
+                return Err(format!("`{edge}` is not a straight edge: X is taken along a straight edge"));
+            }
+            unit(flatten(along, z), TINY * l.max(1.0))
+                .ok_or_else(|| format!("`{edge}` runs along the tool axis: pick an edge that crosses it for X"))?
+        }
+        None => match unit(flatten([1.0, 0.0, 0.0], z), TINY) {
+            Some(x) => x,
+            None => unit(flatten([0.0, 1.0, 0.0], z), TINY).ok_or("the face's normal could not be read")?,
+        },
+    };
+    let x = if flip { scale(x, -1.0) } else { x };
+    Ok((tidy(origin), tidy(x), tidy(z)))
+}
+
+/// Degrees, rounded to a thousandth, for messages.
+fn deg(r: f64) -> String {
+    format!("{:.3}", r.to_degrees()).trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Whether `machine` can turn the part to `plane` (WCS): the rotary positions, or why not. The
+/// WCS is taken square to the table at the all-zero pose (the usual probed G54).
+/// Why a tool axis pointing down is refused where no machine model says otherwise.
+const DOWN: &str = "this tool axis points down: no tool reaches a face from below. Give the setup a five-axis machine that tilts that far, or set up the part the other way up";
+
+fn reach(machine: &Machine, (origin, x, z): Plane) -> std::result::Result<(Vec<RotaryPosition>, Option<String>), String> {
+    if machine.table_axes.is_empty() && machine.head_axes.iter().all(|a| a.kind == solidcraft_doc::manufacture::model::AxisKind::Linear) {
+        if dot(z, [0.0, 0.0, 1.0]) > 1.0 - LEVEL {
+            return Ok((Vec::new(), None));
+        }
+        return Err(format!(
+            "{} has no rotary axes, so the tool can only point along the setup's Z: use the setup's WCS, or set up the part on this face",
+            machine.name
+        ));
+    }
+    let kin = match TableTable::new(machine, WorkOffset::default()) {
+        Ok(k) => k,
+        // Not a machine we can model: the limits go unchecked, but a tool pointing down is
+        // still refused, as with no machine.
+        Err(_) if z[2] < -LEVEL => return Err(DOWN.to_string()),
+        Err(e) => return Ok((Vec::new(), Some(format!("not checked against {}: {e}", machine.name)))),
+    };
+    let addresses = kin.addresses();
+    let rotaries = &addresses[addresses.len().saturating_sub(2)..];
+    match kin.tilted_plane(origin, x, z, None) {
+        Ok(tilted) => Ok((
+            rotaries
+                .iter()
+                .zip(&tilted.angles)
+                .map(|(a, r)| RotaryPosition { address: a.to_string(), degrees: (r.to_degrees() * 1000.0).round() / 1000.0 })
+                .collect(),
+            None,
+        )),
+        Err(KinematicsError::OutOfLimits { solutions, .. }) => {
+            let tried: Vec<String> =
+                solutions.iter().map(|s| rotaries.iter().zip(s).map(|(a, r)| format!("{a}{}", deg(*r))).collect::<Vec<_>>().join(" ")).collect();
+            Err(format!("{} can't reach this tool axis: it needs {}, outside the rotary limits", machine.name, tried.join(" or ")))
+        }
+        Err(KinematicsError::Unreachable { .. }) => Err(format!("{} can't turn the part to this tool axis", machine.name)),
+        Err(e) => Err(format!("{}: {e}", machine.name)),
+    }
+}
+
+fn work_plane(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.work_plane";
+    let r: CamWorkPlaneParams = crate::schema::read(CMD, p)?;
+    let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?.clone();
+    let (origin, x_axis, z_axis) = match (&r.face, &r.plane) {
+        (Some(face), None) => {
+            let st = s.world_state()?;
+            plane_of_face(&st, &setup, face, r.x_edge.as_deref(), r.flip.unwrap_or(false)).map_err(|e| bad(CMD, e))?
+        }
+        (None, Some(pl)) => {
+            if r.x_edge.is_some() || r.flip.is_some() {
+                return Err(bad(CMD, "`x_edge` and `flip` go with `face`"));
+            }
+            Frame::new(pl.origin, pl.x_axis, pl.z_axis).map_err(|e| bad(CMD, e))?;
+            let z = unit(pl.z_axis, TINY).ok_or_else(|| bad(CMD, "the plane's Z axis has no length"))?;
+            let x = unit(pl.x_axis, TINY).ok_or_else(|| bad(CMD, "the plane's X axis has no length"))?;
+            (pl.origin, x, z)
+        }
+        _ => return Err(bad(CMD, "give exactly one of `face` and `plane`")),
+    };
+    let machine = setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| &m.id == id));
+    let (rotary, note) = match machine {
+        Some(m) => reach(m, (origin, x_axis, z_axis)).map_err(|e| bad(CMD, e))?,
+        None if z_axis[2] < -LEVEL => return Err(bad(CMD, DOWN)),
+        None => (Vec::new(), Some("the setup has no machine, so its rotary limits were not checked".to_string())),
+    };
+    Ok(json!(WorkPlaneResult { origin, x_axis, z_axis, rotary, note }))
+}
+
+#[cfg(test)]
+#[path = "manufacture_plane_tests.rs"]
+mod tests;
