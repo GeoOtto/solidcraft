@@ -1,6 +1,8 @@
 //! A setup's workholding as exact solids: each fixture's bodies read from its model file in the
 //! fixture library folder and moved where `cam-fixture` places them, the parallels as boxes, and
-//! the check that a part body reaches into what the jaws or a dovetail fixture hold.
+//! the check that a part body reaches into what the jaws or a dovetail fixture hold. Fixtures
+//! modelled in the design itself (the setup's fixture bodies) join them through
+//! [`add_design_fixtures`].
 //!
 //! Everything here is in the setup's WCS, the frame `cam-sim` checks toolpaths in. A fixture
 //! whose model can't be read (no library folder, the file missing, changed since it was added,
@@ -199,6 +201,29 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
         }
     }
     Ok(out)
+}
+
+/// Add the setup's fixtures modelled in the design itself (`Setup::fixture_bodies`: a fixture too
+/// involved for the library, drawn with the part) to `out`, each body moved into the WCS under its
+/// own name as the fixture. A named body the design no longer has is unchecked, never absent.
+/// `cancel` is asked before each body; once it answers true, the bodies not done are unchecked.
+pub fn add_design_fixtures(out: &mut FixtureSolids, setup: &Setup, st: &solidcraft_doc::ModelState, cancel: &dyn Fn() -> bool) {
+    let to_wcs = design_to_wcs(&setup.wcs);
+    for name in &setup.fixture_bodies {
+        let mut skip = |reason: String| out.unchecked.push(Unchecked { fixture: name.clone(), reason });
+        if cancel() {
+            skip(CANCELLED.into());
+            continue;
+        }
+        let Some(b) = st.body(name) else {
+            skip(format!("the design has no body {name:?}"));
+            continue;
+        };
+        match solidcraft_kernel::transform_matrix(&b.body, to_wcs) {
+            Ok(solid) => out.solids.push(FixtureSolid { fixture: name.clone(), body: name.clone(), solid }),
+            Err(e) => skip(format!("body {name:?} can't be moved into the setup's frame: {e}")),
+        }
+    }
 }
 
 /// The workholding as `cam-sim` obstacles: one per fixture (the union of its bodies), then one
