@@ -39,6 +39,18 @@ pub struct Merged {
 }
 
 impl Merged {
+    /// T numbers more than one tool of the merged library holds, with those tools' ids in
+    /// library order: for example two people each adding a new tool as T12. A post refuses such a
+    /// library, so a save should show these and let a person renumber before writing. Read from
+    /// the library as it stands, so it follows [`Merged::resolve`].
+    pub fn number_clashes(&self) -> Vec<(u32, Vec<String>)> {
+        let mut by_number: std::collections::BTreeMap<u32, Vec<String>> = std::collections::BTreeMap::new();
+        for tool in &self.library.tools {
+            by_number.entry(tool.number).or_default().push(tool.id.clone());
+        }
+        by_number.into_iter().filter(|(_, ids)| ids.len() > 1).collect()
+    }
+
     /// Settle one conflict by keeping one side. Returns false when there is no conflict with
     /// that id.
     pub fn resolve(&mut self, id: &str, keep: Side) -> bool {

@@ -10,6 +10,10 @@
 //! positioning through Dynamic Work Offset (G254) and simultaneous 5-axis through Tool Center
 //! Point Control (G234) on B/C trunnion machines.
 //!
+//! The second is the Mazak post ([`mazak`]) for MAZATROL Smooth controls running EIA/ISO programs:
+//! 3-axis milling, canned cycles and 3+2 positioning through inclined-plane machining (G68.2 with
+//! G53.1), written from Mazak's own published programming data.
+//!
 //! Independence (AGENTS.md ground rules): no code, layout or expected output here comes from any
 //! other CAM product's posts. Every G-code and its rules come from the control builder's public
 //! manuals; every test value is worked out by hand from the toolpath's own geometry.
@@ -20,12 +24,14 @@ mod arc;
 mod format;
 pub mod haas;
 mod kinematics;
+pub mod mazak;
 mod writer;
 
 #[cfg(test)]
 mod tests;
 
 pub use kinematics::RotaryKinematics;
+pub use solidcraft_cam_model::{ControlSmoothing, PostOptions, Units};
 
 use solidcraft_cam_model::{Machine, Setup, Tool, Toolpath};
 
@@ -43,6 +49,10 @@ pub struct PostJob<'a> {
     /// The machine's rotary kinematics; required when a toolpath tilts the tool.
     pub kinematics: Option<&'a dyn RotaryKinematics>,
     pub options: PostOptions,
+    /// For [`post_programs`]: the number and name of each program it makes, in order, one entry
+    /// per piece that [`plan_programs`] lists. Empty: the first takes `program_number` and
+    /// `comment`, and any more the numbers after it.
+    pub program_names: Vec<(u32, String)>,
 }
 
 /// One setup and the toolpaths generated for it.
@@ -51,69 +61,19 @@ pub struct PostSetup<'a> {
     pub toolpaths: &'a [Toolpath],
 }
 
-/// Output units. The model is millimetres; the program may be either.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Units {
-    /// G20; the shop's default.
-    #[default]
-    Inch,
-    /// G21.
-    Millimetre,
-}
-
-/// The control's contour smoothing (Haas G187): a level for roughing and one for finishing,
-/// chosen per toolpath section by `MoveKind::Section { finishing }`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Smoothing {
-    /// G187 P level (1 rough, 2 medium, 3 finish on Haas) for sections not marked finishing.
-    pub rough: u8,
-    /// G187 P level for finishing sections.
-    pub finish: u8,
-    /// Optional corner tolerance (G187 E), mm.
-    pub tolerance: Option<f64>,
-}
-
-/// Choices a programmer makes per program; none changes what the toolpath cuts.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PostOptions {
-    pub units: Units,
-    /// Block numbers: `Some(step)` writes `N` words counting up by `step`.
-    pub sequence_numbers: Option<u32>,
-    /// Contour smoothing; `None` leaves the control's setting alone.
-    pub smoothing: Option<Smoothing>,
-    /// After a tool change, call the next tool to the ready position (`T<n>` on its own).
-    pub prestage_next_tool: bool,
-    /// At the end, bring the table to the front (`G53 Y0.`) for unloading.
-    pub park_table_forward: bool,
-    /// Split arcs so no block turns through more than this many radians; `None` posts a whole
-    /// arc (a full circle included) in one block, which the Haas control takes.
-    pub max_arc_sweep: Option<f64>,
-    /// Chord tolerance, mm, for arcs the control cannot take as G02/G03 (not in the XY, ZX or
-    /// YZ plane, or in a simultaneous 5-axis toolpath), which are posted as short lines.
-    pub chord_tolerance: f64,
-}
-
-impl Default for PostOptions {
-    fn default() -> Self {
-        Self {
-            units: Units::Inch,
-            sequence_numbers: None,
-            smoothing: None,
-            prestage_next_tool: true,
-            park_table_forward: false,
-            max_arc_sweep: None,
-            chord_tolerance: 0.002,
-        }
-    }
-}
-
 /// Why a program could not be posted. Every message says what to change.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PostError {
-    #[error("no post named `{0}`: this version posts `haas-ngc`")]
+    #[error("no post named `{0}`: this version posts `haas-ngc` and `mazak-smooth`")]
     UnknownPost(String),
+    #[error("post options: {0}")]
+    Options(String),
     #[error("program number {0} is outside 1 to 99999")]
     ProgramNumber(u32),
+    #[error("{given} program numbers and names were given for {pieces} programs; give one per program")]
+    ProgramNames { given: usize, pieces: usize },
+    #[error("program number {0} is given to two programs of this job")]
+    ProgramNumberTwice(u32),
     #[error("this job makes {0} programs (a hand-loaded tool gets its own); post it with post_programs")]
     SeveralPrograms(usize),
     #[error("tools `{0}` and `{1}` both have number T{2}; one program cannot tell them apart. Renumber one.")]
@@ -152,11 +112,31 @@ pub struct Program {
     pub hand_loaded_tool: Option<u32>,
 }
 
+/// One program [`post_programs`] would make: see [`plan_programs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    /// The tool loaded by hand for this program, if it is a hand-loaded tool's program.
+    pub hand_loaded_tool: Option<u32>,
+    /// The tool numbers it uses, in the order they first cut.
+    pub tools: Vec<u32>,
+}
+
+/// The programs [`post_programs`] would make of `job`, without posting them (see
+/// [`haas::plan_programs`]).
+pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<Piece>, PostError> {
+    match job.machine.post.as_str() {
+        // The split into programs does not depend on the control.
+        "haas-ngc" | "mazak-smooth" => haas::plan_programs(job),
+        other => Err(PostError::UnknownPost(other.to_string())),
+    }
+}
+
 /// Post `job` as one or more programs with the post its machine names: a tool marked
 /// `manual_tool_change` gets a program of its own (see [`haas::post_programs`]).
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<Program>, PostError> {
     match job.machine.post.as_str() {
         "haas-ngc" => haas::post_programs(job),
+        "mazak-smooth" => mazak::post_programs(job),
         other => Err(PostError::UnknownPost(other.to_string())),
     }
 }
@@ -166,6 +146,7 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<Program>, PostError> {
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
     match job.machine.post.as_str() {
         "haas-ngc" => haas::post(job),
+        "mazak-smooth" => mazak::post(job),
         other => Err(PostError::UnknownPost(other.to_string())),
     }
 }

@@ -176,6 +176,36 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The most fixtures one setup's workholding may hold.
+pub const MAX_WORKHOLDING: usize = 50;
+
+/// A setup's workholding: each fixture's definition checked as a library entry would be
+/// (`solidcraft_cam_fixture::check_fixture`), each id once, and every reference it makes (jaw
+/// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
+/// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
+/// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
+/// opening past the jaws' range, a tenon that does not fit) are not refusals.
+pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock: &Stock) -> Result<(), Refusal> {
+    if workholding.len() > MAX_WORKHOLDING {
+        return Err(format!("`workholding` holds more than {MAX_WORKHOLDING} fixtures"));
+    }
+    for (i, u) in workholding.iter().enumerate() {
+        solidcraft_cam_fixture::check_fixture(&u.def).map_err(|e| format!("`workholding[{i}]` ({}): {e}", u.def.id))?;
+        if let Some(at) = &u.at {
+            solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
+            point("workholding.at", &at.origin)?;
+        }
+    }
+    if workholding.is_empty() {
+        return Ok(());
+    }
+    let stand_in = match stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -1.0], [1.0, 1.0, 0.0])),
+        _ => None,
+    };
+    solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
+}
+
 /// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
 pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
     let (StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to }) = r;
@@ -271,6 +301,12 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
     }
 }
 
+/// Checks a machine as it is taken into a design: its post defaults (`PostOptions::check`), which
+/// a machine file may carry with any values.
+pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
+    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
+}
+
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
 pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
     if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
@@ -317,9 +353,44 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("holes", holes)?;
             check_cycle(cycle)
         }
-        Strategy::ThreadMill { holes, pitch, .. } => {
+        Strategy::ThreadMill { holes, pitch, thread, starts, major_diameter, thread_depth, top, bottom, teeth_per_step, radial_passes, .. } => {
             refs("holes", holes)?;
-            non_negative_length("pitch", *pitch)
+            non_negative_length("pitch", *pitch)?;
+            if *pitch <= 0.0 {
+                return Err("`pitch` must be above 0".into());
+            }
+            if thread.as_ref().is_some_and(|t| t.trim().is_empty() || t.chars().count() > MAX_THREAD_NAME_CHARS) {
+                return Err(format!("`thread` must name a thread in at most {MAX_THREAD_NAME_CHARS} characters"));
+            }
+            if !(1..=MAX_THREAD_STARTS).contains(starts) {
+                return Err(format!("`starts` must be 1 to {MAX_THREAD_STARTS}"));
+            }
+            if !(1..=MAX_RADIAL_PASSES).contains(radial_passes) {
+                return Err(format!("`radial_passes` must be 1 to {MAX_RADIAL_PASSES}"));
+            }
+            if teeth_per_step.is_some_and(|m| !(1..=MAX_THREAD_TEETH).contains(&m)) {
+                return Err(format!("`teeth_per_step` must be 1 to {MAX_THREAD_TEETH}"));
+            }
+            for (name, v) in [("major_diameter", major_diameter), ("thread_depth", thread_depth)] {
+                if let Some(v) = v {
+                    non_negative_length(name, *v)?;
+                    if *v <= 0.0 {
+                        return Err(format!("`{name}` must be above 0"));
+                    }
+                }
+            }
+            if let Some(t) = top {
+                length("top", *t)?;
+            }
+            if let Some(b) = bottom {
+                length("bottom", *b)?;
+            }
+            if let (Some(t), Some(b)) = (top, bottom)
+                && b >= t
+            {
+                return Err("`bottom` must be below `top`".into());
+            }
+            Ok(())
         }
         Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, .. } => {
             finite("angle", *angle)?;
@@ -429,6 +500,14 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
         }
     }
 }
+/// Longest thread name (`1/2-13 UNC-2B`), characters.
+pub const MAX_THREAD_NAME_CHARS: usize = 64;
+/// Most starts a thread mill operation takes.
+pub const MAX_THREAD_STARTS: u32 = 12;
+/// Most radial passes a thread mill operation takes.
+pub const MAX_RADIAL_PASSES: u32 = 100;
+/// Most rows of teeth a thread mill has (and so the most a step can use).
+pub const MAX_THREAD_TEETH: u32 = 200;
 
 /// Longest engraved text, characters.
 pub const MAX_ENGRAVE_CHARS: usize = 200;
@@ -590,7 +669,10 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
                     for l in loops {
                         let closed = l.iter().zip(l.iter().cycle().skip(1)).all(|(a, b)| {
                             let (e, s) = (seg_end(a), seg_start(b));
-                            (e[0] - s[0]).hypot(e[1] - s[1]) <= 1e-6
+                            // Plain values typed into the design, compared within a micron
+                            // (no body's geometry): squared, so no square root is needed.
+                            let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
+                            dx * dx + dy * dy <= 1e-12
                         });
                         if !closed {
                             return Err("each loop of a drawn trim boundary must be closed: every piece ends where the next starts, the last where the first starts".into());
@@ -696,6 +778,14 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     }
     if let Some(p) = t.thread_pitch {
         non_negative_length("thread_pitch", p).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    if t.thread_teeth.is_some_and(|n| !(1..=MAX_THREAD_TEETH).contains(&n)) {
+        return Err(format!("tool {id}: `thread_teeth` must be 1 to {MAX_THREAD_TEETH}"));
+    }
+    if let Some(a) = t.profile_angle
+        && !(a.is_finite() && a > 0.0 && a < std::f64::consts::PI)
+    {
+        return Err(format!("tool {id}: `profile_angle` must be between 0 and π radians"));
     }
     if let Some(n) = t.neck_diameter {
         non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
@@ -803,6 +893,60 @@ mod tests {
             boxed(12.7, 4.0, f64::NAN, StockAxis::X),
         ] {
             assert!(check_stock(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn workholding_is_checked_against_its_stock() {
+        use solidcraft_cam_model::{
+            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide,
+        };
+        let vise = FixtureDef {
+            id: "vise".into(),
+            name: "Vise".into(),
+            kind: FixtureKind::Vise,
+            source: "test".into(),
+            model: ModelRef { path: "vise.step".into(), sha256: "0".repeat(64) },
+            parts: vec![
+                FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
+                FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
+            ],
+            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+            jaw_sets: vec![],
+            seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
+            mounts: vec![],
+            stations: vec![],
+            min_grip: None,
+            dovetail: None,
+            configs: vec![],
+        };
+        let plain = || FixtureConfig {
+            name: String::new(),
+            jaw_set: None,
+            opening: Opening::ToStock,
+            grip: None,
+            turn: Default::default(),
+            on: None,
+            parallels: None,
+        };
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
+        let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
+        assert!(check_workholding(&[], &stock).is_ok());
+        assert!(check_workholding(&held(plain(), None), &stock).is_ok());
+        // A body stock is placed against a stand-in box: the check is of the workholding alone.
+        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
+        let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
+        let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
+        for bad in [
+            held(FixtureConfig { grip: Some(-1.0), ..plain() }, None),
+            held(FixtureConfig { grip: Some(41.0), ..plain() }, None),
+            held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
+            held(plain(), Some(bad_at)),
+            held(plain(), Some(far_at)),
+            vec![FixtureUse { def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
+            vec![FixtureUse { def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+        ] {
+            assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }
     }
 

@@ -84,10 +84,47 @@ pub enum Strategy {
         holes: Vec<String>,
         cycle: DrillCycle,
     },
+    /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
+    /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
+    /// serde default, so files saved before read; a `None` length is taken from the hole (or the
+    /// named thread) when the toolpath is made.
     ThreadMill {
         holes: Vec<String>,
         internal: bool,
+        /// Thread pitch, mm (crest to crest, not the lead).
         pitch: f64,
+        /// The thread as named on the drawing or the hole (`1/2-13 UNC-2B`, `M8x1.25-6H`), read
+        /// through the app's thread service; `None` when the fields below are typed alone.
+        #[serde(default)]
+        thread: Option<String>,
+        #[serde(default)]
+        hand: ThreadHand,
+        /// Number of starts; the lead is `starts * pitch`.
+        #[serde(default = "one")]
+        starts: u32,
+        /// Major diameter, mm (internal: the groove root; external: the stock diameter).
+        #[serde(default)]
+        major_diameter: Option<f64>,
+        /// Radial depth of the profile, mm; `None` for the named thread's or the 60° default.
+        #[serde(default)]
+        thread_depth: Option<f64>,
+        /// Thread start and end heights, mm in the setup's WCS (or the work plane).
+        #[serde(default)]
+        top: Option<f64>,
+        #[serde(default)]
+        bottom: Option<f64>,
+        /// How many of a multi-tooth mill's teeth each axial step uses; `None` uses as many as
+        /// fit (one step where the teeth cover the thread).
+        #[serde(default)]
+        teeth_per_step: Option<u32>,
+        /// Radial passes to full depth, equal chip area per pass.
+        #[serde(default = "one")]
+        radial_passes: u32,
+        /// Repeat the last pass at full depth.
+        #[serde(default)]
+        spring_pass: bool,
+        #[serde(default)]
+        direction: ThreadDirection,
     },
     /// Helical boring of round holes (`internal`) or bosses, picked by their round wall face as
     /// for `Drill`: down on a helix at `pitch` per turn (mm; None = 10% of the tool's diameter),
@@ -199,10 +236,11 @@ pub enum Strategy {
     },
     /// Steep and shallow finishing: contour passes `passes.stepdown` apart where the surface is
     /// steeper than `slope` (radians from flat), and passes `passes.stepover` apart on the rest.
-    /// `slope` has no default until George names his usual one (integrator, 2026-12-05).
+    /// `slope` defaults to 30° from flat, the shop's usual (George, 2026-12-06).
     SteepShallow3d {
         faces: Vec<String>,
         passes: Passes,
+        #[serde(default = "steep_slope")]
         slope: f64,
         #[serde(default = "finish_tolerance")]
         tolerance: f64,
@@ -219,6 +257,11 @@ pub enum Strategy {
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
 pub fn rough_tolerance() -> f64 {
     0.1016
+}
+
+/// Default steep/shallow threshold: 30° from flat, in radians (George, 2026-12-06).
+pub fn steep_slope() -> f64 {
+    std::f64::consts::FRAC_PI_6
 }
 
 /// Default 3D finishing tolerance: 0.0004 in (George's pick, 2026-12-05).
@@ -295,6 +338,30 @@ fn yes() -> bool {
 
 fn one_pass() -> u32 {
     1
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// A thread's hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadHand {
+    #[default]
+    Right,
+    Left,
+}
+
+/// Which way a thread mill cuts. Climb on an internal thread orbits counter-clockwise (G03)
+/// with M03; conventional reverses the orbit and the Z direction, so the groove keeps its hand.
+/// Kept apart from the 3D strategies' cut direction, which has a both-ways choice a thread has not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadDirection {
+    #[default]
+    Climb,
+    Conventional,
 }
 
 /// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its
