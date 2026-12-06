@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3,
+    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3,
     WorkOffset,
 };
 
@@ -197,6 +197,11 @@ pub struct SheetSetup {
     pub tools: Vec<SheetTool>,
     /// The operations in machining order (suppressed ones left out).
     pub operations: Vec<SheetOperation>,
+    /// What the person at the machine should know about how the setup itself was made (a
+    /// fixture the library did not have, a grip too shallow), from `Setup.findings`. `at` is
+    /// always `None`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<SheetFinding>,
 }
 
 /// One tool, as used in one setup.
@@ -440,7 +445,43 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         plan_picture: extras.plan_picture,
         tools,
         operations,
+        findings: setup.findings.iter().map(|f| setup_finding(f, input.display_units)).collect(),
     }
+}
+
+/// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
+/// an unknown one as a plain warning.
+pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
+    let (kind, text) = match f {
+        SetupFinding::GripTooShallow { fixture, grip, min } => (
+            "grip_too_shallow",
+            format!("{fixture}: the stock sits only {} in the jaws (at least {})", length(*grip, units, true), length(*min, units, true)),
+        ),
+        SetupFinding::OpeningOutOfRange { fixture, needed, max } => (
+            "opening_out_of_range",
+            format!("{fixture}: needs an opening of {}, the jaws open to {}", length(*needed, units, true), length(*max, units, true)),
+        ),
+        SetupFinding::TenonDoesNotFit { fixture, reason } => ("tenon_does_not_fit", format!("{fixture}: the tenon does not fit ({reason})")),
+        SetupFinding::ModelMissing { fixture, path } => {
+            ("model_missing", format!("{fixture}: model file {path} is not in the fixture library, so it is not checked"))
+        }
+        SetupFinding::ModelChanged { fixture, path } => {
+            ("model_changed", format!("{fixture}: model file {path} changed since the setup was made"))
+        }
+        SetupFinding::PartInWorkholding { fixture, body, volume } => {
+            let cube = match units {
+                DisplayUnits::Inches => format!("{:.4} cu in", volume / (25.4 * 25.4 * 25.4)),
+                DisplayUnits::Millimetres => format!("{volume:.1} mm³"),
+            };
+            ("part_in_workholding", format!("{fixture}: part {body} reaches into the grip ({cube})"))
+        }
+        SetupFinding::FixtureMissing { fixture } => (
+            "fixture_missing",
+            format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
+        ),
+        SetupFinding::Other => ("other", "Setup warning".to_string()),
+    };
+    SheetFinding { kind: kind.to_string(), at: None, text }
 }
 
 /// The longest picture file name kept, in characters.

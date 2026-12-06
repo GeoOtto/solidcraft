@@ -936,6 +936,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: Vec::new(),
+        findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
     }

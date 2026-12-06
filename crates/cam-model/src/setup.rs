@@ -31,6 +31,25 @@ pub struct Setup {
     /// Bodies of the design that are the part to cut.
     pub part_bodies: Vec<String>,
     pub operations: Vec<crate::Operation>,
+    /// What a person should know about how the setup was made, for causes nothing can see again
+    /// later (a template's fixture the library did not have). Findings that placing the fixtures
+    /// works out each time (a shallow grip) are not kept here. Cleared when the cause goes away
+    /// ([`Setup::clear_settled_findings`]); the setup sheet and the simulation summary show them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::SetupFinding>,
+}
+
+impl Setup {
+    /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
+    /// holds a fixture with that id (it was added to the library and the setup placed again).
+    /// Kinds this build does not know are kept.
+    pub fn clear_settled_findings(&mut self) {
+        let workholding = &self.workholding;
+        self.findings.retain(|f| match f {
+            crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            _ => true,
+        });
+    }
 }
 
 /// A work coordinate system: an origin and orientation in the design, and its offset register.
