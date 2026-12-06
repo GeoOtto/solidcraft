@@ -56,6 +56,29 @@ pub struct SetupPlacementParams {
     /// earlier setup's result.
     #[serde(default)]
     pub stock_box: Option<[[f64; 3]; 2]>,
+    /// Also read each fixture's model (needs `folder`) and check the part bodies against what the
+    /// jaws hold: slow, a STEP read and kernel booleans.
+    #[serde(default)]
+    pub check_models: bool,
+}
+
+/// The bodies in a fixture model file, so a fixture's parts can be named.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureModelBodiesParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The model file's path inside the folder.
+    pub path: String,
+}
+
+/// A fixture model file's bodies.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureModelBodies {
+    /// Each body's name, in the file's order (a name can repeat).
+    pub bodies: Vec<String>,
+    /// The file's SHA-256.
+    pub sha256: String,
 }
 
 /// A fixture library as read.
@@ -111,4 +134,8 @@ pub struct SetupPlacement {
     /// that does not fit, a model file missing or changed).
     #[schemars(with = "Vec<Value>")]
     pub findings: Vec<Value>,
+    /// With `check_models`: `[{fixture, reason}]`, the fixtures whose models were not read, so
+    /// nothing checked them.
+    #[schemars(with = "Vec<Value>")]
+    pub unchecked: Vec<Value>,
 }

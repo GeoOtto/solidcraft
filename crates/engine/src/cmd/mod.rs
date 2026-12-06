@@ -253,6 +253,7 @@ mod libraries;
 mod limit_warnings;
 mod machinability;
 mod manufacture;
+pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
 pub mod manufacture_toolpath;
 pub mod mass_properties;

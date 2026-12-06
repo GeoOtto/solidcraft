@@ -28,6 +28,7 @@ const LIBRARY: TypedContract<FixtureLibraryParams> = TypedContract::new();
 const ADD: TypedContract<FixtureAddParams> = TypedContract::new();
 const CONFIG_SAVE: TypedContract<FixtureConfigSaveParams> = TypedContract::new();
 const PLACEMENT: TypedContract<SetupPlacementParams> = TypedContract::new();
+const MODEL_BODIES: TypedContract<FixtureModelBodiesParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.fixtures.library", "Fixtures", crate::checked!("cam.fixtures.library", library))
@@ -57,7 +58,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("setup: id; folder?: the fixture library folder (to check each model file); stock_box?: [[min], [max]] for a body stock → fixtures, bodies, parallels, findings"),
+        .params("setup: id; folder?: the fixture library folder (to check each model file); stock_box?: [[min], [max]] for a body stock; check_models? (read the models, check the part against the jaws) → fixtures, bodies, parallels, findings, unchecked"),
+    CommandSpec::new("cam.fixtures.model_bodies", "Fixture Model Bodies", crate::checked!("cam.fixtures.model_bodies", model_bodies))
+        .contract(&MODEL_BODIES)
+        .output(output_schema_for::<FixtureModelBodies>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("folder; path: the model file inside the folder (STEP) → bodies: [name], sha256"),
 ];
 
 fn library_path(cmd: &str, folder: &str) -> Result<PathBuf> {
@@ -264,9 +272,39 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     let fixtures =
         placed.fixtures.iter().map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip})).collect::<Vec<_>>();
     let bodies = placed.bodies.iter().map(|b| json!({"fixture": b.fixture, "body": b.body, "frame": frame_json(&b.frame)})).collect::<Vec<_>>();
+    let mut unchecked = Vec::new();
+    if r.check_models {
+        let Some(folder) = &r.folder else { return Err(bad(CMD, "`check_models` needs `folder`")) };
+        let solids = super::manufacture_fixture_solids::fixture_solids(setup, Some(Path::new(folder)), stock_box).map_err(|e| bad(CMD, e))?;
+        unchecked = solids.unchecked.iter().map(|u| json!({"fixture": u.fixture, "reason": u.reason})).collect();
+        // The file findings were added above; add only what reading the models found besides.
+        let st = s.world_state()?;
+        let parts = setup.part_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect::<Vec<_>>();
+        findings.extend(super::manufacture_fixture_solids::part_in_workholding(setup, &parts, stock_box).map_err(|e| bad(CMD, e))?);
+    }
     let parallels = placed.parallels.iter().map(|b| json!({"fixture": b.fixture, "min": b.min, "max": b.max})).collect::<Vec<_>>();
     let findings = findings.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
-    Ok(json!({"fixtures": fixtures, "bodies": bodies, "parallels": parallels, "findings": findings}))
+    Ok(json!({"fixtures": fixtures, "bodies": bodies, "parallels": parallels, "findings": findings, "unchecked": unchecked}))
+}
+
+fn model_bodies(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.model_bodies";
+    let r: FixtureModelBodiesParams = crate::schema::read(CMD, p)?;
+    library_path(CMD, &r.folder)?;
+    if !fixture::model_path_is_valid(&r.path) {
+        return Err(bad(CMD, "`path` must be relative to the library folder"));
+    }
+    let lower = r.path.to_ascii_lowercase();
+    if !(lower.ends_with(".step") || lower.ends_with(".stp")) {
+        return Err(bad(CMD, "only STEP fixture models are read so far"));
+    }
+    let file = Path::new(&r.folder).join(&r.path);
+    let bytes = crate::slicer_icon::read_capped(&file, super::manufacture_fixture_solids::MAX_MODEL_TEXT)
+        .ok_or_else(|| bad(CMD, format!("can't read {file:?} (missing, unreadable or too large)")))?;
+    let imported =
+        solidcraft_kernel::step_import_shared(&String::from_utf8_lossy(&bytes)).map_err(|e| bad(CMD, format!("{file:?} does not read: {e}")))?;
+    let names = imported.bodies.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    Ok(json!({"bodies": names, "sha256": super::manufacture_fixture_solids::sha256_hex(&bytes)}))
 }
 
 #[cfg(test)]
