@@ -90,7 +90,6 @@ fn thread_calc(_s: &mut Session, p: &Value) -> Result<Value> {
     let inch = t.unit == ThreadUnit::Inch;
     // The standard's unit per mm, for what the shop types in mm.
     let per_mm = if inch { 1.0 / 25.4 } else { 1.0 };
-    let major = t.limits.as_ref().and_then(|l| l.major_max).or_else(|| t.limits.as_ref().and_then(|l| l.major_min));
     let mut out = json!({
         "designation": t.designation,
         "unit": if inch { "in" } else { "mm" },
@@ -124,10 +123,18 @@ fn thread_calc(_s: &mut Session, p: &Value) -> Result<Value> {
             out["from_wires"] = json!({ "pitch_diameter": e, "pitch_diameter_mm": e / per_mm });
         }
     }
-    // The nominal major the shop's percent-of-thread rule takes: the basic one, from the
-    // internal class's smallest major, else the largest external one.
-    let nominal = t.limits.as_ref().and_then(|l| if t.class.as_ref().is_some_and(|c| c.side == ThreadSide::Internal) { l.major_min } else { major });
-    if let Some(d) = &t.tap_drill {
+    // Every hole figure (percent of thread, the drill for a percent, the thread mill's depth)
+    // works from the BASIC major, the thread's nominal size, whatever class was typed: an
+    // external class's largest major is the basic one less its allowance (Vera, #93).
+    use solidcraft_kernel_api::threads::Threads;
+    let nominal = k.find(designation).ok().map(|f| f.dimensions.major).filter(|m| m.is_finite() && *m > 0.0);
+    // The tap drill for the hole that takes this thread, also beside a bolt class (2A, 6g): the
+    // same figure the shop's chart gives for 2B.
+    let tap_drill = t.tap_drill.or_else(|| k.default_drill(designation).ok());
+    if nominal.is_none() && (drill.is_some() || r.percent.is_some()) {
+        return Err(bad(CMD, format!("{} has no nominal major diameter to work a percent of thread from", t.designation)));
+    }
+    if let Some(d) = &tap_drill {
         let mut tap = json!({ "diameter_mm": d.diameter_mm, "from_inch_table": d.unit == ThreadUnit::Inch });
         if let Some(maj) = nominal {
             tap["percent"] = json!(calc::percent_thread(maj, t.pitch, d.diameter_mm * per_mm).ok());

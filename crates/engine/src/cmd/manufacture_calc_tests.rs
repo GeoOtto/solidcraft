@@ -38,8 +38,7 @@ fn an_inch_thread_gives_its_limits_in_inches_as_the_standard_writes_them() {
     assert!(close(num(&l["major_min"]), 0.2408, 1e-9), "{l}");
     assert!(close(num(&l["pitch_max"]), 0.2164, 1e-9), "{l}");
     assert!(close(num(&l["pitch_min"]), 0.2127, 1e-9), "{l}");
-    // A bolt thread has no tap drill; it has wires, best wire 0.57735 × pitch for 60°.
-    assert!(t.get("tap_drill").is_none(), "{t}");
+    // Best wire 0.57735 × pitch for 60°.
     assert!(close(num(&t["wires"]["best"]), 0.05 / 3f64.sqrt(), 1e-9), "{t}");
     assert!(t["wires"]["note"].as_str().is_some_and(|n| n.contains("lead-angle")), "{t}");
 }
@@ -111,4 +110,23 @@ fn bad_calculator_input_is_refused_with_its_reason() {
 fn the_calculators_window_is_refused_headless() {
     let mut s = Session::default();
     assert!(refused(&mut s, "cam.calculators", json!({})).contains("cam.thread_calc"));
+}
+
+#[test]
+fn hole_figures_work_from_the_basic_major_whatever_class_is_typed() {
+    let mut s = Session::default();
+    let percent = |s: &mut Session, d: &str| {
+        let t = run(s, "cam.thread_calc", json!({"designation": d, "drill": 0.201 * 25.4}))["thread"].clone();
+        let tap = num(&t["tap_drill"]["percent"]);
+        (tap, num(&t["drill"]["percent"]), num(&t["drill"]["mill_depth"]))
+    };
+    let a = percent(&mut s, "1/4-20 UNC-2A");
+    let b = percent(&mut s, "1/4-20 UNC-2B");
+    let none = percent(&mut s, "1/4-20 UNC");
+    assert_eq!(a, b, "a bolt class and a nut class give the hole the same figures");
+    assert_eq!(a, none, "no class still gives the hole figures");
+    // #7 drill (0.201) in 1/4-20 on the basic 0.250: 0.049 / (1.299038 × 0.05) = 75.4 %.
+    assert!(close(a.1, 75.4, 0.5), "{a:?}");
+    assert!(close(a.0, a.1, 1e-6), "the tap drill is the #7: {a:?}");
+    assert!(close(a.2, (0.25 - 0.201) / 2.0, 1e-9), "{a:?}");
 }
