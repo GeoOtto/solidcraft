@@ -1115,6 +1115,8 @@ fn tool() -> Tool {
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -1178,8 +1180,31 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     )
     .unwrap();
     assert_eq!(tp.moves[0].kind, MoveKind::Rapid);
-    let e = generate(&K, &setup(), &op(Strategy::ThreadMill { holes: vec![], internal: true, pitch: 1.5 }), &tool(), &geo).unwrap_err();
-    assert_eq!(e, ToolpathError::Unsupported("thread milling"));
+    let e = generate(
+        &K,
+        &setup(),
+        &op(Strategy::ThreadMill {
+            holes: vec![],
+            internal: true,
+            pitch: 1.5,
+            thread: None,
+            hand: Default::default(),
+            starts: 1,
+            major_diameter: None,
+            thread_depth: None,
+            top: None,
+            bottom: None,
+            teeth_per_step: None,
+            radial_passes: 1,
+            spring_pass: false,
+            direction: Default::default(),
+        }),
+        &tool(),
+        &geo,
+    )
+    .unwrap_err();
+    // Thread milling is built: with no holes to thread there is nothing to cut.
+    assert_eq!(e, ToolpathError::NoGeometry);
     let engrave = Engrave {
         content: EngraveContent::Text { text: "A".into() },
         start: [0.0, 0.0],

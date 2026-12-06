@@ -35,11 +35,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("box")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
-        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, x_axis?, z_axis?, offset?} (design origin and G54 by default); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies → setup: id"),
+        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, x_axis?, z_axis?, offset?} (design origin and G54 by default); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupId>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three) → setup: id"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears) → setup: id"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
         .contract(&SETUP_REFIT)
         .output(output_schema_for::<SetupId>)
@@ -340,6 +340,20 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     Ok(stock)
 }
 
+/// Read a setup's workholding: each entry a CAM-model fixture use, the whole list checked around
+/// `stock` (`check_workholding`).
+fn read_workholding(cmd: &str, values: Vec<Value>, stock: &Stock) -> Result<Vec<model::FixtureUse>> {
+    if values.len() > mfg::MAX_WORKHOLDING {
+        return Err(bad(cmd, format!("`workholding` holds more than {} fixtures", mfg::MAX_WORKHOLDING)));
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for (i, v) in values.into_iter().enumerate() {
+        out.push(serde_json::from_value(v).map_err(|e| bad(cmd, format!("`workholding[{i}]`: {e}")))?);
+    }
+    mfg::check_workholding(&out, stock).map_err(|e| bad(cmd, e))?;
+    Ok(out)
+}
+
 fn check_machine(cmd: &str, s: &Session, machine: &str) -> Result<()> {
     if s.doc.manufacture.machines.iter().any(|m| m.id == machine) {
         Ok(())
@@ -378,6 +392,10 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         Some(made) => made,
         None => stock_around(CMD, s, &wcs, &part_bodies, StockAround::default()).map(|(st, rule)| (st, Some(rule)))?,
     };
+    let workholding = match r.workholding {
+        Some(v) => read_workholding(CMD, v, &stock)?,
+        None => Vec::new(),
+    };
     let id = new_id(s, "setup")?;
     let setup = Setup {
         id: id.clone(),
@@ -388,7 +406,7 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         stock,
         stock_rule,
         fixture_bodies,
-        workholding: Vec::new(),
+        workholding,
         part_bodies,
         operations: Vec::new(),
     };
@@ -435,6 +453,11 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     {
         setup.stock = stock;
         setup.stock_rule = rule;
+    }
+    match r.workholding {
+        Some(v) => setup.workholding = read_workholding(CMD, v, &setup.stock)?,
+        // A new stock is checked against the workholding the setup has.
+        None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(CMD, e))?,
     }
     if setup == before {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
