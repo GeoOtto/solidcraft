@@ -34,6 +34,7 @@ pub mod engagement;
 mod error;
 pub mod face;
 pub mod figures;
+pub mod fixtures;
 mod geom2;
 mod grow;
 pub mod link;
@@ -53,7 +54,7 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, HeavyBite, Move, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -175,7 +176,7 @@ pub fn generate_until<K: Regions>(
     geometry: &Geometry,
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
-    generate_with(kernel, setup, op, tool, geometry, None, stop)
+    generate_with(kernel, setup, op, tool, geometry, None, None, stop)
 }
 
 /// [`generate_until`] given `remaining`, the stock the operations before `op` left (from the
@@ -189,6 +190,7 @@ pub fn generate_with<K: Regions>(
     tool: &Tool,
     geometry: &Geometry,
     remaining: Option<&dyn remaining::Remaining>,
+    fixtures: Option<&dyn fixtures::Fixtures>,
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
     let (strategy, work_plane) = match &op.kind {
@@ -199,6 +201,16 @@ pub fn generate_with<K: Regions>(
     let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
+    // The setup's fixtures (cam-plan "Plan - Fixture keep-out"): unchecked ones are named on
+    // every operation; area clearing keeps out of the checked ones, and every other strategy
+    // names them as not checked yet, so Post holds the program.
+    let mut fixture_findings = Vec::new();
+    if let Some(fx) = fixtures {
+        fixture_findings.extend(fixtures::unchecked_findings(fx, [0.0, 0.0, 0.0]));
+        if !matches!(strategy, Strategy::Face { .. } | Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. }) {
+            fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), [0.0, 0.0, 0.0]));
+        }
+    }
     let moves = match strategy {
         Strategy::Face { passes } => {
             let area = if geometry.regions.is_empty() {
@@ -206,13 +218,27 @@ pub fn generate_with<K: Regions>(
             } else {
                 face::regions_bounds(&geometry.regions)?
             };
-            face::face(area, cutter, passes, &feeds)?
+            match fixtures {
+                Some(fx) => {
+                    let (moves, found) = face_around(kernel, area, cutter, passes, &feeds, fx, tool, stop)?;
+                    findings = found;
+                    moves
+                }
+                None => face::face(area, cutter, passes, &feeds)?,
+            }
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         // Rest machining reads the stock the operations before left: without it, refused, never
         // cut as a whole pocket (cam-plan "Plan - 2.5D rest machining").
         Strategy::Pocket2d { rest: true, .. } | Strategy::Adaptive2d { rest: true, .. } if remaining.is_none() => {
             return Err(ToolpathError::Unsupported("rest machining (needs the stock the operations before left)"));
+        }
+        Strategy::Pocket2d { passes, rest, .. } if fixtures.is_some() => {
+            let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
+            let rem = if *rest { remaining } else { None };
+            let (moves, found) = clear_around(kernel, &geometry.regions, cutter, passes, &feeds, Around::Pocket, rem, fx, tool, stop)?;
+            findings = found;
+            moves
         }
         Strategy::Pocket2d { passes, rest: true, .. } => {
             let rem = remaining.ok_or(ToolpathError::Unsupported("rest machining (needs the stock the operations before left)"))?;
@@ -259,6 +285,11 @@ pub fn generate_with<K: Regions>(
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };
             let (moves, found) = match (*rest, remaining) {
+                (rest, rem) if fixtures.is_some() => {
+                    let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
+                    let how = Around::Adaptive { ae: *optimal_load, style };
+                    clear_around(kernel, &geometry.regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
+                }
                 (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
                 _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
             };
@@ -321,8 +352,98 @@ pub fn generate_with<K: Regions>(
         coolant: feeds.coolant,
         work_plane,
         moves,
-        findings,
+        findings: fixture_findings.into_iter().chain(findings).collect(),
     })
+}
+
+/// How [`clear_around`] clears each level.
+#[derive(Clone, Copy)]
+enum Around {
+    Pocket,
+    Adaptive { ae: f64, style: adaptive::FrontStyle },
+}
+
+/// Area clearing among fixtures. The retract and clearance heights are raised over the tallest
+/// fixture ([`fixtures::KeepOut::lift`]). Where no fixture reaches the tool centres at any level,
+/// the operation is cut as without fixtures (with those heights); otherwise level by level, each
+/// level's tool centres less the keep-out, the first fixture in the way of each named
+/// ([`fixtures::KeepOut::cut`]).
+#[allow(clippy::too_many_arguments)]
+fn clear_around<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    feeds: &Feeds,
+    how: Around,
+    remaining: Option<&dyn remaining::Remaining>,
+    fx: &dyn fixtures::Fixtures,
+    tool: &Tool,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let lifted = fixtures::KeepOut::lift(fx, passes);
+    let mut keep = fixtures::KeepOut::new(fx, tool, passes);
+    let centres = offset::offset_regions(kernel, floor, -(cutter.radius + passes.radial_stock_to_leave))?;
+    let reaches = keep.reaches(kernel, &centres, &depth_levels(&lifted)?)?;
+    let (keep, mut findings) = if reaches { (Some(&mut keep), Vec::new()) } else { (None, Vec::new()) };
+    let (moves, found) = match (how, remaining, keep) {
+        (Around::Pocket, None, None) => (pocket::pocket(kernel, floor, cutter, &lifted, feeds, stop)?, Vec::new()),
+        (Around::Adaptive { ae, style }, None, None) => adaptive::adaptive_with(kernel, floor, cutter, &lifted, ae, feeds, style, stop)?,
+        (Around::Pocket, rem, keep) => rest::pocket_levels(kernel, floor, cutter, &lifted, feeds, rem, keep, stop)?,
+        (Around::Adaptive { ae, style }, rem, keep) => rest::adaptive_levels(kernel, floor, cutter, &lifted, ae, feeds, style, rem, keep, stop)?,
+    };
+    findings.extend(found);
+    Ok((moves, findings))
+}
+
+/// Facing among fixtures: as [`face::face`] where no fixture reaches the face's tool centres
+/// (with the heights raised over the fixtures), otherwise rings round the fixtures over the same
+/// tool centres (the pocket of the area grown by the tool radius), with a note saying so.
+#[allow(clippy::too_many_arguments)]
+fn face_around<K: Regions>(
+    kernel: &K,
+    area: face::Rect,
+    cutter: Cutter,
+    passes: &Passes,
+    feeds: &Feeds,
+    fx: &dyn fixtures::Fixtures,
+    tool: &Tool,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let lifted = fixtures::KeepOut::lift(fx, passes);
+    let ([x0, y0], [x1, y1]) = area;
+    let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
+    let centres = vec![Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    }];
+    let mut keep = fixtures::KeepOut::new(fx, tool, passes);
+    if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL || !keep.reaches(kernel, &centres, &depth_levels(&lifted)?)? {
+        return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
+    }
+    let floor = offset::offset_regions(kernel, &centres, cutter.radius + passes.radial_stock_to_leave)?;
+    let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
+    findings.push(Finding {
+        at: [x0, y0, passes.top],
+        kind: FindingKind::Note { text: "Faced in rings round the fixtures instead of rows: a fixture reaches the area".into() },
+    });
+    Ok((moves, findings))
+}
+
+/// A strategy named in a finding's words.
+fn strategy_words(s: &Strategy) -> &'static str {
+    match s {
+        Strategy::Face { .. } => "face",
+        Strategy::Contour2d { .. } => "2D contour",
+        Strategy::Slot { .. } => "slot",
+        Strategy::Pocket2d { .. } => "pocket",
+        Strategy::Adaptive2d { .. } => "2D adaptive",
+        Strategy::Drill { .. } => "drill",
+        Strategy::Chamfer2d { .. } => "2D chamfer",
+        Strategy::ThreadMill { .. } => "thread mill",
+        Strategy::Engrave(_) => "engrave",
+        _ => "3D",
+    }
 }
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`

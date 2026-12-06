@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Side, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -1971,7 +1971,7 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
             Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest },
             Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest },
         ] {
-            let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, Some(&RightHalf), Stop::NEVER).unwrap();
+            let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, Some(&RightHalf), None, Stop::NEVER).unwrap();
             let x = min_x(&tp.moves);
             assert!(x.is_finite());
             if rest {
@@ -2017,4 +2017,134 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+/// Fixtures as named boxes, `[x0, y0, z0]..[x1, y1, z1]`, and fixtures named as unchecked.
+struct Boxes(Vec<(&'static str, [f64; 3], [f64; 3])>, Vec<(&'static str, &'static str)>);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Boxes {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(self
+            .0
+            .iter()
+            .filter(|(_, a, b)| a[2] <= high && b[2] >= low)
+            .map(|(n, a, b)| (n.to_string(), region(rect(a[0] - tol, a[1] - tol, b[0] + tol, b[1] + tol), vec![])))
+            .collect())
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.iter().map(|(_, _, b)| b[2]).reduce(f64::max)
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        self.1.iter().map(|(n, w)| (n.to_string(), w.to_string())).collect()
+    }
+    fn names(&self) -> Vec<String> {
+        self.0.iter().map(|(n, _, _)| n.to_string()).collect()
+    }
+}
+
+/// How far (x, y) lies outside the box's plan rectangle (0 inside).
+fn outside_box(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dx = (a[0] - p[0]).max(p[0] - b[0]).max(0.0);
+    let dy = (a[1] - p[1]).max(p[1] - b[1]).max(0.0);
+    dx.hypot(dy)
+}
+
+#[test]
+fn area_clearing_keeps_the_tool_centre_out_of_a_vise_jaw_and_names_it() {
+    // A 60 x 40 pocket 10 deep with a jaw along its low-Y side reaching 1 mm over the floor's
+    // edge (y -10..1, top 3 below the pocket's top). The 10 mm tool's centre must stay the tool
+    // radius plus the 1 mm clearance off the jaw at every level, and the jaw is named once.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let jaw = ("vise", [-20.0, -10.0, -50.0], [80.0, 1.0, -3.0]);
+    let fx = Boxes(vec![jaw], vec![]);
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    for s in [
+        Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -10.0, 5.0, 4.0), rest: false },
+        Strategy::Adaptive2d {
+            faces: vec![],
+            passes: passes(0.0, -10.0, 5.0, 4.0),
+            optimal_load: 1.0,
+            from_outside: false,
+            heavy_bite: Default::default(),
+            rest: false,
+        },
+    ] {
+        let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+        let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -1e-9).collect();
+        assert!(!cuts.is_empty());
+        for m in &cuts {
+            let d = outside_box(m.to, jaw.1, jaw.2);
+            assert!(d >= keep - 0.01, "a cut at {:?} is {d} from the jaw", m.to);
+        }
+        let named: Vec<_> =
+            tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "vise")).collect();
+        assert_eq!(named.len(), 1, "{:?}", tp.findings);
+        // The rest of the floor is still cut: the far side reaches y = 40 - r.
+        let far = cuts.iter().map(|m| m.to[1]).fold(f64::NEG_INFINITY, f64::max);
+        assert!(far > 34.9, "{far}");
+    }
+}
+
+#[test]
+fn a_clamp_taller_than_the_retract_height_lifts_every_link_over_it() {
+    // A clamp beside the pocket standing 30 high (the retract height is 5, the clearance 15):
+    // nothing is taken from the floor, the moves come down and go up as before, and every move
+    // above the stock top runs at the clamp top plus the clearance or higher.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let fx = Boxes(vec![("clamp", [70.0, 0.0, -20.0], [80.0, 40.0, 30.0])], vec![]);
+    let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -10.0, 5.0, 4.0), rest: false };
+    let with = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let without = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let high = 30.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    assert!(with.moves.iter().all(|m| m.to[2] <= 1e-9 || m.to[2] >= high - 1e-9), "a move between the stock and the clamp top");
+    assert!(with.findings.is_empty(), "{:?}", with.findings);
+    let cut = |t: &Toolpath| t.moves.iter().filter(|m| m.to[2] < -1e-9).count();
+    assert_eq!(cut(&with), cut(&without));
+}
+
+#[test]
+fn an_unchecked_fixture_is_named_and_the_moves_are_as_without_it() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let fx = Boxes(vec![], vec![("step clamp", "its model is missing")]);
+    let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -10.0, 5.0, 4.0), rest: false };
+    let with = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let without = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    assert_eq!(with.moves, without.moves);
+    assert!(
+        with.findings
+            .iter()
+            .any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "step clamp" && reason.contains("missing")))
+    );
+}
+
+#[test]
+fn a_strategy_that_does_not_keep_out_yet_names_every_fixture_as_unchecked() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let fx = Boxes(vec![("vise", [-20.0, -10.0, -50.0], [80.0, -2.0, -3.0])], vec![]);
+    let s = Strategy::Contour2d { edges: vec![], passes: passes(0.0, -5.0, 5.0, 1.0), side: Side::Outside };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    assert!(
+        tp.findings
+            .iter()
+            .any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "vise" && reason.contains("2D contour")))
+    );
+}
+
+#[test]
+fn facing_round_a_clamp_on_the_stock_cuts_rings_clear_of_it() {
+    // The stock is 100 x 50, top 1; a clamp sits on it (x 40..60, y 20..30, up to 10). The face
+    // comes as rings round it, every cut the tool radius plus the clearance off it, with a note.
+    let geo = Geometry::default();
+    let clamp = ("clamp", [40.0, 20.0, 1.0], [60.0, 30.0, 10.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0) };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 1.0 - 1e-9).collect();
+    assert!(!cuts.is_empty());
+    for m in &cuts {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01, "a cut at {:?}", m.to);
+    }
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "clamp")));
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { .. })));
 }

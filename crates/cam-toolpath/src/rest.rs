@@ -23,6 +23,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
 use crate::adaptive::{self, Area, Entry, FrontStyle};
+use crate::fixtures::KeepOut;
 use crate::offset::offset_regions;
 use crate::pocket;
 use crate::remaining::{Remaining, section_of, to_clear};
@@ -53,10 +54,34 @@ pub fn adaptive_rest<K: Regions>(
     remaining: &dyn Remaining,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    adaptive_levels(kernel, floor, cutter, passes, ae, feeds, style, Some(remaining), None, stop)
+}
+
+/// The level loop of [`adaptive_rest`], also run without `remaining` (every level cleared whole)
+/// and with `keep` (the fixtures' keep-out taken away from each level's tool centres).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn adaptive_levels<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    ae: f64,
+    feeds: &Feeds,
+    style: FrontStyle,
+    remaining: Option<&dyn Remaining>,
+    mut keep: Option<&mut KeepOut<'_>>,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
     let r = cutter.radius;
     let levels = depth_levels(passes)?;
-    let Some(top) = remaining.top() else { return Ok((Vec::new(), Vec::new())) };
+    let top = match remaining {
+        Some(rem) => match rem.top() {
+            Some(t) => t,
+            None => return Ok((Vec::new(), Vec::new())),
+        },
+        None => passes.top,
+    };
     let centres = offset_regions(kernel, floor, -(r + passes.radial_stock_to_leave))?;
     if centres.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
@@ -67,9 +92,19 @@ pub fn adaptive_rest<K: Regions>(
     let mut from = passes.top;
     for (i, &z) in levels.iter().enumerate() {
         stop.check()?;
-        let section = section_of(remaining, z, z_above, SECTION_TOL)?;
+        let section = match remaining {
+            Some(rem) => Some(section_of(rem, z, z_above, SECTION_TOL)?),
+            None => None,
+        };
         z_above = z;
-        let area = to_clear(kernel, &centres, &section, r)?;
+        let area = match &section {
+            Some(section) => to_clear(kernel, &centres, section, r)?,
+            None => centres.clone(),
+        };
+        let area = match keep.as_deref_mut() {
+            Some(keep) => keep.cut(kernel, area, z, &mut findings)?,
+            None => area,
+        };
         if area.is_empty() {
             continue;
         }
@@ -81,7 +116,7 @@ pub fn adaptive_rest<K: Regions>(
             clearance_height: passes.clearance_height,
             radial_stock: passes.radial_stock_to_leave,
         };
-        match adaptive::clear_level(kernel, Area::ToolCentre(&area), Some(&section), cutter, z, ae, feeds, &entry, style, stop) {
+        match adaptive::clear_level(kernel, Area::ToolCentre(&area), section.as_deref(), cutter, z, ae, feeds, &entry, style, stop) {
             Ok((level, found)) => {
                 let whole = !found.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. }));
                 push_level(&mut moves, level, i, levels.len());
@@ -122,11 +157,33 @@ pub fn pocket_rest<K: Regions>(
     remaining: &dyn Remaining,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    pocket_levels(kernel, floor, cutter, passes, feeds, Some(remaining), None, stop)
+}
+
+/// The level loop of [`pocket_rest`], also run without `remaining` (every level cleared whole)
+/// and with `keep` (the fixtures' keep-out taken away from each level's tool centres).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pocket_levels<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    feeds: &Feeds,
+    remaining: Option<&dyn Remaining>,
+    mut keep: Option<&mut KeepOut<'_>>,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
     let r = cutter.radius;
     let d = r + passes.radial_stock_to_leave;
     let levels = depth_levels(passes)?;
-    let Some(top) = remaining.top() else { return Ok((Vec::new(), Vec::new())) };
+    let top = match remaining {
+        Some(rem) => match rem.top() {
+            Some(t) => t,
+            None => return Ok((Vec::new(), Vec::new())),
+        },
+        None => passes.top,
+    };
     let centres = offset_regions(kernel, floor, -d)?;
     if centres.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
@@ -137,9 +194,15 @@ pub fn pocket_rest<K: Regions>(
     let mut from = passes.top;
     for (i, &z) in levels.iter().enumerate() {
         stop.check()?;
-        let section = section_of(remaining, z, z_above, SECTION_TOL)?;
+        let area = match remaining {
+            Some(rem) => to_clear(kernel, &centres, &section_of(rem, z, z_above, SECTION_TOL)?, r)?,
+            None => centres.clone(),
+        };
         z_above = z;
-        let area = to_clear(kernel, &centres, &section, r)?;
+        let area = match keep.as_deref_mut() {
+            Some(keep) => keep.cut(kernel, area, z, &mut findings)?,
+            None => area,
+        };
         if area.is_empty() {
             continue;
         }
