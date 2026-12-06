@@ -632,6 +632,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         compensation: Default::default(),
         kind,
         suppressed: false,
+        edits: Vec::new(),
     };
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
