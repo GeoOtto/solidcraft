@@ -80,6 +80,12 @@ pub struct PostOptions {
     /// An optional stop (Haas `M01`: stops only while the operator has Optional Stop on) before
     /// every tool change but the first, so each tool can be checked before it cuts.
     pub optional_stop: bool,
+    /// Before a tool change, and before the table turns to or from a tilted plane, move X to the
+    /// machine's `tool_change_position` (machine coordinates) so the spindle is clear of the
+    /// table, where the machine gives one. On by default; off saves the travel when the
+    /// programmer knows the part and fixture clear without it. Read by the Mazak post
+    /// (`G00 G53 X..`, after Z is home); the Haas post does not make this move and ignores it.
+    pub clearance_park: bool,
 }
 
 impl Default for PostOptions {
@@ -97,6 +103,7 @@ impl Default for PostOptions {
             max_arc_sweep: None,
             chord_tolerance: 0.002,
             optional_stop: false,
+            clearance_park: true,
         }
     }
 }
@@ -121,6 +128,7 @@ struct PostOptionsWire {
     max_arc_sweep: Option<f64>,
     chord_tolerance: f64,
     optional_stop: bool,
+    clearance_park: bool,
 }
 
 impl Default for PostOptionsWire {
@@ -140,6 +148,7 @@ impl Default for PostOptionsWire {
             max_arc_sweep: d.max_arc_sweep,
             chord_tolerance: d.chord_tolerance,
             optional_stop: d.optional_stop,
+            clearance_park: d.clearance_park,
         }
     }
 }
@@ -164,6 +173,7 @@ impl From<PostOptionsWire> for PostOptions {
             max_arc_sweep: w.max_arc_sweep,
             chord_tolerance: w.chord_tolerance,
             optional_stop: w.optional_stop,
+            clearance_park: w.clearance_park,
         }
     }
 }
