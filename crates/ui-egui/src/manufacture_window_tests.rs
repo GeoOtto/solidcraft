@@ -131,4 +131,10 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     assert_eq!(e.stock_type(), StockType::FixedDovetail);
     assert_eq!((e.tenon_along, e.tenon_angle.as_str()), (1, "10 deg"));
     assert_eq!(stock_param(&doc, &e).unwrap(), None);
+    // A new dovetail blank starts at the shop's tenon: 0.080" high, 45 degree flanks; only the
+    // width is typed.
+    let fresh = crate::manufacture_stock::new_fields(&doc, vec![], vec![]);
+    let typed = StockFields { kind: at(StockType::FixedDovetail), size: ["2".into(), "1".into(), "1".into()], tenon_width: "0.5".into(), ..fresh };
+    let (_, p) = stock_param(&doc, &typed).unwrap().unwrap();
+    assert!(close(&p["tenon"]["height"], 2.032) && close(&p["tenon"]["angle"], 45f64.to_radians()) && p["tenon"]["along"] == "x", "{p}");
 }
