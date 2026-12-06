@@ -1047,3 +1047,5 @@ fn an_older_file_that_parks_the_table_forward_still_parks_it_forward() {
     let out = serde_json::to_string(&m.post_defaults).unwrap_or_default();
     assert!(out.contains(r#""park_at_end":"table_forward""#) && !out.contains("park_table_forward"), "{out}");
 }
+
+mod mazak;
