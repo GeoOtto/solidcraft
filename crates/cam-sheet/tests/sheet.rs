@@ -337,6 +337,7 @@ fn machine() -> Machine {
         dynamic_work_offset: true,
         models: Vec::new(),
         pivot_measured: false,
+        proshop_resources: Vec::new(),
     }
 }
 
