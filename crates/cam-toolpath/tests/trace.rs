@@ -33,6 +33,7 @@ fn tool(diameter: f64, tip_angle: Option<f64>) -> Tool {
         flutes: 2,
         thread_pitch: None,
         thread_teeth: None,
+        tip_diameter: None,
         profile_angle: None,
         tip_diameter: None,
         material: None,
@@ -135,6 +136,14 @@ fn a_chamfer_mill_goes_to_the_chamfer2d_depth() {
     let spot = tool(6.0, Some(std::f64::consts::FRAC_PI_3));
     let moves = run(&edge, &TraceSpec { chamfer: Some((0.5, 0.0)), ..Default::default() }, &passes(), &spot);
     assert!((lowest(&moves) + 0.5 / (std::f64::consts::PI / 6.0).tan()).abs() < 1e-9);
+    // A 90° mill with a 1 mm tip flat (radius 0.5): width 1.2 is (1.2 - 0.5) / 1 = 0.7 deep; a
+    // width of 0.5, no wider than the flat's radius, is refused.
+    let mut flat = tool(6.0, Some(std::f64::consts::FRAC_PI_2));
+    flat.tip_diameter = Some(1.0);
+    let moves = run(&edge, &TraceSpec { chamfer: Some((1.2, 0.0)), ..Default::default() }, &passes(), &flat);
+    assert!((lowest(&moves) + 0.7).abs() < 1e-9, "{}", lowest(&moves));
+    let narrow = trace(&edge, &TraceSpec { chamfer: Some((0.5, 0.0)), ..Default::default() }, &passes(), &flat, &FEEDS, Stop::NEVER);
+    assert!(matches!(narrow, Err(ToolpathError::Parameter { .. })));
     // An axial offset of 0.3 takes the last level 0.3 lower: -2.3 without a chamfer.
     let moves = run(&edge, &TraceSpec { axial_offset: 0.3, ..Default::default() }, &passes(), &tool(3.0, None));
     assert!((lowest(&moves) + 2.3).abs() < 1e-9);

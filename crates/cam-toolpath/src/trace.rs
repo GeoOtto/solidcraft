@@ -11,11 +11,12 @@
 //! too short for the ramp, round a closed one); without one, it plunges at the plunge feed.
 //! This is the slot's linking ([`crate::slot`]), with the closed case added.
 //!
-//! **Chamfer.** With a chamfer, the last level is where a pointed tool's tip is `width / tan a`
-//! below the top (`a` half the tip angle: [`crate::chamfer::chamfer_geometry`], the formula
-//! Chamfer2d uses), so the cone meets the top face `width` from the edge. A trace has no side
-//! shift, so a tip offset would cut a chamfer of another width than the one asked: a nonzero tip
-//! offset is refused by name.
+//! **Chamfer.** With a chamfer, the last level is where a pointed tool's tip is `(width - f) /
+//! tan a` below the top (`a` half the tip angle, `f` the radius of its tip flat, 0 for a sharp
+//! point: [`crate::chamfer::edge_chamfer_depth`]), so the cone meets the top face `width` from
+//! the edge; a flat leaves a land `f` wide at the chamfer's foot. A trace has no side shift, so
+//! a tip offset would cut a chamfer of another width than the one asked: a nonzero tip offset
+//! is refused by name, and so is a width not more than `f`.
 //!
 //! **Axial offset.** Moves the last level down by that much (up when negative).
 //!
@@ -31,7 +32,7 @@ use solidcraft_cam_model::{Finding, Move, Passes, Tool};
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
-use crate::chamfer::chamfer_geometry;
+use crate::chamfer::{edge_chamfer_depth, tip_radius};
 use crate::slot::{along_chain, check_chain};
 use crate::{Feeds, Stop, ToolpathError, check_passes, depth_levels};
 
@@ -165,8 +166,7 @@ pub fn trace(
             let Some(tip) = tool.tip_angle else {
                 return Err(ToolpathError::Parameter { name: "tool tip angle (none, for a chamfer)", value: f64::NAN });
             };
-            let (depth, _) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0)?;
-            passes.top - depth
+            passes.top - edge_chamfer_depth(width, tip / 2.0, tool.diameter / 2.0, tip_radius(tool))?
         }
         None => passes.bottom,
     } - spec.axial_offset;
