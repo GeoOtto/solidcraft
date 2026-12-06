@@ -1657,17 +1657,52 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
 }
 
 #[test]
-fn a_contour_with_several_roughing_or_finishing_passes_is_refused_until_it_is_built() {
+fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
+    // Outside a 40 square with tool radius r, three roughing passes 2 apart and two finishing
+    // passes 0.25 apart: the right-hand sides of the tool-centre loops run at
+    // x = 40 + r + 0.5 + {4, 2, 0} at both depths, then 40 + r + {0.25, 0} at the last only.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
-    for (stepovers, finish_passes) in [(3, 0), (1, 1)] {
-        let s = Strategy::Contour2d {
-            edges: vec![],
-            passes: passes(0.0, -5.0, 5.0, 1.0),
-            side: Side::Outside,
-            stepovers,
-            finish_passes,
-            finish_stepover: 0.1,
-        };
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side: Side::Outside,
+        stepovers: 3,
+        finish_passes: 2,
+        finish_stepover: 0.25,
+    };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let r = tool().diameter / 2.0;
+    // The x of each straight right-hand side cut (a line from x to the same x, going +Y or -Y).
+    let mut seen: Vec<(f64, f64)> = Vec::new();
+    let mut at = [f64::NAN; 3];
+    for m in &tp.moves {
+        if matches!(m.kind, MoveKind::Linear) && m.to[0] > 40.0 && (m.to[0] - at[0]).abs() < 1e-9 && (m.to[1] - at[1]).abs() > 1.0 && m.to[2] < 0.0 {
+            let x = (m.to[0] * 1e6).round() / 1e6;
+            if seen.last() != Some(&(x, m.to[2])) {
+                seen.push((x, m.to[2]));
+            }
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
     }
+    let rough = [4.5, 2.5, 0.5].map(|d| (40.0 + r + d, 0.0));
+    let want: Vec<(f64, f64)> =
+        [-2.5, -5.0].iter().flat_map(|&z| rough.iter().map(move |&(x, _)| (x, z))).chain([0.25, 0.0].iter().map(|d| (40.0 + r + d, -5.0))).collect();
+    assert_eq!(seen.len(), want.len(), "{seen:?}");
+    for (g, w) in seen.iter().zip(&want) {
+        assert!((g.0 - w.0).abs() < 1e-6 && (g.1 - w.1).abs() < 1e-9, "{seen:?} vs {want:?}");
+    }
+    // One pass and no finishing pass is the plain contour.
+    let one = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side: Side::Outside,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+    };
+    let f = Feeds::of(&op(one.clone()), &tool()).unwrap();
+    let plain = contour::contour(&K, &geo.regions, Cutter { radius: r }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER).unwrap();
+    assert_eq!(generate(&K, &setup(), &op(one), &tool(), &geo).unwrap().moves, plain);
 }
