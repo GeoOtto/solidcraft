@@ -959,7 +959,7 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
         ..Default::default()
     };
     let mut s = setup();
-    s.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0] };
+    s.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0], tenon: None };
     let tp = generate(&K, &s, &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } }), &tool(), &geo).unwrap();
     for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
         assert!(m.to[2] >= 0.0 + drill::DEFAULT_CLEARANCE_ABOVE - 1e-9, "{:?}", m.to);
@@ -980,7 +980,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
     // (100, 0, -40), X = WCS Y, Z = WCS X out of the face, so Y = Z x X = WCS Z. Seen from that
     // plane the stock spans X 0..50 (WCS Y), Y 0..40 (WCS Z from -40), Z -100..0: its top is the
     // right face at Z 0, not the WCS top.
-    let stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0] };
+    let stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0], tenon: None };
     let plane = ([100.0, 0.0, -40.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
     assert_eq!(face::stock_extent(&stock, Some(&plane)).unwrap(), ([0.0, 0.0, -100.0], [50.0, 40.0, 0.0]));
     assert_eq!(face::stock_outline(&stock, Some(&plane)).unwrap(), ([0.0, 0.0], [50.0, 40.0]));
@@ -1147,8 +1147,9 @@ fn setup() -> Setup {
         op_number: Some(1),
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
-        stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0] },
+        stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0], tenon: None },
         fixture_bodies: vec![],
+        workholding: vec![],
         part_bodies: vec![],
         operations: vec![],
     }
