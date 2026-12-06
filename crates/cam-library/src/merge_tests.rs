@@ -118,3 +118,23 @@ fn a_renamed_library_keeps_the_new_name() {
     assert_eq!(merged.library.name, "Mill tools");
     assert_eq!(merged.library.source.as_deref(), Some("elsewhere"));
 }
+
+#[test]
+fn two_new_tools_given_one_t_number_are_reported_as_a_clash() {
+    let base = library();
+    let mut mine = base.clone();
+    let mut theirs = base.clone();
+    let mut a = base.tools[0].clone();
+    a.id = "mine-new".into();
+    a.number = 99;
+    mine.tools.push(a);
+    let mut b = base.tools[1].clone();
+    b.id = "theirs-new".into();
+    b.number = 99;
+    theirs.tools.push(b);
+    let mut merged = merge(&base, &mine, &theirs);
+    assert!(merged.conflicts.is_empty());
+    assert_eq!(merged.number_clashes(), vec![(99, vec!["theirs-new".to_string(), "mine-new".to_string()])]);
+    edit(&mut merged.library, "mine-new", |t| t.number = 98);
+    assert_eq!(merged.number_clashes(), vec![]);
+}
