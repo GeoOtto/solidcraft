@@ -82,7 +82,7 @@ pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
     let runs = runs(job)?;
-    if runs.len() <= 1 {
+    if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
         return Ok(vec![crate::Program {
             number: job.program_number,
@@ -91,13 +91,23 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
             hand_loaded_tool: hand,
         }]);
     }
+    if !job.program_names.is_empty() && job.program_names.len() != runs.len() {
+        return Err(PostError::ProgramNames { given: job.program_names.len(), pieces: runs.len() });
+    }
     let mut out = Vec::with_capacity(runs.len());
     // The changer tool the control believes is in the spindle.
     let mut in_spindle: Option<u32> = None;
     for (i, run) in runs.iter().enumerate() {
-        let number = u32::try_from(i).ok().and_then(|i| job.program_number.checked_add(i)).unwrap_or(u32::MAX);
+        let given = job.program_names.get(i);
+        let number = match given {
+            Some((n, _)) => *n,
+            None => u32::try_from(i).ok().and_then(|i| job.program_number.checked_add(i)).unwrap_or(u32::MAX),
+        };
         if !(1..=99_999).contains(&number) {
             return Err(PostError::ProgramNumber(number));
+        }
+        if out.iter().any(|p: &crate::Program| p.number == number) {
+            return Err(PostError::ProgramNumberTwice(number));
         }
         let mut setups = Vec::new();
         for (si, from, to) in &run.ranges {
@@ -106,10 +116,14 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
                 setups.push(crate::PostSetup { setup: s.setup, toolpaths });
             }
         }
-        let name = program_name(&job.comment, run.hand_loaded);
+        let name = match given {
+            Some((_, n)) => n.clone(),
+            None => program_name(&job.comment, run.hand_loaded),
+        };
         let sub = PostJob {
             program_number: number,
             comment: name.clone(),
+            program_names: Vec::new(),
             machine: job.machine,
             tools: job.tools,
             setups,
@@ -121,6 +135,29 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
             in_spindle = last_tool(job, run).or(in_spindle);
         }
         out.push(crate::Program { number, name, text, hand_loaded_tool: run.hand_loaded });
+    }
+    Ok(out)
+}
+
+/// The programs [`post_programs`] would make of `job`, in order, without posting them: one per
+/// stretch of changer tools and one per hand-loaded tool. A caller that numbers and names its
+/// programs by its own rule counts them here, then passes one entry per piece in
+/// [`PostJob::program_names`](crate::PostJob::program_names).
+pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> {
+    let runs = runs(job)?;
+    let mut out = Vec::with_capacity(runs.len());
+    for run in &runs {
+        let mut tools: Vec<u32> = Vec::new();
+        for (si, from, to) in &run.ranges {
+            let Some(s) = job.setups.get(*si) else { continue };
+            for tp in s.toolpaths.get(*from..*to).unwrap_or_default() {
+                let n = find_tool(job.tools, tp)?.number;
+                if !tools.contains(&n) {
+                    tools.push(n);
+                }
+            }
+        }
+        out.push(crate::Piece { hand_loaded_tool: run.hand_loaded, tools });
     }
     Ok(out)
 }
@@ -149,6 +186,8 @@ struct Run {
 /// The job's toolpaths in order, cut wherever the tool switches between the changer and a
 /// hand-loaded tool, or between two hand-loaded tools.
 fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
+    // Every entry point (post, post_programs, plan_programs) comes through here first.
+    job.options.check().map_err(PostError::Options)?;
     let mut runs: Vec<Run> = Vec::new();
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
@@ -634,6 +673,10 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
+        if self.job.options.optional_stop && self.tool.is_some() {
+            // Haas M01: stops like M00 (spindle and coolant off) only while Optional Stop is on.
+            self.w.block(&["M01"]);
+        }
         if tool.manual_tool_change {
             // Its own program (`post_programs`): the operator has put it in the spindle before
             // cycle start, so no T word and no M06. G43 H still takes its length offset.
