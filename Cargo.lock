@@ -6368,6 +6368,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-smooth"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+]
+
+[[package]]
 name = "solidcraft-cam-surface"
 version = "0.56.0"
 dependencies = [
@@ -6835,6 +6842,10 @@ dependencies = [
  "unicode-normalization",
  "zip",
 ]
+
+[[package]]
+name = "solidcraft-iso-fits"
+version = "0.56.0"
 
 [[package]]
 name = "solidcraft-kernel"

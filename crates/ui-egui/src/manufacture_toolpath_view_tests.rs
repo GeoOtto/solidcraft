@@ -87,6 +87,21 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     assert!(painted(&h).is_empty());
     h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
     assert!(!painted(&h).is_empty());
+    // Coloured by feed only while the window's tick box is on: cuts leave the accent colour for
+    // the feed scale, rapids keep theirs, and the legend corner gets the key.
+    assert!(feed_legend(&h.app).is_none());
+    crate::manufacture_window::open(&mut h.app);
+    assert!(feed_legend(&h.app).is_none(), "off until ticked");
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.feed_colours = true;
+    }
+    let colours = painted(&h);
+    assert!(colours.contains(&t.warning) && !colours.contains(&t.accent), "{colours:?}");
+    assert!(colours.iter().any(|c| *c != t.warning), "cuts drawn in the feed scale: {colours:?}");
+    let (_, _, rows) = feed_legend(&h.app).expect("a key while coloured by feed");
+    assert_eq!(rows.len(), 3);
+    h.app.manufacture = None;
+    assert!(feed_legend(&h.app).is_none(), "the window closed, plain colours again");
 }
 
 #[test]
@@ -120,4 +135,31 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
         tr!("ui.cam.finding.edit_left_uncut", edit = "e1", length = "12.50").to_string()
     );
+}
+
+#[test]
+fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
+    use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
+    let t = Tokens::get();
+    let path = |rapid: bool, feed: f64| DisplayPath { rapid, feed, points: Vec::new() };
+    let tp = ShownToolpath {
+        operation: "op".into(),
+        setup: "s".into(),
+        paths: std::sync::Arc::new(vec![path(true, 0.0), path(false, 300.0), path(false, 1200.0), path(false, 600.0), path(false, f64::NAN)]),
+        axis: None,
+        findings: std::sync::Arc::new(Vec::new()),
+    };
+    // Rapids and unreadable feeds stay out of the range.
+    let range = feed_range([&tp]).unwrap();
+    assert_eq!(range, (300.0, 1200.0));
+    assert_eq!(feed_place(300.0, range), 0.0);
+    assert_eq!(feed_place(1200.0, range), 1.0);
+    assert_eq!(feed_place(750.0, range), 0.5);
+    assert_eq!(feed_place(500.0, (500.0, 500.0)), 0.5, "one feed sits in the middle of the scale");
+    let [slow, middle, fast] = t.analysis.curvature;
+    assert_eq!(feed_colour(&t, 0.0), solidcraft_theme::srgb(slow));
+    assert_eq!(feed_colour(&t, 0.5), solidcraft_theme::srgb(middle));
+    assert_eq!(feed_colour(&t, 1.0), solidcraft_theme::srgb(fast));
+    let empty = ShownToolpath { paths: std::sync::Arc::new(vec![path(true, 0.0)]), ..tp };
+    assert!(feed_range([&empty]).is_none(), "no move at feed, no key");
 }
