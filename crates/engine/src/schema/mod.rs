@@ -127,6 +127,7 @@ pub mod libraries;
 pub mod loft_handles;
 pub mod machinability;
 pub mod manufacture;
+pub mod manufacture_fixtures;
 pub mod manufacture_toolpath;
 pub mod manufacture_toolpath_edit;
 pub mod mass_properties;
