@@ -39,6 +39,7 @@ fn tool(kind: ToolKind, d: f64, corner: f64) -> Tool {
         flutes: 2,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
