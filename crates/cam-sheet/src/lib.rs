@@ -807,6 +807,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::SteepShallow3d { .. } => "Steep and shallow",
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
+        Strategy::Scribe { .. } => "Scribe",
     }
     .to_string()
 }
