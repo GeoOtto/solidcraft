@@ -1,6 +1,6 @@
 //! How operations saved before a field existed read.
 
-use solidcraft_cam_model::{Strategy, ThreadDirection, ThreadHand};
+use solidcraft_cam_model::{DrillCycle, Strategy, ThreadDirection, ThreadHand};
 
 #[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
@@ -66,4 +66,14 @@ fn a_tools_centre_cutting_reads_as_unknown_when_left_out_and_survives_a_round_tr
     assert_eq!(t.centre_cutting, Some(false));
     let back: solidcraft_cam_model::Tool = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
     assert_eq!(back.centre_cutting, Some(false));
+}
+
+#[test]
+fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip() {
+    let old = r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"peck","peck":2.0}}"#;
+    let s: Strategy = serde_json::from_str(old).unwrap();
+    assert!(matches!(s, Strategy::Drill { tip_through: false, break_through, .. } if break_through == 0.0), "{s:?}");
+    let s = Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Drill { dwell_s: 0.0 }, tip_through: true, break_through: 0.5 };
+    let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
 }

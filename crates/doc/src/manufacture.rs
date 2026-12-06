@@ -354,8 +354,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("width", *width)?;
             non_negative_length("tip_offset", *tip_offset)
         }
-        Strategy::Drill { holes, cycle } => {
+        Strategy::Drill { holes, cycle, break_through, .. } => {
             refs("holes", holes)?;
+            non_negative_length("break_through", *break_through)?;
             check_cycle(cycle)
         }
         Strategy::ThreadMill { holes, pitch, thread, starts, major_diameter, thread_depth, top, bottom, teeth_per_step, radial_passes, .. } => {
