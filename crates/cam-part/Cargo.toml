@@ -1,0 +1,17 @@
+[package]
+name = "solidcraft-cam-part"
+description = "SolidCraft CAM: the design's bodies as exact solids for the simulation's gouge and collision checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-cam-sim = { workspace = true }
+solidcraft-kernel = { workspace = true }
+solidcraft-math = { workspace = true }
+
+[dev-dependencies]
+solidcraft-cam-model = { workspace = true }

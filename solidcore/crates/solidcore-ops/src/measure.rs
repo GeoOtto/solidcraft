@@ -1818,6 +1818,34 @@ impl Body {
         })
     }
 
+    /// Each record face's box, in record order, as `[min, max]`: the box the kernel holds each
+    /// face inside when it rules faces out by distance ([`Body::face_distances_within`]), its
+    /// loose box (`SmFace::CalculateBoundingBox` without `tight`: the edges' and vertices' boxes
+    /// for a surface linear in U or V, else the surface's box over the face's UV domain, each
+    /// grown by its tolerance). Every point of a face lies in its box, so the distance from a
+    /// point to the box never exceeds its distance to the face.
+    ///
+    /// # Errors
+    /// Any kernel error, and [`Error::Argument`] for an order that names a face the body does
+    /// not hold.
+    pub fn face_boxes(&self, order: &Order) -> Result<Vec<Vec<[f64; 3]>>> {
+        let faces = (0..order.faces.len())
+            .map(|f| order::face(order, f))
+            .collect::<Result<Vec<_>>>()?;
+        read_body("face_boxes", self, |k, b| {
+            faces
+                .iter()
+                .map(|&f| {
+                    let x = q::face_bounding_box(k, b, f, false)?;
+                    Ok(vec![
+                        [x.min.x, x.min.y, x.min.z],
+                        [x.max.x, x.max.y, x.max.z],
+                    ])
+                })
+                .collect()
+        })
+    }
+
     /// The rim of record faces `faces`: the record edges with a face of the set on one side only,
     /// in record order. A seam (its face on both sides) and an edge between two faces of the set
     /// are not on it, whether the faces meet smoothly there or not. Empty when the faces close up
