@@ -205,6 +205,11 @@ impl Frame {
         add(self.origin, self.dir_out(p))
     }
 
+    /// A design direction in this frame's coordinates.
+    pub(crate) fn dir_in(&self, d: [f64; 3]) -> [f64; 3] {
+        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
+    }
+
     pub(crate) fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
         add(add(scale(self.x, d[0]), scale(self.y, d[1])), scale(self.z, d[2]))
     }
@@ -490,6 +495,7 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    super::manufacture_scribe::curve_key(s, op).hash(&mut h);
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -559,13 +565,24 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
+    let wcs = Frame::of_wcs(&setup.wcs)?;
     let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
     let toolpath = match strategy {
         // Engraving has its own crate: the text's font and the control's engraving cycle.
         Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+        // So has scribing: imported curves followed on the part's exact faces.
+        Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &wcs, &frame) {
+            Some(made) => {
+                used.extend(setup.fixture_bodies.iter().cloned());
+                if let Stock::Body { body } = &setup.stock {
+                    used.push(body.clone());
+                }
+                made?
+            }
+            None => return Err("this scribe operation is not a fixed-axis one".into()),
+        },
         _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
     };
-    let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
