@@ -29,7 +29,6 @@ fn a_new_inch_end_mill_is_sent_in_millimetres_with_its_feeds() {
     f.diameter = "0.5".into();
     f.flute_length = "1".into();
     f.stick_out = "1.5".into();
-    f.overall_length = "3".into();
     f.spindle_rpm = "9000".into();
     f.cutting_feed = "90".into();
     f.plunge_feed = "20".into();
@@ -38,7 +37,9 @@ fn a_new_inch_end_mill_is_sent_in_millimetres_with_its_feeds() {
     assert_eq!((t["number"].clone(), t["length_offset"].clone(), t["diameter_offset"].clone()), (json!(5), json!(5), json!(5)));
     assert_eq!(t["kind"], "flat_end_mill");
     assert!(close(&t["diameter"], 12.7) && close(&t["shaft_diameter"], 12.7), "{t}");
-    assert!(close(&t["flute_length"], 25.4) && close(&t["body_length"], 38.1) && close(&t["overall_length"], 76.2), "{t}");
+    assert!(close(&t["flute_length"], 25.4) && close(&t["body_length"], 38.1), "{t}");
+    // The form asks only for the stick-out; a new tool's overall length is 0, not known.
+    assert_eq!(t["overall_length"], json!(0.0));
     assert_eq!(t["tip_angle"], Value::Null);
     assert_eq!(t["coolant"], "flood");
     let p = &t["presets"][0];
@@ -217,4 +218,49 @@ fn a_chamfer_mills_tip_flat_and_centre_cutting_go_through_the_form() {
     let program = json!({"tools": [mill.clone()]});
     let f = ToolForm::edit(&doc, &mill);
     assert!(close(&params(&f, &program)["tip_diameter"], 0.508));
+}
+
+#[test]
+fn an_edited_tool_keeps_its_overall_length_and_a_pointed_kind_drops_a_side_taper() {
+    let doc = inch_doc();
+    let tool = json!({
+        "id": "tm", "number": 7, "length_offset": 7, "diameter_offset": 7,
+        "kind": "tapered_mill", "description": "3 deg taper", "diameter": 6.0, "corner_radius": 0.0,
+        "taper_angle": 0.05235987755982988, "flute_length": 20.0, "shoulder_length": 20.0, "body_length": 30.0,
+        "overall_length": 75.0, "shaft_diameter": 6.0, "flutes": 2, "coolant": "flood"
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&doc, &tool);
+    f.stick_out = "1.5".into();
+    let t = params(&f, &program);
+    assert!(close(&t["body_length"], 38.1) && close(&t["overall_length"], 75.0), "{t}");
+    assert_eq!(t["taper_angle"], tool["taper_angle"], "{t}");
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::ChamferMill).unwrap();
+    f.tip_angle = "90 deg".into();
+    let t = params(&f, &program);
+    assert_eq!(t["taper_angle"], Value::Null, "{t}");
+}
+
+#[test]
+fn one_end_mill_choice_saves_flat_bull_nose_or_ball_by_its_corner_radius() {
+    let doc = inch_doc();
+    let program = json!({"tools": []});
+    let mut f = ToolForm::new(&doc, &program);
+    assert!(!KINDS.contains(&ToolKind::BullNoseEndMill));
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::FlatEndMill).unwrap();
+    f.diameter = "0.5".into();
+    for (radius, kind) in [("", "flat_end_mill"), ("0", "flat_end_mill"), ("0.03", "bull_nose_end_mill"), ("0.25", "ball_end_mill")] {
+        f.corner_radius = radius.into();
+        assert_eq!(params(&f, &program)["kind"], kind, "{radius}");
+    }
+    // A stored bull nose opens as the end mill choice and saves back as a bull nose.
+    let bull = json!({
+        "id": "b", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "bull_nose_end_mill",
+        "description": "1/2 .03R", "diameter": 12.7, "corner_radius": 0.762, "flute_length": 25.0,
+        "shoulder_length": 25.0, "body_length": 38.0, "overall_length": 76.0, "shaft_diameter": 12.7,
+        "flutes": 4, "coolant": "flood"
+    });
+    let f = ToolForm::edit(&doc, &bull);
+    assert_eq!(KINDS[f.kind], ToolKind::FlatEndMill);
+    assert_eq!(params(&f, &json!({"tools": [bull.clone()]}))["kind"], "bull_nose_end_mill");
 }

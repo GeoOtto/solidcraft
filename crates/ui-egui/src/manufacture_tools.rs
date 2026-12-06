@@ -20,9 +20,9 @@ use crate::ui_kit;
 
 /// Tool kinds in the Type list's order.
 const KINDS: &[ToolKind] = &[
+    // One "End mill": its corner radius decides flat (0) or bull nose on save.
     ToolKind::FlatEndMill,
     ToolKind::BallEndMill,
-    ToolKind::BullNoseEndMill,
     ToolKind::ChamferMill,
     ToolKind::FaceMill,
     ToolKind::SlotMill,
@@ -49,7 +49,7 @@ fn kind_label(kind: ToolKind) -> &'static str {
     match kind {
         ToolKind::FlatEndMill => tr!("ui.cam_tool_kind_flat_end_mill"),
         ToolKind::BallEndMill => tr!("ui.cam_tool_kind_ball_end_mill"),
-        ToolKind::BullNoseEndMill => tr!("ui.cam_tool_kind_bull_nose_end_mill"),
+        ToolKind::BullNoseEndMill => tr!("ui.cam_tool_kind_flat_end_mill"),
         ToolKind::ChamferMill => tr!("ui.cam_tool_kind_chamfer_mill"),
         ToolKind::FaceMill => tr!("ui.cam_tool_kind_face_mill"),
         ToolKind::SlotMill => tr!("ui.cam_tool_kind_slot_mill"),
@@ -81,6 +81,24 @@ fn coolant_label(c: Coolant) -> &'static str {
 }
 
 /// Kinds with a point, whose tip angle the form asks for.
+/// The form's choice for a stored kind: a bull nose is an end mill with a corner radius.
+fn form_kind(kind: ToolKind) -> ToolKind {
+    match kind {
+        ToolKind::BullNoseEndMill => ToolKind::FlatEndMill,
+        k => k,
+    }
+}
+
+/// The kind saved for the form's choice: an end mill with a corner radius is a bull nose, and
+/// one whose radius is half its diameter a ball end mill.
+fn saved_kind(kind: ToolKind, corner: f64, diameter: f64) -> ToolKind {
+    match kind {
+        ToolKind::FlatEndMill if (corner - diameter / 2.0).abs() <= 1e-6 => ToolKind::BallEndMill,
+        ToolKind::FlatEndMill if corner > 0.0 => ToolKind::BullNoseEndMill,
+        k => k,
+    }
+}
+
 fn pointed(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
 }
@@ -112,7 +130,6 @@ pub struct ToolForm {
     pub flute_length: String,
     /// How far the tool sticks out of the holder (the model's `body_length`).
     pub stick_out: String,
-    pub overall_length: String,
     pub shank_diameter: String,
     pub thread_pitch: String,
     /// The flat at the point (chamfer mills, countersinks, spot drills); blank is not known.
@@ -170,7 +187,7 @@ impl ToolForm {
             editing: tool["id"].as_str().map(str::to_string),
             base: Some(tool.clone()),
             number: tool["number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
-            kind: kind.and_then(|k| KINDS.iter().position(|x| *x == k)).unwrap_or(0),
+            kind: kind.and_then(|k| KINDS.iter().position(|x| *x == form_kind(k))).unwrap_or(0),
             description: tool["description"].as_str().unwrap_or_default().to_string(),
             diameter: len(&tool["diameter"]),
             corner_radius: len(&tool["corner_radius"]),
@@ -178,7 +195,6 @@ impl ToolForm {
             flutes: tool["flutes"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
             flute_length: len(&tool["flute_length"]),
             stick_out: len(&tool["body_length"]),
-            overall_length: len(&tool["overall_length"]),
             shank_diameter: len(&tool["shaft_diameter"]),
             thread_pitch: opt(&tool["thread_pitch"], &|p| length_input::shown(doc, p)),
             tip_diameter: opt(&tool["tip_diameter"], &|d| length_input::shown(doc, d)),
@@ -226,10 +242,10 @@ impl ToolForm {
         if kind == ToolKind::BallEndMill && corner == 0.0 {
             corner = diameter / 2.0;
         }
+        let kind = saved_kind(kind, corner, diameter);
         let flutes = if self.flutes.trim().is_empty() { 0 } else { whole(&self.flutes, tr!("ui.cam_tool_flutes"))? };
         let flute_length = length(&self.flute_length, tr!("ui.cam_tool_flute_length"))?;
         let stick_out = length(&self.stick_out, tr!("ui.cam_tool_stick_out"))?;
-        let overall = length(&self.overall_length, tr!("ui.cam_tool_overall_length"))?;
         let shank = match length(&self.shank_diameter, tr!("ui.cam_tool_shank_diameter"))? {
             0.0 => diameter,
             v => v,
@@ -254,6 +270,7 @@ impl ToolForm {
             Some(id) => id.clone(),
             None => new_id(program, number),
         };
+        let has_overall = t.get("overall_length").is_some_and(Value::is_number);
         let mut set = |k: &str, v: Value| {
             t.insert(k.into(), v);
         };
@@ -277,7 +294,16 @@ impl ToolForm {
         }
         set("flute_length", json!(flute_length));
         set("body_length", json!(stick_out));
-        set("overall_length", json!(overall));
+        // The form asks only for the stick-out: an edited tool keeps its overall length, and a
+        // new one's is 0, not known.
+        if !has_overall {
+            set("overall_length", json!(0.0));
+        }
+        // A side taper the form doesn't show is kept while the kind stays; a change to a pointed
+        // kind clears it, since a pointed tool's angle is its tip angle.
+        if pointed(kind) && !same_kind {
+            set("taper_angle", Value::Null);
+        }
         set("shaft_diameter", json!(shank));
         set("flutes", json!(flutes));
         if flat_tipped(kind) || !same_kind {
@@ -530,7 +556,7 @@ pub fn show(
     ui_kit::text_row(ui, tr!("ui.cam_tool_description"), &mut f.description, tr!("ui.cam_tool_description_hint"));
     ui_kit::expr_row_positive(ui, tr!("ui.cam_tool_diameter"), &mut f.diameter);
     let kind = f.kind();
-    if !pointed(kind) && kind != ToolKind::FlatEndMill {
+    if !pointed(kind) {
         ui_kit::expr_row(ui, tr!("ui.cam_tool_corner_radius"), &mut f.corner_radius);
     }
     if pointed(kind) {
@@ -545,7 +571,6 @@ pub fn show(
     ui_kit::text_row(ui, tr!("ui.cam_tool_flutes"), &mut f.flutes, "");
     ui_kit::expr_row(ui, tr!("ui.cam_tool_flute_length"), &mut f.flute_length);
     ui_kit::expr_row(ui, tr!("ui.cam_tool_stick_out"), &mut f.stick_out);
-    ui_kit::expr_row(ui, tr!("ui.cam_tool_overall_length"), &mut f.overall_length);
     ui_kit::expr_row(ui, tr!("ui.cam_tool_shank_diameter"), &mut f.shank_diameter);
     let coolants: Vec<&str> = COOLANTS.iter().map(|c| coolant_label(*c)).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_tool_coolant", &mut f.coolant, &coolants);

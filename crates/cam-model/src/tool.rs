@@ -38,6 +38,9 @@ pub struct Tool {
     pub shoulder_length: f64,
     /// Stick-out from the holder face, mm.
     pub body_length: f64,
+    /// Overall length, mm; 0 when not known. Nothing in machining reads it (the stick-out,
+    /// `body_length`, is what reaches past the holder); it is kept for the setup sheet and for
+    /// libraries brought in from elsewhere.
     pub overall_length: f64,
     pub shaft_diameter: f64,
     /// Diameter of a reduced neck between the flutes and the shank (mm); `None` when the tool has
