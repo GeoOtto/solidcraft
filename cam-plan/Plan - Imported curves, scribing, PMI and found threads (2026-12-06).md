@@ -156,10 +156,49 @@ defaults filled from it; the setup sheet lists threads. Hole recognition itself 
 counterbores from exact faces) is shared with the "holes by type" item on the roadmap; whoever builds
 first owns `recognise`, the other reads it. Ask the integrator before starting D.
 
+### E. Read the customer's print (branch `cam-print-pmi`, after C1)
+
+George, 2026-12-06: "Id love a feature that would read the customers print and add pmi to the model with a
+list of all of the features" and "That could also tie in with proshop for the inspection dim tagging". The
+shop tags no inspection dimensions today, so there is no habit to match: ProShop's own rows are the format.
+Checked on four of the shop's parts (read on K: only): none of the customer STEP files carries any PMI, so
+the print is the only source; three prints are vector PDFs with a text layer, one is an image-only scan.
+
+- E1. A print attached to the part: a PDF kept with the design (a blob, one design-format pending file),
+  pages drawn in a panel beside the model. No reading yet.
+- E2. Callouts read from the print. The text layer first: text runs with their boxes, grouped into callouts
+  (dimension, tolerance or limits, GD&T frame, datum, thread, hole note with its count and depth, surface
+  finish, note, title-block default tolerances, a balloon number already there). A page with no text
+  layer is read as a picture by the assistant, through commands only (`print.callouts.set`), never inside
+  the kernel or the evaluator. Every callout keeps its page and box, and whether a person has confirmed it.
+- E3. Matching callouts to faces. Candidates come from exact measurements of the model (C's and D's
+  `recognise`: cylinder diameters, distances between parallel planes, radii, angles, counts of like holes);
+  a callout's place in its view only orders candidates, and a mesh never decides (upstream's exact-geometry
+  rule). Each match has a confidence. An unmatched or unread callout is a row in the list, never dropped.
+  A match below the confident line waits for a person. The model is never changed to agree with the print:
+  a row whose model value is outside the print's limits says so.
+- E4. The feature list (`pmi.list`, a table in the panel): number, kind, nominal, limits, GD&T, print page
+  and zone, the model's measured value, status, and the operation that checks it (suggested: the operation
+  whose toolpaths cut the face; editable). Accept, re-pick faces, edit, add, renumber.
+- E5. ProShop. The list as a neutral JSON file in our own format (upstream-clean rule: nothing of ProShop's
+  in SolidCraft), turned into rows on the ProShop side by Link Lou's stream. The target, measured by the
+  ProShop project (GeoOtto/proshop-project issue 20): In Process Check rows on a Part operation
+  (`dimTagNumber`, `characterDesignation`, `drawingSpec`, `nominalDim`, `tolerance`, `refloc`,
+  `inspectfreq`, `inspectionEquipment`, `requireIPC`, `ipcPicture`, `showDimWhen`, `specUnit1..3`), written
+  with `updatePart` under that project's rules (lock sweep, read back, test records first, George's go).
+  Tolerance text in the forms ProShop parses (`.005`, `+.002-.003`, `+.005-0`, `-.005--.010`; no spaces, a
+  lower limit always), pick-list fields as the UI's display text, tags unique in an operation, the stock
+  rows on operation 30 left alone. A new Work Order copies the Part's rows.
+- E6. The balloons drawn back onto a copy of the PDF.
+
+Proof: for each sample print, a hand-made list of its callouts is the reference (kept outside the
+repository with the print); the reader's list is compared with it, and misses and misreads are counted,
+never hidden. Repository tests use prints drawn by SolidCraft's own drawing workspace from its own models.
+
 ## Order
 
 A1, A2, A4, A6 (scribe lines visible) then B1, B2 (3-axis scribe on a real part) then A3, A5 (DXF, separate
-file) then B3 (5-axis) then C1, C2, D, C3. C and D can go to a second thread if George wants them sooner.
+file) then B3 (5-axis) then C1, C2, D, C3, then E (E1 and E2 can start once C1's display exists). C, D and E can go to a second thread if George wants them sooner.
 
 ## Open questions to George
 
