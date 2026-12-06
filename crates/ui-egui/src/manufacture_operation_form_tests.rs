@@ -765,3 +765,64 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     back.switch_strategy(&app.session.doc, Some(&probe_tool), StrategyChoice::Pocket);
     assert_eq!((back.tool.as_str(), back.geometry.len()), ("", 0));
 }
+
+#[test]
+fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_stays() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let tool = |id: &str, kind: &str, description: &str, diameter: f64, radius: f64| {
+        let mut t = end_mill();
+        t["id"] = json!(id);
+        t["kind"] = json!(kind);
+        t["description"] = json!(description);
+        t["diameter"] = json!(diameter);
+        t["corner_radius"] = json!(radius);
+        t
+    };
+    run(
+        &mut app,
+        "cam.tools.add",
+        json!({"tools": [
+            tool("bull", "bull_nose_end_mill", "1/2 bull nose", 12.7, 0.762),
+            tool("ball", "ball_end_mill", "", 6.35, 3.175),
+            tool("spot", "spot_drill", "SP .5 (90 deg carbide)", 12.7, 0.0),
+        ]}),
+    );
+    let mut p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.tool = "bull".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .5 R.03 Face", "built from the kind, size and corner radius");
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    run(&mut app, "cam.operation.create", params);
+    p = program(&mut app);
+
+    // The same tool and type again: numbered.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.tool = "bull".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .5 R.03 Face 1");
+
+    // A new tool or type names it again while the name is the form's own.
+    form.tool = "ball".into();
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Parallel);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "BM .25 Parallel");
+    form.tool = "spot".into();
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Drill);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "SP .5 Drill", "the description's code before the bracket");
+
+    // A typed name is the person's: a new tool leaves it.
+    form.name = "SPOT ALL HOLES".into();
+    form.tool = "em10".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "SPOT ALL HOLES");
+
+    // An operation being edited keeps its saved name.
+    let op = p["setups"][0]["operations"][0]["id"].as_str().unwrap().to_string();
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    edit.tool = "ball".into();
+    edit.name_by_default(&app.session.doc, &p);
+    assert_eq!(edit.name, "EM .5 R.03 Face");
+}

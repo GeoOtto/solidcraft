@@ -381,6 +381,11 @@ pub struct OperationForm {
     pub measured: bool,
     /// Why the last Use Selection or OK did not go through.
     pub note: Option<String>,
+    /// The name the form last filled in by itself, and the tool and type it was made for: while
+    /// the name box still holds it, a new tool or type names the operation again; once typed
+    /// over, the name is the person's and stays.
+    pub auto_name: String,
+    pub named_for: Option<(String, StrategyChoice)>,
 }
 
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
@@ -496,6 +501,8 @@ impl OperationForm {
             ask_again: None,
             measured: false,
             note: None,
+            auto_name: String::new(),
+            named_for: None,
         };
         if let Some(tool) = p.tools.iter().find(|t| strategy.takes_tool(t)) {
             form.take_tool(doc, tool);
@@ -757,6 +764,31 @@ impl OperationForm {
             self.lead_radius = len(d * 0.25);
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
+    }
+
+    /// A new operation's name, the shop's way (George, 2026-12-06): the tool's code and what the
+    /// operation does, `EM .5 Face`, then `EM .5 Face 1`, `2`... when the setup already has one.
+    /// Made again when the tool or type changes, as long as the name box still holds the name made
+    /// last (or nothing); a name typed in is never replaced. An operation being edited keeps its
+    /// saved name.
+    pub(crate) fn name_by_default(&mut self, doc: &Document, program: &Value) {
+        if self.editing.is_some() {
+            return;
+        }
+        let key = (self.tool.clone(), self.strategy);
+        if self.named_for.as_ref() == Some(&key) {
+            return;
+        }
+        let ours = self.name.trim().is_empty() || self.name == self.auto_name;
+        self.named_for = Some(key);
+        if !ours {
+            return;
+        }
+        let p = program_of(program);
+        let taken: Vec<&str> = p.setup(&self.setup).map(|s| s.operations.iter().map(|o| o.name.as_str()).collect()).unwrap_or_default();
+        let name = default_name(doc, p.tool(&self.tool), self.strategy, &taken);
+        self.name = name.clone();
+        self.auto_name = name;
     }
 
     /// Change the operation's type in place, keeping what still applies: the tool and its
@@ -1345,6 +1377,90 @@ pub(crate) fn thread_sizes(series: ThreadItem, internal: bool) -> Rc<[String]> {
     })
 }
 
+/// What an operation does, as its default name says it (after the tool's code).
+fn strategy_word(choice: StrategyChoice) -> &'static str {
+    match choice {
+        StrategyChoice::Face => tr!("ui.cam_op_name_face"),
+        StrategyChoice::Contour => tr!("ui.cam_op_name_contour"),
+        StrategyChoice::Pocket => tr!("ui.cam_op_name_pocket"),
+        StrategyChoice::Adaptive => tr!("ui.cam_op_name_adaptive"),
+        StrategyChoice::Drill => tr!("ui.cam_op_name_drill"),
+        StrategyChoice::ThreadMill => tr!("ui.cam_op_name_thread"),
+        StrategyChoice::Slot => tr!("ui.cam_op_name_slot"),
+        StrategyChoice::Chamfer => tr!("ui.cam_op_name_chamfer"),
+        StrategyChoice::Engrave => tr!("ui.cam_op_name_engrave"),
+        StrategyChoice::Adaptive3d => tr!("ui.cam_op_name_adaptive3d"),
+        StrategyChoice::Parallel => tr!("ui.cam_op_name_parallel"),
+        StrategyChoice::SteepShallow => tr!("ui.cam_op_name_steep_shallow"),
+        StrategyChoice::Probe => tr!("ui.cam_op_name_probe"),
+    }
+}
+
+/// A length as a tool code writes it: the design's unit left off, and no leading zero in inches
+/// (`.5`, `.375`; `12` in millimetres).
+fn code_length(doc: &Document, mm: f64) -> String {
+    let shown = length_input::shown(doc, mm);
+    let unit = length_input::unit(doc);
+    let bare = shown.strip_suffix(unit).map(str::trim_end).unwrap_or(&shown);
+    match bare.strip_prefix("0.") {
+        Some(rest) if unit == "in" => format!(".{rest}"),
+        _ => bare.to_string(),
+    }
+}
+
+/// The shop's short code for `tool`: what its description holds before a `(`
+/// (`EM .5 (3FL Harvey)` is `EM .5`), else its kind's letters and its size, with the corner
+/// radius on a bull nose (`EM .5 R.03`, `BM .25`, `BH 1.`, `DR .201`).
+fn tool_code(doc: &Document, tool: &Tool) -> String {
+    if let Some((lead, _)) = tool.description.split_once('(') {
+        let lead = lead.trim();
+        if !lead.is_empty() {
+            return lead.to_string();
+        }
+    }
+    let letters = match tool.kind {
+        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => "EM",
+        ToolKind::BallEndMill => "BM",
+        ToolKind::ChamferMill => "CM",
+        ToolKind::FaceMill => "FM",
+        ToolKind::SlotMill => "SM",
+        ToolKind::LollipopMill => "LM",
+        ToolKind::TaperedMill => "TEM",
+        ToolKind::DovetailMill => "DT",
+        ToolKind::ThreadMill => "TM",
+        ToolKind::Drill => "DR",
+        ToolKind::SpotDrill => "SP",
+        ToolKind::CenterDrill => "CD",
+        ToolKind::CounterSink => "CSK",
+        ToolKind::CounterBore => "CB",
+        ToolKind::Reamer => "RM",
+        ToolKind::BoringBar => "BH",
+        ToolKind::Tap => "TAP",
+        ToolKind::Probe => "PR",
+        ToolKind::Other => "T",
+    };
+    let mut code = format!("{letters} {}", code_length(doc, tool.diameter));
+    let radius = tool.corner_radius;
+    if radius > 0.0 && !matches!(tool.kind, ToolKind::BallEndMill) && radius < tool.diameter / 2.0 {
+        code.push_str(&format!(" R{}", code_length(doc, radius)));
+    }
+    code
+}
+
+/// A new operation's name: the tool's code and what the operation does, numbered 1, 2... when the
+/// setup already has an operation by that name. Without a tool, what it does alone.
+fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, taken: &[&str]) -> String {
+    let word = strategy_word(choice);
+    let base = match tool {
+        Some(t) => format!("{} {word}", tool_code(doc, t)),
+        None => word.to_string(),
+    };
+    if !taken.contains(&base.as_str()) {
+        return base;
+    }
+    (1..).map(|n| format!("{base} {n}")).find(|name| !taken.contains(&name.as_str())).unwrap_or(base)
+}
+
 /// The tool list's label for `tool`: its number, description and diameter.
 fn tool_label(doc: &Document, tool: &Tool) -> String {
     tr!(
@@ -1375,6 +1491,7 @@ pub(crate) fn show(
     if form.kept_kind.is_none() && form.plane().is_some() && form.plane_info.is_none() && form.plane_note.is_none() {
         pick_plane(app, form, PlaneChange::Check);
     }
+    form.name_by_default(&app.session.doc, program);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
