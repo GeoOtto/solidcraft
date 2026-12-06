@@ -15,7 +15,8 @@ Toolpath Theo, stream C. This is queue item 3 from the integrator ("stay-down li
 ## The change
 
 1. **Route the link inside a region known to be cleared,** instead of trying only the straight segment.
-   - **Adaptive:** the region is `Fk` plus the chains of front `k+1` already cut. That is zero engagement, so a routed link never meets uncut material. The straight link inside `F(k+1)` stays as it is.
+   - **Tool-centre terms (Vera).** Every region named here is a region of tool centres. The route must lie in (cleared material ⊖ r), so the whole tool disc stays in cut material. A tool-centre region the tool has swept completely is such a region, because each of its points has had the tool over it, so the disc round it lies in the swept region ⊕ r, which is cut.
+   - **Adaptive:** the region is `Fk`, the tool-centre region of the front before (`fronts[k-1].region`, or the helix disc for the first front, or the piece for the finish ring). Every centre in it has been swept, and nothing more is assumed. That is zero engagement, so a routed link never meets uncut material. The straight link inside `F(k+1)` stays as it is.
    - **Pocket:** the region is the area enclosed by the ring just cut, which is cleared because inner rings go first. The route ends at the point of that ring nearest the next ring's start. Its last leg crosses the one stepover band straight, as today's link does, and only when that leg is inside the tool-centre region. The whole tool-centre region is NOT used, because a route hugging the outer wall would slot through uncut rings.
    - **Router:** shortest path in a polygon `P` that lies inside the region by construction.
      - A line of the region's boundary stays a line.
@@ -32,9 +33,17 @@ Toolpath Theo, stream C. This is queue item 3 from the integrator ("stay-down li
 3. **Feeds.** Routed links run at the cutting feed, the same as today's straight links. Raising them to a high feed or rapid in cleared area is a later step, and only on the operation's own exact clearing.
 4. **Unchanged.** Contour, slot, trace, bore, thread mill and drill are not touched: none of them has a cleared area of its own to route through. The entry rules are unchanged too: a ramp or helix into material, and an open chain landing on cut floor.
 
-## 5. The rule question for Vera (no build depends on it)
+## 5. Links over area `Remaining` says is air (separate PR, after this one)
 
-`remaining.rs` says nothing may stay down because of `Remaining`. This plan uses only each operation's own exact clearing, so it keeps that rule. Later, a link between two pieces could stay down across area that `Remaining::section(z, top)` ⊕ r says is air, since outside the superset the band is air by the trait's promise. The question for Vera: now that the conservative stock (#45) has landed, may a link use that? If yes, it is a separate PR with its own tests.
+`remaining.rs` says nothing may stay down because of `Remaining`, and this plan uses only each operation's own exact clearing. Vera's answer (2026-12-06) is that a later PR may also route a link across area the conservative stock says is air, under these rules:
+1. Only from `StockModel::Conservative`.
+2. Use the whole band from the link's height up to the stock top: `section(z, top)`.
+3. The route stays outside `section ⊕ (r + TOL_LINK)`, with arcs handled the same conservative way as above.
+4. Fixtures are not in `Remaining`, so the route must also clear the sections of the setup's fixture bodies in that band.
+5. Feed follows the #53 rule: the link still runs at cutting feed, never rapid, even with the whole tool clear of the conservative stock. A rapid upgrade needs its own proof.
+6. Tests: a link that must route round a leftover boss, and a link that must lift because the band above holds material.
+
+The `remaining.rs` doc comment changes in that PR, not this one.
 
 ## Tests (hand-worked, in `tests/strategies.rs`)
 
