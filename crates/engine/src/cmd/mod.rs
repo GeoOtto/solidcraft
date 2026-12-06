@@ -256,7 +256,7 @@ mod manufacture;
 pub mod manufacture_part_check;
 pub mod manufacture_toolpath;
 mod manufacture_toolpath_edit;
-mod manufacture_toolpath_inspect;
+pub mod manufacture_toolpath_inspect;
 pub mod mass_properties;
 mod material_properties;
 mod materials;

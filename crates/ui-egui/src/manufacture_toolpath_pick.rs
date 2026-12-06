@@ -1,9 +1,12 @@
 //! Picking drawn toolpaths in the view, the way a CAM programmer reads them: one click on a
 //! toolpath line picks the whole pass it belongs to (the cutting between two retracts), a double
 //! click picks the operation's whole toolpath, and Delete removes what is picked (George,
-//! 2026-12-06). A picked move is described in a note beside it: the operation and tool, the feed,
-//! the height, and how far it runs from the part, measured by the engine on the part's exact
-//! faces (`cam.toolpath.inspect`), never on what is drawn.
+//! 2026-12-06). A picked move is described in a note beside it, in the design's units: the
+//! operation and tool, the feed, the height, and the tool's clearance from the part along the
+//! move (or how far it goes in), measured by the engine with the tool's own shape on the part's
+//! exact faces (`cam.toolpath.inspect`), never on what is drawn. That measure can take a while on
+//! a big part, so it runs beside the window: the pick shows at once and the note says
+//! "Measuring" until the answer comes.
 //!
 //! Deleting a pass adds a hand edit (`cam.toolpath.edit.add`, `delete_passes`) and generates the
 //! toolpath again, so the edit is kept, undone and checked like any other; deleting the whole
@@ -13,6 +16,7 @@
 //! the drawn point's move index (`DisplayPath::moves`) names the move.
 
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use egui::{Color32, Pos2, Stroke};
 use serde_json::{Value, json};
@@ -40,6 +44,22 @@ pub(crate) struct Picked {
     pub info: Value,
     /// Where it was clicked, for the note.
     pub at: Vec3,
+    /// The design's units and length decimals when it was picked, for the note.
+    pub units: String,
+    pub decimals: u8,
+    /// The tool's clearance from the part along the clicked move, once measured (`Null`: nothing
+    /// to measure from).
+    pub part: PartSlot,
+}
+
+/// Where the measure beside the window leaves its answer.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PartSlot(pub Arc<OnceLock<Value>>);
+
+impl PartialEq for PartSlot {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 fn picked_id() -> egui::Id {
@@ -130,12 +150,56 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
 pub(crate) fn pick_at(app: &mut SolveApp, ctx: &egui::Context, proj: &Proj, p: Pos2, double: bool) -> bool {
     let toolpaths = shown_toolpaths(&app.session);
     let Some((operation, index, at)) = hit(&toolpaths, proj, p) else { return false };
-    let info =
-        app.session.execute("cam.toolpath.inspect", &json!({"operation": operation, "move": index, "at": [at.x, at.y, at.z]})).unwrap_or(Value::Null);
+    let info = app.session.execute("cam.toolpath.inspect", &json!({"operation": operation, "move": index, "part": false})).unwrap_or(Value::Null);
     let (moves, pass) = picked_moves(&info, index, double);
     crate::manufacture_toolpath_view::set_picked(ctx, Some(operation.clone()));
-    set(ctx, Picked { operation, moves, whole: double, pass, info, at });
+    let part = PartSlot::default();
+    measure(ctx, &part, solidcraft_engine::cmd::manufacture_toolpath_inspect::clearance_job(&app.session, &operation, index));
+    let p = Picked {
+        operation,
+        moves,
+        whole: double,
+        pass,
+        info,
+        at,
+        units: app.session.doc.units.clone(),
+        decimals: app.preferences.length_decimals,
+        part,
+    };
+    set(ctx, p);
     true
+}
+
+/// Runs the clearance measure beside the window (in the page itself where there are no threads),
+/// leaving its answer in `slot` and asking for a repaint.
+fn measure<F>(ctx: &egui::Context, slot: &PartSlot, job: Option<F>)
+where
+    F: FnOnce() -> Option<solidcraft_engine::schema::manufacture_toolpath_edit::PartDistance> + Send + 'static,
+{
+    let Some(job) = job else {
+        let _ = slot.0.set(Value::Null);
+        return;
+    };
+    let answer = |d: Option<solidcraft_engine::schema::manufacture_toolpath_edit::PartDistance>| {
+        d.and_then(|d| serde_json::to_value(d).ok()).unwrap_or(Value::Null)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (beside, ctx) = (slot.0.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new().name("toolpath-clearance".into()).spawn(move || {
+            let _ = beside.set(answer(job()));
+            ctx.request_repaint();
+        });
+        if spawned.is_err() {
+            // No thread to be had: nothing measured, said as such.
+            let _ = slot.0.set(Value::Null);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        let _ = slot.0.set(answer(job()));
+    }
 }
 
 /// Delete pressed: removes what is picked (true), or leaves the key to the design (false). A
@@ -165,9 +229,17 @@ pub(crate) fn delete(app: &mut SolveApp, ctx: &egui::Context) -> bool {
     true
 }
 
-/// The note beside a picked move, one line per fact.
+/// A length in the units the design had when it was picked, as `prefs::show_mm` gives it.
+fn length(p: &Picked, mm: f64) -> String {
+    let (k, unit) = crate::prefs::unit_scale(&p.units);
+    let value = mm * k;
+    format!("{:.*} {unit}", crate::prefs::length_precision(value, &p.units, p.decimals), value)
+}
+
+/// The note beside a picked move, one line per fact, lengths and feeds in the design's units.
 pub(crate) fn note_lines(p: &Picked) -> Vec<String> {
     let i = &p.info;
+    let len = |mm: f64| length(p, mm);
     let mut out = Vec::new();
     let what = if p.whole {
         tr!("ui.cam.pick.whole", count = &(p.moves.end - p.moves.start).to_string()).to_string()
@@ -178,27 +250,32 @@ pub(crate) fn note_lines(p: &Picked) -> Vec<String> {
     };
     out.push(format!("{} · {}", i["name"].as_str().unwrap_or(&p.operation), what));
     if let Some(d) = i["tool_diameter"].as_f64() {
-        out.push(tr!("ui.cam.pick.tool", number = &i["tool_number"].to_string(), diameter = &format!("{d:.3}")).to_string());
+        out.push(tr!("ui.cam.pick.tool", number = &i["tool_number"].to_string(), diameter = &len(d)).to_string());
     }
     match i["kind"].as_str() {
         Some("rapid") => out.push(tr!("ui.cam.pick.rapid").to_string()),
-        Some(_) => out.push(tr!("ui.cam.pick.feed", feed = &format!("{:.0}", i["feed"].as_f64().unwrap_or(0.0))).to_string()),
+        Some(_) => out.push(tr!("ui.cam.pick.feed", feed = &len(i["feed"].as_f64().unwrap_or(0.0))).to_string()),
         None => {}
     }
     if let (Some(a), Some(b)) = (i["start"][2].as_f64(), i["end"][2].as_f64()) {
-        let z = if (a - b).abs() < 1e-9 { format!("{b:.3}") } else { format!("{a:.3} → {b:.3}") };
+        let z = if (a - b).abs() < 1e-9 { len(b) } else { format!("{} → {}", len(a), len(b)) };
         out.push(tr!("ui.cam.pick.z", z = &z).to_string());
     }
-    match i["part"]["distance"].as_f64() {
-        Some(d) => out.push(tr!("ui.cam.pick.part", distance = &format!("{d:.3}")).to_string()),
-        None => out.push(tr!("ui.cam.pick.no_part").to_string()),
+    let part = p.part.0.get();
+    match part.map(|part| (part, part["clearance"].as_f64())) {
+        None => out.push(tr!("ui.cam.pick.measuring").to_string()),
+        Some((part, Some(c))) if part["at_least"] == true => out.push(tr!("ui.cam.pick.part_far", distance = &len(c)).to_string()),
+        Some((part, Some(c))) if c < -part["resolution"].as_f64().unwrap_or(0.0) => {
+            out.push(tr!("ui.cam.pick.part_inside", distance = &len(-c)).to_string())
+        }
+        Some((_, Some(c))) => out.push(tr!("ui.cam.pick.part", distance = &len(c.max(0.0))).to_string()),
+        Some((_, None)) => out.push(tr!("ui.cam.pick.no_part").to_string()),
     }
     out.push(if p.whole || p.pass.is_some() { tr!("ui.cam.pick.delete_hint") } else { tr!("ui.cam.pick.link_hint") }.to_string());
     out
 }
 
-/// Draws what is picked over the toolpaths (thicker, in the selection colour), a mark where the
-/// part is nearest, and the note.
+/// Draws what is picked over the toolpaths (thicker, in the selection colour) and the note.
 pub(crate) fn paint(painter: &egui::Painter, proj: &Proj, toolpaths: &[ShownToolpath]) {
     let Some(p) = picked(painter.ctx()) else { return };
     let Some(tp) = toolpaths.iter().find(|t| t.operation == p.operation) else { return };
@@ -221,12 +298,6 @@ pub(crate) fn paint(painter: &egui::Painter, proj: &Proj, toolpaths: &[ShownTool
         }
         flush(painter, &mut run, stroke);
     }
-    if let (Some(a), Some(b)) = (vec3(&p.info["part"]["on_move"]), vec3(&p.info["part"]["on_part"]))
-        && let (Some(a), Some(b)) = (proj.to_screen(a), proj.to_screen(b))
-    {
-        painter.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.5, t.warning), 4.0, 3.0));
-        painter.circle_filled(b, 3.0, t.warning);
-    }
     if let Some(at) = proj.to_screen(p.at) {
         note(painter, at, &note_lines(&p), &t);
     }
@@ -237,10 +308,6 @@ fn flush(painter: &egui::Painter, run: &mut Vec<Pos2>, stroke: Stroke) {
         painter.add(egui::Shape::line(std::mem::take(run), stroke));
     }
     run.clear();
-}
-
-fn vec3(v: &Value) -> Option<Vec3> {
-    Some(Vec3::new(v[0].as_f64()?, v[1].as_f64()?, v[2].as_f64()?))
 }
 
 /// The note: lines of text on the panel colour, just below and right of the click.

@@ -94,23 +94,25 @@ pub struct InspectParams {
     /// The move's index in the toolpath's moves (a drawn path's `moves` gives it for each point).
     #[serde(rename = "move")]
     pub index: usize,
-    /// Where it was picked, in design coordinates: on an arc, the distance to the part is
-    /// measured from the arc's point nearest it (else from the arc's middle).
+    /// Measure the tool's clearance from the part (default true). The view leaves it out and
+    /// measures it beside the window, as it can take a while on a big part.
     #[serde(default)]
-    pub at: Option<[f64; 3]>,
+    pub part: Option<bool>,
 }
 
-/// How far a picked move is from the part.
-#[derive(Debug, Serialize, JsonSchema)]
+/// How far the tool is from the part along a picked move.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct PartDistance {
-    /// The least distance from the tool tip's path along the move to the part bodies' exact
-    /// faces, mm (0 where it touches or runs inside).
-    pub distance: f64,
-    /// The nearest point on the move and on the part, design coordinates.
-    pub on_move: [f64; 3],
-    pub on_part: [f64; 3],
-    /// The part body it is nearest.
-    pub body: String,
+    /// The least signed distance from the tool's cutting part (grown by the operation's stock to
+    /// leave on a feed move) to the part bodies' exact faces over the whole move, mm: the
+    /// clearance. Negative when the tool goes into the part (by that much); about 0 where it
+    /// touches, as a finishing pass on its wall does (to within `resolution`).
+    pub clearance: f64,
+    /// How finely it was measured, mm: the clearance is at most this above the true one (the
+    /// search's resolution on the tool plus half the step between the poses checked).
+    pub resolution: f64,
+    /// Whether the clearance is only "at least this" (measured no further than this out).
+    pub at_least: bool,
 }
 
 /// The result of `cam.toolpath.inspect`.
@@ -138,6 +140,7 @@ pub struct InspectResult {
     pub pass_moves: Option<[usize; 2]>,
     /// Every move of the toolpath, `[0, n)`, for picking it whole.
     pub moves: usize,
-    /// None when the setup names no part body or the part is a mesh.
+    /// None when the setup names no part body, the part cannot be measured, or the move does not
+    /// move the tool.
     pub part: Option<PartDistance>,
 }

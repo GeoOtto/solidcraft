@@ -1,15 +1,18 @@
 //! `cam.toolpath.inspect`: one picked move of an operation's toolpath, with its feed, its pass and
-//! its distance to the part, measured on the part bodies' exact faces (never their meshes).
+//! the tool's clearance from the part along it: the tool's own shape (cam-sim's `check_part`,
+//! the flutes grown by the stock to leave) against the part bodies' exact faces (cam-part), never
+//! their meshes and never just the tip's path.
 //! A click on a drawn toolpath in the view asks this; a whole pass or the whole toolpath is
 //! picked from the ranges it gives.
 
 use serde_json::Value;
 
-use solidcraft_doc::manufacture::model::{MoveKind, Toolpath};
-use solidcraft_kernel::api::Vec3;
-use solidcraft_kernel::{Members, point_closest, segment_closest};
+use solidcraft_cam_part::PartSolid;
+use solidcraft_cam_sim::{Obstacle, PartCheckOptions, check_part};
+use solidcraft_doc::manufacture::model::{MoveKind, Operation, Tool, Toolpath};
 
 use super::CommandSpec;
+use super::manufacture_part_check::{Framed, stock_to_leave};
 use super::manufacture_toolpath::{Frame, current_toolpath, toolpath_frame};
 use crate::params::bad;
 use crate::schema::manufacture_toolpath_edit::{InspectParams, InspectResult, PartDistance};
@@ -23,15 +26,11 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.toolpath.inspect",
     .output(output_schema_for::<InspectResult>)
     .noundo()
     .read_only()
-    .params("operation: id; move: index; at?: [x,y,z] design → kind, feed, start, end, pass, pass_moves, moves, part: {distance, on_move, on_part, body} (exact faces)")];
+    .params("operation: id; move: index; part?: bool (default true) → kind, feed, start, end, pass, pass_moves, moves, part: {clearance (tool shape to exact faces; negative = into the part), resolution, at_least}")];
 
-fn v3(p: [f64; 3]) -> Vec3 {
-    Vec3::new(p[0], p[1], p[2])
-}
-
-fn arr(v: Vec3) -> [f64; 3] {
-    [v.x, v.y, v.z]
-}
+/// Clearances further out than this are given as "at least this", mm: the part's exact faces are
+/// read this near (cam-part's own reach), its box further out.
+const CLEARANCE_LIMIT: f64 = solidcraft_cam_part::EXACT_WITHIN;
 
 /// The move's own start and end in the toolpath's frame: where the tool was before it and where
 /// it goes (a cycle: from its R plane down to the hole's bottom).
@@ -49,51 +48,76 @@ fn ends(t: &Toolpath, i: usize) -> Option<([f64; 3], [f64; 3])> {
     })
 }
 
-/// The least distance from move `i` (design coordinates through `frame`) to the part bodies.
-fn part_distance(
+/// The tool's clearance from the part bodies along move `i` of `t` (the toolpath's frame placed in
+/// the design by `frame`).
+pub(crate) fn clearance(
     st: &solidcraft_doc::ModelState,
     bodies: &[String],
-    frame: &Frame,
+    frame: Frame,
+    op: &Operation,
+    tool: &Tool,
     t: &Toolpath,
     i: usize,
-    at: Option<[f64; 3]>,
 ) -> Option<PartDistance> {
-    let m = t.moves.get(i)?;
-    let (a, b) = ends(t, i)?;
-    let (a, b) = (v3(frame.point_out(a)), v3(frame.point_out(b)));
-    // An arc is measured from one exact point on it: the drawn vertex nearest the pick.
-    let arc_point = if matches!(m.kind, MoveKind::Arc { .. }) {
-        let drawn: Vec<[f64; 3]> = solidcraft_cam_toolpath::figures::polylines(t, usize::MAX)
-            .into_iter()
-            .flat_map(|p| p.points.into_iter().zip(p.moves).filter(|(_, k)| *k == i).map(|(q, _)| frame.point_out(q)).collect::<Vec<_>>())
-            .collect();
-        let pick = match at {
-            Some(c) => drawn.iter().min_by(|p, q| d2(**p, c).total_cmp(&d2(**q, c))).copied(),
-            None => drawn.get(drawn.len() / 2).copied(),
-        };
-        Some(v3(pick.unwrap_or(arr(b))))
-    } else {
-        None
-    };
-    let mut best: Option<PartDistance> = None;
-    for name in bodies {
-        let Some(body) = st.body(name) else { continue };
-        let faces: Vec<usize> = (0..body.body.face_count()).collect();
-        let d = match arc_point {
-            Some(p) => point_closest(p, &body.body, Members::Faces(&faces)),
-            None if d2(arr(a), arr(b)) <= 1e-24 => point_closest(a, &body.body, Members::Faces(&faces)),
-            None => segment_closest(a, b, &body.body, Members::Faces(&faces)),
-        };
-        let Ok(Some(d)) = d else { continue };
-        if best.as_ref().is_none_or(|x| d.distance < x.distance) {
-            best = Some(PartDistance { distance: d.distance, on_move: arr(d.from), on_part: arr(d.to), body: name.clone() });
-        }
-    }
-    best
+    let found: Vec<_> = bodies.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
+    clearance_of(found, frame, op, tool, t, i)
 }
 
-fn d2(p: [f64; 3], q: [f64; 3]) -> f64 {
-    (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)
+fn clearance_of(bodies: Vec<solidcraft_kernel::Body>, frame: Frame, op: &Operation, tool: &Tool, t: &Toolpath, i: usize) -> Option<PartDistance> {
+    let m = t.moves.get(i)?;
+    if bodies.is_empty() {
+        return None;
+    }
+    let part = PartSolid::new(bodies).ok()?.with_exact_within(CLEARANCE_LIMIT);
+    let placed = Framed { inner: &part, frame };
+    // The move alone, from where the tool was before it. A straight move that goes nowhere (the
+    // toolpath's first, say) is the tool standing at its end: measured from a micron along its
+    // axis, as the check skips a span of no length.
+    let before = t.moves[..i].iter().rev().find(|p| !matches!(p.kind, MoveKind::Section { .. })).map(|p| p.to);
+    let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+    let before = match before {
+        Some(b) if !(straight && b == m.to) => Some(b),
+        _ if straight => {
+            let a = m.axis;
+            let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+            let a = if n.is_finite() && n > 0.0 { [a[0] / n, a[1] / n, a[2] / n] } else { [0.0, 0.0, 1.0] };
+            Some([m.to[0] + a[0] * 1e-3, m.to[1] + a[1] * 1e-3, m.to[2] + a[2] * 1e-3])
+        }
+        other => other,
+    };
+    let one = Toolpath { moves: vec![m.clone()], findings: Vec::new(), ..t.clone() };
+    let (radial, axial) = stock_to_leave(op);
+    let options = PartCheckOptions {
+        radial_stock_to_leave: radial,
+        axial_stock_to_leave: axial,
+        clearance_limit: CLEARANCE_LIMIT,
+        start: before,
+        ..PartCheckOptions::default()
+    };
+    let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).ok()?;
+    let c = report.min_clearance.first().copied().flatten()?;
+    // Between two poses checked a point of the tool travels at most `pose_step`, so the clearance
+    // there is at most half that below the nearer pose's.
+    let resolution = options.resolution + options.pose_step / 2.0;
+    Some(PartDistance { clearance: c, resolution, at_least: c >= CLEARANCE_LIMIT })
+}
+
+/// The tool's clearance from the part along move `index` of `operation`'s current toolpath, as
+/// work that owns what it reads, to run beside the window (`None` when there is nothing to
+/// measure: no such move, no toolpath, no tool). The work answers `None` when the part has no
+/// body or the check failed.
+pub fn clearance_job(s: &Session, operation: &str, index: usize) -> Option<impl FnOnce() -> Option<PartDistance> + Send + 'static> {
+    let (si, oi) = s.doc.manufacture.find_operation(operation)?;
+    let t = current_toolpath(s, operation)?;
+    t.moves.get(index)?;
+    let setup = &s.doc.manufacture.setups[si];
+    let op = setup.operations[oi].clone();
+    let tool = s.doc.manufacture.tool(&op.tool)?.clone();
+    let st = s.world_state().ok()?;
+    let bodies: Vec<_> = setup.part_bodies.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
+    let frame = toolpath_frame(&Frame::of_wcs(&setup.wcs).ok()?, &t);
+    let t = (*t).clone();
+    Some(move || clearance_of(bodies, frame, &op, &tool, &t, index))
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -120,7 +144,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let wcs = Frame::of_wcs(&setup.wcs).map_err(|e| bad(CMD, e))?;
     let frame = toolpath_frame(&wcs, &t);
-    let part = part_distance(&st, &setup.part_bodies, &frame, &t, r.index, r.at);
+    let part = if r.part == Some(false) { None } else { tool.and_then(|tool| clearance(&st, &setup.part_bodies, frame, op, tool, &t, r.index)) };
     let out = InspectResult {
         operation: r.operation.clone(),
         name: op.name.clone(),

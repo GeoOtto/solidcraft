@@ -52,10 +52,22 @@ fn a_click_picks_the_pass_a_double_click_the_whole_toolpath_and_delete_removes_i
     assert_eq!(one.operation, op);
     assert!(one.moves.contains(&index) && !one.whole && one.pass.is_some(), "{one:?}");
     assert_eq!(crate::manufacture_toolpath_view::picked(&ctx), Some(op.clone()));
-    // The note names the pass, the tool and the distance to the part, measured by the engine.
+    // The note names the pass, the tool and the tool's clearance from the part, measured by the
+    // engine beside the window; lengths in the design's units.
+    let part = one.part.0.wait();
+    assert!(part["clearance"].as_f64().is_some(), "{part}");
     let lines = note_lines(&one);
     assert!(lines.iter().any(|l| l.contains(&tr!("ui.cam.pick.pass", pass = &(one.pass.unwrap_or(0) + 1).to_string()).to_string())), "{lines:?}");
-    assert!(one.info["part"]["distance"].as_f64().is_some(), "{}", one.info);
+    assert!(!lines.contains(&tr!("ui.cam.pick.measuring").to_string()), "{lines:?}");
+    let tool_mm = tr!("ui.cam.pick.tool", number = "1", diameter = &crate::prefs::show_mm(&h.app, 10.0, 1)).to_string();
+    assert!(lines.contains(&tool_mm), "{lines:?}");
+    // Until the measure answers the note says it is measuring.
+    let waiting = Picked { part: PartSlot::default(), ..one.clone() };
+    assert!(note_lines(&waiting).contains(&tr!("ui.cam.pick.measuring").to_string()));
+    // The note is in the design's units as picked: an inch design reads inches.
+    assert_eq!(one.units, h.app.session.doc.units);
+    let inch = note_lines(&Picked { units: "in".into(), ..one.clone() });
+    assert!(inch.iter().any(|l| l.contains("0.39") && l.contains("in")), "a 10 mm tool in inches: {inch:?}");
     // Delete: the pass becomes a hand edit and the toolpath is made again.
     assert!(delete(&mut h.app, &ctx));
     assert!(picked(&ctx).is_none());
@@ -69,7 +81,11 @@ fn a_click_picks_the_pass_a_double_click_the_whole_toolpath_and_delete_removes_i
     let all = picked(&ctx).expect("picked whole");
     assert!(all.whole && all.moves.start == 0 && all.moves.end == all.info["moves"].as_u64().unwrap_or(0) as usize, "{all:?}");
     assert!(delete(&mut h.app, &ctx));
-    assert!(h.app.session.execute("cam.toolpath", &json!({"operation": op})).is_err());
+    let has_op = |h: &Harness| h.app.session.doc.manufacture.find_operation(&op).is_some();
+    assert!(!has_op(&h), "deleted");
+    // Undo brings the operation back.
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert!(has_op(&h), "undone");
     // Nothing picked: the key is the design's.
     assert!(!delete(&mut h.app, &ctx));
 }

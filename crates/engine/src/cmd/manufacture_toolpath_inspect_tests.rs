@@ -1,40 +1,93 @@
-//! Inspecting picked moves: the pass they belong to and their exact distance to the part.
+//! Inspecting picked moves: the pass they belong to and the tool's clearance from the part.
 
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::MoveKind;
+use solidcraft_doc::manufacture::model::{Move, MoveKind};
 
-use super::super::manufacture_toolpath_edit::tests::{generate, moves_of, pocket, run};
+use super::super::manufacture_toolpath_edit::tests::{generate, moves_of, passes_of, pocket, run};
+
+fn index(moves: &[Move], z: f64) -> usize {
+    (1..moves.len())
+        .find(|&i| matches!(moves[i].kind, MoveKind::Linear) && moves[i].to[2] == z && moves[i - 1].to[2] == z && moves[i - 1].to != moves[i].to)
+        .unwrap_or_else(|| panic!("a level cut at {z}"))
+}
 
 #[test]
-fn a_picked_move_names_its_pass_and_its_distance_to_the_part() {
+fn a_picked_move_names_its_pass_and_the_tools_clearance_from_the_part() {
     let (mut s, op) = pocket();
     generate(&mut s, &op);
     let moves = moves_of(&mut s, &op);
-    // A cut along the first level (17.5) inside the 40 x 20 pocket: the floor at 15 is 2.5 below,
-    // and the walls are at least the tool radius (5) away.
-    let i = (1..moves.len())
-        .find(|&i| {
-            matches!(moves[i].kind, MoveKind::Linear) && moves[i].to[2] == 17.5 && moves[i - 1].to[2] == 17.5 && moves[i - 1].to != moves[i].to
-        })
-        .expect("a level cut at 17.5");
+    // A cut along the first level (17.5) inside the 40 x 20 pocket: the flat end mill's bottom is
+    // 2.5 over the floor at 15, and its side clears the walls (the pocket is cut to them).
+    let i = index(&moves, 17.5);
     let r = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": i}));
     assert_eq!(r["kind"], "feed");
     assert_eq!(r["feed"], json!(1000.0));
     assert_eq!(r["tool"], "T1");
     assert_eq!(r["tool_diameter"], json!(10.0));
-    let d = r["part"]["distance"].as_f64().unwrap();
-    assert!((d - 2.5).abs() < 1e-6, "{r}");
-    assert_eq!(r["part"]["body"], "Part");
+    let c = r["part"]["clearance"].as_f64().unwrap();
+    let res = r["part"]["resolution"].as_f64().unwrap();
+    // A pass that runs along a wall touches it: about 0 (within the resolution), else 2.5 down.
+    assert!((-0.01..=2.5 + res).contains(&c), "{r}");
+    assert_eq!(r["part"]["at_least"], json!(false));
     let [a, b] = [r["pass_moves"][0].as_u64().unwrap() as usize, r["pass_moves"][1].as_u64().unwrap() as usize];
     assert!(a <= i && i < b, "{r}");
     assert_eq!(r["moves"], json!(moves.len()));
-    // On the floor the tool touches the part.
-    let j = (1..moves.len()).find(|&j| matches!(moves[j].kind, MoveKind::Linear) && moves[j].to[2] == 15.0 && moves[j - 1].to[2] == 15.0).unwrap();
-    let floor = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": j}));
-    assert!(floor["part"]["distance"].as_f64().unwrap().abs() < 1e-6, "{floor}");
-    // A rapid is in no pass.
+    // On the floor the tool touches the part: about 0, never into it.
+    let floor = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": index(&moves, 15.0)}));
+    let c = floor["part"]["clearance"].as_f64().unwrap();
+    assert!((-0.01..=res).contains(&c), "{floor}");
+    // A rapid is in no pass. Asked without the part (as the view asks), and the part measured as
+    // the view does, beside the window: the same as asked with it.
     let k = moves.iter().position(|m| matches!(m.kind, MoveKind::Rapid)).unwrap();
-    let rapid = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": k}));
+    let rapid = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": k, "part": false}));
     assert_eq!((rapid["kind"].clone(), rapid["pass"].clone(), rapid["feed"].clone()), (json!("rapid"), json!(null), json!(0.0)));
+    assert_eq!(rapid["part"], json!(null));
+    let job = super::clearance_job(&s, &op, k).expect("a move to measure");
+    let beside = std::thread::spawn(job).join().unwrap().expect("measured");
+    let with = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": k}));
+    assert_eq!(serde_json::to_value(&beside).unwrap(), with["part"]);
+    assert!(super::clearance_job(&s, &op, moves.len()).is_none());
     assert!(s.execute("cam.toolpath.inspect", &json!({"operation": op, "move": moves.len()})).is_err());
+}
+
+#[test]
+fn a_move_into_the_part_reads_how_far_in_it_goes() {
+    let (mut s, op) = pocket();
+    generate(&mut s, &op);
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let setup = &s.doc.manufacture.setups[si];
+    let operation = &setup.operations[oi];
+    let tool = s.doc.manufacture.tool(&operation.tool).unwrap();
+    let st = s.world_state().unwrap();
+    let wcs = super::Frame::of_wcs(&setup.wcs).unwrap();
+    let mut t = (*super::current_toolpath(&s, &op).unwrap()).clone();
+    // A cut across the pocket's middle 2 mm under its floor (15): the tool's bottom is 2 into
+    // the part, so the clearance is about -2.
+    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 500.0 };
+    t.moves = vec![line([25.0, 20.0, 13.0]), line([27.0, 20.0, 13.0])];
+    let frame = super::toolpath_frame(&wcs, &t);
+    let d = super::clearance(&st, &setup.part_bodies, frame, operation, tool, &t, 1).unwrap();
+    assert!((d.clearance + 2.0).abs() < 0.06, "{}", d.clearance);
+    // Far above it: only "at least" the limit.
+    t.moves = vec![line([25.0, 20.0, 80.0]), line([35.0, 20.0, 80.0])];
+    let d = super::clearance(&st, &setup.part_bodies, frame, operation, tool, &t, 1).unwrap();
+    assert!(d.at_least && d.clearance >= super::CLEARANCE_LIMIT, "{}", d.clearance);
+}
+
+#[test]
+fn the_picked_passes_are_the_passes_edits_name() {
+    let (mut s, op) = pocket();
+    generate(&mut s, &op);
+    let moves = moves_of(&mut s, &op);
+    let refs = passes_of(&mut s, &op);
+    let t = super::current_toolpath(&s, &op).unwrap();
+    let ranges = solidcraft_cam_edit::pass_moves(&t);
+    assert!(!ranges.is_empty());
+    assert_eq!(ranges.len(), refs.len());
+    let near = |p: &serde_json::Value, q: [f64; 3]| (0..3).all(|k| (p[k].as_f64().unwrap() - q[k]).abs() < 1e-9);
+    for (r, p) in ranges.iter().zip(&refs) {
+        // A pass starts where the tool is before its first move and ends where its last ends.
+        assert!(near(&p["start"], moves[r.start - 1].to), "{p} vs {:?}", moves[r.start - 1]);
+        assert!(near(&p["end"], moves[r.end - 1].to), "{p} vs {:?}", moves[r.end - 1]);
+    }
 }
