@@ -113,6 +113,11 @@ pub struct PartDistance {
     pub resolution: f64,
     /// Whether the clearance is only "at least this" (measured no further than this out).
     pub at_least: bool,
+    /// The stock to leave the tool was grown by (radially and along its axis), mm: the clearance
+    /// is from the part plus this much stock. 0 on a rapid, which is measured from the part
+    /// itself.
+    pub radial_stock: f64,
+    pub axial_stock: f64,
 }
 
 /// The result of `cam.toolpath.inspect`.
@@ -140,7 +145,11 @@ pub struct InspectResult {
     pub pass_moves: Option<[usize; 2]>,
     /// Every move of the toolpath, `[0, n)`, for picking it whole.
     pub moves: usize,
-    /// None when the setup names no part body, the part cannot be measured, or the move does not
-    /// move the tool.
+    /// None when the setup names no part body, when asked without it (`part: false`), or when it
+    /// could not be measured (then `part_error` says why).
     pub part: Option<PartDistance>,
+    /// Why the clearance could not be measured (a part body missing from the design, the part's
+    /// faces or the tool not readable by the check); never set with `part`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_error: Option<String>,
 }

@@ -1,7 +1,7 @@
 //! Inspecting picked moves: the pass they belong to and the tool's clearance from the part.
 
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{Move, MoveKind};
+use solidcraft_doc::manufacture::model::{Move, MoveKind, OperationKind, Strategy};
 
 use super::super::manufacture_toolpath_edit::tests::{generate, moves_of, passes_of, pocket, run};
 
@@ -43,7 +43,7 @@ fn a_picked_move_names_its_pass_and_the_tools_clearance_from_the_part() {
     assert_eq!((rapid["kind"].clone(), rapid["pass"].clone(), rapid["feed"].clone()), (json!("rapid"), json!(null), json!(0.0)));
     assert_eq!(rapid["part"], json!(null));
     let job = super::clearance_job(&s, &op, k).expect("a move to measure");
-    let beside = std::thread::spawn(job).join().unwrap().expect("measured");
+    let beside = std::thread::spawn(job).join().unwrap().expect("measured").expect("a part");
     let with = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": k}));
     assert_eq!(serde_json::to_value(&beside).unwrap(), with["part"]);
     assert!(super::clearance_job(&s, &op, moves.len()).is_none());
@@ -66,12 +66,38 @@ fn a_move_into_the_part_reads_how_far_in_it_goes() {
     let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 500.0 };
     t.moves = vec![line([25.0, 20.0, 13.0]), line([27.0, 20.0, 13.0])];
     let frame = super::toolpath_frame(&wcs, &t);
-    let d = super::clearance(&st, &setup.part_bodies, frame, operation, tool, &t, 1).unwrap();
+    let d = super::clearance(&st, &setup.part_bodies, frame, operation, tool, &t, 1).unwrap().unwrap();
     assert!((d.clearance + 2.0).abs() < 0.06, "{}", d.clearance);
     // Far above it: only "at least" the limit.
     t.moves = vec![line([25.0, 20.0, 80.0]), line([35.0, 20.0, 80.0])];
-    let d = super::clearance(&st, &setup.part_bodies, frame, operation, tool, &t, 1).unwrap();
+    let d = super::clearance(&st, &setup.part_bodies, frame, operation, tool, &t, 1).unwrap().unwrap();
     assert!(d.at_least && d.clearance >= super::CLEARANCE_LIMIT, "{}", d.clearance);
+    assert_eq!((d.radial_stock, d.axial_stock), (0.0, 0.0));
+    // With stock to leave the tool is grown by it and the answer says so (a rapid is not grown).
+    let with_stock = |radial: f64, axial: f64| {
+        let mut op = operation.clone();
+        if let OperationKind::ThreeAxis(Strategy::Pocket2d { passes, .. }) = &mut op.kind {
+            passes.radial_stock_to_leave = radial;
+            passes.axial_stock_to_leave = axial;
+        } else {
+            panic!("a pocket: {:?}", op.kind);
+        }
+        op
+    };
+    let stocked = with_stock(0.5, 0.25);
+    let d = super::clearance(&st, &setup.part_bodies, frame, &stocked, tool, &t, 1).unwrap().unwrap();
+    assert_eq!((d.radial_stock, d.axial_stock), (0.5, 0.25));
+    let mut fast = t.clone();
+    fast.moves[1].kind = MoveKind::Rapid;
+    let d = super::clearance(&st, &setup.part_bodies, frame, &stocked, tool, &fast, 1).unwrap().unwrap();
+    assert_eq!((d.radial_stock, d.axial_stock), (0.0, 0.0));
+    // No part body named: nothing to measure, which is not a failure.
+    assert_eq!(super::clearance(&st, &[], frame, operation, tool, &t, 1).map(|d| d.is_none()), Ok(true));
+    // A check that cannot run says why: a body gone from the design, a stock the tool can't take.
+    let gone = super::clearance(&st, &["Gone".to_string()], frame, operation, tool, &t, 1).unwrap_err();
+    assert!(gone.contains("Gone"), "{gone}");
+    let why = super::clearance(&st, &setup.part_bodies, frame, &with_stock(-6.0, 0.0), tool, &t, 1).unwrap_err();
+    assert!(why.contains("radial_stock_to_leave"), "{why}");
 }
 
 #[test]

@@ -26,7 +26,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.toolpath.inspect",
     .output(output_schema_for::<InspectResult>)
     .noundo()
     .read_only()
-    .params("operation: id; move: index; part?: bool (default true) → kind, feed, start, end, pass, pass_moves, moves, part: {clearance (tool shape to exact faces; negative = into the part), resolution, at_least}")];
+    .params("operation: id; move: index; part?: bool (default true) → kind, feed, start, end, pass, pass_moves, moves, part: {clearance (tool shape grown by the stock to leave, to exact faces; negative = into the part), resolution, at_least, radial_stock, axial_stock}, part_error?")];
 
 /// Clearances further out than this are given as "at least this", mm: the part's exact faces are
 /// read this near (cam-part's own reach), its box further out.
@@ -48,6 +48,14 @@ fn ends(t: &Toolpath, i: usize) -> Option<([f64; 3], [f64; 3])> {
     })
 }
 
+/// A measured clearance (`None`: the setup names no part body), or why it could not be measured.
+pub type Clearance = std::result::Result<Option<PartDistance>, String>;
+
+/// The part bodies `names` in `st`, or the first one the design no longer has.
+fn part_bodies(st: &solidcraft_doc::ModelState, names: &[String]) -> std::result::Result<Vec<solidcraft_kernel::Body>, String> {
+    names.iter().map(|n| st.body(n).map(|b| b.body.clone()).ok_or_else(|| format!("the part body {n:?} is not in the design"))).collect()
+}
+
 /// The tool's clearance from the part bodies along move `i` of `t` (the toolpath's frame placed in
 /// the design by `frame`).
 pub(crate) fn clearance(
@@ -58,17 +66,16 @@ pub(crate) fn clearance(
     tool: &Tool,
     t: &Toolpath,
     i: usize,
-) -> Option<PartDistance> {
-    let found: Vec<_> = bodies.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
-    clearance_of(found, frame, op, tool, t, i)
+) -> Clearance {
+    clearance_of(part_bodies(st, bodies)?, frame, op, tool, t, i)
 }
 
-fn clearance_of(bodies: Vec<solidcraft_kernel::Body>, frame: Frame, op: &Operation, tool: &Tool, t: &Toolpath, i: usize) -> Option<PartDistance> {
-    let m = t.moves.get(i)?;
+fn clearance_of(bodies: Vec<solidcraft_kernel::Body>, frame: Frame, op: &Operation, tool: &Tool, t: &Toolpath, i: usize) -> Clearance {
+    let m = t.moves.get(i).ok_or_else(|| format!("the toolpath has no move {i}"))?;
     if bodies.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let part = PartSolid::new(bodies).ok()?.with_exact_within(CLEARANCE_LIMIT);
+    let part = PartSolid::new(bodies).map_err(|e| format!("the part's faces: {e}"))?.with_exact_within(CLEARANCE_LIMIT);
     let placed = Framed { inner: &part, frame };
     // The move alone, from where the tool was before it. A straight move that goes nowhere (the
     // toolpath's first, say) is the tool standing at its end: measured from a micron along its
@@ -94,19 +101,20 @@ fn clearance_of(bodies: Vec<solidcraft_kernel::Body>, frame: Frame, op: &Operati
         start: before,
         ..PartCheckOptions::default()
     };
-    let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).ok()?;
-    let c = report.min_clearance.first().copied().flatten()?;
+    let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).map_err(|e| e.to_string())?;
+    let c = report.min_clearance.first().copied().flatten().ok_or_else(|| "the check found no position of the tool on this move".to_string())?;
     // Between two poses checked a point of the tool travels at most `pose_step`, so the clearance
     // there is at most half that below the nearer pose's.
     let resolution = options.resolution + options.pose_step / 2.0;
-    Some(PartDistance { clearance: c, resolution, at_least: c >= CLEARANCE_LIMIT })
+    // check_part grows the flutes by the stock on feed moves only.
+    let (radial_stock, axial_stock) = if matches!(m.kind, MoveKind::Rapid) { (0.0, 0.0) } else { (radial, axial) };
+    Ok(Some(PartDistance { clearance: c, resolution, at_least: c >= CLEARANCE_LIMIT, radial_stock, axial_stock }))
 }
 
 /// The tool's clearance from the part along move `index` of `operation`'s current toolpath, as
 /// work that owns what it reads, to run beside the window (`None` when there is nothing to
-/// measure: no such move, no toolpath, no tool). The work answers `None` when the part has no
-/// body or the check failed.
-pub fn clearance_job(s: &Session, operation: &str, index: usize) -> Option<impl FnOnce() -> Option<PartDistance> + Send + 'static> {
+/// measure: no such move, no toolpath, no tool). The work answers as [`Clearance`].
+pub fn clearance_job(s: &Session, operation: &str, index: usize) -> Option<impl FnOnce() -> Clearance + Send + 'static> {
     let (si, oi) = s.doc.manufacture.find_operation(operation)?;
     let t = current_toolpath(s, operation)?;
     t.moves.get(index)?;
@@ -114,10 +122,10 @@ pub fn clearance_job(s: &Session, operation: &str, index: usize) -> Option<impl 
     let op = setup.operations[oi].clone();
     let tool = s.doc.manufacture.tool(&op.tool)?.clone();
     let st = s.world_state().ok()?;
-    let bodies: Vec<_> = setup.part_bodies.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
+    let bodies = part_bodies(&st, &setup.part_bodies);
     let frame = toolpath_frame(&Frame::of_wcs(&setup.wcs).ok()?, &t);
     let t = (*t).clone();
-    Some(move || clearance_of(bodies, frame, &op, &tool, &t, index))
+    Some(move || clearance_of(bodies?, frame, &op, &tool, &t, index))
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -144,7 +152,14 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let wcs = Frame::of_wcs(&setup.wcs).map_err(|e| bad(CMD, e))?;
     let frame = toolpath_frame(&wcs, &t);
-    let part = if r.part == Some(false) { None } else { tool.and_then(|tool| clearance(&st, &setup.part_bodies, frame, op, tool, &t, r.index)) };
+    let measured = match (r.part, tool) {
+        (Some(false), _) | (_, None) => Ok(None),
+        (_, Some(tool)) => clearance(&st, &setup.part_bodies, frame, op, tool, &t, r.index),
+    };
+    let (part, part_error) = match measured {
+        Ok(d) => (d, None),
+        Err(why) => (None, Some(why)),
+    };
     let out = InspectResult {
         operation: r.operation.clone(),
         name: op.name.clone(),
@@ -160,6 +175,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         pass_moves: pass.and_then(|k| ranges.get(k)).map(|g| [g.start, g.end]),
         moves: t.moves.len(),
         part,
+        part_error,
     };
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
 }

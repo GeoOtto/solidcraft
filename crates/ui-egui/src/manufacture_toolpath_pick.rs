@@ -174,31 +174,37 @@ pub(crate) fn pick_at(app: &mut SolveApp, ctx: &egui::Context, proj: &Proj, p: P
 /// leaving its answer in `slot` and asking for a repaint.
 fn measure<F>(ctx: &egui::Context, slot: &PartSlot, job: Option<F>)
 where
-    F: FnOnce() -> Option<solidcraft_engine::schema::manufacture_toolpath_edit::PartDistance> + Send + 'static,
+    F: FnOnce() -> solidcraft_engine::cmd::manufacture_toolpath_inspect::Clearance + Send + 'static,
 {
     let Some(job) = job else {
         let _ = slot.0.set(Value::Null);
         return;
     };
-    let answer = |d: Option<solidcraft_engine::schema::manufacture_toolpath_edit::PartDistance>| {
-        d.and_then(|d| serde_json::to_value(d).ok()).unwrap_or(Value::Null)
-    };
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (beside, ctx) = (slot.0.clone(), ctx.clone());
         let spawned = std::thread::Builder::new().name("toolpath-clearance".into()).spawn(move || {
-            let _ = beside.set(answer(job()));
+            let _ = beside.set(slot_value(job()));
             ctx.request_repaint();
         });
-        if spawned.is_err() {
-            // No thread to be had: nothing measured, said as such.
-            let _ = slot.0.set(Value::Null);
+        if let Err(e) = spawned {
+            let _ = slot.0.set(json!({"error": e.to_string()}));
         }
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = ctx;
-        let _ = slot.0.set(answer(job()));
+        let _ = slot.0.set(slot_value(job()));
+    }
+}
+
+/// What the slot holds for a measure's answer: the distance, `Null` for no part body, or
+/// `{"error": why}`.
+pub(crate) fn slot_value(c: solidcraft_engine::cmd::manufacture_toolpath_inspect::Clearance) -> Value {
+    match c {
+        Ok(Some(d)) => serde_json::to_value(d).unwrap_or(Value::Null),
+        Ok(None) => Value::Null,
+        Err(why) => json!({"error": why}),
     }
 }
 
@@ -264,12 +270,23 @@ pub(crate) fn note_lines(p: &Picked) -> Vec<String> {
     let part = p.part.0.get();
     match part.map(|part| (part, part["clearance"].as_f64())) {
         None => out.push(tr!("ui.cam.pick.measuring").to_string()),
+        Some((part, _)) if part["error"].is_string() => {
+            out.push(tr!("ui.cam.pick.part_failed", why = part["error"].as_str().unwrap_or_default()).to_string());
+        }
         Some((part, Some(c))) if part["at_least"] == true => out.push(tr!("ui.cam.pick.part_far", distance = &len(c)).to_string()),
         Some((part, Some(c))) if c < -part["resolution"].as_f64().unwrap_or(0.0) => {
             out.push(tr!("ui.cam.pick.part_inside", distance = &len(-c)).to_string())
         }
         Some((_, Some(c))) => out.push(tr!("ui.cam.pick.part", distance = &len(c.max(0.0))).to_string()),
         Some((_, None)) => out.push(tr!("ui.cam.pick.no_part").to_string()),
+    }
+    // Measured from the part plus the stock the operation leaves: say how much.
+    if let Some(part) = part {
+        let (r, a) = (part["radial_stock"].as_f64().unwrap_or(0.0), part["axial_stock"].as_f64().unwrap_or(0.0));
+        if r != 0.0 || a != 0.0 {
+            let stock = if r == a { len(r) } else { tr!("ui.cam.pick.stock_both", radial = &len(r), axial = &len(a)).to_string() };
+            out.push(tr!("ui.cam.pick.with_stock", stock = &stock).to_string());
+        }
     }
     out.push(if p.whole || p.pass.is_some() { tr!("ui.cam.pick.delete_hint") } else { tr!("ui.cam.pick.link_hint") }.to_string());
     out

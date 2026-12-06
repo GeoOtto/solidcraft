@@ -64,6 +64,23 @@ fn a_click_picks_the_pass_a_double_click_the_whole_toolpath_and_delete_removes_i
     // Until the measure answers the note says it is measuring.
     let waiting = Picked { part: PartSlot::default(), ..one.clone() };
     assert!(note_lines(&waiting).contains(&tr!("ui.cam.pick.measuring").to_string()));
+    // Each answer reads apart: no part body, a check that failed (with why), and a clearance from
+    // the part plus the stock the operation leaves.
+    let answered = |v: Value| {
+        let part = PartSlot::default();
+        let _ = part.0.set(v);
+        note_lines(&Picked { part, ..one.clone() })
+    };
+    assert!(answered(slot_value(Ok(None))).contains(&tr!("ui.cam.pick.no_part").to_string()));
+    let failed = answered(slot_value(Err("the part body \"Gone\" is not in the design".into())));
+    assert!(failed.iter().any(|l| l.contains("Gone")), "{failed:?}");
+    assert!(!failed.contains(&tr!("ui.cam.pick.no_part").to_string()), "a failure is not \"no part\": {failed:?}");
+    let stocked = answered(json!({"clearance": 1.0, "resolution": 0.175, "at_least": false, "radial_stock": 0.5, "axial_stock": 0.25}));
+    let both =
+        tr!("ui.cam.pick.stock_both", radial = &crate::prefs::show_mm(&h.app, 0.5, 1), axial = &crate::prefs::show_mm(&h.app, 0.25, 1)).to_string();
+    assert!(stocked.contains(&tr!("ui.cam.pick.with_stock", stock = &both).to_string()), "{stocked:?}");
+    let bare = answered(json!({"clearance": 1.0, "resolution": 0.175, "at_least": false, "radial_stock": 0.0, "axial_stock": 0.0}));
+    assert_eq!(bare.len() + 1, stocked.len(), "no stock line without stock: {bare:?}");
     // The note is in the design's units as picked: an inch design reads inches.
     assert_eq!(one.units, h.app.session.doc.units);
     let inch = note_lines(&Picked { units: "in".into(), ..one.clone() });

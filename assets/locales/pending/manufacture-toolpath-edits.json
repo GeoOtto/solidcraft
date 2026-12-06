@@ -22,12 +22,15 @@
     "ui.cam.pick.measuring": "Measuring the distance to the part…",
     "ui.cam.pick.no_part": "No part to measure from",
     "ui.cam.pick.part": "{distance} clear of the part",
+    "ui.cam.pick.part_failed": "Couldn't measure the distance to the part: {why}",
     "ui.cam.pick.part_far": "More than {distance} clear of the part",
     "ui.cam.pick.part_inside": "Into the part by {distance}",
     "ui.cam.pick.pass": "Pass {pass}",
     "ui.cam.pick.rapid": "Rapid",
+    "ui.cam.pick.stock_both": "{radial} on the sides, {axial} on the floors",
     "ui.cam.pick.tool": "Tool T{number}, Ø{diameter}",
     "ui.cam.pick.whole": "Whole toolpath ({count} moves)",
+    "ui.cam.pick.with_stock": "Measured from the part plus {stock} stock to leave",
     "ui.cam.pick.z": "Z {z}"
   },
   "ar": {
@@ -53,12 +56,15 @@
     "ui.cam.pick.measuring": "جارٍ قياس المسافة إلى القطعة…",
     "ui.cam.pick.no_part": "لا قطعة للقياس منها",
     "ui.cam.pick.part": "{distance} بعيدًا عن القطعة",
+    "ui.cam.pick.part_failed": "تعذّر قياس المسافة إلى القطعة: {why}",
     "ui.cam.pick.part_far": "أكثر من {distance} بعيدًا عن القطعة",
     "ui.cam.pick.part_inside": "داخل القطعة بمقدار {distance}",
     "ui.cam.pick.pass": "المرور {pass}",
     "ui.cam.pick.rapid": "حركة سريعة",
+    "ui.cam.pick.stock_both": "{radial} على الجوانب، {axial} على الأرضيات",
     "ui.cam.pick.tool": "الأداة T{number}، Ø{diameter}",
     "ui.cam.pick.whole": "مسار الأداة كله ({count} حركة)",
+    "ui.cam.pick.with_stock": "مقيسة من القطعة مع {stock} زيادة متروكة",
     "ui.cam.pick.z": "Z {z}"
   },
   "de": {
@@ -84,12 +90,15 @@
     "ui.cam.pick.measuring": "Abstand zum Bauteil wird gemessen…",
     "ui.cam.pick.no_part": "Kein Bauteil zum Messen",
     "ui.cam.pick.part": "{distance} Abstand zum Bauteil",
+    "ui.cam.pick.part_failed": "Abstand zum Bauteil nicht messbar: {why}",
     "ui.cam.pick.part_far": "Mehr als {distance} Abstand zum Bauteil",
     "ui.cam.pick.part_inside": "{distance} im Bauteil",
     "ui.cam.pick.pass": "Durchgang {pass}",
     "ui.cam.pick.rapid": "Eilgang",
+    "ui.cam.pick.stock_both": "{radial} an den Seiten, {axial} an den Böden",
     "ui.cam.pick.tool": "Werkzeug T{number}, Ø{diameter}",
     "ui.cam.pick.whole": "Ganzer Werkzeugweg ({count} Bewegungen)",
+    "ui.cam.pick.with_stock": "Gemessen vom Bauteil plus {stock} Aufmaß",
     "ui.cam.pick.z": "Z {z}"
   },
   "he": {
@@ -115,12 +124,15 @@
     "ui.cam.pick.measuring": "מודד את המרחק לחלק…",
     "ui.cam.pick.no_part": "אין חלק למדוד ממנו",
     "ui.cam.pick.part": "{distance} מרווח מהחלק",
+    "ui.cam.pick.part_failed": "לא ניתן למדוד את המרחק לחלק: {why}",
     "ui.cam.pick.part_far": "יותר מ-{distance} מרווח מהחלק",
     "ui.cam.pick.part_inside": "בתוך החלק ב-{distance}",
     "ui.cam.pick.pass": "מעבר {pass}",
     "ui.cam.pick.rapid": "תנועה מהירה",
+    "ui.cam.pick.stock_both": "{radial} בצדדים, {axial} ברצפות",
     "ui.cam.pick.tool": "כלי T{number}, Ø{diameter}",
     "ui.cam.pick.whole": "כל מסלול הכלי ({count} תנועות)",
+    "ui.cam.pick.with_stock": "נמדד מהחלק בתוספת {stock} תוספת עיבוד",
     "ui.cam.pick.z": "Z {z}"
   },
   "ja": {
@@ -146,12 +158,15 @@
     "ui.cam.pick.measuring": "部品までの距離を測定中…",
     "ui.cam.pick.no_part": "測る部品がありません",
     "ui.cam.pick.part": "部品とのすき間 {distance}",
+    "ui.cam.pick.part_failed": "部品までの距離を測定できません: {why}",
     "ui.cam.pick.part_far": "部品とのすき間 {distance} 超",
     "ui.cam.pick.part_inside": "部品に {distance} 食い込み",
     "ui.cam.pick.pass": "パス {pass}",
     "ui.cam.pick.rapid": "早送り",
+    "ui.cam.pick.stock_both": "側面 {radial}、底面 {axial}",
     "ui.cam.pick.tool": "工具 T{number}、Ø{diameter}",
     "ui.cam.pick.whole": "ツールパス全体（{count} 移動）",
+    "ui.cam.pick.with_stock": "部品と取り代 {stock} からの距離",
     "ui.cam.pick.z": "Z {z}"
   },
   "ko": {
@@ -177,12 +192,15 @@
     "ui.cam.pick.measuring": "부품까지의 거리 측정 중…",
     "ui.cam.pick.no_part": "측정할 부품이 없습니다",
     "ui.cam.pick.part": "부품과의 간격 {distance}",
+    "ui.cam.pick.part_failed": "부품까지의 거리를 측정할 수 없습니다: {why}",
     "ui.cam.pick.part_far": "부품과의 간격 {distance} 초과",
     "ui.cam.pick.part_inside": "부품 안으로 {distance}",
     "ui.cam.pick.pass": "패스 {pass}",
     "ui.cam.pick.rapid": "급속 이송",
+    "ui.cam.pick.stock_both": "측면 {radial}, 바닥 {axial}",
     "ui.cam.pick.tool": "공구 T{number}, Ø{diameter}",
     "ui.cam.pick.whole": "공구 경로 전체 ({count}개 이동)",
+    "ui.cam.pick.with_stock": "부품과 남길 여유 {stock}을 포함해 측정",
     "ui.cam.pick.z": "Z {z}"
   },
   "vi": {
@@ -208,12 +226,15 @@
     "ui.cam.pick.measuring": "Đang đo khoảng cách đến chi tiết…",
     "ui.cam.pick.no_part": "Không có chi tiết để đo",
     "ui.cam.pick.part": "Cách chi tiết {distance}",
+    "ui.cam.pick.part_failed": "Không đo được khoảng cách đến chi tiết: {why}",
     "ui.cam.pick.part_far": "Cách chi tiết hơn {distance}",
     "ui.cam.pick.part_inside": "Ăn vào chi tiết {distance}",
     "ui.cam.pick.pass": "Lượt {pass}",
     "ui.cam.pick.rapid": "Chạy nhanh",
+    "ui.cam.pick.stock_both": "{radial} ở thành, {axial} ở đáy",
     "ui.cam.pick.tool": "Dao T{number}, Ø{diameter}",
     "ui.cam.pick.whole": "Toàn bộ đường chạy dao ({count} chuyển động)",
+    "ui.cam.pick.with_stock": "Đo từ chi tiết cộng lượng dư {stock}",
     "ui.cam.pick.z": "Z {z}"
   },
   "zh": {
@@ -239,12 +260,15 @@
     "ui.cam.pick.measuring": "正在测量到零件的距离…",
     "ui.cam.pick.no_part": "没有可测量的零件",
     "ui.cam.pick.part": "距零件间隙 {distance}",
+    "ui.cam.pick.part_failed": "无法测量到零件的距离：{why}",
     "ui.cam.pick.part_far": "距零件间隙超过 {distance}",
     "ui.cam.pick.part_inside": "切入零件 {distance}",
     "ui.cam.pick.pass": "第 {pass} 行程",
     "ui.cam.pick.rapid": "快速移动",
+    "ui.cam.pick.stock_both": "侧面 {radial}，底面 {axial}",
     "ui.cam.pick.tool": "刀具 T{number}，Ø{diameter}",
     "ui.cam.pick.whole": "整条刀路（{count} 个移动）",
+    "ui.cam.pick.with_stock": "从零件加 {stock} 余量处测量",
     "ui.cam.pick.z": "Z {z}"
   }
 }
