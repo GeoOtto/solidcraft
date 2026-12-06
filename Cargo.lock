@@ -6335,6 +6335,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-par"
+version = "0.56.0"
+
+[[package]]
 name = "solidcraft-cam-part"
 version = "0.56.0"
 dependencies = [
@@ -6373,6 +6377,7 @@ dependencies = [
  "serde",
  "serde_json",
  "solidcraft-cam-model",
+ "solidcraft-cam-par",
  "solidcraft-math",
  "thiserror 2.0.21",
 ]

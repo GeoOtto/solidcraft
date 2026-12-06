@@ -309,3 +309,20 @@ fn a_tool_library_file_is_imported_and_a_bad_one_changes_nothing() {
     assert_eq!(s.doc.manufacture, before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_setups_material_is_set_cleared_and_checked() {
+    let mut s = session_with_part();
+    let id = run(&mut s, "cam.setup.create", json!({"material": "al-6061", "material_text": "6061-T6"}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut s);
+    assert_eq!((p["setups"][0]["material"].clone(), p["setups"][0]["material_text"].clone()), (json!("al-6061"), json!("6061-T6")));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "material": ""}));
+    let p = program(&mut s);
+    assert_eq!(p["setups"][0]["material"], Value::Null);
+    assert_eq!(p["setups"][0]["material_text"], json!("6061-T6"));
+    let long = "x".repeat(solidcraft_doc::manufacture::MAX_NAME_CHARS + 1);
+    assert!(s.execute("cam.setup.update", &json!({"setup": id, "material": "  "})).is_err());
+    assert!(s.execute("cam.setup.update", &json!({"setup": id, "material_text": long})).is_err());
+    assert!(s.execute("cam.setup.create", &json!({"material": "\t"})).is_err());
+    assert_eq!(program(&mut s)["setups"].as_array().map(Vec::len), Some(1));
+}
