@@ -75,9 +75,15 @@ pub(crate) fn arc_clear(
     // Chords sagging at most a quarter of the tolerance, at least 1e-6 mm.
     let sag = (0.25 * tol).max(1.0e-6);
     let grown = widened(stack, sag);
+    // A helix (its ends at different heights along the plane's normal) climbs evenly with the
+    // angle, as its chords do between their ends: the chords sag from it only in the plane.
+    let c = (0..3).find(|&c| arc.normal[c].abs() == 1.0).unwrap_or(2);
+    let pts = arc.points(from, sag);
+    let n = pts.len();
     let mut at = from;
-    for p in arc.points(from, sag) {
+    for (k, mut p) in pts.into_iter().enumerate() {
         stop.check()?;
+        p[c] = if k + 1 == n { arc.to[c] } else { from[c] + (arc.to[c] - from[c]) * (k + 1) as f64 / n as f64 };
         let low = |q: P| [q[0], q[1], q[2] - sag];
         if search::check_move(part, &grown, low(at), low(p), 0.25 * tol, stop)? != MoveCheck::Clear {
             return Ok(false);

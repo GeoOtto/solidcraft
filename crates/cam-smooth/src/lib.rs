@@ -85,7 +85,8 @@ impl Arc {
         let (Some((u, v, _, _)), Some(sweep)) = (self.axes(), self.sweep(from)) else {
             return vec![self.to];
         };
-        let r = self.radius(from);
+        // The radius in the plane: a helix's centre may stand at another height than its start.
+        let r = (from[u] - self.center[u]).hypot(from[v] - self.center[v]);
         let sag = max_sag.max(1.0e-9);
         // A chord over angle phi sags r (1 - cos(phi / 2)).
         let phi = if sag >= r { std::f64::consts::PI } else { 2.0 * (1.0 - sag / r).acos() };

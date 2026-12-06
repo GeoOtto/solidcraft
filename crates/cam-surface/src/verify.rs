@@ -25,6 +25,10 @@ pub fn verify(
     let mut at = start;
     for m in moves {
         stop.check()?;
+        // A section name marks where the next moves start; the tool does not move.
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
         let q = m.to;
         let unsafe_at = |why| SurfaceError::Unsafe { x: q[0], y: q[1], z: q[2], why };
         let Some(p) = at else {

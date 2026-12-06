@@ -216,6 +216,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["kernel", "cam-surface"],
     // 3D strategies smooth their paths with the shared fitter, proving each fitted move with their own guard
     &["cam-smooth", "cam-surface"],
+    // cam-toolpath's 3D adaptive roughing reads waterline levels and the last check from cam-surface
+    &["cam-surface", "cam-toolpath"],
     &["kernel", "feature-sheet-metal"],
     &["feature-holes", "feature-fabrication"],
     &["feature-sheet-metal", "feature-plastic"],

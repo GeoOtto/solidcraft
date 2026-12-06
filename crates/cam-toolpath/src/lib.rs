@@ -38,6 +38,7 @@ mod grow;
 pub mod offset;
 pub mod pocket;
 pub mod resolve;
+pub mod rough3d;
 pub mod slot;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};

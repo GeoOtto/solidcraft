@@ -176,6 +176,13 @@ impl Stack {
         Ok(Stack { pieces: at(&base)?, groups: groups.iter().map(at).collect::<Result<_, _>>()? })
     }
 
+    /// Every piece widened by `d` across the axis. Dropped `d` lower, this tool holds the tool
+    /// grown by a ball of radius `d` (every piece is open upward), so a place it fits leaves the
+    /// tool at least `d` off every face.
+    pub fn widened(&self, d: f64) -> Stack {
+        crate::path::widened(self, d)
+    }
+
     /// The pieces for faces of group `g`.
     pub fn group(&self, g: usize) -> &[Piece] {
         if g == 0 { &self.pieces } else { self.groups.get(g - 1).map_or(&self.pieces, Vec::as_slice) }
