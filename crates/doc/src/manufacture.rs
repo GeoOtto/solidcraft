@@ -168,11 +168,29 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
             }
         }
         Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
-        Stock::FromSetup { setup } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
-        Stock::Body { .. } | Stock::FromSetup { .. } => {}
+        Stock::FromSetup { setup, .. } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
+        Stock::FromSetup { cuts, .. } => {
+            if cuts.len() > MAX_SAW_CUTS {
+                return Err(format!("a stock may have at most {MAX_SAW_CUTS} saw cuts"));
+            }
+            for c in cuts {
+                point("stock.cuts.point", &c.point)?;
+                let n = c.normal;
+                if !(n.iter().all(|v| v.is_finite()) && n.iter().map(|v| v * v).sum::<f64>() > 1e-18) {
+                    return Err("a saw cut's `normal` must be a direction, not zero".into());
+                }
+                if c.note.chars().count() > 500 {
+                    return Err("a saw cut's `note` is longer than 500 characters".into());
+                }
+            }
+        }
+        Stock::Body { .. } => {}
     }
     Ok(())
 }
+
+/// The most saw cuts between two setups.
+pub const MAX_SAW_CUTS: usize = 20;
 
 /// The most fixtures one setup's workholding may hold.
 pub const MAX_WORKHOLDING: usize = 50;
@@ -684,6 +702,11 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     {
         return Err(format!("tool {id}: `profile_angle` must be between 0 and π radians"));
     }
+    if let Some(d) = t.tip_diameter
+        && !(d.is_finite() && d >= 0.0 && d < t.diameter)
+    {
+        return Err(format!("tool {id}: `tip_diameter` must be at least 0 and less than the tool's diameter"));
+    }
     if let Some(n) = t.neck_diameter {
         non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
     }
@@ -730,6 +753,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tools_tip_flat_must_be_at_least_0_and_less_than_its_diameter() {
+        let mut t: Tool = serde_json::from_value(serde_json::json!({
+            "id": "t1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "chamfer_mill",
+            "description": "1/2 90 chamfer", "vendor": null, "product_id": null, "diameter": 12.7,
+            "corner_radius": 0.0, "tip_angle": std::f64::consts::FRAC_PI_2, "flute_length": 6.0,
+            "shoulder_length": 6.0, "body_length": 30.0, "overall_length": 60.0, "shaft_diameter": 12.7,
+            "flutes": 4, "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+        }))
+        .unwrap();
+        assert_eq!(t.tip_diameter, None);
+        assert_eq!(check_tool(&t), Ok(()));
+        for good in [0.0, 1.0, 12.6] {
+            t.tip_diameter = Some(good);
+            assert_eq!(check_tool(&t), Ok(()), "{good}");
+        }
+        for bad in [-0.1, 12.7, 20.0, f64::NAN, f64::INFINITY] {
+            t.tip_diameter = Some(bad);
+            assert!(check_tool(&t).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_wcs_is_normalised_and_must_be_square() {
         let mut w = wcs();
         check_wcs(&mut w).unwrap();
@@ -752,6 +797,18 @@ mod tests {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
         assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+        // Saw cuts between setups: a zero or non-finite direction, a point that is not, too many,
+        // and a long note are refused; a plain cut is fine.
+        let cut = |point: [f64; 3], normal: [f64; 3]| solidcraft_cam_model::SawCut { point, normal, note: String::new() };
+        let from = |cuts| Stock::FromSetup { setup: "op10".into(), cuts };
+        assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [0.0, 0.0, -1.0])])).is_ok());
+        assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [0.0, 0.0, 0.0])])).is_err());
+        assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [f64::NAN, 0.0, 1.0])])).is_err());
+        assert!(check_stock(&from(vec![cut([f64::INFINITY, 2.0, 3.0], [1.0, 0.0, 0.0])])).is_err());
+        assert!(check_stock(&from(vec![cut([0.0; 3], [1.0, 0.0, 0.0]); MAX_SAW_CUTS + 1])).is_err());
+        let mut long = cut([0.0; 3], [1.0, 0.0, 0.0]);
+        long.note = "x".repeat(501);
+        assert!(check_stock(&from(vec![long])).is_err());
         let tube = |outer: f64, inner: f64| Stock::Tube { center: [0.0; 3], outer_radius: outer, inner_radius: inner, z_min: 0.0, z_max: 10.0 };
         assert!(check_stock(&tube(10.0, 6.0)).is_ok());
         for (outer, inner) in [(10.0, 0.0), (10.0, -1.0), (10.0, 10.0), (6.0, 10.0), (f64::NAN, 1.0), (10.0, f64::INFINITY)] {
