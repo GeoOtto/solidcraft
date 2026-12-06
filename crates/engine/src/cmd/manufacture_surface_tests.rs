@@ -188,7 +188,7 @@ fn rest_roughing_after_the_same_roughing_reads_the_conservative_stock_and_cuts_f
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
     let tool = mfg.tool(&op.tool).unwrap();
-    let options = ProcessOptions { cell: Some(0.5), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
     let runs = [SetupRun { setup, operations: vec![OperationRun { toolpath: &full, tool }] }];
     let stock = run(&runs, &[], &options, &|| false).unwrap();
     let before = stock.after(&setup_id, &first).expect("the first operation's stock");
@@ -218,6 +218,8 @@ fn rest_roughing_after_the_same_roughing_reads_the_conservative_stock_and_cuts_f
     let left = StockLeft::new(before, setup, None).unwrap();
     let (again, _) = generate_3d(&st, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
     let (a, b) = (cut_length(&full), cut_length(&again));
+    // Measured 2,347 of 8,855 mm at the automatic cell (0.1 mm); reading each band from 0.17 mm
+    // above its floor (past the conservative skin) made no difference.
     assert!(b < 0.3 * a, "rest roughing cut {b} mm after a roughing of {a} mm");
     // What it cuts is still a tool radius off the boss.
     cuts_stay_off(&again, 5.0);

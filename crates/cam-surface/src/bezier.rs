@@ -79,8 +79,36 @@ pub fn pieces(p: usize, knots: &[f64], pts: &[H]) -> Option<Vec<([f64; 2], Vec<H
     (!out.is_empty()).then_some(out)
 }
 
-/// de Casteljau: the curve with control points `c` split at `t` into its two halves.
-pub fn split(c: &[H], t: f64) -> (Vec<H>, Vec<H>) {
+/// Most control points along one direction ([`MAX_DEGREE`] + 1): the work buffers below live on
+/// the stack, so the searches that split and evaluate patches millions of times don't allocate.
+const MAX_ROW: usize = MAX_DEGREE + 1;
+
+/// de Casteljau into `left` and `right` (each `c.len()` long): the curve with control points `c`
+/// split at `t`. Rows longer than [`MAX_ROW`] (never made by [`pieces`]) take the allocating way.
+fn split_into(c: &[H], t: f64, left: &mut [H], right: &mut [H]) {
+    let n = c.len();
+    if n == 0 {
+        return;
+    }
+    if n > MAX_ROW {
+        let (a, b) = split_vec(c, t);
+        left.copy_from_slice(&a);
+        right.copy_from_slice(&b);
+        return;
+    }
+    let mut row = [[0.0; 4]; MAX_ROW];
+    row[..n].copy_from_slice(c);
+    for k in 0..n {
+        let len = n - k;
+        left[k] = row[0];
+        right[n - 1 - k] = row[len - 1];
+        for i in 0..len.saturating_sub(1) {
+            row[i] = lerp(&row[i], &row[i + 1], t);
+        }
+    }
+}
+
+fn split_vec(c: &[H], t: f64) -> (Vec<H>, Vec<H>) {
     let mut row = c.to_vec();
     let mut left = Vec::with_capacity(c.len());
     let mut right = Vec::with_capacity(c.len());
@@ -95,13 +123,35 @@ pub fn split(c: &[H], t: f64) -> (Vec<H>, Vec<H>) {
     (left, right)
 }
 
+/// de Casteljau: the curve with control points `c` split at `t` into its two halves.
+pub fn split(c: &[H], t: f64) -> (Vec<H>, Vec<H>) {
+    let mut left = vec![[0.0; 4]; c.len()];
+    let mut right = vec![[0.0; 4]; c.len()];
+    split_into(c, t, &mut left, &mut right);
+    (left, right)
+}
+
 /// The curve's homogeneous point at `t` in [0, 1].
 pub fn eval(c: &[H], t: f64) -> H {
-    let mut row = c.to_vec();
-    while row.len() > 1 {
-        row = row.windows(2).map(|w| lerp(&w[0], &w[1], t)).collect();
+    let n = c.len();
+    if n == 0 {
+        return [0.0, 0.0, 0.0, 0.0];
     }
-    row.first().copied().unwrap_or([0.0, 0.0, 0.0, 0.0])
+    if n > MAX_ROW {
+        let mut row = c.to_vec();
+        while row.len() > 1 {
+            row = row.windows(2).map(|w| lerp(&w[0], &w[1], t)).collect();
+        }
+        return row[0];
+    }
+    let mut row = [[0.0; 4]; MAX_ROW];
+    row[..n].copy_from_slice(c);
+    for len in (2..=n).rev() {
+        for i in 0..len - 1 {
+            row[i] = lerp(&row[i], &row[i + 1], t);
+        }
+    }
+    row[0]
 }
 
 /// A rational Bézier patch: `pts[i][j]`, `i` along u.
@@ -113,33 +163,57 @@ pub struct Patch {
 impl Patch {
     /// The patch split at the middle of u (`along_u`) or v, into the low and high halves.
     pub fn halve(&self, along_u: bool) -> (Patch, Patch) {
+        let rows = self.pts.len();
+        let m = self.pts.first().map_or(0, |r| r.len());
+        let mut lo: Vec<Vec<H>> = self.pts.iter().map(|r| vec![[0.0; 4]; r.len()]).collect();
+        let mut hi = lo.clone();
         if along_u {
-            let m = self.pts.first().map_or(0, |r| r.len());
-            let (mut lo, mut hi) = (vec![Vec::with_capacity(m); self.pts.len()], vec![Vec::with_capacity(m); self.pts.len()]);
-            for j in 0..m {
-                let col: Vec<H> = self.pts.iter().map(|r| r[j]).collect();
-                let (a, b) = split(&col, 0.5);
-                for i in 0..self.pts.len() {
-                    lo[i].push(a[i]);
-                    hi[i].push(b[i]);
+            if rows > MAX_ROW {
+                for j in 0..m {
+                    let col: Vec<H> = self.pts.iter().map(|r| r.get(j).copied().unwrap_or([0.0; 4])).collect();
+                    let (a, b) = split_vec(&col, 0.5);
+                    for i in 0..rows {
+                        if let (Some(l), Some(h)) = (lo[i].get_mut(j), hi[i].get_mut(j)) {
+                            *l = a[i];
+                            *h = b[i];
+                        }
+                    }
+                }
+            } else {
+                let (mut col, mut a, mut b) = ([[0.0; 4]; MAX_ROW], [[0.0; 4]; MAX_ROW], [[0.0; 4]; MAX_ROW]);
+                for j in 0..m {
+                    for (i, r) in self.pts.iter().enumerate() {
+                        col[i] = r.get(j).copied().unwrap_or([0.0; 4]);
+                    }
+                    split_into(&col[..rows], 0.5, &mut a[..rows], &mut b[..rows]);
+                    for i in 0..rows {
+                        if let (Some(l), Some(h)) = (lo[i].get_mut(j), hi[i].get_mut(j)) {
+                            *l = a[i];
+                            *h = b[i];
+                        }
+                    }
                 }
             }
-            (Patch { pts: lo }, Patch { pts: hi })
         } else {
-            let (mut lo, mut hi) = (Vec::with_capacity(self.pts.len()), Vec::with_capacity(self.pts.len()));
-            for r in &self.pts {
-                let (a, b) = split(r, 0.5);
-                lo.push(a);
-                hi.push(b);
+            for (i, r) in self.pts.iter().enumerate() {
+                split_into(r, 0.5, &mut lo[i], &mut hi[i]);
             }
-            (Patch { pts: lo }, Patch { pts: hi })
         }
+        (Patch { pts: lo }, Patch { pts: hi })
     }
 
     /// The point at (s, t) in [0, 1]², as a 3D point, if its weight is positive.
     pub fn point(&self, s: f64, t: f64) -> Option<[f64; 3]> {
-        let col: Vec<H> = self.pts.iter().map(|r| eval(r, t)).collect();
-        let h = eval(&col, s);
+        let h = if self.pts.len() <= MAX_ROW {
+            let mut col = [[0.0; 4]; MAX_ROW];
+            for (i, r) in self.pts.iter().enumerate() {
+                col[i] = eval(r, t);
+            }
+            eval(&col[..self.pts.len()], s)
+        } else {
+            let col: Vec<H> = self.pts.iter().map(|r| eval(r, t)).collect();
+            eval(&col, s)
+        };
         (h[3] > 0.0).then(|| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
     }
 
@@ -169,5 +243,27 @@ impl Patch {
             }
         }
         du * self.pts.len() as f64 >= dv * self.pts.first().map_or(1, |r| r.len()) as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stack-buffer de Casteljau gives exactly what the allocating one gave, for every row
+    /// length a piece can have and one longer.
+    #[test]
+    fn splitting_and_evaluating_on_the_stack_match_the_plain_way() {
+        for n in 1..=MAX_ROW + 1 {
+            let c: Vec<H> = (0..n).map(|i| [i as f64 * 1.5, (i * i) as f64 - 3.0, (i as f64).sin(), 1.0 + 0.1 * i as f64]).collect();
+            for t in [0.0, 0.3, 0.5, 1.0] {
+                assert_eq!(split(&c, t), split_vec(&c, t), "n {n} t {t}");
+                let mut row = c.clone();
+                while row.len() > 1 {
+                    row = row.windows(2).map(|w| lerp(&w[0], &w[1], t)).collect();
+                }
+                assert_eq!(eval(&c, t), row[0], "n {n} t {t}");
+            }
+        }
     }
 }
