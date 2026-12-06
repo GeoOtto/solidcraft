@@ -6,7 +6,6 @@
 //! Lengths are typed and shown in the design's unit; feeds in that unit per minute.
 
 use serde_json::{Value, json};
-use solidcraft_engine::doc::expr::Kind;
 
 use crate::SolveApp;
 use crate::length_input;
