@@ -1979,3 +1979,40 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
         }
     }
 }
+
+#[test]
+fn face_of_stock_carried_from_another_setup_reads_the_in_process_stock() {
+    // OP2's stock comes from OP1: the stock left is a 70 x 30 block whose top is at 2.5. The face
+    // covers that block (rows run past it in X, rows span its Y) and drill heights come from its
+    // top; with no stock given, both are refused rather than guessed.
+    use solidcraft_cam_toolpath::remaining::Remaining;
+    struct Left;
+    impl Remaining for Left {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(vec![region(rect(10.0, 5.0, 80.0, 35.0), vec![])])
+        }
+        fn top(&self) -> Option<f64> {
+            Some(2.5)
+        }
+    }
+    let mut s = setup();
+    s.stock = Stock::FromSetup { setup: "s0".into() };
+    let face = op(Strategy::Face { passes: passes(2.5, 0.0, 1.0, 8.0) });
+    assert!(matches!(generate(&K, &s, &face, &tool(), &Geometry::default()), Err(ToolpathError::Unsupported(_))));
+    let tp = generate_with(&K, &s, &face, &tool(), &Geometry::default(), Some(&Left), Stop::NEVER).unwrap();
+    let r = tool().diameter / 2.0;
+    let cuts: Vec<[f64; 3]> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 2.5 - 1e-9).map(|m| m.to).collect();
+    assert!(!cuts.is_empty());
+    let (min_x, max_x) = cuts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[0]), b.max(p[0])));
+    let (min_y, max_y) = cuts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    assert!(min_x <= 10.0 - r && max_x >= 80.0 + r, "rows {min_x}..{max_x}");
+    assert!(min_y <= 5.0 + r + 1e-9 && max_y >= 35.0 - r - 1e-9, "rows span {min_y}..{max_y}");
+    assert!(cuts.iter().all(|p| p[1] >= 5.0 - r - 1e-9 && p[1] <= 35.0 + r + 1e-9));
+    let geo = Geometry { holes: vec![Hole { at: v(20.0, 20.0), top: 0.0, depth: 5.0 }], ..Default::default() };
+    let drill = op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } });
+    assert!(matches!(generate(&K, &s, &drill, &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let tp = generate_with(&K, &s, &drill, &tool(), &geo, Some(&Left), Stop::NEVER).unwrap();
+    for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
+        assert!(m.to[2] >= 2.5 + drill::DEFAULT_CLEARANCE_ABOVE - 1e-9, "{:?}", m.to);
+    }
+}

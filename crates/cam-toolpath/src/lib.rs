@@ -53,7 +53,7 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -154,6 +154,17 @@ impl<'a> Stop<'a> {
     }
 }
 
+/// The Z of the stock's top in the toolpath's frame: from the stock's own shape, or, for stock
+/// carried from another setup (or given as a body), from the in-process stock `remaining`.
+fn stock_top_of(stock: &Stock, plane: Option<&face::WorkPlane>, remaining: Option<&dyn remaining::Remaining>) -> Result<f64, ToolpathError> {
+    match (stock, remaining) {
+        (Stock::FromSetup { .. } | Stock::Body { .. }, Some(rem)) => {
+            rem.top().ok_or(ToolpathError::Unsupported("heights from stock that holds no material"))
+        }
+        _ => face::stock_top(stock, plane),
+    }
+}
+
 /// [`generate_until`] that never stops early.
 pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
     generate_until(kernel, setup, op, tool, geometry, Stop::NEVER)
@@ -197,12 +208,20 @@ pub fn generate_with<K: Regions>(
     let mut findings = Vec::new();
     let moves = match strategy {
         Strategy::Face { passes } => {
-            let area = if geometry.regions.is_empty() {
-                face::stock_outline(&setup.stock, work_plane.as_ref())?
+            let area = if !geometry.regions.is_empty() {
+                Some(face::regions_bounds(&geometry.regions)?)
             } else {
-                face::regions_bounds(&geometry.regions)?
+                match (&setup.stock, remaining) {
+                    // Stock carried from another setup (or a body): face what it holds between the
+                    // face's bottom and the stock's top, read from the in-process stock.
+                    (Stock::FromSetup { .. } | Stock::Body { .. }, Some(rem)) => face::carried_outline(rem, passes.bottom)?,
+                    _ => Some(face::stock_outline(&setup.stock, work_plane.as_ref())?),
+                }
             };
-            face::face(area, cutter, passes, &feeds)?
+            match area {
+                Some(area) => face::face(area, cutter, passes, &feeds)?,
+                None => Vec::new(),
+            }
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         // Rest machining reads the stock the operations before left: without it, refused, never
@@ -219,12 +238,12 @@ pub fn generate_with<K: Regions>(
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
-            let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
+            let top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
         Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         Strategy::Chamfer2d { width, tip_offset, .. } => {
-            let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
+            let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let heights = chamfer::ChamferHeights {
                 top: geometry.top.unwrap_or(stock_top),
                 retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
@@ -291,7 +310,7 @@ pub fn generate_with<K: Regions>(
                 spring_pass: *spring_pass,
                 direction: *direction,
             };
-            let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
+            let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let heights =
                 thread::ThreadHeights { retract_above: drill::DEFAULT_RETRACT_ABOVE, clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE };
             let (moves, found) = thread::thread_mill(&geometry.threads, &spec, tool, &feeds, heights, stop)?;
