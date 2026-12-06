@@ -1,7 +1,13 @@
 #![forbid(unsafe_code)]
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons/app/windows/exports/solidcraft-executable.ico");
+    // The shop's build (`shop-build`) carries the shop's own mark (crates/ui-egui/src/fork_options.rs).
+    let icon_file = if std::env::var_os("CARGO_FEATURE_SHOP_BUILD").is_some() {
+        "../../assets/fork/millmold.ico"
+    } else {
+        "../../assets/icons/app/windows/exports/solidcraft-executable.ico"
+    };
+    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(icon_file);
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
