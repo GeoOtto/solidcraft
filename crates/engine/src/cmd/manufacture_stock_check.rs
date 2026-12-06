@@ -66,7 +66,7 @@ pub(crate) fn margin(cell: f64) -> f64 {
 pub(crate) fn stock_chain(m: &Manufacture, si: usize) -> Result<Vec<usize>, String> {
     let mut chain = vec![si];
     let mut k = si;
-    while let Some(Stock::FromSetup { setup }) = m.setups.get(k).map(|s| &s.stock) {
+    while let Some(Stock::FromSetup { setup, .. }) = m.setups.get(k).map(|s| &s.stock) {
         let name = m.setups.get(k).map_or("", |s| s.name.as_str());
         match m.setups.iter().position(|s| s.id == *setup) {
             Some(j) if j < k && !chain.contains(&j) => {
