@@ -112,7 +112,10 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
 #[test]
 fn a_post_made_anyway_stays_red_and_a_clean_one_has_no_hits() {
     crate::i18n::install();
-    let o = posted("s", &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "warnings": ["posted anyway: ..."], "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])]}));
+    let o = posted(
+        "s",
+        &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "warnings": ["posted anyway: ..."], "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])]}),
+    );
     assert!(!o.held);
     assert_eq!((o.tone, o.hits.len()), (Tone::Error, 1));
     let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "warnings": []}));
@@ -140,7 +143,9 @@ fn a_hit_is_framed_in_a_box_around_it() {
 #[test]
 fn hostile_hits_never_panic() {
     crate::i18n::install();
-    for hits in [json!("x"), json!([1, null, {"kind": "gouge"}, {"kind": "gouge", "at": [1, "y", 3], "design_at": [1.0], "depth": "deep", "message": 4}])] {
+    for hits in
+        [json!("x"), json!([1, null, {"kind": "gouge"}, {"kind": "gouge", "at": [1, "y", 3], "design_at": [1.0], "depth": "deep", "message": 4}])]
+    {
         let o = posted("s", &json!({"held": true, "part_hits": hits}));
         for h in &o.hits {
             let _ = hit_line(h, "in");

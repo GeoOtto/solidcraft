@@ -72,6 +72,13 @@ pub const MAX_PROGRAM_NUMBER: u32 = 99_999;
 /// The ending of a posted program's file name when the caller names none.
 pub const PROGRAM_EXT: &str = "nc";
 
+/// The ending of a program for a machine's post when the caller names none: the shop standard
+/// (ProShop issue #14) files Haas programs as `.nc` and Mazak programs as `.eia`.
+pub(crate) fn program_ext(m: &Manufacture, setup: &Setup) -> &'static str {
+    let post = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.post.as_str());
+    if post == Some("mazak-smooth") { "eia" } else { PROGRAM_EXT }
+}
+
 /// The longest program path accepted, in bytes.
 const MAX_PATH_BYTES: usize = 1024;
 
@@ -379,7 +386,7 @@ pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
 
 /// Where a post writes: the program file and the folder it is in. `path` wins; else the job's
 /// sheet folder's `OP<n>` folder, with the file named like the sheet.
-pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: Option<u32>, stem: &str) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: Option<u32>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
     if let Some(path) = path {
         let path = path.trim();
         if path.is_empty() || path.len() > MAX_PATH_BYTES || path.chars().any(char::is_control) {
@@ -399,7 +406,7 @@ pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: O
         .ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
     let op = op.ok_or_else(|| bad(cmd, "the setup has no op number: give it one (or OP<n> in its name), or give `path`"))?;
     let folder = Path::new(base).join(format!("OP{op}"));
-    let file = folder.join(format!("{stem}.{PROGRAM_EXT}"));
+    let file = folder.join(format!("{stem}.{ext}"));
     Ok((folder, file))
 }
 
@@ -458,7 +465,7 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     let draft = build_sheet(s, &setup, &toolpaths, None);
     let named = sheet::file_name(&draft);
     let stem = named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string();
-    let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem)?;
+    let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
     let mut warnings = part_notes;
     if !part_hits.is_empty() {
         if !r.anyway {
@@ -491,7 +498,7 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
     // named with its program number.
-    let ext = file.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| PROGRAM_EXT.to_string());
+    let ext = file.extension().map_or_else(|| program_ext(&s.doc.manufacture, &setup).to_string(), |e| e.to_string_lossy().into_owned());
     let file_stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| stem.clone());
     let files: Vec<PathBuf> = programs
         .iter()

@@ -489,3 +489,14 @@ fn a_gouge_holds_the_post_until_it_is_posted_anyway() {
     assert!(!posted["part_hits"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_mazak_program_is_filed_as_eia_and_a_haas_one_as_nc() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    let s_setup = |s: &Session| s.doc.manufacture.setup(&setup).unwrap().clone();
+    assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "nc", "no machine yet");
+    with_machine(&mut s, &setup);
+    assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "nc");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].post = "mazak-smooth".into();
+    assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "eia");
+}
