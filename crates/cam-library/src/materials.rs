@@ -78,8 +78,9 @@ impl Band {
     }
 }
 
-/// A band at one tool diameter; values between two points follow a straight line, and beyond
-/// the ends they stay at the end value.
+/// A band at one tool diameter; values between two points follow a straight line. Above the
+/// largest diameter they stay at its value; below the smallest they shrink in proportion to the
+/// diameter, so a tool smaller than the table never gets a bigger tool's chip.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ByDiameter {
     /// Tool diameter, mm.
@@ -91,7 +92,11 @@ pub struct ByDiameter {
 /// The band at a tool diameter from a list of points sorted by diameter; `None` for no points.
 pub fn at_diameter(points: &[ByDiameter], diameter: f64) -> Option<Band> {
     let first = points.first()?;
-    if diameter <= first.diameter {
+    if diameter < first.diameter {
+        let scale = if diameter.is_finite() && diameter > 0.0 { diameter / first.diameter } else { 0.0 };
+        return Some(Band { low: first.low * scale, high: first.high * scale });
+    }
+    if diameter == first.diameter {
         return Some(Band { low: first.low, high: first.high });
     }
     for pair in points.windows(2) {
@@ -103,6 +108,12 @@ pub fn at_diameter(points: &[ByDiameter], diameter: f64) -> Option<Band> {
         }
     }
     points.last().map(|p| Band { low: p.low, high: p.high })
+}
+
+/// True when `diameter` is below the smallest diameter the points give: the band is then scaled
+/// down from it, not read from the table.
+pub fn below_table(points: &[ByDiameter], diameter: f64) -> bool {
+    points.first().is_some_and(|first| diameter < first.diameter)
 }
 
 /// The cutting data for one work material with one tool material.

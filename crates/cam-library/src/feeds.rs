@@ -13,7 +13,7 @@
 
 use solidcraft_cam_model::{Preset, Tool, ToolKind};
 
-use crate::materials::{Band, LONG_REACH_RATIO, Material, Materials, ToolMaterial, at_diameter};
+use crate::materials::{Band, ByDiameter, LONG_REACH_RATIO, Material, Materials, ToolMaterial, at_diameter, below_table};
 
 /// The slot factor used when a material gives none.
 pub const DEFAULT_SLOT_FACTOR: f64 = 0.7;
@@ -136,6 +136,9 @@ pub enum Finding {
     LongReach { ratio: f64 },
     /// The numbers were worked out, not the shop's own preset for this material.
     NoShopPreset,
+    /// The tool is smaller than the material table's smallest diameter: its band was scaled down
+    /// in proportion from that diameter (mm).
+    BelowTable { diameter: f64, smallest: f64 },
 }
 
 /// The expected numbers for a tool in a cut.
@@ -211,7 +214,7 @@ pub fn expected(tool: &Tool, material: Option<&Material>, materials: &Materials,
     if let Some(m) = material
         && let Some(p) = preset_for(tool, m)
     {
-        return Some(from_preset(p, Source::Preset { name: p.name.clone() }, limits, steps, findings));
+        return Some(from_preset(tool, p, Source::Preset { name: p.name.clone() }, limits, steps, findings));
     }
     if let Some(m) = material
         && let Some(c) = m.cutting_for(tool.material.as_deref().and_then(ToolMaterial::from_text))
@@ -234,12 +237,13 @@ pub fn expected(tool: &Tool, material: Option<&Material>, materials: &Materials,
 
         let (rpm, feed, chip_band, plunge, ramp) = if tool.kind == ToolKind::Tap {
             let pitch = tool.thread_pitch.and_then(positive)?;
-            let rpm = cap_rpm(rpm, limits, &mut steps);
+            let rpm = cap_rpm(rpm, tap_limits(limits, pitch), &mut steps);
             let feed = rpm * pitch;
             steps.push(Step::TapFeed { rpm, pitch, feed });
             (rpm, feed, None, feed, feed)
         } else if is_drilling(tool.kind) {
             let band = at_diameter(&c.drill_feed, diameter)?;
+            note_below(&c.drill_feed, diameter, &mut findings);
             let fpr = band.middle();
             steps.push(Step::FeedPerRev { band, used: fpr });
             let rpm = cap_rpm(rpm, limits, &mut steps);
@@ -247,6 +251,7 @@ pub fn expected(tool: &Tool, material: Option<&Material>, materials: &Materials,
             (rpm, feed, Some(band), feed, feed)
         } else {
             let band = at_diameter(&c.chip_load, diameter)?;
+            note_below(&c.chip_load, diameter, &mut findings);
             let teeth = tool.flutes.max(1);
             let base = band.middle();
             steps.push(Step::ChipLoad { band, used: base });
@@ -280,7 +285,8 @@ pub fn expected(tool: &Tool, material: Option<&Material>, materials: &Materials,
             let ramp = rpm * f64::from(teeth) * base;
             (rpm, feed, Some(band), plunge, ramp)
         };
-        let feed = cap_feed(feed, limits, &mut steps);
+        // A tap's feed is never held on its own: its rpm was already held so rpm x pitch fits.
+        let feed = if tool.kind == ToolKind::Tap { feed } else { cap_feed(feed, limits, &mut steps) };
         findings.push(Finding::NoShopPreset);
         return Some(Expected {
             rpm,
@@ -295,7 +301,21 @@ pub fn expected(tool: &Tool, material: Option<&Material>, materials: &Materials,
         });
     }
     let p = tool.presets.first()?;
-    Some(from_preset(p, Source::General { name: p.name.clone() }, limits, steps, findings))
+    Some(from_preset(tool, p, Source::General { name: p.name.clone() }, limits, steps, findings))
+}
+
+fn note_below(points: &[ByDiameter], diameter: f64, findings: &mut Vec<Finding>) {
+    if below_table(points, diameter)
+        && let Some(first) = points.first()
+    {
+        findings.push(Finding::BelowTable { diameter, smallest: first.diameter });
+    }
+}
+
+/// A tap's limits: its rpm is held so that rpm x pitch stays within the feed limit too, because
+/// a tap's feed must be exactly rpm x pitch (G84).
+fn tap_limits(limits: Limits, pitch: f64) -> Limits {
+    limits.with_rpm(limits.max_feed.and_then(positive).map(|f| f / pitch))
 }
 
 fn cap_rpm(rpm: f64, limits: Limits, steps: &mut Vec<Step>) -> f64 {
@@ -319,8 +339,38 @@ fn cap_feed(feed: f64, limits: Limits, steps: &mut Vec<Step>) -> f64 {
 }
 
 /// A preset's numbers within the limits. When the rpm is held down, the feeds follow it so the
-/// chip load stays what the preset gives.
-fn from_preset(p: &Preset, source: Source, limits: Limits, mut steps: Vec<Step>, findings: Vec<Finding>) -> Expected {
+/// chip load stays what the preset gives. A tap with a pitch feeds exactly rpm x pitch, with its
+/// rpm held so that feed fits; a tap with no pitch has rpm and feed held together.
+fn from_preset(tool: &Tool, p: &Preset, source: Source, limits: Limits, mut steps: Vec<Step>, findings: Vec<Finding>) -> Expected {
+    if tool.kind == ToolKind::Tap {
+        if let Some(pitch) = tool.thread_pitch.and_then(positive) {
+            let rpm = cap_rpm(p.spindle_rpm, tap_limits(limits, pitch), &mut steps);
+            let feed = rpm * pitch;
+            steps.push(Step::TapFeed { rpm, pitch, feed });
+            return Expected { rpm, feed, plunge: feed, ramp: feed, chip_load: None, surface_speed: None, source, steps, findings };
+        }
+        let mut scale: f64 = 1.0;
+        if let Some(limit) = limits.max_rpm.and_then(positive).filter(|l| p.spindle_rpm > *l) {
+            steps.push(Step::RpmCapped { wanted: p.spindle_rpm, limit });
+            scale = scale.min(limit / p.spindle_rpm);
+        }
+        if let Some(limit) = limits.max_feed.and_then(positive).filter(|l| p.cutting_feed > *l) {
+            steps.push(Step::FeedCapped { wanted: p.cutting_feed, limit });
+            scale = scale.min(limit / p.cutting_feed);
+        }
+        let feed = p.cutting_feed * scale;
+        return Expected {
+            rpm: p.spindle_rpm * scale,
+            feed,
+            plunge: feed,
+            ramp: feed,
+            chip_load: None,
+            surface_speed: None,
+            source,
+            steps,
+            findings,
+        };
+    }
     let rpm = cap_rpm(p.spindle_rpm, limits, &mut steps);
     let scale = if p.spindle_rpm > 0.0 && rpm < p.spindle_rpm { rpm / p.spindle_rpm } else { 1.0 };
     let feed = cap_feed(p.cutting_feed * scale, limits, &mut steps);

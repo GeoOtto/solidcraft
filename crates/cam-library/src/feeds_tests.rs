@@ -236,3 +236,57 @@ fn hostile_numbers_never_panic() {
         }
     }
 }
+
+#[test]
+fn a_taps_feed_is_always_rpm_times_pitch_even_when_the_feed_limit_holds_it() {
+    let m = aluminum();
+    let mut tap = tool(ToolKind::Tap, 6.0, 3, 40.0);
+    tap.material = Some("HSS".into());
+    tap.thread_pitch = Some(1.0);
+    // Calculated: 795.8 rpm x 1 mm would be 795.8 mm/min; a 500 mm/min limit holds the rpm to 500.
+    let limits = Limits { max_rpm: None, max_feed: Some(500.0) };
+    let e = expected(&tap, Some(&m), &Materials::default(), Cut::default(), limits).unwrap();
+    close(e.rpm, 500.0);
+    close(e.feed, e.rpm * 1.0);
+    assert!(!e.steps.iter().any(|s| matches!(s, Step::FeedCapped { .. })));
+    // The shop's preset: 1000 rpm, held to 400 by a 400 mm/min limit; feed exactly 400 x 1.
+    let mut p = preset("Alu tap", Some("al-6061"));
+    p.spindle_rpm = 1000.0;
+    p.cutting_feed = 1000.0;
+    tap.presets = vec![p];
+    let e = expected(&tap, Some(&m), &Materials::default(), Cut::default(), Limits { max_rpm: Some(3000.0), max_feed: Some(400.0) }).unwrap();
+    close(e.rpm, 400.0);
+    close(e.feed, 400.0);
+    close(e.plunge, 400.0);
+    // Held by the spindle limit instead: rpm and feed still match the pitch.
+    let e = expected(&tap, Some(&m), &Materials::default(), Cut::default(), Limits { max_rpm: Some(600.0), max_feed: None }).unwrap();
+    close(e.rpm, 600.0);
+    close(e.feed, 600.0);
+    // A tap preset with no pitch on the tool: rpm and feed are held together.
+    tap.thread_pitch = None;
+    let e = expected(&tap, Some(&m), &Materials::default(), Cut::default(), Limits { max_rpm: Some(3000.0), max_feed: Some(250.0) }).unwrap();
+    close(e.rpm, 250.0);
+    close(e.feed, 250.0);
+}
+
+#[test]
+fn a_tool_smaller_than_the_table_gets_a_scaled_down_chip_and_a_finding() {
+    let m = aluminum();
+    // 0.5 mm is a sixth of the table's 3 mm: chip load 0.02-0.04 becomes 0.00333-0.00667.
+    let e = expected(&tool(ToolKind::FlatEndMill, 0.5, 2, 1.5), Some(&m), &Materials::default(), Cut::default(), Limits::default()).unwrap();
+    assert_eq!(
+        e.chip_load.map(|b| (b.low * 6.0, b.high * 6.0)).map(|(l, h)| ((l * 1e9).round(), (h * 1e9).round())),
+        Some(((0.02e9_f64).round(), (0.04e9_f64).round()))
+    );
+    let rpm = 300_000.0 / (std::f64::consts::PI * 0.5);
+    close(e.feed, rpm * 2.0 * 0.03 / 6.0);
+    assert!(e.findings.contains(&Finding::BelowTable { diameter: 0.5, smallest: 3.0 }));
+    // Drill feed per rev scales the same way: 1.5 mm is half the table's 3 mm.
+    let e = expected(&tool(ToolKind::Drill, 1.5, 2, 20.0), Some(&m), &Materials::default(), Cut::default(), Limits::default()).unwrap();
+    let rpm = 300_000.0 / (std::f64::consts::PI * 1.5);
+    close(e.feed, rpm * 0.065 / 2.0);
+    assert!(e.findings.contains(&Finding::BelowTable { diameter: 1.5, smallest: 3.0 }));
+    // At or above the smallest diameter there is no finding.
+    let e = expected(&tool(ToolKind::FlatEndMill, 3.0, 2, 9.0), Some(&m), &Materials::default(), Cut::default(), Limits::default()).unwrap();
+    assert!(!e.findings.iter().any(|f| matches!(f, Finding::BelowTable { .. })));
+}

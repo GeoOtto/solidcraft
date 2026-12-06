@@ -81,9 +81,12 @@ fn the_reach_table_scales_from_each_steps_ratio_up() {
 }
 
 #[test]
-fn bands_between_diameters_follow_a_straight_line_and_hold_at_the_ends() {
+fn bands_follow_a_straight_line_hold_above_and_shrink_below_the_table() {
     let pts = [ByDiameter { diameter: 2.0, low: 1.0, high: 2.0 }, ByDiameter { diameter: 4.0, low: 3.0, high: 6.0 }];
-    assert_eq!(at_diameter(&pts, 1.0), Some(Band { low: 1.0, high: 2.0 }));
+    assert_eq!(at_diameter(&pts, 1.0), Some(Band { low: 0.5, high: 1.0 }));
+    assert_eq!(at_diameter(&pts, 2.0), Some(Band { low: 1.0, high: 2.0 }));
+    assert_eq!(at_diameter(&pts, 0.0), Some(Band { low: 0.0, high: 0.0 }));
+    assert!(below_table(&pts, 1.0) && !below_table(&pts, 2.0) && !below_table(&[], 1.0));
     assert_eq!(at_diameter(&pts, 3.0), Some(Band { low: 2.0, high: 4.0 }));
     assert_eq!(at_diameter(&pts, 9.0), Some(Band { low: 3.0, high: 6.0 }));
     assert_eq!(at_diameter(&[], 3.0), None);
