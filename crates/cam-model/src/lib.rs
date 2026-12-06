@@ -17,6 +17,7 @@
 //!   carry the same JSON.
 #![forbid(unsafe_code)]
 
+pub mod edit;
 pub mod fixture;
 pub mod machine;
 pub mod operation;
@@ -24,6 +25,7 @@ pub mod setup;
 pub mod tool;
 pub mod toolpath;
 
+pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole,
     QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,

@@ -22,6 +22,10 @@ pub struct Operation {
     pub compensation: Compensation,
     pub kind: OperationKind,
     pub suppressed: bool,
+    /// Hand edits of the generated toolpath, applied in order after every generation
+    /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<crate::edit::ToolpathEdit>,
 }
 
 /// How the tool is oriented for the whole operation.

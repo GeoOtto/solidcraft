@@ -1137,6 +1137,7 @@ fn op(strategy: Strategy) -> Operation {
         compensation: Compensation::Computer,
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
+        edits: Vec::new(),
     }
 }
 
