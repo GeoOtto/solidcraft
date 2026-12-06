@@ -6338,6 +6338,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-surface"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcraft-cam-toolpath"
 version = "0.56.0"
 dependencies = [
