@@ -19,6 +19,7 @@ use std::collections::BinaryHeap;
 use crate::bezier::Patch;
 use crate::boxes::sweep_reach;
 use crate::part::Part3d;
+use crate::plane::Slab;
 use crate::stack::{Part, Stack};
 use crate::trim::{self, Side, TrimPiece};
 use crate::{Box3, Stop, SurfaceError};
@@ -185,6 +186,21 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
     let box_ub = |b: &Box3, g: usize| -> Option<(f64, Part)> {
         stack.group(g).iter().filter_map(|p| b.drop(p, x, y).map(|z| (z, p.part))).max_by(|a, b| a.0.total_cmp(&b.0))
     };
+    // The box's bound, or the slab's where it is lower (each a bound for each tool piece).
+    let node_ub = |b: &Box3, slab: Option<&Slab>, g: usize| -> Option<(f64, Part)> {
+        stack
+            .group(g)
+            .iter()
+            .filter_map(|p| {
+                let z = b.drop(p, x, y)?;
+                let z = match slab.and_then(|s| s.drop(p, x, y, 0.1 * tolerance)) {
+                    Some(s) => z.min(s),
+                    None => z,
+                };
+                Some((z, p.part))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    };
     // Unread faces: the tool stays above their whole box.
     let mut hard: Option<(f64, Part)> = None;
     let mut settled = true;
@@ -198,7 +214,8 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
     }
     let mut heap = BinaryHeap::new();
     for fp in &part.patches {
-        let Some((ub, _)) = box_ub(&fp.bounds, fp.group) else { continue };
+        let slab = Slab::of(&fp.patch, &fp.bounds);
+        let Some((ub, _)) = node_ub(&fp.bounds, slab.as_ref(), fp.group) else { continue };
         let all = part.trims.get(fp.face).and_then(|t| t.as_deref()).unwrap_or(&[]);
         let (near, side) = classify(part, fp.face, all, &fp.rect);
         if side == Side::Outside {
@@ -269,7 +286,8 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
                 stuck = higher(stuck, (n.ub, Part::Flutes));
                 continue;
             };
-            if let Some((ub, _)) = box_ub(&bounds, n.group)
+            let slab = Slab::of(&patch, &bounds);
+            if let Some((ub, _)) = node_ub(&bounds, slab.as_ref(), n.group)
                 && ub > best.map_or(f64::NEG_INFINITY, |b| b.0)
             {
                 heap.push(Node { ub, face: n.face, group: n.group, patch, rect, bounds, near, side, depth: n.depth + 1 });
@@ -317,6 +335,20 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
     let reach = |bx: &Box3, g: usize| -> Option<f64> {
         stack.group(g).iter().filter_map(|p| sweep_reach(bx, p, a, b, resolve * 0.25)).max_by(|x, y| x.total_cmp(y))
     };
+    // The box's reach, or the slab's where it is lower (each a bound for each tool piece).
+    let node_reach = |bx: &Box3, slab: Option<&Slab>, g: usize| -> Option<f64> {
+        stack
+            .group(g)
+            .iter()
+            .filter_map(|p| {
+                let r = sweep_reach(bx, p, a, b, resolve * 0.25)?;
+                Some(match slab.and_then(|s| s.sweep(p, a, b, resolve * 0.25)) {
+                    Some(s) => r.min(s),
+                    None => r,
+                })
+            })
+            .max_by(|x, y| x.total_cmp(y))
+    };
     for u in &part.unread {
         if reach(&u.bounds, u.group).is_some_and(|r| r > 0.0) {
             return Ok(MoveCheck::Hit);
@@ -324,7 +356,8 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
     }
     let mut heap = BinaryHeap::new();
     for fp in &part.patches {
-        let Some(r) = reach(&fp.bounds, fp.group) else { continue };
+        let slab = Slab::of(&fp.patch, &fp.bounds);
+        let Some(r) = node_reach(&fp.bounds, slab.as_ref(), fp.group) else { continue };
         if r <= 0.0 {
             continue;
         }
@@ -357,7 +390,8 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
                 continue;
             }
             let Some(bounds) = patch.bounds() else { return Ok(MoveCheck::Unsure) };
-            if let Some(r) = reach(&bounds, n.group)
+            let slab = Slab::of(&patch, &bounds);
+            if let Some(r) = node_reach(&bounds, slab.as_ref(), n.group)
                 && r > 0.0
             {
                 heap.push(Node { ub: r, face: n.face, group: n.group, patch, rect, bounds, near, side, depth: n.depth + 1 });

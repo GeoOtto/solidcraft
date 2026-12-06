@@ -120,7 +120,7 @@ pub fn sweep_reach(target: &Box3, piece: &Piece, a: [f64; 3], b: [f64; 3], resol
 }
 
 /// The interval of the move's parameter where its XY point is within `r` of the box's XY rectangle.
-fn reach_interval(target: &Box3, r: f64, a: [f64; 3], b: [f64; 3]) -> Option<(f64, f64)> {
+pub(crate) fn reach_interval(target: &Box3, r: f64, a: [f64; 3], b: [f64; 3]) -> Option<(f64, f64)> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
