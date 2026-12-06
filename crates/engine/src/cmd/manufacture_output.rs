@@ -131,12 +131,26 @@ struct PartIssues {
 
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
 /// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
-fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], cancel: &dyn Fn() -> bool) -> PartIssues {
+fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>) -> PartIssues {
     let mut warnings = Vec::new();
     if toolpaths.is_empty() {
         return PartIssues::default();
     }
-    let check = match super::manufacture_part_check::part_gouges(s, &setup.id, toolpaths, cancel) {
+    // The part check asks `cancel` once before each toolpath, in order: each ask is the next
+    // operation starting, which is said as progress (the check of one operation can be long).
+    let next = std::cell::Cell::new(0usize);
+    let asked = || {
+        let k = next.get();
+        if let Some((op, _)) = toolpaths.get(k) {
+            let m = &s.doc.manufacture;
+            let named = m.find_operation(op).and_then(|(si, oi)| m.setups.get(si).and_then(|x| x.operations.get(oi)));
+            let operation = named.map_or_else(|| op.clone(), |o| o.name.clone());
+            (w.progress)(OutputStep::Part { done: k, of: toolpaths.len(), operation });
+        }
+        next.set(k.saturating_add(1));
+        (w.cancel)()
+    };
+    let check = match super::manufacture_part_check::part_gouges(s, &setup.id, toolpaths, &asked) {
         Ok(c) => c,
         Err(e) => {
             return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], ..PartIssues::default() };
@@ -334,27 +348,29 @@ fn owned(paths: Vec<(String, Arc<Toolpath>)>) -> Vec<Toolpath> {
 
 /// The stock check of `setup` with `own` toolpaths: the setups its stock comes from are made and
 /// cut first. One that cannot be made leaves the stock unchecked (said, and a post holds).
-fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)], cancel: &dyn Fn() -> bool) -> StockCheck {
+fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)], w: &Watch<'_>) -> StockCheck {
+    (w.progress)(OutputStep::Stock);
     let mut chain = match earlier_toolpaths(s, &setup.id) {
         Ok(chain) => chain,
         Err(e) => return StockCheck { unchecked: vec![format!("the stock is not checked: {e}")], ..StockCheck::default() },
     };
     chain.push((setup.id.clone(), own.to_vec()));
-    stock_check(s, &chain, cancel)
+    stock_check(s, &chain, w.cancel)
 }
 
 fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
-    simulate_with(s, p, &|| false)
+    simulate_with(s, p, &Watch::NONE)
 }
 
 /// `cam.simulate`, asking `cancel` between pieces of work.
-fn simulate_with(s: &mut Session, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Value> {
+fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.simulate";
     let r: SimulateParams = crate::schema::read(CMD, p)?;
     let setup = the_setup(CMD, s, &r.setup)?;
+    (w.progress)(OutputStep::Toolpaths);
     let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
-    let stock = stock_issues(s, &setup, &shared, cancel);
-    let PartIssues { hits, notes, unchecked } = part_issues(s, &setup, &shared, cancel);
+    let stock = stock_issues(s, &setup, &shared, w);
+    let PartIssues { hits, notes, unchecked } = part_issues(s, &setup, &shared, w);
     let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None);
     let mut out = report(&setup, &sheet, &toolpaths, stock);
@@ -434,11 +450,11 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn post(s: &mut Session, p: &Value) -> Result<Value> {
-    post_with(s, p, &|| false)
+    post_with(s, p, &Watch::NONE)
 }
 
 /// `cam.post`, asking `cancel` between pieces of work (stopped, the checks hold the post).
-fn post_with(s: &mut Session, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Value> {
+fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.post";
     let r: PostParams = crate::schema::read(CMD, p)?;
     let mut setup = the_setup(CMD, s, &r.setup)?;
@@ -457,6 +473,7 @@ fn post_with(s: &mut Session, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Va
         Some(_) => return Err(bad(CMD, format!("`program_number` must be 1 to {MAX_PROGRAM_NUMBER}"))),
         None => return Err(bad(CMD, "give `program_number`, or an op number on the setup")),
     };
+    (w.progress)(OutputStep::Toolpaths);
     let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
     let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();
     // The sheet's own name gives the files' stem (`OP50 ACME-1234 26-1177`).
@@ -476,15 +493,21 @@ fn post_with(s: &mut Session, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Va
     };
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
-    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, cancel);
+    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w);
     // The stock check too: a rapid through material, or the shank or holder in it, holds the
     // post like a gouge (Verify Vera, 2026-12-06).
-    let stock = stock_issues(s, &setup, &shared, cancel);
+    let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
     warnings.splice(0..0, part_notes.into_iter().chain(stock.notes));
+    // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
+    // is written, even when posted anyway, since the person asked it to stop.
+    let stopped = (w.cancel)();
+    if stopped {
+        unchecked.push("stopped before the program was written".into());
+    }
     if !part_hits.is_empty() || !stock_hits.is_empty() || !unchecked.is_empty() {
-        if !r.anyway {
+        if !r.anyway || stopped {
             // Held: nothing written, the hits listed for the person to look at (and post anyway).
             let out = PostResult {
                 setup: setup.id,
@@ -642,15 +665,36 @@ impl OutputJob {
         self.command
     }
 
-    /// Runs it, on any thread; `stop` is asked between pieces of work.
-    pub fn run(mut self, stop: &std::sync::atomic::AtomicBool) -> Result<Value> {
+    /// Runs it, on any thread; `stop` is asked between pieces of work and `progress` told what
+    /// it is doing.
+    pub fn run(mut self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
         let cancel = || stop.load(std::sync::atomic::Ordering::Relaxed);
-        if self.command == "cam.post" {
-            post_with(&mut self.session, &self.params, &cancel)
-        } else {
-            simulate_with(&mut self.session, &self.params, &cancel)
-        }
+        let w = Watch { cancel: &cancel, progress };
+        if self.command == "cam.post" { post_with(&mut self.session, &self.params, &w) } else { simulate_with(&mut self.session, &self.params, &w) }
     }
+}
+
+/// What a running [`OutputJob`] is doing, for its progress line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputStep {
+    /// Making (or taking the session's) toolpaths.
+    Toolpaths,
+    /// Cutting the stock, the earlier setups' first.
+    Stock,
+    /// Checking operation `operation` (named), the `done + 1`th of `of`, against the part and
+    /// fixtures.
+    Part { done: usize, of: usize, operation: String },
+}
+
+/// How a run is asked to stop and told what is happening.
+struct Watch<'a> {
+    cancel: &'a dyn Fn() -> bool,
+    progress: &'a dyn Fn(OutputStep),
+}
+
+impl Watch<'static> {
+    /// Never stopped, told nothing: the command run in place.
+    const NONE: Self = Watch { cancel: &|| false, progress: &|_| {} };
 }
 
 #[cfg(test)]

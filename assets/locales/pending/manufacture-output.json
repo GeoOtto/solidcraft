@@ -24,8 +24,13 @@
     "manufacture.output.simulated": "Cycle time {time}.",
     "manufacture.output.simulated_issues": "Cycle time {time}; {issues} problems found.",
     "manufacture.output.simulating": "Simulating…",
+    "manufacture.output.step_part": "Checking {operation} against the part and fixtures ({number} of {count}).",
+    "manufacture.output.step_stock": "Cutting the stock.",
+    "manufacture.output.step_toolpaths": "Making the toolpaths.",
     "manufacture.output.stop": "Stop",
-    "manufacture.output.stopping": "Stopping…"
+    "manufacture.output.stopped": "Simulation stopped.",
+    "manufacture.output.stopping": "Stopping…",
+    "manufacture.output.stopping_after": "Stopping once the check of {operation} ends. Nothing is posted."
   },
   "ar": {
     "cmd.cam.job": "المهمة",
@@ -52,8 +57,13 @@
     "manufacture.output.simulated": "زمن الدورة {time}.",
     "manufacture.output.simulated_issues": "زمن الدورة {time}؛ عُثر على {issues} مشكلات.",
     "manufacture.output.simulating": "جارٍ المحاكاة…",
+    "manufacture.output.step_part": "جارٍ فحص {operation} مقابل القطعة والمثبتات ({number} من {count}).",
+    "manufacture.output.step_stock": "جارٍ قطع الخام.",
+    "manufacture.output.step_toolpaths": "جارٍ إنشاء مسارات الأداة.",
     "manufacture.output.stop": "إيقاف",
-    "manufacture.output.stopping": "جارٍ الإيقاف…"
+    "manufacture.output.stopped": "توقفت المحاكاة.",
+    "manufacture.output.stopping": "جارٍ الإيقاف…",
+    "manufacture.output.stopping_after": "سيتوقف عند انتهاء فحص {operation}. لن يُخرج أي شيء."
   },
   "de": {
     "cmd.cam.job": "Auftrag",
@@ -80,8 +90,13 @@
     "manufacture.output.simulated": "Zykluszeit {time}.",
     "manufacture.output.simulated_issues": "Zykluszeit {time}; {issues} Probleme gefunden.",
     "manufacture.output.simulating": "Simuliere…",
+    "manufacture.output.step_part": "Prüfe {operation} gegen Bauteil und Spannmittel ({number} von {count}).",
+    "manufacture.output.step_stock": "Rohteil wird zerspant.",
+    "manufacture.output.step_toolpaths": "Werkzeugwege werden erzeugt.",
     "manufacture.output.stop": "Anhalten",
-    "manufacture.output.stopping": "Halte an…"
+    "manufacture.output.stopped": "Simulation angehalten.",
+    "manufacture.output.stopping": "Halte an…",
+    "manufacture.output.stopping_after": "Hält an, sobald die Prüfung von {operation} endet. Es wird nichts ausgegeben."
   },
   "he": {
     "cmd.cam.job": "עבודה",
@@ -108,8 +123,13 @@
     "manufacture.output.simulated": "זמן מחזור {time}.",
     "manufacture.output.simulated_issues": "זמן מחזור {time}; נמצאו {issues} בעיות.",
     "manufacture.output.simulating": "מדמה…",
+    "manufacture.output.step_part": "בודק את {operation} מול החלק והמתקנים ({number} מתוך {count}).",
+    "manufacture.output.step_stock": "חותך את חומר הגלם.",
+    "manufacture.output.step_toolpaths": "יוצר מסלולי כלי.",
     "manufacture.output.stop": "עצור",
-    "manufacture.output.stopping": "עוצר…"
+    "manufacture.output.stopped": "ההדמיה נעצרה.",
+    "manufacture.output.stopping": "עוצר…",
+    "manufacture.output.stopping_after": "ייעצר כשבדיקת {operation} תסתיים. שום דבר לא ייוצא."
   },
   "ja": {
     "cmd.cam.job": "ジョブ",
@@ -136,8 +156,13 @@
     "manufacture.output.simulated": "サイクルタイム {time}。",
     "manufacture.output.simulated_issues": "サイクルタイム {time}。問題が {issues} 件見つかりました。",
     "manufacture.output.simulating": "シミュレーション中…",
+    "manufacture.output.step_part": "{operation} を部品と治具に対して確認中（{count} 件中 {number} 件目）。",
+    "manufacture.output.step_stock": "素材を切削中。",
+    "manufacture.output.step_toolpaths": "ツールパスを作成中。",
     "manufacture.output.stop": "停止",
-    "manufacture.output.stopping": "停止中…"
+    "manufacture.output.stopped": "シミュレーションを停止しました。",
+    "manufacture.output.stopping": "停止中…",
+    "manufacture.output.stopping_after": "{operation} の確認が終わり次第停止します。何も出力されません。"
   },
   "ko": {
     "cmd.cam.job": "작업",
@@ -164,8 +189,13 @@
     "manufacture.output.simulated": "사이클 타임 {time}.",
     "manufacture.output.simulated_issues": "사이클 타임 {time}; 문제 {issues}개 발견.",
     "manufacture.output.simulating": "시뮬레이션 중…",
+    "manufacture.output.step_part": "{operation}을(를) 부품과 고정구에 대해 확인하는 중 ({count}개 중 {number}번째).",
+    "manufacture.output.step_stock": "소재를 절삭하는 중.",
+    "manufacture.output.step_toolpaths": "공구 경로를 만드는 중.",
     "manufacture.output.stop": "멈춤",
-    "manufacture.output.stopping": "멈추는 중…"
+    "manufacture.output.stopped": "시뮬레이션을 멈췄습니다.",
+    "manufacture.output.stopping": "멈추는 중…",
+    "manufacture.output.stopping_after": "{operation} 확인이 끝나면 멈춥니다. 아무것도 출력되지 않습니다."
   },
   "vi": {
     "cmd.cam.job": "Công việc",
@@ -192,8 +222,13 @@
     "manufacture.output.simulated": "Thời gian chu kỳ {time}.",
     "manufacture.output.simulated_issues": "Thời gian chu kỳ {time}; tìm thấy {issues} vấn đề.",
     "manufacture.output.simulating": "Đang mô phỏng…",
+    "manufacture.output.step_part": "Đang kiểm tra {operation} với chi tiết và đồ gá ({number} trên {count}).",
+    "manufacture.output.step_stock": "Đang cắt phôi.",
+    "manufacture.output.step_toolpaths": "Đang tạo đường chạy dao.",
     "manufacture.output.stop": "Dừng",
-    "manufacture.output.stopping": "Đang dừng…"
+    "manufacture.output.stopped": "Đã dừng mô phỏng.",
+    "manufacture.output.stopping": "Đang dừng…",
+    "manufacture.output.stopping_after": "Sẽ dừng khi kiểm tra {operation} xong. Không xuất gì cả."
   },
   "zh": {
     "cmd.cam.job": "作业",
@@ -220,7 +255,12 @@
     "manufacture.output.simulated": "循环时间 {time}。",
     "manufacture.output.simulated_issues": "循环时间 {time}；发现 {issues} 个问题。",
     "manufacture.output.simulating": "正在仿真…",
+    "manufacture.output.step_part": "正在对照零件和夹具检查 {operation}（第 {number} 个，共 {count} 个）。",
+    "manufacture.output.step_stock": "正在切削毛坯。",
+    "manufacture.output.step_toolpaths": "正在生成刀具路径。",
     "manufacture.output.stop": "停止",
-    "manufacture.output.stopping": "正在停止…"
+    "manufacture.output.stopped": "仿真已停止。",
+    "manufacture.output.stopping": "正在停止…",
+    "manufacture.output.stopping_after": "{operation} 的检查结束后停止。不会输出任何程序。"
   }
 }

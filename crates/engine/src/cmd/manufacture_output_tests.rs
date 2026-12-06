@@ -688,3 +688,27 @@ fn a_saw_cut_between_setups_takes_away_the_stock_a_rapid_would_have_hit() {
     let left = check(along(8.0));
     assert!(holding(&left).iter().any(|i| i.kind == "rapid_into_stock"), "{left:?}");
 }
+
+#[test]
+fn a_stop_holds_the_post_even_posted_anyway_and_each_step_is_said() {
+    use std::cell::RefCell;
+    let (mut s, setup, _) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    let gcode = scratch("stopped");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    let steps = RefCell::new(Vec::new());
+    let progress = |step: OutputStep| steps.borrow_mut().push(step);
+    // Stopped as the part check starts its first operation.
+    let cancel = || steps.borrow().iter().any(|x| matches!(x, OutputStep::Part { .. }));
+    let w = Watch { cancel: &cancel, progress: &progress };
+    let r = post_with(&mut s, &json!({"setup": setup, "anyway": true}), &w).unwrap();
+    assert_eq!(r["held"], json!(true), "{r}");
+    assert!(r["unchecked"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("stopped before the program was written")), "{r}");
+    assert!(!gcode.join("OP20").exists(), "nothing written");
+    let steps = steps.into_inner();
+    assert_eq!(steps.first(), Some(&OutputStep::Toolpaths), "{steps:?}");
+    let op_name = s.doc.manufacture.setup(&setup).unwrap().operations[0].name.clone();
+    assert!(steps.contains(&OutputStep::Part { done: 0, of: 1, operation: op_name }), "{steps:?}");
+    assert!(steps.contains(&OutputStep::Stock), "{steps:?}");
+    let _ = std::fs::remove_dir_all(&gcode);
+}

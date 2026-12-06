@@ -12,9 +12,10 @@
 //! browser, or when no thread can start, the command runs at once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_output::OutputStep;
 
 use crate::{SolveApp, tr, ui_kit};
 
@@ -36,6 +37,8 @@ pub(crate) struct Running {
     path: Option<String>,
     stop: Arc<AtomicBool>,
     done: mpsc::Receiver<Result<Value, String>>,
+    /// What it is doing now, as the worker last said.
+    step: Arc<Mutex<Option<OutputStep>>>,
 }
 
 impl Drop for Running {
@@ -53,6 +56,37 @@ impl Running {
     /// Whether Stop was pressed.
     pub(crate) fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    /// What it is doing now (None: not said yet).
+    pub(crate) fn step(&self) -> Option<OutputStep> {
+        self.step.lock().ok().and_then(|s| s.clone())
+    }
+}
+
+/// `step` in words, for the line under a running Simulate or Post.
+pub(crate) fn step_words(step: &OutputStep) -> String {
+    match step {
+        OutputStep::Toolpaths => tr!("manufacture.output.step_toolpaths").to_string(),
+        OutputStep::Stock => tr!("manufacture.output.step_stock").to_string(),
+        OutputStep::Part { done, of, operation } => {
+            tr!("manufacture.output.step_part", operation = operation, number = &done.saturating_add(1).min(*of).to_string(), count = &of.to_string())
+                .to_string()
+        }
+    }
+}
+
+/// Stop pressed on `r`. A simulation is let go at once: its worker ends by itself and writes
+/// nothing, and the window says it stopped. A post is waited for, since only its answer says
+/// whether anything was written; until then the line says which check it waits on.
+pub(crate) fn stop_pressed(state: &mut State) {
+    let Some(r) = state.running.as_ref() else { return };
+    r.stop();
+    if r.command == "cam.post" {
+        return;
+    }
+    if let Some(r) = state.running.take() {
+        state.last = Some(Outcome { tone: Tone::Warning, ..failed(&r.setup, tr!("manufacture.output.stopped").to_string()) });
     }
 }
 
@@ -277,12 +311,19 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value, path: O
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let worker_stop = stop.clone();
+        let step = Arc::new(Mutex::new(None));
+        let worker_step = step.clone();
         let name = if command == "cam.post" { "post program" } else { "simulate setup" };
         let worker = std::thread::Builder::new().name(name.into()).spawn(move || {
-            let _ = tx.send(job.run(&worker_stop).map_err(|e| e.to_string()));
+            let said = |s: OutputStep| {
+                if let Ok(mut now) = worker_step.lock() {
+                    *now = Some(s);
+                }
+            };
+            let _ = tx.send(job.run(&worker_stop, &said).map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
-            app.manufacture_actions.running = Some(Running { setup: setup.into(), command: command.into(), path, stop, done: rx });
+            app.manufacture_actions.running = Some(Running { setup: setup.into(), command: command.into(), path, stop, done: rx, step });
             return;
         }
     }
@@ -349,6 +390,26 @@ fn post_with(app: &mut SolveApp, setup: &str, path: Option<String>, anyway: bool
     launch(app, setup, "cam.post", params, path);
 }
 
+/// The line under a running Simulate or Post, seen from `setup`'s buttons: what it does and the
+/// step it is on.
+pub(crate) fn running_words(r: &Running, setup: &str) -> String {
+    let step = r.step();
+    if r.setup != setup {
+        return tr!("manufacture.output.busy_elsewhere").to_string();
+    }
+    if r.stopping() {
+        return match step {
+            Some(OutputStep::Part { operation, .. }) => tr!("manufacture.output.stopping_after", operation = &operation).to_string(),
+            _ => tr!("manufacture.output.stopping").to_string(),
+        };
+    }
+    let doing = if r.command == "cam.post" { tr!("manufacture.output.posting") } else { tr!("manufacture.output.simulating") };
+    match step {
+        Some(s) => format!("{doing} {}", step_words(&s)),
+        None => doing.to_string(),
+    }
+}
+
 /// Draws the two buttons for `setup` and the last answer for it under them.
 pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     let setup_name = app.session.doc.manufacture.setup(setup).map(|s| s.name.clone()).unwrap_or_default();
@@ -368,19 +429,16 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     if let Some(r) = app.manufacture_actions.running.as_ref() {
         // Asked again while it runs, so the answer shows as soon as it comes.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-        let words = match (r.setup == setup, r.command == "cam.post", r.stopping()) {
-            (_, _, true) => tr!("manufacture.output.stopping"),
-            (false, _, _) => tr!("manufacture.output.busy_elsewhere"),
-            (true, true, _) => tr!("manufacture.output.posting"),
-            (true, false, _) => tr!("manufacture.output.simulating"),
-        };
+        let words = running_words(r, setup);
         let mut stop = false;
         ui.horizontal(|ui| {
-            ui_kit::status_line(ui, words, ui_kit::StatusTone::Dim);
-            stop = ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked();
+            ui_kit::status_line(ui, &words, ui_kit::StatusTone::Dim);
+            if !r.stopping() {
+                stop = ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked();
+            }
         });
-        if stop && let Some(r) = app.manufacture_actions.running.as_ref() {
-            r.stop();
+        if stop {
+            stop_pressed(&mut app.manufacture_actions);
         }
         return;
     }
