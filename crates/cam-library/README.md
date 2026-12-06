@@ -7,6 +7,10 @@ The file is SolidCraft's own format: a `ToolLibrary` from `solidcraft-cam-model`
 format tag. SolidCraft reads no other CAM product's library format. A shop's existing tools reach
 SolidCraft through the shop's own exporter writing this file (`cam-plan/INTERFACES.md`).
 
+The format is open on purpose: anything may read it (a shop's own tool page, a crib or ERP
+tool), and this README is its description. A shared library is one file per library in a shared
+folder that every seat reads; two people's saves meet in `merge`.
+
 ## API
 
 | Item | What it does |
@@ -16,6 +20,7 @@ SolidCraft through the shop's own exporter writing this file (`cam-plan/INTERFAC
 | `check(&library)`, `check_tool(index, &tool)` | Every problem: errors (the tool can't be used) and warnings (it is kept, but looks wrong) |
 | `compare(&old, &new)` | Added, removed and changed tools (with the fields that differ) and how many are unchanged, matched by `id` |
 | `replace(&old, &new, keep_removed)` | The library after a re-import, keeping the tools the new one dropped if asked |
+| `merge(&base, &mine, &theirs)` | A save merged with what someone else saved since the file was opened, tool by tool by `id`: each side's changes, additions and removals kept; a tool both changed differently is a `Conflict` (the file's version kept until `Merged::resolve` picks a side) |
 | `FAMILY` | The file family (`solidcraft-format`): its tag and versions |
 
 ## The file, for exporter authors
