@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, ProcessStock, SetupRun, StockModel};
+use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
@@ -490,7 +492,86 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // Rest roughing also depends on every operation before it in the setups it starts from.
+    for k in rest_chain(mfg, si, oi).iter().flatten() {
+        let su = mfg.setups.get(*k)?;
+        let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
+        let mut bare = su.clone();
+        bare.operations.clear();
+        serde_json::to_string(&bare).ok()?.hash(&mut h);
+        for o in ops {
+            serde_json::to_string(o).ok()?.hash(&mut h);
+            serde_json::to_string(&mfg.tool(&o.tool)).ok()?.hash(&mut h);
+        }
+    }
     Some((h.finish(), setup.id.clone()))
+}
+
+/// For a rest-roughing operation (`oi` of setup `si`), the setups whose operations make the stock
+/// it starts from, first to run first: its own, and before it each setup whose leftover stock
+/// that one starts from. `None` for any other operation.
+fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
+    let op = mfg.setups.get(si)?.operations.get(oi)?;
+    let rest = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => matches!(st, Strategy::Adaptive3d { rest: true, .. }),
+        OperationKind::MultiAxis(_) => false,
+    };
+    if !rest {
+        return None;
+    }
+    let mut chain = vec![si];
+    let mut k = si;
+    while let Some(Stock::FromSetup { setup: earlier }) = mfg.setups.get(k).map(|su| &su.stock) {
+        // Only a setup that runs earlier, each once: a loop of setups is a broken design.
+        match mfg.setups.iter().position(|su| su.id == *earlier) {
+            Some(j) if j < k && !chain.contains(&j) => {
+                chain.push(j);
+                k = j;
+            }
+            _ => break,
+        }
+    }
+    chain.reverse();
+    Some(chain)
+}
+
+/// The conservative in-process stock after the operations before `oi` of setup `si` (those of
+/// the setups in `chain` before it whole), made from their toolpaths. An error names the
+/// operation whose toolpath could not be made.
+fn stock_before(s: &Session, st: &ModelState, chain: &[usize], si: usize, oi: usize) -> std::result::Result<ProcessStock, String> {
+    let mfg = &s.doc.manufacture;
+    let mut made: Vec<(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool)>)> = Vec::new();
+    for &k in chain {
+        let Some(su) = mfg.setups.get(k) else { continue };
+        let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
+        let mut runs = Vec::new();
+        for o in ops.iter().filter(|o| !o.suppressed) {
+            let (t, _, _) = toolpath_of(s, st, &o.id)
+                .map_err(|e| format!("rest roughing starts from what the operations before it leave, and {:?} could not be made: {e}", o.name))?;
+            let tool = mfg.tool(&o.tool).ok_or_else(|| format!("the tool {:?} of operation {:?} is not in the program", o.tool, o.name))?;
+            runs.push((t, tool));
+        }
+        made.push((k, runs));
+    }
+    let mut solids = Vec::new();
+    for &k in chain {
+        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
+            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
+            let solid = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
+            solids.push((body.clone(), solid));
+        }
+    }
+    let bodies: Vec<(&str, &dyn solidcraft_cam_sim::Obstacle)> =
+        solids.iter().map(|(n, p)| (n.as_str(), p as &dyn solidcraft_cam_sim::Obstacle)).collect();
+    let setups: Vec<SetupRun<'_>> = made
+        .iter()
+        .filter_map(|(k, runs)| {
+            let setup = mfg.setups.get(*k)?;
+            Some(SetupRun { setup, operations: runs.iter().map(|(t, tool)| OperationRun { toolpath: t, tool }).collect() })
+        })
+        .collect();
+    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
+    solidcraft_cam_sim::process::run(&setups, &bodies, &options, &|| false).map_err(|e| e.to_string())
 }
 
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
@@ -559,12 +640,44 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
-    let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    let toolpath = match strategy {
-        // Engraving has its own crate: the text's font and the control's engraving cycle.
-        Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-        _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+    // Rest roughing reads what the operations before it leave: their toolpaths run through the
+    // simulation's conservative stock (never less than is there).
+    let chain = rest_chain(mfg, si, oi);
+    let before = match &chain {
+        Some(chain) => Some(stock_before(s, st, chain, si, oi)?),
+        None => None,
     };
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let left = match before.as_ref().map(|p| p.after_setup(&setup.id).ok_or("the simulation did not reach this setup")) {
+        Some(stock) => Some(super::manufacture_surface::StockLeft::new(stock?, setup, work_plane)?),
+        None => None,
+    };
+    // The 3D strategies have their own entry (`manufacture_surface`), which answers `None` for
+    // every other strategy.
+    let (toolpath, mut used) = match super::manufacture_surface::generate_3d(st, setup, op, tool, left.as_ref().map(|l| l as &dyn Remaining), None)? {
+        Some(made) => made,
+        None => {
+            let (geometry, used) = geometry(st, setup, &frame, strategy)?;
+            let toolpath = match strategy {
+                // Engraving has its own crate: the text's font and the control's engraving cycle.
+                Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+            };
+            (toolpath, used)
+        }
+    };
+    // A rest toolpath also depends on the bodies the setups before it cut and start from.
+    for k in chain.iter().flatten() {
+        if let Some(su) = mfg.setups.get(*k) {
+            used.extend(su.part_bodies.iter().cloned());
+            if let Stock::Body { body } = &su.stock {
+                used.push(body.clone());
+            }
+        }
+    }
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
