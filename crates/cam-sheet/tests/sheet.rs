@@ -82,6 +82,8 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -339,6 +341,7 @@ fn machine() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
     }
 }
