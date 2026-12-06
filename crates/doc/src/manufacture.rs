@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{Boundary3d, Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Wcs};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -232,7 +232,12 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
-        | Strategy::Adaptive3d { passes, .. } => Some(passes),
+        | Strategy::Adaptive3d { passes, .. }
+        | Strategy::Parallel3d { passes, .. }
+        | Strategy::Scallop3d { passes, .. }
+        | Strategy::Pencil3d { passes, .. }
+        | Strategy::Contour3d { passes, .. }
+        | Strategy::SteepShallow3d { passes, .. } => Some(passes),
         _ => None,
     }
 }
@@ -265,10 +270,14 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("faces", faces)?;
             check_passes(passes)
         }
-        Strategy::Adaptive2d { faces, passes, optimal_load, .. } | Strategy::Adaptive3d { faces, passes, optimal_load } => {
+        Strategy::Adaptive2d { faces, passes, optimal_load, .. } => {
             refs("faces", faces)?;
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
+        }
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary } => {
+            non_negative_length("optimal_load", *optimal_load)?;
+            check_3d(faces, passes, *tolerance, boundary)
         }
         Strategy::Chamfer2d { edges, width, tip_offset } => {
             refs("edges", edges)?;
@@ -283,21 +292,58 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("holes", holes)?;
             non_negative_length("pitch", *pitch)
         }
-        Strategy::Parallel3d { faces, stepover, angle } => {
-            refs("faces", faces)?;
-            non_negative_length("stepover", *stepover)?;
-            finite("angle", *angle)
+        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, .. } => {
+            finite("angle", *angle)?;
+            check_3d(faces, passes, *tolerance, boundary)
         }
-        Strategy::Scallop3d { faces, stepover } => {
-            refs("faces", faces)?;
-            non_negative_length("stepover", *stepover)
-        }
-        Strategy::Pencil3d { faces } => refs("faces", faces),
-        Strategy::Contour3d { faces, stepdown } => {
-            refs("faces", faces)?;
-            non_negative_length("stepdown", *stepdown)
+        Strategy::Scallop3d { faces, passes, tolerance, boundary, .. }
+        | Strategy::Pencil3d { faces, passes, tolerance, boundary }
+        | Strategy::Contour3d { faces, passes, tolerance, boundary, .. } => check_3d(faces, passes, *tolerance, boundary),
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, .. } => {
+            if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
+                return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
+            }
+            check_3d(faces, passes, *tolerance, boundary)
         }
         Strategy::Engrave(e) => check_engrave(e),
+    }
+}
+
+/// Largest 3D tolerance (mm): looser than this is not a toolpath.
+pub const MAX_TOLERANCE_3D: f64 = 5.0;
+/// Most points in a 3D boundary region, over all its loops.
+pub const MAX_BOUNDARY_POINTS: usize = 100_000;
+
+/// What every 3D strategy shares: faces (empty is every part face), passes, tolerance, boundary.
+fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Boundary3d) -> Result<(), Refusal> {
+    refs("faces", faces)?;
+    check_passes(passes)?;
+    if !(tolerance.is_finite() && tolerance > 0.0 && tolerance <= MAX_TOLERANCE_3D) {
+        return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
+    }
+    match boundary {
+        Boundary3d::Stock => Ok(()),
+        Boundary3d::Faces { faces } => {
+            if faces.is_empty() {
+                return Err("a `faces` boundary must name at least one face".into());
+            }
+            refs("boundary.faces", faces)
+        }
+        Boundary3d::Region { loops } => {
+            if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() > MAX_BOUNDARY_POINTS {
+                return Err(format!("a `region` boundary needs at least one loop and at most {MAX_BOUNDARY_POINTS} points"));
+            }
+            for lp in loops {
+                if lp.len() < 3 {
+                    return Err("each boundary loop needs at least 3 points".into());
+                }
+                for p in lp {
+                    length("boundary point", p[0])?;
+                    length("boundary point", p[1])?;
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -514,5 +560,52 @@ mod tests {
         assert!(m.is_empty());
         let back: Manufacture = serde_json::from_str("{}").unwrap();
         assert_eq!(back.model_version, solidcraft_cam_model::MODEL_VERSION);
+    }
+
+    fn passes() -> Passes {
+        Passes {
+            top: 0.0,
+            bottom: -20.0,
+            stepdown: 1.0,
+            stepover: 0.5,
+            radial_stock_to_leave: 0.2,
+            axial_stock_to_leave: 0.2,
+            clearance_height: 25.0,
+            retract_height: 5.0,
+            ramp_angle: None,
+            lead_radius: 1.0,
+            helix_diameter: None,
+        }
+    }
+
+    #[test]
+    fn a_3d_strategy_needs_a_tolerance_a_closed_boundary_and_a_slope_it_can_use() {
+        let steep = |slope: f64, tolerance: f64, boundary: Boundary3d| Strategy::SteepShallow3d {
+            faces: vec![],
+            passes: passes(),
+            slope,
+            tolerance,
+            boundary,
+            direction: solidcraft_cam_model::CutDirection::Both,
+        };
+        let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
+        assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
+        assert!(check_strategy(&steep(0.7, 0.01016, Boundary3d::Stock)).is_ok());
+        assert!(check_strategy(&steep(0.0, 0.01016, Boundary3d::Stock)).is_err(), "no slope");
+        assert!(check_strategy(&steep(std::f64::consts::FRAC_PI_2, 0.01016, Boundary3d::Stock)).is_err(), "vertical");
+        assert!(check_strategy(&steep(0.7, 0.0, Boundary3d::Stock)).is_err(), "no tolerance");
+        assert!(check_strategy(&steep(0.7, f64::NAN, Boundary3d::Stock)).is_err());
+        assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [1.0, 0.0]]] })).is_err(), "two points");
+        assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![] })).is_err(), "no loops");
+        assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]]] })).is_err());
+        assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Faces { faces: vec![] })).is_err(), "no faces");
+        let rough = Strategy::Adaptive3d {
+            faces: vec![],
+            passes: Passes { bottom: 5.0, ..passes() },
+            optimal_load: 1.0,
+            tolerance: 0.1016,
+            boundary: Boundary3d::Stock,
+        };
+        assert!(check_strategy(&rough).is_err(), "bottom above top");
     }
 }

@@ -356,6 +356,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Scallop3d { .. } => "Scallop",
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
+        S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
     }
 }
