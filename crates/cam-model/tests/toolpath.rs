@@ -37,6 +37,14 @@ fn a_finding_of_a_kind_this_build_does_not_know_is_kept() {
 }
 
 #[test]
+fn air_through_the_tool_is_saved_as_air_through_tool() {
+    assert_eq!(serde_json::to_string(&Coolant::AirThroughTool).unwrap(), r#""air_through_tool""#);
+    assert_eq!(serde_json::from_str::<Coolant>(r#""air_through_tool""#).unwrap(), Coolant::AirThroughTool);
+    // The older choices keep their names.
+    assert_eq!(serde_json::from_str::<Coolant>(r#""air""#).unwrap(), Coolant::Air);
+}
+
+#[test]
 fn a_note_finding_carries_its_sentence_and_round_trips() {
     let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::Note { text: "Drilled 3.81 mm past the floor of a blind hole".into() } };
     let json = serde_json::to_string(&f).unwrap();
