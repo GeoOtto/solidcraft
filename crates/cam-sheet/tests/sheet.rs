@@ -10,7 +10,7 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
-    build, file_name, setup_finding, from_json, motion, op_number_in, take_job_args, to_json,
+    build, file_name, from_json, motion, op_number_in, setup_finding, take_job_args, to_json,
 };
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -83,7 +83,9 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -351,7 +353,7 @@ fn machine() -> Machine {
 fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
     let ops = vec![
         op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
-        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes() }),
+        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes(), rest: false }),
         op("contour", "Profile", "t2", Strategy::Contour2d { edges: vec!["e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside }),
         op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 } }),
     ];

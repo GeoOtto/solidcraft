@@ -10,7 +10,7 @@ use solidcraft_cam_model::{
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
     Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, adaptive, chamfer, contour, depth_levels, drill,
-    engagement, face, generate, generate_until, link, pocket, slot,
+    engagement, face, generate, generate_until, generate_with, link, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -1044,9 +1044,15 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
 fn a_stop_request_ends_generation() {
     let flag = std::sync::atomic::AtomicBool::new(true);
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
-    let e =
-        generate_until(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 0.5) }), &tool(), &geo, Stop::on(&flag))
-            .unwrap_err();
+    let e = generate_until(
+        &K,
+        &setup(),
+        &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 0.5), rest: false }),
+        &tool(),
+        &geo,
+        Stop::on(&flag),
+    )
+    .unwrap_err();
     assert_eq!(e, ToolpathError::Cancelled);
 }
 
@@ -1116,7 +1122,9 @@ fn tool() -> Tool {
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -1164,7 +1172,7 @@ fn setup() -> Setup {
 fn generate_dispatches_and_names_what_is_not_built_yet() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
-    let tp = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p.clone() }), &tool(), &geo).unwrap();
+    let tp = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: false }), &tool(), &geo).unwrap();
     assert_eq!((tp.operation.as_str(), tp.tool.as_str(), tp.spindle_rpm), ("op1", "t1", 8000.0));
     assert!(tp.moves.iter().all(|m| m.axis == [0.0, 0.0, 1.0]));
     // The post's approach goes to the first move's point: every toolpath starts with a rapid.
@@ -1175,7 +1183,14 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     let tp = generate(
         &K,
         &setup(),
-        &op(Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() }),
+        &op(Strategy::Adaptive2d {
+            faces: vec![],
+            passes: p.clone(),
+            optimal_load: 1.0,
+            from_outside: false,
+            heavy_bite: Default::default(),
+            rest: false,
+        }),
         &tool(),
         &geo,
     )
@@ -1222,11 +1237,14 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     // A tapered tool is refused, naming it; a taper of exactly 0 is a straight tool.
     let mut tapered = tool();
     tapered.taper_angle = Some(1f64.to_radians());
-    let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0) }), &tapered, &geo).unwrap_err();
+    let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo)
+        .unwrap_err();
     assert_eq!(e, ToolpathError::TaperedTool { tool: "t1".into(), number: 1 });
     assert!(e.to_string().contains("tool 1 (t1)"));
     tapered.taper_angle = Some(0.0);
-    assert!(generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0) }), &tapered, &geo).is_ok());
+    assert!(
+        generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo).is_ok()
+    );
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });
     with_preset.preset = Some(3);
     assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));
@@ -1236,21 +1254,30 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
-    let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default() };
+    let outside =
+        Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
     assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
     // Not above the tool diameter (10), or above twice it (a core left uncut): refused.
     for bad in [f64::NAN, 10.0, 4.0, 20.5] {
         let mut q = p.clone();
         q.ramp_angle = Some(3f64.to_radians());
         q.helix_diameter = Some(bad);
-        let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
+        let s =
+            Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
         assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Parameter { .. })), "{bad}");
     }
     // A 16 mm hole with a 10 mm tool: the helix's centre path has radius 3.
     let mut q = p.clone();
     q.ramp_angle = Some(3f64.to_radians());
     q.helix_diameter = Some(16.0);
-    let s = Strategy::Adaptive2d { faces: vec![], passes: q.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
+    let s = Strategy::Adaptive2d {
+        faces: vec![],
+        passes: q.clone(),
+        optimal_load: 1.0,
+        from_outside: false,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let first_arc = tp.moves.iter().find_map(|m| match m.kind {
         MoveKind::Arc { center, .. } => Some(((m.to[0] - center[0]).hypot(m.to[1] - center[1]), center)),
@@ -1263,7 +1290,8 @@ fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
     plunge.ramp_angle = None;
     plunge.helix_diameter = Some(19.0);
     let pieces = &adaptive::plan(&K, &geo.regions, Cutter { radius: 5.0 }, 0.0, 1.0, None, Stop::NEVER).unwrap().pieces;
-    let s = Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
+    let s =
+        Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
     assert!(generate(&K, &setup(), &op(s), &tool(), &geo).is_ok());
     assert!((pieces[0].helix - 2.5).abs() < 1e-12);
     // A set helix that doesn't fit is refused, naming it: a 20 mm wide slot leaves the centre 10
@@ -1532,7 +1560,7 @@ fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
     let mut p = passes(0.0, -3.0, 3.0, 1.0);
     p.ramp_angle = Some(3f64.to_radians());
     let run = |heavy_bite: HeavyBite| {
-        let s = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite };
+        let s = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite, rest: false };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
     let (slow, even) = (run(HeavyBite::SlowFeed), run(HeavyBite::EvenBite));
@@ -1896,4 +1924,54 @@ fn no_stay_down_link_buries_the_tool_in_uncut_stock() {
         }
     }
     assert!(bad.is_empty(), "{} buried link(s):\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn a_rest_pocket_or_adaptive_is_refused_until_generate_is_given_the_stock() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], holes: vec![], ..Default::default() };
+    let p = passes(0.0, -5.0, 5.0, 4.0);
+    for s in [
+        Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: true },
+        Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: true },
+    ] {
+        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    }
+}
+
+#[test]
+fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
+    // The right half of a 60 x 40 pocket is left (x 30..60, full depth): with the stock given,
+    // a rest pocket or adaptive cuts only with its centre within the tool radius of it, and
+    // without rest the same operation cuts the left half too.
+    use solidcraft_cam_toolpath::remaining::Remaining;
+    struct RightHalf;
+    impl Remaining for RightHalf {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(vec![region(rect(30.0, 0.0, 60.0, 40.0), vec![])])
+        }
+        fn top(&self) -> Option<f64> {
+            Some(0.0)
+        }
+    }
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], holes: vec![], ..Default::default() };
+    let p = passes(0.0, -5.0, 5.0, 4.0);
+    let r = tool().diameter / 2.0;
+    let min_x = |moves: &[Move]| {
+        moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -1e-9).map(|m| m.to[0]).fold(f64::INFINITY, f64::min)
+    };
+    for rest in [true, false] {
+        for s in [
+            Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest },
+            Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest },
+        ] {
+            let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, Some(&RightHalf), Stop::NEVER).unwrap();
+            let x = min_x(&tp.moves);
+            assert!(x.is_finite());
+            if rest {
+                assert!(x >= 30.0 - r - 0.02, "rest cut at x {x}");
+            } else {
+                assert!(x < 30.0 - r - 1.0, "full cut reached only x {x}");
+            }
+        }
+    }
 }

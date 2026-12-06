@@ -322,7 +322,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("edges", edges)?;
             check_passes(passes)
         }
-        Strategy::Pocket2d { faces, passes } => {
+        Strategy::Pocket2d { faces, passes, .. } => {
             refs("faces", faces)?;
             check_passes(passes)
         }
@@ -684,6 +684,11 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     {
         return Err(format!("tool {id}: `profile_angle` must be between 0 and π radians"));
     }
+    if let Some(d) = t.tip_diameter
+        && !(d.is_finite() && d >= 0.0 && d < t.diameter)
+    {
+        return Err(format!("tool {id}: `tip_diameter` must be at least 0 and less than the tool's diameter"));
+    }
     if let Some(n) = t.neck_diameter {
         non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
     }
@@ -727,6 +732,28 @@ mod tests {
 
     fn wcs() -> Wcs {
         Wcs { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], z_axis: [0.0, 0.0, 3.0], offset: solidcraft_cam_model::WorkOffset::G54 }
+    }
+
+    #[test]
+    fn a_tools_tip_flat_must_be_at_least_0_and_less_than_its_diameter() {
+        let mut t: Tool = serde_json::from_value(serde_json::json!({
+            "id": "t1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "chamfer_mill",
+            "description": "1/2 90 chamfer", "vendor": null, "product_id": null, "diameter": 12.7,
+            "corner_radius": 0.0, "tip_angle": std::f64::consts::FRAC_PI_2, "flute_length": 6.0,
+            "shoulder_length": 6.0, "body_length": 30.0, "overall_length": 60.0, "shaft_diameter": 12.7,
+            "flutes": 4, "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+        }))
+        .unwrap();
+        assert_eq!(t.tip_diameter, None);
+        assert_eq!(check_tool(&t), Ok(()));
+        for good in [0.0, 1.0, 12.6] {
+            t.tip_diameter = Some(good);
+            assert_eq!(check_tool(&t), Ok(()), "{good}");
+        }
+        for bad in [-0.1, 12.7, 20.0, f64::NAN, f64::INFINITY] {
+            t.tip_diameter = Some(bad);
+            assert!(check_tool(&t).is_err(), "{bad}");
+        }
     }
 
     #[test]

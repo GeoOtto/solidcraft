@@ -161,13 +161,30 @@ pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &To
 
 /// Generates the toolpath of `op` (which must be one of `setup`'s operations or use its frame)
 /// with `tool`, on `geometry`. `kernel` is any kernel's planar-region operations.
-/// Stops with [`ToolpathError::Cancelled`] once `stop` is set.
+/// Stops with [`ToolpathError::Cancelled`] once `stop` is set. Not given the stock left by the
+/// operations before, so a rest operation is refused ([`generate_with`]).
 pub fn generate_until<K: Regions>(
     kernel: &K,
     setup: &Setup,
     op: &Operation,
     tool: &Tool,
     geometry: &Geometry,
+    stop: Stop,
+) -> Result<Toolpath, ToolpathError> {
+    generate_with(kernel, setup, op, tool, geometry, None, stop)
+}
+
+/// [`generate_until`] given `remaining`, the stock the operations before `op` left (from the
+/// conservative in-process stock only: [`remaining`]), which a 2D pocket or adaptive with
+/// `rest` on clears only where it holds material ([`rest`]). Every other strategy ignores it.
+/// A rest operation with no `remaining` is refused, never cut as a whole pocket.
+pub fn generate_with<K: Regions>(
+    kernel: &K,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    geometry: &Geometry,
+    remaining: Option<&dyn remaining::Remaining>,
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
     let (strategy, work_plane) = match &op.kind {
@@ -188,6 +205,17 @@ pub fn generate_until<K: Regions>(
             face::face(area, cutter, passes, &feeds)?
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
+        // Rest machining reads the stock the operations before left: without it, refused, never
+        // cut as a whole pocket (cam-plan "Plan - 2.5D rest machining").
+        Strategy::Pocket2d { rest: true, .. } | Strategy::Adaptive2d { rest: true, .. } if remaining.is_none() => {
+            return Err(ToolpathError::Unsupported("rest machining (needs the stock the operations before left)"));
+        }
+        Strategy::Pocket2d { passes, rest: true, .. } => {
+            let rem = remaining.ok_or(ToolpathError::Unsupported("rest machining (needs the stock the operations before left)"))?;
+            let (moves, found) = rest::pocket_rest(kernel, &geometry.regions, cutter, passes, &feeds, rem, stop)?;
+            findings = found;
+            moves
+        }
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
@@ -206,7 +234,7 @@ pub fn generate_until<K: Regions>(
             findings = found;
             moves
         }
-        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, .. } => {
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, .. } => {
             // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
             if *from_outside {
                 return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
@@ -225,7 +253,10 @@ pub fn generate_until<K: Regions>(
                 HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };
-            let (moves, found) = adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?;
+            let (moves, found) = match (*rest, remaining) {
+                (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
+                _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
+            };
             findings = found;
             moves
         }
