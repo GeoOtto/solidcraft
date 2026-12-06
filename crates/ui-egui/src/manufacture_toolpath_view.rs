@@ -53,16 +53,10 @@ pub(crate) fn shown(ctx: &egui::Context) -> bool {
     !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
 }
 
-/// Toolpaths coloured by feed (off by default). Kept for the whole app rather than in egui's
-/// data, because the viewport's legend is asked for without the egui context.
-static FEED_COLOURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub(crate) fn set_feed_colours(on: bool) {
-    FEED_COLOURS.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub(crate) fn feed_colours() -> bool {
-    FEED_COLOURS.load(std::sync::atomic::Ordering::Relaxed)
+/// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
+/// box, on that design's window (off when the window is closed or on another design).
+pub(crate) fn feed_colours(app: &SolveApp) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| w.feed_colours && w.is_on(&app.session.document_id))
 }
 
 /// The slowest and fastest feed of the moves at feed in `toolpaths` (mm/min), if any.
@@ -93,7 +87,7 @@ fn feed_colour(t: &Tokens, k: f32) -> Color32 {
 /// The feed key for the viewport's legend corner while toolpaths are shown coloured by feed:
 /// the slowest, middle and fastest feed of the shown toolpaths, in the design's unit per minute.
 pub(crate) fn feed_legend(app: &SolveApp) -> Option<crate::viewport::AnalysisLegend> {
-    if !feed_colours() {
+    if !feed_colours(app) {
         return None;
     }
     let toolpaths = shown_toolpaths(&app.session);
@@ -178,7 +172,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let t = Tokens::get();
     let picked = picked(painter.ctx());
     let mut budget = MAX_POINTS_PER_FRAME;
-    let by_feed = if feed_colours() { feed_range(&toolpaths) } else { None };
+    let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
     for tp in rest.into_iter().chain(on_top) {
@@ -250,6 +244,38 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
+}
+
+/// The command that makes toolpaths, for a Generate button or ribbon action: give it
+/// `{"operation": id}` for one operation or `{"setup": id}` for every operation of a setup, and
+/// pass its answer to [`note_generate`] so failures show on the operations' rows.
+pub(crate) const GENERATE_COMMAND: &str = "cam.operation.generate";
+
+/// Whether [`operation_badge`] has anything to draw for `operation` (so a tree can leave the
+/// line out rather than draw an empty one).
+pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) -> bool {
+    failure(ctx, operation).is_some() || findings_count(app, operation) > 0
+}
+
+/// An operation's toolpath status for its row in a tree, drawn in `ui` as one line: why the last
+/// Generate could not make it, else how many warnings its toolpath has, else nothing. True when
+/// the line was clicked (pick the operation then: its warnings are listed under the tree).
+pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
+    if let Some(error) = failure(ui.ctx(), operation) {
+        let r =
+            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = &error), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
+        return r.interact(egui::Sense::click()).clicked();
+    }
+    let found = findings_count(app, operation);
+    if found == 0 {
+        return false;
+    }
+    let r = crate::ui_kit::text(
+        ui,
+        &tr!("ui.cam.findings_count", count = &found.to_string()),
+        crate::ui_kit::Text::Report(&format!("cam_findings_{operation}"), true),
+    );
+    r.interact(egui::Sense::click()).clicked()
 }
 
 /// The picked operation's findings, one line each, under the tree. Nothing when it has none.

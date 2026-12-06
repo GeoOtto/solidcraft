@@ -87,6 +87,21 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     assert!(painted(&h).is_empty());
     h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
     assert!(!painted(&h).is_empty());
+    // Coloured by feed only while the window's tick box is on: cuts leave the accent colour for
+    // the feed scale, rapids keep theirs, and the legend corner gets the key.
+    assert!(feed_legend(&h.app).is_none());
+    crate::manufacture_window::open(&mut h.app);
+    assert!(feed_legend(&h.app).is_none(), "off until ticked");
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.feed_colours = true;
+    }
+    let colours = painted(&h);
+    assert!(colours.contains(&t.warning) && !colours.contains(&t.accent), "{colours:?}");
+    assert!(colours.iter().any(|c| *c != t.warning), "cuts drawn in the feed scale: {colours:?}");
+    let (_, _, rows) = feed_legend(&h.app).expect("a key while coloured by feed");
+    assert_eq!(rows.len(), 3);
+    h.app.manufacture = None;
+    assert!(feed_legend(&h.app).is_none(), "the window closed, plain colours again");
 }
 
 #[test]
