@@ -26,9 +26,28 @@ pub struct JobContext {
     /// The part's G-Code folder, when the caller chose one; `cam.post` writes each op into its
     /// `OP<n>` folder inside it ([`op_folder`]).
     pub sheet_folder: Option<String>,
+    /// The machine (ProShop resource or work center, such as `VF-2SS`) the Work Order plans for
+    /// an op, from `--machine OP50=VF-2SS`, or for every op from `--machine VF-2SS`. `cam.post`
+    /// warns when a setup's machine is not the planned one ([`JobContext::planned_machine`]).
+    #[serde(default)]
+    pub machines: Vec<PlannedMachine>,
+}
+
+/// One planned machine: for one op, or for every op when `op` is `None`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedMachine {
+    pub op: Option<u32>,
+    pub resource: String,
 }
 
 impl JobContext {
+    /// The machine the Work Order plans for `op`: the entry naming that op, else the one for
+    /// every op; `None` when nothing was given for it.
+    pub fn planned_machine(&self, op: Option<u32>) -> Option<&str> {
+        let exact = op.and_then(|n| self.machines.iter().find(|m| m.op == Some(n)));
+        exact.or_else(|| self.machines.iter().find(|m| m.op.is_none())).map(|m| m.resource.as_str())
+    }
+
     /// True when nothing was given.
     pub fn is_empty(&self) -> bool {
         *self == JobContext::default()
@@ -49,6 +68,9 @@ impl JobContext {
         if let Some(op) = self.op_number {
             parts.push(format!("OP{op}"));
         }
+        if let Some(m) = self.planned_machine(self.op_number) {
+            parts.push(m.to_string());
+        }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
@@ -60,11 +82,15 @@ pub fn op_folder(sheet_folder: &str, op_number: u32) -> std::path::PathBuf {
 }
 
 /// The job options this module reads, each followed by its value.
-pub const JOB_OPTIONS: [&str; 5] = ["--work-order", "--part", "--rev", "--op", "--sheet-folder"];
+pub const JOB_OPTIONS: [&str; 6] = ["--work-order", "--part", "--rev", "--op", "--sheet-folder", "--machine"];
+
+/// The most `--machine` options one command line may carry.
+pub const MAX_MACHINES: usize = 200;
 
 /// Takes the job options out of a command line and returns them with every other argument, in
 /// order, for the caller's own parsing. `--name value` and `--name=value` are both accepted.
-/// A job option given twice, with no value, or with a bad value is an error naming it.
+/// A job option given twice (`--machine` excepted, once per op), with no value, or with a bad
+/// value is an error naming it.
 pub fn take_job_args<I: IntoIterator<Item = String>>(args: I) -> Result<(JobContext, Vec<String>), String> {
     let mut job = JobContext::default();
     let mut rest = Vec::new();
@@ -93,18 +119,39 @@ fn set(job: &mut JobContext, name: &str, value: &str) -> Result<(), String> {
         "--work-order" => put(&mut job.work_order, id(name, value)?).ok_or_else(twice),
         "--part" => put(&mut job.part_number, id(name, value)?).ok_or_else(twice),
         "--rev" => put(&mut job.revision, id(name, value)?).ok_or_else(twice),
-        "--op" => {
-            let digits = value.trim();
-            let digits = match digits.get(..2) {
-                Some(head) if head.eq_ignore_ascii_case("op") => digits.get(2..).unwrap_or_default(),
-                _ => digits,
+        "--op" => put(&mut job.op_number, op_number(name, value)?).ok_or_else(twice),
+        "--machine" => {
+            // `OP50=VF-2SS` (or `50=VF-2SS`) for one op; a plain name for every op.
+            let (op, resource) = match value.split_once('=') {
+                Some((op, resource)) => (Some(op_number(name, op)?), resource),
+                None => (None, value),
             };
-            let n: u32 = digits.trim().parse().map_err(|_| format!("{name} must be a whole op number, such as 50 (got {value:?})"))?;
-            put(&mut job.op_number, n).ok_or_else(twice)
+            let resource = id(name, resource)?;
+            if job.machines.iter().any(|m| m.op == op) {
+                return Err(match op {
+                    Some(n) => format!("{name} was given twice for OP{n}"),
+                    None => twice(),
+                });
+            }
+            if job.machines.len() >= MAX_MACHINES {
+                return Err(format!("{name} was given more than {MAX_MACHINES} times"));
+            }
+            job.machines.push(PlannedMachine { op, resource });
+            Ok(())
         }
         "--sheet-folder" => put(&mut job.sheet_folder, folder(name, value)?).ok_or_else(twice),
         _ => Err(format!("{name} is not a job option")),
     }
+}
+
+/// An op number: digits, with or without `OP` in front (any case).
+fn op_number(name: &str, value: &str) -> Result<u32, String> {
+    let digits = value.trim();
+    let digits = match digits.get(..2) {
+        Some(head) if head.eq_ignore_ascii_case("op") => digits.get(2..).unwrap_or_default(),
+        _ => digits,
+    };
+    digits.trim().parse().map_err(|_| format!("{name} must have a whole op number, such as 50 (got {value:?})"))
 }
 
 /// Stores `v` in an empty slot; `None` when the slot was already filled.

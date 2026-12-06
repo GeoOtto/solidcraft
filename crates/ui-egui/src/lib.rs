@@ -58,6 +58,7 @@ mod control_joint_pose;
 mod control_params;
 pub mod control_switch;
 pub mod crash_ui;
+mod crosshair_cursor;
 pub mod deferred;
 pub mod delete;
 pub mod design_properties;
