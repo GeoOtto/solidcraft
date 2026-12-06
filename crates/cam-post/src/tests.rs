@@ -101,6 +101,7 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         thread_pitch: None,
         thread_teeth: None,
         profile_angle: None,
+        tip_diameter: None,
         manual_tool_change: false,
         neck_diameter: None,
         taper_angle: None,

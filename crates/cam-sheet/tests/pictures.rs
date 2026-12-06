@@ -217,6 +217,7 @@ fn tool(kind: ToolKind, diameter: f64) -> Tool {
         thread_pitch: None,
         thread_teeth: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
