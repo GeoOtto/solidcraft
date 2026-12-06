@@ -1,6 +1,6 @@
-//! How the 3D strategies' settings are written and read.
+//! How operations are written and read, and how ones saved before a field existed read.
 
-use solidcraft_cam_model::{Boundary3d, CutDirection, Strategy};
+use solidcraft_cam_model::{Boundary3d, CutDirection, Strategy, ThreadDirection, ThreadHand};
 
 const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
     "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
@@ -51,4 +51,52 @@ fn surface_groups_read_with_their_role_and_default_to_none() {
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     let plain: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pencil3d","faces":[],{PASSES}}}"#)).unwrap();
     assert!(matches!(plain, Strategy::Pencil3d { ref surfaces, .. } if surfaces.is_empty()));
+}
+
+#[test]
+fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
+    let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
+    let s: Strategy = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        s,
+        Strategy::ThreadMill {
+            holes: vec!["h1".into()],
+            internal: true,
+            pitch: 1.5,
+            thread: None,
+            hand: ThreadHand::Right,
+            starts: 1,
+            major_diameter: None,
+            thread_depth: None,
+            top: None,
+            bottom: None,
+            teeth_per_step: None,
+            radial_passes: 1,
+            spring_pass: false,
+            direction: ThreadDirection::Climb,
+        }
+    );
+}
+
+#[test]
+fn thread_mill_fields_round_trip() {
+    let s = Strategy::ThreadMill {
+        holes: vec!["h1".into()],
+        internal: false,
+        pitch: 1.0,
+        thread: Some("M16xPh3P1.5-LH".into()),
+        hand: ThreadHand::Left,
+        starts: 2,
+        major_diameter: Some(16.0),
+        thread_depth: Some(0.92),
+        top: Some(0.0),
+        bottom: Some(-20.0),
+        teeth_per_step: Some(3),
+        radial_passes: 2,
+        spring_pass: true,
+        direction: ThreadDirection::Conventional,
+    };
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(json.contains(r#""hand":"left""#) && json.contains(r#""direction":"conventional""#), "{json}");
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
 }
