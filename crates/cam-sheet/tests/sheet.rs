@@ -6,11 +6,11 @@ use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, Move, MoveKind, Operation, OperationKind, Passes,
-    Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
-    build, file_name, from_json, motion, op_number_in, take_job_args, to_json,
+    build, file_name, setup_finding, from_json, motion, op_number_in, take_job_args, to_json,
 };
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -320,6 +320,7 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: Vec::new(),
+        findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: ops,
     }
@@ -507,6 +508,48 @@ fn suppressed_operations_and_unknown_machines() {
     assert_eq!(s.cycle_time, None);
     assert!(sheet.warnings.iter().any(|w| w.contains("not in the document")));
     assert_eq!(file_name(&sheet), "OP60.sheet.json");
+}
+
+/// A setup's stored findings reach the sheet in shop words, in the sheet's units, and a sheet
+/// with none writes no `findings` key for the setup.
+#[test]
+fn setup_findings_reach_the_sheet() {
+    let (mut setups, tools, paths, machines) = sample();
+    let job = JobContext::default();
+    let extras = BTreeMap::new();
+    let pictures = BTreeMap::new();
+    let sheet_of = |setups: &[Setup]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Inches,
+            job: &job,
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras: &extras,
+            tool_pictures: &pictures,
+        })
+    };
+    let plain = sheet_of(&setups);
+    assert!(plain.setups[0].findings.is_empty());
+    let json = to_json(&plain).unwrap();
+    assert!(!json.contains("fixture_missing"), "{json}");
+    setups[0].findings = vec![SetupFinding::FixtureMissing { fixture: "kurt-6".into() }, SetupFinding::Other];
+    let sheet = sheet_of(&setups);
+    let f = &sheet.setups[0].findings;
+    assert_eq!(f.len(), 2);
+    assert_eq!(f[0].kind, "fixture_missing");
+    assert_eq!(f[0].at, None);
+    assert!(f[0].text.contains("kurt-6") && f[0].text.contains("not in the fixture library"), "{}", f[0].text);
+    assert_eq!(f[1].kind, "other", "an unknown kind is shown, never dropped");
+    assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
+    let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 2.54, min: 5.08 }, DisplayUnits::Inches);
+    assert!(grip.text.contains("0.1000\"") && grip.text.contains("0.2000\""), "{}", grip.text);
 }
 
 /// A cylinder's box is worked out (its coordinates are WCS); a body stock takes the caller's box;
