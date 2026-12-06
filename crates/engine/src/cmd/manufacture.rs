@@ -192,43 +192,6 @@ fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) -> Result<(
     Ok((min, max))
 }
 
-/// `size` rounded up to a whole number of `step` (unchanged without one). A size already a whole
-/// number of steps, within a micron, stays as it is.
-fn round_up(size: f64, step: Option<f64>) -> f64 {
-    match step {
-        Some(step) if step > 0.0 => (((size - 1e-3) / step).ceil() * step).max(step),
-        _ => size,
-    }
-}
-
-/// A box, cylinder or tube sized on the part bounds by `rule`: centred on them in X and Y, the
-/// top `top` above theirs, and any rounding added evenly on the sides and below. `inner` is a
-/// tube's inner radius (a cylinder without one), `tenon` a dovetail blank's tenon.
-fn sized_stock(rule: &model::StockRule, (min, max): ([f64; 3], [f64; 3]), inner: Option<f64>, tenon: Option<model::Tenon>) -> Stock {
-    use model::StockRule as R;
-    let (cx, cy) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0);
-    match *rule {
-        R::RelativeBox { side, top, bottom, round_to } => {
-            let w = round_up(max[0] - min[0] + 2.0 * side, round_to);
-            let d = round_up(max[1] - min[1] + 2.0 * side, round_to);
-            let z_max = max[2] + top;
-            let h = round_up(z_max - (min[2] - bottom), round_to);
-            Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_max - h], max: [cx + w / 2.0, cy + d / 2.0, z_max], tenon }
-        }
-        R::RelativeCylinder { side, top, bottom, round_to } => {
-            let reach = (max[0] - min[0]).hypot(max[1] - min[1]) / 2.0;
-            let radius = round_up(2.0 * (reach + side), round_to) / 2.0;
-            let z_max = max[2] + top;
-            let z_min = z_max - round_up(z_max - (min[2] - bottom), round_to);
-            let center = [cx, cy, 0.0];
-            match inner {
-                Some(inner_radius) => Stock::Tube { center, outer_radius: radius, inner_radius, z_min, z_max },
-                None => Stock::Cylinder { center, radius, z_min, z_max },
-            }
-        }
-    }
-}
-
 /// The stock `around` asks for, with the rule the setup keeps.
 fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
     let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
@@ -244,7 +207,7 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
         (_, Some(_)) => return Err(bad(cmd, "`stock_around.inner_diameter` is only for a tube")),
         (_, None) => None,
     };
-    let stock = sized_stock(&rule, part_bounds(cmd, s, wcs, bodies)?, inner, tenon);
+    let stock = rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok((stock, rule))
 }
@@ -479,7 +442,7 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
         Stock::Box { tenon, .. } => (None, tenon),
         _ => (None, None),
     };
-    let stock = sized_stock(&rule, part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon);
+    let stock = rule.stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     if stock == setup.stock {
         return Err(bad(CMD, "the stock already fits the part"));
