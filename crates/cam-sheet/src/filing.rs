@@ -305,11 +305,14 @@ pub struct FilingPlan {
     pub archive_folder: String,
     pub make_archive: bool,
     pub steps: Vec<FileStep>,
+    /// A name asked for twice (ignoring case) is planned once; each repeat is named here.
+    pub warnings: Vec<String>,
 }
 
 /// The plan for writing `files` into op `op`'s folder, given what that folder, the G-Code folder
 /// and the archive folder hold now (file names only). Names are matched ignoring case, as
-/// Windows does; two replaces in one minute get ` (2)` in the archive.
+/// Windows does; two replaces in one minute get ` (2)` in the archive. A name given twice is
+/// planned once, with a warning, so two writes never race for one file.
 pub fn filing_plan(
     op: &str,
     files: &[String],
@@ -324,7 +327,14 @@ pub fn filing_plan(
     let mut archive_taken: Vec<String> = archive_listing.to_vec();
     let mut op_taken: Vec<String> = op_listing.to_vec();
     let mut steps = Vec::new();
+    let mut warnings = Vec::new();
+    let mut asked: Vec<&String> = Vec::new();
     for file in files {
+        if asked.iter().any(|a| a.eq_ignore_ascii_case(file)) {
+            warnings.push(format!("{file} was given twice, so it is filed once"));
+            continue;
+        }
+        asked.push(file);
         let existing = op_listing.iter().find(|n| n.eq_ignore_ascii_case(file));
         match existing {
             None => steps.push(FileStep::New { file: file.clone() }),
@@ -337,7 +347,7 @@ pub fn filing_plan(
             }
         }
     }
-    FilingPlan { archive_folder, make_archive, steps }
+    FilingPlan { archive_folder, make_archive, steps, warnings }
 }
 
 /// The program's file and its setup sheet's, side by side in the op folder, from the program's

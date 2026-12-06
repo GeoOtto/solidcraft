@@ -158,6 +158,16 @@ fn two_replaces_in_one_minute() {
     );
 }
 
+/// One file asked for twice (ignoring case) is written once, never twice to one name (Vera, #118).
+#[test]
+fn a_name_given_twice_is_filed_once() {
+    let plan = filing_plan("50", &s(&["x_OP50-1A.nc", "X_OP50-1A.NC", "x_OP50-1A.sheet.json"]), &[], &s(&["Archive G-code"]), &[], WHEN);
+    assert_eq!(plan.steps, vec![FileStep::New { file: "x_OP50-1A.nc".into() }, FileStep::New { file: "x_OP50-1A.sheet.json".into() }]);
+    assert_eq!(plan.warnings, vec!["X_OP50-1A.NC was given twice, so it is filed once".to_string()]);
+    let plan = filing_plan("50", &s(&["x_OP50-1A.nc", "x_OP50-1A.nc"]), &s(&["x_OP50-1A.nc"]), &s(&["Archive G-code"]), &[], WHEN);
+    assert_eq!(plan.steps.len(), 1, "one replace, one archived copy");
+}
+
 #[test]
 fn hostile_names_never_panic() {
     for t in ["", "OP", "_OP", "OP-", "x_OP50-", "x_OP50-99999999999A", "ÖP50", "x_OP5\u{0}0", &"OP1".repeat(500), "x_OP50-1Ä", "x_OP50.-1A"] {
