@@ -18,7 +18,7 @@ pub struct WorkPlaneValue {
 /// (`plane`). Give exactly one of `face` and `plane`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
-pub struct WorkPlaneParams {
+pub struct CamWorkPlaneParams {
     /// The setup whose WCS the plane is in.
     pub setup: String,
     /// A flat face (`<body>::<name>`, or a bare name on the setup's part bodies): the tool axis

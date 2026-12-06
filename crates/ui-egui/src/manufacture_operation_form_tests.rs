@@ -152,7 +152,6 @@ fn a_new_pocket_is_made_from_the_form_and_reads_back_the_same() {
     assert!(form.command(&app.session.doc).is_err());
 
     let st = app.session.world_state().unwrap();
-    let flat: Vec<Sel> = faces(&app).into_iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Plane { .. }))).map(|(p, _)| p).collect();
     form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
     form.bottom = "12 mm".into();
     form.name = "Pocket the top".into();
@@ -216,16 +215,22 @@ fn every_strategy_makes_an_operation_the_program_takes() {
     let st = app.session.world_state().unwrap();
     let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
     let edge = level_edges(&app, &setup).remove(0);
-    let at = wcs(&app, &st, &setup);
+    // What each kind of geometry picks, worked out before the loop runs commands on the app.
+    let (edges, floors, holes) = {
+        let at = wcs(&app, &st, &setup);
+        let pick = |sel: &[Sel], g| refs_from_selection(&at, sel, g).refs;
+        (pick(std::slice::from_ref(&edge), Geometry::Edges), pick(&all, Geometry::Floors), pick(&all, Geometry::Holes))
+    };
     for choice in StrategyChoice::ALL {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         form.bottom = "15 mm".into();
         form.text = "OP 20".into();
         form.geometry = match choice.geometry() {
             Geometry::None => Vec::new(),
-            Geometry::Edges => refs_from_selection(&at, std::slice::from_ref(&edge), Geometry::Edges).refs,
+            Geometry::Edges => edges.clone(),
             Geometry::Surface => Vec::new(),
-            g => refs_from_selection(&at, &all, g).refs,
+            Geometry::Floors => floors.clone(),
+            Geometry::Holes => holes.clone(),
         };
         for cycle in 0..5 {
             form.cycle = cycle;

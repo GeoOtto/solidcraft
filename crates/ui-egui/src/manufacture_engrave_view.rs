@@ -38,7 +38,9 @@ fn form(app: &SolveApp) -> Option<&OperationForm> {
 
 fn form_mut(app: &mut SolveApp) -> Option<&mut OperationForm> {
     match app.manufacture.as_mut()?.form.as_mut()? {
-        Form::Operation(f) if f.kept_kind.is_none() && f.strategy == StrategyChoice::Engrave && (f.orientation == 0 || f.work_plane.is_some()) => Some(f),
+        Form::Operation(f) if f.kept_kind.is_none() && f.strategy == StrategyChoice::Engrave && (f.orientation == 0 || f.work_plane.is_some()) => {
+            Some(f)
+        }
         _ => None,
     }
 }
@@ -153,8 +155,10 @@ fn show_engraving(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter
     }
 
     let corners = text_box(&e.content, e.start, e.height, e.angle);
-    let screen: Vec<Pos2> =
-        corners.iter().filter_map(|c| plane_to_design(&app.session, &setup, plane.as_ref(), [c[0], c[1], e.top]).and_then(|d| proj.to_screen(d))).collect();
+    let screen: Vec<Pos2> = corners
+        .iter()
+        .filter_map(|c| plane_to_design(&app.session, &setup, plane.as_ref(), [c[0], c[1], e.top]).and_then(|d| proj.to_screen(d)))
+        .collect();
     if screen.len() != corners.len() {
         return;
     }

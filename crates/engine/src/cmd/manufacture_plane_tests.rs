@@ -26,8 +26,16 @@ fn refused(s: &mut Session, id: &str, params: Value) -> String {
 fn plate() -> (Session, String) {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
-    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 10, "base": [45, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
-    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 8, "base": [60, 20, 10], "axis": [-1, 0, 0], "operation": "cut", "targets": ["Part"]}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 3, "height": 10, "base": [45, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 3, "height": 8, "base": [60, 20, 10], "axis": [-1, 0, 0], "operation": "cut", "targets": ["Part"]}),
+    );
     let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
     (s, setup)
 }
@@ -70,7 +78,7 @@ fn close(a: [f64; 3], b: [f64; 3]) -> bool {
 
 fn add_machine(s: &mut Session, setup: &str, m: solidcraft_doc::manufacture::model::Machine) {
     let id = m.id.clone();
-    s.doc.manufacture.machines.push(m);
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(m);
     run(s, "cam.setup.update", json!({"setup": setup, "machine": id}));
 }
 

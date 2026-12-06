@@ -21,7 +21,7 @@ use crate::schema::manufacture_plane::*;
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
-const WORK_PLANE: TypedContract<WorkPlaneParams> = TypedContract::new();
+const WORK_PLANE: TypedContract<CamWorkPlaneParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.work_plane", "Work Plane", crate::checked!("cam.work_plane", work_plane))
     .contract(&WORK_PLANE)
@@ -187,9 +187,9 @@ fn deg(r: f64) -> String {
     format!("{:.3}", r.to_degrees()).trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// Whether `machine` can put the tool along `z` (WCS): the rotary positions, or why not.
-/// The WCS is taken square to the table at the all-zero pose (the usual probed G54).
-fn reach(machine: &Machine, z: [f64; 3]) -> std::result::Result<(Vec<RotaryPosition>, Option<String>), String> {
+/// Whether `machine` can turn the part to `plane` (WCS): the rotary positions, or why not. The
+/// WCS is taken square to the table at the all-zero pose (the usual probed G54).
+fn reach(machine: &Machine, (origin, x, z): Plane) -> std::result::Result<(Vec<RotaryPosition>, Option<String>), String> {
     if machine.table_axes.is_empty() && machine.head_axes.iter().all(|a| a.kind == solidcraft_doc::manufacture::model::AxisKind::Linear) {
         if dot(z, [0.0, 0.0, 1.0]) > 1.0 - LEVEL {
             return Ok((Vec::new(), None));
@@ -205,16 +205,18 @@ fn reach(machine: &Machine, z: [f64; 3]) -> std::result::Result<(Vec<RotaryPosit
     };
     let addresses = kin.addresses();
     let rotaries = &addresses[addresses.len().saturating_sub(2)..];
-    match kin.solve(z, None) {
-        Ok(angles) => Ok((
-            rotaries.iter().zip(&angles).map(|(a, r)| RotaryPosition { address: a.to_string(), degrees: (r.to_degrees() * 1000.0).round() / 1000.0 }).collect(),
+    match kin.tilted_plane(origin, x, z, None) {
+        Ok(tilted) => Ok((
+            rotaries
+                .iter()
+                .zip(&tilted.angles)
+                .map(|(a, r)| RotaryPosition { address: a.to_string(), degrees: (r.to_degrees() * 1000.0).round() / 1000.0 })
+                .collect(),
             None,
         )),
         Err(KinematicsError::OutOfLimits { solutions, .. }) => {
-            let tried: Vec<String> = solutions
-                .iter()
-                .map(|s| rotaries.iter().zip(s).map(|(a, r)| format!("{a}{}", deg(*r))).collect::<Vec<_>>().join(" "))
-                .collect();
+            let tried: Vec<String> =
+                solutions.iter().map(|s| rotaries.iter().zip(s).map(|(a, r)| format!("{a}{}", deg(*r))).collect::<Vec<_>>().join(" ")).collect();
             Err(format!("{} can't reach this tool axis: it needs {}, outside the rotary limits", machine.name, tried.join(" or ")))
         }
         Err(KinematicsError::Unreachable { .. }) => Err(format!("{} can't turn the part to this tool axis", machine.name)),
@@ -224,7 +226,7 @@ fn reach(machine: &Machine, z: [f64; 3]) -> std::result::Result<(Vec<RotaryPosit
 
 fn work_plane(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.work_plane";
-    let r: WorkPlaneParams = crate::schema::read(CMD, p)?;
+    let r: CamWorkPlaneParams = crate::schema::read(CMD, p)?;
     let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?.clone();
     let (origin, x_axis, z_axis) = match (&r.face, &r.plane) {
         (Some(face), None) => {
@@ -244,7 +246,7 @@ fn work_plane(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let machine = setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| &m.id == id));
     let (rotary, note) = match machine {
-        Some(m) => reach(m, z_axis).map_err(|e| bad(CMD, e))?,
+        Some(m) => reach(m, (origin, x_axis, z_axis)).map_err(|e| bad(CMD, e))?,
         None if z_axis[2] < -LEVEL => {
             return Err(bad(
                 CMD,

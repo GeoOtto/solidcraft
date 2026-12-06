@@ -978,11 +978,7 @@ pub(crate) fn plane_info(answer: &Value) -> String {
     let turns: Vec<String> = answer
         .get("rotary")
         .and_then(Value::as_array)
-        .map(|r| {
-            r.iter()
-                .filter_map(|p| Some(format!("{}{}", p.get("address")?.as_str()?, trim_number(p.get("degrees")?.as_f64()?))))
-                .collect()
-        })
+        .map(|r| r.iter().filter_map(|p| Some(format!("{}{}", p.get("address")?.as_str()?, trim_number(p.get("degrees")?.as_f64()?)))).collect())
         .unwrap_or_default();
     match answer.get("note").and_then(Value::as_str) {
         Some(note) => note.to_string(),
