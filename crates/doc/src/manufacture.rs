@@ -415,7 +415,25 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
         Strategy::Face { passes } => check_passes(passes),
-        Strategy::Contour2d { edges, passes, .. } | Strategy::Slot { edges, passes } => {
+        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, .. } => {
+            refs("edges", edges)?;
+            check_passes(passes)?;
+            if !(1..=MAX_CONTOUR_PASSES).contains(stepovers) {
+                return Err(format!("`stepovers` must be 1 to {MAX_CONTOUR_PASSES}"));
+            }
+            if *finish_passes > MAX_CONTOUR_PASSES {
+                return Err(format!("`finish_passes` must be 0 to {MAX_CONTOUR_PASSES}"));
+            }
+            if *stepovers > 1 && passes.stepover <= 0.0 {
+                return Err("`stepover` must be above 0 for more than one roughing pass".into());
+            }
+            non_negative_length("finish_stepover", *finish_stepover)?;
+            if *finish_passes > 1 && *finish_stepover <= 0.0 {
+                return Err("`finish_stepover` must be above 0 for more than one finishing pass".into());
+            }
+            Ok(())
+        }
+        Strategy::Slot { edges, passes } => {
             refs("edges", edges)?;
             check_passes(passes)
         }
@@ -566,6 +584,10 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
         }
     }
 }
+
+/// Most roughing (or finishing) passes a 2D contour takes.
+pub const MAX_CONTOUR_PASSES: u32 = 50;
+
 /// Longest thread name (`1/2-13 UNC-2B`), characters.
 pub const MAX_THREAD_NAME_CHARS: usize = 64;
 /// Most starts a thread mill operation takes.

@@ -66,10 +66,21 @@ pub enum Strategy {
     Face {
         passes: Passes,
     },
+    /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
+    /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
+    /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
+    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
+    /// on the edge at every depth, as before.
     Contour2d {
         edges: Vec<String>,
         passes: Passes,
         side: Side,
+        #[serde(default = "one")]
+        stepovers: u32,
+        #[serde(default)]
+        finish_passes: u32,
+        #[serde(default)]
+        finish_stepover: f64,
     },
     Pocket2d {
         faces: Vec<String>,
