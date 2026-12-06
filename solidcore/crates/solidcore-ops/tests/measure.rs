@@ -1973,3 +1973,43 @@ fn face_internal_points_lie_inside_each_face_and_honour_cancel() {
     }
     assert_eq!(plate_faces.len(), 7);
 }
+
+/// Many points measured together against a cylinder's faces give what each measured alone
+/// gives: from inside (radius 10, height 30) a point at radius 4 is 6 from the side, one at
+/// height 2 on the axis is 2 from the bottom; outside, a point at radius 13 is 3 away.
+#[test]
+fn closest_to_points_measures_each_point_as_closest_to_point() {
+    all_fixes();
+    let b = make_cylinder([0.0, 0.0, 0.0], 10.0, 30.0).unwrap();
+    let (_, order) = b.to_record().unwrap();
+    let faces: Vec<usize> = (0..b.counts().unwrap()[0]).collect();
+    let points = [
+        [4.0, 0.0, 15.0],
+        [0.0, 0.0, 2.0],
+        [13.0, 0.0, 15.0],
+        [0.0, -7.0, 29.0],
+    ];
+    let together = b.closest_to_points(&order, &faces, &[], &points).unwrap();
+    assert_eq!(together.len(), points.len());
+    for (p, c) in points.iter().zip(&together) {
+        let alone = b
+            .closest_to_point(&order, &faces, &[], *p)
+            .unwrap()
+            .unwrap();
+        let c = c.as_ref().unwrap();
+        assert!(
+            (c.distance - alone.distance).abs() <= 1e-12,
+            "{p:?}: {c:?} {alone:?}"
+        );
+    }
+    let d: Vec<f64> = together
+        .iter()
+        .map(|c| c.as_ref().unwrap().distance)
+        .collect();
+    for (got, want) in d.iter().zip([6.0, 2.0, 3.0, 1.0]) {
+        assert!((got - want).abs() <= 1e-9, "{d:?}");
+    }
+    assert!(b
+        .closest_to_points(&order, &faces, &[], &[[f64::NAN, 0.0, 0.0]])
+        .is_err());
+}
