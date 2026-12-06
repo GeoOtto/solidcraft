@@ -481,6 +481,35 @@ fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
 }
 
+/// The shop finishes with negative stock to leave. The flat bottom of the tool, at mid-depth beside
+/// the wall it finishes, must shrink with the side: a pass 4.5 from the wall with −0.5 to leave is
+/// exactly on size (no hit), and one 4.4 away is 0.1 in.
+#[test]
+fn negative_stock_to_leave_shrinks_the_flat_bottom_with_the_side() {
+    let leave = PartCheckOptions { radial_stock_to_leave: -0.5, ..PartCheckOptions::default() };
+    let r = check_part(&wall_pass(-4.5), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&wall_pass(-4.4), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.1 - leave.resolution..=0.1).contains(&depth), "{depth}");
+}
+
+/// Built to trip a grown tool with an open corner: with 0.5 to leave both ways, the flat bottom
+/// moves down 0.5 and out to 5.5, the side out to 5.5 from the tip up. A thin ledge at y 0.3..5,
+/// z 9.55..9.9 (the tip at z 10, its edge at y 0) sits only in the band that closes that corner, so
+/// only that band finds it: its point at y 0.5, z 9.725 is 0.2 past the ledge's face and 0.175
+/// inside its top and bottom.
+#[test]
+fn the_corner_of_a_grown_flat_end_mill_is_closed() {
+    let ledge = Prism::new(&Region2 { outer: rect(-20.0, 0.3, 80.0, 5.0), holes: vec![] }, 9.55, 9.9).unwrap();
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&ledge), None, &PartCheckOptions::default()).unwrap();
+    assert!(r.first_gouge().is_none(), "{:?}", r.events);
+    let leave = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, ..PartCheckOptions::default() };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&ledge), None, &leave).unwrap();
+    let depth = r.first_gouge().map(|e| e.depth).unwrap_or(0.0);
+    assert!((0.175 - leave.resolution..=0.175 + 1e-9).contains(&depth), "{depth} {:?}", r.events);
+}
+
 #[test]
 fn a_rapid_through_the_part_and_a_tool_in_a_fixture_collide() {
     // Rapid across the block at Z10.
@@ -1099,6 +1128,44 @@ fn a_section_holds_all_the_models_material_and_little_else() {
     assert!(v.top().unwrap() >= 20.0 && v.top().unwrap() <= 20.0 + 0.5 + 1e-9);
     assert!(matches!(v.section_at(10.0, 1e-4), Err(SimError::TooMuchWork(_))));
     assert!(v.section_at(10.0, f64::NAN).is_err());
+}
+
+#[test]
+fn a_band_section_holds_the_material_at_every_height_in_it() {
+    // The block with a slot cut down to 15 (its middle at x 50, y 20): from 12 to 17.5 the slot's
+    // middle has material under it (12..15); from 16 to 19 it is air.
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let turned = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
+    for frame in [Rigid3::IDENTITY, turned] {
+        let v = stock.view(&frame);
+        let up = frame.inverse();
+        for (lo, hi, slot_full) in [(12.0, 17.5, true), (16.0, 19.0, false)] {
+            // The band in the view (flipped frames turn it over).
+            let (a, b) = (up.point(Vec3::new(0.0, 0.0, lo)).z, up.point(Vec3::new(0.0, 0.0, hi)).z);
+            let sec = v.section_between(a.min(b), a.max(b), 0.5).unwrap();
+            for k in 0..=11 {
+                let zs = lo + (hi - lo) * k as f64 / 11.0;
+                for i in 0..=100 {
+                    for j in 0..=40 {
+                        let p = Vec3::new(i as f64, j as f64, zs);
+                        if stock.dexels.contains(p) {
+                            let q = up.point(p);
+                            assert!(in_regions(&sec, q.x, q.y), "material at {p:?} outside the band {lo}..{hi}");
+                        }
+                    }
+                }
+            }
+            let gap = up.point(Vec3::new(50.0, 20.0, lo));
+            assert_eq!(in_regions(&sec, gap.x, gap.y), slot_full, "slot middle in the band {lo}..{hi}");
+        }
+        // One height is the band from it to itself.
+        assert_eq!(v.section_between(5.0, 5.0, 0.5).unwrap(), v.section_at(5.0, 0.5).unwrap());
+        assert!(v.section_between(6.0, 5.0, 0.5).is_err());
+        assert!(v.section_between(f64::NAN, 5.0, 0.5).is_err());
+    }
 }
 
 #[test]

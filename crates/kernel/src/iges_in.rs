@@ -106,6 +106,13 @@ struct De {
     lines: usize,
     form: i64,
     label: String,
+    /// The level (layer) number; 0: none, negative: a pointer to a list of levels.
+    level: i64,
+    /// The status number's blank status (01: not displayed), subordinate switch (00: an entity
+    /// of its own) and entity use flag (00: geometry).
+    blank: i64,
+    subordinate: i64,
+    usage: i64,
 }
 
 /// The parsed file: directory entries (by DE sequence number) and their parameter tokens.
@@ -299,6 +306,10 @@ fn parse(bytes: &[u8], decode: &dyn Fn(&[u8]) -> String) -> R<Iges> {
             lines: number(b, 3).clamp(0, 1_000_000) as usize,
             form: number(b, 4),
             label: decode(b[56..64].trim_ascii()),
+            level: number(a, 4),
+            blank: number(a, 8).div_euclid(1_000_000).rem_euclid(100),
+            subordinate: number(a, 8).div_euclid(10_000).rem_euclid(100),
+            usage: number(a, 8).div_euclid(100).rem_euclid(100),
         };
         des.insert(2 * k + 1, de);
     }
@@ -754,6 +765,46 @@ impl<'a> Tr<'a> {
                     self.o.add(format!("ELLIPSE('',#{ax},{},{})", r(ra * k), r(rb * k)))
                 };
                 Ok(vec![Seg::along(cid, |t| at(t0 + (t1 - t0) * t))])
+            }
+            106 => {
+                // Copious data as a path of straight pieces: form 11 (x, y pairs at one z) and
+                // form 12 (x, y, z triples). The other forms are point sets and line fonts.
+                let u = self.f.unit;
+                let n = usize::try_from(self.i(seq, 2)?).ok().filter(|n| *n <= MAX_LIST).ok_or_else(|| format!("entity {seq}: bad point count"))?;
+                let mut points: Vec<V3> = Vec::new();
+                for k in 0..n {
+                    let p = match de.form {
+                        11 => [self.n(seq, 4 + 2 * k)? * u, self.n(seq, 5 + 2 * k)? * u, self.n(seq, 3)? * u],
+                        12 => self.pt(seq, 3 + 3 * k)?,
+                        f => return Err(format!("entity {seq}: copious data form {f} is not a curve")),
+                    };
+                    let p = x.point(p);
+                    if !p.iter().all(|c| c.is_finite()) {
+                        return Err(format!("entity {seq}: a point is not finite"));
+                    }
+                    if points.last().is_none_or(|q| norm(sub(p, *q)) > 0.0) {
+                        points.push(p);
+                    }
+                }
+                if points.len() < 2 {
+                    return Ok(Vec::new());
+                }
+                let mut list = String::new();
+                for p in &points {
+                    let id = self.o.point(*p);
+                    let _ = write!(list, "{}#{id}", if list.is_empty() { "" } else { "," });
+                }
+                let c = self.o.add(format!("POLYLINE('',({list}))"));
+                let last = points.len() - 1;
+                let at = |t: f64| {
+                    let s = (t * last as f64).clamp(0.0, last as f64);
+                    let i = (s.floor() as usize).min(last - 1);
+                    match (points.get(i), points.get(i + 1)) {
+                        (Some(a), Some(b)) => add(*a, mul(sub(*b, *a), s - i as f64)),
+                        _ => [0.0; 3],
+                    }
+                };
+                Ok(vec![Seg::along(c, at)])
             }
             130 => Err(format!("entity {seq}: offset curves are not read")),
             t => Err(format!("curve type {t} is not read")),
