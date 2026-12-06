@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath};
+use solidcraft_doc::manufacture::model::{
+    MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath,
+};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -95,7 +97,9 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Contour2d { passes, .. }
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }
-            | Strategy::Slot { passes, .. } => Some((passes, &[])),
+            | Strategy::Slot { passes, .. }
+            | Strategy::Bore { passes, .. }
+            | Strategy::Trace { passes, .. } => Some((passes, &[])),
             Strategy::Adaptive3d { passes, surfaces, .. }
             | Strategy::Parallel3d { passes, surfaces, .. }
             | Strategy::Scallop3d { passes, surfaces, .. }
