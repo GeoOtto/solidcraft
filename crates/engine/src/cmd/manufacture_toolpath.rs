@@ -86,7 +86,12 @@ pub(crate) enum RefKind {
 }
 
 /// The body and the face or edge index a reference names. Bare names are looked up on `bodies`.
-pub(crate) fn locate<'a>(st: &'a ModelState, bodies: &[String], reference: &str, kind: RefKind) -> std::result::Result<(&'a ModelBody, usize), String> {
+pub(crate) fn locate<'a>(
+    st: &'a ModelState,
+    bodies: &[String],
+    reference: &str,
+    kind: RefKind,
+) -> std::result::Result<(&'a ModelBody, usize), String> {
     let (body, name) = parse_geometry_ref(reference);
     if name.is_empty() {
         return Err(format!("`{reference}` names no face or edge"));
@@ -514,7 +519,16 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
         if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e) {
             continue;
         }
-        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis, findings: e.findings.clone() }));
+        out.push((
+            at,
+            ShownToolpath {
+                operation: e.operation.clone(),
+                setup: e.setup.clone(),
+                paths: e.paths.clone(),
+                axis: e.axis,
+                findings: e.findings.clone(),
+            },
+        ));
     }
     out.sort_by_key(|(i, _)| *i);
     out.into_iter().map(|(_, t)| t).collect()
@@ -742,7 +756,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
 fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     match stock {
         Stock::Box { min, max, .. } => (Some(min[2].max(max[2])), Some(min[2].min(max[2]))),
-        Stock::Cylinder { z_min, z_max, .. } => (Some(z_min.max(*z_max)), Some(z_min.min(*z_max))),
+        Stock::Cylinder { z_min, z_max, .. } | Stock::Tube { z_min, z_max, .. } => (Some(z_min.max(*z_max)), Some(z_min.min(*z_max))),
         Stock::Body { .. } | Stock::FromSetup { .. } => (None, None),
     }
 }

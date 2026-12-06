@@ -6270,12 +6270,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-edit"
+version = "0.56.0"
+dependencies = [
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-cam-sim",
+]
+
+[[package]]
 name = "solidcraft-cam-engrave"
 version = "0.56.0"
 dependencies = [
  "serde_json",
  "solidcraft-cam-model",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-fixture"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-format",
+ "solidcraft-math",
 ]
 
 [[package]]
@@ -6303,6 +6323,16 @@ version = "0.56.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "solidcraft-cam-part"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-cam-sim",
+ "solidcraft-kernel",
+ "solidcraft-math",
 ]
 
 [[package]]
@@ -6335,6 +6365,13 @@ dependencies = [
  "solidcraft-cam-model",
  "solidcraft-math",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-smooth"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
 ]
 
 [[package]]
@@ -6803,6 +6840,10 @@ dependencies = [
  "unicode-normalization",
  "zip",
 ]
+
+[[package]]
+name = "solidcraft-iso-fits"
+version = "0.56.0"
 
 [[package]]
 name = "solidcraft-kernel"
