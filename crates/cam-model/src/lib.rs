@@ -33,7 +33,7 @@ pub use fixture::{
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes,
-    Side, Strategy, SurfaceGroup, SurfaceRole,
+    Side, Strategy, SurfaceGroup, SurfaceRole, TraceChamfer,
 };
 pub use setup::{Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
