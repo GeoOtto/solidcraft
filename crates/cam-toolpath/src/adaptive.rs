@@ -188,13 +188,26 @@ pub fn plan_with<K: Regions>(
         None => HELIX_RADII.iter().map(|f| f * r).collect(),
     };
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
+    plan_centres(kernel, l0, r, ae, &radii, style, stop)
+}
+
+/// The plan of the tool-centre region `l0` (its pieces each entered and cleared on their own).
+fn plan_centres<K: Regions>(
+    kernel: &K,
+    l0: Vec<Region2>,
+    r: f64,
+    ae: f64,
+    radii: &[f64],
+    style: FrontStyle,
+    stop: Stop,
+) -> Result<Plan, ToolpathError> {
     if l0.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
     let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new() };
     let mut first_refusal = None;
     for piece in l0 {
-        match piece_plan(kernel, piece, r, ae, &radii, style, stop) {
+        match piece_plan(kernel, piece, r, ae, radii, style, stop) {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
                 plan.no_entry.push(NoEntry { at: Vec2::new(x, y), helix_diameter });
@@ -920,6 +933,25 @@ pub fn adaptive_with<K: Regions>(
         _ => None,
     };
     let plan = plan_with(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, stop)?;
+    let levels = depth_levels(passes)?;
+    cut_plan(kernel, &plan, regions, cutter, passes, &levels, ae, feeds, stop)
+}
+
+/// The moves that cut `plan` at each of `levels` (from `passes.top` down), and its findings at
+/// the lowest, with the engagement measured against `material`.
+#[allow(clippy::too_many_arguments)]
+fn cut_plan<K: Regions>(
+    kernel: &K,
+    plan: &Plan,
+    material: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    levels: &[f64],
+    ae: f64,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let regions = material;
     let pieces = &plan.pieces;
     let measured =
         pieces.iter().map(|p| measure(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop)).collect::<Result<Vec<_>, _>>()?;
@@ -927,7 +959,6 @@ pub fn adaptive_with<K: Regions>(
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
     let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
-    let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
@@ -988,12 +1019,124 @@ pub fn adaptive_with<K: Regions>(
     }
     let moves = path.finish(passes.clearance_height);
     let bottom = levels.last().copied().unwrap_or(passes.bottom);
-    let found = findings_of(kernel, regions, &plan, &measured, cutter.radius, ae, bottom, stop)?;
+    let found = findings_of(kernel, regions, plan, &measured, cutter.radius, ae, bottom, stop)?;
     Ok((moves, found))
 }
 
 /// From the loop's start at `z_from`, down to `z` (ramping round the loop at the ramp angle, or a
 /// plunge without one), then the whole loop at `z`.
+/// What [`clear_level`] clears: the floor (offset inside by the tool radius plus
+/// `Entry::radial_stock`), or the tool-centre region itself, used as it is.
+#[derive(Clone, Copy, Debug)]
+pub enum Area<'a> {
+    Floor(&'a [Region2]),
+    ToolCentre(&'a [Region2]),
+}
+
+/// How [`clear_level`] reaches its level: the tool comes down from `from` (on a helix at
+/// `ramp_angle`, of `helix_diameter` when set, else a plunge), and links at `retract_height`
+/// under `clearance_height`, as [`Passes`] says for the 2D strategies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Entry {
+    pub from: f64,
+    pub ramp_angle: Option<f64>,
+    pub helix_diameter: Option<f64>,
+    pub retract_height: f64,
+    pub clearance_height: f64,
+    /// Stock left on the walls, mm (read with [`Area::Floor`] only).
+    pub radial_stock: f64,
+}
+
+/// One level of 2D adaptive clearing for the 3D strategies (3D adaptive roughing slices the part
+/// and clears each slice with this): the fronts, helix entries, slowed spans and finish ring of
+/// [`adaptive_with`], at the single height `z`, coming down from `entry.from`.
+///
+/// `material`, when given, is the material at `z` the engagement is measured against (and so
+/// the feed slowed by). It must be a superset of the real material (in-process stock errs
+/// high): more material only measures more engagement and slows more, never less. Without it,
+/// the floor is the material ([`Area::Floor`]), or the tool-centre region grown by the tool
+/// radius ([`Area::ToolCentre`]). The path itself does not depend on `material`: every point of
+/// the area is cleared, as nothing may stay down or rapid on the stock model's word yet.
+#[allow(clippy::too_many_arguments)]
+pub fn clear_level<K: Regions>(
+    kernel: &K,
+    area: Area<'_>,
+    material: Option<&[Region2]>,
+    cutter: Cutter,
+    z: f64,
+    ae: f64,
+    feeds: &Feeds,
+    entry: &Entry,
+    style: FrontStyle,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let r = cutter.radius;
+    if !(r.is_finite() && r > 0.0) {
+        return Err(ToolpathError::Parameter { name: "tool radius", value: r });
+    }
+    if !(ae.is_finite() && ae > 0.0 && ae <= r) {
+        return Err(ToolpathError::Parameter { name: "radial width of cut", value: ae });
+    }
+    if !(z.is_finite() && entry.from.is_finite() && entry.from >= z) {
+        return Err(ToolpathError::Parameter { name: "level height (at most the height it comes down from)", value: z });
+    }
+    let passes = Passes {
+        top: entry.from,
+        bottom: z,
+        stepdown: (entry.from - z).max(TOL),
+        stepover: ae,
+        radial_stock_to_leave: entry.radial_stock,
+        axial_stock_to_leave: 0.0,
+        clearance_height: entry.clearance_height,
+        retract_height: entry.retract_height,
+        ramp_angle: entry.ramp_angle,
+        lead_radius: 0.0,
+        helix_diameter: entry.helix_diameter,
+    };
+    check_passes(&passes)?;
+    if let Some(d) = entry.helix_diameter
+        && entry.ramp_angle.is_some()
+        && !(d.is_finite() && d > 2.0 * r)
+    {
+        return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
+    }
+    let helix = match (entry.ramp_angle, entry.helix_diameter) {
+        (Some(_), Some(d)) => Some((d - 2.0 * r) / 2.0),
+        _ => None,
+    };
+    let (plan, floor) = match area {
+        Area::Floor(f) => (plan_with(kernel, f, cutter, entry.radial_stock, ae, helix, style, stop)?, f.to_vec()),
+        Area::ToolCentre(t) => {
+            check_regions(t)?;
+            if t.is_empty() {
+                return Err(ToolpathError::NoGeometry);
+            }
+            if let Some(h) = helix
+                && !(h.is_finite() && h > 0.0 && h <= r)
+            {
+                return Err(ToolpathError::Parameter {
+                    name: "helix diameter (the hole cut: above the tool diameter, at most twice it)",
+                    value: 2.0 * (h + r),
+                });
+            }
+            let radii: Vec<f64> = match helix {
+                Some(h) => vec![h],
+                None => HELIX_RADII.iter().map(|f| f * r).collect(),
+            };
+            let plan = plan_centres(kernel, t.to_vec(), r, ae, &radii, style, stop)?;
+            (plan, grow(kernel, t, r, stop)?)
+        }
+    };
+    let material = match material {
+        Some(m) => {
+            check_regions(m)?;
+            m.to_vec()
+        }
+        None => floor,
+    };
+    cut_plan(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop)
+}
+
 fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
     match passes.ramp_angle {
         Some(angle) => {

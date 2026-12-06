@@ -1,0 +1,9 @@
+[package]
+name = "solidcraft-iso-fits"
+description = "ISO 286 limits and fits: standard tolerance grades, the hole and shaft deviations, and what a fit gives"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

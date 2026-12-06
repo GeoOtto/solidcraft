@@ -1,0 +1,34 @@
+{
+  "en": {
+    "prefs.crosshair_cursor": "Crosshair cursor",
+    "prefs.crosshair_cursor_help": "In the 3D view, two thin lines run across the whole view, one level and one upright, and cross at the pointer instead of the arrow. Use them to line a point up with others across the screen. Off: the usual arrow."
+  },
+  "ar": {
+    "prefs.crosshair_cursor": "مؤشر على شكل تقاطع خطين",
+    "prefs.crosshair_cursor_help": "في العرض ثلاثي الأبعاد، يمتد خطان رفيعان عبر العرض كله، أحدهما أفقي والآخر رأسي، ويتقاطعان عند المؤشر بدلًا من السهم. استخدمهما لمحاذاة نقطة مع نقاط أخرى عبر الشاشة. عند الإيقاف: السهم المعتاد."
+  },
+  "de": {
+    "prefs.crosshair_cursor": "Fadenkreuz-Cursor",
+    "prefs.crosshair_cursor_help": "In der 3D-Ansicht verlaufen zwei dünne Linien über die ganze Ansicht, eine waagerecht und eine senkrecht, und kreuzen sich statt des Pfeils am Zeiger. So lässt sich ein Punkt über den Bildschirm hinweg an anderen ausrichten. Aus: der übliche Pfeil."
+  },
+  "he": {
+    "prefs.crosshair_cursor": "סמן כוונת",
+    "prefs.crosshair_cursor_help": "בתצוגת התלת־ממד, שני קווים דקים חוצים את כל התצוגה, אחד אופקי ואחד אנכי, ונפגשים בסמן במקום החץ. השתמשו בהם כדי ליישר נקודה עם נקודות אחרות לרוחב המסך. כבוי: החץ הרגיל."
+  },
+  "ja": {
+    "prefs.crosshair_cursor": "十字線カーソル",
+    "prefs.crosshair_cursor_help": "3D ビューで、ビュー全体にわたる水平と垂直の 2 本の細い線が、矢印の代わりにポインター位置で交差します。画面上でほかの点と位置をそろえるのに使います。オフ: 通常の矢印。"
+  },
+  "ko": {
+    "prefs.crosshair_cursor": "십자선 커서",
+    "prefs.crosshair_cursor_help": "3D 뷰에서 뷰 전체를 가로지르는 가는 가로선과 세로선이 화살표 대신 포인터 위치에서 교차합니다. 화면의 다른 점과 위치를 맞출 때 사용합니다. 끄면 일반 화살표가 표시됩니다."
+  },
+  "vi": {
+    "prefs.crosshair_cursor": "Con trỏ chữ thập",
+    "prefs.crosshair_cursor_help": "Trong khung nhìn 3D, hai đường mảnh chạy suốt khung nhìn, một ngang và một dọc, cắt nhau tại con trỏ thay cho mũi tên. Dùng chúng để căn một điểm thẳng hàng với các điểm khác trên màn hình. Tắt: mũi tên thông thường."
+  },
+  "zh": {
+    "prefs.crosshair_cursor": "十字线光标",
+    "prefs.crosshair_cursor_help": "在三维视图中，两条贯穿整个视图的细线（一条水平、一条竖直）在指针处相交，代替箭头。可用于将某点与屏幕上的其他点对齐。关闭：使用普通箭头。"
+  }
+}

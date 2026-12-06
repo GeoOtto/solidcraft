@@ -9,6 +9,7 @@ use crate::Vec3;
 /// A machine tool. For the shop's Haas UMCs: X, Y, Z linear on the head side and B (tilt) then C
 /// (rotary) on the table side.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MachineWire")]
 pub struct Machine {
     pub id: String,
     pub name: String,
@@ -25,8 +26,21 @@ pub struct Machine {
     /// (Haas G254).
     pub tcpc: bool,
     pub dynamic_work_offset: bool,
-    /// Bodies for the head and table, for machine simulation (file paths or design body ids).
-    pub models: Vec<String>,
+    /// The machine's bodies (head, spindle nose, table, trunnion, platter, enclosure...) for machine
+    /// simulation. A file written when this was a list of strings still reads: each string becomes
+    /// a [`MachineBody`] whose id and name are the string and whose shape is that file, unhashed,
+    /// `on` the axis whose old `Axis.model` named it, else [`BodyMount::Unassigned`].
+    pub models: Vec<MachineBody>,
+    /// How the control runs a rapid (G00). `PerAxis` (the default, the conservative reading): each
+    /// axis at its own rapid rate, so any axis may lead and a rapid is checked over every path it
+    /// could take. `Linear`: a straight line in joint space (only when the control is set so).
+    #[serde(default)]
+    pub rapid: RapidMode,
+    /// The gauge line: the point on the spindle axis that a tool's length is measured from, in
+    /// machine coordinates with every joint at zero; it moves with the head axes. On a Haas,
+    /// machine Z is the gauge line, so this is `[0, 0, 0]` (the default).
+    #[serde(default)]
+    pub spindle_gauge: Vec3,
     /// True once the rotary pivots are the machine's own measured values (on a Haas UMC, the MRZP
     /// in Settings 255-257), set by whoever enters them. While false, every pivot is nominal and
     /// simulation and travel checks must say so.
@@ -43,6 +57,65 @@ pub struct Machine {
     pub proshop_resources: Vec<String>,
 }
 
+/// What a file holds; read into [`Machine`] by assigning old string bodies to the axes that named
+/// them. Keep its fields in step with `Machine`'s (a field missing here does not compile).
+#[derive(Deserialize)]
+struct MachineWire {
+    id: String,
+    name: String,
+    post: String,
+    head_axes: Vec<Axis>,
+    table_axes: Vec<Axis>,
+    max_spindle_rpm: f64,
+    max_feed: f64,
+    rapid_feed: f64,
+    tool_change_position: Option<Vec3>,
+    tcpc: bool,
+    dynamic_work_offset: bool,
+    #[serde(deserialize_with = "bodies_or_strings")]
+    models: Vec<MachineBody>,
+    #[serde(default)]
+    rapid: RapidMode,
+    #[serde(default)]
+    spindle_gauge: Vec3,
+    #[serde(default)]
+    pivot_measured: bool,
+    #[serde(default)]
+    proshop_resources: Vec<String>,
+}
+
+impl From<MachineWire> for Machine {
+    fn from(w: MachineWire) -> Self {
+        let mut m = Machine {
+            id: w.id,
+            name: w.name,
+            post: w.post,
+            head_axes: w.head_axes,
+            table_axes: w.table_axes,
+            max_spindle_rpm: w.max_spindle_rpm,
+            max_feed: w.max_feed,
+            rapid_feed: w.rapid_feed,
+            tool_change_position: w.tool_change_position,
+            tcpc: w.tcpc,
+            dynamic_work_offset: w.dynamic_work_offset,
+            models: w.models,
+            rapid: w.rapid,
+            spindle_gauge: w.spindle_gauge,
+            pivot_measured: w.pivot_measured,
+            proshop_resources: w.proshop_resources,
+        };
+        let axes: Vec<(char, Option<String>)> = m.head_axes.iter().chain(&m.table_axes).map(|a| (a.address, a.model.clone())).collect();
+        for b in &mut m.models {
+            if b.on == BodyMount::Unassigned
+                && let Some((address, _)) = axes.iter().find(|(_, model)| model.as_deref().map(str::trim) == Some(b.id.trim()))
+            {
+                b.on = BodyMount::Axis { address: *address };
+            }
+        }
+        m
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Axis {
     /// The address posted: X, Y, Z, A, B or C.
@@ -53,9 +126,242 @@ pub struct Axis {
     /// A point on a rotary axis, in machine coordinates; ignored for linear axes.
     pub pivot: Vec3,
     pub limits: RotaryLimits,
-    /// The entry of `Machine.models` this axis moves, if any.
+    /// The id of the [`MachineBody`] this axis moves, if any (a body's `on` must name this axis
+    /// too).
     #[serde(default)]
     pub model: Option<String>,
+    /// How near a limit counts as near: travel within this of `limits` is shown as a warning (mm
+    /// for linear axes, radians for rotary). `None`: no warning band.
+    #[serde(default)]
+    pub near_limit: Option<f64>,
+}
+
+/// How the control runs G00 rapids.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RapidMode {
+    #[default]
+    PerAxis,
+    Linear,
+}
+
+/// One body of the machine, for machine simulation. Its frame is machine coordinates with every
+/// joint at zero; the axis it is `on` carries it from there. mm throughout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MachineBody {
+    pub id: String,
+    pub name: String,
+    /// Where its size came from: the builder's drawing or page, or the shop's measurement. Empty
+    /// only for a body read from an old string list.
+    #[serde(default)]
+    pub source: String,
+    /// Required: a body is never taken as fixed by default, since a moving part checked as fixed
+    /// would miss its collisions.
+    pub on: BodyMount,
+    #[serde(default)]
+    pub role: BodyRole,
+    pub shape: BodyShape,
+    /// Simple shapes that together hold the whole body, for a fast first pass. Empty: none (the
+    /// checker builds one from the shape).
+    #[serde(default)]
+    pub envelope: Vec<Primitive>,
+}
+
+/// What a body is fixed to. There is no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BodyMount {
+    /// The machine frame: it never moves.
+    Frame,
+    /// Not known: a body read from an old string list that no axis named. `check_bodies` accepts
+    /// it; machine simulation refuses it by name ("not assigned") rather than guess.
+    Unassigned,
+    /// Moves with the axis of this address (X, Y, Z, A, B or C), and with every axis that axis rides on.
+    Axis { address: char },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyRole {
+    Head,
+    SpindleNose,
+    Table,
+    Trunnion,
+    Platter,
+    ToolSetter,
+    Enclosure,
+    #[default]
+    Other,
+}
+
+/// A body's exact shape.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BodyShape {
+    /// A model file (a STEP of the machine, from the shop or the builder), relative to the machine
+    /// library folder. `sha256` (64 lower-case hex) pins the file when known; `component` names the
+    /// part of an assembly this body is.
+    File {
+        path: String,
+        #[serde(default)]
+        sha256: Option<String>,
+        #[serde(default)]
+        component: Option<String>,
+    },
+    /// Simple exact shapes, sized from published drawings when there is no model.
+    Primitives { shapes: Vec<Primitive> },
+}
+
+/// A simple exact shape in a body's frame. `axis` is a unit direction from `base`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Primitive {
+    Box {
+        min: Vec3,
+        max: Vec3,
+    },
+    Cylinder {
+        base: Vec3,
+        axis: Vec3,
+        radius: f64,
+        height: f64,
+    },
+    /// A cone frustum: radius `r0` at `base`, `r1` at `base + axis * height`.
+    Frustum {
+        base: Vec3,
+        axis: Vec3,
+        r0: f64,
+        r1: f64,
+        height: f64,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BodyOrString {
+    Body(MachineBody),
+    Path(String),
+}
+
+fn bodies_or_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MachineBody>, D::Error> {
+    let items = Vec::<BodyOrString>::deserialize(d)?;
+    Ok(items
+        .into_iter()
+        .map(|item| match item {
+            BodyOrString::Body(b) => b,
+            BodyOrString::Path(path) => MachineBody {
+                id: path.clone(),
+                name: path.clone(),
+                source: String::new(),
+                on: BodyMount::Unassigned,
+                role: BodyRole::Other,
+                shape: BodyShape::File { path, sha256: None, component: None },
+                envelope: Vec::new(),
+            },
+        })
+        .collect())
+}
+
+/// Checks a machine's bodies and their links to its axes: unique non-empty ids, every number
+/// finite, sizes above zero, unit directions, file paths relative and inside the library, hashes
+/// 64 lower-case hex, every `Axis.model` naming a body that is `on` that axis, every `on` naming
+/// one of the machine's axes, and `near_limit` finite and not negative.
+///
+/// # Errors
+/// The first problem, naming the body or axis.
+pub fn check_bodies(m: &Machine) -> Result<(), String> {
+    let axes: Vec<&Axis> = m.head_axes.iter().chain(&m.table_axes).collect();
+    let finite3 = |v: &Vec3| v.iter().all(|x| x.is_finite());
+    let unit = |v: &Vec3| finite3(v) && ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() <= 1e-6;
+    if !finite3(&m.spindle_gauge) {
+        return Err("`spindle_gauge` must be finite".into());
+    }
+    for a in &axes {
+        if let Some(n) = a.near_limit
+            && !(n.is_finite() && n >= 0.0)
+        {
+            return Err(format!("axis {}: `near_limit` must be finite and not negative", a.address));
+        }
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for b in &m.models {
+        let id = b.id.trim();
+        if id.is_empty() || id.chars().count() > 200 {
+            return Err("a machine body needs an `id` of 1 to 200 characters".into());
+        }
+        if ids.contains(&id) {
+            return Err(format!("machine body `{id}` appears twice"));
+        }
+        ids.push(id);
+        if let BodyMount::Axis { address } = b.on
+            && !axes.iter().any(|a| a.address == address)
+        {
+            return Err(format!("machine body `{id}` is on axis {address}, which the machine does not have"));
+        }
+        match &b.shape {
+            BodyShape::File { path, sha256, component: _ } => {
+                let ok = !path.is_empty()
+                    && path.len() <= 1000
+                    && !path.starts_with('/')
+                    && !path.contains('\\')
+                    && !path.contains(':')
+                    && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..");
+                if !ok {
+                    return Err(format!("machine body `{id}`: the file path must be relative, inside the machine library"));
+                }
+                if let Some(h) = sha256
+                    && !(h.len() == 64 && h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+                {
+                    return Err(format!("machine body `{id}`: `sha256` must be 64 lower-case hex digits"));
+                }
+            }
+            BodyShape::Primitives { shapes } => {
+                if shapes.is_empty() {
+                    return Err(format!("machine body `{id}` has no shapes"));
+                }
+            }
+        }
+        let shapes = match &b.shape {
+            BodyShape::Primitives { shapes } => shapes.iter().chain(&b.envelope).collect::<Vec<_>>(),
+            BodyShape::File { .. } => b.envelope.iter().collect(),
+        };
+        for p in shapes {
+            let ok = match p {
+                Primitive::Box { min, max } => finite3(min) && finite3(max) && (0..3).all(|i| max[i] > min[i]),
+                Primitive::Cylinder { base, axis, radius, height } => {
+                    finite3(base) && unit(axis) && radius.is_finite() && *radius > 0.0 && height.is_finite() && *height > 0.0
+                }
+                Primitive::Frustum { base, axis, r0, r1, height } => {
+                    finite3(base)
+                        && unit(axis)
+                        && r0.is_finite()
+                        && r1.is_finite()
+                        && *r0 >= 0.0
+                        && *r1 >= 0.0
+                        && (*r0 > 0.0 || *r1 > 0.0)
+                        && height.is_finite()
+                        && *height > 0.0
+                }
+            };
+            if !ok {
+                return Err(format!(
+                    "machine body `{id}`: a shape has a size of zero or less, a direction that is not unit length, or a number that is not finite"
+                ));
+            }
+        }
+    }
+    for a in &axes {
+        if let Some(model) = &a.model {
+            match m.models.iter().find(|b| b.id.trim() == model.trim()) {
+                None => return Err(format!("axis {} moves body `{model}`, which the machine does not have", a.address)),
+                Some(b) if b.on != (BodyMount::Axis { address: a.address }) => {
+                    return Err(format!("axis {} moves body `{model}`, but that body is not on axis {}", a.address, a.address));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
