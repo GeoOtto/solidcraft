@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use solidcraft_cam_model::{
     Axis, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Operation, OperationKind, Passes, RotaryLimits,
-    Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    RotaryLock, Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 
 use crate::format::{comment_text, num};
@@ -169,7 +169,16 @@ fn section(name: &str, finishing: bool) -> Move {
     Move { kind: MoveKind::Section { name: name.into(), finishing }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 }
 }
 fn path(op: &str, tool: &str, rpm: f64, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: rpm, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: op.into(),
+        tool: tool.into(),
+        spindle_rpm: rpm,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        rotary_lock: None,
+    }
 }
 
 fn run_with(
@@ -584,6 +593,19 @@ fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.0001, 0.0, 0.005, 0.1, false)).contains("0.001 in"));
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 400.0, 0.005, 0.1, false)).contains("-360 to 360"));
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.0, 0.1, false)).contains("depth"));
+}
+
+#[test]
+fn a_toolpath_with_a_locked_rotary_is_refused_until_the_post_honours_it() {
+    let mut tp = path("Wrap", "em", 6000.0, vec![rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.0), 10.0)]);
+    tp.rotary_lock = Some(RotaryLock { address: 'B', angle: std::f64::consts::FRAC_PI_2 });
+    match run_with(&umc(), 54, &[tp], PostOptions::default(), Some(&TestTable)) {
+        Err(PostError::Toolpath(op, why)) => {
+            assert_eq!(op, "Wrap");
+            assert!(why.contains("rotary B locked"), "{why}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[test]

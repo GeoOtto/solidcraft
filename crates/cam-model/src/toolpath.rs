@@ -21,6 +21,19 @@ pub struct Toolpath {
     /// not know a finding's kind shows it as it is (its kind and point) rather than dropping it.
     #[serde(default)]
     pub findings: Vec<Finding>,
+    /// A rotary axis held at one angle for the whole toolpath (4th-axis work: B fixed while C
+    /// turns). The post holds it at exactly `angle` rather than solving it again per move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotary_lock: Option<RotaryLock>,
+}
+
+/// A rotary axis held fixed for a whole toolpath.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RotaryLock {
+    /// The address posted, for example `B`.
+    pub address: char,
+    /// Radians.
+    pub angle: f64,
 }
 
 /// Something a strategy reports about its own toolpath, at a point in the toolpath's frame.

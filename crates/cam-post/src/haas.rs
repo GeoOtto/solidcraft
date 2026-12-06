@@ -1291,8 +1291,16 @@ pub(crate) fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3
     Ok((o, x, y, z))
 }
 
-/// Every number a toolpath carries is finite and every feed move has a feed.
+/// Every number a toolpath carries is finite and every feed move has a feed. A toolpath that
+/// holds a rotary locked (`rotary_lock`, the 4th-axis operations) is refused by name until the
+/// posts honour it: re-solving that rotary per move could move it (INTERFACES, 2026-12-06).
 pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
+    if let Some(lock) = &tp.rotary_lock {
+        return Err(format!(
+            "the toolpath holds rotary {} locked at {:.4} radians (a 4th-axis operation), which this post does not post yet",
+            lock.address, lock.angle
+        ));
+    }
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
     if let Some((o, x, z)) = &tp.work_plane
         && !(finite(o) && finite(x) && finite(z))

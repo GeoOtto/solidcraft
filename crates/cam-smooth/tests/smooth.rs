@@ -320,3 +320,27 @@ fn smoothing_stops_when_cancelled() {
     let r = smooth(&lines(&pts), Some(pts[0]), 0.01, &Yes, &apart_never, &|| true);
     assert_eq!(r, Err(SmoothError::Cancelled));
 }
+
+/// A 4th-axis toolpath carries its tool axis per move with no work plane. Lines whose axes
+/// differ are never fitted into one move, and a fitted run keeps its own axis: a sampled circle
+/// cut with the tool along +X comes back with every move's axis +X, and where the axis turns
+/// halfway the run is split there.
+#[test]
+fn a_tool_axis_per_move_is_kept_and_never_merged_across() {
+    let x: P = [1.0, 0.0, 0.0];
+    let y: P = [0.0, 1.0, 0.0];
+    let pts = circle(20.0, 5.0, 0.0, std::f64::consts::PI, 360);
+    let along = |axis: P, from: usize, to: usize| -> Vec<Move> {
+        pts[from..=to].iter().skip(1).map(|p| Move { kind: MoveKind::Linear, to: *p, axis, feed: 1000.0 }).collect()
+    };
+    let same: Vec<Move> = along(x, 0, 360);
+    let s = smooth(&same, Some(pts[0]), 0.01, &Yes, &apart_never, &never).unwrap();
+    assert!(s.moves.len() < same.len() && s.moves.iter().all(|m| m.axis == x), "{:?}", s.moves.len());
+    let mut turned = along(x, 0, 180);
+    turned.extend(along(y, 180, 360));
+    let s = smooth(&turned, Some(pts[0]), 0.01, &Yes, &apart_never, &never).unwrap();
+    // The move that ends at the turn is the last with +X; every move after it is +Y.
+    let k = s.moves.iter().position(|m| m.axis == y).unwrap();
+    assert!(s.moves[..k].iter().all(|m| m.axis == x) && s.moves[k..].iter().all(|m| m.axis == y));
+    assert!(dist(s.moves[k - 1].to, pts[180]) < 1e-9, "the run is split exactly at the turn");
+}

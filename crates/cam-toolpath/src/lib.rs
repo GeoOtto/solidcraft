@@ -172,6 +172,11 @@ pub fn generate_until<K: Regions>(
         OperationKind::ThreeAxis(s) => (s, None),
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return Err(ToolpathError::Unsupported("simultaneous multi-axis strategies")),
+        // 4th-axis operations are made by cam-multiaxis, which calls this per C position or on
+        // the unwrapped face (`cam-plan/Plan - 4th-axis work on the UMCs (2026-12-06).md`).
+        OperationKind::RotaryIndexed { .. } | OperationKind::Wrapped { .. } => {
+            return Err(ToolpathError::Unsupported("4th-axis operations (made by the multi-axis strategies)"));
+        }
     };
     let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
@@ -284,6 +289,7 @@ pub fn generate_until<K: Regions>(
         work_plane,
         moves,
         findings,
+        rotary_lock: None,
     })
 }
 

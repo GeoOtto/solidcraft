@@ -749,13 +749,18 @@ fn orientation_words(op: &Operation) -> &'static str {
         OperationKind::ThreeAxis(_) => "3-axis",
         OperationKind::Positional { .. } => "3+2",
         OperationKind::MultiAxis(_) => "simultaneous",
+        OperationKind::RotaryIndexed { .. } => "4th axis, indexed",
+        OperationKind::Wrapped { .. } => "4th axis, wrapped",
     }
 }
 
 fn strategy_words(op: &Operation) -> String {
     use solidcraft_cam_model::{DrillCycle, MultiAxisStrategy};
     let s = match &op.kind {
-        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::ThreeAxis(s)
+        | OperationKind::Positional { strategy: s, .. }
+        | OperationKind::RotaryIndexed { strategy: s, .. }
+        | OperationKind::Wrapped { flat: s, .. } => s,
         OperationKind::MultiAxis(m) => {
             return match m {
                 MultiAxisStrategy::Swarf { .. } => "Swarf",

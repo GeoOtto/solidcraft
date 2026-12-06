@@ -24,7 +24,16 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
 }
 
 fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: op.into(),
+        tool: tool.into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        rotary_lock: None,
+    }
 }
 
 fn passes() -> Passes {
@@ -245,6 +254,23 @@ fn cycles_below_zero_and_the_move_after() {
     assert_eq!(drill.z_range, Some((-11.0, -2.5)));
     let tap = one(DrillCycle::Tap { rigid: true });
     assert!(close(tap.cutting_distance, 17.0) && close(tap.rapid_distance, 10.0));
+}
+
+/// A rotary-indexed position (the 4th-axis contract): moves in the WCS with `work_plane` None and
+/// the tool axis +X (B 90 on a UMC). A drill cycle at the hole top (10, 0, 5), 4 deep, R 2 above
+/// the top along the axis (its height along the axis is 10 + 2 = 12), from (20, 0, 5): rapid to R
+/// 8, feed R to the bottom 6, rapid out 6. The hole runs along X, so every point is at Z 5.
+#[test]
+fn a_cycle_on_a_tilted_axis_runs_along_that_axis() {
+    let x = [1.0, 0.0, 0.0];
+    let mut start = mv(MoveKind::Rapid, [20.0, 0.0, 5.0], 0.0);
+    start.axis = x;
+    let mut hole = mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 4.0, retract: 12.0 }, [10.0, 0.0, 5.0], 60.0);
+    hole.axis = x;
+    let m = motion::of_toolpath(&path("o", "t", vec![start, hole]));
+    assert!(close(m.cutting_distance, 6.0), "{}", m.cutting_distance);
+    assert!(close(m.rapid_distance, 8.0 + 6.0), "{}", m.rapid_distance);
+    assert_eq!(m.z_range, Some((5.0, 5.0)));
 }
 
 /// Engraved text is counted from its strokes: from Z 10 rapid over the stroke (1, 0) at R 2
