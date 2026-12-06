@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
+    Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
