@@ -87,7 +87,6 @@ solidcraft-cam-sim = { workspace = true }
 solidcraft-cam-toolpath = { workspace = true }
 solidcraft-cam-engrave = { workspace = true }
 solidcraft-cam-edit = { workspace = true }
-solidcraft-cam-sim = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-doc = { workspace = true }
 solidcraft-dynamics = { workspace = true }
