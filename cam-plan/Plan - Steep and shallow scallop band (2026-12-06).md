@@ -34,16 +34,16 @@ The scallop band adds loops before those lines.
 - `w` is the shallow stepover, the same as the parallel passes: the typed value, or `s·cos(slope)` from the cusp.
 - `e` is a small start distance, half a cell, so the first loop does not run on the staircase of the cell outline.
 - Interpolation error: `d` is 1-Lipschitz, so linear interpolation on a cell edge of length `c` misplaces the level set by at most `c/2` across.
-- So each loop is drawn `w − c` apart, not `w`. The true distance between neighbouring loops is then at most `w`.
-- The loops are then fitted with lines and arcs (`cam_toolpath::outline` style, take-in and leave-out both at most `tol/2`). That takes out the cell staircase, which would itself leave marks.
-  - The fit lives in cam-surface because cam-surface cannot reach cam-toolpath. It is a copy of the one-sided fit with the same tests, or the fit moves down to cam-surface and cam-toolpath re-exports it. Vera picks.
+- Points along a marching-squares segment inside a cell can drift up to about `c·√2/2` further, and the fit (below) adds up to `tol/2`. So with `δ = c/2 + c·√2/2 + tol/2`, each loop is drawn `w − 2δ` apart, not `w`; the true distance between neighbouring loops is then at most `w` (Verify Vera).
+- The loops are then fitted with lines and arcs (take-in and leave-out both at most `tol/2`). That takes out the cell staircase, which would itself leave marks.
+  - The one-sided fit MOVES (Verify Vera), it is not copied: to the lowest crate both cam-surface and cam-toolpath may depend on (checked against `xtask/src/layers.rs`; a small pure crate if neither reaches the other), re-exported from `cam_toolpath::outline`, with one set of tests.
 
-**3. Parallel region.** `P = { d ≥ e + (n−1)(w − c) }`, the inside of the last loop.
-- The parallel lines are clipped to `P` grown by the overlap `o` instead of `T`. The parallel passes and the last loop overlap by `o`.
+**3. Parallel region (not by level, Verify Vera).** `P = T` minus the drawn loops grown by `w/2`: a second exact distance transform, against the kept loops' segments, marks every point of `T` farther than `w/2` from every loop.
+- The parallel lines are clipped to `P` grown by the overlap `o` (and to `T`). Where the band ends early (a strip whose middle lies between two loop levels, or narrower than the band), the leftover middle gets parallel passes down it, never a gap.
 
 **4. Order and direction.**
 - In each shallow piece the loops run from the outer edge inwards, then the parallel passes.
-- Climb means the uncut side (inwards, towards `P`) is on the tool's left, the same rule `parallel.rs` documents. An outer loop then runs counter-clockwise and a loop round an island clockwise. Conventional is the reverse; Both alternates.
+- Climb means the uncut side (inwards, towards `P`) is on the tool's RIGHT, the rule `parallel.rs` documents (the cutter climbs with the material on its right). An outer loop then runs clockwise and a loop round an island counter-clockwise. Conventional is the reverse; Both alternates.
 - Each loop is closed. It starts at the point nearest the previous pass's end and is entered as a parallel pass is: plunge feed from `plunge_from` above.
 
 **5. Every move proved.** Every loop is followed with `path::follow`, the same as the parallel lines:
@@ -58,8 +58,9 @@ Smoothing is then the same guarded smoothing at half the tolerance. Nothing here
 
 Take a point `p` in `T` at true distance `D` from the edge. Flat spacing is the measure, exactly as for the parallel passes, and `w` already keeps the surface spacing within the asked cusp on shallow ground (θ ≤ slope).
 - **`D < e`:** `p` is in the overlap strip shared with the steep side. The steep contours cover it, as today.
-- **`D` between two neighbouring loops:** those loops lie at true distances at most `w` apart (step 2), so `p` is within `w/2` of one of them along its gradient direction.
+- **`p` not in `P`:** by the definition of `P`, `p` is within `w/2` of a drawn loop. No argument along gradients is needed, so it holds where the band ends early or at the medial axis.
 - **`p` in `P`:** `p` is within `w/2` of a parallel line. The lines are `w` apart and clipped to `P ⊕ o`, which holds all of `P`.
+- The loop spacing (step 2) keeps neighbouring loops within `w` so the band itself has no ridge taller than asked; it is no longer what coverage rests on.
 
 So every point of `T` is within `w/2` (flat) of a pass, which is the same promise as all-parallel today.
 
@@ -73,10 +74,10 @@ So every point of `T` is within `w/2` (flat) of a pass, which is the same promis
    - the coverage check finds no gap;
    - no move is closer than the asked stock (exact distance check, as the parallel tests do).
 2. **`scallop_passes` 0** gives the same moves as today.
-3. **Narrow shallow strip** narrower than `n·w`: fewer loops and no parallel passes, with no error and no gap.
+3. **Narrow shallow strip** narrower than `n·w`, with its middle between two loop levels (Vera's example, ridge at `L_k + 0.9w`): fewer loops, parallel passes down the leftover middle, the coverage check finds no gap.
 4. **Tilted 30°** (3+2), loops in the work plane.
 5. **Bad values:** more than 50 is refused by `doc`.
-6. **Direction:** climb has the uncut side on the left on an outer loop and on an island loop.
+6. **Direction:** climb has the uncut side on the right on an outer loop (clockwise) and on an island loop (counter-clockwise).
 
 ## Open for George (machining words only)
 
