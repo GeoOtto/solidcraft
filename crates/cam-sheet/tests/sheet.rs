@@ -783,6 +783,32 @@ fn bad_job_options_are_refused() {
     }
 }
 
+/// A loop cut without the control's compensation is named on the sheet: the operator must not
+/// expect the wear offset to move that wall.
+#[test]
+fn an_uncompensated_loop_is_named_on_the_sheet() {
+    let (setups, tools, mut paths, machines) = sample();
+    paths[1].findings = vec![Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::Uncompensated }];
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
+    });
+    let f = &sheet.setups[0].operations[1].findings[0];
+    assert_eq!(f.kind, "uncompensated");
+    assert_eq!(f.text, "Wear offset not used at X5.000 Y6.000 Z-3.000: this loop is cut as Computer (no room for the straight lead)");
+}
+
 /// Every finding reaches the sheet under its operation, in shop words with its place in the WCS:
 /// none is dropped, an unknown kind is a plain warning, and a point that is not finite is said to
 /// be unknown. Angles in degrees, lengths in the display units.
