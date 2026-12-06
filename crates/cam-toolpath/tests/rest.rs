@@ -4,7 +4,7 @@ use solidcraft_cam_model::{Coolant, Move, MoveKind, Passes};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::offset::offset_regions;
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
-use solidcraft_cam_toolpath::rest::adaptive_rest;
+use solidcraft_cam_toolpath::rest::{adaptive_rest, pocket_rest};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Stop, Vec2};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::BoolOp;
@@ -21,7 +21,10 @@ fn v(x: f64, y: f64) -> Vec2 {
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region2 {
     let (a, b, c, d) = (v(x0, y0), v(x1, y0), v(x1, y1), v(x0, y1));
-    Region2 { outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] }, holes: vec![] }
+    Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    }
 }
 
 fn passes() -> Passes {
@@ -128,7 +131,8 @@ fn rest_clears_only_near_the_material_left_and_all_of_it() {
 #[test]
 fn rest_with_nothing_left_makes_no_moves() {
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
-    let (moves, findings) = adaptive_rest(&K, &floor, Cutter { radius: R }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &Nothing, Stop::NEVER).unwrap();
+    let (moves, findings) =
+        adaptive_rest(&K, &floor, Cutter { radius: R }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &Nothing, Stop::NEVER).unwrap();
     assert!(moves.is_empty() && findings.is_empty());
 }
 
@@ -158,9 +162,99 @@ fn corners_left_by_a_bigger_tool_are_cut_near_the_corners_only() {
     let near = offset_regions(&K, &corners, r + 0.02).unwrap();
     let centres = offset_regions(&K, &floor, -(r - 1e-6)).unwrap();
     for z in [-3.0, -6.0] {
-        for q in cut_points_at(&moves, z) {
-            assert!(inside(&near, q), "z {z}: {q:?} is not near a corner");
-            assert!(inside(&centres, q), "z {z}: gouge at {q:?}");
+        let pts = cut_points_at(&moves, z);
+        for q in &pts {
+            assert!(inside(&near, *q), "z {z}: {q:?} is not near a corner");
+            assert!(inside(&centres, *q), "z {z}: gouge at {q:?}");
+        }
+        for (cx, cy) in [(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)] {
+            assert!(pts.iter().any(|q| q.dist(v(cx, cy)) < 5.0), "z {z}: corner ({cx}, {cy}) not cut");
+        }
+    }
+}
+
+#[test]
+fn pocket_rest_clears_only_near_the_material_left_and_all_of_it() {
+    // The adaptive case above, by pocket rings (stepover 4 within the r 5: the rings cover).
+    let floor = [rect(0.0, 0.0, 60.0, 40.0)];
+    let left = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -6.0, high: 0.0 };
+    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: R }, &passes(), &FEEDS, &left, Stop::NEVER).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    let centres = offset_regions(&K, &floor, -(R - 1e-6)).unwrap();
+    let reach = offset_regions(&K, &offset_regions(&K, &floor, -R).unwrap(), R).unwrap();
+    for z in [-3.0, -6.0] {
+        let pts = cut_points_at(&moves, z);
+        assert!(pts.len() > 50, "z {z}");
+        for q in &pts {
+            assert!(q.x >= 25.0 - 0.02, "z {z}: {q:?} is not within the tool radius of the material");
+            assert!(inside(&centres, *q), "z {z}: gouge at {q:?}");
+        }
+        for i in 0..=60 {
+            for j in 0..=80 {
+                let q = v(30.0 + i as f64 * 0.5, j as f64 * 0.5);
+                if K.region_place(&reach[0], q).unwrap() == RegionPlace::Inside {
+                    assert!(pts.iter().any(|c| c.dist(q) <= R + 0.13), "z {z}: {q:?} left uncut");
+                }
+            }
+        }
+    }
+    // Every descent is a ramp from the level above, never a rapid below the retract height.
+    let mut at = [f64::NAN; 3];
+    for m in &moves {
+        if matches!(m.kind, MoveKind::Rapid) {
+            assert!(m.to[2] >= passes().retract_height - 1e-9, "rapid to {:?}", m.to);
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    assert!(at[2].is_finite());
+}
+
+#[test]
+fn pocket_rest_with_nothing_left_makes_no_moves_and_a_ledge_is_cut_at_the_lower_level() {
+    let floor = [rect(0.0, 0.0, 60.0, 40.0)];
+    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: R }, &passes(), &FEEDS, &Nothing, Stop::NEVER).unwrap();
+    assert!(moves.is_empty() && findings.is_empty());
+    let ledge = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -4.5, high: -3.5 };
+    let (moves, _) = pocket_rest(&K, &floor, Cutter { radius: R }, &passes(), &FEEDS, &ledge, Stop::NEVER).unwrap();
+    assert!(cut_points_at(&moves, -3.0).is_empty());
+    assert!(cut_points_at(&moves, -6.0).len() > 50);
+}
+
+#[test]
+fn pocket_rest_cuts_every_corner_a_bigger_tool_left_and_nothing_else() {
+    // The corners of a 40 square after a r 5 tool, by a r 2 pocket rest (stepover 1.5): each
+    // corner gets cut (rings ramp in, so no helix room is needed), only near the corners, and
+    // every corner point the r 2 tool can reach is reached.
+    let floor = [rect(0.0, 0.0, 40.0, 40.0)];
+    let opened = offset_regions(&K, &offset_regions(&K, &floor, -5.0).unwrap(), 5.0).unwrap();
+    let corners = K.region_boolean(&floor, &opened, BoolOp::Cut, 1e-6).unwrap();
+    let left = Block { shape: corners.clone(), low: -6.0, high: 0.0 };
+    let r = 2.0;
+    let mut p = passes();
+    p.stepover = 1.5;
+    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: r }, &p, &FEEDS, &left, Stop::NEVER).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    let near = offset_regions(&K, &corners, r + 0.02).unwrap();
+    let centres = offset_regions(&K, &floor, -(r - 1e-6)).unwrap();
+    let reach = offset_regions(&K, &offset_regions(&K, &floor, -r).unwrap(), r).unwrap();
+    for z in [-3.0, -6.0] {
+        let pts = cut_points_at(&moves, z);
+        for q in &pts {
+            assert!(inside(&near, *q), "z {z}: {q:?} is not near a corner");
+            assert!(inside(&centres, *q), "z {z}: gouge at {q:?}");
+        }
+        for (cx, cy) in [(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)] {
+            assert!(pts.iter().any(|q| q.dist(v(cx, cy)) < 5.0), "z {z}: corner ({cx}, {cy}) not cut");
+        }
+        for i in 0..=80 {
+            for j in 0..=80 {
+                let q = v(i as f64 * 0.5, j as f64 * 0.5);
+                if inside(&corners, q) && K.region_place(&reach[0], q).unwrap() == RegionPlace::Inside {
+                    assert!(pts.iter().any(|c| c.dist(q) <= r + 0.13), "z {z}: {q:?} left uncut");
+                }
+            }
         }
     }
 }
