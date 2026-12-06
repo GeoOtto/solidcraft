@@ -116,8 +116,9 @@ pub enum Strategy {
     /// references (`<Import feature id>::<curve name>`, INTERFACES.md); at least one. `depth`
     /// (mm, zero or more) is how far below the surface point the tip runs, along the tool axis.
     /// From `passes` only `clearance_height` and `retract_height` are read, as distances above
-    /// the highest surface point the tip touches; its top, bottom, steps and stock to leave are
-    /// not. Made by `solidcraft-cam-scribe`. Decided 2026-12-06 (integrator).
+    /// the top of the stock and part in the operation's frame (so a rapid between cuts is above
+    /// everything, however tall the part is elsewhere); its top, bottom, steps and stock to
+    /// leave are not. Made by `solidcraft-cam-scribe`. Decided 2026-12-06 (integrator).
     Scribe {
         curves: Vec<String>,
         depth: f64,
