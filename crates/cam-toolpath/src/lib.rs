@@ -25,7 +25,9 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+pub mod bore;
 mod build;
+pub mod centre;
 pub mod chamfer;
 pub mod contour;
 pub mod drill;
@@ -41,6 +43,7 @@ pub mod remaining;
 pub mod resolve;
 pub mod slot;
 pub mod thread;
+pub mod trace;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -184,13 +187,21 @@ pub fn generate_until<K: Regions>(
             face::face(area, cutter, passes, &feeds)?
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
-        Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
+        Strategy::Pocket2d { passes, .. } => {
+            let moves = pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?;
+            findings = centre::entries(&moves, tool, passes.top);
+            moves
+        }
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
-        Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
+        Strategy::Slot { passes, .. } => {
+            let moves = slot::slot(&geometry.paths, passes, &feeds, stop)?;
+            findings = centre::entries(&moves, tool, passes.top);
+            moves
+        }
         Strategy::Chamfer2d { width, tip_offset, .. } => {
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let heights = chamfer::ChamferHeights {
@@ -223,6 +234,7 @@ pub fn generate_until<K: Regions>(
             };
             let (moves, found) = adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?;
             findings = found;
+            findings.extend(centre::entries(&moves, tool, passes.top));
             moves
         }
         Strategy::ThreadMill {

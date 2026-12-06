@@ -131,6 +131,12 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
     assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
+    use solidcraft_engine::doc::manufacture::model::EntryKind;
+    let entry = |entry| finding_text(&FindingKind::NotCentreCutting { entry });
+    assert_eq!(entry(EntryKind::Plunge), tr!("ui.cam.finding.not_centre_cutting_plunge").to_string());
+    assert_eq!(entry(EntryKind::Ramp), tr!("ui.cam.finding.not_centre_cutting_ramp").to_string());
+    assert_eq!(entry(EntryKind::Helix), tr!("ui.cam.finding.not_centre_cutting_helix").to_string());
+    assert_eq!(finding_text(&FindingKind::EntryAssumesCleared), tr!("ui.cam.finding.entry_assumes_cleared").to_string());
     assert_eq!(
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
         tr!("ui.cam.finding.edit_left_uncut", length = "12.50").to_string()

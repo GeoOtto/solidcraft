@@ -67,6 +67,15 @@ pub enum FindingKind {
     /// cut is left: later passes and later operations meet it. `at` is the middle of the stretch
     /// removed, `length` its length at feed (mm).
     EditLeftUncut { edit: String, length: f64 },
+    /// A tool whose end does not cut to the centre (`Tool.centre_cutting` is `Some(false)`)
+    /// goes down into metal here: the core of the end has nothing to cut it, so it can rub or
+    /// break. The toolpath is made as asked. `at` is the bottom of the entry; `entry` how it goes
+    /// down.
+    NotCentreCutting { entry: EntryKind },
+    /// The tool goes down here beside the part (a helical bore round a boss) on the assumption
+    /// that the metal round it is already cut, since this operation does not know the stock
+    /// there. `at` is where it goes down.
+    EntryAssumesCleared,
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -142,4 +151,16 @@ pub enum Coolant {
     Mist,
     ThroughTool,
     Air,
+}
+
+/// How a tool goes down into metal, for [`FindingKind::NotCentreCutting`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    /// Straight down.
+    Plunge,
+    /// Down at an angle along the path.
+    Ramp,
+    /// Down on a helix.
+    Helix,
 }
