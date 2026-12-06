@@ -44,6 +44,10 @@ pub enum ToolpathError {
     /// gives none): it would cut a wrong thread.
     #[error("tool {number} ({tool}) has teeth {tooth_pitch} mm apart; the thread's pitch is {pitch} mm")]
     ToothPitch { tool: String, number: u32, tooth_pitch: f64, pitch: f64 },
+    /// A thread mill whose profile angle is not 60° when the thread depth is left to the 60°
+    /// default: it would cut a wrong thread. Give the depth to use it anyway.
+    #[error("tool {number} ({tool}) has a {degrees}° profile; the default thread depth is for 60°: give the depth")]
+    ProfileAngle { tool: String, number: u32, degrees: f64 },
     /// More depth levels, rings or rows than [`crate::MAX_LEVELS`].
     #[error("the operation would make too many passes")]
     TooManyPasses,

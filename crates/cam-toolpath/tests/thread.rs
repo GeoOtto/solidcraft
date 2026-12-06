@@ -5,9 +5,10 @@
 
 use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, ThreadDirection, ThreadHand, Tool, ToolKind};
 use solidcraft_cam_toolpath::thread::{
-    INTERNAL_DEPTH_PER_PITCH, LEAD_CLEARANCE, ThreadHeights, ThreadSpec, orbit, pass_radius, runs, step_slots, step_slots_up, thread_mill,
+    INTERNAL_DEPTH_PER_PITCH, LEAD_CLEARANCE, Run, ThreadHeights, ThreadSpec, orbit, pass_radius, runs, step_slots, step_slots_up, thread_mill,
 };
 use solidcraft_cam_toolpath::{Feeds, Stop, ThreadHole, ToolpathError, Vec2};
+use std::f64::consts::TAU;
 
 const FEEDS: Feeds = Feeds { spindle_rpm: 6000.0, cutting: 400.0, plunge: 200.0, ramp: 200.0, coolant: Coolant::Flood };
 const HEIGHTS: ThreadHeights = ThreadHeights { retract_above: 2.5, clearance: 15.0 };
@@ -67,32 +68,51 @@ fn hole(diameter: f64, depth: f64) -> ThreadHole {
     ThreadHole { at: Vec2::new(20.0, 10.0), top: 0.0, depth, diameter }
 }
 
-/// One orbit: its radius about the hole, its start and end Z, its turn.
+/// One pass round the hole: its radius, start and end Z, the angle it starts at about the hole
+/// and how far it turns (radians, counter-clockwise positive), and its feed.
 #[derive(Debug)]
 struct Orbit {
     r: f64,
     z_from: f64,
     z_to: f64,
+    a0: f64,
+    sweep: f64,
     ccw: bool,
     feed: f64,
 }
 
-/// The orbits: pairs of half-turn arcs about the hole's centre (lead arcs have other centres).
+/// The passes: runs of arcs about the hole's centre (lead arcs have other centres).
 fn orbits(moves: &[Move], at: Vec2) -> Vec<Orbit> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < moves.len() {
-        if let MoveKind::Arc { center, ccw, .. } = moves[i].kind
-            && (center[0] - at.x).abs() < 1e-9
-            && (center[1] - at.y).abs() < 1e-9
-        {
-            let second = &moves[i + 1];
-            let r = ((second.to[0] - at.x).powi(2) + (second.to[1] - at.y).powi(2)).sqrt();
-            out.push(Orbit { r, z_from: center[2], z_to: second.to[2], ccw, feed: moves[i].feed });
-            i += 2;
-        } else {
-            i += 1;
+    let mut out: Vec<Orbit> = Vec::new();
+    let mut open = false;
+    for (i, m) in moves.iter().enumerate() {
+        let MoveKind::Arc { center, ccw, .. } = m.kind else {
+            open = false;
+            continue;
+        };
+        if (center[0] - at.x).abs() > 1e-9 || (center[1] - at.y).abs() > 1e-9 {
+            open = false;
+            continue;
         }
+        let from = moves[i - 1].to;
+        let a_from = (from[1] - at.y).atan2(from[0] - at.x);
+        let a_to = (m.to[1] - at.y).atan2(m.to[0] - at.x);
+        let mut sweep = (a_to - a_from).rem_euclid(TAU);
+        if !ccw {
+            sweep -= TAU;
+        }
+        if sweep.abs() < 1e-9 {
+            sweep = if ccw { TAU } else { -TAU };
+        }
+        let r = ((m.to[0] - at.x).powi(2) + (m.to[1] - at.y).powi(2)).sqrt();
+        match out.last_mut() {
+            Some(o) if open => {
+                o.z_to = m.to[2];
+                o.sweep += sweep;
+            }
+            _ => out.push(Orbit { r, z_from: from[2], z_to: m.to[2], a0: a_from, sweep, ccw, feed: m.feed }),
+        }
+        open = true;
     }
     out
 }
@@ -130,7 +150,7 @@ fn the_eight_directions_keep_the_hand() {
             // The groove the tooth traces: rising counter-clockwise is a right-hand helix.
             let right_hand = (o.z_to > o.z_from) == o.ccw;
             assert_eq!(right_hand, hand == ThreadHand::Right, "{internal} {hand:?} {direction:?}");
-            assert!(((o.z_to - o.z_from).abs() - 1.5).abs() < 1e-9, "one lead per orbit");
+            assert!(((o.z_to - o.z_from).abs() - 1.5 * o.sweep.abs() / TAU).abs() < 1e-9, "one lead per orbit");
         }
     }
 }
@@ -146,11 +166,19 @@ fn steps_are_slots_over_teeth_per_step() {
     assert_eq!(step_slots(10, 5), vec![5, 0]);
     assert_eq!(step_slots(2, 5), vec![0]);
     assert_eq!(step_slots_up(2, 5), vec![0]);
-    assert_eq!(runs(10, 1, 3, 3, true), vec![(0, 1), (3, 1), (6, 1), (7, 1)]);
-    assert_eq!(runs(10, 1, 3, 3, false), vec![(7, 1), (6, 1), (3, 1), (0, 1)]);
-    assert_eq!(runs(10, 1, 3, 2, true), vec![(8, 1), (6, 1), (4, 1), (2, 1), (0, 1)]);
-    // A one-tooth mill cuts each start in one run: 10 slots, 3 starts: 4, 3 and 3 turns.
-    assert_eq!(runs(10, 3, 1, 1, true), vec![(0, 4), (1, 3), (2, 3)]);
+    let step = |slot| Run { slot, back: 0, turns: 1 };
+    assert_eq!(runs(10, 1, 3, 3, true), vec![step(0), step(3), step(6), step(7)]);
+    assert_eq!(runs(10, 1, 3, 3, false), vec![step(7), step(6), step(3), step(0)]);
+    assert_eq!(runs(10, 1, 3, 2, true), vec![step(8), step(6), step(4), step(2), step(0)]);
+    // Three starts: after the slot-0 step, the bottom pieces of starts 2 and 1.
+    let piece = |s| Run { slot: s, back: s, turns: 0 };
+    assert_eq!(runs(10, 3, 3, 2, true), vec![step(8), step(6), step(4), step(2), step(0), piece(2), piece(1)]);
+    // A one-tooth mill cuts each start in one run from base: 10 slots, 3 starts: start s from
+    // s/3 of a turn before slot s, then 4, 3 and 3 turns.
+    assert_eq!(
+        runs(10, 3, 1, 1, true),
+        vec![Run { slot: 0, back: 0, turns: 4 }, Run { slot: 1, back: 1, turns: 3 }, Run { slot: 2, back: 2, turns: 3 }]
+    );
     let h = hole(10.4, 15.0);
     let base = -15.0 + 1.5 / 8.0;
     for (m, steps) in [(None, 4), (Some(3), 4), (Some(2), 5), (Some(1), 10)] {
@@ -170,38 +198,80 @@ fn steps_are_slots_over_teeth_per_step() {
     }
 }
 
-/// The slots one orbit sweeps: its tip slot and the `teeth - 1` above it, under `slots`.
-fn swept(o: &Orbit, base: f64, pitch: f64, teeth: usize, slots: usize) -> Vec<usize> {
-    let j0 = ((o.z_from.min(o.z_to) - base) / pitch).round() as usize;
-    (j0..j0 + teeth).filter(|j| *j < slots).collect()
+/// Whether a tooth crest of some full-depth pass goes through the groove point at angle `a`
+/// and height `z`: a pass at angle `phi` (within its turn) has its tip at its start Z plus the
+/// lead's share of the turn, and tooth `i` is `i` pitches above it.
+fn crest_at(o: &[Orbit], a: f64, z: f64, lead: f64, pitch: f64, teeth: usize) -> bool {
+    o.iter().any(|o| {
+        let dir = o.sweep.signum();
+        let rise_per_rad = (o.z_to - o.z_from) / o.sweep.abs();
+        // Every turn the pass makes through angle a.
+        let first = (dir * (a - o.a0)).rem_euclid(TAU);
+        // At the pass's own start angle (to rounding), from its start.
+        let mut t = if TAU - first < 1e-9 { 0.0 } else { first };
+        while t <= o.sweep.abs() + 1e-9 {
+            let tip = o.z_from + rise_per_rad * t;
+            if (0..teeth).any(|i| (tip + i as f64 * pitch - z).abs() < 1e-6) {
+                return true;
+            }
+            t += TAU;
+        }
+        let _ = lead;
+        false
+    })
 }
 
 #[test]
 fn every_start_is_cut_from_the_bottom_turn_to_the_top() {
-    // A 3-start thread, pitch 1 (lead 3), 12 mm long in a 16 mm hole, with a 4-tooth mill
-    // using 1, 2 and 4 teeth a step. Slots: base = -12 + 3/8, ceil((12 - 3/8) / 1) = 12. Slot j
-    // is start j mod 3; every slot is swept by some orbit at full depth, and each orbit rises 3.
+    // A 3-start right-hand thread, pitch 1 (lead 3), 12 mm long in a 16 mm hole: base = -12 +
+    // 3/8. Start s's groove is at height base + s + 3 a / 360° + 3 k at angle a, so it is at base
+    // at -120° s. Every start, at 24 angles round the hole, must be cut by a tooth crest at every
+    // groove height from base up to the top, with one-tooth and 4-tooth mills, using 1, 2 and 4
+    // teeth a step, climbing (up) and conventional (down), right and left hand.
     let h = hole(16.0, 12.0);
     let base = -12.0 + 3.0 / 8.0;
-    for m in [1, 2, 4] {
-        let mut s = spec(true, 1.0);
-        s.starts = 3;
-        s.teeth_per_step = Some(m);
-        let (moves, _) = run(&[h], &s, &mill(10.0, 4, Some(1.0)));
-        let o = orbits(&moves, h.at);
-        assert_eq!(o.len(), 12usize.div_ceil(m as usize));
-        let mut covered = [false; 12];
-        for o in &o {
-            assert!(((o.z_to - o.z_from).abs() - 3.0).abs() < 1e-9);
-            for j in swept(o, base, 1.0, m as usize, 12) {
-                covered[j] = true;
+    for (teeth, m) in [(1, 1), (4, 1), (4, 2), (4, 4)] {
+        for direction in [ThreadDirection::Climb, ThreadDirection::Conventional] {
+            for hand in [ThreadHand::Right, ThreadHand::Left] {
+                let mut s = spec(true, 1.0);
+                (s.starts, s.teeth_per_step, s.direction, s.hand) = (3, Some(m), direction, hand);
+                let g = if hand == ThreadHand::Right { 1.0 } else { -1.0 };
+                let (moves, _) = run(&[h], &s, &mill(10.0, teeth, if teeth > 1 { Some(1.0) } else { None }));
+                let o = orbits(&moves, h.at);
+                for start in 0..3 {
+                    for k in 0..24 {
+                        let a = TAU * k as f64 / 24.0;
+                        // The lowest groove height of this start at a, at or above base.
+                        let mut z = base + (start as f64 + 3.0 * g * a / TAU).rem_euclid(3.0);
+                        while z < -1e-9 {
+                            assert!(
+                                crest_at(&o, a, z, 3.0, 1.0, teeth as usize),
+                                "{teeth} teeth, {m} a step, {direction:?} {hand:?}: start {start} uncut at {}° Z {z}",
+                                15 * k
+                            );
+                            z += 3.0;
+                        }
+                    }
+                }
             }
         }
-        assert!(covered.iter().all(|c| *c), "m = {m}: {covered:?}");
-        for start in 0..3 {
-            assert!((start..12).step_by(3).all(|j| covered[j]), "start {start}");
-        }
     }
+}
+
+#[test]
+fn a_thread_ending_below_the_top_says_how_high_the_teeth_cut() {
+    // M12x1.5 in a 10.4 hole 15 deep, thread only up to Z -5 (material above), 3-tooth mill
+    // 2 teeth a step: the top step's third tooth (and the last turn's rise) cut thread above
+    // -5, so a finding names the height. Up to the hole's top, nothing is said.
+    let h = hole(10.4, 15.0);
+    let mut s = spec(true, 1.5);
+    s.teeth_per_step = Some(2);
+    s.top = Some(-5.0);
+    let (_, findings) = run(&[h], &s, &mill(8.0, 3, Some(1.5)));
+    assert!(matches!(findings.as_slice(), [f] if f.kind == FindingKind::Other && f.at[2] > -5.0 + 1.5 && f.at[2] <= 0.0), "{findings:?}");
+    s.top = None;
+    let (_, findings) = run(&[h], &s, &mill(8.0, 3, Some(1.5)));
+    assert!(findings.is_empty());
 }
 
 #[test]
@@ -340,6 +410,17 @@ fn what_is_reported_and_what_is_refused() {
     end_mill.kind = ToolKind::FlatEndMill;
     let e = thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &end_mill, &FEEDS, HEIGHTS, Stop::NEVER).unwrap_err();
     assert!(matches!(e, ToolpathError::NotAThreadMill { .. }));
+    // A 55° (Whitworth) mill with the 60° default depth is refused; given a depth, it cuts.
+    let mut whitworth = mill(6.0, 1, None);
+    whitworth.profile_angle = Some(55f64.to_radians());
+    let e = thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &whitworth, &FEEDS, HEIGHTS, Stop::NEVER).unwrap_err();
+    assert!(matches!(e, ToolpathError::ProfileAngle { degrees, .. } if (degrees - 55.0).abs() < 1e-9));
+    let mut s = spec(true, 1.5);
+    s.thread_depth = Some(0.96);
+    assert!(thread_mill(&[hole(8.4, 10.0)], &s, &whitworth, &FEEDS, HEIGHTS, Stop::NEVER).is_ok());
+    // Within half a degree of 60 is a 60° mill.
+    whitworth.profile_angle = Some(60.4f64.to_radians());
+    assert!(thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &whitworth, &FEEDS, HEIGHTS, Stop::NEVER).is_ok());
 }
 
 #[test]
@@ -371,10 +452,8 @@ fn a_one_tooth_mill_cuts_each_start_in_one_helix() {
     let h = hole(8.4, 10.0);
     let (moves, _) = run(&[h], &spec(true, 1.5), &mill(6.0, 1, None));
     let o = orbits(&moves, h.at);
-    assert_eq!(o.len(), 7);
-    for w in o.windows(2) {
-        assert!((w[1].z_from - w[0].z_to).abs() < 1e-9, "continuous");
-    }
+    assert_eq!(o.len(), 1, "one helix");
+    assert!((o[0].sweep - 7.0 * TAU).abs() < 1e-9 && (o[0].z_to - o[0].z_from - 7.0 * 1.5).abs() < 1e-9);
     let leads = moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { center, .. } if (center[0] - h.at.x).abs() > 1e-9)).count();
     assert_eq!(leads, 2);
 }
