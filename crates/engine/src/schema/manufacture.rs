@@ -66,7 +66,8 @@ pub struct SetupCreateParams {
     #[serde(default)]
     pub fixture_bodies: Option<Vec<String>>,
     /// The stock, in the CAM model's form: `{"kind": "box", "min": [x,y,z], "max": [x,y,z]}`
-    /// (WCS, mm), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
+    /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
+    /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
     /// `{"kind": "body", "body"}` or `{"kind": "from_setup", "setup"}`. Without it: a box around
     /// the part bodies, grown by `stock_around`.
     #[serde(default)]
@@ -75,6 +76,11 @@ pub struct SetupCreateParams {
     /// How much a box stock made around the part bodies is grown (mm); ignored with `stock`.
     #[serde(default)]
     pub stock_around: Option<StockAround>,
+    /// Fixtures from a fixture library and how each is set up, in the CAM model's form
+    /// (`[{def, config, at?}]`, see `cam.fixtures.library`). They are placed around the stock.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub workholding: Option<Vec<Value>>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -105,6 +111,10 @@ pub struct SetupUpdateParams {
     /// Remake a box stock around the part bodies, grown by these amounts (mm).
     #[serde(default)]
     pub stock_around: Option<StockAround>,
+    /// The setup's workholding, whole (see `cam.setup.create`); `[]` clears it.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub workholding: Option<Vec<Value>>,
 }
 
 /// Name one setup.

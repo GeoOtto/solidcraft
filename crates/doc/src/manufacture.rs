@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -138,11 +138,14 @@ pub fn check_wcs(wcs: &mut Wcs) -> Result<(), Refusal> {
 /// the design's bodies and setups.
 pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
     match stock {
-        Stock::Box { min, max } => {
+        Stock::Box { min, max, tenon } => {
             point("stock.min", min)?;
             point("stock.max", max)?;
             if (0..3).any(|i| max[i] - min[i] <= 1e-9) {
                 return Err("`stock.max` must be above `stock.min` on every axis".into());
+            }
+            if let Some(t) = tenon {
+                check_tenon(t, min, max)?;
             }
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
@@ -154,9 +157,90 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
                 return Err("a cylinder stock needs a radius and `z_max` above `z_min`".into());
             }
         }
+        Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
+            point("stock.center", center)?;
+            non_negative_length("stock.outer_radius", *outer_radius)?;
+            non_negative_length("stock.inner_radius", *inner_radius)?;
+            length("stock.z_min", *z_min)?;
+            length("stock.z_max", *z_max)?;
+            if *inner_radius <= 1e-9 || outer_radius - inner_radius <= 1e-9 || z_max - z_min <= 1e-9 {
+                return Err("a tube stock needs `inner_radius` above 0 and below `outer_radius`, and `z_max` above `z_min`".into());
+            }
+        }
         Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
         Stock::FromSetup { setup } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
         Stock::Body { .. } | Stock::FromSetup { .. } => {}
+    }
+    Ok(())
+}
+
+/// The most fixtures one setup's workholding may hold.
+pub const MAX_WORKHOLDING: usize = 50;
+
+/// A setup's workholding: each fixture's definition checked as a library entry would be
+/// (`solidcraft_cam_fixture::check_fixture`), each id once, and every reference it makes (jaw
+/// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
+/// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
+/// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
+/// opening past the jaws' range, a tenon that does not fit) are not refusals.
+pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock: &Stock) -> Result<(), Refusal> {
+    if workholding.len() > MAX_WORKHOLDING {
+        return Err(format!("`workholding` holds more than {MAX_WORKHOLDING} fixtures"));
+    }
+    for (i, u) in workholding.iter().enumerate() {
+        solidcraft_cam_fixture::check_fixture(&u.def).map_err(|e| format!("`workholding[{i}]` ({}): {e}", u.def.id))?;
+        if let Some(at) = &u.at {
+            solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
+            point("workholding.at", &at.origin)?;
+        }
+    }
+    if workholding.is_empty() {
+        return Ok(());
+    }
+    let stand_in = match stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -1.0], [1.0, 1.0, 0.0])),
+        _ => None,
+    };
+    solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
+}
+
+/// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
+pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
+    let (StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to }) = r;
+    non_negative_length("stock_rule.side", *side)?;
+    non_negative_length("stock_rule.top", *top)?;
+    non_negative_length("stock_rule.bottom", *bottom)?;
+    if let Some(step) = round_to {
+        non_negative_length("stock_rule.round_to", *step)?;
+        if *step <= 1e-6 {
+            return Err("`stock_rule.round_to` must be above 0".into());
+        }
+    }
+    Ok(())
+}
+
+/// A dovetail tenon on box stock: its sizes, and room for it in the box. The tenon is the box's
+/// bottom `height`, `width` wide at its top and widening down at `angle`; its foot must fit across
+/// the box, so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
+fn check_tenon(t: &solidcraft_cam_model::Tenon, min: &[f64; 3], max: &[f64; 3]) -> Result<(), Refusal> {
+    length("stock.tenon.width", t.width)?;
+    length("stock.tenon.height", t.height)?;
+    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
+        return Err("`stock.tenon.angle` must be from 0 up to a right angle (radians)".into());
+    }
+    if t.width <= 1e-9 {
+        return Err("`stock.tenon.width` must be above 0".into());
+    }
+    if t.height <= 1e-9 || t.height > max[2] - min[2] {
+        return Err("`stock.tenon.height` must be above 0 and at most the stock's height".into());
+    }
+    let across = match t.along {
+        solidcraft_cam_model::StockAxis::X => max[1] - min[1],
+        solidcraft_cam_model::StockAxis::Y => max[0] - min[0],
+    };
+    let foot = t.width + 2.0 * t.height * t.angle.tan();
+    if !(foot.is_finite() && foot <= across) {
+        return Err("the dovetail tenon is wider at its foot than the stock across it".into());
     }
     Ok(())
 }
@@ -208,6 +292,12 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
     }
 }
 
+/// Checks a machine as it is taken into a design: its post defaults (`PostOptions::check`), which
+/// a machine file may carry with any values.
+pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
+    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
+}
+
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
 pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
     if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
@@ -250,9 +340,44 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("holes", holes)?;
             check_cycle(cycle)
         }
-        Strategy::ThreadMill { holes, pitch, .. } => {
+        Strategy::ThreadMill { holes, pitch, thread, starts, major_diameter, thread_depth, top, bottom, teeth_per_step, radial_passes, .. } => {
             refs("holes", holes)?;
-            non_negative_length("pitch", *pitch)
+            non_negative_length("pitch", *pitch)?;
+            if *pitch <= 0.0 {
+                return Err("`pitch` must be above 0".into());
+            }
+            if thread.as_ref().is_some_and(|t| t.trim().is_empty() || t.chars().count() > MAX_THREAD_NAME_CHARS) {
+                return Err(format!("`thread` must name a thread in at most {MAX_THREAD_NAME_CHARS} characters"));
+            }
+            if !(1..=MAX_THREAD_STARTS).contains(starts) {
+                return Err(format!("`starts` must be 1 to {MAX_THREAD_STARTS}"));
+            }
+            if !(1..=MAX_RADIAL_PASSES).contains(radial_passes) {
+                return Err(format!("`radial_passes` must be 1 to {MAX_RADIAL_PASSES}"));
+            }
+            if teeth_per_step.is_some_and(|m| !(1..=MAX_THREAD_TEETH).contains(&m)) {
+                return Err(format!("`teeth_per_step` must be 1 to {MAX_THREAD_TEETH}"));
+            }
+            for (name, v) in [("major_diameter", major_diameter), ("thread_depth", thread_depth)] {
+                if let Some(v) = v {
+                    non_negative_length(name, *v)?;
+                    if *v <= 0.0 {
+                        return Err(format!("`{name}` must be above 0"));
+                    }
+                }
+            }
+            if let Some(t) = top {
+                length("top", *t)?;
+            }
+            if let Some(b) = bottom {
+                length("bottom", *b)?;
+            }
+            if let (Some(t), Some(b)) = (top, bottom)
+                && b >= t
+            {
+                return Err("`bottom` must be below `top`".into());
+            }
+            Ok(())
         }
         Strategy::Parallel3d { faces, stepover, angle } => {
             refs("faces", faces)?;
@@ -271,6 +396,15 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Engrave(e) => check_engrave(e),
     }
 }
+
+/// Longest thread name (`1/2-13 UNC-2B`), characters.
+pub const MAX_THREAD_NAME_CHARS: usize = 64;
+/// Most starts a thread mill operation takes.
+pub const MAX_THREAD_STARTS: u32 = 12;
+/// Most radial passes a thread mill operation takes.
+pub const MAX_RADIAL_PASSES: u32 = 100;
+/// Most rows of teeth a thread mill has (and so the most a step can use).
+pub const MAX_THREAD_TEETH: u32 = 200;
 
 /// Longest engraved text, characters.
 pub const MAX_ENGRAVE_CHARS: usize = 200;
@@ -319,6 +453,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    check_edits(&op.edits)?;
     match &mut op.kind {
         OperationKind::ThreeAxis(s) => check_strategy(s),
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
@@ -347,6 +482,166 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
             }
         }
     }
+}
+
+/// Hand edits on one operation at most.
+pub const MAX_EDITS: usize = 200;
+/// Segments of one drawn trim boundary, and passes one edit names, at most.
+pub const MAX_EDIT_ITEMS: usize = 10_000;
+
+fn pass_ref(name: &str, p: &solidcraft_cam_model::PassRef) -> Result<(), Refusal> {
+    point(name, &p.start)?;
+    point(name, &p.end)?;
+    length(name, p.z)?;
+    non_negative_length(name, p.length)
+}
+
+fn seg_start(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
+    match *s {
+        solidcraft_cam_model::BoundarySeg::Line { a, .. } => a,
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => [center[0] + radius * start.cos(), center[1] + radius * start.sin()],
+    }
+}
+
+fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
+    match *s {
+        solidcraft_cam_model::BoundarySeg::Line { b, .. } => b,
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, sweep } => {
+            [center[0] + radius * (start + sweep).cos(), center[1] + radius * (start + sweep).sin()]
+        }
+    }
+}
+
+/// Checks an operation's hand edits ([`solidcraft_cam_model::edit`]): ids unique and not blank,
+/// every number finite and in range, lists capped. It cannot know whether an edit still fits
+/// the toolpath; one that does not is skipped and named when the toolpath is made.
+pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), Refusal> {
+    use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Lead, LinkKind};
+    if edits.len() > MAX_EDITS {
+        return Err(format!("an operation can hold at most {MAX_EDITS} toolpath edits"));
+    }
+    for (i, e) in edits.iter().enumerate() {
+        if !name_is_valid(&e.id) {
+            return Err("every toolpath edit needs an `id`".into());
+        }
+        if edits[..i].iter().any(|o| o.id == e.id) {
+            return Err(format!("two toolpath edits have the id {:?}", e.id));
+        }
+        match &e.kind {
+            EditKind::Trim { boundary, z_min, z_max, .. } => {
+                match boundary {
+                    Boundary::Geometry { refs: r } => {
+                        if r.is_empty() {
+                            return Err("a trim boundary must name faces or a sketch profile".into());
+                        }
+                        refs("refs", r)?;
+                    }
+                    Boundary::Drawn { loops } => {
+                        let count: usize = loops.iter().map(Vec::len).sum();
+                        if loops.is_empty() || loops.iter().any(Vec::is_empty) || count > MAX_EDIT_ITEMS {
+                            return Err(format!("a drawn trim boundary needs closed loops of at most {MAX_EDIT_ITEMS} pieces"));
+                        }
+                        for seg in loops.iter().flatten() {
+                            match seg {
+                                BoundarySeg::Line { a, b } => {
+                                    a.iter().chain(b).try_for_each(|&c| length("boundary", c))?;
+                                }
+                                BoundarySeg::Arc { center, radius, start, sweep } => {
+                                    center.iter().try_for_each(|&c| length("boundary", c))?;
+                                    length("boundary radius", *radius)?;
+                                    if *radius <= 0.0 {
+                                        return Err("a boundary arc's radius must be above 0".into());
+                                    }
+                                    finite("boundary start", *start)?;
+                                    finite("boundary sweep", *sweep)?;
+                                    if sweep.abs() > std::f64::consts::TAU + 1e-9 || *sweep == 0.0 {
+                                        return Err("a boundary arc's sweep must be more than 0 and at most a full turn".into());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Boundary::Drawn { loops } = boundary {
+                    for l in loops {
+                        let closed = l.iter().zip(l.iter().cycle().skip(1)).all(|(a, b)| {
+                            let (e, s) = (seg_end(a), seg_start(b));
+                            // Plain values typed into the design, compared within a micron
+                            // (no body's geometry): squared, so no square root is needed.
+                            let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
+                            dx * dx + dy * dy <= 1e-12
+                        });
+                        if !closed {
+                            return Err("each loop of a drawn trim boundary must be closed: every piece ends where the next starts, the last where the first starts".into());
+                        }
+                    }
+                }
+                if let Some(z) = z_min {
+                    length("z_min", *z)?;
+                }
+                if let Some(z) = z_max {
+                    length("z_max", *z)?;
+                }
+                if let (Some(lo), Some(hi)) = (z_min, z_max)
+                    && lo > hi
+                {
+                    return Err("a trim's `z_min` must not be above its `z_max`".into());
+                }
+            }
+            EditKind::DeletePasses { passes } => {
+                if passes.is_empty() || passes.len() > MAX_EDIT_ITEMS {
+                    return Err(format!("a delete must name 1 to {MAX_EDIT_ITEMS} passes"));
+                }
+                passes.iter().try_for_each(|p| pass_ref("passes", p))?;
+            }
+            EditKind::DeleteSpan { pass, from, to } => {
+                pass_ref("pass", pass)?;
+                point("from", from)?;
+                point("to", to)?;
+            }
+            EditKind::Split { pass, at } => {
+                pass_ref("pass", pass)?;
+                point("at", at)?;
+            }
+            EditKind::Reverse { pass } => pass_ref("pass", pass)?,
+            EditKind::MovePass { pass, before } => {
+                pass_ref("pass", pass)?;
+                if let Some(b) = before {
+                    pass_ref("before", b)?;
+                }
+            }
+            EditKind::Link { after, link } => {
+                pass_ref("after", after)?;
+                if let LinkKind::Height { z } = link {
+                    length("z", *z)?;
+                }
+            }
+            // A kind from a newer file: kept as it is, skipped when the toolpath is made.
+            EditKind::Other => {}
+            EditKind::Lead { pass, lead_in, lead_out } => {
+                pass_ref("pass", pass)?;
+                for lead in [lead_in, lead_out].into_iter().flatten() {
+                    match lead {
+                        Lead::Arc { radius, sweep } => {
+                            length("lead radius", *radius)?;
+                            finite("lead sweep", *sweep)?;
+                            if *radius <= 0.0 || *sweep <= 0.0 || *sweep > std::f64::consts::PI + 1e-9 {
+                                return Err("a lead arc needs a radius above 0 and a sweep above 0, at most half a turn".into());
+                            }
+                        }
+                        Lead::Line { length: l } => {
+                            length("lead length", *l)?;
+                            if *l <= 0.0 {
+                                return Err("a lead line's length must be above 0".into());
+                            }
+                        }
+                        Lead::None => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks a tool's sizes and presets.
@@ -380,6 +675,14 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     }
     if let Some(p) = t.thread_pitch {
         non_negative_length("thread_pitch", p).map_err(|e| format!("tool {id}: {e}"))?;
+    }
+    if t.thread_teeth.is_some_and(|n| !(1..=MAX_THREAD_TEETH).contains(&n)) {
+        return Err(format!("tool {id}: `thread_teeth` must be 1 to {MAX_THREAD_TEETH}"));
+    }
+    if let Some(a) = t.profile_angle
+        && !(a.is_finite() && a > 0.0 && a < std::f64::consts::PI)
+    {
+        return Err(format!("tool {id}: `profile_angle` must be between 0 and π radians"));
     }
     if let Some(n) = t.neck_diameter {
         non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
@@ -444,11 +747,104 @@ mod tests {
 
     #[test]
     fn stock_must_have_volume() {
-        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 10.0] }).is_ok());
-        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0] }).is_err());
-        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0] }).is_err());
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 10.0], tenon: None }).is_ok());
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
+        assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
         assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+        let tube = |outer: f64, inner: f64| Stock::Tube { center: [0.0; 3], outer_radius: outer, inner_radius: inner, z_min: 0.0, z_max: 10.0 };
+        assert!(check_stock(&tube(10.0, 6.0)).is_ok());
+        for (outer, inner) in [(10.0, 0.0), (10.0, -1.0), (10.0, 10.0), (6.0, 10.0), (f64::NAN, 1.0), (10.0, f64::INFINITY)] {
+            assert!(check_stock(&tube(outer, inner)).is_err(), "tube {outer} {inner}");
+        }
+        let rule = |side: f64, round_to: Option<f64>| StockRule::RelativeCylinder { side, top: 1.0, bottom: 0.0, round_to };
+        assert!(check_stock_rule(&rule(2.0, Some(5.0))).is_ok());
+        assert!(check_stock_rule(&StockRule::RelativeBox { side: 0.0, top: 0.0, bottom: 0.0, round_to: None }).is_ok());
+        for (side, round_to) in [(-1.0, None), (f64::NAN, None), (1e300, None), (1.0, Some(0.0)), (1.0, Some(-5.0)), (1.0, Some(f64::NAN))] {
+            assert!(check_stock_rule(&rule(side, round_to)).is_err(), "rule {side} {round_to:?}");
+        }
+    }
+
+    #[test]
+    fn a_dovetail_tenon_must_fit_its_stock() {
+        use solidcraft_cam_model::{StockAxis, Tenon};
+        let boxed = |width: f64, height: f64, deg: f64, along| Stock::Box {
+            min: [0.0, 0.0, -30.0],
+            max: [80.0, 60.0, 0.0],
+            tenon: Some(Tenon { width, height, angle: deg.to_radians(), along }),
+        };
+        assert!(check_stock(&boxed(12.7, 4.0, 20.0, StockAxis::X)).is_ok());
+        // Foot: 50 + 2 * 4 * tan 45° = 58 fits 60 across Y; 54 + 8 = 62 does not.
+        assert!(check_stock(&boxed(50.0, 4.0, 45.0, StockAxis::X)).is_ok());
+        assert!(check_stock(&boxed(54.0, 4.0, 45.0, StockAxis::X)).is_err());
+        // Along Y the width is across X, 80 mm.
+        assert!(check_stock(&boxed(70.0, 4.0, 45.0, StockAxis::Y)).is_ok());
+        for bad in [
+            boxed(0.0, 4.0, 20.0, StockAxis::X),
+            boxed(12.7, 0.0, 20.0, StockAxis::X),
+            boxed(12.7, 31.0, 20.0, StockAxis::X),
+            boxed(12.7, 4.0, 90.0, StockAxis::X),
+            boxed(12.7, 4.0, -1.0, StockAxis::X),
+            boxed(f64::NAN, 4.0, 20.0, StockAxis::X),
+            boxed(12.7, f64::INFINITY, 20.0, StockAxis::X),
+            boxed(12.7, 4.0, f64::NAN, StockAxis::X),
+        ] {
+            assert!(check_stock(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn workholding_is_checked_against_its_stock() {
+        use solidcraft_cam_model::{
+            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide,
+        };
+        let vise = FixtureDef {
+            id: "vise".into(),
+            name: "Vise".into(),
+            kind: FixtureKind::Vise,
+            source: "test".into(),
+            model: ModelRef { path: "vise.step".into(), sha256: "0".repeat(64) },
+            parts: vec![
+                FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
+                FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
+            ],
+            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+            jaw_sets: vec![],
+            seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
+            mounts: vec![],
+            stations: vec![],
+            min_grip: None,
+            dovetail: None,
+            configs: vec![],
+        };
+        let plain = || FixtureConfig {
+            name: String::new(),
+            jaw_set: None,
+            opening: Opening::ToStock,
+            grip: None,
+            turn: Default::default(),
+            on: None,
+            parallels: None,
+        };
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
+        let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
+        assert!(check_workholding(&[], &stock).is_ok());
+        assert!(check_workholding(&held(plain(), None), &stock).is_ok());
+        // A body stock is placed against a stand-in box: the check is of the workholding alone.
+        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
+        let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
+        let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
+        for bad in [
+            held(FixtureConfig { grip: Some(-1.0), ..plain() }, None),
+            held(FixtureConfig { grip: Some(41.0), ..plain() }, None),
+            held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
+            held(plain(), Some(bad_at)),
+            held(plain(), Some(far_at)),
+            vec![FixtureUse { def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
+            vec![FixtureUse { def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+        ] {
+            assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -457,5 +853,44 @@ mod tests {
         assert!(m.is_empty());
         let back: Manufacture = serde_json::from_str("{}").unwrap();
         assert_eq!(back.model_version, solidcraft_cam_model::MODEL_VERSION);
+    }
+
+    #[test]
+    fn toolpath_edits_are_checked() {
+        use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Keep, Lead, PassRef, ToolpathEdit};
+        let pass = PassRef { index: 0, start: [0.0; 3], end: [1.0, 0.0, 0.0], z: 0.0, length: 1.0 };
+        let edit = |id: &str, kind: EditKind| ToolpathEdit { id: id.into(), on: true, kind };
+        let line = |a: [f64; 2], b: [f64; 2]| BoundarySeg::Line { a, b };
+        let square = Boundary::Drawn {
+            loops: vec![vec![line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [1.0, 1.0]), line([1.0, 1.0], [0.0, 1.0]), line([0.0, 1.0], [0.0, 0.0])]],
+        };
+        let open = Boundary::Drawn { loops: vec![vec![line([0.0, 0.0], [1.0, 0.0])]] };
+        assert!(check_edits(&[edit("o", EditKind::Trim { boundary: open, keep: Keep::Inside, z_min: None, z_max: None })]).is_err());
+        let circle =
+            Boundary::Drawn { loops: vec![vec![BoundarySeg::Arc { center: [0.0, 0.0], radius: 2.0, start: 0.5, sweep: std::f64::consts::TAU }]] };
+        assert!(check_edits(&[edit("c", EditKind::Trim { boundary: circle, keep: Keep::Inside, z_min: None, z_max: None })]).is_ok());
+        assert!(check_edits(&[edit("x", EditKind::Other)]).is_ok());
+        let ok = vec![
+            edit("a", EditKind::Trim { boundary: square.clone(), keep: Keep::Inside, z_min: Some(-1.0), z_max: Some(0.0) }),
+            edit("b", EditKind::Reverse { pass: pass.clone() }),
+        ];
+        assert!(check_edits(&ok).is_ok());
+        let twice = vec![edit("a", EditKind::Reverse { pass: pass.clone() }), edit("a", EditKind::Reverse { pass: pass.clone() })];
+        assert!(check_edits(&twice).is_err());
+        let blank = vec![edit(" ", EditKind::Reverse { pass: pass.clone() })];
+        assert!(check_edits(&blank).is_err());
+        let nan = PassRef { z: f64::NAN, ..pass.clone() };
+        assert!(check_edits(&[edit("a", EditKind::Reverse { pass: nan })]).is_err());
+        let upside = EditKind::Trim { boundary: square, keep: Keep::Inside, z_min: Some(1.0), z_max: Some(0.0) };
+        assert!(check_edits(&[edit("a", upside)]).is_err());
+        let no_refs = EditKind::Trim { boundary: Boundary::Geometry { refs: vec![] }, keep: Keep::Outside, z_min: None, z_max: None };
+        assert!(check_edits(&[edit("a", no_refs)]).is_err());
+        let flat_arc = Boundary::Drawn { loops: vec![vec![BoundarySeg::Arc { center: [0.0, 0.0], radius: 0.0, start: 0.0, sweep: 1.0 }]] };
+        assert!(check_edits(&[edit("a", EditKind::Trim { boundary: flat_arc, keep: Keep::Inside, z_min: None, z_max: None })]).is_err());
+        let bad_lead = EditKind::Lead { pass: pass.clone(), lead_in: Some(Lead::Arc { radius: 1.0, sweep: -1.0 }), lead_out: None };
+        assert!(check_edits(&[edit("a", bad_lead)]).is_err());
+        assert!(check_edits(&[edit("a", EditKind::DeletePasses { passes: vec![] })]).is_err());
+        let many: Vec<_> = (0..=MAX_EDITS).map(|i| edit(&format!("e{i}"), EditKind::Reverse { pass: pass.clone() })).collect();
+        assert!(check_edits(&many).is_err());
     }
 }

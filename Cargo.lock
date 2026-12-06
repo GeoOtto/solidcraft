@@ -6216,7 +6216,6 @@ dependencies = [
  "smed-client",
  "solidcraft-3dx-client",
  "solidcraft-bookmarks",
- "solidcraft-cam-sheet",
  "solidcraft-cli",
  "solidcraft-control",
  "solidcraft-engine",
@@ -6271,12 +6270,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-calc"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+]
+
+[[package]]
+name = "solidcraft-cam-edit"
+version = "0.56.0"
+dependencies = [
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-cam-sim",
+]
+
+[[package]]
 name = "solidcraft-cam-engrave"
 version = "0.56.0"
 dependencies = [
  "serde_json",
  "solidcraft-cam-model",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-fixture"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-format",
+ "solidcraft-math",
 ]
 
 [[package]]
@@ -6307,10 +6334,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-part"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-cam-sim",
+ "solidcraft-kernel",
+ "solidcraft-math",
+]
+
+[[package]]
 name = "solidcraft-cam-post"
 version = "0.56.0"
 dependencies = [
  "cad-values",
+ "serde_json",
  "solidcraft-cam-engrave",
  "solidcraft-cam-kinematics",
  "solidcraft-cam-model",
@@ -6335,6 +6373,23 @@ dependencies = [
  "serde_json",
  "solidcraft-cam-model",
  "solidcraft-math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-smooth"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+]
+
+[[package]]
+name = "solidcraft-cam-surface"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
  "thiserror 2.0.21",
 ]
 
@@ -6424,6 +6479,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "solidcore-record",
+ "solidcraft-cam-fixture",
  "solidcraft-cam-model",
  "solidcraft-color",
  "solidcraft-derive",
@@ -6440,6 +6496,7 @@ dependencies = [
  "solidcraft-feature-weld",
  "solidcraft-format",
  "solidcraft-geom",
+ "solidcraft-iso-fits",
  "solidcraft-kernel",
  "solidcraft-profile",
  "solidcraft-render",
@@ -6486,9 +6543,8 @@ dependencies = [
  "solidcore-record",
  "solidcraft-bookmarks",
  "solidcraft-cam-engrave",
- "solidcraft-cam-kinematics",
- "solidcraft-cam-post",
- "solidcraft-cam-sheet",
+ "solidcraft-cam-fixture",
+ "solidcraft-cam-part",
  "solidcraft-cam-sim",
  "solidcraft-cam-toolpath",
  "solidcraft-color",
@@ -6513,6 +6569,7 @@ dependencies = [
  "solidcraft-io",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
+ "solidcraft-math",
  "solidcraft-panel-layout",
  "solidcraft-profile",
  "solidcraft-render",
@@ -6800,6 +6857,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-iso-fits"
+version = "0.56.0"
+
+[[package]]
 name = "solidcraft-kernel"
 version = "0.56.0"
 dependencies = [
@@ -7034,6 +7095,7 @@ dependencies = [
  "sha2 0.10.9",
  "solidcore-record",
  "solidcraft-bookmarks",
+ "solidcraft-cam-engrave",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-control-egui",

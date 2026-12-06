@@ -80,13 +80,18 @@ pub fn format_geometry_ref(body: &str, name: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RefKind {
+pub(crate) enum RefKind {
     Face,
     Edge,
 }
 
 /// The body and the face or edge index a reference names. Bare names are looked up on `bodies`.
-fn locate<'a>(st: &'a ModelState, bodies: &[String], reference: &str, kind: RefKind) -> std::result::Result<(&'a ModelBody, usize), String> {
+pub(crate) fn locate<'a>(
+    st: &'a ModelState,
+    bodies: &[String],
+    reference: &str,
+    kind: RefKind,
+) -> std::result::Result<(&'a ModelBody, usize), String> {
     let (body, name) = parse_geometry_ref(reference);
     if name.is_empty() {
         return Err(format!("`{reference}` names no face or edge"));
@@ -157,15 +162,15 @@ fn arr(v: Vec3) -> [f64; 3] {
 
 /// An orthonormal frame in design coordinates: the setup's WCS, or a 3+2 work plane in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Frame {
-    origin: [f64; 3],
-    x: [f64; 3],
-    y: [f64; 3],
-    z: [f64; 3],
+pub(crate) struct Frame {
+    pub(crate) origin: [f64; 3],
+    pub(crate) x: [f64; 3],
+    pub(crate) y: [f64; 3],
+    pub(crate) z: [f64; 3],
 }
 
 impl Frame {
-    fn new(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> std::result::Result<Frame, String> {
+    pub(crate) fn new(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> std::result::Result<Frame, String> {
         let z = unit(z).ok_or("the frame's Z axis has no length")?;
         let x = unit(x).ok_or("the frame's X axis has no length")?;
         if dot(x, z).abs() > 1e-6 || origin.iter().any(|c| !c.is_finite()) {
@@ -174,7 +179,7 @@ impl Frame {
         Ok(Frame { origin, x, y: cross(z, x), z })
     }
 
-    fn of_wcs(w: &Wcs) -> std::result::Result<Frame, String> {
+    pub(crate) fn of_wcs(w: &Wcs) -> std::result::Result<Frame, String> {
         Frame::new(w.origin, w.x_axis, w.z_axis)
     }
 
@@ -190,17 +195,17 @@ impl Frame {
     }
 
     /// A design point in this frame's coordinates.
-    fn point_in(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn point_in(&self, p: [f64; 3]) -> [f64; 3] {
         let d = sub(p, self.origin);
         [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
     }
 
     /// A point in this frame's coordinates in design coordinates.
-    fn point_out(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn point_out(&self, p: [f64; 3]) -> [f64; 3] {
         add(self.origin, self.dir_out(p))
     }
 
-    fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
         add(add(scale(self.x, d[0]), scale(self.y, d[1])), scale(self.z, d[2]))
     }
 
@@ -420,6 +425,8 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
 pub struct DisplayPath {
     /// A rapid (drawn dashed) rather than a move at feed.
     pub rapid: bool,
+    /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
+    pub feed: f64,
     pub points: Vec<Vec3>,
 }
 
@@ -514,7 +521,16 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
         if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e) {
             continue;
         }
-        out.push((at, ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis, findings: e.findings.clone() }));
+        out.push((
+            at,
+            ShownToolpath {
+                operation: e.operation.clone(),
+                setup: e.setup.clone(),
+                paths: e.paths.clone(),
+                axis: e.axis,
+                findings: e.findings.clone(),
+            },
+        ));
     }
     out.sort_by_key(|(i, _)| *i);
     out.into_iter().map(|(_, t)| t).collect()
@@ -621,7 +637,7 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
 /// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
-fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
+pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
     match t.work_plane {
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z)).unwrap_or(*wcs),
         None => *wcs,
@@ -655,6 +671,7 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
         .into_iter()
         .map(|p| DisplayPath {
             rapid: p.rapid,
+            feed: p.feed,
             points: p
                 .points
                 .into_iter()
@@ -741,8 +758,8 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     match stock {
-        Stock::Box { min, max } => (Some(min[2].max(max[2])), Some(min[2].min(max[2]))),
-        Stock::Cylinder { z_min, z_max, .. } => (Some(z_min.max(*z_max)), Some(z_min.min(*z_max))),
+        Stock::Box { min, max, .. } => (Some(min[2].max(max[2])), Some(min[2].min(max[2]))),
+        Stock::Cylinder { z_min, z_max, .. } | Stock::Tube { z_min, z_max, .. } => (Some(z_min.max(*z_max)), Some(z_min.min(*z_max))),
         Stock::Body { .. } | Stock::FromSetup { .. } => (None, None),
     }
 }
@@ -816,4 +833,4 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 #[path = "manufacture_toolpath_tests.rs"]
-mod tests;
+pub(crate) mod tests;

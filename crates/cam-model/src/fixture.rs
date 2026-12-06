@@ -1,0 +1,317 @@
+//! Workholding: fixtures (vises, base plates, dovetail fixtures, fixtures made for one part) from a
+//! shop's fixture library, and how a setup uses them.
+//!
+//! A fixture's definition names its model file (a STEP file or a SolidCraft design in the fixture
+//! library folder) and says which of its bodies move together, how the moving jaw slides, where the
+//! stock sits and what the fixture can grip. A setup holds a copy of the definition with the
+//! configuration it is used in. **The copy holds no geometry**: only the model's path and hash. On a
+//! computer without the library, the setup still opens, and every check that needed the fixture's
+//! geometry says the fixtures were not checked; nothing treats a missing fixture as absent.
+//!
+//! **What stays fixed.** The design, the part, the stock and the WCS never move because of
+//! workholding. The fixture is solved around the stock: the seat under the stock's bottom (the
+//! tenon's, for dovetail stock), the fixed jaw against its face, the moving jaw at the opening, then
+//! the fixture's body, a plate's station and the table follow. A new grip, opening, jaw set or turn
+//! changes only the fixture's parts.
+//!
+//! Lengths are mm and angles radians, as everywhere in this crate. Every frame is right-handed with
+//! unit, perpendicular axes and `y = z × x`, as [`crate::Wcs`].
+
+use serde::{Deserialize, Serialize};
+
+use crate::Vec3;
+
+/// A right-handed frame: an origin and unit, perpendicular X and Z axes (`y = z × x`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub origin: Vec3,
+    pub x_axis: Vec3,
+    pub z_axis: Vec3,
+}
+
+impl Frame {
+    /// The frame with the given origin and the axes of the frame it is given in.
+    pub const IDENTITY: Frame = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+}
+
+/// A fixture library: the fixtures a shop has. Saved as JSON in the fixture library folder beside
+/// the model files it names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FixtureLibrary {
+    pub name: String,
+    pub fixtures: Vec<FixtureDef>,
+    /// The fixture a new setup starts with, by id (the shop's: a 6" Kurt vise); `None` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fixture: Option<String>,
+}
+
+/// One fixture. Everything in it is in the fixture's own frame, the frame of its model file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureDef {
+    /// Unique in its library; a re-read of the library matches setups' copies by it.
+    pub id: String,
+    pub name: String,
+    pub kind: FixtureKind,
+    /// Where the fixture's numbers come from: the maker's catalogue page, a measurement, or the
+    /// shop's word, with a date.
+    pub source: String,
+    pub model: ModelRef,
+    /// The model's bodies, grouped into the pieces that move together.
+    pub parts: Vec<FixturePart>,
+    /// How the moving jaw slides; `None` for a fixture with no moving jaw (a plate, most fixtures
+    /// made for one part).
+    #[serde(default)]
+    pub slide: Option<Slide>,
+    /// The jaw plates that can be fitted, swapped as one set each. Empty when the jaws are part of
+    /// the fixture's own bodies.
+    #[serde(default)]
+    pub jaw_sets: Vec<JawSet>,
+    /// Where the stock sits; `None` for a fixture that holds no stock itself (a base plate).
+    #[serde(default)]
+    pub seat: Option<Seat>,
+    /// Where the fixture is fastened to what it stands on: its frame meets the table's or a plate
+    /// station's frame. The first is the default.
+    #[serde(default)]
+    pub mounts: Vec<Frame>,
+    /// Where other fixtures can be fastened to this one (a base plate's stations), numbered from 1
+    /// in this order.
+    #[serde(default)]
+    pub stations: Vec<Frame>,
+    /// The least grip the shop accepts, mm: how far the stock must sit in the jaws.
+    #[serde(default)]
+    pub min_grip: Option<f64>,
+    /// The tenon a dovetail fixture grips.
+    #[serde(default)]
+    pub dovetail: Option<DovetailRule>,
+    /// Ways the shop sets this fixture up, saved under names.
+    #[serde(default)]
+    pub configs: Vec<FixtureConfig>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixtureKind {
+    Vise,
+    Plate,
+    Dovetail,
+    /// A fixture made for one part, or anything else placed by its seat alone.
+    Custom,
+}
+
+/// A model file in the fixture library folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelRef {
+    /// Relative to the fixture library folder, with `/` between folders.
+    pub path: String,
+    /// SHA-256 of the file's bytes, lower-case hex: tells a changed file from the one a setup was
+    /// made with.
+    pub sha256: String,
+}
+
+/// Bodies of the model that move as one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixturePart {
+    pub name: String,
+    pub bodies: Vec<String>,
+    pub role: PartRole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartRole {
+    /// Fixed to the fixture's frame.
+    Base,
+    /// The fixed jaw, fixed to the fixture's frame.
+    FixedJaw,
+    /// Moves along the slide.
+    MovingJaw,
+}
+
+/// The moving jaw's travel. At `closed` the jaws touch; the opening is the gap between the jaw
+/// faces, from `closed` (0 for most vises) to `open_max`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slide {
+    /// Unit direction the moving jaw opens in.
+    pub axis: Vec3,
+    /// The opening at which the model's moving jaw is drawn, mm.
+    pub model_opening: f64,
+    pub open_max: f64,
+}
+
+/// A set of jaw plates fitted to the jaws as one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JawSet {
+    pub name: String,
+    /// Bodies of the model on the fixed jaw and on the moving jaw.
+    pub fixed_bodies: Vec<String>,
+    pub moving_bodies: Vec<String>,
+    /// This set's seat when it carries one (a step jaw); else the fixture's seat.
+    #[serde(default)]
+    pub seat: Option<Seat>,
+}
+
+/// Where the stock sits. The frame's origin is on the fixed jaw's face, at the floor of the jaws (or
+/// a dovetail's floor) and the middle of the jaw's width; its Z points up out of the seat, its X
+/// along the jaw face, so the slide axis is its +Y or -Y. The stock lies centred on the origin
+/// along X, its side against the fixed jaw face (the plane through the origin normal to the slide
+/// axis), and its bottom on a plane parallel to the XY plane, `jaw_height - grip` above it
+/// (parallels under the stock), or on the XY plane at full grip. A dovetail fixture grips the
+/// tenon's flanks: the fixed jaw face meets the tenon at its top, where it is `width` wide.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Seat {
+    pub frame: Frame,
+    /// Height of the jaw faces above the seat, mm: the most grip the seat gives.
+    pub jaw_height: f64,
+    /// Width of the jaws along the seat's X, centred on its origin, mm: how long parallels under
+    /// the stock run unless a length is given. `None` when not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaw_width: Option<f64>,
+}
+
+/// The tenon a dovetail fixture grips: its width at the grip line, its height and the flanks' angle
+/// from vertical. A tenon fits when its width is within the range and its height and angle match.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DovetailRule {
+    pub angle: f64,
+    pub height: f64,
+    pub width_min: f64,
+    pub width_max: f64,
+}
+
+/// How a fixture is set up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureConfig {
+    /// The name it is saved under; empty for a setup's own unsaved choice.
+    #[serde(default)]
+    pub name: String,
+    /// A `JawSet` by name; `None` for the jaws the model shows.
+    #[serde(default)]
+    pub jaw_set: Option<String>,
+    #[serde(default)]
+    pub opening: Opening,
+    /// How far the stock sits in the jaws, mm (by parallels under it); `None` for the seat's full
+    /// jaw height.
+    #[serde(default)]
+    pub grip: Option<f64>,
+    /// Turned about the seat frame's Z through the seat's origin, so the stock stays put and the
+    /// fixture turns under it.
+    #[serde(default)]
+    pub turn: QuarterTurn,
+    /// What it stands on: a station of another fixture in the same setup, else the table.
+    #[serde(default)]
+    pub on: Option<Mount>,
+    /// Parallels under the stock, asked each time (a shop keeps all sorts). With them the grip is
+    /// the jaw height less their height, so `grip` is left `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallels: Option<Parallels>,
+}
+
+/// A pair of parallels in a vise: one against each jaw, standing on the jaw floor, the stock on
+/// both. One height; each its own thickness (across the jaws), since a pair can differ. They run
+/// the jaws' length, so they stick out past a short stock. mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parallels {
+    pub height: f64,
+    /// The one against the fixed jaw.
+    pub fixed_thickness: f64,
+    /// The one against the moving jaw.
+    pub moving_thickness: f64,
+    /// Their length along the jaws, centred on them; `None` for the jaws' width (`Seat::jaw_width`),
+    /// else the stock's length there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+}
+
+/// The jaw opening.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Opening {
+    /// Closed on the stock: the stock's width along the slide, after the turn.
+    #[default]
+    ToStock,
+    /// A typed opening, mm.
+    Value { mm: f64 },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarterTurn {
+    #[default]
+    R0,
+    R90,
+    R180,
+    R270,
+}
+
+/// A station of another fixture in the setup's workholding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mount {
+    /// The other fixture's `FixtureUse.def.id`. A fixture's id is used once in a setup's
+    /// workholding (placing refuses it twice), so this names one fixture.
+    pub fixture: String,
+    /// Its station, from 1.
+    pub station: u32,
+    /// The turn of this fixture on the station, about the station's Z through its origin.
+    #[serde(default)]
+    pub turn: QuarterTurn,
+}
+
+/// A fixture in a setup: a copy of its definition and how it is set up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureUse {
+    pub def: FixtureDef,
+    pub config: FixtureConfig,
+    /// For a fixture with no seat that stands on the table (a base plate): where its mount is, in
+    /// the setup's WCS. A fixture with a seat is placed by the stock instead.
+    #[serde(default)]
+    pub at: Option<Frame>,
+}
+
+/// A dovetail tenon on the bottom of box stock, in the stock's frame (the setup's WCS, the frame of
+/// `Stock::Box`'s `min` and `max`). The bottom `height` of the box narrows to `width` at the top of
+/// the tenon, with flanks at `angle` from vertical widening downward, so the two wedges beside it
+/// along `across` are not material.
+///
+/// A reader may ignore a tenon only where that is conservative: ignoring it only adds material
+/// (simulated stock, holder clearance). Anything that relies on material being absent beside the
+/// tenon must honour it or refuse the stock.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tenon {
+    /// Width at the top of the tenon (its narrowest), mm.
+    pub width: f64,
+    pub height: f64,
+    /// The flank angle from vertical, radians, at least 0 and below pi/2.
+    pub angle: f64,
+    /// The axis the tenon runs along; the width is across it.
+    pub along: StockAxis,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockAxis {
+    X,
+    Y,
+}
+
+/// Something about a setup's workholding a person should see. Like toolpath findings, these warn:
+/// the toolpaths are still made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SetupFinding {
+    /// The stock sits `grip` mm in the jaws, less than the fixture's `min`.
+    GripTooShallow { fixture: String, grip: f64, min: f64 },
+    /// The opening needed is outside what the jaws open to; they are drawn at their limit.
+    OpeningOutOfRange { fixture: String, needed: f64, max: f64 },
+    /// The stock's tenon does not match the dovetail fixture: its width, height, angle, or the
+    /// axis it runs along against the jaws.
+    TenonDoesNotFit { fixture: String, reason: String },
+    /// The fixture's model file is not in the fixture library folder: its geometry is not checked.
+    ModelMissing { fixture: String, path: String },
+    /// The model file differs from the one the setup was made with.
+    ModelChanged { fixture: String, path: String },
+    /// A part body reaches into the jaws' grip or the tenon: `volume` mm³ in common.
+    PartInWorkholding { fixture: String, body: String, volume: f64 },
+    /// A kind this build does not know; read so an older build keeps the finding.
+    #[serde(other)]
+    Other,
+}

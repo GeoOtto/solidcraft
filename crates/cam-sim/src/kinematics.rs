@@ -114,6 +114,7 @@ pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses
                     kind: EventKind::Unreachable,
                     depth: 0.0,
                     at: tip,
+                    within_erosion: false,
                 });
                 continue;
             }
@@ -131,8 +132,13 @@ pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses
                 _ => 0.0,
             };
             if over > 1e-9 {
-                let event =
-                    SimEvent { move_index: pose.move_index, kind: EventKind::OutOfTravel { axis: axis_def.address, value }, depth: over, at: tip };
+                let event = SimEvent {
+                    move_index: pose.move_index,
+                    kind: EventKind::OutOfTravel { axis: axis_def.address, value },
+                    depth: over,
+                    at: tip,
+                    within_erosion: false,
+                };
                 let slot = found.entry((pose.move_index, axis_def.address)).or_insert(event);
                 // The deepest pose of the move, where it first went that far.
                 if over > slot.depth {

@@ -87,6 +87,21 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     assert!(painted(&h).is_empty());
     h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
     assert!(!painted(&h).is_empty());
+    // Coloured by feed only while the window's tick box is on: cuts leave the accent colour for
+    // the feed scale, rapids keep theirs, and the legend corner gets the key.
+    assert!(feed_legend(&h.app).is_none());
+    crate::manufacture_window::open(&mut h.app);
+    assert!(feed_legend(&h.app).is_none(), "off until ticked");
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.feed_colours = true;
+    }
+    let colours = painted(&h);
+    assert!(colours.contains(&t.warning) && !colours.contains(&t.accent), "{colours:?}");
+    assert!(colours.iter().any(|c| *c != t.warning), "cuts drawn in the feed scale: {colours:?}");
+    let (_, _, rows) = feed_legend(&h.app).expect("a key while coloured by feed");
+    assert_eq!(rows.len(), 3);
+    h.app.manufacture = None;
+    assert!(feed_legend(&h.app).is_none(), "the window closed, plain colours again");
 }
 
 #[test]
@@ -106,14 +121,45 @@ fn the_last_generate_marks_the_operations_it_could_not_make() {
 #[test]
 fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     use solidcraft_engine::doc::manufacture::model::FindingKind;
+    // Angles in whole degrees, lengths in millimetres to two places.
     let corner = finding_text(&FindingKind::CornerEngagement { angle: std::f64::consts::FRAC_PI_2, area: 1.0, bound_area: 0.5 });
-    assert!(corner.contains("90"), "{corner}");
-    let over = finding_text(&FindingKind::EngagementOverLimit { angle: std::f64::consts::FRAC_PI_3, limit: std::f64::consts::FRAC_PI_6, length: 2.5 });
-    assert!(over.contains("60") && over.contains("30") && over.contains("2.50"), "{over}");
-    assert!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }).contains("3.00"));
-    assert!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }).contains("6.00"));
-    for kind in [FindingKind::Unreached, FindingKind::Other] {
-        let words = finding_text(&kind);
-        assert!(!words.is_empty() && !words.starts_with("ui."), "{words}");
-    }
+    assert_eq!(corner, tr!("ui.cam.finding.corner_engagement", angle = "90").to_string());
+    let over =
+        finding_text(&FindingKind::EngagementOverLimit { angle: std::f64::consts::FRAC_PI_3, limit: std::f64::consts::FRAC_PI_6, length: 2.5 });
+    assert_eq!(over, tr!("ui.cam.finding.engagement_over_limit", angle = "60", limit = "30", length = "2.50").to_string());
+    assert_eq!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }), tr!("ui.cam.finding.no_entry", diameter = "3.00").to_string());
+    assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
+    assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
+    assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
+    assert_eq!(
+        finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
+        tr!("ui.cam.finding.edit_left_uncut", length = "12.50").to_string()
+    );
+}
+
+#[test]
+fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
+    use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
+    let t = Tokens::get();
+    let path = |rapid: bool, feed: f64| DisplayPath { rapid, feed, points: Vec::new() };
+    let tp = ShownToolpath {
+        operation: "op".into(),
+        setup: "s".into(),
+        paths: std::sync::Arc::new(vec![path(true, 0.0), path(false, 300.0), path(false, 1200.0), path(false, 600.0), path(false, f64::NAN)]),
+        axis: None,
+        findings: std::sync::Arc::new(Vec::new()),
+    };
+    // Rapids and unreadable feeds stay out of the range.
+    let range = feed_range([&tp]).unwrap();
+    assert_eq!(range, (300.0, 1200.0));
+    assert_eq!(feed_place(300.0, range), 0.0);
+    assert_eq!(feed_place(1200.0, range), 1.0);
+    assert_eq!(feed_place(750.0, range), 0.5);
+    assert_eq!(feed_place(500.0, (500.0, 500.0)), 0.5, "one feed sits in the middle of the scale");
+    let [slow, middle, fast] = t.analysis.curvature;
+    assert_eq!(feed_colour(&t, 0.0), solidcraft_theme::srgb(slow));
+    assert_eq!(feed_colour(&t, 0.5), solidcraft_theme::srgb(middle));
+    assert_eq!(feed_colour(&t, 1.0), solidcraft_theme::srgb(fast));
+    let empty = ShownToolpath { paths: std::sync::Arc::new(vec![path(true, 0.0)]), ..tp };
+    assert!(feed_range([&empty]).is_none(), "no move at feed, no key");
 }

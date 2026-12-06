@@ -14,7 +14,7 @@
 //!
 //! Strategies here: [`face`], [`contour`] (outside, inside, on; lead arcs; ramps), [`pocket`]
 //! (offset clearing with islands, stay-down links where the link stays inside the cleared
-//! region), [`adaptive`] (2D adaptive clearing: fronts one radial width of cut apart), [`slot`] (along a centreline, back and forth), [`chamfer`] (a pointed tool round
+//! region), [`adaptive`] (2D adaptive clearing: fronts one radial width of cut apart), [`slot`] (along a centreline, back and forth), [`thread`] (thread milling: helical orbits, radial passes, axial steps, multi-start), [`chamfer`] (a pointed tool round
 //! top edges) and [`drill`] (canned cycles, nearest-hole order). [`generate`] dispatches an
 //! operation to its strategy.
 //!
@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+pub mod bore;
 mod build;
 pub mod chamfer;
 pub mod contour;
@@ -34,18 +35,23 @@ mod error;
 pub mod face;
 pub mod figures;
 mod geom2;
+mod grow;
 pub mod offset;
 pub mod pocket;
+pub mod remaining;
 pub mod resolve;
 pub mod slot;
+pub mod thread;
+pub mod trace;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
 pub use error::ToolpathError;
+pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -61,6 +67,8 @@ pub struct Geometry {
     pub paths: Vec<Vec<Seg2>>,
     /// The Z of the face the chosen edges are on, for a 2D chamfer (`None`: the stock's top).
     pub top: Option<f64>,
+    /// Holes (or bosses, for an external thread) to thread mill, with their diameters.
+    pub threads: Vec<ThreadHole>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -196,7 +204,7 @@ pub fn generate_until<K: Regions>(
             findings = found;
             moves
         }
-        Strategy::Adaptive2d { passes, optimal_load, from_outside, .. } => {
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, .. } => {
             // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
             if *from_outside {
                 return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
@@ -209,11 +217,54 @@ pub fn generate_until<K: Regions>(
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
             }
-            let (moves, found) = adaptive::adaptive(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, stop)?;
+            // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
+            // "choose either").
+            let style = match heavy_bite {
+                HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
+                HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
+            };
+            let (moves, found) = adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?;
             findings = found;
             moves
         }
-        Strategy::ThreadMill { .. } => return Err(ToolpathError::Unsupported("thread milling")),
+        Strategy::ThreadMill {
+            internal,
+            pitch,
+            hand,
+            starts,
+            major_diameter,
+            thread_depth,
+            top,
+            bottom,
+            teeth_per_step,
+            radial_passes,
+            spring_pass,
+            direction,
+            ..
+        } => {
+            // The named thread (`thread`) is read by the app through its thread service, which
+            // fills the numbers here; this crate reads only the numbers.
+            let spec = thread::ThreadSpec {
+                internal: *internal,
+                pitch: *pitch,
+                hand: *hand,
+                starts: *starts,
+                major_diameter: *major_diameter,
+                thread_depth: *thread_depth,
+                top: *top,
+                bottom: *bottom,
+                teeth_per_step: *teeth_per_step,
+                radial_passes: *radial_passes,
+                spring_pass: *spring_pass,
+                direction: *direction,
+            };
+            let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
+            let heights =
+                thread::ThreadHeights { retract_above: drill::DEFAULT_RETRACT_ABOVE, clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE };
+            let (moves, found) = thread::thread_mill(&geometry.threads, &spec, tool, &feeds, heights, stop)?;
+            findings = found;
+            moves
+        }
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
         // control's engraving cycle), not here.
         Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),

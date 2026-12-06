@@ -42,7 +42,7 @@ pub fn stock_top(stock: &Stock, plane: Option<&WorkPlane>) -> Result<f64, Toolpa
 }
 
 /// The stock's extent (lowest and highest X, Y, Z) in the toolpath's frame, exactly: a box's
-/// corners, or a cylinder's extremes along each axis of the frame.
+/// corners, or a cylinder's (or tube's outer cylinder's) extremes along each axis of the frame.
 pub fn stock_extent(stock: &Stock, plane: Option<&WorkPlane>) -> Result<([f64; 3], [f64; 3]), ToolpathError> {
     let axes = match plane {
         None => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -54,7 +54,9 @@ pub fn stock_extent(stock: &Stock, plane: Option<&WorkPlane>) -> Result<([f64; 3
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     match *stock {
-        Stock::Box { min, max } => {
+        // A dovetail tenon is the bottom of the box, narrowed inside it (its foot fits across the
+        // box, `check_stock`), so the box's corners bound the stock.
+        Stock::Box { min, max, .. } => {
             for i in 0..8 {
                 let corner =
                     [if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }];
@@ -65,7 +67,8 @@ pub fn stock_extent(stock: &Stock, plane: Option<&WorkPlane>) -> Result<([f64; 3
                 }
             }
         }
-        Stock::Cylinder { center, radius, z_min, z_max } => {
+        // A tube reaches as far as its outer cylinder; facing over its hole cuts air.
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
             if !(radius.is_finite() && radius >= 0.0) {
                 return Err(ToolpathError::Parameter { name: "stock radius", value: radius });
             }

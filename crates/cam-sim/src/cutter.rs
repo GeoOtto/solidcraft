@@ -304,6 +304,127 @@ impl Cutter {
         Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: flute_top })
     }
 
+    /// The flutes shrunk by `delta` all round: every point of the result lies at least `delta`
+    /// inside the tool's flutes (their exact inward offset, the shank and holder left off). A flat
+    /// or bull nose end mill of radius R and corner r becomes R − δ and r − δ (r clamped at 0), a
+    /// ball R − δ about the same centre, a point the same cone moved up the axis by δ / sin(half
+    /// the tip angle); the top comes down by δ. `None` when nothing is left.
+    ///
+    /// # Errors
+    /// What [`Cutter::from_tool`] refuses, and a `delta` that is not finite or is below zero.
+    pub fn eroded_flutes(tool: &Tool, delta: f64) -> Result<Option<Cutter>, SimError> {
+        let full = Cutter::from_tool(tool)?;
+        if !(delta.is_finite() && delta >= 0.0) {
+            return Err(SimError::Tool { tool: tool.id.clone(), why: format!("an erosion of {delta} mm is not a length") });
+        }
+        let r = tool.diameter / 2.0 - delta;
+        if r <= 0.0 {
+            return Ok(None);
+        }
+        let pointed =
+            matches!(tool.kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::ChamferMill);
+        let shift = if pointed {
+            let angle =
+                tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
+            delta / (angle / 2.0).sin()
+        } else {
+            delta
+        };
+        let length = full.flute_length - delta - shift;
+        if length <= 0.0 {
+            return Ok(None);
+        }
+        let shank = if tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 { tool.shaft_diameter / 2.0 } else { tool.diameter / 2.0 };
+        let corner = if tool.corner_radius.is_finite() { (tool.corner_radius - delta).max(0.0) } else { 0.0 };
+        let shrunk = Tool {
+            diameter: 2.0 * r,
+            corner_radius: corner,
+            flute_length: length,
+            body_length: length,
+            shaft_diameter: 2.0 * (shank - delta).max(1e-9),
+            holder: None,
+            ..tool.clone()
+        };
+        let mut eroded = Cutter::from_tool(&shrunk)?;
+        eroded.pieces.retain(|(k, _)| *k == ToolPart::Flutes);
+        for (_, p) in &mut eroded.pieces {
+            match p {
+                Piece::Frustum { h0, h1, .. } => {
+                    *h0 += shift;
+                    *h1 += shift;
+                }
+                Piece::Sphere { hc, h0, h1, .. } => {
+                    *hc += shift;
+                    *h0 += shift;
+                    *h1 += shift;
+                }
+            }
+        }
+        eroded.flute_length += shift;
+        Ok(Some(eroded))
+    }
+
+    /// The tool with the pieces `part` accepts shrunk by `delta` all round, for a collision check
+    /// against [`crate::StockModel::Conservative`] stock; the other pieces stay full size.
+    ///
+    /// Each shrunk piece keeps its band of heights and moves its side in along its normal: a
+    /// frustum's radius drops by δ / cos(its slant), a sphere's by δ about the same centre; then
+    /// everything shrunk is cut to `delta` above the tip and `delta` below the top of the whole
+    /// tool, and a piece with nothing left goes. Every point of the tool at least δ inside it is in
+    /// the result (a point in a piece's band that far from the boundary is that far from the
+    /// piece's side, and nothing of the tool lies below the tip or above the top); the result can
+    /// hold a little more than that exact inward offset, only in a δ-thick rim of a step where a
+    /// wider piece sits on a narrower one. So a check with it never misses an overlap deeper than δ.
+    ///
+    /// # Errors
+    /// [`SimError::Tool`] for a `delta` that is not finite or is below zero.
+    pub fn shrunk(&self, delta: f64, part: impl Fn(ToolPart) -> bool) -> Result<Cutter, SimError> {
+        if !(delta.is_finite() && delta >= 0.0) {
+            return Err(SimError::Tool { tool: self.tool.clone(), why: format!("a shrink of {delta} mm is not a length") });
+        }
+        let (lo, hi) = (delta, self.length() - delta);
+        let mut pieces = Vec::with_capacity(self.pieces.len());
+        for &(k, piece) in &self.pieces {
+            if !part(k) {
+                pieces.push((k, piece));
+                continue;
+            }
+            match piece {
+                Piece::Frustum { h0, h1, r0, r1 } => {
+                    let dh = h1 - h0;
+                    if dh <= 0.0 {
+                        continue;
+                    }
+                    let shift = delta * dh.hypot(r1 - r0) / dh;
+                    let (r0, r1) = (r0 - shift, r1 - shift);
+                    let at = |h: f64| r0 + (r1 - r0) * (h - h0) / dh;
+                    // Where the side is above zero radius.
+                    let (mut a, mut b) = (h0, h1);
+                    if r0 < 0.0 && r1 < 0.0 {
+                        continue;
+                    } else if r0 < 0.0 {
+                        a = h0 + dh * (-r0) / (r1 - r0);
+                    } else if r1 < 0.0 {
+                        b = h0 + dh * r0 / (r0 - r1);
+                    }
+                    let (a, b) = (a.max(lo), b.min(hi));
+                    if b > a {
+                        pieces.push((k, Piece::Frustum { h0: a, h1: b, r0: at(a).max(0.0), r1: at(b).max(0.0) }));
+                    }
+                }
+                Piece::Sphere { hc, radius, h0, h1 } => {
+                    let radius = radius - delta;
+                    let (a, b) = (h0.max(hc - radius).max(lo), h1.min(hc + radius).min(hi));
+                    if radius > 0.0 && b > a {
+                        pieces.push((k, Piece::Sphere { hc, radius, h0: a, h1: b }));
+                    }
+                }
+            }
+        }
+        let flute_length = pieces.iter().filter(|(k, _)| *k == ToolPart::Flutes).map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
+        Ok(Cutter { tool: self.tool.clone(), pieces, flute_length })
+    }
+
     /// The pieces, tip first.
     #[must_use]
     pub fn pieces(&self) -> &[(ToolPart, Piece)] {

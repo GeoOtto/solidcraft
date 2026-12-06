@@ -38,7 +38,7 @@ pub struct SetupForm {
 #[derive(Clone, Debug)]
 pub enum Form {
     Setup(SetupForm),
-    Operation(crate::manufacture_operation_form::OperationForm),
+    Operation(Box<crate::manufacture_operation_form::OperationForm>),
 }
 
 /// The open window.
@@ -47,6 +47,15 @@ pub struct ManufactureWindow {
     pub pick: Option<Pick>,
     pub form: Option<Form>,
     pub error: Option<String>,
+    /// Toolpaths drawn coloured by feed (off until ticked).
+    pub feed_colours: bool,
+}
+
+impl ManufactureWindow {
+    /// Whether the window is on the design `document`.
+    pub(crate) fn is_on(&self, document: &str) -> bool {
+        self.document == document
+    }
 }
 
 /// Open the window on the design (or bring it back if it is open).
@@ -54,7 +63,7 @@ pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {
         return;
     }
-    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None });
+    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false });
 }
 
 /// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
@@ -227,7 +236,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         });
     if let Some((id, params)) = run {
         let result = app.run(id, params.clone());
-        if id == "cam.operation.generate" {
+        if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
             crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
         }
         match result {
@@ -297,17 +306,12 @@ fn program_view(
                 if tree_row(ui, &oid, &operation_line(program, op), picked, op["suppressed"] == true, indent) {
                     w.pick = Some(Pick::Operation(oid.clone()));
                 }
-                let found = crate::manufacture_toolpath_view::findings_count(app, &oid);
-                if found > 0 {
+                if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                     ui.horizontal(|ui| {
                         ui.add_space(indent * 2.0);
-                        ui_kit::text(ui, &tr!("ui.cam.findings_count", count = &found.to_string()), ui_kit::Text::Report(&format!("cam_findings_{oid}"), true));
-                    });
-                }
-                if let Some(error) = crate::manufacture_toolpath_view::failure(ui.ctx(), &oid) {
-                    ui.horizontal(|ui| {
-                        ui.add_space(indent * 2.0);
-                        ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = &error), ui_kit::Text::Error(&format!("cam_failed_{oid}")));
+                        if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
+                            w.pick = Some(Pick::Operation(oid.clone()));
+                        }
                     });
                 }
             }
@@ -342,7 +346,13 @@ fn program_view(
         if add.clicked()
             && let Some(setup) = &target
         {
-            w.form = Some(Form::Operation(crate::manufacture_operation_form::new_form(app, setup)));
+            let form = crate::manufacture_operation_form::OperationForm::new(
+                &app.session.doc,
+                program,
+                setup,
+                crate::manufacture_operation_form::StrategyChoice::Face,
+            );
+            w.form = Some(Form::Operation(Box::new(form)));
         }
         match w.pick.clone() {
             Some(Pick::Setup(id)) => {
@@ -359,7 +369,8 @@ fn program_view(
                 let found = operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(s, o)| (s.clone(), o.clone()));
                 if let Some((s, o)) = found {
                     if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", true, false).clicked() {
-                        w.form = Some(Form::Operation(crate::manufacture_operation_form::edit_form(app, program, &s, &o)));
+                        w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id)
+                            .map(|f| Form::Operation(Box::new(f)));
                     }
                     let suppressed = o["suppressed"] == true;
                     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
@@ -393,13 +404,14 @@ fn program_view(
         if ui_kit::icon_label_button(ui, tr!("ui.cam.generate"), "play", generate.is_some(), false).clicked()
             && let Some(params) = generate
         {
-            *run = Some(("cam.operation.generate", params));
+            *run = Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params));
         }
         let shown = crate::manufacture_toolpath_view::shown(ui.ctx());
         let label = if shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
         if ui_kit::icon_label_button(ui, label, "hide", true, false).clicked() {
             crate::manufacture_toolpath_view::set_shown(ui.ctx(), !shown);
         }
+        ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
     });
     if let Some(setup) = &target {
         crate::manufacture_actions::show(app, ui, setup);

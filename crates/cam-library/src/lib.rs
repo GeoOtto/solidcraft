@@ -4,7 +4,8 @@
 //! format (`"format": "solidcraft-tool-library/1"`) so later builds can upgrade it. This crate
 //! reads one ([`read`]), checks every tool ([`check`]), writes one ([`write`]) and compares a
 //! re-import with the library already in use, by tool id, before anything is replaced
-//! ([`compare`], [`replace`]).
+//! ([`compare`], [`replace`]), and merges a save with changes someone else saved meanwhile, tool by
+//! tool ([`merge`]).
 //!
 //! The file is SolidCraft's own: lengths in millimetres, angles in radians, feeds in mm/min,
 //! speeds in rpm, whatever units the tools were made in. A shop's existing libraries reach
@@ -19,6 +20,10 @@
 
 pub mod check;
 pub mod compare;
+pub mod feeds;
+pub mod lookup;
+pub mod materials;
+pub mod merge;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{Tool, ToolLibrary};
@@ -26,6 +31,7 @@ use solidcraft_format::{Family, FormatError, Formats, Newer};
 
 pub use check::{Problem, Severity, ToolRef, check, check_tool};
 pub use compare::{Changed, Comparison, compare, replace};
+pub use merge::{Conflict, Merged, Side, merge};
 
 /// The largest tool library file read, in bytes. A real shop library is a few megabytes.
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
