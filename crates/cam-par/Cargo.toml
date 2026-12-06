@@ -1,0 +1,9 @@
+[package]
+name = "solidcraft-cam-par"
+description = "SolidCraft CAM: independent pieces of a long calculation spread over the machine's cores, with the same answer as one core gives (one core in the browser)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
