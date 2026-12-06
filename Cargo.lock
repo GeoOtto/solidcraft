@@ -6270,6 +6270,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-edit"
+version = "0.56.0"
+dependencies = [
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-cam-sim",
+]
+
+[[package]]
 name = "solidcraft-cam-engrave"
 version = "0.56.0"
 dependencies = [
@@ -6821,6 +6830,10 @@ dependencies = [
  "unicode-normalization",
  "zip",
 ]
+
+[[package]]
+name = "solidcraft-iso-fits"
+version = "0.56.0"
 
 [[package]]
 name = "solidcraft-kernel"
