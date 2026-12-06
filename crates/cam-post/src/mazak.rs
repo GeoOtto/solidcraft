@@ -19,7 +19,10 @@
 //! - 3+2: inclined-plane machining. `G68.2 P1 Q123 X Y Z I J K` names the work plane (the
 //!   "feature coordinate system"): its origin in the active work offset, and its roll `I` about
 //!   X, pitch `J` about Y and yaw `K` about Z, in degrees. `G53.1` then turns B and C so the
-//!   tool stands along the plane's Z; the control works the angles out. Every position after it
+//!   tool stands along the plane's Z; the control works the angles out, and a comment before it
+//!   (`(EXPECT B.. C..)`, from the machine's kinematics, which a tilted plane therefore needs)
+//!   tells the operator what the table should do. `G49` comes before `G68.2` and `G43 H` after
+//!   `G53.1`, as in Mazak's sample. Every position after it
 //!   is posted in the plane's own coordinates, exactly as the toolpath holds them, so arcs stay
 //!   arcs and cycles stay cycles. `G69` cancels it, before every Z home move and tool change.
 //! - Rapids that move Z and XY go in two blocks, Z first going up and XY first going down.
@@ -31,11 +34,12 @@
 //! - The roll, pitch and yaw turns are taken about the work offset's own fixed X, then Y, then
 //!   Z (`Q123` is written out so the order never rests on a parameter). Mazak's sample
 //!   (`I0 J45 K0` with B at 45) agrees for a single turn.
-//! - `G84` is posted with the feed as pitch times speed, which needs synchronous tapping.
+//! - `G49` at Z home, before `G68.2`, is taken not to move Z (the manual recommends that setting).
 //! - Additional work offsets are held to `G54.1 P1` to `P48`.
 //!
 //! Refused for now, each with its reason in the message: a toolpath whose tool axis changes
-//! (tool tip point control, `G43.4`, is not confirmed on the machine), drilling and boring with a
+//! (tool tip point control, `G43.4`, is not confirmed on the machine), a rigid tap (how synchronous
+//! tapping is called is not confirmed; a floating tap posts `G84`), drilling and boring with a
 //! dwell (how the control reads the `P` word is not confirmed), coolants other than flood, and
 //! the Haas-only options (`smoothing` is G187; `park_table_forward` is a Haas table move).
 
@@ -101,8 +105,9 @@ enum Frame {
     /// A work plane whose Z is the spindle's already: the post moves the points itself.
     Flat { origin: Vec3, x: Vec3, y: Vec3, z: Vec3 },
     /// A tilted work plane under `G68.2`: points are posted in the plane's own coordinates.
-    /// `rpy` is its roll, pitch and yaw in degrees.
-    Tilted { origin: Vec3, rpy: [f64; 3] },
+    /// `rpy` is its roll, pitch and yaw in degrees; `expect` the rotary angles (radians, one per
+    /// rotary axis) the machine's kinematics gives for it, written as a comment for the operator.
+    Tilted { origin: Vec3, rpy: [f64; 3], expect: Vec<f64> },
 }
 
 struct Mazak<'a> {
@@ -425,15 +430,27 @@ impl<'a> Mazak<'a> {
         if self.rotaries.len() < 2 {
             return Err(err(format!("the work plane tilts the tool, and machine `{}` has no two rotary axes to turn to it", self.machine().id)));
         }
-        // The control works out B and C itself at G53.1. When the machine's kinematics is given,
-        // the post still checks the plane can be reached, so a plane past a limit is refused here
-        // and not found as an alarm at the machine.
-        if let Some(kin) = self.job.kinematics {
-            let angles = kin.solve(z.into(), self.angles.as_deref()).map_err(|e| PostError::Unreachable(tp.operation.clone(), e))?;
-            self.angles = Some(angles);
+        // The control works out B and C itself at G53.1, so no angle is posted as a word. The
+        // machine's kinematics is still required: it refuses a plane past a limit here and not as
+        // an alarm at the machine, it gives the angles the operator is told to expect before the
+        // table moves, and the machine simulation of the posted program reads those same angles.
+        let kin = self.job.kinematics.ok_or_else(|| {
+            err(format!(
+                "the work plane tilts the tool, and no rotary kinematics was given for machine `{}`: the post needs it to check the table can \
+                 reach the plane and to tell the operator which B and C to expect",
+                self.machine().id
+            ))
+        })?;
+        let expect = kin.solve(z.into(), self.angles.as_deref()).map_err(|e| PostError::Unreachable(tp.operation.clone(), e))?;
+        if expect.len() != self.rotaries.len() || expect.iter().any(|a| !a.is_finite()) {
+            return Err(PostError::Unreachable(
+                tp.operation.clone(),
+                format!("the kinematics gave {} angles for {} rotary axes", expect.len(), self.rotaries.len()),
+            ));
         }
+        self.angles = Some(expect.clone());
         let rpy = roll_pitch_yaw(x, y, z).map_err(err)?;
-        Ok(Frame::Tilted { origin, rpy })
+        Ok(Frame::Tilted { origin, rpy, expect })
     }
 
     fn map(&self, frame: &Frame, p: Vec3, is_point: bool) -> Vec3 {
@@ -502,9 +519,12 @@ impl<'a> Mazak<'a> {
         let mut head: Vec<String> = vec![self.force_motion("G00"), "G90".into()];
         head.extend(offset.iter().cloned());
         match frame {
-            Frame::Tilted { origin, rpy } => {
+            Frame::Tilted { origin, rpy, expect } => {
                 self.w.block(&head);
                 head.clear();
+                // Mazak's sample cancels tool length before G68.2 and calls G43 again after G53.1.
+                // Z is at home here.
+                self.w.block(&["G49"]);
                 let [i, j, k] = rpy.map(|a| num(a, 3));
                 self.w.block(&[
                     "G68.2".to_string(),
@@ -517,6 +537,11 @@ impl<'a> Mazak<'a> {
                     format!("J{j}"),
                     format!("K{k}"),
                 ]);
+                // What the table should do at the next block, for the operator to check in single
+                // block before anything cuts: a different turn means the control reads the plane's
+                // angles another way than this post writes them.
+                let turn: Vec<String> = self.rotaries.iter().zip(expect.iter()).map(|(r, a)| format!("{r}{}", num(a.to_degrees(), 3))).collect();
+                self.w.comment(&format!("EXPECT {}", turn.join(" ")));
                 // Turns B and C until the tool stands along the plane's Z. Z is at home.
                 self.w.block(&["G53.1"]);
                 self.inclined = true;
@@ -673,7 +698,14 @@ impl<'a> Mazak<'a> {
                     DrillCycle::Drill { .. } => ("G81", String::new(), m.feed),
                     DrillCycle::Peck { peck } => ("G83", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::ChipBreak { peck } => ("G73", self.peck_word(tp, *peck)?, m.feed),
-                    DrillCycle::Tap { .. } => {
+                    DrillCycle::Tap { rigid: true } => {
+                        return Err(err(
+                            "how rigid (synchronous) tapping is called on this control is not confirmed yet, and a plain G84 run as floating tapping \
+                             would break a tap held rigid; this post taps with a floating holder only (rigid off) until it is"
+                                .into(),
+                        ));
+                    }
+                    DrillCycle::Tap { rigid: false } => {
                         let feed = match tool.thread_pitch {
                             Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch * self.rpm,
                             _ => m.feed,

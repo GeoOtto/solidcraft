@@ -110,9 +110,12 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
     assert_block(&text, &["G98 G73 X1. Y1. Z-0.5 R0.1 Q0.05 F8.", "X2. Y1.", "G80"]);
     let text = run(&mill(), &[path("Ream", "drill", 3000.0, holes(DrillCycle::Bore { dwell_s: 0.0 }, 4.0))]);
     assert_block(&text, &["G98 G85 X1. Y1. Z-0.5 R0.1 F4.", "X2. Y1.", "G80"]);
-    // 1/4-20 at 600 rpm: 600 / 20 = 30 in/min, whatever feed the move carries.
-    let text = run(&mill(), &[path("Tap", "tap", 600.0, holes(DrillCycle::Tap { rigid: true }, 1.0))]);
+    // A floating tap, 1/4-20 at 600 rpm: 600 / 20 = 30 in/min, whatever feed the move carries.
+    let text = run(&mill(), &[path("Tap", "tap", 600.0, holes(DrillCycle::Tap { rigid: false }, 1.0))]);
     assert_block(&text, &["G43 H3 Z0.1 M08", "G98 G84 X1. Y1. Z-0.5 R0.1 F30.", "X2. Y1.", "G80"]);
+    // A rigid tap is refused until the shop confirms how the control is told to tap in step.
+    let why = refused(&mill(), 54, &[path("Tap", "tap", 600.0, holes(DrillCycle::Tap { rigid: true }, 1.0))], PostOptions::default());
+    assert!(why.contains("rigid") && why.contains("G84"), "{why}");
 }
 
 #[test]
@@ -168,7 +171,9 @@ fn three_plus_two_names_the_plane_and_posts_the_toolpaths_own_coordinates() {
         &[
             "(SIDE)",
             "G00 G90 G54",
+            "G49",
             "G68.2 P1 Q123 X1. Y0. Z2. I90. J0. K90.",
+            "(EXPECT B-90. C0.)",
             "G53.1",
             "G00 X0.5 Y0.25 S6000 M03",
             "G43 H1 Z0.5 M08",
@@ -198,10 +203,11 @@ fn three_plus_two_names_the_plane_and_posts_the_toolpaths_own_coordinates() {
 fn a_program_that_ends_on_a_tilted_plane_cancels_it_before_going_home() {
     let text = run(&vcez(), &[side_face()]);
     assert_block(&text, &["G00 Z0.5", "M09", "M05", "G69", "G91 G28 Z0.", "G90", "G00 G90 B0. C0.", "M30"]);
-    // Nothing is posted between G68.2 and G53.1, and G43 comes after both.
+    // Only the operator's comment stands between G68.2 and G53.1; G49 is before and G43 after.
     let lines: Vec<&str> = text.lines().collect();
     let at = |w: &str| lines.iter().position(|l| l.starts_with(w)).unwrap_or(usize::MAX);
-    assert_eq!(at("G68.2") + 1, at("G53.1"));
+    assert_eq!(at("G68.2") + 2, at("G53.1"));
+    assert_eq!(at("G49") + 1, at("G68.2"));
     assert!(at("G53.1") < at("G43"));
 }
 
@@ -371,4 +377,60 @@ fn hostile_toolpaths_never_panic_on_the_mazak_post() {
             }
         }
     }
+}
+
+#[test]
+fn every_tilted_plane_cancels_tool_length_first_and_calls_it_again_after() {
+    // Two side faces with one tool: no tool change between, so the first's G43 H1 is still on
+    // when the second plane is named. Mazak's sample has G49 before G68.2 and G43 after G53.1.
+    let mut second = side_face();
+    second.operation = "Other side".into();
+    // The -X face: plane X along -Y, plane Z along -X. Roll 90 lays Z toward -Y, yaw -90 swings it to -X.
+    second.work_plane = Some((p(-1.0, 0.0, 2.0), [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]));
+    let text = run(&vcez(), &[side_face(), second]);
+    assert_block(
+        &text,
+        &[
+            "G00 Z0.5",
+            "(OTHER SIDE)",
+            "G69",
+            "G91 G28 Z0.",
+            "G90",
+            "G00 G90 G54",
+            "G49",
+            "G68.2 P1 Q123 X-1. Y0. Z2. I90. J0. K-90.",
+            // The test table: C = -atan2(0, -1) = -180, B = -atan2(1, 0) = -90.
+            "(EXPECT B-90. C-180.)",
+            "G53.1",
+            "G00 X0.5 Y0.25 S6000 M03",
+            "G43 H1 Z0.5 M08",
+        ],
+    );
+    assert_eq!(text.matches("\nG49\n").count(), 2, "{text}");
+    assert_eq!(text.matches("\nG43 H1 ").count(), 2, "{text}");
+}
+
+#[test]
+fn a_compound_plane_posts_both_angles_and_the_turn_the_kinematics_expects() {
+    // Roll 30 then pitch 30 about the fixed X and Y: R = Ry(30) Rx(30).
+    // Plane X = Ry(30) (1, 0, 0) = (cos 30, 0, -sin 30).
+    // Plane Z = Ry(30) (0, -sin 30, cos 30) = (cos 30 sin 30, -sin 30, cos 30 cos 30) = (0.43301, -0.5, 0.75).
+    // The test table then gives C = -atan2(-0.5, 0.43301) = 49.107 and B = -acos(0.75) = -41.410 degrees.
+    // Read about turned axes instead (Rx Ry), the same I and J would give C 40.893: the comment tells them apart.
+    let r3 = 3f64.sqrt();
+    let mut tp = path("Compound", "em", 6000.0, vec![rapid(p(0.0, 0.0, 0.5)), line(p(0.0, 0.0, -0.1), 10.0)]);
+    tp.work_plane = Some(([0.0; 3], [r3 / 2.0, 0.0, -0.5], [r3 / 4.0, -0.5, 0.75]));
+    let text = run(&vcez(), &[tp]);
+    assert_block(&text, &["G49", "G68.2 P1 Q123 X0. Y0. Z0. I30. J30. K0.", "(EXPECT B-41.41 C49.107)", "G53.1", "G00 X0. Y0. S6000 M03"]);
+}
+
+#[test]
+fn a_tilted_plane_without_the_machines_kinematics_is_refused() {
+    let why = match run_with(&vcez(), 54, &[side_face()], PostOptions::default(), None) {
+        Ok(text) => panic!("expected a refusal, got:\n{text}"),
+        Err(e) => e.to_string(),
+    };
+    assert!(why.contains("kinematics") && why.contains("vc-ez-16x"), "{why}");
+    // 3-axis and flat-plane work needs none.
+    assert!(run_with(&vcez(), 54, &[contour()], PostOptions::default(), None).is_ok());
 }
