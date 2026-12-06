@@ -178,3 +178,13 @@ fn a_post_held_because_the_part_was_not_checked_says_why_and_offers_post_anyway(
     assert_eq!(o.notes.first().map(String::as_str), Some("Face 1 is not checked against the part: no part body to check against"));
     assert_eq!(o.notes.last().map(String::as_str), Some("w"));
 }
+
+#[test]
+fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
+    crate::i18n::install();
+    let why = "Face 1 is not checked against the part: no part body to check against";
+    let o = simulated("s", &json!({"cycle_time": 60.0, "checked": true, "issues": [], "warnings": [], "unchecked": [why]}));
+    assert_ne!(o.tone, Tone::Done);
+    assert_eq!(o.tone, Tone::Warning);
+    assert_eq!(o.notes, vec![why.to_string()]);
+}

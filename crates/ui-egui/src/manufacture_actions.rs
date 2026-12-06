@@ -124,9 +124,11 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     } else {
         tr!("manufacture.output.simulated_issues", time = &time, issues = &issues.to_string())
     };
+    // What the part and fixture check could not check: never a clean line (Bench Ben's review).
+    let unchecked = strings(v, "unchecked");
     let tone = if issues > 0 {
         Tone::Error
-    } else if checked {
+    } else if checked && unchecked.is_empty() {
         Tone::Done
     } else {
         Tone::Warning
@@ -134,7 +136,7 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     if !checked && let Some(w) = first_warning(v) {
         words = format!("{words} {w}.");
     }
-    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, path: None, notes: Vec::new() }
+    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, path: None, notes: unchecked }
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {

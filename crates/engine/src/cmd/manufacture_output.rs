@@ -381,13 +381,13 @@ fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SimulateParams = crate::schema::read(CMD, p)?;
     let setup = the_setup(CMD, s, &r.setup)?;
     let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
-    let PartIssues { hits, mut notes, unchecked } = part_issues(s, &setup, &shared);
-    notes.extend(unchecked);
+    let PartIssues { hits, notes, unchecked } = part_issues(s, &setup, &shared);
     let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None);
     let mut out = report(&s.doc.manufacture, &setup, &sheet, &toolpaths);
     out.issues.splice(0..0, hits);
     out.warnings.extend(notes);
+    out.unchecked = unchecked;
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
 }
 

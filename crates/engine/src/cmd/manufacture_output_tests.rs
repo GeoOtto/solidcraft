@@ -534,8 +534,8 @@ fn a_part_check_that_cannot_run_holds_the_post_and_says_why() {
     assert!(held["part_hits"].as_array().unwrap().is_empty(), "{held}");
     assert!(held["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{held}");
     assert!(!path.exists());
-    // Simulate lists the same as warnings.
+    // Simulate lists the same, in its own `unchecked`.
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
-    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{r}");
+    assert!(r["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }

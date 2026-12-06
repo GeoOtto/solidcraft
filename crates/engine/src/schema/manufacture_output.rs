@@ -77,6 +77,9 @@ pub struct SimulateResult {
     /// What the checks found; empty when nothing was found (or nothing was checked).
     pub issues: Vec<SimulationIssue>,
     pub warnings: Vec<String>,
+    /// What the part and fixture check could not check, and why (as in `cam.post`, which holds
+    /// for these). Empty when every operation was checked against the part.
+    pub unchecked: Vec<String>,
 }
 
 /// Post one setup: write its program and, beside it, its setup sheet.
