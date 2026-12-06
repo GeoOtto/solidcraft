@@ -1655,3 +1655,19 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
     }
     assert!(matches!(section_of(&Broken, 0.0, 1.0, 0.01), Err(ToolpathError::Remaining(_))));
 }
+
+#[test]
+fn a_contour_with_several_roughing_or_finishing_passes_is_refused_until_it_is_built() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    for (stepovers, finish_passes) in [(3, 0), (1, 1)] {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -5.0, 5.0, 1.0),
+            side: Side::Outside,
+            stepovers,
+            finish_passes,
+            finish_stepover: 0.1,
+        };
+        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    }
+}
