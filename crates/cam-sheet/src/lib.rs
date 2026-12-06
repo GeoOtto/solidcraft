@@ -658,6 +658,12 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
         }
         FindingKind::Note { text } => ("note", format!("Warning {place}: {text}")),
+        FindingKind::FixtureBlocked { fixture, length: run } => {
+            ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
+        }
+        FindingKind::FixtureUnchecked { fixture, reason } => {
+            ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

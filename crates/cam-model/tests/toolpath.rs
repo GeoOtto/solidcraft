@@ -51,3 +51,15 @@ fn a_note_finding_carries_its_sentence_and_round_trips() {
     assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"note","text":"Drilled 3.81 mm past the floor of a blind hole"}"#);
     assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), f);
 }
+
+#[test]
+fn fixture_findings_name_the_fixture_and_round_trip() {
+    let blocked = Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::FixtureBlocked { fixture: "vise".into(), length: 12.5 } };
+    let json = serde_json::to_string(&blocked).unwrap();
+    assert_eq!(json, r#"{"at":[1.0,2.0,-3.0],"kind":"fixture_blocked","fixture":"vise","length":12.5}"#);
+    assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), blocked);
+    let unchecked = Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() } };
+    let json = serde_json::to_string(&unchecked).unwrap();
+    assert_eq!(json, r#"{"at":[0.0,0.0,0.0],"kind":"fixture_unchecked","fixture":"clamp","reason":"its model is missing"}"#);
+    assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), unchecked);
+}
