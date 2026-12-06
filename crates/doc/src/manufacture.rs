@@ -566,7 +566,10 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
                     for l in loops {
                         let closed = l.iter().zip(l.iter().cycle().skip(1)).all(|(a, b)| {
                             let (e, s) = (seg_end(a), seg_start(b));
-                            (e[0] - s[0]).hypot(e[1] - s[1]) <= 1e-6
+                            // Plain values typed into the design, compared within a micron
+                            // (no body's geometry): squared, so no square root is needed.
+                            let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
+                            dx * dx + dy * dy <= 1e-12
                         });
                         if !closed {
                             return Err("each loop of a drawn trim boundary must be closed: every piece ends where the next starts, the last where the first starts".into());
@@ -814,8 +817,15 @@ mod tests {
             dovetail: None,
             configs: vec![],
         };
-        let plain =
-            || FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: Default::default(), on: None, parallels: None };
+        let plain = || FixtureConfig {
+            name: String::new(),
+            jaw_set: None,
+            opening: Opening::ToStock,
+            grip: None,
+            turn: Default::default(),
+            on: None,
+            parallels: None,
+        };
         let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());

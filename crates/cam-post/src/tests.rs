@@ -1236,3 +1236,5 @@ fn walking_a_whole_program_the_table_never_turns_braked_and_a_fast_tool_change_n
     let hand = programs.iter().find(|p| p.hand_loaded_tool == Some(9)).map(|p| p.text.as_str()).unwrap_or_default();
     assert_block(hand, &["G00 G53 Z0.", "(PUT T1 AWAY, LOAD T9 BY HAND)"]);
 }
+
+mod mazak;
