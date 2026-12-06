@@ -5,11 +5,15 @@
 //! A click on a drawn toolpath in the view asks this; a whole pass or the whole toolpath is
 //! picked from the ranges it gives.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::Value;
 
 use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::{Obstacle, PartCheckOptions, check_part};
+use solidcraft_cam_sim::{Obstacle, ObstacleError, PartCheckOptions, check_part};
 use solidcraft_doc::manufacture::model::{MoveKind, Operation, Tool, Toolpath};
+use solidcraft_kernel_api::Vec3;
 
 use super::CommandSpec;
 use super::manufacture_part_check::{Framed, stock_to_leave};
@@ -67,16 +71,63 @@ pub(crate) fn clearance(
     t: &Toolpath,
     i: usize,
 ) -> Clearance {
-    clearance_of(part_bodies(st, bodies)?, frame, op, tool, t, i)
+    clearance_of(part_bodies(st, bodies)?, frame, op, tool, t, i, &AtomicBool::new(false))
 }
 
-fn clearance_of(bodies: Vec<solidcraft_kernel::Body>, frame: Frame, op: &Operation, tool: &Tool, t: &Toolpath, i: usize) -> Clearance {
+/// An obstacle that stops answering once `stop` is set, so a measure nobody waits for any more
+/// (the pick was replaced) ends at its next question instead of running on.
+struct Stoppable<'a> {
+    inner: &'a dyn Obstacle,
+    stop: &'a AtomicBool,
+}
+
+impl Stoppable<'_> {
+    fn go(&self) -> std::result::Result<(), ObstacleError> {
+        if self.stop.load(Ordering::Relaxed) { Err(ObstacleError::Failed("stopped: the pick was replaced".into())) } else { Ok(()) }
+    }
+}
+
+impl Obstacle for Stoppable<'_> {
+    fn signed_distance(&self, p: Vec3) -> std::result::Result<f64, ObstacleError> {
+        self.go()?;
+        self.inner.signed_distance(p)
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.inner.bounds()
+    }
+
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<std::result::Result<f64, ObstacleError>> {
+        if let Err(e) = self.go() {
+            return Some(Err(e));
+        }
+        self.inner.min_over_disc(center, normal, radius)
+    }
+
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<std::result::Result<(f64, f64), ObstacleError>> {
+        if let Err(e) = self.go() {
+            return Some(Err(e));
+        }
+        self.inner.box_bounds(min, max)
+    }
+}
+
+fn clearance_of(
+    bodies: Vec<solidcraft_kernel::Body>,
+    frame: Frame,
+    op: &Operation,
+    tool: &Tool,
+    t: &Toolpath,
+    i: usize,
+    stop: &AtomicBool,
+) -> Clearance {
     let m = t.moves.get(i).ok_or_else(|| format!("the toolpath has no move {i}"))?;
     if bodies.is_empty() {
         return Ok(None);
     }
     let part = PartSolid::new(bodies).map_err(|e| format!("the part's faces: {e}"))?.with_exact_within(CLEARANCE_LIMIT);
-    let placed = Framed { inner: &part, frame };
+    let framed = Framed { inner: &part, frame };
+    let placed = Stoppable { inner: &framed, stop };
     // The move alone, from where the tool was before it. A straight move that goes nowhere (the
     // toolpath's first, say) is the tool standing at its end: measured from a micron along its
     // axis, as the check skips a span of no length.
@@ -113,8 +164,9 @@ fn clearance_of(bodies: Vec<solidcraft_kernel::Body>, frame: Frame, op: &Operati
 
 /// The tool's clearance from the part along move `index` of `operation`'s current toolpath, as
 /// work that owns what it reads, to run beside the window (`None` when there is nothing to
-/// measure: no such move, no toolpath, no tool). The work answers as [`Clearance`].
-pub fn clearance_job(s: &Session, operation: &str, index: usize) -> Option<impl FnOnce() -> Clearance + Send + 'static> {
+/// measure: no such move, no toolpath, no tool). The work answers as [`Clearance`]; once `stop`
+/// is set it ends early with an error.
+pub fn clearance_job(s: &Session, operation: &str, index: usize, stop: Arc<AtomicBool>) -> Option<impl FnOnce() -> Clearance + Send + 'static> {
     let (si, oi) = s.doc.manufacture.find_operation(operation)?;
     let t = current_toolpath(s, operation)?;
     t.moves.get(index)?;
@@ -125,7 +177,7 @@ pub fn clearance_job(s: &Session, operation: &str, index: usize) -> Option<impl 
     let bodies = part_bodies(&st, &setup.part_bodies);
     let frame = toolpath_frame(&Frame::of_wcs(&setup.wcs).ok()?, &t);
     let t = (*t).clone();
-    Some(move || clearance_of(bodies?, frame, &op, &tool, &t, index))
+    Some(move || clearance_of(bodies?, frame, &op, &tool, &t, index, &stop))
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {

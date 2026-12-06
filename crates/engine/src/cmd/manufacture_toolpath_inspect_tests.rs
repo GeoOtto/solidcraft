@@ -42,11 +42,15 @@ fn a_picked_move_names_its_pass_and_the_tools_clearance_from_the_part() {
     let rapid = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": k, "part": false}));
     assert_eq!((rapid["kind"].clone(), rapid["pass"].clone(), rapid["feed"].clone()), (json!("rapid"), json!(null), json!(0.0)));
     assert_eq!(rapid["part"], json!(null));
-    let job = super::clearance_job(&s, &op, k).expect("a move to measure");
+    let job = super::clearance_job(&s, &op, k, Default::default()).expect("a move to measure");
     let beside = std::thread::spawn(job).join().unwrap().expect("measured").expect("a part");
     let with = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": k}));
     assert_eq!(serde_json::to_value(&beside).unwrap(), with["part"]);
-    assert!(super::clearance_job(&s, &op, moves.len()).is_none());
+    assert!(super::clearance_job(&s, &op, moves.len(), Default::default()).is_none());
+    // A measure stopped before it runs ends at once and says so.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let stopped = super::clearance_job(&s, &op, k, stop).expect("a move")().unwrap_err();
+    assert!(stopped.contains("stopped"), "{stopped}");
     assert!(s.execute("cam.toolpath.inspect", &json!({"operation": op, "move": moves.len()})).is_err());
 }
 

@@ -85,9 +85,12 @@ fn a_click_picks_the_pass_a_double_click_the_whole_toolpath_and_delete_removes_i
     assert_eq!(one.units, h.app.session.doc.units);
     let inch = note_lines(&Picked { units: "in".into(), ..one.clone() });
     assert!(inch.iter().any(|l| l.contains("0.39") && l.contains("in")), "a 10 mm tool in inches: {inch:?}");
+    // A feed to the tenth: 1000 mm/min is 39.4 in/min.
+    assert!(inch.contains(&tr!("ui.cam.pick.feed", feed = "39.4 in").to_string()), "{inch:?}");
     // Delete: the pass becomes a hand edit and the toolpath is made again.
     assert!(delete(&mut h.app, &ctx));
     assert!(picked(&ctx).is_none());
+    assert!(one.part.1.load(std::sync::atomic::Ordering::Relaxed), "a pick that is gone stops its measure");
     let program = h.app.session.execute("cam.program", &json!({})).unwrap();
     let edits = program.to_string().matches("delete_passes").count();
     assert_eq!(edits, 1, "{program}");

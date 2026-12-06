@@ -16,6 +16,7 @@
 //! the drawn point's move index (`DisplayPath::moves`) names the move.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use egui::{Color32, Pos2, Stroke};
@@ -52,9 +53,10 @@ pub(crate) struct Picked {
     pub part: PartSlot,
 }
 
-/// Where the measure beside the window leaves its answer.
+/// Where the measure beside the window leaves its answer, and its stop: set once the pick is
+/// replaced or cleared, so a measure nobody waits for ends.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct PartSlot(pub Arc<OnceLock<Value>>);
+pub(crate) struct PartSlot(pub Arc<OnceLock<Value>>, pub Arc<AtomicBool>);
 
 impl PartialEq for PartSlot {
     fn eq(&self, other: &Self) -> bool {
@@ -71,13 +73,22 @@ pub(crate) fn picked(ctx: &egui::Context) -> Option<Picked> {
 }
 
 pub(crate) fn clear(ctx: &egui::Context) {
+    stop(ctx);
     ctx.data_mut(|d| d.remove::<Picked>(picked_id()));
 }
 
 fn set(ctx: &egui::Context, p: Picked) {
+    stop(ctx);
     ctx.data_mut(|d| {
         d.insert_temp(picked_id(), p);
     });
+}
+
+/// Stops the measure of what is picked now, if it still runs.
+fn stop(ctx: &egui::Context) {
+    if let Some(old) = picked(ctx) {
+        old.part.1.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The drawn move nearest `p` on screen within [`PICK_RADIUS`]: its operation, its move index and
@@ -154,7 +165,7 @@ pub(crate) fn pick_at(app: &mut SolveApp, ctx: &egui::Context, proj: &Proj, p: P
     let (moves, pass) = picked_moves(&info, index, double);
     crate::manufacture_toolpath_view::set_picked(ctx, Some(operation.clone()));
     let part = PartSlot::default();
-    measure(ctx, &part, solidcraft_engine::cmd::manufacture_toolpath_inspect::clearance_job(&app.session, &operation, index));
+    measure(ctx, &part, solidcraft_engine::cmd::manufacture_toolpath_inspect::clearance_job(&app.session, &operation, index, part.1.clone()));
     let p = Picked {
         operation,
         moves,
@@ -242,6 +253,13 @@ fn length(p: &Picked, mm: f64) -> String {
     format!("{:.*} {unit}", crate::prefs::length_precision(value, &p.units, p.decimals), value)
 }
 
+/// A feed (mm/min) in the design's length unit per minute, to the tenth as a feed is set (a
+/// length's decimals are far finer than a feed is ever given).
+fn feed(p: &Picked, mm_per_min: f64) -> String {
+    let (k, unit) = crate::prefs::unit_scale(&p.units);
+    format!("{:.1} {unit}", mm_per_min * k)
+}
+
 /// The note beside a picked move, one line per fact, lengths and feeds in the design's units.
 pub(crate) fn note_lines(p: &Picked) -> Vec<String> {
     let i = &p.info;
@@ -260,7 +278,7 @@ pub(crate) fn note_lines(p: &Picked) -> Vec<String> {
     }
     match i["kind"].as_str() {
         Some("rapid") => out.push(tr!("ui.cam.pick.rapid").to_string()),
-        Some(_) => out.push(tr!("ui.cam.pick.feed", feed = &len(i["feed"].as_f64().unwrap_or(0.0))).to_string()),
+        Some(_) => out.push(tr!("ui.cam.pick.feed", feed = &feed(p, i["feed"].as_f64().unwrap_or(0.0))).to_string()),
         None => {}
     }
     if let (Some(a), Some(b)) = (i["start"][2].as_f64(), i["end"][2].as_f64()) {
