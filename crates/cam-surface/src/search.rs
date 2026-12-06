@@ -29,6 +29,10 @@ pub const MAX_NODES: usize = 200_000;
 /// Deepest halving of a patch.
 const MAX_DEPTH: u32 = 60;
 
+/// The share of the tolerance a drop halves a piece to before keeping its bound, where the bound
+/// is more than the tolerance above the best contact (beside a steep wall).
+const FINE_SHARE: f64 = 1.0 / 4096.0;
+
 /// Where the tool's tip may go at one `(x, y)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drop {
@@ -100,7 +104,9 @@ fn on_face(part: &Part3d, node_face: usize, side: Side, rect: &[f64; 4], s: f64,
 }
 
 fn halves(part: &Part3d, n: &Node) -> [(Patch, [f64; 4], Vec<TrimPiece>, Side); 2] {
-    let along_u = n.patch.longer_along_u();
+    // A piece a trim crosses keeps the height weight: its trim may run across the wall (a hole's
+    // rim), and only halving along the height sets the face's part apart from the rest.
+    let along_u = n.patch.longer_along_u(n.side != Side::Crossed);
     let (a, b) = n.patch.halve(along_u);
     let r = n.rect;
     let (ra, rb) = if along_u {
@@ -232,6 +238,12 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
     let mut contact: Option<([f64; 3], usize)> = None;
     let mut unsettled = false;
     let mut stuck: Option<(f64, Part)> = None;
+    // The highest bound kept by the size or upright stop. Beside a steep wall either may stand far
+    // above the true height (the tool's side within a quarter of the tolerance of grazing it), so
+    // a drop it decides by more than the tolerance is not called settled: the strategy names the
+    // place rather than riding up silently (Verify Vera, 2026-12-06). Whether a placement fits
+    // needs no height, so `fits` keeps its answer.
+    let mut kept = f64::NEG_INFINITY;
     let mut opened = 0usize;
     let higher = |a: Option<(f64, Part)>, b: (f64, Part)| if a.is_none_or(|a| b.0 > a.0) { Some(b) } else { a };
     while let Some(n) = heap.pop() {
@@ -253,26 +265,52 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
         if opened.is_multiple_of(1024) {
             stop.check()?;
         }
-        // A true contact: the patch's centre, if it is on the face.
-        if on_face(part, n.face, n.side, &n.rect, 0.5, 0.5)
-            && let Some(q) = n.patch.point(0.5, 0.5)
-            && let Some(z) = stack
-                .group(n.group)
-                .iter()
-                .filter_map(|p| p.height(((q[0] - x).powi(2) + (q[1] - y).powi(2)).sqrt()).map(|h| (q[2] - h, p.part)))
-                .max_by(|a, b| a.0.total_cmp(&b.0))
-        {
-            if best.is_none_or(|b| z.0 > b.0) {
-                contact = Some(([q[0], q[1], q[2]], n.group));
+        // A true contact: the patch's centre, if it is on the face. For a drop, on a narrow upright
+        // piece also its corners and edge middles: there the height is set at the piece's top or
+        // bottom (a rim), which the centre misses by half the piece's height however narrow it is
+        // (a straight wall is not halved along its height). A fit needs no height.
+        const CENTRE: [(f64, f64); 1] = [(0.5, 0.5)];
+        const RIM: [(f64, f64); 9] = [(0.5, 0.5), (0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 0.5), (1.0, 0.5), (0.0, 1.0), (0.5, 1.0), (1.0, 1.0)];
+        let at: &[(f64, f64)] = if ceiling.is_none() && n.bounds.upright_within(tolerance * 0.25) { &RIM } else { &CENTRE };
+        for &(su, sv) in at {
+            if on_face(part, n.face, n.side, &n.rect, su, sv)
+                && let Some(q) = n.patch.point(su, sv)
+                && let Some(z) = stack
+                    .group(n.group)
+                    .iter()
+                    .filter_map(|p| p.height(((q[0] - x).powi(2) + (q[1] - y).powi(2)).sqrt()).map(|h| (q[2] - h, p.part)))
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+            {
+                if best.is_none_or(|b| z.0 > b.0) {
+                    contact = Some(([q[0], q[1], q[2]], n.group));
+                }
+                best = higher(best, z);
             }
-            best = higher(best, z);
         }
-        if n.bounds.size() <= tolerance * 0.25 || n.bounds.upright_within(tolerance * 0.25) {
+        let lo = best.map_or(f64::NEG_INFINITY, |b| b.0);
+        if n.ub - lo <= tolerance {
+            // Within the tolerance of a true contact now: its bound stays in the answer (never
+            // below the true height), and the answer is as good as the tolerance asks.
+            stuck = higher(stuck, (n.ub, best.map_or(Part::Flutes, |b| b.1)));
+            continue;
+        }
+        // A drop beside a steep wall: a piece's bound may stand far above the truth however small
+        // the piece, so a drop keeps halving there to a much finer share before it keeps one.
+        let share = if ceiling.is_none() && n.ub > lo + tolerance { tolerance * FINE_SHARE } else { tolerance * 0.25 };
+        if n.bounds.size() <= share {
             // Within a quarter of the tolerance of the face in every direction: its bound stays in
             // the answer. Where the tool's side meets a steep wall the height may then stand more
             // than the tolerance above the true one, but the tool is within the tolerance of
             // touching (a height is ill-conditioned there; the distance is not).
             stuck = higher(stuck, (n.ub, best.map_or(Part::Flutes, |b| b.1)));
+            kept = kept.max(n.ub);
+            continue;
+        }
+        if n.bounds.upright_within(share) {
+            // A tall piece of wall no wider than a quarter of the tolerance: the tool's side is
+            // within that of grazing it, and its bound (up to the wall's top) stays in the answer.
+            stuck = higher(stuck, (n.ub, best.map_or(Part::Flutes, |b| b.1)));
+            kept = kept.max(n.ub);
             continue;
         }
         if n.depth >= MAX_DEPTH || opened >= MAX_NODES {
@@ -310,6 +348,9 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
         settled = false;
     }
     let best_z = best.map(|b| b.0);
+    if ceiling.is_none() && z.is_some_and(|b| b.0 == kept) && kept > best_z.unwrap_or(f64::NEG_INFINITY) + tolerance {
+        settled = false;
+    }
     if let Some(h) = hard {
         z = higher(z, h);
     }

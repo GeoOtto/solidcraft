@@ -88,7 +88,7 @@ fn made(s: &Session, op_id: &str) -> Result<Option<(Toolpath, Vec<String>)>, Str
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
     let tool = mfg.tool(&op.tool).unwrap();
-    generate_3d(&st, setup, op, tool, None, None)
+    generate_3d(&st, &mfg.setups, setup, op, tool, None, None)
 }
 
 /// How far the tool centre at `p` is from the boss's square seen from above.
@@ -216,7 +216,7 @@ fn rest_roughing_after_the_same_roughing_reads_the_conservative_stock_and_cuts_f
     assert!(lo[0] <= -2.0 + 1e-6 && lo[1] <= -2.0 + 1e-6 && hi[0] >= 42.0 - 1e-6 && hi[1] >= 42.0 - 1e-6, "{lo:?} {hi:?}");
 
     let left = StockLeft::new(before, setup, None).unwrap();
-    let (again, _) = generate_3d(&st, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
+    let (again, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
     let (a, b) = (cut_length(&full), cut_length(&again));
     // Before the floor skin: 2,347 of 8,855 mm at the automatic cell (0.1 mm), all of it the
     // bottom level clearing again the floor the first roughing had cut there.
@@ -244,8 +244,8 @@ fn rest_roughing_after_a_shallower_roughing_still_clears_the_levels_below_it() {
     let runs = [SetupRun { setup, operations: vec![OperationRun { toolpath: &upper, tool }] }];
     let stock = run(&runs, &[], &options, &|| false).unwrap();
     let left = StockLeft::new(stock.after(&setup_id, &first).expect("the first operation's stock"), setup, None).unwrap();
-    let (again, _) = generate_3d(&st, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
-    let (full, _) = generate_3d(&st, setup, op, tool, None, None).unwrap().expect("a 3D strategy");
+    let (again, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
+    let (full, _) = generate_3d(&st, &mfg.setups, setup, op, tool, None, None).unwrap().expect("a 3D strategy");
     // The levels below 16 were never cut: rest roughing clears each as the full roughing does.
     let below = |t: &Toolpath| -> f64 {
         let mut at: Option<[f64; 3]> = None;
@@ -293,8 +293,8 @@ fn rest_roughing_still_cuts_a_ledge_just_thicker_than_the_floor_skin() {
     let stock = run(&runs, &[], &options, &|| false).unwrap();
     let left = StockLeft::new(stock.after(&setup_id, &first).expect("the first operation's stock"), setup, None).unwrap();
     assert!(0.24 > left.floor_skin() + 0.05 - 1e-9, "skin {}", left.floor_skin());
-    let (again, _) = generate_3d(&st, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
-    let (full, _) = generate_3d(&st, setup, op, tool, None, None).unwrap().expect("a 3D strategy");
+    let (again, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), None).unwrap().expect("a 3D strategy");
+    let (full, _) = generate_3d(&st, &mfg.setups, setup, op, tool, None, None).unwrap().expect("a 3D strategy");
     let bottom = |t: &Toolpath| -> f64 {
         let mut at: Option<[f64; 3]> = None;
         let mut n = 0.0;

@@ -253,6 +253,7 @@ mod libraries;
 mod limit_warnings;
 mod machinability;
 mod manufacture;
+pub(crate) mod manufacture_ceiling;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
 pub(crate) mod manufacture_surface;
