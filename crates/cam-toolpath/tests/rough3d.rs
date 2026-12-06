@@ -141,6 +141,19 @@ fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
         last = m.to;
     }
     assert!(cut_at.iter().all(|n| *n > 0), "every level is cut: {cut_at:?}");
+    // How much more than asked is left: at each level the path comes within half a millimetre of
+    // the closest the tool may be (the margin, the fit's slack and the cells' steps together, at
+    // tolerance 0.1).
+    let cuts = level_cuts(&got.moves);
+    for z in [12.0, 8.0, 4.0] {
+        let need = 5.0 + (SPHERE * SPHERE - z * z).sqrt();
+        let closest = cuts
+            .iter()
+            .filter(|(_, q)| (q[2] - z).abs() < 1e-9)
+            .flat_map(|(p, q)| [p[0].hypot(p[1]), q[0].hypot(q[1])])
+            .fold(f64::INFINITY, f64::min);
+        assert!(closest <= need + 0.5, "at {z} the path comes no closer than {closest}, {} past {need}", closest - need);
+    }
     // Links go over the whole dome.
     for m in got.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)) {
         assert!(m.to[2] >= 4.0 - 1e-9);
@@ -238,16 +251,26 @@ fn holes_go_in_the_smallest_outline_that_holds_them() {
     assert!((total - want).abs() < 1e-6, "area {total}, want {want}");
 }
 
-/// Material left as a ring round the dome, the same at every height, up to `top`.
+/// Material left as a ring round the dome, the same at every height from `bottom` to `top`. It
+/// notes each band it is asked for.
 struct Ring {
     inner: f64,
     outer: f64,
+    bottom: f64,
     top: f64,
+    asked: std::cell::RefCell<Vec<(f64, f64)>>,
+}
+
+impl Ring {
+    fn new(inner: f64, outer: f64, bottom: f64, top: f64) -> Ring {
+        Ring { inner, outer, bottom, top, asked: Default::default() }
+    }
 }
 
 impl Remaining for Ring {
-    fn section(&self, z: f64, _tol: f64) -> Result<Vec<Region2>, String> {
-        if z > self.top {
+    fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        self.asked.borrow_mut().push((low, high));
+        if low > self.top || high < self.bottom {
             return Ok(Vec::new());
         }
         Ok(vec![Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), self.outer), holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), self.inner)] }])
@@ -255,6 +278,47 @@ impl Remaining for Ring {
     fn top(&self) -> Option<f64> {
         Some(self.top)
     }
+}
+
+/// The feed moves along a level (both ends at the same height), by height.
+fn level_cuts(moves: &[solidcraft_cam_model::Move]) -> Vec<([f64; 3], [f64; 3])> {
+    let mut out = Vec::new();
+    let mut last: Option<[f64; 3]> = None;
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(p) = last
+            && !matches!(m.kind, MoveKind::Rapid)
+            && (m.to[2] - p[2]).abs() < 1e-9
+        {
+            out.push((p, m.to));
+        }
+        last = Some(m.to);
+    }
+    out
+}
+
+#[test]
+fn a_ledge_left_between_two_levels_is_cleared_at_the_lower_one() {
+    // Material left only in a ledge 9.5..10.5 high, between the levels at 12 and 8. The level at 8
+    // reads the band up to 12 (the level above), finds the ledge and clears round it; the level at
+    // 4 reads 4..8, where nothing is left.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let ledge = Ring::new(14.0, 18.0, 9.5, 10.5);
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ledge), None) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let cuts = level_cuts(&got.moves);
+    assert!(cuts.iter().any(|(_, q)| (q[2] - 8.0).abs() < 1e-9), "the ledge is cleared at 8");
+    assert!(!cuts.iter().any(|(_, q)| q[2] < 8.0 - 1e-9), "nothing is left below 8 to cut");
+    let asked = ledge.asked.borrow();
+    assert!(asked.contains(&(8.0, 12.0)), "the level at 8 reads up to 12: {asked:?}");
+    assert!(asked.contains(&(4.0, 8.0)), "the level at 4 reads up to 8: {asked:?}");
 }
 
 #[test]
@@ -265,7 +329,7 @@ fn rest_roughing_cuts_only_where_material_is_left() {
     let tool = flat_tool(10.0);
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
-    let ring = Ring { inner: 14.0, outer: 18.0, top: 10.0 };
+    let ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
     let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ring), None) {
         Ok(g) => g,
         Err(e) => panic!("{e}"),

@@ -169,18 +169,27 @@ pub fn rough<K: Regions>(
 
     let mut out = Roughed::default();
     let mut from = s.top;
+    // The last level done (cleared, or with nothing to cut): a level reads the material left from
+    // its height up to there, so a ledge left between two levels is cleared, and measured, at the
+    // lower one, and so is what a level that could not be cleared left.
+    let mut done_at: Option<f64> = None;
     for z in zs {
         stop.check()?;
-        // Rest roughing: only where the cutter could touch the material left at this level.
+        let band_top = done_at;
+        // Rest roughing: only where the cutter could touch the material left in this level's band.
         let (rest, material) = match remaining {
             None => (None, None),
             Some(r) => {
-                if r.top().is_none_or(|t| z > t + s.tolerance) {
+                let Some(top) = r.top() else { continue };
+                if z > top + s.tolerance {
+                    done_at = Some(z);
                     continue;
                 }
-                let section = section_of(r, z, s.tolerance)?;
+                let high = band_top.unwrap_or(s.top.max(top)).max(z);
+                let section = section_of(r, z, high, s.tolerance)?;
                 let rest = to_clear(kernel, boundary, &section, cutter.radius)?;
                 if rest.is_empty() {
+                    done_at = Some(z);
                     continue;
                 }
                 (Some(rest), Some(section))
@@ -234,7 +243,9 @@ pub fn rough<K: Regions>(
         }
         // A level no outline could clear is left and named; the levels below still come down
         // from the last one cleared.
-        if !cleared && let Some(p) = left_at {
+        if cleared {
+            done_at = Some(z);
+        } else if let Some(p) = left_at {
             out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
         }
     }
