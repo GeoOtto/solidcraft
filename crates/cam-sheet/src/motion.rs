@@ -105,7 +105,7 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
         if !finite3(mv.to) {
             continue;
         }
-        if let MoveKind::Section { .. } = mv.kind {
+        if mv.kind.is_marker() {
             continue;
         }
         // A canned cycle is reached at its R plane, and ends there.
@@ -163,7 +163,7 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     note_z(&mut m, frame.wcs_z(mv.to));
                 }
             },
-            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } => {}
         }
         at = Some(mv.to);
     }

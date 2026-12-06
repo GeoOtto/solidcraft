@@ -507,7 +507,7 @@ impl<'a> Haas<'a> {
             return Err(err("tool number 0 cannot be called with M06".into()));
         }
         coolant_codes(tp.coolant).map_err(err)?;
-        let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
+        let Some(first) = tp.moves.iter().position(|m| !m.kind.is_marker()) else {
             self.w.comment(&format!("{} - NO MOVES", tp.operation));
             return Ok(());
         };
@@ -551,11 +551,7 @@ impl<'a> Haas<'a> {
             None => None,
         };
         let up = Vec3::new(0.0, 0.0, 1.0);
-        let tilted = tp
-            .moves
-            .iter()
-            .filter(|m| !matches!(m.kind, MoveKind::Section { .. }))
-            .any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
+        let tilted = tp.moves.iter().filter(|m| !m.kind.is_marker()).any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
         if tilted {
             if self.rotaries.is_empty() || !self.machine().tcpc {
                 return Err(err(format!(
@@ -821,6 +817,8 @@ impl<'a> Haas<'a> {
         let to = Vec3::from(m.to);
         match &m.kind {
             MoveKind::Section { name, finishing } => self.section(name, *finishing),
+            // Refused for the whole toolpath before any move is written (`toolpath`).
+            MoveKind::Compensation { .. } => return Err(err(COMP_NOT_YET.into())),
             MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
                 self.cancel_cycle();
                 let e = Engraving {
@@ -1129,7 +1127,7 @@ impl<'a> Haas<'a> {
         let axis_end =
             Frame::plane_to_wcs(plane, Vec3::from(m.axis), false).normalized().ok_or_else(|| err("a move's tool axis has no direction".into()))?;
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => {}
             MoveKind::Rapid | MoveKind::Linear => {
                 let p = Frame::plane_to_wcs(plane, to, true);
                 let angles = self.solve(kin, tp, axis_end)?;
@@ -1239,7 +1237,15 @@ fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec
 }
 
 /// Every number a toolpath carries is finite and every feed move has a feed.
+/// Until the post writes G41/G42 (cam-plan "Plan - Cutter compensation", next PR), a toolpath
+/// that asks for it is refused whole.
+const COMP_NOT_YET: &str = "this toolpath asks the control for cutter compensation (G41/G42), which this post does not write yet; set the operation's compensation to Computer";
+
 fn validate(tp: &Toolpath) -> Result<(), String> {
+    let spans = solidcraft_cam_model::compensation_spans(&tp.moves)?;
+    if !spans.is_empty() || tp.control_profile.is_some() {
+        return Err(COMP_NOT_YET.into());
+    }
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
     if let Some((o, x, z)) = &tp.work_plane
         && !(finite(o) && finite(x) && finite(z))
@@ -1247,7 +1253,7 @@ fn validate(tp: &Toolpath) -> Result<(), String> {
         return Err("the work plane has a coordinate that is not a number".into());
     }
     for (i, m) in tp.moves.iter().enumerate() {
-        if matches!(m.kind, MoveKind::Section { .. }) {
+        if m.kind.is_marker() {
             continue;
         }
         if !finite(&m.to) || !finite(&m.axis) {
