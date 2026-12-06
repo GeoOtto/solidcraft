@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
+use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
@@ -490,6 +491,13 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // A stock taken from earlier setups is measured from their WCS and starting stock.
+    if let Ok(chain) = stock_chain(mfg, setup) {
+        for earlier in chain.iter().skip(1) {
+            serde_json::to_string(&earlier.wcs).ok()?.hash(&mut h);
+            serde_json::to_string(&earlier.stock).ok()?.hash(&mut h);
+        }
+    }
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -560,6 +568,17 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
     let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
+    // A body or an earlier setup's result is given to the strategies as the box that holds it.
+    let measured;
+    let setup = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => {
+            let mut s = setup.clone();
+            s.stock = measurable_stock(st, mfg, setup, &mut used)?;
+            measured = s;
+            &measured
+        }
+        _ => setup,
+    };
     let toolpath = match strategy {
         // Engraving has its own crate: the text's font and the control's engraving cycle.
         Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -764,6 +783,70 @@ fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     }
 }
 
+/// The setups a setup's stock comes from, itself first, then each earlier setup a
+/// [`Stock::FromSetup`] points back to, ending at the one whose stock is a shape or a body.
+/// Refuses a missing setup and a chain that comes back on itself.
+pub(crate) fn stock_chain<'a>(mfg: &'a Manufacture, setup: &'a Setup) -> std::result::Result<Vec<&'a Setup>, String> {
+    let mut chain = vec![setup];
+    let mut cur = setup;
+    while let Stock::FromSetup { setup: earlier } = &cur.stock {
+        let next = mfg.setup(earlier).ok_or_else(|| format!("setup {:?} takes its stock from {earlier:?}, which is not in the program", cur.name))?;
+        if chain.iter().any(|s| s.id == next.id) {
+            return Err(format!("setup {:?}'s stock comes back to itself through earlier setups", setup.name));
+        }
+        chain.push(next);
+        cur = next;
+    }
+    Ok(chain)
+}
+
+/// A stock the toolpath strategies can measure (a box or cylinder in the setup's WCS) for a setup
+/// whose stock is a body or an earlier setup's result: the body's exact box, or the earlier
+/// setup's starting stock seen from this setup's WCS, exactly (its box corners, a cylinder's
+/// extremes). Both hold all the material that is there, so heights from the stock top and facing
+/// over the stock never start inside material; what an earlier setup cut away is still counted
+/// as stock here (air cut, never a crash). Any other stock is returned as it is. The bodies it
+/// measured are added to `bodies`, so a toolpath made from it is remade when they change.
+pub(crate) fn measurable_stock(st: &ModelState, mfg: &Manufacture, setup: &Setup, bodies: &mut Vec<String>) -> std::result::Result<Stock, String> {
+    let chain = stock_chain(mfg, setup)?;
+    let Some(start) = chain.last() else { return Ok(setup.stock.clone()) };
+    let start_frame = Frame::of_wcs(&start.wcs)?;
+    // The starting stock, in the WCS of the setup it starts in.
+    let base = match &start.stock {
+        Stock::Body { body } => {
+            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
+            let bx = b.body.exact_bounds().map_err(|e| format!("can't measure the stock body {body:?}: {e}"))?;
+            bodies.push(body.clone());
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for corner in 0..8 {
+                let q = [
+                    if corner & 1 == 0 { bx.min.x } else { bx.max.x },
+                    if corner & 2 == 0 { bx.min.y } else { bx.max.y },
+                    if corner & 4 == 0 { bx.min.z } else { bx.max.z },
+                ];
+                let w = start_frame.point_in(q);
+                for i in 0..3 {
+                    lo[i] = lo[i].min(w[i]);
+                    hi[i] = hi[i].max(w[i]);
+                }
+            }
+            Stock::Box { min: lo, max: hi, tenon: None }
+        }
+        other => other.clone(),
+    };
+    if start.id == setup.id {
+        return Ok(base);
+    }
+    // This setup's WCS given in the starting setup's WCS: the plane `stock_extent` measures along.
+    let here = Frame::of_wcs(&setup.wcs)?;
+    let origin = start_frame.point_in(here.origin);
+    let x = sub(start_frame.point_in(add(here.origin, here.x)), origin);
+    let z = sub(start_frame.point_in(add(here.origin, here.z)), origin);
+    let (min, max) = solidcraft_cam_toolpath::face::stock_extent(&base, Some(&(origin, x, z))).map_err(|e| e.to_string())?;
+    Ok(Stock::Box { min, max, tenon: None })
+}
+
 fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
     let item = |kind, (z_min, z_max): (f64, f64), diameter| MeasuredItem { reference: reference.to_string(), kind, z_min, z_max, diameter };
     match locate(st, &setup.part_bodies, reference, RefKind::Face) {
@@ -827,7 +910,8 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
             part_top = Some(part_top.map_or(z, |t| t.max(z)));
         }
     }
-    let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
+    let stock = measurable_stock(&st, &s.doc.manufacture, &setup, &mut Vec::new()).map_err(|e| bad(CMD, e))?;
+    let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&stock) };
     Ok(json!(MeasureResult { items, part_top, stock_top, stock_bottom }))
 }
 

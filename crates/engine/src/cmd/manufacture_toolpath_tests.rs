@@ -400,3 +400,79 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
 }
+
+/// The plate turned over for a second setup: origin at the plate's back top corner, X along the
+/// design's X, Z down (so Y = Z × X runs along the design's -Y).
+fn flipped(s: &mut Session, stock: Value) -> String {
+    run(
+        s,
+        "cam.setup.create",
+        json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock,
+        "wcs": {"origin": [0.0, 40.0, 20.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_setup_taking_the_earlier_setups_stock_measures_and_faces_it_from_its_own_wcs() {
+    let (mut s, first) = plate();
+    let second = flipped(&mut s, json!({"kind": "from_setup", "setup": first}));
+    // The first setup's stock is [-2, -2, 0]..[62, 42, 21]. Seen from the flipped WCS a design
+    // point p is (p.x, 40 - p.y, 20 - p.z): X -2..62, Y -2..42, Z -1..20.
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
+    assert!((m["stock_top"].as_f64().unwrap() - 20.0).abs() < 1e-9, "{m}");
+    assert!((m["stock_bottom"].as_f64().unwrap() + 1.0).abs() < 1e-9, "{m}");
+    // Facing the turned-over plate covers that outline: before, it was refused as a body stock.
+    let face = add_op(&mut s, &second, json!({"kind": "three_axis", "strategy": "face", "passes": passes(20.0, 19.0)}));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": face}));
+    assert_eq!(g["generated"][0]["reused"], json!(false));
+    let cuts: Vec<[f64; 3]> = moves_of(&mut s, &face).iter().filter(|m| m.kind != MoveKind::Rapid).map(|m| m.to).collect();
+    let (lo, hi) = cuts
+        .iter()
+        .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+    // Rows run past the stock by more than the tool's radius (5) at both ends, and rows cover Y.
+    assert!(lo[0] < -2.0 - 5.0 && hi[0] > 62.0 + 5.0, "{lo:?} {hi:?}");
+    assert!(lo[1] <= -2.0 + 5.0 && hi[1] >= 42.0 - 5.0, "{lo:?} {hi:?}");
+    assert!(cuts.iter().all(|p| p[2] <= 20.0 + 1e-9 && p[2] >= 19.0 - 1e-9));
+    // Kept while nothing changes; remade when the first setup's stock changes.
+    let again = run(&mut s, "cam.operation.generate", json!({"operation": face}));
+    assert_eq!(again["generated"][0]["reused"], json!(true));
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "box", "min": [-2.0, -2.0, 0.0], "max": [62.0, 42.0, 25.0]}}));
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
+    assert!((m["stock_bottom"].as_f64().unwrap() + 5.0).abs() < 1e-9, "{m}");
+    let after = run(&mut s, "cam.operation.generate", json!({"operation": face}));
+    assert_eq!(after["generated"][0]["reused"], json!(false));
+}
+
+#[test]
+fn a_body_stock_is_measured_by_its_exact_box_and_followed_through_later_setups() {
+    let (mut s, first) = plate();
+    run(&mut s, "solid.box", json!({"length": 70, "width": 50, "height": 30, "corner": [-5, -5, -4], "operation": "new", "body_name": "Blank"}));
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "body", "body": "Blank"}}));
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": first, "refs": []}));
+    assert!((m["stock_top"].as_f64().unwrap() - 26.0).abs() < 1e-9 && (m["stock_bottom"].as_f64().unwrap() + 4.0).abs() < 1e-9, "{m}");
+    // Turned over, the blank's bottom (z -4) is the top: 20 - (-4) = 24.
+    let second = flipped(&mut s, json!({"kind": "from_setup", "setup": first}));
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
+    assert!((m["stock_top"].as_f64().unwrap() - 24.0).abs() < 1e-9 && (m["stock_bottom"].as_f64().unwrap() + 6.0).abs() < 1e-9, "{m}");
+    let face = add_op(&mut s, &second, json!({"kind": "three_axis", "strategy": "face", "passes": passes(24.0, 23.0)}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": face}))["generated"][0]["reused"], json!(false));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": face}))["generated"][0]["reused"], json!(true));
+    // Changing the blank remakes the second setup's facing, two setups away.
+    run(&mut s, "solid.box", json!({"length": 70, "width": 50, "height": 2, "corner": [-5, -5, -6], "operation": "join", "targets": ["Blank"]}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": face}))["generated"][0]["reused"], json!(false));
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
+    assert!((m["stock_top"].as_f64().unwrap() - 26.0).abs() < 1e-9, "{m}");
+}
+
+#[test]
+fn a_stock_chain_that_comes_back_on_itself_is_refused_by_name() {
+    let (mut s, first) = plate();
+    let second = flipped(&mut s, json!({"kind": "from_setup", "setup": first}));
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "from_setup", "setup": second}}));
+    let face = add_op(&mut s, &second, json!({"kind": "three_axis", "strategy": "face", "passes": passes(20.0, 19.0)}));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face})).contains("comes back to itself"));
+    assert!(refused(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []})).contains("comes back to itself"));
+}
