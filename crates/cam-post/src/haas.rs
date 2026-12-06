@@ -56,7 +56,7 @@ struct Engraving<'m> {
     sharp_corners: bool,
 }
 
-const MM_PER_INCH: f64 = 25.4;
+pub(crate) const MM_PER_INCH: f64 = 25.4;
 /// How far a unit vector may be from another and still count as the same direction.
 const AXIS_TOLERANCE: f64 = 1.0e-7;
 
@@ -81,6 +81,16 @@ pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
 /// program runs, so a hand-loaded program says at its start which tool to put away and at its
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
+    post_programs_with(job, post_one)
+}
+
+/// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
+/// and holds the changer tool the control believes is in the spindle, if any.
+pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>) -> Result<String, PostError>;
+
+/// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
+/// each in its control's words.
+pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Program>, PostError> {
     let runs = runs(job)?;
     if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
@@ -178,14 +188,14 @@ fn program_name(comment: &str, hand: Option<u32>) -> String {
 }
 
 /// Toolpaths that go in one program: (setup index, first toolpath, one past the last).
-struct Run {
-    hand_loaded: Option<u32>,
-    ranges: Vec<(usize, usize, usize)>,
+pub(crate) struct Run {
+    pub(crate) hand_loaded: Option<u32>,
+    pub(crate) ranges: Vec<(usize, usize, usize)>,
 }
 
 /// The job's toolpaths in order, cut wherever the tool switches between the changer and a
 /// hand-loaded tool, or between two hand-loaded tools.
-fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
+pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     // Every entry point (post, post_programs, plan_programs) comes through here first.
     job.options.check().map_err(PostError::Options)?;
     let mut runs: Vec<Run> = Vec::new();
@@ -1223,7 +1233,7 @@ impl<'a> Haas<'a> {
 
 // ----- helpers -------------------------------------------------------------------------------------
 
-fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
+pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
 }
 
@@ -1249,12 +1259,12 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
     }
 }
 
-fn same_dir(a: Vec3, b: Vec3) -> bool {
+pub(crate) fn same_dir(a: Vec3, b: Vec3) -> bool {
     (a - b).len() < AXIS_TOLERANCE.sqrt()
 }
 
 /// The plane a normal is square to, and which way it points: (`G17`/`G18`/`G19`, +1 or -1).
-fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
+pub(crate) fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
     let n = n.normalized()?;
     let tol = 1.0e-9;
     if n.x.abs() < tol && n.y.abs() < tol {
@@ -1269,7 +1279,7 @@ fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
 }
 
 /// A work plane's origin and unit X, Y, Z from the toolpath's origin, X and Z.
-fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec3, Vec3), String> {
+pub(crate) fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec3, Vec3), String> {
     let o = Vec3::from(o);
     let z = Vec3::from(z).normalized().ok_or_else(|| "the work plane's Z axis has no direction".to_string())?;
     let x = Vec3::from(x);
@@ -1282,7 +1292,7 @@ fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec
 }
 
 /// Every number a toolpath carries is finite and every feed move has a feed.
-fn validate(tp: &Toolpath) -> Result<(), String> {
+pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
     if let Some((o, x, z)) = &tp.work_plane
         && !(finite(o) && finite(x) && finite(z))

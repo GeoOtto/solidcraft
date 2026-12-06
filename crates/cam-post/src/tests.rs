@@ -101,7 +101,9 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         manual_tool_change: false,
         neck_diameter: None,
         taper_angle: None,
@@ -956,3 +958,5 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     assert_eq!(ok.check(), Ok(()));
     assert_eq!(PostOptions::default().check(), Ok(()));
 }
+
+mod mazak;
