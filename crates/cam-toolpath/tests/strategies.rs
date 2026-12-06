@@ -1720,9 +1720,9 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
         finish_passes: 0,
         finish_stepover: 0.0,
     };
-    // Inside a 40 square with a 10 mm tool and 0.5 radial stock, nine passes 2 apart: the
-    // outermost (16.5 from the edge, centres 21.5 in) has no room and is dropped with one
-    // finding; the other eight are cut at both depths.
+    // Inside a 40 square with a 10 mm tool and no radial stock, nine passes 2 apart: the
+    // outermost (16 from the edge, centres 21 in) has no room and is dropped with one finding;
+    // the other eight are cut, the innermost 1 from the middle.
     let square = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
     let tp =
         generate(&K, &setup(), &op(contour(square.clone(), Side::Inside, 9)), &tool(), &Geometry { regions: square.clone(), ..Default::default() })
@@ -1730,7 +1730,7 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
     assert!(matches!(tp.findings.as_slice(), [f] if f.kind == FindingKind::Other && (f.at[2] + 5.0).abs() < 1e-9), "{:?}", tp.findings);
     let deepest_in =
         tp.moves.iter().filter(|m| m.to[2] < 0.0).map(|m| (m.to[0] - 20.0).abs().max((m.to[1] - 20.0).abs())).fold(f64::INFINITY, f64::min);
-    assert!((deepest_in - (20.0 - 5.0 - 14.5)).abs() < 1e-6, "innermost pass at {deepest_in} from the middle");
+    assert!((deepest_in - (20.0 - 5.0 - 14.0)).abs() < 1e-6, "innermost pass at {deepest_in} from the middle");
     // Outside the same square in the 100 x 50 stock: two passes leave stock standing past the
     // outermost; a part filling the stock does not.
     let tp =
