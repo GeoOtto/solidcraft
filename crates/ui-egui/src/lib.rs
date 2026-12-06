@@ -186,6 +186,7 @@ pub mod log_file;
 mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
+pub mod manufacture_calc;
 mod manufacture_engrave_view;
 pub mod manufacture_operation_form;
 pub mod manufacture_setup;
@@ -977,6 +978,7 @@ pub struct SolveApp {
     /// The Inspect Design window, when it is open (#20662).
     pub design_report: Option<design_report::DesignReport>,
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
+    pub manufacture_calc: Option<manufacture_calc::Calculators>,
     /// The Bill of Materials window, when open.
     pub bom: Option<bom_panel::BomPanel>,
     material_card_review: Option<material_card_review::ReviewWindow>,
@@ -1461,6 +1463,7 @@ impl SolveApp {
             sketch_report: None,
             design_report: None,
             manufacture: None,
+            manufacture_calc: None,
             bom: None,
             material_card_review: None,
             menu: context_menu::MenuState::default(),
@@ -3656,6 +3659,10 @@ impl SolveApp {
         }
         if id == "ui.key_tips" {
             key_tips::toggle();
+            return;
+        }
+        if id == "cam.calculators" {
+            manufacture_calc::open(self);
             return;
         }
         if matches!(id, "cam.program" | "cam.setup.create" | "cam.operation.create" | "cam.tools.import")
@@ -5928,6 +5935,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_calc::show(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
