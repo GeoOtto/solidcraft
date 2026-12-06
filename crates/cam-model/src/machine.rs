@@ -46,6 +46,10 @@ pub struct Machine {
     /// simulation and travel checks must say so.
     #[serde(default)]
     pub pivot_measured: bool,
+    /// The post options a new program for this machine starts from; the programmer may change
+    /// them per program. Missing from a file: the post's own defaults.
+    #[serde(default)]
+    pub post_defaults: crate::PostOptions,
     /// The machine's ProShop resource (work cell) names, for example `["VM-05"]` or `["5X-01"]`,
     /// so a Work Order's planned resource can be checked against the setup's machine before
     /// posting. Matched ignoring case and only up to the first `_`. Empty when not set.
@@ -78,6 +82,8 @@ struct MachineWire {
     pivot_measured: bool,
     #[serde(default)]
     proshop_resources: Vec<String>,
+    #[serde(default)]
+    post_defaults: crate::PostOptions,
 }
 
 impl From<MachineWire> for Machine {
@@ -99,6 +105,7 @@ impl From<MachineWire> for Machine {
             spindle_gauge: w.spindle_gauge,
             pivot_measured: w.pivot_measured,
             proshop_resources: w.proshop_resources,
+            post_defaults: w.post_defaults,
         };
         let axes: Vec<(char, Option<String>)> = m.head_axes.iter().chain(&m.table_axes).map(|a| (a.address, a.model.clone())).collect();
         for b in &mut m.models {

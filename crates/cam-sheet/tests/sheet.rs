@@ -339,6 +339,7 @@ fn machine() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
     }
 }
