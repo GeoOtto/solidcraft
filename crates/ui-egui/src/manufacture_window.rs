@@ -226,7 +226,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             }
         });
     if let Some((id, params)) = run {
-        match app.run(id, params) {
+        let result = app.run(id, params.clone());
+        if id == "cam.operation.generate" {
+            crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        }
+        match result {
             Ok(v) => {
                 w.error = None;
                 w.form = None;
@@ -291,11 +295,32 @@ fn program_view(
                 let oid = text(&op["id"]).to_string();
                 let picked = w.pick == Some(Pick::Operation(oid.clone()));
                 if tree_row(ui, &oid, &operation_line(program, op), picked, op["suppressed"] == true, indent) {
-                    w.pick = Some(Pick::Operation(oid));
+                    w.pick = Some(Pick::Operation(oid.clone()));
+                }
+                let found = crate::manufacture_toolpath_view::findings_count(app, &oid);
+                if found > 0 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(indent * 2.0);
+                        ui_kit::text(ui, &tr!("ui.cam.findings_count", count = &found.to_string()), ui_kit::Text::Report(&format!("cam_findings_{oid}"), true));
+                    });
+                }
+                if let Some(error) = crate::manufacture_toolpath_view::failure(ui.ctx(), &oid) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(indent * 2.0);
+                        ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = &error), ui_kit::Text::Error(&format!("cam_failed_{oid}")));
+                    });
                 }
             }
         }
     });
+    let picked_operation = match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        _ => None,
+    };
+    if let Some(op) = &picked_operation {
+        crate::manufacture_toolpath_view::findings_list(app, ui, op);
+    }
+    crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
     // The setup a new operation goes in: the picked one, or the picked operation's.
     let target = match &w.pick {
         Some(Pick::Setup(id)) => Some(id.clone()),
@@ -366,6 +391,21 @@ fn program_view(
                 }
             }
             None => {}
+        }
+        // Generate the picked operation, or every operation of the picked (or last) setup.
+        let generate = match &w.pick {
+            Some(Pick::Operation(id)) => Some(json!({ "operation": id })),
+            _ => target.as_ref().map(|setup| json!({ "setup": setup })),
+        };
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.generate"), "play", generate.is_some(), false).clicked()
+            && let Some(params) = generate
+        {
+            *run = Some(("cam.operation.generate", params));
+        }
+        let shown = crate::manufacture_toolpath_view::shown(ui.ctx());
+        let label = if shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
+        if ui_kit::icon_label_button(ui, label, "hide", true, false).clicked() {
+            crate::manufacture_toolpath_view::set_shown(ui.ctx(), !shown);
         }
     });
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), true, |ui| {
