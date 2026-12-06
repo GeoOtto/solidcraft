@@ -6544,6 +6544,7 @@ dependencies = [
  "solidcraft-bookmarks",
  "solidcraft-cam-engrave",
  "solidcraft-cam-fixture",
+ "solidcraft-cam-library",
  "solidcraft-cam-part",
  "solidcraft-cam-sim",
  "solidcraft-cam-toolpath",
