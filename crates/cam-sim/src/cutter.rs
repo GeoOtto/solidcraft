@@ -304,6 +304,66 @@ impl Cutter {
         Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: flute_top })
     }
 
+    /// The flutes shrunk by `delta` all round: every point of the result lies at least `delta`
+    /// inside the tool's flutes (their exact inward offset, the shank and holder left off). A flat
+    /// or bull nose end mill of radius R and corner r becomes R − δ and r − δ (r clamped at 0), a
+    /// ball R − δ about the same centre, a point the same cone moved up the axis by δ / sin(half
+    /// the tip angle); the top comes down by δ. `None` when nothing is left.
+    ///
+    /// # Errors
+    /// What [`Cutter::from_tool`] refuses, and a `delta` that is not finite or is below zero.
+    pub fn eroded_flutes(tool: &Tool, delta: f64) -> Result<Option<Cutter>, SimError> {
+        let full = Cutter::from_tool(tool)?;
+        if !(delta.is_finite() && delta >= 0.0) {
+            return Err(SimError::Tool { tool: tool.id.clone(), why: format!("an erosion of {delta} mm is not a length") });
+        }
+        let r = tool.diameter / 2.0 - delta;
+        if r <= 0.0 {
+            return Ok(None);
+        }
+        let pointed =
+            matches!(tool.kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::ChamferMill);
+        let shift = if pointed {
+            let angle =
+                tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
+            delta / (angle / 2.0).sin()
+        } else {
+            delta
+        };
+        let length = full.flute_length - delta - shift;
+        if length <= 0.0 {
+            return Ok(None);
+        }
+        let shank = if tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 { tool.shaft_diameter / 2.0 } else { tool.diameter / 2.0 };
+        let corner = if tool.corner_radius.is_finite() { (tool.corner_radius - delta).max(0.0) } else { 0.0 };
+        let shrunk = Tool {
+            diameter: 2.0 * r,
+            corner_radius: corner,
+            flute_length: length,
+            body_length: length,
+            shaft_diameter: 2.0 * (shank - delta).max(1e-9),
+            holder: None,
+            ..tool.clone()
+        };
+        let mut eroded = Cutter::from_tool(&shrunk)?;
+        eroded.pieces.retain(|(k, _)| *k == ToolPart::Flutes);
+        for (_, p) in &mut eroded.pieces {
+            match p {
+                Piece::Frustum { h0, h1, .. } => {
+                    *h0 += shift;
+                    *h1 += shift;
+                }
+                Piece::Sphere { hc, h0, h1, .. } => {
+                    *hc += shift;
+                    *h0 += shift;
+                    *h1 += shift;
+                }
+            }
+        }
+        eroded.flute_length += shift;
+        Ok(Some(eroded))
+    }
+
     /// The pieces, tip first.
     #[must_use]
     pub fn pieces(&self) -> &[(ToolPart, Piece)] {

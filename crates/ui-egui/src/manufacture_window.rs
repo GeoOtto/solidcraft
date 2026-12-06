@@ -38,7 +38,7 @@ pub struct SetupForm {
 #[derive(Clone, Debug)]
 pub enum Form {
     Setup(SetupForm),
-    Operation(crate::manufacture_operation_form::OperationForm),
+    Operation(Box<crate::manufacture_operation_form::OperationForm>),
 }
 
 /// The open window.
@@ -346,7 +346,13 @@ fn program_view(
         if add.clicked()
             && let Some(setup) = &target
         {
-            w.form = Some(Form::Operation(crate::manufacture_operation_form::new_form(app, setup)));
+            let form = crate::manufacture_operation_form::OperationForm::new(
+                &app.session.doc,
+                program,
+                setup,
+                crate::manufacture_operation_form::StrategyChoice::Face,
+            );
+            w.form = Some(Form::Operation(Box::new(form)));
         }
         match w.pick.clone() {
             Some(Pick::Setup(id)) => {
@@ -363,7 +369,8 @@ fn program_view(
                 let found = operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(s, o)| (s.clone(), o.clone()));
                 if let Some((s, o)) = found {
                     if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", true, false).clicked() {
-                        w.form = Some(Form::Operation(crate::manufacture_operation_form::edit_form(app, program, &s, &o)));
+                        w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id)
+                            .map(|f| Form::Operation(Box::new(f)));
                     }
                     let suppressed = o["suppressed"] == true;
                     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
