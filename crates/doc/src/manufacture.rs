@@ -126,7 +126,7 @@ pub fn check_material(material: Option<&str>, material_text: Option<&str>) -> Re
         if let Some(v) = value
             && !name_is_valid(v)
         {
-            return Err(format!("`{field}` must not be blank or longer than {MAX_NAME_CHARS} characters").into());
+            return Err(format!("`{field}` must not be blank or longer than {MAX_NAME_CHARS} characters"));
         }
     }
     Ok(())
