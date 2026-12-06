@@ -94,3 +94,14 @@ The bore default pitch, when none is given, is 10% of the tool diameter per turn
 3. The Trace strategy PR: `src/trace.rs`, plus tests.
 
 Comp markers for Bore wait for the comp-leads PR. Until it lands, a bore with comp other than Computer is refused by name.
+
+## 6. Vera's plan check (2026-12-06, OK at dcff1dcb), built in
+
+1. **Ring coverage.** The ring step is clamped below the tool diameter minus the tolerance, so rings always overlap, and a test shows no band is left uncut. EngagementOverLimit compares the ring width with the tool's radial-width (ae) limit, not with its radius.
+2. **Boss entry.** Going down beside a boss at R + r + 0.5 uses the plunge feed. The PR says the approach assumes the area round the boss is already cleared. Where the stock there is not known to be cleared, a finding says so; nothing is refused.
+3. **Part cylinders.** A picked face that is not a full cylinder (a half hole, a slot end) is skipped with a named finding, never bored as if it were whole.
+4. **Trace entry.** An open chain too short for the ramp gets the ramp zigzagged along it. A test covers a 3 mm chain.
+5. **Trace and the Post gouge check.** A trace with the tool centre on a part edge shows as a gouge at Post every time (George's warn-and-post-anyway rule). The PR says so, so the integrator can tell George. An "intended contact" marker is later work.
+6. **Units.** The default pitch (10% of D) is shown in the document's unit, inch for the shop.
+
+Contract: I make the cam-model PR (integrator, 2026-12-06): every exhaustive Strategy match is fixed, generate answers Unsupported for the new arms until the strategy lands, there is an INTERFACES line, and Trace curves use Scribe's `<owner>::<name>` refs. `direction` uses #48's `CutDirection`, so the PR stacks on #48 until it merges.
