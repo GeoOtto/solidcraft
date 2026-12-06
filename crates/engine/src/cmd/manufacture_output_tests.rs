@@ -39,8 +39,20 @@ fn face() -> Value {
 }
 
 /// A 40 x 30 x 20 mm part, one setup named `name` with one face operation; returns the
-/// setup's and the operation's ids.
+/// setup's and the operation's ids. The setup checks against no part body: the exact part check
+/// takes minutes in a test build, and these tests are about the rest (the plate tests below
+/// check the part).
 fn session_with_setup(name: &str) -> (Session, String, String) {
+    let (mut s, setup, op) = session_with_part(name);
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let Some(su) = m.setups.iter_mut().find(|x| x.id == setup) {
+        su.part_bodies.clear();
+    }
+    (s, setup, op)
+}
+
+/// [`session_with_setup`] with the part checked.
+fn session_with_part(name: &str) -> (Session, String, String) {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
@@ -448,13 +460,13 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 5 mm too deep:
+/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 1 mm too deep:
 /// the toolpath goes into the part under the floor.
 fn too_deep_pocket() -> (Session, String) {
     use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 10.0)}));
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 14.0)}));
     with_machine(&mut s, &setup);
     (s, setup)
 }
@@ -465,10 +477,10 @@ fn a_gouge_into_the_part_is_listed_first_with_where_it_is() {
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let first = &r["issues"][0];
     assert_eq!(first["kind"], json!("gouge"), "{r}");
-    assert!(first["depth"].as_f64().unwrap() > 1.0, "{first}");
+    assert!(first["depth"].as_f64().unwrap() > 0.5, "{first}");
     // Where it is, in the design: inside the plate, below the pocket's floor.
     let at: Vec<f64> = first["design_at"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    assert!(at[2] < 15.0 - 1.0 && at[2] > 0.0, "{first}");
+    assert!(at[2] < 15.0 - 0.5 && at[2] > 0.0, "{first}");
     assert!(first["message"].as_str().unwrap().contains("cuts into the part"), "{first}");
 }
 

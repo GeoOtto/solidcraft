@@ -417,8 +417,17 @@ fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
 /// Makes the `OP<n>` folder when it is missing (`make`); its parent (the sheet folder) must
 /// exist. A folder the caller named in `path` is never made.
 fn ensure_folder(cmd: &str, folder: &Path, make: bool) -> Result<()> {
-    if cfg!(target_arch = "wasm32") || folder.as_os_str().is_empty() || folder.is_dir() {
+    if !folder_can_be_had(cmd, folder, make)? {
         return Ok(());
+    }
+    std::fs::create_dir(folder).map_err(|e| io_error(folder, e))
+}
+
+/// Whether `folder` is missing and may be made (Ok(true)), is there already (Ok(false)), or is
+/// refused; nothing is made.
+fn folder_can_be_had(cmd: &str, folder: &Path, make: bool) -> Result<bool> {
+    if cfg!(target_arch = "wasm32") || folder.as_os_str().is_empty() || folder.is_dir() {
+        return Ok(false);
     }
     if !make {
         return Err(bad(cmd, format!("the folder {} does not exist", folder.display())));
@@ -430,7 +439,7 @@ fn ensure_folder(cmd: &str, folder: &Path, make: bool) -> Result<()> {
         _ => {}
     }
     solidcraft_io::vfs::check_new(&folder.to_string_lossy()).map_err(|e| io_error(folder, e))?;
-    std::fs::create_dir(folder).map_err(|e| io_error(folder, e))
+    Ok(true)
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -459,14 +468,26 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
         None => return Err(bad(CMD, "give `program_number`, or an op number on the setup")),
     };
     let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
-    let (part_hits, part_notes) = part_issues(s, &setup, &shared);
-    let toolpaths = owned(shared);
+    let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();
     // The sheet's own name gives the files' stem (`OP50 ACME-1234 26-1177`).
     let draft = build_sheet(s, &setup, &toolpaths, None);
     let named = sheet::file_name(&draft);
     let stem = named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string();
     let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
-    let mut warnings = part_notes;
+    let mut warnings = Vec::new();
+    // Every operation to cut must have its toolpath, or the program would leave one out.
+    let missing: Vec<&str> =
+        setup.operations.iter().filter(|o| !o.suppressed && !toolpaths.iter().any(|t| t.operation == o.id)).map(|o| o.name.as_str()).collect();
+    let programs = if missing.is_empty() {
+        post_program(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?
+    } else {
+        warnings.push(format!("no program was written, only the setup sheet: {} has no toolpath yet", missing.join(", ")));
+        Vec::new()
+    };
+    // The part check last: it is the slow step, so whatever the post refuses is said first.
+    folder_can_be_had(CMD, &folder, r.path.is_none())?;
+    let (part_hits, part_notes) = part_issues(s, &setup, &shared);
+    warnings.splice(0..0, part_notes);
     if !part_hits.is_empty() {
         if !r.anyway {
             // Held: nothing written, the hits listed for the person to look at (and post anyway).
@@ -487,15 +508,6 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
             part_hits[0].message
         ));
     }
-    // Every operation to cut must have its toolpath, or the program would leave one out.
-    let missing: Vec<&str> =
-        setup.operations.iter().filter(|o| !o.suppressed && !toolpaths.iter().any(|t| t.operation == o.id)).map(|o| o.name.as_str()).collect();
-    let programs = if missing.is_empty() {
-        post_program(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?
-    } else {
-        warnings.push(format!("no program was written, only the setup sheet: {} has no toolpath yet", missing.join(", ")));
-        Vec::new()
-    };
     // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
     // named with its program number.
     let ext = file.extension().map_or_else(|| program_ext(&s.doc.manufacture, &setup).to_string(), |e| e.to_string_lossy().into_owned());
