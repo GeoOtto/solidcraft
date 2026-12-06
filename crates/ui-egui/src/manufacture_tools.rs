@@ -264,31 +264,58 @@ impl ToolForm {
         }
 
         // The first preset holds the form's speed and feeds; the others are kept as they were.
+        // On a preset that exists, a blank box keeps the stored value and the entry, exit and
+        // ramp feeds are filled only where missing. A new preset needs a speed and a cutting feed.
         let rpm = optional(&self.spindle_rpm, tr!("ui.cam_op_spindle"), ValueKind::Unitless)?;
         let cutting = optional(&self.cutting_feed, tr!("ui.cam_op_cutting_feed"), ValueKind::Length)?;
         let plunge = optional(&self.plunge_feed, tr!("ui.cam_op_plunge_feed"), ValueKind::Length)?;
         let mut presets = t.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();
         if rpm.is_some() || cutting.is_some() || plunge.is_some() {
-            let cutting = cutting.unwrap_or(0.0);
-            let plunge = plunge.unwrap_or(cutting);
-            let mut p = match presets.first() {
-                Some(Value::Object(o)) => o.clone(),
-                _ => {
-                    let mut o = Map::new();
-                    o.insert("name".into(), json!(tr!("ui.cam_tool_preset_default")));
-                    o
-                }
-            };
-            p.insert("spindle_rpm".into(), json!(rpm.unwrap_or(0.0)));
-            p.insert("cutting_feed".into(), json!(cutting));
-            p.insert("entry_feed".into(), json!(cutting));
-            p.insert("exit_feed".into(), json!(cutting));
-            p.insert("ramp_feed".into(), json!(plunge));
-            p.insert("plunge_feed".into(), json!(plunge));
-            p.entry("coolant").or_insert(coolant);
+            let needed = |label: &str| tr!("ui.cam_tool_need_value", field = label).to_string();
             match presets.first_mut() {
-                Some(first) => *first = Value::Object(p),
-                None => presets.push(Value::Object(p)),
+                Some(Value::Object(p)) => {
+                    if let Some(v) = rpm {
+                        p.insert("spindle_rpm".into(), json!(v));
+                    }
+                    if let Some(v) = cutting {
+                        p.insert("cutting_feed".into(), json!(v));
+                    }
+                    if let Some(v) = plunge {
+                        p.insert("plunge_feed".into(), json!(v));
+                    }
+                    let cut = p.get("cutting_feed").cloned().unwrap_or(json!(0.0));
+                    let plunge_now = p.get("plunge_feed").cloned().unwrap_or_else(|| cut.clone());
+                    for (key, value) in [("entry_feed", &cut), ("exit_feed", &cut), ("ramp_feed", &plunge_now), ("plunge_feed", &cut)] {
+                        if p.get(key).is_none_or(Value::is_null) {
+                            p.insert(key.into(), value.clone());
+                        }
+                    }
+                    p.entry("coolant").or_insert(coolant);
+                }
+                _ => {
+                    let rpm = rpm.ok_or_else(|| needed(tr!("ui.cam_op_spindle")))?;
+                    let cutting = cutting.ok_or_else(|| needed(tr!("ui.cam_op_cutting_feed")))?;
+                    let plunge = plunge.unwrap_or(cutting);
+                    let p = json!({
+                        "name": tr!("ui.cam_tool_preset_default"),
+                        "material": null,
+                        "spindle_rpm": rpm,
+                        "ramp_spindle_rpm": null,
+                        "cutting_feed": cutting,
+                        "entry_feed": cutting,
+                        "exit_feed": cutting,
+                        "ramp_feed": plunge,
+                        "plunge_feed": plunge,
+                        "feed_per_tooth": null,
+                        "stepdown": null,
+                        "stepover": null,
+                        "coolant": coolant,
+                    });
+                    match presets.first_mut() {
+                        Some(first) => *first = p,
+                        None => presets.push(p),
+                    }
+                }
             }
         }
         t.insert("presets".into(), Value::Array(presets));

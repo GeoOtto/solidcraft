@@ -8,6 +8,7 @@
     "ui.cam_tool_description_hint": "For example 1/2 3FL carbide",
     "ui.cam_tool_diameter": "Diameter",
     "ui.cam_tool_need_diameter": "Diameter: give the tool's cutting diameter.",
+    "ui.cam_tool_need_value": "{field}: needed for the tool's first speeds and feeds.",
     "ui.cam_tool_corner_radius": "Corner radius",
     "ui.cam_tool_tip_angle": "Tip angle",
     "ui.cam_tool_thread_pitch": "Thread pitch",
