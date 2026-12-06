@@ -188,3 +188,46 @@ fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
     assert_eq!(o.tone, Tone::Warning);
     assert_eq!(o.notes, vec![why.to_string()]);
 }
+
+#[test]
+fn stock_hits_are_listed_with_the_part_hits_when_a_post_is_held() {
+    crate::i18n::install();
+    let rapid = json!({"operation": "op-1", "kind": "rapid_into_stock", "message": "Face 1, move 2: a rapid move takes the flutes through material, 4.000 mm deep", "at": [0.0, 0.0, 10.0], "depth": 4.0, "design_at": [0.0, 0.0, 10.0]});
+    let o = posted("s", &json!({"held": true, "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}));
+    assert!(o.held);
+    assert_eq!(o.hits.len(), 2);
+    assert_eq!(o.hits[1].what, "Face 1, move 2: a rapid move takes the flutes through material");
+    assert!(o.text.contains('2'), "{}", o.text);
+}
+
+#[test]
+fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
+    crate::i18n::install();
+    let running = |answer: Option<Result<Value, String>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(a) = answer {
+            tx.send(a).unwrap();
+        } else {
+            drop(tx);
+        }
+        Running { setup: "s".into(), command: "cam.post".into(), path: Some("a.nc".into()), stop: Arc::new(AtomicBool::new(false)), done: rx }
+    };
+    let mut state = State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))) };
+    tick(&mut state);
+    assert!(state.running.is_none());
+    let last = state.last.unwrap();
+    assert!(last.held && last.path.as_deref() == Some("a.nc"), "the held post keeps where it was going, for Post anyway");
+    let mut state = State { last: None, running: Some(running(None)) };
+    tick(&mut state);
+    assert_eq!(state.last.unwrap().tone, Tone::Error);
+    // Still running: nothing changes.
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut state = State {
+        last: None,
+        running: Some(Running { setup: "s".into(), command: "cam.simulate".into(), path: None, stop: Arc::new(AtomicBool::new(false)), done: rx }),
+    };
+    tick(&mut state);
+    assert!(state.running.is_some() && state.last.is_none());
+    state.running.as_ref().unwrap().stop();
+    assert!(state.running.as_ref().unwrap().stopping());
+}

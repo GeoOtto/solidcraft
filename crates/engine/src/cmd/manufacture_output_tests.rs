@@ -152,7 +152,7 @@ fn a_report_adds_up_a_toolpath_exactly() {
     let setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     let paths = vec![hand_path(&op)];
     let sheet = build_sheet(&s, &setup, &paths, None);
-    let r = report(&s.doc.manufacture, &setup, &sheet, &paths);
+    let r = report(&setup, &sheet, &paths, crate::cmd::manufacture_stock_check::StockCheck::default());
     let o = &r.operations[0];
     assert!(o.generated);
     // The first rapid only places the tool; then 10 mm down and 30 mm across at 600 mm/min = 4 s.
@@ -326,7 +326,7 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
 
 #[test]
 fn simulating_finds_a_rapid_through_the_stock() {
-    let (s, setup, op) = session_with_setup("OP20");
+    let (mut s, setup, op) = session_with_setup("OP20");
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     // A 40 x 30 x 20 box of stock from the origin up; the hand path rapids to Z 10 and then feeds.
     setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
@@ -334,16 +334,32 @@ fn simulating_finds_a_rapid_through_the_stock() {
     let mut through = hand_path(&op);
     // A rapid straight across the stock 5 mm below its top.
     through.moves.push(mv(MoveKind::Rapid, [30.0, 20.0, 15.0], 0.0));
-    let (issues, warnings) = check_toolpaths(&s.doc.manufacture, &setup, &[through]).unwrap();
-    assert!(issues.iter().any(|i| i.kind == "rapid_into_stock" && i.operation == op), "{issues:?}");
-    assert!(warnings.is_empty(), "{warnings:?}");
+    put_setup(&mut s, &setup);
+    let found = stock_of(&s, &setup, vec![through]);
+    assert!(found.issues.iter().any(|i| i.kind == "rapid_into_stock" && i.operation == op), "{found:?}");
+    assert!(found.unchecked.is_empty() && found.notes.is_empty(), "{found:?}");
     // The feed moves alone cut what they meet and report nothing about rapids.
-    let (issues, _) = check_toolpaths(&s.doc.manufacture, &setup, &fine).unwrap();
-    assert!(issues.iter().all(|i| i.kind != "rapid_into_stock"), "{issues:?}");
-    // No toolpath, or a stock that can't be simulated: nothing is claimed checked.
-    assert!(check_toolpaths(&s.doc.manufacture, &setup, &[]).is_err());
-    setup.stock = Stock::Body { body: "Part".into() };
-    assert!(check_toolpaths(&s.doc.manufacture, &setup, &fine).is_err());
+    let found = stock_of(&s, &setup, fine.clone());
+    assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
+    // A stock body that is not in the design: nothing is claimed checked.
+    setup.stock = Stock::Body { body: "Gone".into() };
+    put_setup(&mut s, &setup);
+    let found = stock_of(&s, &setup, fine);
+    assert!(found.unchecked.iter().any(|w| w.contains("Gone")), "{found:?}");
+}
+
+/// Writes `setup` (changed in a test) back into the design.
+fn put_setup(s: &mut Session, setup: &solidcraft_doc::manufacture::model::Setup) {
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let Some(x) = m.setups.iter_mut().find(|x| x.id == setup.id) {
+        *x = setup.clone();
+    }
+}
+
+/// The stock check of `setup` (as it is in the design) with `paths` as its toolpaths.
+fn stock_of(s: &Session, setup: &solidcraft_doc::manufacture::model::Setup, paths: Vec<Toolpath>) -> crate::cmd::manufacture_stock_check::StockCheck {
+    let own: Vec<(String, Arc<Toolpath>)> = paths.into_iter().map(|t| (t.operation.clone(), Arc::new(t))).collect();
+    crate::cmd::manufacture_stock_check::stock_check(s, &[(setup.id.clone(), own)], &|| false)
 }
 
 #[test]
@@ -427,8 +443,9 @@ fn a_tilted_setup_posts_through_dwo_on_the_umc_and_simulates_in_its_plane() {
     assert!(text.contains("G254") && text.contains("G255"), "{text}");
     assert!(text.contains("B90.") || text.contains("B-90."), "{text}");
     // Simulated in its plane: the 1 mm cut into the face is a cut, not a rapid into the stock.
-    let (issues, _) = check_toolpaths(&s.doc.manufacture, &setup, &paths).unwrap();
-    assert!(issues.iter().all(|i| i.kind != "rapid_into_stock"), "{issues:?}");
+    put_setup(&mut s, &setup);
+    let found = stock_of(&s, &setup, paths);
+    assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
 }
 
 #[test]
@@ -541,4 +558,106 @@ fn a_part_check_that_cannot_run_holds_the_post_and_says_why() {
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert!(r["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `setup` with a 50 x 40 x 20 box of stock from Z 0 up (X -5 to 45, Y -5 to 35), written into
+/// the design.
+fn boxed(s: &mut Session, setup: &str) -> solidcraft_doc::manufacture::model::Setup {
+    let mut su = s.doc.manufacture.setup(setup).unwrap().clone();
+    su.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
+    put_setup(s, &su);
+    su
+}
+
+/// A toolpath of `moves` with tool `tool`.
+fn path_of(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
+    Toolpath { tool: tool.into(), moves, ..hand_path(op) }
+}
+
+fn holding(found: &crate::cmd::manufacture_stock_check::StockCheck) -> Vec<&SimulationIssue> {
+    found.holding().collect()
+}
+
+#[test]
+fn a_rapid_through_a_stock_corner_holds_and_the_same_rapid_above_the_top_does_not() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let su = boxed(&mut s, &setup);
+    // Across the stock's -X -Y corner, 10 mm down.
+    let corner = |z: f64| path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-20.0, 10.0, z], 0.0), mv(MoveKind::Rapid, [10.0, -20.0, z], 0.0)]);
+    let found = stock_of(&s, &su, vec![corner(10.0)]);
+    let held = holding(&found);
+    assert!(held.iter().any(|i| i.kind == "rapid_into_stock" && i.depth.is_some_and(|d| d > 1.0)), "{found:?}");
+    assert!(held[0].message.contains("move 2"), "names the move: {}", held[0].message);
+    assert!(found.unchecked.is_empty(), "{found:?}");
+    let found = stock_of(&s, &su, vec![corner(25.0)]);
+    assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut thin = end_mill();
+    thin["id"] = json!("em6");
+    thin["number"] = json!(2);
+    thin["diameter"] = json!(6.0);
+    thin["flute_length"] = json!(12.0);
+    thin["shoulder_length"] = json!(14.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [thin]}));
+    let su = boxed(&mut s, &setup);
+    // A 6 mm hole plunged 18 mm deep: past the flutes, the 10 mm shank rubs the hole's wall.
+    let plunge = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 2.0], 300.0)]);
+    let found = stock_of(&s, &su, vec![plunge]);
+    assert!(holding(&found).iter().any(|i| i.kind == "holder_hits_stock"), "{found:?}");
+    // Only 8 mm deep, within the flutes: nothing holds.
+    let shallow = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 12.0], 300.0)]);
+    assert!(holding(&stock_of(&s, &su, vec![shallow])).is_empty());
+}
+
+#[test]
+fn a_stopped_stock_check_holds() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let su = boxed(&mut s, &setup);
+    let own = vec![(op.clone(), Arc::new(hand_path(&op)))];
+    let found = crate::cmd::manufacture_stock_check::stock_check(&s, &[(su.id.clone(), own)], &|| true);
+    assert!(found.unchecked.iter().any(|w| w.contains("stopped")), "{found:?}");
+}
+
+#[test]
+fn the_stock_follows_the_setup_it_comes_from() {
+    let (mut s, first, op) = session_with_setup("OP20");
+    let first = boxed(&mut s, &first).id;
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP30"}))["setup"].as_str().unwrap().to_string();
+    let mut su = s.doc.manufacture.setup(&second).unwrap().clone();
+    su.stock = Stock::FromSetup { setup: first.clone() };
+    put_setup(&mut s, &su);
+    // The first setup cuts a 16 mm slot 10 mm deep along X (two passes 6 mm apart).
+    let slot = path_of(
+        &op,
+        "em10",
+        vec![
+            mv(MoveKind::Rapid, [-20.0, 12.0, 25.0], 0.0),
+            mv(MoveKind::Linear, [-20.0, 12.0, 10.0], 600.0),
+            mv(MoveKind::Linear, [60.0, 12.0, 10.0], 600.0),
+            mv(MoveKind::Linear, [60.0, 18.0, 10.0], 600.0),
+            mv(MoveKind::Linear, [-20.0, 18.0, 10.0], 600.0),
+        ],
+    );
+    // The second rapids along the middle of that slot, 5 mm above its floor.
+    let along = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-20.0, 15.0, 15.0], 0.0), mv(MoveKind::Rapid, [60.0, 15.0, 15.0], 0.0)]);
+    let one = |paths: Vec<Toolpath>| -> Vec<(String, Arc<Toolpath>)> { paths.into_iter().map(|t| (t.operation.clone(), Arc::new(t))).collect() };
+    let check = |chain: &[(String, Vec<(String, Arc<Toolpath>)>)]| crate::cmd::manufacture_stock_check::stock_check(&s, chain, &|| false);
+    let carried = check(&[(first.clone(), one(vec![slot])), (second.clone(), one(vec![along.clone()]))]);
+    assert!(holding(&carried).is_empty() && carried.unchecked.is_empty(), "through the slot the first setup cut: {carried:?}");
+    // Its stock is the first setup's whole box when the first cut nothing: the rapid hits it.
+    let uncut = check(&[(first.clone(), Vec::new()), (second.clone(), one(vec![along]))]);
+    assert!(!holding(&uncut).is_empty(), "{uncut:?}");
+    // A stock taken from a setup that does not run before is refused by name.
+    let m = &s.doc.manufacture;
+    let si = m.setups.iter().position(|x| x.id == second).unwrap();
+    assert!(crate::cmd::manufacture_stock_check::stock_chain(m, si).unwrap().len() == 2);
+    let mut back = m.setup(&first).unwrap().clone();
+    back.stock = Stock::FromSetup { setup: second.clone() };
+    put_setup(&mut s, &back);
+    let fi = s.doc.manufacture.setups.iter().position(|x| x.id == first).unwrap();
+    assert!(crate::cmd::manufacture_stock_check::stock_chain(&s.doc.manufacture, fi).unwrap_err().contains("does not run before"));
 }
