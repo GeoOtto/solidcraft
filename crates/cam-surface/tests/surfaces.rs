@@ -460,3 +460,63 @@ fn fits_agrees_with_the_true_height_on_a_sphere() {
         }
     }
 }
+
+#[test]
+fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
+    use solidcraft_cam_model::{CutDirection, MoveKind};
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    let s = 20.0;
+    let part = sphere_part(s);
+    let stack = ball(10.0);
+    let square = vec![vec![[-28.0, -28.0], [28.0, -28.0], [28.0, 28.0], [-28.0, 28.0]]];
+    let truth = |x: f64, y: f64| {
+        let rho = x.hypot(y);
+        if rho < s + 5.0 { on_sphere(s, 5.0, 5.0, rho).max(0.0) } else { 0.0 }
+    };
+    for direction in [CutDirection::Climb, CutDirection::Both] {
+        let set = Parallel {
+            stepover: 4.0,
+            angle: 0.3,
+            floor: 0.0,
+            tolerance: TOL,
+            link_z: 5.0,
+            plunge_from: 2.0,
+            direction,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+        };
+        let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
+        assert!(plan.findings.is_empty(), "{:?}", plan.findings);
+        let mut at: Option<[f64; 3]> = None;
+        let (mut stayed_down, mut cuts) = (0, 0);
+        for m in &plan.moves {
+            let q = m.to;
+            if let Some(p) = at {
+                if m.kind == MoveKind::Rapid {
+                    // Rapids are straight lifts, straight drops, or cross above the whole sphere.
+                    let flat = (q[0] - p[0]).hypot(q[1] - p[1]);
+                    assert!(flat < 1e-9 || (p[2] >= s - 1e-9 && q[2] >= s - 1e-9), "rapid {p:?} -> {q:?} crosses low");
+                } else {
+                    cuts += 1;
+                    let n = ((q[0] - p[0]).hypot(q[1] - p[1]) / 0.002).ceil().max(1.0) as usize;
+                    for i in 0..=n {
+                        let t = i as f64 / n as f64;
+                        let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
+                        assert!(z >= truth(x, y) - 1e-9, "{direction:?}: move {p:?} -> {q:?} dips below at ({x}, {y}): {z}");
+                    }
+                    // A feed move across from one pass to the next stays down.
+                    let across = (q[0] - p[0]) * (-0.3f64.sin()) + (q[1] - p[1]) * 0.3f64.cos();
+                    if across > 1.0 {
+                        stayed_down += 1;
+                    }
+                }
+            }
+            at = Some(q);
+        }
+        assert!(cuts > 100, "{direction:?}: only {cuts} feed moves");
+        match direction {
+            CutDirection::Both => assert!(stayed_down > 0, "both ways never stayed down"),
+            _ => assert_eq!(stayed_down, 0, "one way stayed down across passes"),
+        }
+    }
+}
