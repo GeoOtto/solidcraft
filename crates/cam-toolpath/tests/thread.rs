@@ -37,6 +37,7 @@ fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
         thread_pitch: pitch,
         thread_teeth: Some(teeth),
         profile_angle: Some(60f64.to_radians()),
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
