@@ -120,7 +120,7 @@ pub fn chamfer_with_openings<K: Regions>(
     let centre = offset_regions_until(kernel, regions, offset, stop)?;
     let mut findings = Vec::new();
     let mut first_unreached = None;
-    if offset > 0.0 {
+    if offset > REACH_SLACK {
         // Every edge must have the tool centre within `d` of it: an edge point the region grown
         // by `d` and shrunk by a little more than `d` still holds is farther than that from the
         // tool's path (a hole or notch the growing closed). Each edge is judged at its middle;
@@ -146,6 +146,13 @@ pub fn chamfer_with_openings<K: Regions>(
     let mut inside: Vec<Region2> = Vec::new();
     for opening in openings {
         stop.check()?;
+        // No tip offset: the tool centre runs on the opening's edge itself, which it reaches by
+        // construction. Growing by the slack alone would hand the kernel bands far too thin to
+        // read (the Generate thread's 6 mm hole with tip offset 0).
+        if offset <= REACH_SLACK {
+            inside.push(opening.clone());
+            continue;
+        }
         let shrunk = offset_regions_until(kernel, std::slice::from_ref(opening), -offset, stop)?;
         let reach = if shrunk.is_empty() { Vec::new() } else { offset_regions_until(kernel, &shrunk, offset + REACH_SLACK, stop)? };
         for seg in &opening.outer.segs {
