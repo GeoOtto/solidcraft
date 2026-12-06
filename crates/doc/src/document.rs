@@ -7676,6 +7676,10 @@ impl Document {
                 crate::frame_corners::read_coped(corner, corners, coped);
             }
         }
+        // A material or tool library name that fails its check is cleared, never kept: a
+        // library name is later opened as a file in the shared folder.
+        // Just read, so the program is not shared and `make_mut` copies nothing.
+        crate::manufacture::drop_bad_names(std::sync::Arc::make_mut(&mut d.manufacture));
         // A design from elsewhere may nest groups too deep, loop, or name things that are gone.
         if let Some((groups, order)) = d.browser_pruned() {
             (d.browser_groups, d.browser_order) = (groups, order);
