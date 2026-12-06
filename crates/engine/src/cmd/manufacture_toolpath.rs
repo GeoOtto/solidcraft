@@ -425,6 +425,8 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
 pub struct DisplayPath {
     /// A rapid (drawn dashed) rather than a move at feed.
     pub rapid: bool,
+    /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
+    pub feed: f64,
     pub points: Vec<Vec3>,
 }
 
@@ -721,6 +723,7 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
         .into_iter()
         .map(|p| DisplayPath {
             rapid: p.rapid,
+            feed: p.feed,
             points: p
                 .points
                 .into_iter()
