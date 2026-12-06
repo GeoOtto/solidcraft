@@ -98,6 +98,14 @@ pub enum FindingKind {
     /// cut is left: later passes and later operations meet it. `at` is the middle of the stretch
     /// removed, `length` its length at feed (mm).
     EditLeftUncut { edit: String, length: f64 },
+    /// A warning a strategy states in words because no named kind fits it yet (a blind hole drilled
+    /// deeper, stock left standing past a contour, a pass dropped, nothing to face...). `text` is
+    /// one plain sentence for the machinist, saying what is wrong and what was cut or left
+    /// ("Drilled 0.150 in past the floor of a blind hole"); lengths in mm, as every field here, are
+    /// the reader's to convert. Readers show the text as written. A case that recurs gets its own
+    /// named kind later. Decided 2026-12-06 (integrator), after Bench Ben found seven meanings
+    /// behind `Other`. Strategies must not emit `Other`: it is only what an unknown kind reads as.
+    Note { text: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]

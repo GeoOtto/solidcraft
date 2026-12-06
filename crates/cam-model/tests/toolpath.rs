@@ -120,3 +120,11 @@ mod compensation {
         assert!(MoveKind::Compensation { side: None }.is_marker() && !MoveKind::Linear.is_marker());
     }
 }
+
+#[test]
+fn a_note_finding_carries_its_sentence_and_round_trips() {
+    let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::Note { text: "Drilled 3.81 mm past the floor of a blind hole".into() } };
+    let json = serde_json::to_string(&f).unwrap();
+    assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"note","text":"Drilled 3.81 mm past the floor of a blind hole"}"#);
+    assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), f);
+}
