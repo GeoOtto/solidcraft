@@ -17,6 +17,7 @@
 
 use std::sync::atomic::AtomicBool;
 
+use solidcraft_cam_sim::process::plane_frame;
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
@@ -26,9 +27,7 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Boundary3d, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath};
-use solidcraft_geom::prelude::*;
 use solidcraft_kernel::Solidcore;
-use solidcraft_math::{Rigid3, Vec3};
 
 use super::manufacture_toolpath::{Frame, RefKind, locate};
 
@@ -254,15 +253,7 @@ impl<'a> StockLeft<'a> {
     /// operation of `setup` with `work_plane` (3+2), or the WCS.
     #[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
     pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
-        let to_design = solidcraft_cam_sim::process::wcs_frame(&setup.wcs).map_err(|e| e.to_string())?;
-        let frame = match work_plane {
-            None => to_design,
-            Some((o, x, z)) => {
-                let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
-                let plane = Rigid3::frame(v(o), v(x), v(z).cross(v(x))).ok_or("the work plane's X and Z are not square to each other")?;
-                plane.then(&to_design)
-            }
-        };
+        let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
         Ok(StockLeft { view: stock.view(&frame) })
     }
 }
