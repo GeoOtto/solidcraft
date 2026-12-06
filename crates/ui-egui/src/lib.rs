@@ -3651,6 +3651,10 @@ impl SolveApp {
             design_report::open(self);
             return;
         }
+        if id == "ui.key_tips" {
+            key_tips::toggle();
+            return;
+        }
         if matches!(id, "cam.program" | "cam.setup.create" | "cam.operation.create" | "cam.tools.import")
             || manufacture_window::operation_type(id).is_some()
         {

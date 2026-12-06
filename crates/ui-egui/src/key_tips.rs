@@ -94,10 +94,25 @@ fn letter(key: Key) -> Option<char> {
     }
 }
 
+/// The Key Tips command (`ui.key_tips`, F7 by default) asked for the tips this frame. A desktop
+/// that keeps Alt for itself (George's shop PCs' window manager does) never lets the Alt tap
+/// through, so the command is the other way in; it can be bound to any key.
+static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turn the tips on (or off, when they show), as an Alt tap does.
+pub(crate) fn toggle() {
+    REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Read this frame's keys before the shortcuts do: an Alt tap turns the tips on or off, and while
 /// they show, letters and Esc are theirs.
 pub(crate) fn input(app: &mut SolveApp, ctx: &Context) {
     let mut s = state(ctx);
+    if REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        s.level = if s.level == Level::Off { Level::Tabs } else { Level::Off };
+        s.typed.clear();
+        s.armed = false;
+    }
     let typing = ctx.egui_wants_keyboard_input();
     let mut picked: Option<Target> = None;
     ctx.input_mut(|i| {
@@ -300,6 +315,13 @@ mod harness_tests {
         h.frame_with(vec![key(Key::Escape, true)]);
         assert_eq!(level(&h.ctx), Level::Tabs);
         h.frame_with(vec![key(Key::Escape, true)]);
+        assert_eq!(level(&h.ctx), Level::Off);
+        // Where the desktop keeps Alt, the Key Tips command (F7) does the same.
+        h.app.start("ui.key_tips");
+        h.frames(1);
+        assert_eq!(level(&h.ctx), Level::Tabs);
+        h.app.start("ui.key_tips");
+        h.frames(1);
         assert_eq!(level(&h.ctx), Level::Off);
     }
 }
