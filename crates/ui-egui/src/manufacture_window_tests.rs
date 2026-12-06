@@ -85,16 +85,18 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     // A setup's menu edits it, starts an operation in it, or deletes it.
     let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let menu = setup_menu(&s);
-    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:delete"]);
-    assert_eq!(menu[2].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:delete"]);
+    assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
+    assert_eq!(menu[3].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // An operation's menu moves it only where it can go.
     let first = operation_menu("op-1", false, &["op-1", "op-2"]);
     let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();
-    assert_eq!(ids, ["cam:edit", "cam:suppress", "cam:move_down", "cam:delete"]);
-    assert_eq!(first[2].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
+    assert_eq!(ids, ["cam:edit", "cam:generate", "cam:suppress", "cam:move_down", "cam:delete"]);
+    assert_eq!(first[1].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": "op-1" })));
+    assert_eq!(first[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
     let last = operation_menu("op-2", true, &["op-1", "op-2"]);
-    assert_eq!(last[1].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
-    assert_eq!(last[2].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
+    assert_eq!(last[2].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
+    assert_eq!(last[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
     // Edit from the menu (or a double-click) opens the setup's form in the dialog card.
     let program = program(&mut h.app);
     let mut w = h.app.manufacture.take().unwrap();
