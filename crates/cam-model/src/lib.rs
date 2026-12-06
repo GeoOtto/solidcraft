@@ -34,7 +34,7 @@ pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, Machi
 pub use operation::{
     Compensation, DrillCycle, Engrave, EngraveContent, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy,
 };
-pub use setup::{Setup, Stock, Wcs, WorkOffset};
+pub use setup::{Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
 pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};
 
