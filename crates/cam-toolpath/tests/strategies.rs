@@ -1815,16 +1815,17 @@ fn on_segs(q: Vec2, segs: &[Seg2]) -> bool {
 
 /// Bench Ben's buried-link check (#145): walking the moves in order, no stretch of LINK moves
 /// (level feed moves off every cut path in `cuts`) runs farther than `r + 0.3` (in XY) from
-/// every earlier feed move for longer than `band` (one stepover, or one adaptive front width)
-/// plus 0.3: such a stretch would bury the tool in uncut stock. Earlier moves at any height
-/// count (a level's first ring lies under the ramp or the level above). Cut paths themselves are
-/// the strategy's own business (a pocket ring in a gap with no ring inside it slots, as every
-/// pocket does).
-fn assert_no_buried_link(moves: &[Move], cuts: &[Seg2], r: f64, band: f64, what: &str) -> usize {
+/// every earlier feed move that ended at or below the link's height for longer than `band` (one
+/// stepover, or one adaptive front width) plus 0.3: such a stretch would bury the tool in uncut
+/// stock. Moves above the link's level cut nothing at it, so they do not count (Ben: counting
+/// them hid every buried link on the second level). Cut paths themselves are the strategy's own
+/// business (a pocket ring in a gap with no ring inside it slots, as every pocket does). Each
+/// buried link is listed in `bad`, so one failing case does not hide the others.
+fn buried_links(moves: &[Move], cuts: &[Seg2], r: f64, band: f64, what: &str, bad: &mut Vec<String>) -> usize {
     use std::collections::HashMap;
     let near = r + 0.3;
     let cell = |p: Vec2| ((p.x / near).floor() as i64, (p.y / near).floor() as i64);
-    let mut grid: HashMap<(i64, i64), Vec<Vec2>> = HashMap::new();
+    let mut grid: HashMap<(i64, i64), Vec<(Vec2, f64)>> = HashMap::new();
     let mut at = [f64::NAN; 3];
     let mut run = 0.0;
     let mut links = 0;
@@ -1848,15 +1849,18 @@ fn assert_no_buried_link(moves: &[Move], cuts: &[Seg2], r: f64, band: f64, what:
                 let (cx, cy) = cell(q);
                 let close = (cx - 1..=cx + 1)
                     .flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y)))
-                    .any(|k| grid.get(&k).is_some_and(|ps| ps.iter().any(|p| p.dist(q) <= near)));
+                    .any(|k| grid.get(&k).is_some_and(|ps| ps.iter().any(|(p, pz)| *pz <= m.to[2] + 1e-9 && p.dist(q) <= near)));
                 run = if close { 0.0 } else { run + w[0].dist(q) };
-                assert!(run <= band + 0.3, "{what}: link move {i} from {at:?} to {:?} buried for {run:.2} mm (band {band})", m.to);
+                if run > band + 0.3 {
+                    bad.push(format!("{what}: link move {i} from {at:?} to {:?} buried for {run:.2} mm (band {band})", m.to));
+                    break;
+                }
             }
         } else {
             run = 0.0;
         }
         for p in pts {
-            grid.entry(cell(p)).or_default().push(p);
+            grid.entry(cell(p)).or_default().push((p, m.to[2]));
         }
         at = m.to;
     }
@@ -1867,6 +1871,7 @@ fn assert_no_buried_link(moves: &[Move], cuts: &[Seg2], r: f64, band: f64, what:
 fn no_stay_down_link_buries_the_tool_in_uncut_stock() {
     // Five floors, three tools: Ben found a buried link on the island at r 2 stepover 1.5 (new
     // in the first push of #145) and at r 3 stepover 2.5 (the straight link already on cam).
+    let mut bad = Vec::new();
     for (r, stepover, ae) in [(5.0, 4.0, 1.0), (3.0, 2.5, 1.0), (2.0, 1.5, 0.8)] {
         for (name, floor) in reference_floors() {
             let cutter = Cutter { radius: r };
@@ -1876,7 +1881,7 @@ fn no_stay_down_link_buries_the_tool_in_uncut_stock() {
             let rings = pocket::rings(&K, &floor, cutter, &p, Stop::NEVER).unwrap();
             let ring_segs: Vec<Seg2> =
                 rings.rings.iter().flat_map(|(_, rs)| rs.iter().flat_map(|r| r.loops().flat_map(|l| l.segs.clone()))).collect();
-            let n = assert_no_buried_link(&pm, &ring_segs, r, stepover, &format!("pocket {name} r {r}"));
+            let n = buried_links(&pm, &ring_segs, r, stepover, &format!("pocket {name} r {r}"), &mut bad);
             let (am, _) = adaptive::adaptive(&K, &floor, cutter, &p, ae, &feeds(), Stop::NEVER).unwrap();
             let plan = adaptive::plan(&K, &floor, cutter, 0.0, ae, None, Stop::NEVER).unwrap();
             let mut front_segs = Vec::new();
@@ -1886,8 +1891,9 @@ fn no_stay_down_link_buries_the_tool_in_uncut_stock() {
                 }
                 front_segs.extend(piece.ring.iter().flat_map(|c| c.segs.clone()));
             }
-            let na = assert_no_buried_link(&am, &front_segs, r, ae, &format!("adaptive {name} r {r}"));
+            let na = buried_links(&am, &front_segs, r, ae, &format!("adaptive {name} r {r}"), &mut bad);
             eprintln!("{name} r {r}: {n} pocket links, {na} adaptive links checked");
         }
     }
+    assert!(bad.is_empty(), "{} buried link(s):\n{}", bad.len(), bad.join("\n"));
 }
