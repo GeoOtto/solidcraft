@@ -63,7 +63,7 @@ Strategy::Trace {
 - **Entry.** It enters with a ramp along the chain at `ramp_angle` when one is set, else a plunge at the plunge feed. A trace has no room for a helix.
 - **Tool tip.** Corner radius and tip angle are respected for depth: with a chamfer mill, `chamfer` sets the Z so the flank meets the edge at the given width plus `tip_offset`. This uses the same formula as Chamfer2d, which is already proved.
 - **Geometry.** Lines and arcs only. Splines are fitted through `cam_toolpath::outline` (the shared arc fit from the 3D thread) within half the operation tolerance, with the fit's one-sided bound kept on the curve. A trace has no side, so it is fitted symmetric at half tolerance.
-- **Gouging.** A trace cuts where it is told, so it is gouge-free only against the curve. A finding `Other` at the point where the tool disc would cut into a picked part face? No. Sim's `check_gouges` is the check, as for every strategy. Trace says nothing extra.
+- **Gouging.** A trace cuts where it is told, so it is gouge-free only against the curve. Sim's `check_gouges` is the 3D check, as for every strategy; Trace adds no finding of its own.
 
 ## 3. Proof (tests; the expected values are worked in each test's comment)
 
