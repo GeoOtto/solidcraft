@@ -28,6 +28,8 @@ pub(crate) struct Outcome {
     pub(crate) held: bool,
     /// Where the held program was to be saved (None: the job's folder).
     pub(crate) path: Option<String>,
+    /// The answer's warnings (when held: what the part check could not check), listed under it.
+    pub(crate) notes: Vec<String>,
 }
 
 /// One place a tool meets the part or a fixture (`gouge`, `part_collision`, `fixture`).
@@ -45,6 +47,9 @@ pub(crate) struct Hit {
 
 /// The hits listed under the buttons; the rest are counted.
 pub(crate) const SHOWN_HITS: usize = 5;
+
+/// The warnings listed under the buttons; the rest are counted.
+pub(crate) const SHOWN_NOTES: usize = 3;
 
 /// Half the size of the box the view frames around a hit, mm.
 const HIT_VIEW_HALF: f64 = 15.0;
@@ -129,50 +134,54 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     if !checked && let Some(w) = first_warning(v) {
         words = format!("{words} {w}.");
     }
-    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, path: None }
+    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, path: None, notes: Vec::new() }
+}
+
+fn strings(v: &Value, key: &str) -> Vec<String> {
+    v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// The words for `cam.post`'s answer.
 pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     let sheet = text(v, "sheet");
     let hits = hits_of(v.get("part_hits"));
+    let warnings = strings(v, "warnings");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
-        return Outcome {
-            setup: setup.into(),
-            text: tr!("manufacture.output.held", count = &hits.len().to_string()),
-            tone: Tone::Error,
-            held: true,
-            hits,
-            path: None,
+        let unchecked = strings(v, "unchecked");
+        let text = match unchecked.first() {
+            Some(why) if hits.is_empty() => tr!("manufacture.output.not_checked", why = why),
+            _ => tr!("manufacture.output.held", count = &hits.len().to_string()),
         };
+        // When held, what was not checked is the first thing to read, then the other warnings.
+        let notes = unchecked.into_iter().chain(warnings).collect();
+        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, path: None, notes };
     }
-    match v.get("program").and_then(Value::as_str) {
-        Some(program) => Outcome {
-            setup: setup.into(),
-            text: tr!("manufacture.output.posted", program = program, sheet = &sheet),
-            tone: if hits.is_empty() && first_warning(v).is_none() {
-                Tone::Done
-            } else if hits.is_empty() {
-                Tone::Warning
-            } else {
+    let (text, tone) = match v.get("program").and_then(Value::as_str) {
+        Some(program) => (
+            tr!("manufacture.output.posted", program = program, sheet = &sheet),
+            if !hits.is_empty() {
                 Tone::Error
+            } else if warnings.is_empty() {
+                Tone::Done
+            } else {
+                Tone::Warning
             },
-            hits,
-            held: false,
-            path: None,
-        },
-        None => {
-            let mut words = tr!("manufacture.output.sheet_only", sheet = &sheet);
-            if let Some(w) = first_warning(v) {
-                words = format!("{words} {w}.");
-            }
-            Outcome { setup: setup.into(), text: words, tone: Tone::Warning, hits, held: false, path: None }
-        }
-    }
+        ),
+        None => (tr!("manufacture.output.sheet_only", sheet = &sheet), Tone::Warning),
+    };
+    Outcome { setup: setup.into(), text, tone, hits, held: false, path: None, notes: warnings }
 }
 
 fn failed(setup: &str, error: String) -> Outcome {
-    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, path: None }
+    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, path: None, notes: Vec::new() }
+}
+
+/// The ending a program for `setup`'s machine is saved with: the shop standard (ProShop issue
+/// #14) files Mazak programs as `.eia` and Haas programs as `.nc`, as `cam.post` names them.
+pub(crate) fn program_ext(app: &SolveApp, setup: &str) -> &'static str {
+    let m = &app.session.doc.manufacture;
+    let post = m.setup(setup).and_then(|s| s.machine.as_deref()).and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.post.as_str());
+    if post == Some("mazak-smooth") { "eia" } else { "nc" }
 }
 
 /// One hit as a line: what, how deep and where, in the design's unit.
@@ -218,7 +227,8 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
     let setup = setup.to_string();
     let name: String = setup_name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
     let name = if name.trim().is_empty() { "program".to_string() } else { name.trim().to_string() };
-    app.pick_save(&format!("{name}.nc"), &["nc", "txt"], move |app, path| {
+    let ext = program_ext(app, &setup);
+    app.pick_save(&format!("{name}.{ext}"), &[ext, "txt"], move |app, path| {
         if let Some(path) = path {
             post_to(app, &setup, Some(path));
         }
@@ -279,7 +289,16 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     let hits: Vec<Hit> = last.hits.iter().take(SHOWN_HITS).cloned().collect();
     let more = last.hits.len().saturating_sub(SHOWN_HITS);
     let held = last.held.then(|| last.path.clone());
+    let notes: Vec<String> = last.notes.iter().take(SHOWN_NOTES).cloned().collect();
+    let more_notes = last.notes.len().saturating_sub(SHOWN_NOTES);
+    let note_tone = if last.held { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning };
     ui_kit::status_line(ui, &words, tone);
+    for note in &notes {
+        ui_kit::status_line(ui, note, note_tone);
+    }
+    if more_notes > 0 {
+        ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_notes.to_string()), note_tone);
+    }
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     for hit in &hits {
         ui.horizontal(|ui| {

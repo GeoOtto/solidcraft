@@ -133,19 +133,29 @@ fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent) -> SimulationIss
 /// The most part and fixture hits a result lists; the rest are counted in a warning.
 pub const MAX_PART_HITS: usize = 50;
 
+/// What the part check found on a setup's toolpaths.
+#[derive(Default)]
+struct PartIssues {
+    /// Each place a tool meets the part or a fixture, deepest first, at most [`MAX_PART_HITS`].
+    hits: Vec<SimulationIssue>,
+    /// Notes that hold nothing back (how many more hits there are).
+    notes: Vec<String>,
+    /// What was not checked, and why. Post holds for these as for a hit (Bench Ben's review: a
+    /// check that did not run must not read as clear).
+    unchecked: Vec<String>,
+}
+
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
-/// `manufacture_part_check`): each hit as an issue, deepest first, at most [`MAX_PART_HITS`], and
-/// what could not be checked as warnings. A hit is data, never a refusal (George, 2026-12-06).
-fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> (Vec<SimulationIssue>, Vec<String>) {
+/// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
+fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> PartIssues {
     let mut warnings = Vec::new();
     if toolpaths.is_empty() {
-        return (Vec::new(), warnings);
+        return PartIssues::default();
     }
     let check = match super::manufacture_part_check::part_gouges(s, &setup.id, toolpaths, &|| false) {
         Ok(c) => c,
         Err(e) => {
-            warnings.push(format!("the part and fixtures could not be checked: {e}"));
-            return (Vec::new(), warnings);
+            return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], ..PartIssues::default() };
         }
     };
     let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();
@@ -173,16 +183,17 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     if total > MAX_PART_HITS {
         warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - MAX_PART_HITS));
     }
+    let mut unchecked = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for (op, why) in check.unchecked {
         if seen.insert((op.clone(), why.clone())) {
-            warnings.push(format!("{} is not checked against the part: {why}", name_of(&op)));
+            unchecked.push(format!("{} is not checked against the part: {why}", name_of(&op)));
         }
     }
     if check.cancelled {
-        warnings.push("the part check was stopped before every operation was checked".into());
+        unchecked.push("the part check was stopped before every operation was checked".into());
     }
-    (issues, warnings)
+    PartIssues { hits: issues, notes: warnings, unchecked }
 }
 
 /// The checks `crates/cam-sim` makes on `setup`'s toolpaths, in order on one stock: rapids
@@ -370,7 +381,8 @@ fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SimulateParams = crate::schema::read(CMD, p)?;
     let setup = the_setup(CMD, s, &r.setup)?;
     let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
-    let (hits, notes) = part_issues(s, &setup, &shared);
+    let PartIssues { hits, mut notes, unchecked } = part_issues(s, &setup, &shared);
+    notes.extend(unchecked);
     let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None);
     let mut out = report(&s.doc.manufacture, &setup, &sheet, &toolpaths);
@@ -486,9 +498,9 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
-    let (part_hits, part_notes) = part_issues(s, &setup, &shared);
+    let PartIssues { hits: part_hits, notes: part_notes, unchecked } = part_issues(s, &setup, &shared);
     warnings.splice(0..0, part_notes);
-    if !part_hits.is_empty() {
+    if !part_hits.is_empty() || !unchecked.is_empty() {
         if !r.anyway {
             // Held: nothing written, the hits listed for the person to look at (and post anyway).
             let out = PostResult {
@@ -496,17 +508,24 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
                 folder: folder.to_string_lossy().into_owned(),
                 held: true,
                 part_hits,
+                unchecked,
                 warnings,
                 ..PostResult::default()
             };
             return serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
         }
-        warnings.push(format!(
-            "posted anyway: a tool meets the part or a fixture in {} place{} (the first: {})",
-            part_hits.len(),
-            if part_hits.len() == 1 { "" } else { "s" },
-            part_hits[0].message
-        ));
+        if let Some(first) = part_hits.first() {
+            warnings.push(format!(
+                "posted anyway: a tool meets the part or a fixture in {} place{} (the first: {})",
+                part_hits.len(),
+                if part_hits.len() == 1 { "" } else { "s" },
+                first.message
+            ));
+        }
+        if let Some(first) = unchecked.first() {
+            warnings.push(format!("posted anyway, not fully checked: {first}"));
+            warnings.extend(unchecked.iter().skip(1).cloned());
+        }
     }
     // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
     // named with its program number.
@@ -550,6 +569,7 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
         warnings,
         held: false,
         part_hits,
+        unchecked,
     };
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
 }

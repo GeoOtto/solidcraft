@@ -173,8 +173,15 @@ fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
     with_machine(&mut s, &setup);
     let gcode = scratch("op-folder");
     run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
-    let r = run(&mut s, "cam.post", json!({"setup": setup}));
     let folder = gcode.join("OP20");
+    // The setup has no part body to check against, so Post holds: nothing written, not even the
+    // OP folder, and it says why.
+    let held = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert_eq!(held["held"], json!(true), "{held}");
+    assert!(held["unchecked"][0].as_str().unwrap().contains("no part body"), "{held}");
+    assert!(!folder.exists(), "a held post makes no folder");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "anyway": true}));
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("posted anyway, not fully checked")), "{r}");
     assert!(folder.is_dir(), "the OP folder is made");
     let sheet = folder.join("OP20 ACME-1234 26-1177.sheet.json");
     assert_eq!(r["sheet"], json!(sheet.to_string_lossy()));
@@ -196,7 +203,7 @@ fn posting_to_a_path_writes_beside_it() {
     with_machine(&mut s, &setup);
     let dir = scratch("path");
     let file = dir.join("first try.nc");
-    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": file.to_string_lossy(), "program_number": 1234}));
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": file.to_string_lossy(), "program_number": 1234, "anyway": true}));
     assert_eq!(r["sheet"], json!(dir.join("first try.sheet.json").to_string_lossy()));
     assert!(dir.join("first try.sheet.json").is_file());
     assert!(std::fs::read_to_string(dir.join("first try.nc")).unwrap().contains("O01234"));
@@ -384,7 +391,7 @@ fn an_operation_that_cannot_be_generated_stops_the_post_and_is_named() {
     assert!(refused(&mut s, "cam.simulate", json!({"setup": setup})).contains("Pocket 9"));
     // Suppressed, it is left out and the rest posts.
     run(&mut s, "cam.operation.update", json!({"operation": bad, "suppressed": true}));
-    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy(), "anyway": true}));
     assert_eq!(r["programs"].as_array().unwrap().len(), 1, "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -451,7 +458,7 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     // Post writes the program beside its sheet, and the sheet names it.
     let dir = scratch("generated");
     let path = dir.join("OP20.nc");
-    let p = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    let p = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "anyway": true}));
     assert_eq!(p["programs"].as_array().unwrap().len(), 1, "{p}");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("O00020") && text.contains("G54") && text.contains("S9000"), "{text}");
@@ -511,4 +518,24 @@ fn a_mazak_program_is_filed_as_eia_and_a_haas_one_as_nc() {
     assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "nc");
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].post = "mazak-smooth".into();
     assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "eia");
+}
+
+#[test]
+fn a_part_check_that_cannot_run_holds_the_post_and_says_why() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    // The setup names a part body the design no longer has.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().part_bodies = vec!["Gone".into()];
+    let dir = scratch("cannot-check");
+    let path = dir.join("a.nc");
+    let held = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(held["held"], json!(true), "{held}");
+    assert!(held["part_hits"].as_array().unwrap().is_empty(), "{held}");
+    assert!(held["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{held}");
+    assert!(!path.exists());
+    // Simulate lists the same as warnings.
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -49,7 +49,8 @@ fn a_post_names_its_files_and_a_sheet_alone_is_a_warning() {
     assert!(o.text.contains("OP20 A.nc") && o.text.contains("OP20 A.sheet.json"), "{}", o.text);
     let o = posted("setup-1", &json!({"program": null, "sheet": "x.sheet.json", "warnings": ["no program yet"]}));
     assert_eq!(o.tone, Tone::Warning);
-    assert!(o.text.contains("x.sheet.json") && o.text.contains("no program yet"), "{}", o.text);
+    assert!(o.text.contains("x.sheet.json"), "{}", o.text);
+    assert_eq!(o.notes, vec!["no program yet".to_string()]);
 }
 
 #[test]
@@ -151,4 +152,29 @@ fn hostile_hits_never_panic() {
             let _ = hit_line(h, "in");
         }
     }
+}
+
+#[test]
+fn a_written_program_lists_its_warnings_under_the_posted_line() {
+    crate::i18n::install();
+    let warnings = ["feed clamped to the machine's maximum", "spindle at 12000", "a", "b", "c"];
+    let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "warnings": warnings}));
+    assert_eq!(o.tone, Tone::Warning);
+    assert!(o.text.contains("a.nc"), "{}", o.text);
+    assert_eq!(o.notes.len(), 5, "every warning kept; the window shows {SHOWN_NOTES} and counts the rest");
+    assert_eq!(o.notes[0], warnings[0]);
+}
+
+#[test]
+fn a_post_held_because_the_part_was_not_checked_says_why_and_offers_post_anyway() {
+    crate::i18n::install();
+    let o = posted(
+        "s",
+        &json!({"held": true, "part_hits": [], "warnings": ["w"], "unchecked": ["Face 1 is not checked against the part: no part body to check against"]}),
+    );
+    assert!(o.held && o.hits.is_empty());
+    assert_eq!(o.tone, Tone::Error);
+    assert!(o.text.contains("no part body"), "{}", o.text);
+    assert_eq!(o.notes.first().map(String::as_str), Some("Face 1 is not checked against the part: no part body to check against"));
+    assert_eq!(o.notes.last().map(String::as_str), Some("w"));
 }
