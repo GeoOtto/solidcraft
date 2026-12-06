@@ -755,8 +755,15 @@ fn deepest_points<K: Regions>(kernel: &K, room: &[Region2], r: f64, stop: Stop) 
     let mut lo = 0.0;
     let mut hi = None;
     let mut d = r;
+    // Near the depth where the erosion vanishes it is a sliver the kernel may refuse (a hole
+    // just touching a side): such a depth counts as past the deepest, since any erosion read
+    // before it gives true candidates (each is placed in `room` again by the caller).
+    let erode = |d: f64| match offset_regions_until(kernel, room, -d, stop) {
+        Err(ToolpathError::Kernel(_)) => Ok(Vec::new()),
+        other => other,
+    };
     for _ in 0..64 {
-        let e = offset_regions_until(kernel, room, -d, stop)?;
+        let e = erode(d)?;
         if e.is_empty() {
             hi = Some(d);
             break;
@@ -768,7 +775,7 @@ fn deepest_points<K: Regions>(kernel: &K, room: &[Region2], r: f64, stop: Stop) 
     if let Some(mut hi) = hi {
         for _ in 0..4 {
             let mid = (lo + hi) / 2.0;
-            let e = offset_regions_until(kernel, room, -mid, stop)?;
+            let e = erode(mid)?;
             if e.is_empty() {
                 hi = mid;
             } else {

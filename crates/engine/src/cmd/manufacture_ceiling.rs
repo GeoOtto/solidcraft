@@ -3,7 +3,8 @@
 //! strategy that moves over the work).
 //!
 //! Everything is exact: a box, cylinder or tube stock from its shape, a body (part, body stock or
-//! fixture body) from its exact faces, never a mesh. Stock left by an earlier setup counts as that
+//! fixture body) from its exact faces, a mesh body (an imported vise, say) from its own points,
+//! which are its shape. Stock left by an earlier setup counts as that
 //! chain's first stock, which bounds whatever the setups between have left. Library fixtures (the
 //! setup's workholding) are not counted yet: the part and fixture check before posting names any
 //! move that touches them.
@@ -35,7 +36,7 @@ pub(crate) struct Ceiling {
 /// `setups` are the document's setups, for stock left by an earlier one.
 ///
 /// # Errors
-/// A body that is missing or a mesh, a setup's stock naming a missing setup or coming back round
+/// A body that is missing (or a mesh body with no points), a setup's stock naming a missing setup or coming back round
 /// to itself, or a stock with sizes that are not numbers, in the person's words.
 pub(crate) fn setup_ceiling(st: &ModelState, setups: &[Setup], setup: &Setup, frame: &Frame) -> Result<Ceiling, String> {
     let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
@@ -45,7 +46,7 @@ pub(crate) fn setup_ceiling(st: &ModelState, setups: &[Setup], setup: &Setup, fr
     let body_top = |name: &str| -> Result<Option<f64>, String> {
         let b = st.body(name).ok_or_else(|| format!("the body {name:?} is not in the design"))?;
         if b.body.is_mesh() {
-            return Err(format!("the body {name:?} is a mesh, so how high it reaches can't be worked out exactly"));
+            return mesh_top(&b.body, frame).map(Some).ok_or_else(|| format!("the mesh body {name:?} has no points to measure"));
         }
         let read = Part3d::read(&[b.body.record()], &surface_frame).map_err(|e| e.to_string())?;
         let boxed = b.body.exact_bounds().map_err(|e| format!("can't measure the body {name:?}: {e}"))?;
@@ -119,6 +120,14 @@ pub(crate) fn hash_ceiling_inputs(setups: &[Setup], setup: &Setup, h: &mut impl 
             None => break,
         }
     }
+}
+
+/// The highest point along `frame`'s Z of a mesh body: its highest vertex, since its triangles
+/// are its shape and a triangle's highest point is one of its corners. `None` for a body with no
+/// triangles of its own.
+fn mesh_top(body: &solidcraft_kernel::Body, frame: &Frame) -> Option<f64> {
+    let (points, _) = body.triangle_mesh()?;
+    points.iter().map(|p| frame.point_in([p.x, p.y, p.z])[2]).filter(|z| z.is_finite()).reduce(f64::max)
 }
 
 /// The highest point along `frame`'s Z of a box, cylinder or tube stock given in `wcs`: the
