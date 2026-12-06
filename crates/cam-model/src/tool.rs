@@ -51,8 +51,22 @@ pub struct Tool {
     #[serde(default)]
     pub taper_angle: Option<f64>,
     pub flutes: u32,
-    /// Thread pitch, mm, for taps and thread mills.
+    /// The end cuts to the centre, so the tool can plunge or ramp straight down into solid
+    /// material. `None`: not known (the library did not say). Decided 2026-12-06 (integrator).
+    #[serde(default)]
+    pub centre_cutting: Option<bool>,
+    /// Thread pitch, mm, for taps and thread mills. On a multi-tooth thread mill it is the
+    /// spacing of the tooth rows; `None` on a single-profile mill, which cuts any pitch its profile
+    /// allows.
     pub thread_pitch: Option<f64>,
+    /// Rows of teeth on a thread mill (1 for single-profile); read only for `ToolKind::ThreadMill`.
+    /// Decided 2026-12-06 (integrator).
+    #[serde(default)]
+    pub thread_teeth: Option<u32>,
+    /// Included angle of a thread mill's tooth profile, radians (60° for metric and UN, 55° for
+    /// Whitworth); read only for `ToolKind::ThreadMill`.
+    #[serde(default)]
+    pub profile_angle: Option<f64>,
     pub material: Option<String>,
     pub coolant: crate::toolpath::Coolant,
     /// The operator loads this tool by hand (too big or heavy for the changer): the post stops

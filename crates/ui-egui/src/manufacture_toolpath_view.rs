@@ -14,7 +14,7 @@ use egui::{Color32, Pos2, Stroke};
 use crate::SolveApp;
 use crate::viewport::Proj;
 use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, ShownToolpath, shown_toolpaths};
-use solidcraft_engine::doc::manufacture::model::FindingKind;
+use solidcraft_engine::doc::manufacture::model::{EntryKind, FindingKind};
 use solidcraft_theme::Tokens;
 
 /// Points drawn for all toolpaths in one frame at most; past it the rest waits for a closer look.
@@ -252,6 +252,12 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
         FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
         FindingKind::RestSkipped { operation, .. } => tr!("ui.cam.finding.rest_skipped", operation = operation).to_string(),
+        FindingKind::NotCentreCutting { entry } => match entry {
+            EntryKind::Plunge => tr!("ui.cam.finding.not_centre_cutting_plunge").to_string(),
+            EntryKind::Ramp => tr!("ui.cam.finding.not_centre_cutting_ramp").to_string(),
+            EntryKind::Helix => tr!("ui.cam.finding.not_centre_cutting_helix").to_string(),
+        },
+        FindingKind::EntryAssumesCleared => tr!("ui.cam.finding.entry_assumes_cleared").to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }

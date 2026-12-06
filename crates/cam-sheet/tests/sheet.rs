@@ -82,6 +82,9 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        centre_cutting: None,
+        profile_angle: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -339,6 +342,7 @@ fn machine() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
     }
 }
@@ -784,6 +788,8 @@ fn findings_are_listed_in_shop_words() {
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
         Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
+        Finding { at: [1.0, 2.0, -4.0], kind: FindingKind::NotCentreCutting { entry: solidcraft_cam_model::EntryKind::Ramp } },
+        Finding { at: [1.0, 2.0, 0.0], kind: FindingKind::EntryAssumesCleared },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).
@@ -808,7 +814,7 @@ fn findings_are_listed_in_shop_words() {
     };
     let sheet = build_in(DisplayUnits::Millimetres);
     let ops = &sheet.setups[0].operations;
-    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 5, 1, 0));
+    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 7, 1, 0));
     let texts: Vec<&str> = ops[1].findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(
         texts,
@@ -818,10 +824,13 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)",
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
+            "Tool does not cut at the centre but ramps into metal at X1.000 Y2.000 Z-4.000",
+            "Goes down beside the part at X1.000 Y2.000 Z0.000: check the metal there is already cut",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);
     assert_eq!(ops[1].findings[0].kind, "corner_engagement");
+    assert_eq!((ops[1].findings[5].kind.as_str(), ops[1].findings[6].kind.as_str()), ("not_centre_cutting", "entry_assumes_cleared"));
     assert_eq!(ops[2].findings[0].kind, "other");
     assert_eq!(ops[2].findings[0].at, Some([0.0, 4.0, 13.0]));
     assert_eq!(ops[2].findings[0].text, "Warning at X0.000 Y4.000 Z13.000");

@@ -46,6 +46,7 @@ fn machine(models: Vec<MachineBody>) -> Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         proshop_resources: vec![],
+        post_defaults: Default::default(),
     }
 }
 

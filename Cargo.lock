@@ -6270,6 +6270,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-calc"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+]
+
+[[package]]
 name = "solidcraft-cam-edit"
 version = "0.56.0"
 dependencies = [
@@ -6340,6 +6348,7 @@ name = "solidcraft-cam-post"
 version = "0.56.0"
 dependencies = [
  "cad-values",
+ "serde_json",
  "solidcraft-cam-engrave",
  "solidcraft-cam-kinematics",
  "solidcraft-cam-model",
@@ -7088,6 +7097,7 @@ dependencies = [
  "sha2 0.10.9",
  "solidcore-record",
  "solidcraft-bookmarks",
+ "solidcraft-cam-engrave",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-control-egui",
