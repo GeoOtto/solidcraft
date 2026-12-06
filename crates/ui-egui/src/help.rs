@@ -172,9 +172,10 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context, anchor: egui::Pos2) {
     if app.help.menu {
         use crate::ui_kit::{Item, Menu, MenuAnchor};
         let mut items = Vec::new();
+        let about = crate::fork_options::about_label();
         for (id, label, icon) in [
             ("docs", "Documentation", "library"),
-            ("about", "About SolidCraft", "help"),
+            ("about", about.as_str(), "help"),
             ("updates", tr!("update.check_for_updates"), "update"),
             ("shortcuts", "Keyboard Shortcuts", "list"),
             ("messages", "Messages…", "list"),
@@ -223,7 +224,7 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
     if !app.help.about {
         return;
     }
-    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_about"), "help", solidcraft_ui_text::tr_label("About SolidCraft"))
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_about"), "help", &crate::fork_options::about_label())
         .cards(2.0)
         .actions("", "ui.close", None)
         .show(ctx, true, |ui| {
@@ -233,6 +234,9 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
                 solidcraft_ui_text::tr_label("Open-source parametric 3D CAD in Rust. Licensed MIT OR Apache-2.0."),
                 ui_kit::Text::Note("description"),
             );
+            if crate::fork_options::RENAMED {
+                ui_kit::text(ui, crate::fork_options::BASED_ON, ui_kit::Text::Note("based_on"));
+            }
             crate::policy::note(app, ui, "about:managed");
             ui.horizontal(|ui| {
                 for link in crate::links::LINKS {

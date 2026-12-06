@@ -3060,9 +3060,9 @@ impl WindowTitle {
         Some(match name {
             Some(name) => {
                 let name = solidcraft_ui_text::Locale::for_language(language).given_name(name);
-                format!("{name}{} — SolidCraft", if dirty { " *" } else { "" })
+                format!("{name}{} — {}", if dirty { " *" } else { "" }, crate::fork_options::APP_NAME)
             }
-            None => "SolidCraft".into(),
+            None => crate::fork_options::APP_NAME.into(),
         })
     }
 }
