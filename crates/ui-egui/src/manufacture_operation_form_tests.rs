@@ -223,7 +223,6 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         form.bottom = "15 mm".into();
         form.text = "OP 20".into();
-        form.slope = "50 deg".into();
         form.geometry = match choice.geometry() {
             Geometry::None => Vec::new(),
             Geometry::Edges => edges.clone(),
@@ -689,11 +688,12 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     assert_eq!((back.strategy, back.boundary, back.boundary_faces.clone()), (StrategyChoice::Adaptive3d, 1, top_face.clone()));
     assert_eq!(back.groups, form.groups);
 
-    // Switching to a finishing strategy takes the finishing tolerance; Steep and Shallow needs
-    // its slope typed.
+    // Switching to a finishing strategy takes the finishing tolerance; Steep and Shallow starts
+    // steep at George's 30 degrees, and a cleared slope is refused.
     let mut form = back;
     form.switch_strategy(&app.session.doc, None, StrategyChoice::SteepShallow);
-    assert_eq!(form.tolerance, "0.01016 mm");
+    assert_eq!((form.tolerance.as_str(), form.slope.as_str()), ("0.01016 mm", "30 deg"));
+    form.slope.clear();
     assert!(form.command(&app.session.doc).is_err());
     form.slope = "40 deg".into();
     form.cut_direction = 2;

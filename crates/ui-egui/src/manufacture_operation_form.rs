@@ -164,6 +164,8 @@ pub struct GroupForm {
 
 /// The surface groups' roles, in the Role list's order.
 const ROLES: [&str; 3] = ["avoid", "cut", "ride"];
+/// Where steep starts for a new Steep and Shallow operation, from flat (George, 2026-12-06).
+const STEEP_SLOPE: &str = "30 deg";
 /// A 3D finishing pass's directions, in the list's order.
 const CUT_DIRECTIONS: [CutDirection; 3] = [CutDirection::Climb, CutDirection::Conventional, CutDirection::Both];
 
@@ -315,8 +317,8 @@ pub struct OperationForm {
     pub spring_pass: bool,
     pub direction: usize,
     /// 3D: how far the path may stand from the exact one, the finishing direction (index into
-    /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (empty until typed: the
-    /// model gives it no default until George names his usual one).
+    /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (George's 30° from
+    /// flat for a new operation).
     pub tolerance: String,
     pub cut_direction: usize,
     pub parallel_angle: String,
@@ -441,7 +443,7 @@ impl OperationForm {
             tolerance: len(strategy.tolerance()),
             cut_direction: 0,
             parallel_angle: "45 deg".into(),
-            slope: String::new(),
+            slope: STEEP_SLOPE.into(),
             boundary: 0,
             boundary_faces: Vec::new(),
             boundary_region: None,
