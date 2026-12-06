@@ -19,6 +19,12 @@ are the definition.
 - A picture field is a plain file name in the sheet's folder (no folder, drive, `..` or control
   characters, at most 128 characters); the writer leaves out any other name, and any measured
   box, face, round or fixture with a non-finite number, with a warning.
+- Pictures are PNG with a transparent background; the stock in a setup picture is drawn
+  see-through (partly transparent pixels). Keep them as PNG: a JPEG has no transparency. The
+  names SolidCraft writes are `<stem> setup.png` (3D view, the work offset zero marked by X/Y/Z
+  arrows), `<stem> top.png` (straight down the WCS Z) and `<stem> T<n>.png` (a tool from the
+  side, with its holder), where `<stem>` is this file's name without `.sheet.json`. A picture
+  that could not be drawn is `null`, with a line in `warnings`.
 
 ## Top level
 
