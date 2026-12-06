@@ -1023,7 +1023,12 @@ mod tests {
         let probing = op(probe(10.16, 1016.0, 5.08, "part::top"));
         assert!(check_operation_tool(&probing, &tool("probe")).is_ok());
         assert!(check_operation_tool(&probing, &tool("flat_end_mill")).is_err());
-        let facing = op(Strategy::Pencil3d { faces: vec!["part::top".into()] });
+        let facing = op(serde_json::from_value(serde_json::json!({
+            "strategy": "pencil3d", "faces": ["part::top"],
+            "passes": {"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0,
+                "axial_stock_to_leave": 0.0, "clearance_height": 10.0, "retract_height": 2.0, "ramp_angle": null, "lead_radius": 0.0}
+        }))
+        .unwrap());
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
     }

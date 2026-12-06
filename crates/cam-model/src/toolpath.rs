@@ -281,6 +281,7 @@ pub fn compensation_spans(moves: &[Move]) -> Result<Vec<CompSpan>, String> {
             (MoveKind::Rapid, Some(_)) => return Err(format!("move {n}: a rapid move while compensation is on")),
             (MoveKind::Cycle { .. }, Some(_)) => return Err(format!("move {n}: a drilling cycle while compensation is on")),
             (MoveKind::TextEngrave { .. }, Some(_)) => return Err(format!("move {n}: engraving while compensation is on")),
+            (MoveKind::ProbeMove | MoveKind::Probe { .. }, Some(_)) => return Err(format!("move {n}: probing while compensation is on")),
             (_, None) => {}
         }
         i = n;

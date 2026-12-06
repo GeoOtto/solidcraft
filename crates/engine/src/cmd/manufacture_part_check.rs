@@ -104,7 +104,9 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Pencil3d { passes, surfaces, .. }
             | Strategy::Contour3d { passes, surfaces, .. }
             | Strategy::SteepShallow3d { passes, surfaces, .. } => Some((passes, surfaces)),
-            Strategy::Chamfer2d { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Engrave(_) | Strategy::Probe(_) => None,
+            Strategy::Chamfer2d { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Engrave(_)
+            | Strategy::Probe(_)
+            | Strategy::Scribe { .. } => None,
         }
     }
     let found = match &op.kind {
