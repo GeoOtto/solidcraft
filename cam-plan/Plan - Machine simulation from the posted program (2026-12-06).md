@@ -79,15 +79,16 @@ George's calls (my pick first). Until he answers, the build goes ahead on the pi
 `replay(read_back, machine, kinematics, setup, cancel) -> MachinePath`: the machine's joint values (head axes, then table axes) along the program, sampled finely enough to check.
 
 - **What the control computes is what we compute**, per mode:
-  - `Machine`: the program words are the joints.
-  - `Work`: the joints are the work offset plus the words. Rotaries are taken as given; the offset is the setup's WCS through the machine's work offset.
-  - `Dwo` (Finn, 2026-12-06): the work offset O is probed at B0 C0. B's line is parallel to Y at X = S255, Z = S257; C's line is vertical at B0 through X = S255, Y = S256. Then O' = A_B(b)(A_C(c)(O)), and the words are machine-aligned from O': joints = O' + words + H·Z. Finn adds `TableTable::dwo_joints(words, angles)`.
-  - `Tcpc`: the words are the tool tip in the part. Finn adds `TableTable::tcpc_joints(words, angles)`, with the H length and B and C from the words.
+  The tool length L(H) is the active G43/G234 H value (the gauge line to the tip; nominal from the tool record until George's call 3 (b)), and is 0 with G49. Z is the spindle direction in machine coordinates.
+  - `Machine` (G53): joints = words. G53 positions the gauge line, so H plays no part.
+  - `Work`: joints = O + words + L(H)·Z, where O is the setup's work offset in machine coordinates. Rotaries are taken as given.
+  - `Dwo` (Finn, 2026-12-06): the work offset O is probed at B0 C0. B's line is parallel to Y at X = S255, Z = S257; C's line is vertical at B0 through X = S255, Y = S256. Then O' = A_B(b)(A_C(c)(O)), and the words are machine-aligned from O': joints = O' + words + L(H)·Z. Finn adds `TableTable::dwo_joints(words, angles)`. The order is right (C turns on the platter, which rides the trunnion). The signs follow what George confirmed on the UMCs: B turns about direction (0, −1, 0), so B+90 faces the platter to −X; C turns about (0, 0, −1), so C+ is clockwise seen from above. The test is a point on the platter edge at B90 C90, checked against those two facts by hand, not against the code.
+  - `Tcpc`: the words are the tool tip in the part. Finn adds `TableTable::tcpc_joints(words, angles)`: the tip placed through the table pose, then joints = that point + L(H)·Z, with B and C from the words.
   - The posted words never contain the pivot P; the simulated joints do. So one function per mode, and the replay calls it. Open for George on Monday: how Settings 255-257 show on the control (units, sign, measured from home); `with_mrzp` takes mm in machine coordinates.
 - **How a move runs between blocks**, per mode, from Haas's G234 and G00 pages:
   - Under TCPC the tip runs straight in the part while B and C run linearly in angle.
   - G01/G02/G03 without TCPC run straight or round in the joints.
-  - G00 follows George's call 1: `PerAxis` is checked as the whole family of paths (see step 5).
+  - G00 follows George's call 1: `PerAxis` is checked as the whole family of paths (see step 5). Under G254 and G234 the rotaries move too. How the control moves B and C on a G00 in each mode is taken from Haas's G00, G234 and G254 pages and written into the module doc with each source. Until a page says otherwise, B and C are treated as free anywhere between their start and end values, independent of the linear axes. That is the joint box below, and it is the conservative reading.
 - **Sampling** is never by wall-clock. A move is cut into steps so that no point of the tool, holder or a machine body travels more than `pose_step` (default 1 mm), using the lever arm of each body about each rotary. Arcs are cut to `chord_tol`.
 - **Travel limits:** each joint is checked at every sample against its `Axis.limits`. A rotary under TCPC is unwound as the control does (C continuous on the UMC). A limit crossed between two samples is found exactly, since joints run linearly in each step. Each one gives `EventKind::OutOfTravel { axis, value }` with the line.
 - A `Pose` per sample: the joints, the line, the time from the feed (as `time.rs`), and the tool tip and axis in the WCS by forward kinematics, for step 6.
@@ -98,6 +99,7 @@ George's calls (my pick first). Until he answers, the build goes ahead on the pi
 - **A vertical mill builder** (Finn, 2026-12-06): `haas_vertical(VerticalSpec { id, name, travel, table, nose_to_table: (min, max), max_rpm, rapid, cut })`, a source per number, values in mm, plus named `vf_2ss()`, `vm_3_2013()`, `vm_3_2017()`, `vf_9()`, `vm_6()`, `smm2ss()`. On a Haas VF/VM the head carries Z, the saddle Y and the table X: `head_axes [Z]`, `table_axes [Y, X]`.
 - **New `Cartesian` kinematics in cam-kinematics** (Finn): joints in the Machine's order, Haas machine coordinates; a table-carried linear axis moves its body by −j·d. Same `joints` / `forward` / `body_transforms` / `limit_violations` as `TableTable`. cam-sim's `ThreeAxis` is wrong for real machines (it zips X,Y,Z against Z,Y,X in `check_travel`, and moves every body with the head), so it becomes test-only, and `check_travel` goes through the adapter. Both `MachineKinematics` adapters stay in cam-sim.
 - **Machine bodies per machine:** from George's STEP model where he has one (decision 2), split by what moves. Where there is none, Finn's primitives from Haas's drawings. Haas's drawings don't give the head housing, so those primitives are conservative (a false alarm, never a miss); Finn asks the ProShop project for the spindle nose diameter, the head width at the nose and the UMC cradle cheeks. Finn owns the numbers and the split; this plan owns how they are checked.
+- **Splitting a STEP model** is an explicit mapping per machine in the library file: each STEP component is named and assigned to `Frame` or to an axis address. A component left unmapped never defaults to the fixed frame, because a moving part checked as fixed would miss its collisions. Any unmapped component refuses that machine's bodies, with the finding "machine bodies not checked: component <name> not assigned". Nothing is guessed.
 
 ### Step 4: what moves, and what it can hit
 
@@ -125,10 +127,15 @@ The pairs checked:
 ### Step 5: how a pair is checked (the same conservative rules as cam-sim)
 
 - **Never a mesh.** Machine bodies are exact `PartSolid`s from George's STEP model (decision 2), or exact primitives where there is no model. Tool pieces are `Cutter`'s exact pieces. Stock is the dexel model's boxes, from the conservative copy.
-- **Speed with full models (two passes).** A pair is first checked against the bodies' `envelope` primitives, which is cheap. Only where the envelopes come within the margin does the exact check on the B-rep run, and there `PartSolid` already skips faces by their boxes. A whole machine model has thousands of faces, and nearly every sample is decided by the first pass. The budget in section 4 is held by a test that counts exact solves on a full program, not by the clock.
+- **Speed with full models (two passes).** A pair is first checked against the bodies' `envelope` primitives, which is cheap. Only where the envelopes come within the margin does the exact check on the B-rep run, and there `PartSolid` already skips faces by their boxes.
+  - **An envelope must provably hold its body.** One made from the kernel's loose face boxes is a true superset. A hand-sized one is checked on load against the body's exact box. A body that pokes out of its envelope is refused for the fast pass: it gets the exact check everywhere, and a finding says so. A whole machine model has thousands of faces, and nearly every sample is decided by the first pass. The budget in section 4 is held by a test that counts exact solves on a full program, not by the clock.
 - **At a sample**, a convex-pair distance for primitive pairs (box, cylinder or frustum against box, cylinder or frustum; exact, a GJK-type distance with a certified gap). Where one side is an `Obstacle` (part, fixtures, stock), cam-sim's branch and bound over the other side's surface, as `check_part` does now.
-- **Between samples**, a sweep is certified clear when the gap at the start exceeds the farthest any point of either body moves in the step, plus the clearance margin. Otherwise the step is halved, down to `resolution`. So a contact between samples is never missed, and the work grows only where things come close (like `pose_step` today, but proved, not sampled).
-- **PerAxis rapids** (decision 1 (a)): the joints may be anywhere in the box spanned by their start and end values. Each body pair is checked against the region swept over that whole box: in its frame, the union of poses over the box of joint values, bounded through the same "farthest any point moves" measure. A rapid that only clears on its straight line is reported as `RapidPathDepends { line }`, a warning naming the rapid. It is not a crash.
+- **Between samples (relative motion, summed over both bodies).** A step is certified clear only when g₀ > d_A + d_B + margin.
+  - g₀ is the gap at the start of the step, and it must be a certified LOWER bound: the exact primitive distance, or `PartSolid`'s certified bound. Never a sampled or mesh distance.
+  - d_A and d_B are each body's largest point displacement over the step. For each rotary the body rides, that is |Δθ| × the largest distance from that rotary's axis to any point of the body's envelope. Add the length of the linear moves, and sum along the chain of axes carrying it.
+
+  Otherwise the step is halved, down to `resolution`. So a contact between samples is never missed, and the work grows only where things come close.
+- **PerAxis rapids** (decision 1 (a)): the joints may be anywhere in the box spanned by their start and end values. Each body pair is checked against the region swept over that whole box: in its frame, the union of poses over the box of joint values, bounded through the same d_A + d_B measure, with each rotary's lever arm taken over its whole range in the box. A rapid that only clears on its straight line is reported as `RapidPathDepends { line }`, a warning naming the rapid. It is not a crash.
 - **Tolerances:** `clearance_margin` (default 1 mm to machine bodies, 0 to the part and fixtures as cam-sim), `tolerance` and `resolution` as `PartCheckOptions`, `pose_step` 1 mm.
 
 ### Step 6: posted motion against the toolpath (research gap #8)
@@ -143,6 +150,7 @@ For each operation, compare the posted tool tip and axis (from step 2's forward 
 - **The tool axis** within `axis_tol` (0.05°) on 5-axis moves.
 - **Rapids are compared only at their ends**: the same safe heights and the same plunge points.
 - **Feeds** compared per move, within rounding of the posted words.
+- **Spindle speed and the active work offset** compared per operation: the posted S word against the operation's speed, and the posted G54-G59 / G110-G129 / G154 P against the setup's work offset. A wrong offset is exactly the post bug this is meant to catch. Findings `PostSpindle { line }` and `PostWorkOffset { line, posted, setup }`.
 - **Findings:** `PostDeviation { line, distance, at }` and `PostAxisDeviation { line, angle }`. A missing or extra operation is named.
 
 ### Step 7: the display (the "Wire up Simulate and Post buttons" thread)
@@ -173,7 +181,7 @@ The work is bounded by `pose_step` and `resolution`, never by time. A typical 30
 
 ## 5. Failure modes (what George sees; hostile input never panics)
 
-- **An unreadable block:** a finding with the line, and the replay carries on from the modal state. If an axis word is unknown, the machine position after it is unknown too, so everything after it is marked "not checked" up to the next full position (`G00 G53 Z0.` or a full XYZBC block).
+- **An unreadable block:** a finding with the line, and the replay carries on from the modal state. If an axis word is unknown, the machine position after it is unknown too, so everything after it is marked "not checked" up to the next full position (`G00 G53 Z0.` or a full XYZBC block). Every sample inside a not-checked stretch is excluded from any "passed" summary. If a program has any such stretch, the setup sheet and the ProShop filing say "machine simulation: incomplete (lines a–b not checked)", never "passed".
 - **No machine set on the setup, or a machine with no bodies:** travel and the stock/part/fixture checks still run. A finding says that machine bodies were not checked.
 - **Nominal pivots, or nominal tool lengths:** a finding on every 5-axis run. Clearances to machine bodies are reported with "nominal" beside them.
 - **A pose with no joint values** (TCPC outside reach): `Unreachable` with the line.
@@ -185,6 +193,8 @@ The work is bounded by `pose_step` and `resolution`, never by time. A typical 30
 - **Reader round trip (Paul):** every post fixture reads back to its motions. Each unsupported word gives exactly one finding.
 - **Replay:**
   - a 3-axis program on a vertical: the joints equal the words plus the work offset;
+  - a G43 H move on a vertical: the Z joint equals offset + word + L(H), against hand arithmetic;
+  - a point on the platter edge at B90 C90 lands where George's confirmed directions put it (B+90 faces −X, C+ clockwise from above);
   - a 3+2 program under G254: the tool tip in the WCS equals the toolpath's tip at every block, to 1e-9;
   - a TCPC program: the tip stays on the straight line between blocks while B and C turn linearly;
   - a travel limit crossed mid-move is found at the analytic crossing.
@@ -192,8 +202,10 @@ The work is bounded by `pose_step` and `resolution`, never by time. A typical 30
   - box/cylinder distances against closed form;
   - a head nose passing a platter at a set gap is clear above the margin and reported below it;
   - a trunnion swing at B = 90 into a primitive head is reported at the analytic angle.
-- **Sweeps:** a body moving fast past a thin plate between two samples is still reported (built to trip a sampled check). A PerAxis rapid that clears on its diagonal but not Z-first gives `RapidPathDepends`.
-- **Posted against toolpath:** a program with one X word altered by 0.05 gives one `PostDeviation` at that line. A plane rotated by 1° gives deviations through the whole section. Our post's own output gives none.
+- **Sweeps:** a body moving fast past a thin plate between two samples is still reported (built to trip a sampled check). A body on the platter far from the C axis, turning a small angle into a wall, is reported (built to trip a check that leaves out the lever arm).
+- **Envelopes and mapping:** a hand-sized envelope one millimetre too small is refused for the fast pass, and the collision it hides is still found. A STEP model with one unmapped component gives "machine bodies not checked".
+- **Incomplete runs:** a program with an unreadable axis word is never summed up as "passed". A PerAxis rapid that clears on its diagonal but not Z-first gives `RapidPathDepends`.
+- **Posted against toolpath:** a program with one X word altered by 0.05 gives one `PostDeviation` at that line. A plane rotated by 1° gives deviations through the whole section. G55 posted where the setup says G54 gives `PostWorkOffset`. Our post's own output gives none.
 - **Every check has a test built to trip it** (role rule), and runs in wasm.
 
 ## 7. Release
@@ -201,6 +213,8 @@ The work is bounded by `pose_step` and `resolution`, never by time. A typical 30
 - PRs into `cam` in the order of step 0 to step 7, each passing Vera's review.
 - Before any machine sees a program checked this way, George sees a UMC program and a VF-2SS program run in the workspace with the findings. This is a shop acceptance check outside the repository's tests, as the upstream-clean rule asks.
 - Until the pivots and tool lengths are measured, the setup sheet says "machine simulation: nominal".
+
+Vera's plan check (d0de4e37, 2026-12-06): OK to build in the stated order, with her eight points written in above (H in every joint formula, DWO signs, relative-motion sweeps, envelopes proved, explicit STEP mapping, G00 rotaries, incomplete runs, spindle and work offset).
 
 ## 8. What is missing per machine
 
@@ -215,12 +229,12 @@ The numbers come from Haas's published spec pages and layout drawings; Finn sour
 
 ## 9. cam-model fields this plan needs
 
-`MachineBody` (with `File { path, sha256, component }`, `envelope` and role `ToolSetter`) and `Primitive`, with `Machine.models` read into them; `Axis.near_limit`; `Machine.rapid`; `Machine.spindle_gauge`; the new `EventKind`s (`MachineCollision { part, body }`, `RapidPathDepends`, `PostDeviation`, `PostAxisDeviation`, `NotChecked { from_line, to_line, why }`). Later, with George's call 3 (b): `Tool.measured_length: Option<f64>` plus its date and source.
+`MachineBody` (with `File { path, sha256, component }`, `envelope` and role `ToolSetter`) and `Primitive`, with `Machine.models` read into them; `Axis.near_limit`; `Machine.rapid`; `Machine.spindle_gauge`; the new `EventKind`s (`MachineCollision { part, body }`, `RapidPathDepends`, `PostDeviation`, `PostAxisDeviation`, `PostSpindle`, `PostWorkOffset`, `NotChecked { from_line, to_line, why }`). Later, with George's call 3 (b): `Tool.measured_length: Option<f64>` plus its date and source.
 
 ## Open questions for other threads (through the integrator)
 
 - **Paul:** is `NcMotion` as above what the reader can give? Do we post anything I haven't listed (G10, G65 macros, M97 subprograms)?
-- **Finn:** answered 2026-12-06 (steps 2 and 3). Still open: how to split George's STEP models by axis (a naming rule for the components, or a one-time mapping per machine in the library file).
+- **Finn:** answered 2026-12-06 (steps 2 and 3).
 - **Stream I:** answered 2026-12-06 (step 4).
 - **Simulate thread:** answered 2026-12-06 (step 7).
 - **George:** answered, he has STEP models for every machine. Still to do: find them read-only on his PC, then his OK to copy them to K:.
