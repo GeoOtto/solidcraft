@@ -691,6 +691,25 @@ fn the_real_umc_750_kinematics_turn_a_side_face_to_b90() {
     assert_block(&text, &["G00 G90 G54 B90. C0.", "G254", "X0.5 Y0. S3000 M03", "G43 H2 Z1.1 M08", "G98 G81 X0.5 Y0. Z0.75 R1.1 F5."]);
 }
 
+#[test]
+fn the_real_umcs_post_brake_codes_by_default() {
+    // The shop's UMC programs all post clamp codes, and George confirmed (2026-12-06) B is the
+    // 4th axis (M10/M11) and C the 5th (M12/M13): both UMCs' post defaults turn the brakes on.
+    for machine in [solidcraft_cam_kinematics::umc_750(), solidcraft_cam_kinematics::umc_500()] {
+        assert!(machine.post_defaults.rotary_clamps, "{}", machine.name);
+        let kin = match solidcraft_cam_kinematics::TableTable::new(&machine, solidcraft_cam_kinematics::WorkOffset::default()) {
+            Ok(k) => k,
+            Err(e) => panic!("{} kinematics: {e}", machine.name),
+        };
+        let mut tp = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+        tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        let mut m = machine.clone();
+        m.post = "haas-ngc".into();
+        let text = run_with(&m, 54, &[tp], m.post_defaults.clone(), Some(&kin)).unwrap_or_else(|e| panic!("post failed: {e}"));
+        assert_block(&text, &["M11", "M13", "G00 G90 G54 B90. C0.", "M10", "M12", "G254"]);
+    }
+}
+
 fn operation(id: &str, compensation: Compensation) -> Operation {
     let passes = Passes {
         top: 0.0,
