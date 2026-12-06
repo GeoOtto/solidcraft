@@ -4,7 +4,8 @@
 //!
 //! An edited toolpath is never trusted (`cam-plan/INTERFACES.md`, toolpath edits rule 2): the
 //! moves the edits made that the strategy did not are checked by the simulation against the
-//! setup's stock (a rapid into material, a shank or holder in it). When a check fails, the edit
+//! conservative copy of the setup's stock (a rapid into material, a shank or holder in it; see
+//! [`check`]: a rapid that only touches that copy's skin runs at feed). When a check fails, the edit
 //! that made the motion is found by running the edits one more at a time, and it is skipped and
 //! named (`EditSkipped { why: would_gouge }`); the rest stand. When the stock cannot be simulated
 //! (a body, a setup's leftover, a tilted work plane), edits that add motion are skipped as
@@ -105,10 +106,11 @@ pub(crate) fn edited(st: &ModelState, setup: &Setup, op: &Operation, tool: &Tool
             }
             continue;
         }
-        match collides(setup, tool, &e.toolpath, &e.added) {
-            Some(false) => return e.toolpath,
-            Some(true) | None => {
-                let Some(id) = culprit(setup, tool, raw, &op.edits, &ctx) else { return e.toolpath };
+        match checked(setup, op, tool, &e.toolpath, &e.added) {
+            Some(t) => return t,
+            None => {
+                // No edit alone is to blame: keep the strategy's own toolpath, never unchecked motion.
+                let Some(id) = culprit(setup, op, tool, raw, &ctx) else { return raw.clone() };
                 ctx.skip.push((id, SkipReason::WouldGouge));
             }
         }
@@ -205,25 +207,95 @@ fn seg_of(s: &solidcraft_cam_toolpath::Seg2) -> Option<BoundarySeg> {
     }
 }
 
-/// Whether the simulation finds a rapid into the stock, or the shank or holder in it, on any of
-/// the `added` moves of `t`. `None` when it cannot simulate.
-fn collides(setup: &Setup, tool: &Tool, t: &Toolpath, added: &[std::ops::Range<usize>]) -> Option<bool> {
-    let mut stock = cam_sim::DexelStock::from_stock(&setup.stock, stock_cell(&setup.stock)).ok()?;
-    let report = cam_sim::simulate(t, tool, &mut stock, &cam_sim::SimOptions::default()).ok()?;
-    Some(report.events.iter().any(|ev| {
-        matches!(ev.kind, cam_sim::EventKind::RapidIntoStock { .. } | cam_sim::EventKind::StockCollision { .. })
-            && added.iter().any(|r| r.contains(&ev.move_index))
-    }))
+/// What the simulation finds on the moves an edit added.
+struct Verdict {
+    /// One of them reaches real material: a rapid deeper into the stock, or the shank or holder
+    /// in it, than the conservative copy's skin can explain.
+    gouge: bool,
+    /// The added rapids that touch only that skin (each overlap no deeper than about the
+    /// erosion plus a cell): they may run, at feed.
+    skin: Vec<usize>,
+}
+
+/// The added moves of `t` checked against the conservative copy of the setup's stock (#45): a
+/// column loses only what the tool covers across its whole cell, so that copy never holds less
+/// than the true material. It keeps a skin up to the erosion (√3·cell/2) thick along every cut,
+/// which the full tool back in its own sweep touches. So (Verify Vera on #53) an added move is
+/// allowed only when the flutes and shank shrunk by the erosion, and the full holder, are clear
+/// of that copy (`within_erosion`); one that is allowed but not clear at full size must not be a
+/// rapid. A touch shallower than the erosion plus a cell then becomes a light cut at feed, never a
+/// rapid into material. `None` when the stock cannot be simulated.
+fn check(setup: &Setup, tool: &Tool, t: &Toolpath, added: &[std::ops::Range<usize>]) -> Option<Verdict> {
+    let cell = stock_cell(&setup.stock);
+    // Poses no further apart than a cell, so a skin touch is within the erosion plus a cell.
+    let defaults = cam_sim::SimOptions::default();
+    let sim = cam_sim::SimOptions { collision_step: defaults.collision_step.min(cell), ..defaults };
+    let options = cam_sim::ProcessOptions { cell: Some(cell), sim, model: cam_sim::StockModel::Conservative };
+    let run = [cam_sim::SetupRun { setup, operations: vec![cam_sim::OperationRun { toolpath: t, tool }] }];
+    let stock = cam_sim::process::run(&run, &[], &options, &|| false).ok()?;
+    let report = stock.setups.first()?.operations.first()?.report.as_ref().ok()?;
+    if report.truncated {
+        return None;
+    }
+    let mut verdict = Verdict { gouge: false, skin: Vec::new() };
+    for ev in &report.events {
+        let stock_event = matches!(ev.kind, cam_sim::EventKind::RapidIntoStock { .. } | cam_sim::EventKind::StockCollision { .. });
+        if !stock_event || !added.iter().any(|r| r.contains(&ev.move_index)) {
+            continue;
+        }
+        if !ev.within_erosion {
+            verdict.gouge = true;
+        } else if matches!(ev.kind, cam_sim::EventKind::RapidIntoStock { .. }) && !verdict.skin.contains(&ev.move_index) {
+            verdict.skin.push(ev.move_index);
+        }
+    }
+    Some(verdict)
+}
+
+/// `t` as it may run: as it is when its added moves are clear, with the rapids that touch only
+/// the skin made feed moves when that holds up when checked again, else `None` (or when the stock
+/// cannot be simulated).
+fn checked(setup: &Setup, op: &Operation, tool: &Tool, t: &Toolpath, added: &[std::ops::Range<usize>]) -> Option<Toolpath> {
+    match check(setup, tool, t, added)? {
+        Verdict { gouge: true, .. } => None,
+        Verdict { skin, .. } if skin.is_empty() => Some(t.clone()),
+        Verdict { skin, .. } => {
+            let slowed = at_feed(t.clone(), &skin, op, tool);
+            match check(setup, tool, &slowed, added)? {
+                Verdict { gouge: false, .. } => Some(slowed),
+                Verdict { gouge: true, .. } => None,
+            }
+        }
+    }
+}
+
+/// `t` with the rapids `moves` made feed moves: the plunge feed for one that changes height (going
+/// down into the skin, or up out of it), the cutting feed for one level.
+fn at_feed(mut t: Toolpath, moves: &[usize], op: &Operation, tool: &Tool) -> Toolpath {
+    let feeds = solidcraft_cam_toolpath::Feeds::of(op, tool).ok();
+    let (cutting, plunge) = feeds.map_or((op.cutting_feed, op.plunge_feed), |f| (f.cutting, f.plunge));
+    for &i in moves {
+        let from = i.checked_sub(1).and_then(|j| t.moves.get(j)).map(|m| m.to);
+        let Some(m) = t.moves.get_mut(i) else { continue };
+        if m.kind != MoveKind::Rapid {
+            continue;
+        }
+        let level = from.is_some_and(|f| (f[2] - m.to[2]).abs() <= 1e-9);
+        m.kind = MoveKind::Linear;
+        m.feed = if level { cutting } else { plunge };
+    }
+    t
 }
 
 /// The first edit, in order, whose new motion the simulation finds in the stock (or cannot check).
-fn culprit(setup: &Setup, tool: &Tool, raw: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Option<String> {
+fn culprit(setup: &Setup, op: &Operation, tool: &Tool, raw: &Toolpath, ctx: &Context) -> Option<String> {
+    let edits = &op.edits;
     for k in 1..=edits.len() {
         let e = apply(raw, &edits[..k], ctx);
         if e.added.is_empty() {
             continue;
         }
-        if collides(setup, tool, &e.toolpath, &e.added) != Some(false) {
+        if checked(setup, op, tool, &e.toolpath, &e.added).is_none() {
             return edits[..k].iter().rev().find(|x| x.on && !ctx.skip.iter().any(|(id, _)| *id == x.id)).map(|x| x.id.clone());
         }
     }

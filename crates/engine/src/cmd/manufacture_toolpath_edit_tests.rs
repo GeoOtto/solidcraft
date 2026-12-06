@@ -140,13 +140,22 @@ fn a_trim_to_a_drawn_square_keeps_the_cuts_inside_it() {
     let g = generate(&mut s, &op);
     assert!(kinds(&g).contains(&"edit_left_uncut".to_string()), "{g}");
     let mut cuts = 0;
-    for m in moves_of(&mut s, &op) {
+    let moves = moves_of(&mut s, &op);
+    for m in &moves {
         if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 20.0 - 1e-6 {
             assert!((15.0 - 1e-6..=20.0 + 1e-6).contains(&m.to[0]) && (15.0 - 1e-6..=20.0 + 1e-6).contains(&m.to[1]), "{m:?}");
             cuts += 1;
         }
     }
     assert!(cuts > 0);
+    // The links down into the square's levels go where the conservative stock copy keeps only its
+    // skin of the earlier cut: at the plunge feed, never at rapid, and never skipped.
+    assert!(!kinds(&g).contains(&"edit_skipped".to_string()), "{g}");
+    let down_at_feed = moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[1].to[2] < w[0].to[2] - 1e-6 && w[1].feed == 300.0).count();
+    assert!(down_at_feed > 0, "{moves:?}");
+    for w in moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid) {
+        assert!(w[1].to[2] >= 20.0 - 1e-6 || w[1].to[2] >= w[0].to[2], "a rapid down into the cut: {:?}", w[1]);
+    }
 }
 
 #[test]
@@ -169,9 +178,9 @@ fn an_edit_that_no_longer_fits_is_named_and_the_toolpath_is_still_made() {
 #[test]
 fn an_edit_whose_new_rapid_enters_the_stock_is_skipped_as_a_gouge() {
     let (mut s, op) = pocket();
-    // A retract under the stock's top (21): a piece the trim leaves on its own is reached by a
-    // rapid down to 20.5 through the stock not yet cut there.
-    set_passes(&mut s, &op, 20.5, None);
+    // A retract 1 mm under the stock's top (21): a piece the trim leaves on its own is reached by
+    // a link at 20 through the stock not yet cut there, deeper than the conservative copy's skin.
+    set_passes(&mut s, &op, 20.0, None);
     let first = generate(&mut s, &op);
     let line = |a: [f64; 2], b: [f64; 2]| json!({"seg": "line", "a": a, "b": b});
     let strip = |x0: f64, x1: f64| {
@@ -193,6 +202,28 @@ fn an_edit_whose_new_rapid_enters_the_stock_is_skipped_as_a_gouge() {
     let g = generate(&mut s, &op);
     assert!(!kinds(&g).contains(&"edit_skipped".to_string()), "{g}");
     assert!(kinds(&g).contains(&"edit_left_uncut".to_string()), "{g}");
+}
+
+#[test]
+fn a_link_through_a_thin_skin_of_stock_goes_at_feed_not_rapid() {
+    let (mut s, op) = pocket();
+    // A retract 0.1 mm under the stock's top (21): the trim's links at 20.9 cross 0.1 of real
+    // material, less than the conservative copy's skin (√3·0.25/2 ≈ 0.22): a light cut, so they
+    // run at feed rather than being refused.
+    set_passes(&mut s, &op, 20.9, None);
+    let line = |a: [f64; 2], b: [f64; 2]| json!({"seg": "line", "a": a, "b": b});
+    let strip = |x0: f64, x1: f64| {
+        json!([line([x0, 0.0], [x1, 0.0]), line([x1, 0.0], [x1, 40.0]), line([x1, 40.0], [x0, 40.0]), line([x0, 40.0], [x0, 0.0])])
+    };
+    let at_feed = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 20.9).abs() < 1e-6).count();
+    generate(&mut s, &op);
+    let before = at_feed(&moves_of(&mut s, &op));
+    add(&mut s, &op, json!({"edit": "trim", "boundary": {"boundary": "drawn", "loops": [strip(0.0, 18.0), strip(42.0, 60.0)]}, "keep": "inside"}));
+    let g = generate(&mut s, &op);
+    assert!(!kinds(&g).contains(&"edit_skipped".to_string()), "{g}");
+    let moves = moves_of(&mut s, &op);
+    assert!(at_feed(&moves) > before, "{moves:?}");
+    assert!(moves.iter().any(|m| m.kind == MoveKind::Linear && (m.to[2] - 20.9).abs() < 1e-6 && (m.feed == 1000.0 || m.feed == 300.0)));
 }
 
 #[test]
