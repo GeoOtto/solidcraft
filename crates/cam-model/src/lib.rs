@@ -30,7 +30,7 @@ pub use fixture::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole,
     QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
 };
-pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
+pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
     Compensation, DrillCycle, Engrave, EngraveContent, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy,
     ThreadDirection, ThreadHand,

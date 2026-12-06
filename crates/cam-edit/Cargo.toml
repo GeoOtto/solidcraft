@@ -1,0 +1,17 @@
+[package]
+name = "solidcraft-cam-edit"
+description = "SolidCraft CAM: hand edits of a generated toolpath (trim by a boundary, delete, split, reverse, reorder, links), re-applied after every generation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-cam-model = { workspace = true }
+
+[dev-dependencies]
+# the simulation checks edited toolpaths in the tests: no rapid into the stock, no shank in it
+solidcraft-cam-sim = { workspace = true }
+serde_json = { workspace = true }
