@@ -426,10 +426,26 @@ impl StockView<'_> {
     /// [`SimError::TooMuchWork`] when the section would sample more than [`MAX_SECTION_CELLS`]
     /// squares: it is never made smaller than asked to fit.
     pub fn section_at(&self, z: f64, tol: f64) -> Result<Vec<Region2>, SimError> {
+        self.section_between(z, z, tol)
+    }
+
+    /// The material at any height from `low` to `high` of the view, seen along the view's Z, as
+    /// [`StockView::section_at`] gives one height: a superset of the model's material in that
+    /// band (every point of it is inside, grown as there), as lines along the view's X and Y.
+    /// For rest machining, which clears at one level what was left from there up to the level
+    /// above (`cam-toolpath`'s `Remaining`).
+    ///
+    /// # Errors
+    /// As [`StockView::section_at`], and [`SimError::Option`] when `low` is above `high`.
+    pub fn section_between(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, SimError> {
         let tol = crate::positive("tol", tol)?;
-        let z = crate::finite("z", z)?;
+        let low = crate::finite("low", low)?;
+        let high = crate::finite("high", high)?;
+        if low > high {
+            return Err(SimError::Option { name: "low", why: format!("{low} is above high {high}") });
+        }
         let up = self.to_stock.inverse();
-        // The grown boxes that reach height z, and their extent in the view's XY.
+        // The grown boxes that reach the band, and their extent in the view's XY.
         let mut lo = Vec2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         let mut any = false;
@@ -445,7 +461,7 @@ impl StockView<'_> {
                 zl = zl.min(c.z);
                 zh = zh.max(c.z);
             }
-            if zl <= z && z <= zh {
+            if zl <= high && low <= zh {
                 any = true;
                 for c in corners {
                     lo = Vec2::new(lo.x.min(c.x), lo.y.min(c.y));
@@ -474,9 +490,11 @@ impl StockView<'_> {
                 let mut qlo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
                 let mut qhi = -qlo;
                 for (du, dv) in [(0.0, 0.0), (tol, 0.0), (0.0, tol), (tol, tol)] {
-                    let p = self.to_stock.point(Vec3::new(u0 + du, v0 + dv, z));
-                    qlo = qlo.min(p);
-                    qhi = qhi.max(p);
+                    for z in [low, high] {
+                        let p = self.to_stock.point(Vec3::new(u0 + du, v0 + dv, z));
+                        qlo = qlo.min(p);
+                        qhi = qhi.max(p);
+                    }
                 }
                 // Columns whose grown box can overlap it: centres within 1.5 cells of it.
                 let g = cell * 1.5;
