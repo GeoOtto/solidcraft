@@ -145,7 +145,7 @@ fn an_edit_that_no_longer_fits_is_named_and_the_toolpath_is_still_made() {
     let id = add(
         &mut s,
         &op,
-        json!({"edit": "reverse", "pass": {"index": 99, "start": [-500.0, 0.0, 0.0], "end": [-500.0, 1.0, 0.0], "z": 0.0, "length": 1.0}}),
+        json!({"edit": "split", "pass": {"index": 99, "start": [-500.0, 0.0, 0.0], "end": [-500.0, 1.0, 0.0], "z": 0.0, "length": 1.0}, "at": [-500.0, 0.5, 0.0]}),
     );
     let g = generate(&mut s, &op);
     assert_eq!(g["stats"], first["stats"]);
@@ -206,3 +206,28 @@ fn malformed_edits_and_unknown_names_are_refused() {
     let order: Vec<String> = s.doc.manufacture.setups[si].operations[oi].edits.iter().map(|e| e.id.clone()).collect();
     assert_eq!(order, vec![b, a]);
 }
+
+#[test]
+fn reversing_and_ramping_in_wait_for_the_part_check() {
+    let (mut s, op) = pocket();
+    let ramped = json!({"top": 20.0, "bottom": 15.0, "stepdown": 2.5, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+           "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": 0.05, "lead_radius": 0.0});
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi].kind).unwrap();
+    kind["passes"] = ramped;
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let first = generate(&mut s, &op);
+    let pass = passes_of(&mut s, &op)[0].clone();
+    let reverse = add(&mut s, &op, json!({"edit": "reverse", "pass": pass}));
+    let line = |a: [f64; 2], b: [f64; 2]| json!({"seg": "line", "a": a, "b": b});
+    let half = json!([[line([0.0, 0.0], [30.0, 0.0]), line([30.0, 0.0], [30.0, 40.0]), line([30.0, 40.0], [0.0, 40.0]), line([0.0, 40.0], [0.0, 0.0])]]);
+    let trim = add(&mut s, &op, json!({"edit": "trim", "boundary": {"boundary": "drawn", "loops": half}, "keep": "outside"}));
+    let g = generate(&mut s, &op);
+    let skipped: Vec<(Value, Value)> =
+        g["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "edit_skipped").map(|f| (f["edit"].clone(), f["why"].clone())).collect();
+    assert!(skipped.contains(&(json!(reverse), json!("not_editable_here"))), "{g}");
+    // The trim needs a new ramp where its kept pieces lost theirs, so it waits too.
+    assert!(skipped.contains(&(json!(trim), json!("not_editable_here"))), "{g}");
+    assert_eq!(g["stats"], first["stats"]);
+}
+

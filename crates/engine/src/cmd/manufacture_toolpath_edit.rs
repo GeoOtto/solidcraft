@@ -13,7 +13,9 @@
 //! The part itself: the edits here only remove cuts, re-run kept cuts the other way or at another
 //! time, and add links above the retract height and entries that ramp down along a kept cut's own
 //! path from above it. None of these goes where the strategy's gouge-free cut did not already go
-//! in XY, at or above its height. Edits that could (leads, staying down) are not made yet.
+//! in XY, at or above its height. Until the part itself can be checked, a reversed pass and an
+//! entry that ramps along a kept cut are skipped as `not_editable_here` too; so are edits that
+//! could go where the strategy did not (leads, staying down).
 
 use std::sync::Arc;
 
@@ -23,7 +25,7 @@ use solidcraft_cam_edit::{Context, apply};
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    BoundarySeg, EditKind, Operation, OperationKind, Setup, SkipReason, Stock, Strategy, Tool, Toolpath, ToolpathEdit,
+    BoundarySeg, EditKind, MoveKind, Operation, OperationKind, Setup, SkipReason, Stock, Strategy, Tool, Toolpath, ToolpathEdit,
 };
 use solidcraft_doc::manufacture::{self as mfg, Manufacture};
 
@@ -76,6 +78,14 @@ pub(crate) fn edited(st: &ModelState, setup: &Setup, op: &Operation, tool: &Tool
     }
     let mut ctx = context(op, tool, raw);
     ctx.boundaries = boundaries(st, setup, frame, &op.edits);
+    // Until the part itself can be checked (Verify Vera on #41): a reversed pass, and an entry
+    // that ramps along a kept cut, wait. Links above the retract and straight plunges stay.
+    for e in op.edits.iter().filter(|e| e.on && matches!(e.kind, EditKind::Reverse { .. })) {
+        ctx.skip.push((e.id.clone(), SkipReason::NotEditableHere));
+    }
+    for id in culprits(raw, &op.edits, &ctx, ramps) {
+        ctx.skip.push((id, SkipReason::NotEditableHere));
+    }
     let checkable = matches!(setup.stock, Stock::Box { .. } | Stock::Cylinder { .. }) && raw.work_plane.is_none();
     // At most one more round per edit: each round skips one more.
     for _ in 0..=op.edits.len() {
@@ -86,7 +96,7 @@ pub(crate) fn edited(st: &ModelState, setup: &Setup, op: &Operation, tool: &Tool
         if !checkable {
             // Nothing can check the new motion: every edit that adds any is skipped.
             let mut changed = false;
-            for id in culprits_unchecked(raw, &op.edits, &ctx) {
+            for id in culprits(raw, &op.edits, &ctx, |_, r| r.len()) {
                 ctx.skip.push((id, SkipReason::NotEditableHere));
                 changed = true;
             }
@@ -167,7 +177,11 @@ fn boundaries(st: &ModelState, setup: &Setup, frame: &Frame, edits: &[ToolpathEd
                 Ok(regions) => {
                     for region in regions {
                         for l in region.loops() {
-                            loops.push(l.segs.iter().map(seg_of).collect());
+                            match l.segs.iter().map(seg_of).collect::<Option<Vec<_>>>() {
+                                Some(segs) => loops.push(segs),
+                                // A spline edge: the edits read only lines and arcs.
+                                None => ok = false,
+                            }
                         }
                     }
                 }
@@ -181,10 +195,11 @@ fn boundaries(st: &ModelState, setup: &Setup, frame: &Frame, edits: &[ToolpathEd
     out
 }
 
-fn seg_of(s: &solidcraft_cam_toolpath::Seg2) -> BoundarySeg {
+fn seg_of(s: &solidcraft_cam_toolpath::Seg2) -> Option<BoundarySeg> {
     match *s {
-        solidcraft_cam_toolpath::Seg2::Line { a, b } => BoundarySeg::Line { a: [a.x, a.y], b: [b.x, b.y] },
-        solidcraft_cam_toolpath::Seg2::Arc { center, radius, start, sweep } => BoundarySeg::Arc { center: [center.x, center.y], radius, start, sweep },
+        solidcraft_cam_toolpath::Seg2::Line { a, b } => Some(BoundarySeg::Line { a: [a.x, a.y], b: [b.x, b.y] }),
+        solidcraft_cam_toolpath::Seg2::Arc { center, radius, start, sweep } => Some(BoundarySeg::Arc { center: [center.x, center.y], radius, start, sweep }),
+        _ => None,
     }
 }
 
@@ -213,13 +228,14 @@ fn culprit(setup: &Setup, tool: &Tool, raw: &Toolpath, edits: &[ToolpathEdit], c
     None
 }
 
-/// Every edit, in order, that adds motion of its own.
-fn culprits_unchecked(raw: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Vec<String> {
+/// Every edit, in order, that adds motion of its own: `count` of what it added grows with it.
+fn culprits(raw: &Toolpath, edits: &[ToolpathEdit], ctx: &Context, count: impl Fn(&Toolpath, &[std::ops::Range<usize>]) -> usize) -> Vec<String> {
     let mut out = Vec::new();
-    let mut before = apply(raw, &[], ctx).added.len();
+    let first = apply(raw, &[], ctx);
+    let mut before = count(&first.toolpath, &first.added);
     for k in 1..=edits.len() {
         let e = apply(raw, &edits[..k], ctx);
-        let now = e.added.len();
+        let now = count(&e.toolpath, &e.added);
         let id = &edits[k - 1].id;
         if now > before && e.applied.contains(id) && !ctx.skip.iter().any(|(s, _)| s == id) {
             out.push(id.clone());
@@ -227,6 +243,24 @@ fn culprits_unchecked(raw: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> 
         before = now;
     }
     out
+}
+
+/// How many of the `added` moves of `t` cut on a slant (a ramp: at feed, moving in XY and Z).
+fn ramps(t: &Toolpath, added: &[std::ops::Range<usize>]) -> usize {
+    added
+        .iter()
+        .flat_map(|r| r.clone())
+        .filter(|&i| {
+            let (Some(m), Some(prev)) = (t.moves.get(i), i.checked_sub(1).and_then(|j| t.moves.get(j))) else { return false };
+            let dz = (m.to[2] - prev.to[2]).abs() > 1e-9;
+            match m.kind {
+                MoveKind::Linear => dz && (m.to[0] - prev.to[0]).hypot(m.to[1] - prev.to[1]) > 1e-9,
+                // A helix, even a whole turn that ends above where it began.
+                MoveKind::Arc { .. } => dz,
+                _ => false,
+            }
+        })
+        .count()
 }
 
 /// The simulation's cell for the edit check: as fine as the Simulate button's, coarser on big
