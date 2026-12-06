@@ -6,9 +6,8 @@
 //! the model state does not carry them. Each has a name that stays the same while the file
 //! does, and other features and machining operations name a curve as `<feature id>::<name>`.
 
-use crate::assembly::{apply_point, mat_mul};
+use crate::assembly::mat_mul;
 use crate::{DocError, Document, FeatureKind, Result, kernel};
-use solidcore_record::Vec3;
 
 /// What parts a curve's owner from its name in a reference. A name may hold it too: the
 /// reference splits at the last one.
@@ -117,10 +116,7 @@ impl Document {
             .map(|(c, name)| {
                 let mut curve = c.clone();
                 curve.transform = mat_mul(&frame, &c.transform);
-                curve.ends = c.ends.map(|p| {
-                    let q = apply_point(&frame, Vec3::new(p[0], p[1], p[2]));
-                    [q.x, q.y, q.z]
-                });
+                curve.ends = c.ends.map(|p| [0, 1, 2].map(|r| frame[0][r] * p[0] + frame[1][r] * p[1] + frame[2][r] * p[2] + frame[3][r]));
                 DesignCurve { feature, name, curve }
             })
             .collect())
