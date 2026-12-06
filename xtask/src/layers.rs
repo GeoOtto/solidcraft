@@ -105,6 +105,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-toolpath", Class::Layer(1)),
     // CAM: 3D milling on exact surfaces (the tool lowered onto a body's faces, proved-clear moves), through kernel-api
     ("cam-surface", Class::Layer(1)),
+    // CAM: toolpath smoothing (lines and arcs fitted to runs of feed moves, each proved by the strategy's guard), on cam-model alone
+    ("cam-smooth", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend

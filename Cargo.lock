@@ -6368,6 +6368,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-smooth"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+]
+
+[[package]]
 name = "solidcraft-cam-surface"
 version = "0.56.0"
 dependencies = [
@@ -6524,6 +6531,8 @@ dependencies = [
  "sha2 0.10.9",
  "solidcore-record",
  "solidcraft-bookmarks",
+ "solidcraft-cam-engrave",
+ "solidcraft-cam-toolpath",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-derive",
@@ -6545,6 +6554,7 @@ dependencies = [
  "solidcraft-icon-svg",
  "solidcraft-io",
  "solidcraft-kernel",
+ "solidcraft-kernel-api",
  "solidcraft-panel-layout",
  "solidcraft-profile",
  "solidcraft-render",
