@@ -1,6 +1,6 @@
 [package]
 name = "solidcraft-cam-post"
-description = "SolidCraft CAM: posts that turn toolpaths into machine programs (Haas NGC mills, 3-axis, 3+2 with DWO and 5-axis with TCPC)"
+description = "SolidCraft CAM: posts that turn toolpaths into machine programs (Haas NGC mills: 3-axis, 3+2 with DWO, 5-axis with TCPC; Mazak Smooth EIA: 3-axis, 3+2 with G68.2)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
