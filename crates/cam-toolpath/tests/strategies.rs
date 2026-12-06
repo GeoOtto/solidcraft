@@ -1567,7 +1567,6 @@ fn adaptive_clear_level_is_one_level_of_adaptive_from_a_floor_or_a_tool_centre_r
         from: 0.0,
         ramp_angle: p.ramp_angle,
         helix_diameter: None,
-        feed_height: None,
         retract_height: p.retract_height,
         clearance_height: p.clearance_height,
         radial_stock: 0.0,
