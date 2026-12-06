@@ -267,7 +267,7 @@ fn ramps(t: &Toolpath, added: &[std::ops::Range<usize>]) -> usize {
 /// stock (at most about 250,000 columns).
 fn stock_cell(stock: &Stock) -> f64 {
     let area = match stock {
-        Stock::Box { min, max } => (max[0] - min[0]).abs() * (max[1] - min[1]).abs(),
+        Stock::Box { min, max, .. } => (max[0] - min[0]).abs() * (max[1] - min[1]).abs(),
         Stock::Cylinder { radius, .. } => 4.0 * radius * radius,
         _ => 0.0,
     };
