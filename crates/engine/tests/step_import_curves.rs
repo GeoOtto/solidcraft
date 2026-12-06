@@ -80,6 +80,25 @@ fn curves_beside_an_inserted_part_are_listed() {
     // Past the line's end only its end counts: 0.5 beyond it is out of reach, though the line
     // carried on would pass under the ray.
     assert!(at(&mut d, 10.5, 5.0, json!({})).get("curve").is_none());
+    // The ray does not run backwards: from below the curves, looking down, the line is measured
+    // from the ray's start (11 - 5 = 6 away, depth 0), so it is out of reach.
+    let below = run(&mut d, "model.curve_at", json!({"origin": [9.0, 5.0, 5.0], "direction": [0, 0, -1], "reach": 0.3}));
+    assert!(below.get("curve").is_none(), "{below}");
+    let below = run(&mut d, "model.curve_at", json!({"origin": [9.0, 5.0, 5.0], "direction": [0, 0, -1], "reach": 7.0}));
+    assert!((below["distance"].as_f64().unwrap() - 6.0).abs() < 1e-6 && below["depth"].as_f64().unwrap().abs() < 1e-9, "{below}");
+    // With perspective the pick is judged as it looks, not as it measures. A level ray along +Y
+    // from (6, 4, 11.3) passes 0.3 over the line at depth 1 and 0.3 over the arc at depth
+    // 1 + 2.5 sin(acos 0.4). With no spread both use 0.6 of a reach of 0.5: as near as each
+    // other, so the one nearer the start, the line. With a reach that grows 0.5 a millimetre
+    // the line uses 0.6 of its 0.5 and the arc 0.3 of about 1.65: the arc looks nearer.
+    let level = |d: &mut Session, reach: f64, spread: f64| {
+        run(d, "model.curve_at", json!({"origin": [6.0, 4.0, 11.3], "direction": [0, 1, 0], "reach": reach, "spread": spread}))
+    };
+    assert_eq!(level(&mut d, 0.5, 0.0)["curve"]["reference"], line["reference"]);
+    let far = level(&mut d, 1e-9, 0.5);
+    assert_eq!(far["curve"]["reference"], arc["reference"], "{far}");
+    assert!((far["distance"].as_f64().unwrap() - 0.3).abs() < 1e-6, "{far}");
+    assert!((far["depth"].as_f64().unwrap() - (1.0 + 2.5 * 0.4_f64.acos().sin())).abs() < 1e-6, "{far}");
     let e = d.execute("model.curve_at", &json!({"origin": [0, 0, 50], "direction": [0, 0, 0], "reach": 0.3})).unwrap_err().to_string();
     assert!(e.contains("direction"), "{e}");
 

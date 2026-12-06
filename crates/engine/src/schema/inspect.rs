@@ -138,7 +138,8 @@ pub struct ModelCurvesParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ModelCurveAtParams {
-    /// Where the ray starts (mm): the eye, or the click's point on the view plane.
+    /// Where the ray starts (mm): the eye, or the click's point on the view plane. The ray does
+    /// not run backwards: a curve behind this point is measured from the point itself.
     pub origin: [f64; 3],
     /// The way it looks; any length but none.
     pub direction: [f64; 3],
@@ -438,8 +439,9 @@ pub struct ModelCurve {
 /// What `model.curve_at` returns.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ModelCurveAt {
-    /// The curve picked: of those within reach, the one the ray passes nearest (the nearer to
-    /// the ray's start of two as near). Left out when none is within reach.
+    /// The curve picked: of those within reach, the one nearest the pointer, judged as its
+    /// distance from the ray over the reach allowed at its depth (the nearer to the ray's start
+    /// of two as near). Left out when none is within reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curve: Option<ModelCurve>,
     /// The curve's own point nearest the ray (mm).

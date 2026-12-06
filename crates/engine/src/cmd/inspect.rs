@@ -164,7 +164,8 @@ pub static COMMANDS: &[CommandSpec] = &[
             "origin: [x,y,z] where the ray starts (mm), direction: [x,y,z] the way it looks, reach: how far from the ray a curve may pass (mm), \
              spread?: growth of reach per mm along the ray (default 0), max_depth?: leave out curves further along the ray (mm) → curve?: the \
              imported curve the ray passes nearest (as `model.curves` lists it; found on the curve itself; hidden curves never), point?, distance?, \
-             depth? (mm); no `curve` when none is within reach",
+             depth? (mm); the ray does not run backwards (a curve behind its start is measured from the start, depth 0); nearest is judged as \
+             distance over the reach allowed at that depth; no `curve` when none is within reach",
         ),
     CommandSpec::new("model.body_features", "List Body Features", crate::checked!("model.body_features", body_features::model_body_features))
         .icon("inspect")
@@ -1187,7 +1188,8 @@ fn listed_curve(c: solidcraft_doc::import_curves::DesignCurve) -> ModelCurve {
 
 /// The imported curve a ray through the view passes nearest, within reach: the click's pick.
 /// The nearest point is found on each curve itself by the kernel, never on a drawing of it.
-/// Hidden curves are not picked.
+/// Hidden curves are not picked. The ray starts at `origin` and does not run backwards: a curve
+/// behind the start is measured from the start itself, at depth 0.
 fn model_curve_at(s: &mut Session, p: &Value) -> Result<Value> {
     let q: ModelCurveAtParams = serde_json::from_value(p.clone()).map_err(|e| bad("model.curve_at", e.to_string()))?;
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
@@ -1205,7 +1207,7 @@ fn model_curve_at(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("model.curve_at", "`max_depth` must be zero or more (mm)"));
     }
     let mut warnings = Vec::new();
-    let mut best: Option<(solidcraft_kernel::CurveRayHit, solidcraft_doc::import_curves::DesignCurve)> = None;
+    let mut best: Option<(solidcraft_kernel::CurveRayHit, f64, solidcraft_doc::import_curves::DesignCurve)> = None;
     for owner in s.doc.curve_owners() {
         let found = match s.doc.import_curves(owner) {
             Ok(found) => found,
@@ -1216,19 +1218,24 @@ fn model_curve_at(s: &mut Session, p: &Value) -> Result<Value> {
         };
         for c in found.into_iter().filter(|c| !c.curve.hidden) {
             let Some(hit) = c.curve.nearest_to_ray(q.origin, q.direction, 1e-6) else { continue };
-            if hit.distance > q.reach + spread * hit.depth || q.max_depth.is_some_and(|d| hit.depth > d) {
+            // How much of the reach allowed at its depth the curve uses: 0 under the pointer, 1
+            // at the edge of the pick. In a view with perspective a far curve is allowed a wider
+            // miss in millimetres, so the misses are compared as they look, not as they measure.
+            let allowed = q.reach + spread * hit.depth;
+            let used = hit.distance / allowed;
+            if !(used.is_finite() && used <= 1.0) || q.max_depth.is_some_and(|d| hit.depth > d) {
                 continue;
             }
-            // Nearer the ray wins; two as near as the solve can tell, the one nearer its start.
-            let better = best
-                .as_ref()
-                .is_none_or(|(b, _)| hit.distance < b.distance - 1e-6 || ((hit.distance - b.distance).abs() <= 1e-6 && hit.depth < b.depth));
+            // Nearer the pointer wins; two as near as the solve can tell, the one nearer the
+            // ray's start.
+            let even = 1e-6 / allowed;
+            let better = best.as_ref().is_none_or(|(b, at, _)| used < at - even || ((used - at).abs() <= even && hit.depth < b.depth));
             if better {
-                best = Some((hit, c));
+                best = Some((hit, used, c));
             }
         }
     }
-    let (hit, curve) = best.unzip();
+    let (hit, curve) = best.map(|(hit, _, curve)| (hit, curve)).unzip();
     reply(
         "model.curve_at",
         ModelCurveAt {
