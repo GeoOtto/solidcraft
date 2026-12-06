@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::machine::{Unready, held_rotary};
 use solidcraft_cam_kinematics::frame::{add, cross, dot, scale, sub, unit};
 use solidcraft_cam_kinematics::{KinematicsError, TableTable, TiltedPlane};
 use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Operation, OperationKind, RotaryLock, Toolpath, Vec3};
@@ -38,6 +39,8 @@ pub enum IndexedError {
     Mismatch(String),
     /// Something the indexed operation does not carry yet.
     Unsupported(String),
+    /// The kinematics cannot check this operation's travel (no tool length, not two rotaries).
+    Machine(Unready),
 }
 
 impl fmt::Display for IndexedError {
@@ -48,6 +51,7 @@ impl fmt::Display for IndexedError {
             IndexedError::Position { c, error } => write!(f, "C position {}°: {error}", degrees(*c)),
             IndexedError::Mismatch(why) => write!(f, "{why}"),
             IndexedError::Unsupported(why) => write!(f, "{why}"),
+            IndexedError::Machine(why) => write!(f, "{why}"),
         }
     }
 }
@@ -118,11 +122,17 @@ pub fn position_operation(op: &Operation, position: &Position) -> Operation {
 /// Each move is placed in the WCS by its position's frame, a rigid motion, so lines stay lines
 /// and arcs arcs; a cycle's R plane, a height along the tool axis, moves with the plane's origin.
 /// Findings are placed the same way. Every move is checked against the machine's travel with B
-/// and C at the position's angles (never re-solved); each axis past its travel in a position
-/// gives one `OutOfTravel` finding at its worst move, `nominal` while the pivot is.
+/// and C at the position's angles (never re-solved): its end, a cycle's bottom, and for an arc
+/// the points along it where each linear axis peaks. Each axis past its travel in a position
+/// gives one `OutOfTravel` finding at its worst point, `nominal` while the pivot is.
+///
+/// The caller builds `kinematics` with the operation tool's gauge length
+/// ([`TableTable::with_tool_length`]): travel is measured at the gauge line.
 ///
 /// # Errors
 /// [`IndexedError::NotIndexed`], [`IndexedError::NoPositions`],
+/// [`IndexedError::Machine`] for kinematics with no tool length above 0 or without exactly two
+/// rotaries,
 /// [`IndexedError::Mismatch`] for a toolpath of another operation or tool, or with no work plane
 /// or another plane than its position's, and [`IndexedError::Unsupported`] for engraved text.
 pub fn join_indexed(op: &Operation, kinematics: &TableTable, parts: &[(Position, Toolpath)]) -> Result<Toolpath, IndexedError> {
@@ -132,8 +142,7 @@ pub fn join_indexed(op: &Operation, kinematics: &TableTable, parts: &[(Position,
     let Some((_, first)) = parts.first() else {
         return Err(IndexedError::NoPositions);
     };
-    let addresses = kinematics.addresses();
-    let lock_address = addresses.get(addresses.len().saturating_sub(2)).copied().unwrap_or('B');
+    let lock_address = held_rotary(kinematics).map_err(IndexedError::Machine)?;
     let nominal = kinematics.pivot_is_nominal();
     let mut out = Toolpath {
         operation: op.id.clone(),
@@ -153,12 +162,21 @@ pub fn join_indexed(op: &Operation, kinematics: &TableTable, parts: &[(Position,
         let mut moves = Vec::with_capacity(tp.moves.len() + 1);
         // The worst violation of each axis in this position: (how far past, finding).
         let mut worst: BTreeMap<char, (f64, Finding)> = BTreeMap::new();
+        let machine_error = |error| IndexedError::Position { c: position.c, error };
+        let rows = linear_rows(kinematics, angles).map_err(machine_error)?;
+        // Where the tool is before each move (an arc starts there).
+        let mut at: Option<Vec3> = None;
         for m in &tp.moves {
             let placed = frame.place_move(m)?;
             if !matches!(placed.kind, MoveKind::Section { .. }) {
                 first_at.get_or_insert(placed.to);
-                for tip in tips(&placed) {
-                    let joints = kinematics.joints_at(tip, angles).map_err(|error| IndexedError::Position { c: position.c, error })?;
+                let mut checked = tips(&placed);
+                if let (Some(from), MoveKind::Arc { center, normal, ccw }) = (at, &placed.kind) {
+                    checked.extend(arc_peaks(from, placed.to, *center, *normal, *ccw, &rows));
+                }
+                at = Some(placed.to);
+                for tip in checked {
+                    let joints = kinematics.joints_at(tip, angles).map_err(machine_error)?;
                     for v in kinematics.limit_violations(&joints) {
                         let past = v.min.map_or(0.0, |lo| lo - v.value).max(v.max.map_or(0.0, |hi| v.value - hi));
                         if worst.get(&v.address).is_none_or(|(w, _)| past > *w) {
@@ -214,6 +232,75 @@ fn tips(m: &Move) -> Vec<Vec3> {
     }
 }
 
+/// Each linear joint's gradient with respect to the tool tip at fixed rotary `angles`. With the
+/// rotaries held a linear joint is an affine function of the tip, `a_k · tip + c_k`, so its
+/// gradient `a_k` is the difference of the joints at the unit tips and at the origin (exact up
+/// to rounding).
+fn linear_rows(kinematics: &TableTable, angles: &[f64]) -> Result<Vec<Vec3>, KinematicsError> {
+    let linear = kinematics.joint_count().saturating_sub(kinematics.rotary_addresses().len());
+    let base = kinematics.joints_at([0.0; 3], angles)?;
+    let mut columns = [Vec::new(), Vec::new(), Vec::new()];
+    for (i, column) in columns.iter_mut().enumerate() {
+        let mut e = [0.0; 3];
+        e[i] = 1.0;
+        let j = kinematics.joints_at(e, angles)?;
+        *column = j.iter().zip(&base).map(|(a, b)| a - b).collect();
+    }
+    Ok((0..linear)
+        .map(|k| [columns[0].get(k).copied().unwrap_or(0.0), columns[1].get(k).copied().unwrap_or(0.0), columns[2].get(k).copied().unwrap_or(0.0)])
+        .collect())
+}
+
+/// The points inside an arc (or helix) move from `from` where some linear joint peaks or bottoms
+/// out, so travel is checked where the arc bulges past its ends.
+///
+/// Along the arc, at angle `t` from the start (0 to the sweep `A`), the tip is
+/// `center + h n + u cos t + w sin t + n rise t / A`, with `u` the start's radius vector in the
+/// arc's plane, `w = ±n × u` (the arc's direction) and `h` the start's height along `n`. A joint
+/// with gradient `a` is then `α cos t + β sin t + k t + const` (`α = a·u`, `β = a·w`,
+/// `k = a·n rise / A`), which is `R cos(t − φ) + k t + const` with `R = |(α, β)|`,
+/// `φ = atan2(β, α)`. Its derivative is zero where `sin(t − φ) = k / R`: `t = φ + asin(k/R)` and
+/// `t = φ + π − asin(k/R)`, each taken modulo a turn and kept when inside the sweep. A plain arc
+/// (no rise) has `k = 0`: the peak at `φ` and the trough at `φ + π`.
+fn arc_peaks(from: Vec3, to: Vec3, center: Vec3, normal: Vec3, ccw: bool, rows: &[Vec3]) -> Vec<Vec3> {
+    use std::f64::consts::{PI, TAU};
+    let Some(n) = unit(normal, 1e-12) else { return Vec::new() };
+    let rel = sub(from, center);
+    let h = dot(rel, n);
+    let u = sub(rel, scale(n, h));
+    let v = sub(sub(to, center), scale(n, dot(sub(to, center), n)));
+    let radius = dot(u, u).sqrt();
+    if !(radius.is_finite() && radius > 1e-12) {
+        return Vec::new();
+    }
+    let w = if ccw { cross(n, u) } else { cross(u, n) };
+    // The sweep, positive in the arc's own direction; a move ending where it starts is a turn.
+    let mut sweep = dot(w, v).atan2(dot(u, v));
+    if sweep <= 1e-12 {
+        sweep += TAU;
+    }
+    let rise = dot(sub(to, from), n);
+    let point = |t: f64| add(add(add(center, scale(n, h + rise * t / sweep)), scale(u, t.cos())), scale(w, t.sin()));
+    let mut out = Vec::new();
+    for a in rows {
+        let (alpha, beta) = (dot(*a, u), dot(*a, w));
+        let r = alpha.hypot(beta);
+        let k = dot(*a, n) * rise / sweep;
+        if !(r.is_finite() && r > 1e-12) || k.abs() > r {
+            continue;
+        }
+        let phi = beta.atan2(alpha);
+        let s = (k / r).asin();
+        for t in [phi + s, phi + PI - s] {
+            let t = t.rem_euclid(TAU);
+            if t > 0.0 && t < sweep {
+                out.push(point(t));
+            }
+        }
+    }
+    out
+}
+
 /// A position's work plane as a rigid frame: a plane point `p` is `o + x p0 + y p1 + z p2`.
 struct Frame {
     o: Vec3,
@@ -260,4 +347,40 @@ fn degrees(radians: f64) -> String {
     let d = format!("{:.3}", radians.to_degrees());
     let d = d.trim_end_matches('0').trim_end_matches('.');
     if d == "-0" { "0".to_string() } else { d.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A helix's peaks, from the closed form, match a fine walk along it for joints with and
+    /// without a share along the helix's axis.
+    #[test]
+    fn a_helix_peaks_where_a_fine_walk_finds_it() {
+        let (center, normal) = ([1.0, 2.0, 3.0], [0.0, 0.0, 1.0]);
+        let from = [11.0, 2.0, 3.0];
+        let to = [1.0, 12.0, -2.0];
+        let rows = [[1.0, 0.3, 0.0], [0.2, -1.0, 0.8], [0.0, 0.0, 1.0]];
+        for ccw in [true, false] {
+            let peaks = arc_peaks(from, to, center, normal, ccw, &rows);
+            // The walk: angle t along the helix, the sweep a quarter turn ccw, three quarters cw.
+            let sweep = if ccw { std::f64::consts::FRAC_PI_2 } else { 1.5 * std::f64::consts::PI };
+            let sign = if ccw { 1.0 } else { -1.0 };
+            let at = |t: f64| [center[0] + 10.0 * t.cos(), center[1] + sign * 10.0 * t.sin(), 3.0 - 5.0 * t / sweep];
+            for a in rows {
+                let f = |p: Vec3| dot(a, p);
+                let n = 200_000;
+                let walk: Vec<f64> = (0..=n).map(|i| f(at(sweep * f64::from(i) / f64::from(n)))).collect();
+                let (lo, hi) = walk.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(*v), h.max(*v)));
+                let ends = [f(from), f(to)];
+                let best_hi = peaks.iter().map(|p| f(*p)).chain(ends).fold(f64::NEG_INFINITY, f64::max);
+                let best_lo = peaks.iter().map(|p| f(*p)).chain(ends).fold(f64::INFINITY, f64::min);
+                assert!((best_hi - hi).abs() < 1e-6 && (best_lo - lo).abs() < 1e-6, "ccw {ccw} row {a:?}: {best_lo}..{best_hi} vs {lo}..{hi}");
+            }
+            // Every peak lies on the helix.
+            for p in &peaks {
+                assert!(((p[0] - center[0]).hypot(p[1] - center[1]) - 10.0).abs() < 1e-9);
+            }
+        }
+    }
 }

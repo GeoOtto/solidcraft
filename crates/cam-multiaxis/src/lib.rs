@@ -7,5 +7,7 @@
 //! the kernel. Units follow the model: millimetres and radians, everything in the setup's WCS.
 
 pub mod indexed;
+pub mod machine;
 
 pub use indexed::{IndexedError, Position, join_indexed, position_operation, positions};
+pub use machine::Unready;
