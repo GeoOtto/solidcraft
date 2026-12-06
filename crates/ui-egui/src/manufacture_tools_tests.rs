@@ -1,0 +1,164 @@
+//! The tool form builds `cam.tools.add`'s parameters in millimetres and radians from what is
+//! typed in the design's unit, and an edit keeps what the form does not show.
+
+use serde_json::{Value, json};
+
+use super::*;
+
+fn inch_doc() -> Document {
+    Document { units: "in".into(), ..Default::default() }
+}
+
+fn params(f: &ToolForm, program: &Value) -> Value {
+    match f.command(&inch_doc(), program) {
+        Ok(("cam.tools.add", p)) => p["tools"][0].clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn close(v: &Value, want: f64) -> bool {
+    v.as_f64().is_some_and(|x| (x - want).abs() < 1e-9)
+}
+
+#[test]
+fn a_new_inch_end_mill_is_sent_in_millimetres_with_its_feeds() {
+    let program = json!({"tools": [{"id": "tool-1", "number": 1}, {"id": "tool-4", "number": 4}]});
+    let mut f = ToolForm::new(&inch_doc(), &program);
+    assert_eq!(f.number, "5");
+    f.description = "1/2 3FL".into();
+    f.diameter = "0.5".into();
+    f.flute_length = "1".into();
+    f.stick_out = "1.5".into();
+    f.overall_length = "3".into();
+    f.spindle_rpm = "9000".into();
+    f.cutting_feed = "90".into();
+    f.plunge_feed = "20".into();
+    let t = params(&f, &program);
+    assert_eq!(t["id"], "tool-5");
+    assert_eq!((t["number"].clone(), t["length_offset"].clone(), t["diameter_offset"].clone()), (json!(5), json!(5), json!(5)));
+    assert_eq!(t["kind"], "flat_end_mill");
+    assert!(close(&t["diameter"], 12.7) && close(&t["shaft_diameter"], 12.7), "{t}");
+    assert!(close(&t["flute_length"], 25.4) && close(&t["body_length"], 38.1) && close(&t["overall_length"], 76.2), "{t}");
+    assert_eq!(t["tip_angle"], Value::Null);
+    assert_eq!(t["coolant"], "flood");
+    let p = &t["presets"][0];
+    assert!(close(&p["spindle_rpm"], 9000.0));
+    assert!(close(&p["cutting_feed"], 90.0 * 25.4) && close(&p["plunge_feed"], 20.0 * 25.4), "{p}");
+    // Every value reads as a model tool.
+    let tool: solidcraft_engine::doc::manufacture::model::Tool = match serde_json::from_value(t.clone()) {
+        Ok(tool) => tool,
+        Err(e) => panic!("{e}: {t}"),
+    };
+    assert!(solidcraft_cam_library::check_tool(0, &tool).is_empty(), "{:?}", solidcraft_cam_library::check_tool(0, &tool));
+}
+
+#[test]
+fn a_ball_gets_half_its_diameter_and_a_drill_its_tip_angle() {
+    let program = json!({"tools": []});
+    let mut f = ToolForm::new(&inch_doc(), &program);
+    f.diameter = "0.25".into();
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::BallEndMill).unwrap_or(0);
+    assert!(close(&params(&f, &program)["corner_radius"], 3.175));
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::Drill).unwrap_or(0);
+    f.tip_angle = "118 deg".into();
+    let t = params(&f, &program);
+    assert!(close(&t["tip_angle"], 118f64.to_radians()), "{t}");
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::Tap).unwrap_or(0);
+    f.thread_pitch = "0.05".into();
+    let t = params(&f, &program);
+    assert!(close(&t["thread_pitch"], 1.27) && t["tip_angle"].is_null(), "{t}");
+}
+
+#[test]
+fn a_new_tool_never_takes_an_id_in_use() {
+    let program = json!({"tools": [{"id": "tool-3"}, {"id": "tool-3-2"}]});
+    assert_eq!(new_id(&program, 3), "tool-3-3");
+    assert_eq!(new_id(&program, 7), "tool-7");
+}
+
+#[test]
+fn bad_or_missing_values_are_refused_with_the_field() {
+    let program = json!({"tools": []});
+    let mut f = ToolForm::new(&inch_doc(), &program);
+    assert!(f.command(&inch_doc(), &program).is_err(), "no diameter");
+    f.diameter = "0.5".into();
+    f.number = "T1".into();
+    assert!(f.command(&inch_doc(), &program).is_err(), "a number that isn't one");
+    f.number = "1".into();
+    assert!(f.command(&inch_doc(), &program).is_ok());
+}
+
+#[test]
+fn an_edit_keeps_what_the_form_does_not_show() {
+    let doc = inch_doc();
+    let tool = json!({
+        "id": "hub-guid-1", "number": 7, "length_offset": 7, "diameter_offset": 27,
+        "kind": "bull_nose_end_mill", "description": "3/8 bull", "vendor": "Acme",
+        "diameter": 9.525, "corner_radius": 0.762, "flute_length": 19.05, "shoulder_length": 25.4,
+        "body_length": 31.75, "overall_length": 63.5, "shaft_diameter": 9.525, "flutes": 4,
+        "coolant": "mist", "manual_tool_change": false,
+        "holder": {"description": "ER32", "segments": [{"height": 20, "lower_diameter": 30, "upper_diameter": 40}]},
+        "presets": [
+            {"name": "Steel", "spindle_rpm": 4000.0, "cutting_feed": 609.6, "entry_feed": 609.6, "exit_feed": 609.6,
+             "ramp_feed": 152.4, "plunge_feed": 152.4, "stepdown": 5.0, "coolant": "mist"},
+            {"name": "Aluminium", "spindle_rpm": 10000.0, "cutting_feed": 2000.0, "entry_feed": 2000.0, "exit_feed": 2000.0,
+             "ramp_feed": 500.0, "plunge_feed": 500.0, "coolant": "flood"}
+        ],
+        "extra": {"fusion-comment": "keep me"}
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&doc, &tool);
+    assert_eq!((f.number.as_str(), f.spindle_rpm.as_str()), ("7", "4000"));
+    assert_eq!(f.diameter, length_input::shown(&doc, 9.525));
+    f.number = "8".into();
+    f.spindle_rpm = "4500".into();
+    // A new cutting feed changes only the cutting feed; a blank plunge box keeps the stored one.
+    f.cutting_feed = "30".into();
+    f.plunge_feed = String::new();
+    let t = params(&f, &program);
+    assert!(close(&t["presets"][0]["cutting_feed"], 762.0), "{t}");
+    assert!(close(&t["presets"][0]["plunge_feed"], 152.4), "{t}");
+    for (key, stored) in [("entry_feed", 609.6), ("exit_feed", 609.6), ("ramp_feed", 152.4)] {
+        assert!(close(&t["presets"][0][key], stored), "{key}: {t}");
+    }
+    assert_eq!(t["id"], "hub-guid-1");
+    assert_eq!((t["number"].clone(), t["length_offset"].clone(), t["diameter_offset"].clone()), (json!(8), json!(8), json!(27)));
+    assert_eq!(t["vendor"], "Acme");
+    assert_eq!(t["holder"], tool["holder"]);
+    assert_eq!(t["extra"], tool["extra"]);
+    assert!(close(&t["shoulder_length"], 25.4));
+    assert!(close(&t["corner_radius"], 0.762), "{t}");
+    assert!(close(&t["presets"][0]["spindle_rpm"], 4500.0));
+    assert!(close(&t["presets"][0]["stepdown"], 5.0));
+    assert_eq!(t["presets"][1], tool["presets"][1]);
+    // Blank speed boxes on an edit leave the stored speed and feeds alone.
+    f.spindle_rpm = String::new();
+    f.cutting_feed = String::new();
+    f.plunge_feed = "5".into();
+    let t = params(&f, &program);
+    assert!(close(&t["presets"][0]["spindle_rpm"], 4000.0), "{t}");
+    assert!(close(&t["presets"][0]["cutting_feed"], 609.6), "{t}");
+    assert!(close(&t["presets"][0]["plunge_feed"], 127.0), "{t}");
+}
+
+#[test]
+fn a_tools_first_preset_needs_a_speed_and_a_cutting_feed() {
+    let program = json!({"tools": []});
+    let mut f = ToolForm::new(&inch_doc(), &program);
+    f.diameter = "0.5".into();
+    f.spindle_rpm = "8000".into();
+    f.cutting_feed = String::new();
+    assert!(f.command(&inch_doc(), &program).is_err(), "no cutting feed");
+    f.spindle_rpm = String::new();
+    f.cutting_feed = "40".into();
+    assert!(f.command(&inch_doc(), &program).is_err(), "no speed");
+    f.spindle_rpm = "8000".into();
+    let t = params(&f, &program);
+    let p = &t["presets"][0];
+    assert!(close(&p["cutting_feed"], 1016.0) && close(&p["entry_feed"], 1016.0) && close(&p["ramp_feed"], 1016.0), "{t}");
+    // No speeds at all: the tool is saved with no preset.
+    f.spindle_rpm = String::new();
+    f.cutting_feed = String::new();
+    f.plunge_feed = String::new();
+    assert_eq!(params(&f, &program)["presets"], json!([]));
+}
