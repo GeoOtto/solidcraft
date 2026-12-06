@@ -307,6 +307,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::ThreadMill { holes, pitch, thread, starts, major_diameter, thread_depth, top, bottom, teeth_per_step, radial_passes, .. } => {
             refs("holes", holes)?;
             non_negative_length("pitch", *pitch)?;
+            if *pitch <= 0.0 {
+                return Err("`pitch` must be above 0".into());
+            }
             if thread.as_ref().is_some_and(|t| t.trim().is_empty() || t.chars().count() > MAX_THREAD_NAME_CHARS) {
                 return Err(format!("`thread` must name a thread in at most {MAX_THREAD_NAME_CHARS} characters"));
             }
@@ -334,9 +337,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 length("bottom", *b)?;
             }
             if let (Some(t), Some(b)) = (top, bottom)
-                && b > t
+                && b >= t
             {
-                return Err("`bottom` must not be above `top`".into());
+                return Err("`bottom` must be below `top`".into());
             }
             Ok(())
         }
