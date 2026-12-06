@@ -4,7 +4,8 @@
 //! tab, or its Program button, opens the panel; every change is a command, so it is undone, saved
 //! and scripted like any other.
 //!
-//! Lengths are typed and shown in the design's unit; feeds in that unit per minute.
+//! Lengths are typed and shown in the shop's unit (Preferences), whatever the model's; feeds in
+//! that unit per minute.
 
 use serde_json::{Value, json};
 
@@ -27,6 +28,8 @@ pub struct SetupForm {
     pub name: String,
     pub op_number: String,
     pub offset: String,
+    /// The part bodies, which way the part sits, and where zero is.
+    pub place: crate::manufacture_setup::Placement,
     pub stock: crate::manufacture_stock::StockFields,
     /// The setup's stock was sized around the part, so Update Stock can size it again.
     pub refit: bool,
@@ -34,7 +37,7 @@ pub struct SetupForm {
 
 #[derive(Clone, Debug)]
 pub enum Form {
-    Setup(SetupForm),
+    Setup(Box<SetupForm>),
     Operation(Box<crate::manufacture_operation_form::OperationForm>),
 }
 
@@ -44,6 +47,20 @@ pub struct ManufactureWindow {
     pub pick: Option<Pick>,
     pub form: Option<Form>,
     pub error: Option<String>,
+}
+
+/// The unit Manufacture reads and shows lengths in: the shop's (Preferences, units for new
+/// designs), not the model's, so a metric customer model is still programmed in inches. A unit
+/// typed with a value ("6 mm") still counts.
+pub(crate) fn shop_unit(app: &SolveApp) -> String {
+    app.preferences.default_units.clone()
+}
+
+/// Run `f` with every length field in [`shop_unit`]. Each Manufacture surface (the panel, the
+/// form card, the tools window, the toolpath readouts) draws inside this.
+pub(crate) fn in_shop_unit<R>(app: &mut SolveApp, f: impl FnOnce(&mut SolveApp) -> R) -> R {
+    let unit = shop_unit(app);
+    length_input::with_unit(&unit, || f(app))
 }
 
 /// Open the window on the design (or bring it back if it is open).
@@ -57,6 +74,10 @@ pub fn open(app: &mut SolveApp) {
 /// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
 /// Tools asks for the file.
 pub fn start(app: &mut SolveApp, id: &str) {
+    in_shop_unit(app, |app| start_in_unit(app, id))
+}
+
+fn start_in_unit(app: &mut SolveApp, id: &str) {
     open(app);
     match id {
         "cam.setup.create" => {
@@ -64,7 +85,7 @@ pub fn start(app: &mut SolveApp, id: &str) {
             let p = program(app);
             let form = new_setup_form(app, &p, n);
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Setup(form));
+                w.form = Some(Form::Setup(Box::new(form)));
             }
         }
         _ if id == "cam.operation.create" || operation_type(id).is_some() => {
@@ -208,8 +229,23 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
-        stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups),
+        place: crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b)),
+        stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         refit: false,
+    }
+    .with_origin_on_the_part_after_earlier_setups()
+}
+
+impl SetupForm {
+    /// A setup whose stock is what an earlier one left puts zero on the part's box (the same
+    /// corner), since that stock has no box yet.
+    fn with_origin_on_the_part_after_earlier_setups(mut self) -> Self {
+        if self.stock.stock_type() == crate::manufacture_stock::StockType::FromSetup
+            && let crate::manufacture_setup::Origin::Stock(sides) = self.place.origin
+        {
+            self.place.origin = crate::manufacture_setup::Origin::Model(sides);
+        }
+        self
     }
 }
 
@@ -221,6 +257,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         name: text(&s["name"]).to_string(),
         op_number: s["op_number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
         offset: offset_text(&s["wcs"]["offset"]),
+        place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
         refit: s["stock_rule"].is_object(),
     }
@@ -241,7 +278,10 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
         p.insert("op_number".into(), json!(op));
     }
     let offset = parse_offset(&f.offset).ok_or_else(|| tr!("ui.cam.bad_offset").to_string())?;
-    p.insert("wcs".into(), json!({ "offset": offset }));
+    let mut wcs = serde_json::Map::new();
+    wcs.insert("offset".into(), offset);
+    f.place.params(&mut wcs, &mut p)?;
+    p.insert("wcs".into(), Value::Object(wcs));
     if let Some((key, stock)) = crate::manufacture_stock::stock_param(doc, &f.stock)? {
         p.insert(key, stock);
     }
@@ -252,7 +292,11 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
 /// operation form as a card at the right of the viewport, where every command dialog opens. The
 /// tree itself is a docked panel ([`panel_content`]).
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
-    let tab_key = egui::Id::new("sc_manufacture_last_tab");
+    in_shop_unit(app, |app| show_in_unit(app, ctx))
+}
+
+fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
+    let tab_key = egui::Id::unique("sc_manufacture_last_tab");
     let last: Option<String> = ctx.data(|d| d.get_temp(tab_key));
     if last.as_deref() != Some(app.ui.tab.as_str()) {
         ctx.data_mut(|d| d.insert_temp(tab_key, app.ui.tab.clone()));
@@ -324,6 +368,10 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
+    in_shop_unit(app, |app| panel_content_in_unit(app, ui))
+}
+
+fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let Some(mut w) = app.manufacture.take() else { return };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
@@ -443,7 +491,7 @@ pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWin
         RowAction::EditSetup(id) => {
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
-                w.form = Some(Form::Setup(edit_setup_form(app, program, s)));
+                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s))));
             }
         }
         RowAction::NewOperation(setup) => {
@@ -537,8 +585,22 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     );
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
-    ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
+    // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
+    crate::manufacture_setup::show_model(ui, &mut f.place);
     crate::manufacture_stock::show(ui, &mut f.stock);
+    // What an earlier setup left has no box to put zero on yet: the part's box stands in.
+    *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
+    crate::manufacture_setup::show_orientation(ui, &mut f.place);
+    if crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some())
+        && let Ok(st) = app.session.world_state()
+    {
+        let pick = crate::manufacture_setup::picked_edge(&st, &app.session.selection);
+        if pick.is_none() {
+            *error = Some(tr!("ui.cam.origin_pick_first").to_string());
+        }
+        f.place.origin = crate::manufacture_setup::Origin::Picked(pick);
+    }
+    ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     if let Some(id) = &f.editing
         && f.refit
         && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "", true, false).clicked()

@@ -26,6 +26,38 @@ pub struct WcsParams {
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub offset: Option<Value>,
+    /// Where the origin goes, worked out once the axes and the stock are known and kept as a
+    /// plain `origin`; not with `origin`. The stock stays where it was in the design.
+    #[serde(default)]
+    pub origin_at: Option<OriginAt>,
+}
+
+/// A WCS origin given by where it is rather than by coordinates.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(tag = "at", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OriginAt {
+    /// A point of the stock's box, in the WCS axes.
+    Stock { x: BoxSide, y: BoxSide, z: BoxSide },
+    /// A point of the part bodies' exact box, in the WCS axes.
+    Model { x: BoxSide, y: BoxSide, z: BoxSide },
+    /// A vertex, the centre of a round edge, or the end of a straight edge nearer `near` (the
+    /// point the edge was clicked at, design coordinates): `"<body>::<name>"`.
+    Point {
+        geometry: String,
+        #[serde(default)]
+        near: Option<[f64; 3]>,
+    },
+    /// The design origin.
+    Design,
+}
+
+/// Which side of a box along one WCS axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxSide {
+    Min,
+    Mid,
+    Max,
 }
 
 /// The shape of a stock made from sizes: a box, or a cylinder or tube along the WCS Z.

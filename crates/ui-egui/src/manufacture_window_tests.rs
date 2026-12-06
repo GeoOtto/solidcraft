@@ -17,6 +17,7 @@ fn a_setup_form_sends_its_stock_growth_in_millimetres() {
         op_number: "20".into(),
         offset: "55".into(),
         stock: crate::manufacture_stock::StockFields { side: "0.1".into(), top: "0.05".into(), bottom: "".into(), ..Default::default() },
+        place: crate::manufacture_setup::Placement { part: vec!["Part".into()], ..Default::default() },
         refit: false,
         editing: None,
     };
@@ -53,6 +54,12 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
+    // A new setup's zero is on top of the stock at its front-left corner: the stock box runs
+    // from 0 up in X and Y and down from 0 in Z.
+    let setup = &h.app.session.doc.manufacture.setups[0];
+    let solidcraft_engine::doc::manufacture::model::Stock::Box { min, max, .. } = &setup.stock else { panic!("{:?}", setup.stock) };
+    assert!(min[0].abs() < 1e-9 && min[1].abs() < 1e-9 && max[2].abs() < 1e-9, "{min:?} {max:?}");
+    assert!(setup.wcs.origin[2] >= 20.0, "{:?}", setup.wcs.origin);
     // Undo takes the setup away and the window lets go of it.
     h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(h.app.session.doc.manufacture.setups[0].id.clone()));
     h.app.run("edit.undo", json!({})).unwrap();
@@ -206,4 +213,44 @@ fn each_operation_type_button_opens_its_own_form() {
     for (id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
         assert!(operation_type(id).is_some(), "{id} opens no form");
     }
+}
+
+#[test]
+fn manufacture_works_in_the_shops_unit_on_a_metric_model() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    assert_eq!(h.app.session.doc.units, "mm");
+    h.app.preferences.default_units = "in".into();
+    h.app.start("cam.setup.create");
+    h.frames(1);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().unwrap().form.clone() else { panic!("a setup form") };
+    let f = *f;
+    assert_eq!(f.stock.side, "0 in", "a new setup's fields show inches");
+    // Typed bare numbers are inches; a typed unit still counts.
+    let f = SetupForm { stock: crate::manufacture_stock::StockFields { side: "0.1".into(), top: "6mm".into(), ..f.stock }, ..f };
+    let p = in_shop_unit(&mut h.app, |app| setup_params(&app.session.doc, &f)).unwrap();
+    assert!((p["stock_around"]["side"].as_f64().unwrap() - 2.54).abs() < 1e-9, "{p}");
+    assert!((p["stock_around"]["top"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{p}");
+    // Outside Manufacture the design's own unit is back.
+    assert_eq!(length_input::shown(&h.app.session.doc, 25.4), "25.4 mm");
+}
+
+#[test]
+fn a_later_setup_starts_from_what_the_last_one_left() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let prog = program(&mut h.app);
+    let first = new_setup_form(&h.app, &prog, 0);
+    assert_eq!(first.stock.stock_type(), crate::manufacture_stock::StockType::RelativeBox);
+    let a = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let prog = program(&mut h.app);
+    let second = new_setup_form(&h.app, &prog, 1);
+    assert_eq!(second.stock.stock_type(), crate::manufacture_stock::StockType::FromSetup);
+    let p = setup_params(&h.app.session.doc, &second).unwrap();
+    assert_eq!(p["stock"], json!({"kind": "from_setup", "setup": a}));
+    // Zero goes on the part's box: what the first setup left has no box yet.
+    assert_eq!(p["wcs"]["origin_at"]["at"], "model");
+    h.app.run("cam.setup.create", p).unwrap();
 }
