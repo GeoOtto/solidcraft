@@ -67,3 +67,83 @@ fn a_refused_post_shows_the_refusal_itself_as_an_error() {
     let o = failed("setup-1", why.to_string());
     assert_eq!((o.text.as_str(), o.tone), (why, Tone::Error));
 }
+
+fn gouge(depth: f64, at: [f64; 3], design_at: [f64; 3]) -> serde_json::Value {
+    json!({
+        "operation": "op-1",
+        "kind": "gouge",
+        "message": format!("Pocket 1, move 12: the tool cuts into the part, {depth:.3} mm deep"),
+        "at": at,
+        "depth": depth,
+        "design_at": design_at,
+    })
+}
+
+#[test]
+fn a_held_post_is_an_error_listing_where_the_tool_meets_the_part() {
+    crate::i18n::install();
+    let v = json!({
+        "held": true, "program": null, "sheet": "", "warnings": [],
+        "part_hits": [gouge(2.54, [1.0, 2.0, -2.54], [11.0, 12.0, 3.0]), {"kind": "fixture", "message": "Contour 2, move 3: the holder hits a fixture", "operation": "op-2"}],
+    });
+    let o = posted("setup-1", &v);
+    assert!(o.held);
+    assert_eq!(o.tone, Tone::Error);
+    assert!(o.text.contains('2'), "{}", o.text);
+    assert_eq!(o.hits.len(), 2);
+    assert_eq!(o.hits[0].what, "Pocket 1, move 12: the tool cuts into the part");
+    assert_eq!((o.hits[0].depth, o.hits[0].design_at), (Some(2.54), Some([11.0, 12.0, 3.0])));
+    assert_eq!(o.hits[1].what, "Contour 2, move 3: the holder hits a fixture");
+    assert_eq!((o.hits[1].depth, o.hits[1].design_at), (None, None));
+}
+
+#[test]
+fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
+    crate::i18n::install();
+    let o = posted("s", &json!({"held": true, "part_hits": [gouge(2.54, [25.4, -12.7, 0.0], [0.0, 0.0, 0.0])]}));
+    let line = hit_line(&o.hits[0], "in");
+    assert!(line.contains("Pocket 1, move 12"), "{line}");
+    assert!(line.contains("0.1000 in"), "{line}");
+    assert!(line.contains("X1.0000 in") && line.contains("Y-0.5000 in"), "{line}");
+    let mm = hit_line(&o.hits[0], "mm");
+    assert!(mm.contains("2.5400 mm"), "{mm}");
+}
+
+#[test]
+fn a_post_made_anyway_stays_red_and_a_clean_one_has_no_hits() {
+    crate::i18n::install();
+    let o = posted("s", &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "warnings": ["posted anyway: ..."], "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])]}));
+    assert!(!o.held);
+    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 1));
+    let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "warnings": []}));
+    assert!(o.hits.is_empty() && !o.held);
+}
+
+#[test]
+fn simulate_lists_only_the_part_and_fixture_hits() {
+    crate::i18n::install();
+    let v = json!({"cycle_time": 60.0, "checked": true, "warnings": [], "issues": [
+        {"kind": "travel", "message": "axis Z goes past its travel"},
+        gouge(0.5, [0.0; 3], [1.0, 2.0, 3.0]),
+    ]});
+    let o = simulated("s", &v);
+    assert_eq!(o.hits.len(), 1);
+    assert!(!o.held);
+}
+
+#[test]
+fn a_hit_is_framed_in_a_box_around_it() {
+    let b = hit_view([10.0, 20.0, 30.0]);
+    assert_eq!((b.min.x, b.max.x, b.min.z, b.max.z), (-5.0, 25.0, 15.0, 45.0));
+}
+
+#[test]
+fn hostile_hits_never_panic() {
+    crate::i18n::install();
+    for hits in [json!("x"), json!([1, null, {"kind": "gouge"}, {"kind": "gouge", "at": [1, "y", 3], "design_at": [1.0], "depth": "deep", "message": 4}])] {
+        let o = posted("s", &json!({"held": true, "part_hits": hits}));
+        for h in &o.hits {
+            let _ = hit_line(h, "in");
+        }
+    }
+}

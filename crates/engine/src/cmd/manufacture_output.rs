@@ -88,7 +88,7 @@ const SIM_CELL: f64 = 0.25;
 /// [`SIM_COLUMNS`] columns.
 fn stock_cell(stock: &Stock) -> f64 {
     let area = match stock {
-        Stock::Box { min, max } => (max[0] - min[0]).abs() * (max[1] - min[1]).abs(),
+        Stock::Box { min, max, .. } => (max[0] - min[0]).abs() * (max[1] - min[1]).abs(),
         Stock::Cylinder { radius, .. } => 4.0 * radius * radius,
         _ => 0.0,
     };
@@ -118,7 +118,64 @@ fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent) -> SimulationIss
         kind: kind.into(),
         message: format!("{name}, move {}: {what}, {:.3} mm deep", e.move_index + 1, e.depth),
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
+        depth: e.depth.is_finite().then_some(e.depth),
+        design_at: None,
     }
+}
+
+/// The most part and fixture hits a result lists; the rest are counted in a warning.
+pub const MAX_PART_HITS: usize = 50;
+
+/// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
+/// `manufacture_part_check`): each hit as an issue, deepest first, at most [`MAX_PART_HITS`], and
+/// what could not be checked as warnings. A hit is data, never a refusal (George, 2026-12-06).
+fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> (Vec<SimulationIssue>, Vec<String>) {
+    let mut warnings = Vec::new();
+    if toolpaths.is_empty() {
+        return (Vec::new(), warnings);
+    }
+    let check = match super::manufacture_part_check::part_gouges(s, &setup.id, toolpaths, &|| false) {
+        Ok(c) => c,
+        Err(e) => {
+            warnings.push(format!("the part and fixtures could not be checked: {e}"));
+            return (Vec::new(), warnings);
+        }
+    };
+    let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();
+    let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    let mut hits = check.hits;
+    hits.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    let total = hits.len();
+    let issues: Vec<SimulationIssue> = hits
+        .iter()
+        .take(MAX_PART_HITS)
+        .map(|h| {
+            let design = [h.at.x, h.at.y, h.at.z];
+            let event = cam_sim::SimEvent {
+                move_index: h.move_index,
+                kind: h.kind,
+                depth: h.depth,
+                at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
+                within_erosion: false,
+            };
+            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event);
+            issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
+            issue
+        })
+        .collect();
+    if total > MAX_PART_HITS {
+        warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - MAX_PART_HITS));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (op, why) in check.unchecked {
+        if seen.insert((op.clone(), why.clone())) {
+            warnings.push(format!("{} is not checked against the part: {why}", name_of(&op)));
+        }
+    }
+    if check.cancelled {
+        warnings.push("the part check was stopped before every operation was checked".into());
+    }
+    (issues, warnings)
 }
 
 /// The checks `crates/cam-sim` makes on `setup`'s toolpaths, in order on one stock: rapids
@@ -146,7 +203,6 @@ fn check_toolpaths(m: &Manufacture, setup: &Setup, toolpaths: &[Toolpath]) -> st
             warnings.push(format!("{name} has more problems than are listed"));
         }
     }
-    warnings.push("the part and the fixtures are not checked for gouges and collisions yet, only the stock".into());
     Ok((issues, warnings))
 }
 
@@ -180,7 +236,8 @@ fn post_program(
         tools: &m.tools,
         setups: vec![cam_post::PostSetup { setup, toolpaths }],
         kinematics: kinematics.as_ref().map(|k| k as &dyn cam_post::RotaryKinematics),
-        options: cam_post::PostOptions::default(),
+        options: machine.post_defaults.clone(),
+        program_names: Vec::new(),
     };
     cam_post::post_programs(&job).map_err(|e| e.to_string())
 }
@@ -275,6 +332,8 @@ pub(crate) fn report(m: &Manufacture, setup: &Setup, sheet: &SetupSheet, toolpat
             kind: "not_generated".into(),
             message: format!("{} has no toolpath yet", o.name),
             at: None,
+            depth: None,
+            design_at: None,
         });
     }
     match check_toolpaths(m, setup, toolpaths) {
@@ -303,9 +362,13 @@ fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.simulate";
     let r: SimulateParams = crate::schema::read(CMD, p)?;
     let setup = the_setup(CMD, s, &r.setup)?;
-    let toolpaths = owned(setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?);
+    let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
+    let (hits, notes) = part_issues(s, &setup, &shared);
+    let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None);
-    let out = report(&s.doc.manufacture, &setup, &sheet, &toolpaths);
+    let mut out = report(&s.doc.manufacture, &setup, &sheet, &toolpaths);
+    out.issues.splice(0..0, hits);
+    out.warnings.extend(notes);
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
 }
 
@@ -388,13 +451,35 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(CMD, format!("`program_number` must be 1 to {MAX_PROGRAM_NUMBER}"))),
         None => return Err(bad(CMD, "give `program_number`, or an op number on the setup")),
     };
-    let toolpaths = owned(setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?);
+    let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
+    let (part_hits, part_notes) = part_issues(s, &setup, &shared);
+    let toolpaths = owned(shared);
     // The sheet's own name gives the files' stem (`OP50 ACME-1234 26-1177`).
     let draft = build_sheet(s, &setup, &toolpaths, None);
     let named = sheet::file_name(&draft);
     let stem = named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string();
     let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem)?;
-    let mut warnings = Vec::new();
+    let mut warnings = part_notes;
+    if !part_hits.is_empty() {
+        if !r.anyway {
+            // Held: nothing written, the hits listed for the person to look at (and post anyway).
+            let out = PostResult {
+                setup: setup.id,
+                folder: folder.to_string_lossy().into_owned(),
+                held: true,
+                part_hits,
+                warnings,
+                ..PostResult::default()
+            };
+            return serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+        }
+        warnings.push(format!(
+            "posted anyway: a tool meets the part or a fixture in {} place{} (the first: {})",
+            part_hits.len(),
+            if part_hits.len() == 1 { "" } else { "s" },
+            part_hits[0].message
+        ));
+    }
     // Every operation to cut must have its toolpath, or the program would leave one out.
     let missing: Vec<&str> =
         setup.operations.iter().filter(|o| !o.suppressed && !toolpaths.iter().any(|t| t.operation == o.id)).map(|o| o.name.as_str()).collect();
@@ -444,6 +529,8 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
         sheet: sheet_path.to_string_lossy().into_owned(),
         lines,
         warnings,
+        held: false,
+        part_hits,
     };
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
 }

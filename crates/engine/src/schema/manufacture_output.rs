@@ -40,12 +40,22 @@ pub struct SimulatedOperation {
 pub struct SimulationIssue {
     /// The operation it happens in.
     pub operation: String,
-    /// `rapid_into_stock`, `holder_hits_stock`, `gouge`, `fixture`, `travel` or `not_generated`.
+    /// `rapid_into_stock`, `holder_hits_stock`, `gouge` (the tool cuts into the part),
+    /// `part_collision` (the shank or holder in the part, or the tool in it on a rapid),
+    /// `fixture` (any part of the tool touches a fixture), `travel`, `unreachable` or
+    /// `not_generated`. The first three of the part's (`gouge`, `part_collision`, `fixture`) are
+    /// the ones Post holds for.
     pub kind: String,
     /// What happened, in words.
     pub message: String,
     /// Where the tool tip was, mm, in the setup's WCS, when known.
     pub at: Option<[f64; 3]>,
+    /// How deep, mm, when it is a depth.
+    #[serde(default)]
+    pub depth: Option<f64>,
+    /// Where the tool tip was in the design's coordinates (to show it in the viewport).
+    #[serde(default)]
+    pub design_at: Option<[f64; 3]>,
 }
 
 /// The result of `cam.simulate`.
@@ -85,6 +95,11 @@ pub struct PostParams {
     /// The control's program number (Haas `O` number, 1 to 99999). Without it: the setup's op number.
     #[serde(default)]
     pub program_number: Option<u32>,
+    /// Write the program even though a tool cuts into the part or touches a fixture. Without it,
+    /// such a post is held: nothing is written and the result lists what was found
+    /// (`held`, `part_hits`), so the person can look and then post anyway.
+    #[serde(default)]
+    pub anyway: bool,
 }
 
 /// The result of `cam.post`.
@@ -103,6 +118,11 @@ pub struct PostResult {
     /// Lines in the program.
     pub lines: usize,
     pub warnings: Vec<String>,
+    /// True when nothing was written because `part_hits` is not empty and `anyway` was not given.
+    pub held: bool,
+    /// Where a tool cuts into the part or touches a fixture (`gouge`, `part_collision`, `fixture`),
+    /// deepest first; also listed when posted anyway.
+    pub part_hits: Vec<SimulationIssue>,
 }
 
 /// Set the job the design is being programmed for. Every field left out is cleared.

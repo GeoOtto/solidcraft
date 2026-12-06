@@ -22,6 +22,63 @@ pub(crate) struct Outcome {
     pub(crate) setup: String,
     pub(crate) text: String,
     pub(crate) tone: Tone,
+    /// Where a tool meets the part or a fixture, deepest first, as the answer listed them.
+    pub(crate) hits: Vec<Hit>,
+    /// Post held its program back because of `hits`; a "Post anyway" press posts it.
+    pub(crate) held: bool,
+    /// Where the held program was to be saved (None: the job's folder).
+    pub(crate) path: Option<String>,
+}
+
+/// One place a tool meets the part or a fixture (`gouge`, `part_collision`, `fixture`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Hit {
+    /// What happened, without the depth (the operation, the move and the words).
+    pub(crate) what: String,
+    /// How deep, mm.
+    pub(crate) depth: Option<f64>,
+    /// The tool tip in the setup's WCS, mm.
+    pub(crate) at: Option<[f64; 3]>,
+    /// The tool tip in the design, mm, to show it in the viewport.
+    pub(crate) design_at: Option<[f64; 3]>,
+}
+
+/// The hits listed under the buttons; the rest are counted.
+pub(crate) const SHOWN_HITS: usize = 5;
+
+/// Half the size of the box the view frames around a hit, mm.
+const HIT_VIEW_HALF: f64 = 15.0;
+
+fn point(v: Option<&Value>) -> Option<[f64; 3]> {
+    let a = v?.as_array()?;
+    let mut p = [0.0; 3];
+    if a.len() != 3 {
+        return None;
+    }
+    for (slot, x) in p.iter_mut().zip(a) {
+        *slot = x.as_f64().filter(|x| x.is_finite())?;
+    }
+    Some(p)
+}
+
+/// The part and fixture hits in a list of issues, in the order given.
+pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
+    let Some(list) = issues.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter(|i| matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture")))
+        .map(|i| {
+            let message = text(i, "message");
+            let depth = i.get("depth").and_then(Value::as_f64).filter(|d| d.is_finite());
+            // The engine's message ends with the depth in mm; the line here shows it in the design's unit.
+            let what = match message.rsplit_once(", ") {
+                Some((head, tail)) if depth.is_some() && tail.ends_with(" mm deep") => head.to_string(),
+                _ => message,
+            };
+            Hit { what, depth, at: point(i.get("at")), design_at: point(i.get("design_at")) }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,30 +129,70 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     if !checked && let Some(w) = first_warning(v) {
         words = format!("{words} {w}.");
     }
-    Outcome { setup: setup.into(), text: words, tone }
+    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, path: None }
 }
 
 /// The words for `cam.post`'s answer.
 pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     let sheet = text(v, "sheet");
+    let hits = hits_of(v.get("part_hits"));
+    if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
+        return Outcome {
+            setup: setup.into(),
+            text: tr!("manufacture.output.held", count = &hits.len().to_string()),
+            tone: Tone::Error,
+            held: true,
+            hits,
+            path: None,
+        };
+    }
     match v.get("program").and_then(Value::as_str) {
         Some(program) => Outcome {
             setup: setup.into(),
             text: tr!("manufacture.output.posted", program = program, sheet = &sheet),
-            tone: if first_warning(v).is_some() { Tone::Warning } else { Tone::Done },
+            tone: if hits.is_empty() && first_warning(v).is_none() {
+                Tone::Done
+            } else if hits.is_empty() {
+                Tone::Warning
+            } else {
+                Tone::Error
+            },
+            hits,
+            held: false,
+            path: None,
         },
         None => {
             let mut words = tr!("manufacture.output.sheet_only", sheet = &sheet);
             if let Some(w) = first_warning(v) {
                 words = format!("{words} {w}.");
             }
-            Outcome { setup: setup.into(), text: words, tone: Tone::Warning }
+            Outcome { setup: setup.into(), text: words, tone: Tone::Warning, hits, held: false, path: None }
         }
     }
 }
 
 fn failed(setup: &str, error: String) -> Outcome {
-    Outcome { setup: setup.into(), text: error, tone: Tone::Error }
+    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, path: None }
+}
+
+/// One hit as a line: what, how deep and where, in the design's unit.
+pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
+    use solidcraft_engine::doc::display_units::format_length;
+    let depth = hit.depth.map_or_else(|| "–".to_string(), |d| format_length(d, unit, 4));
+    let at = hit.at.map_or_else(
+        || "–".to_string(),
+        |[x, y, z]| format!("X{} Y{} Z{}", format_length(x, unit, 4), format_length(y, unit, 4), format_length(z, unit, 4)),
+    );
+    tr!("manufacture.output.hit", what = &hit.what, depth = &depth, at = &at).to_string()
+}
+
+/// The box the view frames to show a hit.
+pub(crate) fn hit_view(at: [f64; 3]) -> solidcraft_engine::geom::Aabb3 {
+    use solidcraft_engine::geom::Aabb3;
+    use solidcraft_kernel::api::record::Vec3;
+    let [x, y, z] = at;
+    let h = HIT_VIEW_HALF;
+    Aabb3 { min: Vec3::new(x - h, y - h, z - h), max: Vec3::new(x + h, y + h, z + h) }
 }
 
 /// Runs `cam.simulate` on `setup` and keeps its answer.
@@ -129,12 +226,21 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
 }
 
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
+    post_with(app, setup, path, false);
+}
+
+/// Runs `cam.post`; `anyway` posts a program the part check found hits in (George's pick: warn,
+/// allow Post anyway).
+fn post_with(app: &mut SolveApp, setup: &str, path: Option<String>, anyway: bool) {
     let mut params = json!({ "setup": setup });
-    if let Some(path) = path {
+    if let Some(path) = &path {
         params["path"] = json!(path);
     }
+    if anyway {
+        params["anyway"] = json!(true);
+    }
     let outcome = match app.run("cam.post", params) {
-        Ok(v) => posted(setup, &v),
+        Ok(v) => Outcome { path, ..posted(setup, &v) },
         Err(e) => failed(setup, e),
     };
     app.manufacture_actions.last = Some(outcome);
@@ -170,7 +276,29 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         Tone::Error => ui_kit::StatusTone::Error,
     };
     let words = last.text.clone();
+    let hits: Vec<Hit> = last.hits.iter().take(SHOWN_HITS).cloned().collect();
+    let more = last.hits.len().saturating_sub(SHOWN_HITS);
+    let held = last.held.then(|| last.path.clone());
     ui_kit::status_line(ui, &words, tone);
+    let unit = crate::length_input::unit(&app.session.doc).to_string();
+    for hit in &hits {
+        ui.horizontal(|ui| {
+            if let Some(at) = hit.design_at
+                && ui_kit::button(ui, tr!("manufacture.output.show_hit"), ui_kit::Button::Small).clicked()
+            {
+                app.frame_bounds(hit_view(at));
+            }
+            ui_kit::status_line(ui, &hit_line(hit, &unit), ui_kit::StatusTone::Error);
+        });
+    }
+    if more > 0 {
+        ui_kit::status_line(ui, &tr!("manufacture.output.more_hits", count = &more.to_string()), ui_kit::StatusTone::Error);
+    }
+    if let Some(path) = held
+        && ui_kit::button(ui, tr!("manufacture.output.post_anyway"), ui_kit::Button::DangerOutlined).clicked()
+    {
+        post_with(app, setup, path, true);
+    }
 }
 
 #[cfg(test)]

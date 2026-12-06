@@ -124,11 +124,10 @@ fn simulating_reports_each_operation_and_says_what_was_not_checked() {
     assert_eq!(r["operations"].as_array().unwrap().len(), 1);
     assert_eq!(r["operations"][0]["operation"], json!(op));
     assert_eq!(r["operations"][0]["generated"], json!(true), "{r}");
-    // No machine: no cycle time, and the report says so; the part is never claimed checked.
+    // No machine: no cycle time, and the report says so.
     assert_eq!(r["cycle_time"], Value::Null);
     let warnings = r["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("no machine")), "{r}");
-    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("not checked")), "{r}");
     let e = refused(&mut s, "cam.simulate", json!({"setup": "nope"}));
     assert!(e.contains("no setup"), "{e}");
     refused(&mut s, "cam.simulate", json!({}));
@@ -282,6 +281,7 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         pivot: [0.0; 3],
         limits: RotaryLimits { min: None, max: None },
         model: None,
+        near_limit: None,
     };
     Machine {
         id: "vf2ss".into(),
@@ -296,7 +296,11 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         tcpc: false,
         dynamic_work_offset: false,
         models: vec![],
+        rapid: Default::default(),
+        spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        post_defaults: Default::default(),
+        proshop_resources: vec![],
     }
 }
 
@@ -305,14 +309,14 @@ fn simulating_finds_a_rapid_through_the_stock() {
     let (s, setup, op) = session_with_setup("OP20");
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     // A 40 x 30 x 20 box of stock from the origin up; the hand path rapids to Z 10 and then feeds.
-    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0] };
+    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
     let fine = vec![hand_path(&op)];
     let mut through = hand_path(&op);
     // A rapid straight across the stock 5 mm below its top.
     through.moves.push(mv(MoveKind::Rapid, [30.0, 20.0, 15.0], 0.0));
     let (issues, warnings) = check_toolpaths(&s.doc.manufacture, &setup, &[through]).unwrap();
     assert!(issues.iter().any(|i| i.kind == "rapid_into_stock" && i.operation == op), "{issues:?}");
-    assert!(warnings.iter().any(|w| w.contains("not checked")), "{warnings:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
     // The feed moves alone cut what they meet and report nothing about rapids.
     let (issues, _) = check_toolpaths(&s.doc.manufacture, &setup, &fine).unwrap();
     assert!(issues.iter().all(|i| i.kind != "rapid_into_stock"), "{issues:?}");
@@ -394,7 +398,7 @@ fn a_tilted_setup_posts_through_dwo_on_the_umc_and_simulates_in_its_plane() {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(solidcraft_cam_kinematics::umc_750());
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     setup.machine = Some("haas-umc-750".into());
-    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0] };
+    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
     let paths = vec![side_path(&op)];
     let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap();
     let text = &programs[0].text;
@@ -441,5 +445,47 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     assert!(text.contains("O00020") && text.contains("G54") && text.contains("S9000"), "{text}");
     let sheet = std::fs::read_to_string(dir.join("OP20.sheet.json")).unwrap();
     assert!(sheet.contains("OP20.nc"), "{sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 5 mm too deep:
+/// the toolpath goes into the part under the floor.
+fn too_deep_pocket() -> (Session, String) {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 10.0)}));
+    with_machine(&mut s, &setup);
+    (s, setup)
+}
+
+#[test]
+fn a_gouge_into_the_part_is_listed_first_with_where_it_is() {
+    let (mut s, setup) = too_deep_pocket();
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let first = &r["issues"][0];
+    assert_eq!(first["kind"], json!("gouge"), "{r}");
+    assert!(first["depth"].as_f64().unwrap() > 1.0, "{first}");
+    // Where it is, in the design: inside the plate, below the pocket's floor.
+    let at: Vec<f64> = first["design_at"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(at[2] < 15.0 - 1.0 && at[2] > 0.0, "{first}");
+    assert!(first["message"].as_str().unwrap().contains("cuts into the part"), "{first}");
+}
+
+#[test]
+fn a_gouge_holds_the_post_until_it_is_posted_anyway() {
+    let (mut s, setup) = too_deep_pocket();
+    let dir = scratch("gouge");
+    let path = dir.join("OP10.nc");
+    let held = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(held["held"], json!(true), "{held}");
+    assert_eq!(held["part_hits"][0]["kind"], json!("gouge"), "{held}");
+    assert_eq!(held["program"], Value::Null);
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written while held");
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "anyway": true}));
+    assert_eq!(posted["held"], json!(false), "{posted}");
+    assert!(path.is_file() && dir.join("OP10.sheet.json").is_file());
+    assert!(posted["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("posted anyway")), "{posted}");
+    assert!(!posted["part_hits"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
