@@ -177,6 +177,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     }
     let t = Tokens::get();
     let picked = picked(painter.ctx());
+    let focus = focused(painter.ctx());
     let mut budget = MAX_POINTS_PER_FRAME;
     let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
@@ -201,8 +202,9 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             draw_axis(painter, proj, at, axis, look.cut);
         }
         let mark = if picked.is_none() || picked.as_deref() == Some(tp.operation.as_str()) { t.warning } else { faded(t.warning) };
-        for f in tp.findings.iter() {
-            draw_finding(painter, proj, f, Stroke::new(2.0, mark));
+        for (i, f) in tp.findings.iter().enumerate() {
+            let big = focus.as_ref().is_some_and(|(op, k)| *op == tp.operation && *k == i);
+            draw_finding(painter, proj, f, Stroke::new(if big { 3.0 } else { 2.0 }, mark), if big { FINDING_MARK * 1.8 } else { FINDING_MARK });
         }
     }
 }
@@ -211,9 +213,9 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
 const FINDING_MARK: f32 = 7.0;
 
 /// A finding's place: a ring with a dot, a fixed size on screen.
-fn draw_finding(painter: &egui::Painter, proj: &Proj, f: &ShownFinding, stroke: Stroke) {
+fn draw_finding(painter: &egui::Painter, proj: &Proj, f: &ShownFinding, stroke: Stroke, radius: f32) {
     if let Some(at) = proj.to_screen(f.at) {
-        painter.circle_stroke(at, FINDING_MARK, stroke);
+        painter.circle_stroke(at, radius, stroke);
         painter.circle_filled(at, 1.5, stroke.color);
     }
 }
@@ -294,15 +296,48 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
     r.interact(egui::Sense::click()).clicked()
 }
 
-/// The picked operation's findings, one line each, under the tree. Nothing when it has none.
-pub(crate) fn findings_list(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
+/// Half the size of the box a clicked finding is framed in, mm: the spot with some of the part
+/// round it.
+const FINDING_FRAME: f64 = 12.0;
+
+fn focused_id() -> egui::Id {
+    egui::Id::unique("sc_cam_focused_finding")
+}
+
+/// The finding last clicked in the list (operation, index), drawn larger in the view.
+pub(crate) fn focused(ctx: &egui::Context) -> Option<(String, usize)> {
+    ctx.data(|d| d.get_temp::<(String, usize)>(focused_id()))
+}
+
+/// The picked operation's findings, one line each, under the tree. A click on a line frames its
+/// spot in the view and rings it larger. Nothing when it has none.
+pub(crate) fn findings_list(app: &mut SolveApp, ui: &mut egui::Ui, operation: &str) {
     let findings = findings_of(app, operation);
     if findings.is_empty() {
         return;
     }
     crate::ui_kit::text(ui, &tr!("ui.cam.findings_heading", count = &findings.len().to_string()), crate::ui_kit::Text::Heading("cam_findings"));
+    let current = focused(ui.ctx());
     for (i, f) in findings.iter().enumerate() {
-        crate::ui_kit::text(ui, &finding_text(&f.kind), crate::ui_kit::Text::Report(&format!("cam_finding_{i}"), false));
+        let picked = current.as_ref().is_some_and(|(op, k)| op == operation && *k == i);
+        let style = if picked { crate::ui_kit::Text::SelectedNameCell } else { crate::ui_kit::Text::Report(&format!("cam_finding_{i}"), false) };
+        let r = crate::ui_kit::text(ui, &finding_text(&f.kind), style);
+        let rect = r.rect.with_max_x(ui.max_rect().right());
+        solidcraft_ui_registry::publish_handle(&format!("cam:finding:{i}"), rect.center());
+        let click = ui.interact(rect, ui.scope_id().with(("cam_finding", i)), egui::Sense::click()).on_hover_text(tr!("ui.cam.finding_show_hint"));
+        if click.clicked() {
+            show_finding(app, ui.ctx(), operation, i, f);
+        }
+    }
+}
+
+/// Frame finding `i` of `operation` in the view and ring it larger.
+pub(crate) fn show_finding(app: &mut SolveApp, ctx: &egui::Context, operation: &str, i: usize, f: &ShownFinding) {
+    ctx.data_mut(|d| d.insert_temp(focused_id(), (operation.to_string(), i)));
+    let d = solidcraft_kernel::api::Vec3::new(FINDING_FRAME, FINDING_FRAME, FINDING_FRAME);
+    let bounds: solidcraft_engine::geom::Aabb3 = [f.at - d, f.at + d].into_iter().collect();
+    if !bounds.is_empty() {
+        app.frame_bounds(bounds);
     }
 }
 
