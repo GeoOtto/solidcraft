@@ -97,6 +97,8 @@ Module `fits` in the same crate, one "Shop calculators" panel with threads and f
 - **How it is computed**: ISO 286-1's standard tolerance unit `i = 0.45 ∛D + 0.001 D` (D the geometric mean of the size range's limits) and the grade multipliers, with the standard's rounding rules; the fundamental deviations from its formulas per letter, with the Δ rule for holes K to ZC at grades up to IT8 (and the special cases the standard lists: js symmetric, J and j from their own table, the IT ≤ 8 exceptions). Where the standard gives a value that no formula reproduces (the J/j column, some small sizes), the value is entered once with its source cited, per the ground-rules skill.
 - **Tests**: H7, g6, h6, k6, p6, s6, F8 at sizes across the ranges (3, 10, 25, 80, 250, 500 mm) against ISO 286-2 values, each derived in the test comment and cross-checked with a cited published value; and the fit H7/g6 at 25 mm as a whole.
 
+Vera's conditions (2026-12-06): the values entered by hand live in one table, a source line per row, and the tests say which values are derived and which entered; a size or grade outside what the formulas and that table cover is refused by name, never extrapolated.
+
 Speeds and feeds are the tool library's (Tooling Tess), not here.
 
 ## 8. Order
