@@ -1710,34 +1710,48 @@ fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
 
 #[test]
 fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled() {
-    // Stock bottom at -20. A 10 mm 135° drill, tip through.
+    // Stock bottom at -20. A 10 mm 135° drill.
     let mut t = tool();
     t.kind = ToolKind::Drill;
     t.diameter = 10.0;
     t.tip_angle = Some(135f64.to_radians());
     let point = 5.0 / 67.5f64.to_radians().tan();
-    let run = |s: &Setup, depth: f64, tip_through: bool, break_through: f64| {
+    let run = |s: &Setup, cycle: DrillCycle, depth: f64, tip_through: bool, break_through: f64| {
         let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth }], ..Default::default() };
-        let st = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, tip_through, break_through };
+        let st = Strategy::Drill { holes: vec![], cycle, tip_through, break_through };
         generate(&K, s, &op(st), &t, &geo).unwrap()
     };
-    // Blind hole (floor -5 above the stock bottom), tip through: a finding at the hole's floor,
-    // and the cycle still goes the point deeper.
-    let tp = run(&setup(), 5.0, true, 0.0);
-    assert!(matches!(tp.findings.as_slice(), [f] if f.kind == FindingKind::Other && f.at == [10.0, 10.0, -5.0]), "{:?}", tp.findings);
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    let note = |f: &Finding, words: &str| matches!(&f.kind, FindingKind::Note { text } if text.contains(words));
+    // Blind hole (floor -5 above the stock bottom), tip through: a note at the hole's floor, and
+    // the cycle still goes the point deeper.
+    let tp = run(&setup(), drill, 5.0, true, 0.0);
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole") && f.at == [10.0, 10.0, -5.0]), "{:?}", tp.findings);
     assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { depth, .. } if (depth - (5.0 + point)).abs() < 1e-9)));
-    // A blind hole with only a break through stays inside the stock: nothing to say.
-    assert!(run(&setup(), 5.0, false, 0.5).findings.is_empty());
-    // Through hole, nothing under the stock modelled: a finding at the cycle's bottom.
-    let tp = run(&setup(), 20.0, true, 0.5);
+    // A break through alone on a blind hole goes deeper too: named the same (Ben).
+    let tp = run(&setup(), drill, 5.0, false, 0.5);
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "0.50 mm past the floor of a blind hole")), "{:?}", tp.findings);
+    // A tap ignores tip through but takes the break through: named (Ben).
+    let tp = run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.5);
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole")), "{:?}", tp.findings);
+    // A tap with tip through only goes no deeper: nothing to say.
+    assert!(run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.0).findings.is_empty());
+    // Through hole, nothing under the stock modelled: a note at the cycle's bottom.
+    let tp = run(&setup(), drill, 20.0, true, 0.5);
     let bottom = -20.0 - point - 0.5;
-    assert!(matches!(tp.findings.as_slice(), [f] if f.kind == FindingKind::Other && (f.at[2] - bottom).abs() < 1e-9), "{:?}", tp.findings);
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "nothing under the part") && (f.at[2] - bottom).abs() < 1e-9), "{:?}", tp.findings);
     // The same with a fixture body in the setup: what is under the part is modelled.
     let mut s = setup();
     s.fixture_bodies = vec!["vise".into()];
-    assert!(run(&s, 20.0, true, 0.5).findings.is_empty());
+    assert!(run(&s, drill, 20.0, true, 0.5).findings.is_empty());
     // Nothing deeper: no findings.
-    assert!(run(&setup(), 20.0, false, 0.0).findings.is_empty());
+    assert!(run(&setup(), drill, 20.0, false, 0.0).findings.is_empty());
+    // A flat-bottom (180°) drill has no point: tip through adds nothing and is allowed (Ben).
+    t.tip_angle = Some(PI);
+    let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth: 5.0 }], ..Default::default() };
+    let st = Strategy::Drill { holes: vec![], cycle: drill, tip_through: true, break_through: 0.0 };
+    let tp = generate(&K, &setup(), &op(st), &t, &geo).unwrap();
+    assert!(tp.findings.is_empty() && tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { depth, .. } if (depth - 5.0).abs() < 1e-9)));
 }
 
 #[test]

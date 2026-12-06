@@ -31,7 +31,7 @@ pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, too
         let Some(tip) = tool.tip_angle else {
             return Err(ToolpathError::Parameter { name: "tool tip angle (none)", value: f64::NAN });
         };
-        if !(tip.is_finite() && tip > 1e-3 && tip < std::f64::consts::PI) {
+        if !(tip.is_finite() && tip > 1e-3 && tip <= std::f64::consts::PI) {
             return Err(ToolpathError::Parameter { name: "tool tip angle", value: tip });
         }
         (tool.diameter / 2.0) / (tip / 2.0).tan()
@@ -44,16 +44,16 @@ pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, too
     Ok(point + break_through)
 }
 
-/// Findings for a cycle that goes `extra` mm past each hole's bottom (Vera, #166). The R plane
-/// and peck counts follow the new depth; these only name what the deeper cycle may reach:
-/// - `tip_through` on a blind hole (its bottom above `stock_bottom`): the point goes on into
-///   the part under the hole's floor. A finding at the hole's floor.
-/// - a cycle bottom below `stock_bottom` with no workholding modelled (`has_workholding`
+/// Notes for a cycle that goes `extra` mm past each hole's floor (Verify Vera and Bench Ben,
+/// #166), whichever setting the extra came from (the point length, the break through, or a
+/// tap's break through). The R plane and peck counts follow the new depth; these only name what
+/// the deeper cycle may reach, one note per hole at most:
+/// - a blind hole (its floor above `stock_bottom`): the cycle goes on into the part under the
+///   hole's floor. At the hole's floor.
+/// - else a cycle bottom below `stock_bottom` with no workholding modelled (`has_workholding`
 ///   false): it drills through into what is under the part, and nothing under it is modelled.
-///   A finding at the cycle's bottom.
-///
-/// One finding per hole at most, the first that applies.
-pub fn through_findings(holes: &[Hole], extra: f64, tip_through: bool, stock_bottom: f64, has_workholding: bool) -> Vec<Finding> {
+///   At the cycle's bottom.
+pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workholding: bool) -> Vec<Finding> {
     let mut found = Vec::new();
     if extra <= 0.0 {
         return found;
@@ -61,10 +61,12 @@ pub fn through_findings(holes: &[Hole], extra: f64, tip_through: bool, stock_bot
     for h in holes {
         let floor = h.top - h.depth;
         let bottom = floor - extra;
-        if tip_through && floor > stock_bottom + THROUGH_TOL {
-            found.push(Finding { at: [h.at.x, h.at.y, floor], kind: FindingKind::Other });
+        if floor > stock_bottom + THROUGH_TOL {
+            let text = format!("Drilled {extra:.2} mm past the floor of a blind hole");
+            found.push(Finding { at: [h.at.x, h.at.y, floor], kind: FindingKind::Note { text } });
         } else if bottom < stock_bottom - THROUGH_TOL && !has_workholding {
-            found.push(Finding { at: [h.at.x, h.at.y, bottom], kind: FindingKind::Other });
+            let text = format!("Drills {:.2} mm through the bottom of the stock; nothing under the part is modelled", stock_bottom - bottom);
+            found.push(Finding { at: [h.at.x, h.at.y, bottom], kind: FindingKind::Note { text } });
         }
     }
     found
