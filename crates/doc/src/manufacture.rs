@@ -295,7 +295,7 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
 /// Checks a machine as it is taken into a design: its post defaults (`PostOptions::check`), which
 /// a machine file may carry with any values.
 pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
-    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
+    m.post_defaults.check_for(m).map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
 }
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
