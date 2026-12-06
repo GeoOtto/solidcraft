@@ -913,3 +913,40 @@ fn post_options_and_machine_defaults_read_from_older_files() {
     let back: Machine = serde_json::from_value(v).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(back.post_defaults, PostOptions::default());
 }
+
+#[test]
+fn bad_post_options_from_a_machine_file_are_refused_by_name() {
+    // A machine file can carry any values; each bad one is refused, never replaced or dropped.
+    let cases = [
+        (r#"{"sequence_numbers":0}"#, "sequence_numbers"),
+        (r#"{"sequence_numbers":1001}"#, "sequence_numbers"),
+        (r#"{"smoothing":{"rough":0,"finish":3}}"#, "smoothing.rough"),
+        (r#"{"smoothing":{"rough":1,"finish":4}}"#, "smoothing.finish"),
+        (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":-0.01}}"#, "smoothing.tolerance"),
+        (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":0.0}}"#, "smoothing.tolerance"),
+        (r#"{"max_arc_sweep":0.0}"#, "max_arc_sweep"),
+        (r#"{"max_arc_sweep":7.0}"#, "max_arc_sweep"),
+        (r#"{"chord_tolerance":0.0}"#, "chord_tolerance"),
+        (r#"{"chord_tolerance":-1.0}"#, "chord_tolerance"),
+        (r#"{"chord_tolerance":2.0}"#, "chord_tolerance"),
+    ];
+    let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    for (options, field) in cases {
+        let mut v = serde_json::to_value(vf2()).unwrap_or_default();
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("post_defaults".into(), serde_json::from_str(options).unwrap_or_else(|e| panic!("{options}: {e}")));
+        }
+        let m: Machine = serde_json::from_value(v).unwrap_or_else(|e| panic!("{options}: {e}"));
+        let why = m.post_defaults.check().err().unwrap_or_default();
+        assert!(why.contains(&format!("`{field}`")), "{options}: {why}");
+        let r = run_with(&m, 54, &[path("Face", "em", 5000.0, moves.clone())], m.post_defaults.clone(), None);
+        assert!(matches!(&r, Err(PostError::Options(w)) if w == &why), "{options}: {r:?}");
+    }
+    // The edges are taken: step 1 and 1000, levels 1 and 3, a full turn, 1 mm.
+    let ok: PostOptions = serde_json::from_str(
+        r#"{"sequence_numbers":1000,"smoothing":{"rough":1,"finish":3,"tolerance":0.0127},"max_arc_sweep":6.283185307179586,"chord_tolerance":1.0}"#,
+    )
+    .unwrap_or_default();
+    assert_eq!(ok.check(), Ok(()));
+    assert_eq!(PostOptions::default().check(), Ok(()));
+}

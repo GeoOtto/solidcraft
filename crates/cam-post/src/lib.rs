@@ -61,6 +61,8 @@ pub struct PostSetup<'a> {
 pub enum PostError {
     #[error("no post named `{0}`: this version posts `haas-ngc`")]
     UnknownPost(String),
+    #[error("post options: {0}")]
+    Options(String),
     #[error("program number {0} is outside 1 to 99999")]
     ProgramNumber(u32),
     #[error("{given} program numbers and names were given for {pieces} programs; give one per program")]

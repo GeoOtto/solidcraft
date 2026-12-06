@@ -186,6 +186,8 @@ struct Run {
 /// The job's toolpaths in order, cut wherever the tool switches between the changer and a
 /// hand-loaded tool, or between two hand-loaded tools.
 fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
+    // Every entry point (post, post_programs, plan_programs) comes through here first.
+    job.options.check().map_err(PostError::Options)?;
     let mut runs: Vec<Run> = Vec::new();
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {

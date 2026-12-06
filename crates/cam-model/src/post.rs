@@ -68,3 +68,48 @@ impl Default for PostOptions {
         }
     }
 }
+
+/// The largest block number step: `N` words stay within five digits from the first block.
+pub const MAX_SEQUENCE_STEP: u32 = 1000;
+/// The loosest chord tolerance a post takes for arcs it writes as lines, mm.
+pub const MAX_CHORD_TOLERANCE: f64 = 1.0;
+
+impl PostOptions {
+    /// Refuses options no post can honour, naming the field: a post never replaces or drops a bad
+    /// value quietly. Options come from saved files and machine definitions, so this runs before
+    /// every post and wherever a machine is taken in.
+    /// - `sequence_numbers`: a step of 1 to [`MAX_SEQUENCE_STEP`] (0 would number every block N0).
+    /// - `smoothing`: Haas G187 has levels P1 (rough) to P3 (finish) only; a corner tolerance
+    ///   (G187 E) above 0 and finite.
+    /// - `max_arc_sweep`: above 0 and at most a full turn (2 pi radians).
+    /// - `chord_tolerance`: above 0 and at most [`MAX_CHORD_TOLERANCE`] mm.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(step) = self.sequence_numbers
+            && !(1..=MAX_SEQUENCE_STEP).contains(&step)
+        {
+            return Err(format!("`sequence_numbers` step must be 1 to {MAX_SEQUENCE_STEP}, not {step}"));
+        }
+        if let Some(s) = &self.smoothing {
+            for (name, level) in [("smoothing.rough", s.rough), ("smoothing.finish", s.finish)] {
+                if !(1..=3).contains(&level) {
+                    return Err(format!("`{name}` must be a G187 level 1 to 3, not {level}"));
+                }
+            }
+            if let Some(t) = s.tolerance
+                && !(t.is_finite() && t > 0.0)
+            {
+                return Err(format!("`smoothing.tolerance` must be a length above 0, not {t}"));
+            }
+        }
+        if let Some(a) = self.max_arc_sweep
+            && !(a.is_finite() && a > 0.0 && a <= std::f64::consts::TAU)
+        {
+            return Err(format!("`max_arc_sweep` must be above 0 and at most one turn (2 pi radians), not {a}"));
+        }
+        let c = self.chord_tolerance;
+        if !(c.is_finite() && c > 0.0 && c <= MAX_CHORD_TOLERANCE) {
+            return Err(format!("`chord_tolerance` must be above 0 and at most {MAX_CHORD_TOLERANCE} mm, not {c}"));
+        }
+        Ok(())
+    }
+}
