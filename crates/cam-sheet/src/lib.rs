@@ -634,11 +634,11 @@ fn stock_size(stock: &Stock) -> Option<[f64; 3]> {
     stock_box(stock).and_then(box_size)
 }
 
-/// A box or cylinder stock's bounding box; its coordinates are the setup's WCS already.
+/// A box, cylinder or tube stock's bounding box; its coordinates are the setup's WCS already.
 fn stock_box(stock: &Stock) -> Option<BoxWcs> {
     let b = match stock {
         Stock::Box { min, max, .. } => BoxWcs { min: *min, max: *max },
-        Stock::Cylinder { center, radius, z_min, z_max } => {
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
             BoxWcs { min: [center[0] - radius, center[1] - radius, *z_min], max: [center[0] + radius, center[1] + radius, *z_max] }
         }
         Stock::Body { .. } | Stock::FromSetup { .. } => return None,

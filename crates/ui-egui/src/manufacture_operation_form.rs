@@ -219,7 +219,7 @@ pub struct OperationForm {
 fn stock_z(setup: &Setup) -> Option<(f64, f64)> {
     match setup.stock {
         Stock::Box { min, max, .. } => Some((min[2], max[2])),
-        Stock::Cylinder { z_min, z_max, .. } => Some((z_min, z_max)),
+        Stock::Cylinder { z_min, z_max, .. } | Stock::Tube { z_min, z_max, .. } => Some((z_min, z_max)),
         Stock::Body { .. } | Stock::FromSetup { .. } => None,
     }
 }
