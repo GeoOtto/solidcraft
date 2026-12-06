@@ -1071,7 +1071,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section { tab: "MANUFACTURE", panel: "DRILLING", promoted: 1, ids: &["cam.operation.drill"] },
-    Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 1, ids: &["cam.tools.import"] },
+    Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.import", "cam.calculators"] },
 ];
 
 const LEGACY_SURFACE_CREATE: Section =
@@ -1149,6 +1149,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("render.preset.resolve", "Studios"),
     ("render.settings.get", "Shots"),
     ("cam.program", "Program"),
+    ("cam.calculators", "Calculators"),
     ("render.library.appearance.apply", "Materials"),
     ("render.library.surface.bind", "Surface Maps"),
     ("render.library.studio.prepare", "Light Rigs"),
