@@ -187,7 +187,12 @@ pub fn rough<K: Regions>(
                     continue;
                 }
                 let high = band_top.unwrap_or(s.top.max(top)).max(z);
-                let section = section_of(r, z, high, s.tolerance)?;
+                // A floor cut at this height before shows as a skin up to `floor_skin` above it.
+                let skin = r.floor_skin();
+                if !(skin.is_finite() && skin >= 0.0) {
+                    return Err(ToolpathError::Parameter { name: "stock floor skin", value: skin }.into());
+                }
+                let section = section_of(r, (z + skin).min(high), high, s.tolerance)?;
                 let rest = to_clear(kernel, boundary, &section, cutter.radius)?;
                 if rest.is_empty() {
                     done_at = Some(z);
