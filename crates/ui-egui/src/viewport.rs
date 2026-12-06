@@ -11781,6 +11781,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::sketch_tools::paint_constraint_cursor(app, &painter, &proj, badge_at, mods.shift);
     // With no tool running, where the pointer is in the open sketch (#11070).
     crate::sketch_cursor_readout::show(app, &painter, &proj, badge_at);
+    crate::crosshair_cursor::show(app, &painter, rect, badge_at);
 }
 
 pub(crate) fn paint_box_selection(painter: &egui::Painter, bx: &BoxSel, sketch: bool) {
