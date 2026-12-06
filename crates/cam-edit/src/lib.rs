@@ -29,4 +29,4 @@ mod geom;
 mod passes;
 
 pub use apply::{Context, Edited, MIN_ARC_CHORD, MIN_PIECE, apply};
-pub use passes::pass_refs;
+pub use passes::{pass_moves, pass_refs};

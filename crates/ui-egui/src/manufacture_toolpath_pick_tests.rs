@@ -1,0 +1,84 @@
+use egui::{Pos2, Rect, vec2};
+use serde_json::json;
+
+use super::*;
+use crate::manufacture_toolpath_view::tests::generated;
+use crate::scenario::Harness;
+
+fn proj() -> Proj {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let cam = solidcraft_viewport::Camera { target: Vec3::new(20.0, 15.0, 20.0), ..Default::default() };
+    Proj { cam, vp: cam.view_proj(4.0 / 3.0, 200.0), rect, bounds: None }
+}
+
+/// The screen point halfway along the first drawn cut, and the move drawing it.
+fn on_a_cut(h: &Harness, proj: &Proj) -> (Pos2, usize) {
+    let tps = shown_toolpaths(&h.app.session);
+    for path in tps[0].paths.iter().filter(|p| !p.rapid) {
+        for j in 1..path.points.len() {
+            if let (Some(a), Some(b)) = (proj.to_screen(path.points[j - 1]), proj.to_screen(path.points[j]))
+                && (b - a).length() > 4.0 * PICK_RADIUS
+            {
+                return (a + (b - a) * 0.5, path.moves[j]);
+            }
+        }
+    }
+    panic!("no drawn cut long enough on screen");
+}
+
+#[test]
+fn a_point_on_a_drawn_cut_picks_its_move_and_a_point_away_picks_nothing() {
+    assert_eq!(segment_distance(Pos2::new(5.0, 3.0), Pos2::ZERO, Pos2::new(10.0, 0.0)), (3.0, 0.5));
+    assert_eq!(segment_distance(Pos2::new(-4.0, 3.0), Pos2::ZERO, Pos2::new(10.0, 0.0)), (5.0, 0.0));
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    let proj = proj();
+    let (p, index) = on_a_cut(&h, &proj);
+    let tps = shown_toolpaths(&h.app.session);
+    let (got, m, _) = hit(&tps, &proj, p).expect("a hit on the cut");
+    assert_eq!((got.as_str(), m), (op.as_str(), index));
+    assert!(hit(&tps, &proj, Pos2::new(-100.0, -100.0)).is_none());
+}
+
+#[test]
+fn a_click_picks_the_pass_a_double_click_the_whole_toolpath_and_delete_removes_it() {
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    let proj = proj();
+    let ctx = h.ctx.clone();
+    let (p, index) = on_a_cut(&h, &proj);
+    assert!(pick_at(&mut h.app, &ctx, &proj, p, false));
+    let one = picked(&ctx).expect("picked");
+    assert_eq!(one.operation, op);
+    assert!(one.moves.contains(&index) && !one.whole && one.pass.is_some(), "{one:?}");
+    assert_eq!(crate::manufacture_toolpath_view::picked(&ctx), Some(op.clone()));
+    // The note names the pass, the tool and the distance to the part, measured by the engine.
+    let lines = note_lines(&one);
+    assert!(lines.iter().any(|l| l.contains(&tr!("ui.cam.pick.pass", pass = &(one.pass.unwrap_or(0) + 1).to_string()).to_string())), "{lines:?}");
+    assert!(one.info["part"]["distance"].as_f64().is_some(), "{}", one.info);
+    // Delete: the pass becomes a hand edit and the toolpath is made again.
+    assert!(delete(&mut h.app, &ctx));
+    assert!(picked(&ctx).is_none());
+    let program = h.app.session.execute("cam.program", &json!({})).unwrap();
+    let edits = program.to_string().matches("delete_passes").count();
+    assert_eq!(edits, 1, "{program}");
+    assert!(h.app.session.execute("cam.toolpath", &json!({"operation": op})).is_ok(), "made again");
+    // A double click picks every move, and Delete then deletes the operation.
+    let (p, _) = on_a_cut(&h, &proj);
+    assert!(pick_at(&mut h.app, &ctx, &proj, p, true));
+    let all = picked(&ctx).expect("picked whole");
+    assert!(all.whole && all.moves.start == 0 && all.moves.end == all.info["moves"].as_u64().unwrap_or(0) as usize, "{all:?}");
+    assert!(delete(&mut h.app, &ctx));
+    assert!(h.app.session.execute("cam.toolpath", &json!({"operation": op})).is_err());
+    // Nothing picked: the key is the design's.
+    assert!(!delete(&mut h.app, &ctx));
+}
+
+#[test]
+fn a_link_picks_only_itself() {
+    let info = json!({"moves": 12, "pass": null, "pass_moves": null});
+    assert_eq!(picked_moves(&info, 4, false), (4..5, None));
+    assert_eq!(picked_moves(&info, 4, true), (0..12, None));
+    let info = json!({"moves": 12, "pass": 1, "pass_moves": [5, 9]});
+    assert_eq!(picked_moves(&info, 6, false), (5..9, Some(1)));
+}

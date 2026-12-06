@@ -199,6 +199,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             draw_finding(painter, proj, f, Stroke::new(2.0, mark));
         }
     }
+    crate::manufacture_toolpath_pick::paint(painter, proj, &toolpaths);
 }
 
 /// Radius of a finding's mark on screen, points.
@@ -347,4 +348,4 @@ fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, look: &Look) {
 
 #[cfg(test)]
 #[path = "manufacture_toolpath_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;
