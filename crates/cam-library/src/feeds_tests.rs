@@ -42,6 +42,8 @@ fn tool(kind: ToolKind, diameter: f64, flutes: u32, stick_out: f64) -> Tool {
         taper_angle: None,
         flutes,
         thread_pitch: None,
+        thread_teeth: None,
+        profile_angle: None,
         material: Some("Carbide".into()),
         coolant: Coolant::Flood,
         manual_tool_change: false,
