@@ -29,8 +29,8 @@ fn a_new_inch_end_mill_is_sent_in_millimetres_with_its_feeds() {
     f.diameter = "0.5".into();
     f.flute_length = "1".into();
     f.stick_out = "1.5".into();
-    f.spindle_rpm = "9000".into();
-    f.cutting_feed = "90".into();
+    f.feeds.rpm = "9000".into();
+    f.feeds.feed = "90".into();
     f.plunge_feed = "20".into();
     let t = params(&f, &program);
     assert_eq!(t["id"], "tool-5");
@@ -109,12 +109,12 @@ fn an_edit_keeps_what_the_form_does_not_show() {
     });
     let program = json!({"tools": [tool.clone()]});
     let mut f = ToolForm::edit(&doc, &tool);
-    assert_eq!((f.number.as_str(), f.spindle_rpm.as_str()), ("7", "4000"));
+    assert_eq!((f.number.as_str(), f.feeds.rpm.as_str()), ("7", "4000"));
     assert_eq!(f.diameter, length_input::shown(&doc, 9.525));
     f.number = "8".into();
-    f.spindle_rpm = "4500".into();
+    f.feeds.rpm = "4500".into();
     // A new cutting feed changes only the cutting feed; a blank plunge box keeps the stored one.
-    f.cutting_feed = "30".into();
+    f.feeds.feed = "30".into();
     f.plunge_feed = String::new();
     let t = params(&f, &program);
     assert!(close(&t["presets"][0]["cutting_feed"], 762.0), "{t}");
@@ -133,8 +133,8 @@ fn an_edit_keeps_what_the_form_does_not_show() {
     assert!(close(&t["presets"][0]["stepdown"], 5.0));
     assert_eq!(t["presets"][1], tool["presets"][1]);
     // Blank speed boxes on an edit leave the stored speed and feeds alone.
-    f.spindle_rpm = String::new();
-    f.cutting_feed = String::new();
+    f.feeds.rpm = String::new();
+    f.feeds.feed = String::new();
     f.plunge_feed = "5".into();
     let t = params(&f, &program);
     assert!(close(&t["presets"][0]["spindle_rpm"], 4000.0), "{t}");
@@ -147,19 +147,19 @@ fn a_tools_first_preset_needs_a_speed_and_a_cutting_feed() {
     let program = json!({"tools": []});
     let mut f = ToolForm::new(&inch_doc(), &program);
     f.diameter = "0.5".into();
-    f.spindle_rpm = "8000".into();
-    f.cutting_feed = String::new();
+    f.feeds.rpm = "8000".into();
+    f.feeds.feed = String::new();
     assert!(f.command(&inch_doc(), &program).is_err(), "no cutting feed");
-    f.spindle_rpm = String::new();
-    f.cutting_feed = "40".into();
+    f.feeds.rpm = String::new();
+    f.feeds.feed = "40".into();
     assert!(f.command(&inch_doc(), &program).is_err(), "no speed");
-    f.spindle_rpm = "8000".into();
+    f.feeds.rpm = "8000".into();
     let t = params(&f, &program);
     let p = &t["presets"][0];
     assert!(close(&p["cutting_feed"], 1016.0) && close(&p["entry_feed"], 1016.0) && close(&p["ramp_feed"], 1016.0), "{t}");
     // No speeds at all: the tool is saved with no preset.
-    f.spindle_rpm = String::new();
-    f.cutting_feed = String::new();
+    f.feeds.rpm = String::new();
+    f.feeds.feed = String::new();
     f.plunge_feed = String::new();
     assert_eq!(params(&f, &program)["presets"], json!([]));
 }

@@ -16,6 +16,8 @@ use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::model::{Coolant, ToolKind};
 
 use crate::length_input;
+use crate::manufacture_feeds::{FeedTexts, Seen};
+use crate::manufacture_tool_figure::ToolDim;
 use crate::ui_kit;
 
 /// Tool kinds in the Type list's order.
@@ -81,6 +83,40 @@ fn coolant_label(c: Coolant) -> &'static str {
 }
 
 /// Kinds with a point, whose tip angle the form asks for.
+/// The sizes the form asks for a kind, in the order its fields stand beside the picture.
+fn figure_dims(kind: ToolKind) -> Vec<ToolDim> {
+    let mut out = vec![ToolDim::Diameter];
+    if !pointed(kind) && kind != ToolKind::BallEndMill {
+        out.push(ToolDim::CornerRadius);
+    }
+    if pointed(kind) {
+        out.push(ToolDim::TipAngle);
+    }
+    if flat_tipped(kind) {
+        out.push(ToolDim::TipDiameter);
+    }
+    if threading(kind) {
+        out.push(ToolDim::ThreadPitch);
+    }
+    out.extend([ToolDim::FluteLength, ToolDim::StickOut, ToolDim::ShankDiameter]);
+    out
+}
+
+/// What a size means, shown under the picture while its field is pointed at or typed in.
+fn dim_help(dim: Option<ToolDim>) -> &'static str {
+    match dim {
+        None => tr!("ui.cam_tool_help_point"),
+        Some(ToolDim::Diameter) => tr!("ui.cam_tool_help_diameter"),
+        Some(ToolDim::CornerRadius) => tr!("ui.cam_tool_help_corner_radius"),
+        Some(ToolDim::TipAngle) => tr!("ui.cam_tool_help_tip_angle"),
+        Some(ToolDim::TipDiameter) => tr!("ui.cam_tool_help_tip_diameter"),
+        Some(ToolDim::ThreadPitch) => tr!("ui.cam_tool_help_thread_pitch"),
+        Some(ToolDim::FluteLength) => tr!("ui.cam_tool_help_flute_length"),
+        Some(ToolDim::StickOut) => tr!("ui.cam_tool_help_stick_out"),
+        Some(ToolDim::ShankDiameter) => tr!("ui.cam_tool_help_shank_diameter"),
+    }
+}
+
 /// The form's choice for a stored kind: a bull nose is an end mill with a corner radius.
 fn form_kind(kind: ToolKind) -> ToolKind {
     match kind {
@@ -138,8 +174,9 @@ pub struct ToolForm {
     pub centre_cutting: usize,
     pub coolant: usize,
     pub manual_tool_change: bool,
-    pub spindle_rpm: String,
-    pub cutting_feed: String,
+    /// Spindle speed and cutting feed (saved), with surface speed and chip loads linked to them.
+    pub feeds: FeedTexts,
+    pub feeds_seen: Seen,
     pub plunge_feed: String,
 }
 
@@ -205,8 +242,12 @@ impl ToolForm {
             },
             coolant: coolant.and_then(|c| COOLANTS.iter().position(|x| *x == c)).unwrap_or(0),
             manual_tool_change: tool["manual_tool_change"] == true,
-            spindle_rpm: opt(&preset["spindle_rpm"], &trim_number),
-            cutting_feed: opt(&preset["cutting_feed"], &|f| per_min(doc, f)),
+            feeds: FeedTexts {
+                rpm: opt(&preset["spindle_rpm"], &trim_number),
+                feed: opt(&preset["cutting_feed"], &|f| per_min(doc, f)),
+                ..FeedTexts::default()
+            },
+            feeds_seen: Seen::default(),
             plunge_feed: opt(&preset["plunge_feed"], &|f| per_min(doc, f)),
         }
     }
@@ -329,8 +370,8 @@ impl ToolForm {
         // The first preset holds the form's speed and feeds; the others are kept as they were.
         // On a preset that exists, a blank box keeps the stored value and the entry, exit and
         // ramp feeds are filled only where missing. A new preset needs a speed and a cutting feed.
-        let rpm = optional(&self.spindle_rpm, tr!("ui.cam_op_spindle"), ValueKind::Unitless)?;
-        let cutting = optional(&self.cutting_feed, tr!("ui.cam_op_cutting_feed"), ValueKind::Length)?;
+        let rpm = optional(&self.feeds.rpm, tr!("ui.cam_op_spindle"), ValueKind::Unitless)?;
+        let cutting = optional(&self.feeds.feed, tr!("ui.cam_op_cutting_feed"), ValueKind::Length)?;
         let plunge = optional(&self.plunge_feed, tr!("ui.cam_op_plunge_feed"), ValueKind::Length)?;
         let mut presets = t.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();
         if rpm.is_some() || cutting.is_some() || plunge.is_some() {
@@ -554,32 +595,47 @@ pub fn show(
     let kinds: Vec<&str> = KINDS.iter().map(|k| kind_label(*k)).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_tool_kind"), "cam_tool_kind", &mut f.kind, &kinds);
     ui_kit::text_row(ui, tr!("ui.cam_tool_description"), &mut f.description, tr!("ui.cam_tool_description_hint"));
-    ui_kit::expr_row_positive(ui, tr!("ui.cam_tool_diameter"), &mut f.diameter);
     let kind = f.kind();
-    if !pointed(kind) {
-        ui_kit::expr_row(ui, tr!("ui.cam_tool_corner_radius"), &mut f.corner_radius);
-    }
-    if pointed(kind) {
-        ui_kit::expr_row(ui, tr!("ui.cam_tool_tip_angle"), &mut f.tip_angle);
-    }
-    if flat_tipped(kind) {
-        ui_kit::expr_row(ui, tr!("ui.cam_tool_tip_diameter"), &mut f.tip_diameter);
-    }
-    if threading(kind) {
-        ui_kit::expr_row(ui, tr!("ui.cam_tool_thread_pitch"), &mut f.thread_pitch);
+    let shown = figure_dims(kind);
+    // The tool's sizes beside its picture; the one under the pointer or with the keyboard lights
+    // up on the picture and its explanation shows under it.
+    {
+        let ToolForm { diameter, corner_radius, tip_angle, tip_diameter, thread_pitch, flute_length, stick_out, shank_diameter, .. } = f;
+        let mut by_dim: Vec<(ToolDim, &str, &mut String)> = vec![
+            (ToolDim::Diameter, tr!("ui.cam_tool_diameter"), diameter),
+            (ToolDim::CornerRadius, tr!("ui.cam_tool_corner_radius"), corner_radius),
+            (ToolDim::TipAngle, tr!("ui.cam_tool_tip_angle"), tip_angle),
+            (ToolDim::TipDiameter, tr!("ui.cam_tool_tip_diameter"), tip_diameter),
+            (ToolDim::ThreadPitch, tr!("ui.cam_tool_thread_pitch"), thread_pitch),
+            (ToolDim::FluteLength, tr!("ui.cam_tool_flute_length"), flute_length),
+            (ToolDim::StickOut, tr!("ui.cam_tool_stick_out"), stick_out),
+            (ToolDim::ShankDiameter, tr!("ui.cam_tool_shank_diameter"), shank_diameter),
+        ];
+        by_dim.retain(|(d, ..)| shown.contains(d));
+        let keys: Vec<ToolDim> = by_dim.iter().map(|(d, ..)| *d).collect();
+        let mut fields: Vec<(&str, &mut String)> = by_dim.into_iter().map(|(_, label, value)| (label, value)).collect();
+        let end = crate::manufacture_tool_figure::end_of(kind);
+        let mut hot = None;
+        ui_kit::figure_rows(ui, "cam tool", &mut fields, |painter, pic, slots| {
+            let slots: Vec<_> = keys.iter().zip(slots).map(|(d, s)| (*d, s.rect, s.hot)).collect();
+            hot = slots.iter().find(|s| s.2).map(|s| s.0);
+            crate::manufacture_tool_figure::paint(painter, pic, end, &slots);
+        });
+        ui_kit::status_line(ui, dim_help(hot), ui_kit::StatusTone::Dim);
     }
     ui_kit::text_row(ui, tr!("ui.cam_tool_flutes"), &mut f.flutes, "");
-    ui_kit::expr_row(ui, tr!("ui.cam_tool_flute_length"), &mut f.flute_length);
-    ui_kit::expr_row(ui, tr!("ui.cam_tool_stick_out"), &mut f.stick_out);
-    ui_kit::expr_row(ui, tr!("ui.cam_tool_shank_diameter"), &mut f.shank_diameter);
     let coolants: Vec<&str> = COOLANTS.iter().map(|c| coolant_label(*c)).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_tool_coolant", &mut f.coolant, &coolants);
     let centre = [tr!("ui.cam_tool_centre_cutting_unknown"), tr!("ui.cam_tool_centre_cutting_yes"), tr!("ui.cam_tool_centre_cutting_no")];
     ui_kit::choice_row(ui, tr!("ui.cam_tool_centre_cutting"), "cam_tool_centre_cutting", &mut f.centre_cutting, &centre);
     ui_kit::checkbox(ui, tr!("ui.cam_tool_manual_change"), &mut f.manual_tool_change);
     ui_kit::text(ui, tr!("ui.cam_tool_feeds_note"), ui_kit::Text::Note("cam_tool_feeds_note"));
-    ui_kit::text_row(ui, tr!("ui.cam_op_spindle"), &mut f.spindle_rpm, "");
-    ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut f.cutting_feed);
+    // The tool's size, as the boxes above hold it now, for the surface speed and chip load.
+    let doc = &app.session.doc;
+    let diameter = length_input::eval(doc, &f.diameter, ValueKind::Length).ok().filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0);
+    let flutes = f.flutes.trim().parse::<u32>().unwrap_or(0);
+    let per_rev = solidcraft_cam_library::linked::per_rev_kind(f.kind());
+    crate::manufacture_feeds::rows(ui, doc, &mut f.feeds, &mut f.feeds_seen, diameter, flutes, per_rev);
     ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut f.plunge_feed);
     let doc = &app.session.doc;
     crate::manufacture_window::form_buttons(ui, || f.command(doc, program), run, error)
