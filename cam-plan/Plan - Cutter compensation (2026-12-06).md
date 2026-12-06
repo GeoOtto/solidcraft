@@ -21,7 +21,7 @@ George asked whether SolidCraft can use tool wear (2026-12-06). Today the post r
 | Computer (default) | Tool centre at nominal size, no markers | no G41/G42 (as today) | resizes by reposting |
 | Wear | Tool centre at nominal size, markers | `G41`/`G42` (by side) with `D<n>` | D geometry 0, wear in D wear |
 | Inverse wear | same as Wear | opposite code to Wear | as Wear, sign reversed |
-| Control | the part profile itself, markers | as Wear | D holds the full tool size |
+| Control | the part profile plus radial stock (no tool-radius offset), markers | as Wear | D holds the full tool size |
 
 ## Post rules (stream B)
 - On `Compensation { Some(side) }`: the next move must be `Linear`, in the XY plane of the posted frame, no Z change. It is posted `G01 G41|G42 D<n> X Y`. Its length must be at least the tool radius for Control, and at least `PostOptions.comp_lead_min` (default 2.54 mm, 0.1 in) for Wear and Inverse wear.
@@ -31,11 +31,13 @@ George asked whether SolidCraft can use tool wear (2026-12-06). Today the post r
 - 3+2 under DWO: the posted frame's XY is machine-aligned and the tool axis is Z, so G41/G42 is allowed.
 - The refusal of everything but Computer stays until stream C emits markers. It is lifted per mode in the post PR.
 
-## Toolpaths (stream C)
-Contour and pocket finishing passes, when compensation is not Computer:
-- Put the comp-on marker before a straight lead-in at cutting depth, and the off marker before a straight lead-out.
-- Wear and Inverse wear keep today's centre path. Control emits the profile.
-- Roughing, adaptive, facing, drilling and engraving stay Computer: the forms don't offer the choice there.
+## Toolpaths (stream C), from the 2.5D thread and Ida, 2026-12-06
+- Today contour leads in on a quarter arc of `passes.lead_radius` at the middle of the loop's longest segment (radius 0 = no lead), and pocket's finishing ring has no leads.
+- With compensation not Computer, contour puts a straight **perpendicular** `Linear` lead at the middle of the longest straight segment. Its length is `max(tool radius, set minimum)` for Control and the set minimum for Wear and Inverse wear. The way out is the same. A marker goes before each lead, and lead arcs are off while comp is on.
+- A loop with no room for a lead runs **uncompensated with a finding** (George's rule: toolpaths default to a toolpath, never `Err`).
+- Wear and Inverse wear keep today's nominal centre path. **Control skips the tool-radius offset but still offsets by radial stock to leave**, so the path is the profile plus stock. The post writes only the D number; the radius lives in the control's offset table, set by the operator. Nothing posts a D value.
+- `generate` refuses compensation other than Computer as an unbuilt setting on adaptive, 3D, chamfer and every strategy that doesn't emit markers yet. Only contour takes it, and pocket's finishing ring once it has leads. The post's refusal stays as the second line of defence.
+- Built after thread milling.
 
 ## Simulation and checks (stream E): decision
 - Wear and Inverse wear paths are tool-centre paths at nominal size, so they simulate as today. The markers are ignored.
