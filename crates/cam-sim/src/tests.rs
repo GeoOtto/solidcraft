@@ -470,6 +470,35 @@ fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
 }
 
+/// The shop finishes with negative stock to leave. The flat bottom of the tool, at mid-depth beside
+/// the wall it finishes, must shrink with the side: a pass 4.5 from the wall with −0.5 to leave is
+/// exactly on size (no hit), and one 4.4 away is 0.1 in.
+#[test]
+fn negative_stock_to_leave_shrinks_the_flat_bottom_with_the_side() {
+    let leave = PartCheckOptions { radial_stock_to_leave: -0.5, ..PartCheckOptions::default() };
+    let r = check_part(&wall_pass(-4.5), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&wall_pass(-4.4), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.1 - leave.resolution..=0.1).contains(&depth), "{depth}");
+}
+
+/// Built to trip a grown tool with an open corner: with 0.5 to leave both ways, the flat bottom
+/// moves down 0.5 and out to 5.5, the side out to 5.5 from the tip up. A thin ledge at y 0.3..5,
+/// z 9.55..9.9 (the tip at z 10, its edge at y 0) sits only in the band that closes that corner, so
+/// only that band finds it: its point at y 0.5, z 9.725 is 0.2 past the ledge's face and 0.175
+/// inside its top and bottom.
+#[test]
+fn the_corner_of_a_grown_flat_end_mill_is_closed() {
+    let ledge = Prism::new(&Region2 { outer: rect(-20.0, 0.3, 80.0, 5.0), holes: vec![] }, 9.55, 9.9).unwrap();
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&ledge), None, &PartCheckOptions::default()).unwrap();
+    assert!(r.first_gouge().is_none(), "{:?}", r.events);
+    let leave = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, ..PartCheckOptions::default() };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&ledge), None, &leave).unwrap();
+    let depth = r.first_gouge().map(|e| e.depth).unwrap_or(0.0);
+    assert!((0.175 - leave.resolution..=0.175 + 1e-9).contains(&depth), "{depth} {:?}", r.events);
+}
+
 #[test]
 fn a_rapid_through_the_part_and_a_tool_in_a_fixture_collide() {
     // Rapid across the block at Z10.
