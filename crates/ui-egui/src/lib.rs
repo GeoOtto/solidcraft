@@ -157,6 +157,7 @@ mod i18n_ui_tests;
 pub mod icon_svg;
 pub mod icons;
 pub mod import_options;
+mod imported_curves_view;
 pub mod inference;
 pub mod input_sources;
 pub mod insert_handles;

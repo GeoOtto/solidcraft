@@ -4448,6 +4448,24 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
             sc.line(a.to_f32(), b.to_f32(), warning, 1.5, true);
         }
     }
+    // Curves the imported files give on their own (scribe lines), in the file's colour when it
+    // gives one; drawn among the model's own lines, so the part hides what is behind it.
+    let curves = crate::imported_curves_view::drawn(&app.session.doc);
+    if !curves.is_empty() {
+        let plain = sc.color(c4(tk.construction_geom));
+        for curve in curves.iter() {
+            let color = match curve.color {
+                Some(rgb) => {
+                    let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+                    sc.color([r, g, b, 255])
+                }
+                None => plain,
+            };
+            for pair in curve.points.windows(2) {
+                sc.line(pair[0], pair[1], color, 1.8, false);
+            }
+        }
+    }
     sc
 }
 
