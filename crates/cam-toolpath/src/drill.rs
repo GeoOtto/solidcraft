@@ -2,7 +2,7 @@
 //! each cycle (G81, G83, G84, ...).
 
 use cad_values::Vec2;
-use solidcraft_cam_model::{DrillCycle, Move, MoveKind, Tool};
+use solidcraft_cam_model::{DrillCycle, Finding, FindingKind, Move, MoveKind, Tool};
 use solidcraft_math::prelude::*;
 
 use crate::ToolpathError;
@@ -43,6 +43,35 @@ pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, too
     }
     Ok(point + break_through)
 }
+
+/// Findings for a cycle that goes `extra` mm past each hole's bottom (Vera, #166). The R plane
+/// and peck counts follow the new depth; these only name what the deeper cycle may reach:
+/// - `tip_through` on a blind hole (its bottom above `stock_bottom`): the point goes on into
+///   the part under the hole's floor. A finding at the hole's floor.
+/// - a cycle bottom below `stock_bottom` with no workholding modelled (`has_workholding`
+///   false): it drills through into what is under the part, and nothing under it is modelled.
+///   A finding at the cycle's bottom.
+///
+/// One finding per hole at most, the first that applies.
+pub fn through_findings(holes: &[Hole], extra: f64, tip_through: bool, stock_bottom: f64, has_workholding: bool) -> Vec<Finding> {
+    let mut found = Vec::new();
+    if extra <= 0.0 {
+        return found;
+    }
+    for h in holes {
+        let floor = h.top - h.depth;
+        let bottom = floor - extra;
+        if tip_through && floor > stock_bottom + THROUGH_TOL {
+            found.push(Finding { at: [h.at.x, h.at.y, floor], kind: FindingKind::Other });
+        } else if bottom < stock_bottom - THROUGH_TOL && !has_workholding {
+            found.push(Finding { at: [h.at.x, h.at.y, bottom], kind: FindingKind::Other });
+        }
+    }
+    found
+}
+
+/// How far a hole's floor may sit from the stock's bottom and still count as through (mm).
+pub const THROUGH_TOL: f64 = 1e-3;
 
 /// Clearance plane above the stock top when the operation names none (mm).
 pub const DEFAULT_CLEARANCE_ABOVE: f64 = 15.0;

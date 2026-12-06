@@ -156,6 +156,12 @@ impl<'a> Stop<'a> {
     }
 }
 
+/// Whether the setup models anything under or around the stock (design fixture bodies or
+/// library workholding).
+fn has_workholding(setup: &Setup) -> bool {
+    !setup.fixture_bodies.is_empty() || !setup.workholding.is_empty()
+}
+
 /// [`generate_until`] that never stops early.
 pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
     generate_until(kernel, setup, op, tool, geometry, Stop::NEVER)
@@ -196,6 +202,13 @@ pub fn generate_until<K: Regions>(
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let extra = drill::extra_depth(*cycle, *tip_through, *break_through, tool)?;
             let holes: Vec<drill::Hole> = geometry.holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            findings = drill::through_findings(
+                &geometry.holes,
+                extra,
+                *tip_through,
+                face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2],
+                has_workholding(setup),
+            );
             drill::drill(&holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
         Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
