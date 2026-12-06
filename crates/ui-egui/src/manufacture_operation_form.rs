@@ -23,11 +23,11 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
-use solidcraft_engine::doc::manufacture::model::{
-    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, OperationKind, Passes, Setup, Side, Stock, Strategy,
-    Probe, ProbeKind, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, WorkOffset,
-};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
+use solidcraft_engine::doc::manufacture::model::{
+    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, OperationKind, Passes, Probe, ProbeKind, Setup, Side, Stock,
+    Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, WorkOffset,
+};
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
 use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
@@ -1779,7 +1779,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
-            Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => tr!("ui.cam_op_probe_none_picked").to_string(),
+            Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => {
+                tr!("ui.cam_op_probe_none_picked").to_string()
+            }
             Geometry::Surfaces if form.geometry.is_empty() => tr!("ui.cam_op_all_faces").to_string(),
             Geometry::Surfaces => tr!("ui.cam_op_faces_picked", count = &count),
             _ => tr!("ui.cam_op_holes_picked", count = &count),
@@ -2027,7 +2029,9 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
         tr!("ui.cam_op_probe_pocket_y"),
         tr!("ui.cam_op_probe_rect_pocket"),
     ];
-    tip(ui, tr!("ui.cam_op_tip_probe_kind"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut form.probe_kind, &kinds));
+    tip(ui, tr!("ui.cam_op_tip_probe_kind"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut form.probe_kind, &kinds)
+    });
     if matches!(PROBE_KINDS.get(form.probe_kind), Some(ProbeKind::AngleX | ProbeKind::AngleY)) {
         ui_kit::status_line(ui, tr!("ui.cam_op_probe_angle_not_posted"), ui_kit::StatusTone::Warning);
     }
