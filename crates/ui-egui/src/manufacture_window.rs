@@ -49,6 +49,15 @@ pub struct ManufactureWindow {
     pub pick: Option<Pick>,
     pub form: Option<Form>,
     pub error: Option<String>,
+    /// Toolpaths drawn coloured by feed (off until ticked).
+    pub feed_colours: bool,
+}
+
+impl ManufactureWindow {
+    /// Whether the window is on the design `document`.
+    pub(crate) fn is_on(&self, document: &str) -> bool {
+        self.document == document
+    }
 }
 
 /// The unit Manufacture reads and shows lengths in: the shop's (Preferences, units for new
@@ -70,7 +79,7 @@ pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {
         return;
     }
-    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None });
+    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false });
 }
 
 /// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
@@ -352,7 +361,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         w.form = None;
         w.error = None;
     }
-    apply(app, &mut w, run);
+    apply(app, ctx, &mut w, run);
     app.manufacture = Some(w);
 }
 
@@ -393,7 +402,8 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
     }
     program_view(app, ui, &program, &mut w, &mut run, &mut import);
-    apply(app, &mut w, run);
+    let ctx = ui.ctx().clone();
+    apply(app, &ctx, &mut w, run);
     app.manufacture = Some(w);
     if import {
         import_tools(app);
@@ -401,9 +411,13 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
 }
 
 /// Run a form's or the tree's command; on success the form closes and what it made is picked.
-fn apply(app: &mut SolveApp, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
+fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
     let Some((id, params)) = run else { return };
-    match app.run(id, params) {
+    let result = app.run(id, params.clone());
+    if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
+        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+    }
+    match result {
         Ok(v) => {
             w.error = None;
             w.form = None;
@@ -449,6 +463,10 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "new"), RowAction::NewOperation(id.into())),
+        (
+            ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
+            RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
+        ),
         (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.setup.delete", json!({ "setup": id }))),
     ]
 }
@@ -456,7 +474,13 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
 /// An operation row's right-click menu; `ops` are its setup's operation ids in order.
 pub(crate) fn operation_menu(id: &str, suppressed: bool, ops: &[&str]) -> Vec<(ui_kit::Item, RowAction)> {
     let at = ops.iter().position(|o| *o == id).unwrap_or(0);
-    let mut menu = vec![(ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditOperation(id.into()))];
+    let mut menu = vec![
+        (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditOperation(id.into())),
+        (
+            ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
+            RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": id })),
+        ),
+    ];
     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
     menu.push((
         ui_kit::Item::action("cam:suppress", label, "hide"),
@@ -565,11 +589,35 @@ fn program_view(
             if let Some(a) = row_menu(&row, operation_menu(&oid, suppressed, &ops)) {
                 asked = Some(a);
             }
+            // A toolpath's findings show as a badge under its operation.
+            if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent * 2.0);
+                    if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
+                        w.pick = Some(Pick::Operation(oid.clone()));
+                    }
+                });
+            }
         }
     }
+    let picked_operation = match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        _ => None,
+    };
+    if let Some(op) = &picked_operation {
+        crate::manufacture_toolpath_view::findings_list(app, ui, op);
+    }
+    crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
+    ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
+        let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
+        if ui_kit::checkbox(ui, tr!("ui.cam.show_toolpaths"), &mut shown).changed() {
+            crate::manufacture_toolpath_view::set_shown(ui.ctx(), shown);
+        }
+        ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
+    });
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));

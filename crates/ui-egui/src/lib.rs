@@ -58,6 +58,7 @@ mod control_joint_pose;
 mod control_params;
 pub mod control_switch;
 pub mod crash_ui;
+mod crosshair_cursor;
 pub mod deferred;
 pub mod delete;
 pub mod design_properties;
@@ -188,6 +189,7 @@ mod manage_dialogs_tests;
 pub mod manufacture_operation_form;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
+mod manufacture_toolpath_view;
 pub mod manufacture_window;
 pub mod manufacture_workholding;
 mod material_card_review;
@@ -3650,6 +3652,10 @@ impl SolveApp {
         }
         if id == "document.inspect" {
             design_report::open(self);
+            return;
+        }
+        if id == "ui.key_tips" {
+            key_tips::toggle();
             return;
         }
         if matches!(id, "cam.program" | "cam.setup.create" | "cam.operation.create" | "cam.tools.import")

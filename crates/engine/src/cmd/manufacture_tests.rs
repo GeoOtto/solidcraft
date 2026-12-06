@@ -569,3 +569,20 @@ fn a_setup_turned_over_keeps_its_stock_in_place() {
     let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"z_axis": [1, 0, 0], "x_axis": [0, 1, 0]}})).unwrap_err();
     assert!(e.to_string().contains("on its side"), "{e}");
 }
+
+/// A dovetail blank's tenon is on its bottom: the setup can turn it about Z (the tenon keeps its
+/// direction in the design), never over or onto a side.
+#[test]
+fn a_dovetail_blank_turns_about_z_but_never_over() {
+    let mut s = session_with_part();
+    let tenon = json!({"width": 12.0, "height": 2.032, "angle": 0.7853981633974483, "along": "x"});
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 5.0, "tenon": tenon}}));
+    let id = program(&mut s)["setups"][0]["id"].clone();
+    for (z, x) in [([0, 0, -1], [1, 0, 0]), ([1, 0, 0], [0, 1, 0]), ([0, -1, 0], [1, 0, 0])] {
+        let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"z_axis": z, "x_axis": x}})).unwrap_err();
+        assert!(e.to_string().contains("tenon must stay at the bottom"), "{z:?}: {e}");
+    }
+    // A quarter turn about Z: design X is now WCS -Y, so the tenon runs along Y.
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, 1], "x_axis": [0, 1, 0]}}));
+    assert_eq!(program(&mut s)["setups"][0]["stock"]["tenon"]["along"], "y");
+}

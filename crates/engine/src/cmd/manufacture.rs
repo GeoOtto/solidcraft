@@ -308,6 +308,10 @@ fn stock_in(cmd: &str, from: &Wcs, to: &Wcs, stock: &Stock) -> Result<Stock> {
             if ![from.x_axis, old_y, from.z_axis].iter().all(|a| turned(*a)) {
                 return Err(bad(cmd, "the box stock can't turn to these axes: size the stock again"));
             }
+            // A tenon is on the blank's bottom: it can turn about Z, never over or onto a side.
+            if tenon.is_some() && dot(from.z_axis, to.z_axis) < 1.0 - 1e-9 {
+                return Err(bad(cmd, "a dovetail blank can't be turned over or onto its side: its tenon must stay at the bottom"));
+            }
             let (min, max) = box_in(from, to, (*min, *max));
             let tenon = (*tenon).map(|mut t| {
                 let was = if t.along == model::StockAxis::X { from.x_axis } else { old_y };

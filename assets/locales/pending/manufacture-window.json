@@ -1,5 +1,6 @@
 {
   "en": {
+    "cmd.ui.key_tips": "Key Tips",
     "ui.cam.as_set": "As set",
     "ui.cam.bad_offset": "The work offset must be G54 to G59, or G154 P1 to P99.",
     "ui.cam.bad_op_number": "The op number must be a whole number.",
@@ -77,6 +78,7 @@
     "ui.cam.suppress": "Suppress",
     "ui.cam.tool": "Tool",
     "ui.cam.tool_axis": "Tool axis (Z) points",
+    "ui.cam.toolpaths": "Toolpaths",
     "ui.cam.tools": "Tools",
     "ui.cam.top": "Top",
     "ui.cam.unsuppress": "Unsuppress",
@@ -89,6 +91,7 @@
     "ui.tab_manufacture": "Manufacture"
   },
   "de": {
+    "cmd.ui.key_tips": "Tastenhinweise",
     "ui.cam.as_set": "Wie eingestellt",
     "ui.cam.bad_offset": "Die Nullpunktverschiebung muss G54 bis G59 oder G154 P1 bis P99 sein.",
     "ui.cam.bad_op_number": "Die Operationsnummer muss eine ganze Zahl sein.",
@@ -166,6 +169,7 @@
     "ui.cam.suppress": "Unterdrücken",
     "ui.cam.tool": "Werkzeug",
     "ui.cam.tool_axis": "Werkzeugachse (Z) zeigt",
+    "ui.cam.toolpaths": "Werkzeugwege",
     "ui.cam.tools": "Werkzeuge",
     "ui.cam.top": "Oben",
     "ui.cam.unsuppress": "Nicht mehr unterdrücken",
@@ -178,6 +182,7 @@
     "ui.tab_manufacture": "Fertigung"
   },
   "ja": {
+    "cmd.ui.key_tips": "キーヒント",
     "ui.cam.as_set": "設定どおり",
     "ui.cam.bad_offset": "ワーク座標は G54〜G59、または G154 P1〜P99 にしてください。",
     "ui.cam.bad_op_number": "工程番号は整数で入力してください。",
@@ -255,6 +260,7 @@
     "ui.cam.suppress": "抑制",
     "ui.cam.tool": "工具",
     "ui.cam.tool_axis": "工具軸 (Z) の向き",
+    "ui.cam.toolpaths": "ツールパス",
     "ui.cam.tools": "工具",
     "ui.cam.top": "上面",
     "ui.cam.unsuppress": "抑制を解除",
@@ -267,6 +273,7 @@
     "ui.tab_manufacture": "製造"
   },
   "zh": {
+    "cmd.ui.key_tips": "按键提示",
     "ui.cam.as_set": "保持现状",
     "ui.cam.bad_offset": "工件坐标必须是 G54 至 G59，或 G154 P1 至 P99。",
     "ui.cam.bad_op_number": "工序号必须是整数。",
@@ -344,6 +351,7 @@
     "ui.cam.suppress": "抑制",
     "ui.cam.tool": "刀具",
     "ui.cam.tool_axis": "刀具轴 (Z) 指向",
+    "ui.cam.toolpaths": "刀具路径",
     "ui.cam.tools": "刀具",
     "ui.cam.top": "顶部",
     "ui.cam.unsuppress": "取消抑制",
@@ -356,6 +364,7 @@
     "ui.tab_manufacture": "制造"
   },
   "ko": {
+    "cmd.ui.key_tips": "키 팁",
     "ui.cam.as_set": "설정된 대로",
     "ui.cam.bad_offset": "공작물 좌표는 G54~G59 또는 G154 P1~P99여야 합니다.",
     "ui.cam.bad_op_number": "공정 번호는 정수여야 합니다.",
@@ -433,6 +442,7 @@
     "ui.cam.suppress": "억제",
     "ui.cam.tool": "공구",
     "ui.cam.tool_axis": "공구 축 (Z) 방향",
+    "ui.cam.toolpaths": "공구 경로",
     "ui.cam.tools": "공구",
     "ui.cam.top": "위",
     "ui.cam.unsuppress": "억제 해제",
@@ -445,6 +455,7 @@
     "ui.tab_manufacture": "제조"
   },
   "vi": {
+    "cmd.ui.key_tips": "Gợi ý phím",
     "ui.cam.as_set": "Như đã đặt",
     "ui.cam.bad_offset": "Gốc phôi phải là G54 đến G59, hoặc G154 P1 đến P99.",
     "ui.cam.bad_op_number": "Số nguyên công phải là số nguyên.",
@@ -522,6 +533,7 @@
     "ui.cam.suppress": "Tạm tắt",
     "ui.cam.tool": "Dao",
     "ui.cam.tool_axis": "Trục dao (Z) hướng",
+    "ui.cam.toolpaths": "Đường chạy dao",
     "ui.cam.tools": "Dao",
     "ui.cam.top": "Trên",
     "ui.cam.unsuppress": "Bật lại",
@@ -534,6 +546,7 @@
     "ui.tab_manufacture": "Gia công"
   },
   "ar": {
+    "cmd.ui.key_tips": "تلميحات المفاتيح",
     "ui.cam.as_set": "كما هو",
     "ui.cam.bad_offset": "يجب أن تكون إزاحة العمل من G54 إلى G59، أو من G154 P1 إلى P99.",
     "ui.cam.bad_op_number": "يجب أن يكون رقم العملية عددًا صحيحًا.",
@@ -611,6 +624,7 @@
     "ui.cam.suppress": "إيقاف",
     "ui.cam.tool": "الأداة",
     "ui.cam.tool_axis": "محور الأداة (Z) يتجه",
+    "ui.cam.toolpaths": "مسارات الأداة",
     "ui.cam.tools": "الأدوات",
     "ui.cam.top": "الأعلى",
     "ui.cam.unsuppress": "إلغاء الإيقاف",
@@ -623,6 +637,7 @@
     "ui.tab_manufacture": "التصنيع"
   },
   "he": {
+    "cmd.ui.key_tips": "רמזי מקשים",
     "ui.cam.as_set": "כפי שהוגדר",
     "ui.cam.bad_offset": "היסט העבודה חייב להיות G54 עד G59, או G154 P1 עד P99.",
     "ui.cam.bad_op_number": "מספר הפעולה חייב להיות מספר שלם.",
@@ -700,6 +715,7 @@
     "ui.cam.suppress": "השבתה",
     "ui.cam.tool": "כלי",
     "ui.cam.tool_axis": "ציר הכלי (Z) מצביע",
+    "ui.cam.toolpaths": "מסלולי כלי",
     "ui.cam.tools": "כלים",
     "ui.cam.top": "למעלה",
     "ui.cam.unsuppress": "ביטול השבתה",

@@ -1,0 +1,12 @@
+[package]
+name = "solidcraft-cam-smooth"
+description = "SolidCraft CAM: toolpath smoothing - runs of short feed lines fitted with fewer lines and arcs, each fitted move proved clear by the strategy that made the path"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-cam-model = { workspace = true }

@@ -1520,3 +1520,63 @@ fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
     assert!(slow.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.feed < feeds().cutting - 1e-9));
     assert!(slow.moves.len() != even.moves.len());
 }
+
+#[test]
+fn adaptive_clear_level_is_one_level_of_adaptive_from_a_floor_or_a_tool_centre_region() {
+    // For 3D adaptive roughing: one slice at z, coming down from `from`. From the floor it is
+    // adaptive_with's single level; from the tool-centre region (the floor offset by r, as is)
+    // the same cut; a material that is a superset only slows, never moves, the path.
+    let floor = vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])];
+    let (r, ae) = (5.0, 1.0);
+    let cutter = Cutter { radius: r };
+    let mut p = passes(0.0, -3.0, 3.0, ae);
+    p.ramp_angle = Some(3f64.to_radians());
+    let entry = adaptive::Entry {
+        from: 0.0,
+        ramp_angle: p.ramp_angle,
+        helix_diameter: None,
+        retract_height: p.retract_height,
+        clearance_height: p.clearance_height,
+        radial_stock: 0.0,
+    };
+    let style = adaptive::FrontStyle::Sharp;
+    let (whole, whole_found) = adaptive::adaptive_with(&K, &floor, cutter, &p, ae, &feeds(), style, Stop::NEVER).unwrap();
+    let (from_floor, floor_found) =
+        adaptive::clear_level(&K, adaptive::Area::Floor(&floor), None, cutter, -3.0, ae, &feeds(), &entry, style, Stop::NEVER).unwrap();
+    assert_eq!(whole, from_floor);
+    assert_eq!(whole_found, floor_found);
+    let centres = offset_regions(&K, &floor, -r).unwrap();
+    // Measured against the same material it is the same cut; without one, the material is the
+    // tool-centre region grown by r (here the floor with its corners rounded), so only the
+    // slowed spans in the corners differ, never the plan.
+    let (from_centres, _) =
+        adaptive::clear_level(&K, adaptive::Area::ToolCentre(&centres), Some(&floor), cutter, -3.0, ae, &feeds(), &entry, style, Stop::NEVER)
+            .unwrap();
+    let xyz = |ms: &[Move]| ms.iter().map(|m| m.to).collect::<Vec<_>>();
+    assert_eq!(xyz(&from_centres).len(), xyz(&whole).len());
+    for (a, b) in xyz(&from_centres).iter().zip(xyz(&whole).iter()) {
+        assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-6), "{a:?} vs {b:?}");
+    }
+    let (rounded, _) =
+        adaptive::clear_level(&K, adaptive::Area::ToolCentre(&centres), None, cutter, -3.0, ae, &feeds(), &entry, style, Stop::NEVER).unwrap();
+    let slowed = |ms: &[Move]| ms.iter().filter(|m| m.feed > 0.0 && m.feed < feeds().cutting - 1e-9).count();
+    assert!(!rounded.is_empty() && slowed(&rounded) <= slowed(&whole));
+    // Material only on the left half: the same path, never faster, the right half never slowed.
+    let left = vec![region(rect(-1.0, -1.0, 20.0, 31.0), vec![])];
+    let (on_left, _) =
+        adaptive::clear_level(&K, adaptive::Area::Floor(&floor), Some(&left), cutter, -3.0, ae, &feeds(), &entry, style, Stop::NEVER).unwrap();
+    // The same path: slowed spans only split moves, so every point of the cut on the left-only
+    // material is a point of the whole cut, in order.
+    let mut rest = xyz(&whole).into_iter();
+    for q in xyz(&on_left) {
+        assert!(rest.any(|w| (0..3).all(|i| (q[i] - w[i]).abs() < 1e-9)), "{q:?} is not on the whole cut");
+    }
+    assert!(slowed(&on_left) <= slowed(&whole) && slowed(&whole) > 0);
+    // A level above where it comes down from is refused.
+    let mut high = entry;
+    high.from = -4.0;
+    assert!(matches!(
+        adaptive::clear_level(&K, adaptive::Area::Floor(&floor), None, cutter, -3.0, ae, &feeds(), &high, style, Stop::NEVER),
+        Err(ToolpathError::Parameter { .. })
+    ));
+}
