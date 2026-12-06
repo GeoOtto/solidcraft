@@ -643,6 +643,10 @@ impl<'a> Mazak<'a> {
         let to = Vec3::from(m.to);
         match &m.kind {
             MoveKind::Section { name, .. } => self.w.comment(name),
+            // Refused by `validate` before any line is written: the Mazak post does not write probing.
+            MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+                return Err(err("this post does not write probing yet".into()));
+            }
             MoveKind::TextEngrave { content, strokes, .. } => {
                 self.cancel_cycle();
                 if let EngraveContent::SerialNumber { .. } = content {

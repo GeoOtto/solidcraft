@@ -250,6 +250,7 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
         FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
         FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
+        FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }

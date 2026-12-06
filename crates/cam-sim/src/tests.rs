@@ -227,6 +227,36 @@ fn engraved_text_runs_as_its_strokes() {
 }
 
 #[test]
+fn a_probe_cycle_runs_as_its_whole_expanded_path() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // A 6 mm stylus, Q 10.16, R 5.08; protected move to X-8.08 (r + R off a face at X0), then a
+    // single-surface X touch: to X7.16 (r short of the face plus Q) and back (cam-model's
+    // probe tests derive these).
+    let probe = |cycle: ProbeCycle, to: [f64; 3]| mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 }, to, 1016.0);
+    let p = path(vec![
+        rapid([-8.08, 0.0, 20.0]),
+        mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0], 1016.0),
+        probe(ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, [-8.08, 0.0, -4.0]),
+        mv(MoveKind::ProbeMove, [-8.08, 0.0, 20.0], 1016.0),
+    ]);
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    // The touch is split 0.1 short of where the ball meets the face (tip at X−3; cam-model
+    // `TOUCH_TOL`), the same path.
+    assert_eq!(ends.len(), 5);
+    let want = [[-8.08, 0.0, -4.0], [-3.1, 0.0, -4.0], [7.16, 0.0, -4.0], [-8.08, 0.0, -4.0], [-8.08, 0.0, 20.0]];
+    assert!(ends.iter().zip(want).all(|(a, b)| (0..3).all(|i| near(a[i], b[i], 1e-9))), "{ends:?}");
+    assert!(s.iter().all(|s| !s.rapid && s.feed == 1016.0));
+    // 24 down, 15.24 out and back, 24 up = 78.48 mm at 1016 mm/min.
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.feed_length, 78.48, 1e-9) && near(t.feed_s, 78.48 / 1016.0 * 60.0, 1e-9), "{t:?}");
+    // A cycle that cannot be expanded (a bore too small for the stylus) is refused, not skipped.
+    let bad = path(vec![rapid([0.0, 0.0, -4.0]), probe(ProbeCycle::Bore { diameter: 6.0 }, [0.0, 0.0, -4.0])]);
+    assert!(motion::spans(&bad, None, 0.01).is_err());
+    assert!(cycle_time(&bad, 6000.0, None).is_err());
+}
+
+#[test]
 fn bad_moves_are_refused() {
     let nan = path(vec![rapid([0.0; 3]), line([f64::NAN, 0.0, 0.0])]);
     assert!(motion::spans(&nan, None, 0.01).is_err());
@@ -1546,4 +1576,132 @@ fn a_move_that_cannot_be_sampled_ends_the_simulation_with_the_moves_before_it_cu
     // Under the first move the floor is at 15; where only the second would have gone, untouched.
     assert_eq!(s.column(9, 40), &[(0.0, 15.0)]);
     assert_eq!(s.column(100, 40), &[(0.0, 20.0)]);
+}
+
+// ---- Probing ----
+
+/// A 6 mm stylus 30 long on a 20 mm probe body.
+fn probe_tool() -> Tool {
+    tool(ToolKind::Probe, 6.0, 0.0, 30.0, 50.0, 20.0)
+}
+
+/// A web cycle across `axis` of a feature `width` wide centred at (cx, cy), from 30 above the
+/// floor down to Z15.
+fn web(axis: solidcraft_cam_model::ProbeAxis, width: f64, c: [f64; 2]) -> Toolpath {
+    use solidcraft_cam_model::ProbeCycle;
+    let start = [c[0], c[1], 30.0];
+    path(vec![
+        rapid(start),
+        mv(
+            MoveKind::Probe { cycle: ProbeCycle::Web { axis, width, z: 15.0 }, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 },
+            start,
+            1016.0,
+        ),
+    ])
+}
+
+#[test]
+fn a_probe_cuts_nothing_and_touches_only_on_its_touch_moves() {
+    use solidcraft_cam_model::ProbeAxis;
+    // Stock 50 x 40 x 20 at the origin; a web in X of its true width, 50, centred at X25: the
+    // drops are at X25 ∓ (25 + 5.08 + 3) = −8.08 and 58.08, the ball reaching 5.08 short of each
+    // side; each touch runs 10.16 past the wall. The touches are in material on purpose.
+    let mut s = DexelStock::boxed([0.0; 3], [50.0, 40.0, 20.0], 0.25).unwrap();
+    let before = s.volume();
+    let r = simulate(&web(ProbeAxis::X, 50.0, [25.0, 20.0]), &probe_tool(), &mut s, &SimOptions::default()).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(near(r.removed_volume, 0.0, 0.0) && near(s.volume(), before, 0.0));
+    // The web given 30 wide: the drop at X25 − (15 + 8.08) = 1.92 lands on the stock, the stylus
+    // in it from Z15 to the top at 20. A collision, never a cut. Its depth is the deepest single
+    // piece's overlap: the ball's 3 (15 to 18), the stem above it being a piece of its own.
+    let r = simulate(&web(ProbeAxis::X, 30.0, [25.0, 20.0]), &probe_tool(), &mut s, &SimOptions::default()).unwrap();
+    let e = r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Flutes })).unwrap();
+    assert_eq!(e.move_index, 1);
+    assert!(near(e.depth, 3.0, 0.01), "{}", e.depth);
+    assert!(near(s.volume(), before, 0.0));
+    // A protected move down into the stock is a collision, where a feed of a cutter would cut.
+    let down = path(vec![rapid([1.0, 20.0, 30.0]), mv(MoveKind::ProbeMove, [1.0, 20.0, 10.0], 1016.0)]);
+    let r = simulate(&down, &probe_tool(), &mut s, &SimOptions::default()).unwrap();
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Flutes })).is_some(), "{:?}", r.events);
+    assert!(near(s.volume(), before, 0.0));
+    // Under the conservative stock model (an erosion) too.
+    let r = crate::sim::simulate_eroded(&down, &probe_tool(), &mut s, &SimOptions::default(), 0.2).unwrap();
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Flutes })).is_some());
+    assert!(near(s.volume(), before, 0.0));
+    // Any other tool is refused as a probe.
+    assert!(Cutter::probe(&flat(6.0)).is_err());
+}
+
+#[test]
+fn a_block_in_a_vise_probed_across_the_jaws_hits_a_jaw_and_along_them_is_clear() {
+    use solidcraft_cam_model::ProbeAxis;
+    // The part 50 x 30 x 20; jaws on its X ends, 10 thick and 18 high. Across the jaws (a web in
+    // X) the drop at X −8.08 puts the ball (X −11.08 .. −5.08) inside the left jaw. Along the
+    // jaws (a web in Y, 30 wide at Y15) the drops at Y −8.08 and 38.08 are clear of the part and
+    // the jaws, and the touches go into the part as they are meant to.
+    let jaws = Union(vec![
+        Box::new(Prism::new(&Region2 { outer: rect(-10.0, -10.0, 0.0, 40.0), holes: vec![] }, 0.0, 18.0).unwrap()),
+        Box::new(Prism::new(&Region2 { outer: rect(50.0, -10.0, 60.0, 40.0), holes: vec![] }, 0.0, 18.0).unwrap()),
+    ]);
+    let opts = PartCheckOptions::default();
+    let across = check_part(&web(ProbeAxis::X, 50.0, [25.0, 15.0]), &probe_tool(), Some(&part_block()), Some(&jaws), &opts).unwrap();
+    let e = across.events.iter().find(|e| matches!(e.kind, EventKind::FixtureCollision { part: ToolPart::Flutes })).unwrap();
+    assert_eq!(e.move_index, 1);
+    assert!(!across.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { .. } | EventKind::Gouge)), "{:?}", across.events);
+    let along = check_part(&web(ProbeAxis::Y, 30.0, [25.0, 15.0]), &probe_tool(), Some(&part_block()), Some(&jaws), &opts).unwrap();
+    assert!(along.events.is_empty(), "{:?}", along.events);
+    // The web given 10 wide: the drop at Y15 − (5 + 8.08) = 1.92 lands on the part itself, a
+    // collision, not a gouge.
+    let narrow = check_part(&web(ProbeAxis::Y, 10.0, [25.0, 15.0]), &probe_tool(), Some(&part_block()), None, &opts).unwrap();
+    assert!(narrow.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Flutes })), "{:?}", narrow.events);
+    assert!(narrow.first_gouge().is_none());
+}
+
+#[test]
+fn a_part_met_before_the_expected_contact_trips_the_probe_early() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let opts = PartCheckOptions::default();
+    // The web in X across the 50-wide block, as along the jaws above but with no jaws: clear.
+    let web_x = web(ProbeAxis::X, 50.0, [25.0, 15.0]);
+    let r = check_part(&web_x, &probe_tool(), Some(&part_block()), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // A ledge 5 wide and 17 high on the block's X0 side. The drop at X−8.08 keeps the ball
+    // (X −11.08 .. −5.08) clear of it, but going in at Z15 the ball meets the ledge's face at X−5
+    // with the tip at X−8, before the wall at X0 it is meant to find (tip at X−3): the probe would
+    // trip there and measure the ledge.
+    let ledge = Prism::new(&Region2 { outer: rect(-5.0, 0.0, 0.0, 30.0), holes: vec![] }, 0.0, 17.0).unwrap();
+    let stepped = Union(vec![Box::new(part_block()), Box::new(ledge)]);
+    let r = check_part(&web_x, &probe_tool(), Some(&stepped), None, &opts).unwrap();
+    let e = r.events.iter().find(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Flutes })).unwrap();
+    assert_eq!(e.move_index, 1);
+    assert!(!r.events.iter().any(|e| e.kind == EventKind::Gouge));
+    // A bore 30 across, 20 deep, probed with the tip at Z9 (the ball Z9..15): clear. With a lip
+    // 24 across from Z8 to 12 at the probe height, the ball meets it with the tip 9 out from the
+    // centre, before the bore's wall (tip at 12): it trips early.
+    let bore = |lip: bool| -> Box<dyn Obstacle> {
+        let plate =
+            Prism::new(&Region2 { outer: rect(-40.0, -40.0, 40.0, 40.0), holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), 15.0)] }, 0.0, 20.0).unwrap();
+        if !lip {
+            return Box::new(plate);
+        }
+        let ring = Prism::new(
+            &Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 15.0), holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), 12.0)] },
+            8.0,
+            12.0,
+        )
+        .unwrap();
+        Box::new(Union(vec![Box::new(plate), Box::new(ring)]))
+    };
+    let at = [0.0, 0.0, 9.0];
+    let p = path(vec![
+        rapid([0.0, 0.0, 40.0]),
+        mv(MoveKind::ProbeMove, at, 1016.0),
+        mv(MoveKind::Probe { cycle: ProbeCycle::Bore { diameter: 30.0 }, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 }, at, 1016.0),
+        mv(MoveKind::ProbeMove, [0.0, 0.0, 40.0], 1016.0),
+    ]);
+    let r = check_part(&p, &probe_tool(), Some(bore(false).as_ref()), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&p, &probe_tool(), Some(bore(true).as_ref()), None, &opts).unwrap();
+    let e = r.events.iter().find(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Flutes })).unwrap();
+    assert_eq!(e.move_index, 2);
 }

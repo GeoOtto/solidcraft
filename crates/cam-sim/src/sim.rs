@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::{Tool, Toolpath};
+use solidcraft_cam_model::{Tool, ToolKind, Toolpath};
 use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::SimError;
@@ -164,10 +164,18 @@ pub(crate) fn simulate_eroded(
     options: &SimOptions,
     erode: f64,
 ) -> Result<SimReport, SimError> {
-    let cutter = Cutter::from_tool(tool)?;
-    let shrunk = if erode > 0.0 { Cutter::eroded_flutes(tool, erode)? } else { Some(cutter.clone()) };
+    // A probe cuts nothing: its stylus in material is a collision, except on a touch (`Span::touch`).
+    let probing = tool.kind == ToolKind::Probe;
+    let cutter = if probing { Cutter::probe(tool)? } else { Cutter::from_tool(tool)? };
+    let shrunk = if probing {
+        None
+    } else if erode > 0.0 {
+        Cutter::eroded_flutes(tool, erode)?
+    } else {
+        Some(cutter.clone())
+    };
     // The check under Conservative stock: flutes and shank shrunk by the erosion, holder full.
-    let check = if erode > 0.0 { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
+    let check = if erode > 0.0 && !probing { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
     let step = crate::positive("collision_step", options.collision_step)?;
     let spans = spans(toolpath, options.start, options.chord_tol)?;
     let reach = cutter.length();
@@ -219,7 +227,8 @@ pub(crate) fn simulate_eroded(
                 }
                 let pose = span.at(i as f64 / n as f64);
                 for (p, part) in PARTS.into_iter().enumerate() {
-                    if !span.rapid && part == ToolPart::Flutes {
+                    // Feed moves cut with the flutes; a probe's stylus only on a touch.
+                    if part == ToolPart::Flutes && !span.rapid && (!probing || span.touch) {
                         continue;
                     }
                     let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
@@ -687,7 +696,8 @@ pub fn check_part(
     fixtures: Option<&dyn Obstacle>,
     options: &PartCheckOptions,
 ) -> Result<PartReport, SimError> {
-    let cutter = Cutter::from_tool(tool)?;
+    let probing = tool.kind == ToolKind::Probe;
+    let cutter = if probing { Cutter::probe(tool)? } else { Cutter::from_tool(tool)? };
     let tol = crate::positive("tolerance", options.tolerance)?;
     let resolution = crate::positive("resolution", options.resolution)?;
     let step = crate::positive("pose_step", options.pose_step)?;
@@ -711,8 +721,11 @@ pub fn check_part(
             let frame = Frame::new(pose.tip, pose.axis);
             for (part_kind, surf) in &by_part {
                 let Some(bounds) = cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
-                if let Some(obstacle) = part {
-                    let grow = !span.rapid && *part_kind == ToolPart::Flutes;
+                // A probe's touch meets the part on purpose: its stylus there is not checked
+                // against the part (fixtures still are: a touch that finds a jaw measures it).
+                let touching = probing && span.touch && *part_kind == ToolPart::Flutes;
+                if let Some(obstacle) = part.filter(|_| !touching) {
+                    let grow = !span.rapid && !probing && *part_kind == ToolPart::Flutes;
                     let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                     let near = overlaps(bounds, obstacle.bounds(), limit + grown);
                     let d = if near { least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut cells)? } else { limit };

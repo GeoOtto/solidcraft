@@ -34,6 +34,9 @@ pub struct Span {
     pub rapid: bool,
     /// mm/min for a feed span; 0 for a rapid.
     pub feed: f64,
+    /// A probe's touch: the stylus going toward the surface it measures (to its full overtravel
+    /// past it) or coming back off it, where the ball meeting material is the point of the move.
+    pub touch: bool,
 }
 
 impl Span {
@@ -141,6 +144,28 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
         if matches!(m.kind, MoveKind::Section { .. }) {
             continue;
         }
+        // A probe cycle runs as its expanded path (cam-model `Move::probe_path`): every move the
+        // stylus can make, each touch to its full overtravel, never only the nominal touch.
+        if let MoveKind::Probe { cycle, overtravel, clearance, stylus_radius } = &m.kind {
+            let path = cycle.expanded_touches(m.to, *stylus_radius, *overtravel, *clearance, m.feed).map_err(|why| SimError::Move { index, why })?;
+            let to = point(index, m.to)?;
+            let axis = unit(index, m.axis)?;
+            let feed = |f: f64| if f.is_finite() && f > 0.0 { f } else { 0.0 };
+            if let Some((from, axis_from)) = at {
+                push(&mut out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid: false, feed: feed(m.feed), touch: false })?;
+            }
+            let mut prev = to;
+            for (s, touch) in &path {
+                let p = point(index, s.to)?;
+                push(
+                    &mut out,
+                    Span { move_index: index, from: prev, to: p, axis_from: axis, axis_to: axis, rapid: false, feed: feed(s.feed), touch: *touch },
+                )?;
+                prev = p;
+            }
+            at = Some((prev, axis));
+            continue;
+        }
         // Engraved text runs as its strokes (cam-model: rapids and lines only, in this move's
         // frame); a control's own engraving cycle draws its own font, close to these.
         if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
@@ -154,7 +179,7 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
                 let axis = unit(index, s.axis)?;
                 if let Some((from, axis_from)) = at {
                     let feed = if !rapid && s.feed.is_finite() && s.feed > 0.0 { s.feed } else { 0.0 };
-                    push(&mut out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid, feed })?;
+                    push(&mut out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid, feed, touch: false })?;
                 }
                 at = Some((to, axis));
             }
@@ -175,11 +200,13 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
             axis_to,
             rapid,
             feed: if rapid { 0.0 } else { feed },
+            touch: false,
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
             MoveKind::Rapid => push(&mut out, span(from, to, axis_from, axis, true))?,
-            MoveKind::Linear => push(&mut out, span(from, to, axis_from, axis, false))?,
+            // A protected probe move is a feed move the control stops on a touch.
+            MoveKind::Linear | MoveKind::ProbeMove => push(&mut out, span(from, to, axis_from, axis, false))?,
             MoveKind::Arc { center, normal, ccw } => {
                 let c = point(index, *center)?;
                 let n = unit(index, *normal)?;
