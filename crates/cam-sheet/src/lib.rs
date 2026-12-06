@@ -25,7 +25,7 @@ use solidcraft_cam_model::{
     WorkOffset,
 };
 
-pub use job::{JobContext, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.

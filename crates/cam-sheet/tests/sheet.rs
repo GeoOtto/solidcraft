@@ -339,6 +339,7 @@ fn machine() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        proshop_resources: Vec::new(),
     }
 }
 
@@ -368,6 +369,7 @@ fn a_setup_sheet_from_a_document() {
         revision: Some("B".into()),
         op_number: None,
         sheet_folder: None,
+        machines: Vec::new(),
     };
     let program =
         Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()) };
@@ -733,6 +735,17 @@ fn job_options_are_taken_from_the_command_line() {
 
     assert_eq!(solidcraft_cam_sheet::op_folder("/jobs/ACME-1234/G-Code", 50), std::path::Path::new("/jobs/ACME-1234/G-Code/OP50"));
 
+    let (planned, rest) = take_job_args(args(&["--machine", "OP50=VF-2SS", "--machine=60=UMC-750", "--machine", "VM-3", "--op", "60", "part.step"]))
+        .unwrap_or_default();
+    assert_eq!(rest, ["part.step"]);
+    assert_eq!(planned.planned_machine(Some(50)), Some("VF-2SS"));
+    assert_eq!(planned.planned_machine(Some(60)), Some("UMC-750"));
+    assert_eq!(planned.planned_machine(Some(70)), Some("VM-3"), "the machine for every op");
+    assert_eq!(planned.planned_machine(None), Some("VM-3"));
+    assert_eq!(planned.title().as_deref(), Some("OP60 · UMC-750"));
+    let (only_one, _) = take_job_args(args(&["--machine", "OP50=VF-2SS"])).unwrap_or_default();
+    assert_eq!((only_one.planned_machine(Some(60)), only_one.planned_machine(None)), (None, None));
+
     let (none, rest) = take_job_args(args(&["design.sc"])).unwrap_or_default();
     assert!(none.is_empty() && none.title().is_none());
     assert_eq!(rest, ["design.sc"]);
@@ -748,6 +761,10 @@ fn bad_job_options_are_refused() {
         &["--op", "fifty"],
         &["--op", "-5"],
         &["--sheet-folder", "x\u{7}y"],
+        &["--machine", "OP50=VF-2SS", "--machine", "50=VM-3"],
+        &["--machine", "VF-2SS", "--machine", "VM-3"],
+        &["--machine", "fifty=VF-2SS"],
+        &["--machine", "OP50="],
         &["--rev", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
     ] {
         assert!(take_job_args(args(bad)).is_err(), "{bad:?}");

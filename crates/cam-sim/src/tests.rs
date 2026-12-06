@@ -532,6 +532,7 @@ fn three_axis_machine() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        proshop_resources: Vec::new(),
     }
 }
 

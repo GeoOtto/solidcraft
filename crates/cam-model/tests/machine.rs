@@ -45,6 +45,7 @@ fn machine(models: Vec<MachineBody>) -> Machine {
         rapid: RapidMode::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        proshop_resources: vec![],
     }
 }
 
