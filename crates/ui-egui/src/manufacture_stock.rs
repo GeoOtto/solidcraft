@@ -107,6 +107,11 @@ fn index_of(t: StockType) -> usize {
     STOCK_TYPES.iter().position(|(x, _)| *x == t).unwrap_or(0)
 }
 
+/// The shop's dovetail tenon: always 0.080" high with 45 degree flanks; only its width changes
+/// from job to job (George, 2026-12-06).
+const TENON_HEIGHT_MM: f64 = 0.080 * 25.4;
+const TENON_ANGLE_DEG: f64 = 45.0;
+
 /// Fields for a new setup: a box around the part, nothing added.
 pub fn new_fields(doc: &Document, bodies: Vec<String>, setups: Vec<(String, String)>) -> StockFields {
     let zero = length_input::shown(doc, 0.0);
@@ -115,7 +120,8 @@ pub fn new_fields(doc: &Document, bodies: Vec<String>, setups: Vec<(String, Stri
         top: zero.clone(),
         bottom: zero.clone(),
         fixed_top: zero,
-        tenon_angle: "0 deg".into(),
+        tenon_height: length_input::shown(doc, TENON_HEIGHT_MM),
+        tenon_angle: format!("{} deg", trim_number(TENON_ANGLE_DEG)),
         bodies,
         setups,
         ..StockFields::default()
