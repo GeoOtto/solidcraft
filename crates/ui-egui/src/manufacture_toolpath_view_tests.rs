@@ -131,10 +131,43 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
     assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
+    use solidcraft_engine::doc::manufacture::model::EntryKind;
+    let entry = |entry| finding_text(&FindingKind::NotCentreCutting { entry });
+    assert_eq!(entry(EntryKind::Plunge), tr!("ui.cam.finding.not_centre_cutting_plunge").to_string());
+    assert_eq!(entry(EntryKind::Ramp), tr!("ui.cam.finding.not_centre_cutting_ramp").to_string());
+    assert_eq!(entry(EntryKind::Helix), tr!("ui.cam.finding.not_centre_cutting_helix").to_string());
+    assert_eq!(finding_text(&FindingKind::EntryAssumesCleared), tr!("ui.cam.finding.entry_assumes_cleared").to_string());
     assert_eq!(
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
         tr!("ui.cam.finding.edit_left_uncut", length = "12.50").to_string()
     );
+    assert_eq!(finding_text(&FindingKind::HolderLimited { lift: 3.5 }), tr!("ui.cam.finding.holder_limited", lift = "3.50").to_string());
+    assert_eq!(
+        finding_text(&FindingKind::RestSkipped { operation: "Rough".into(), why: "no face".into() }),
+        tr!("ui.cam.finding.rest_skipped", operation = "Rough").to_string()
+    );
+}
+
+#[test]
+fn a_clicked_finding_is_framed_in_the_view_and_ringed_larger() {
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    let f = ShownFinding { at: solidcraft_kernel::api::Vec3::new(100.0, 50.0, 20.0), kind: FindingKind::Unreached };
+    assert_eq!(focused(&h.ctx), None);
+    // At once, not animated, so the camera can be read right after.
+    h.app.preferences.look_at_anim = false;
+    let before = h.app.cam;
+    let ctx = h.ctx.clone();
+    show_finding(&mut h.app, &ctx, &op, 0, &f);
+    assert_eq!(focused(&h.ctx), Some((op, 0)));
+    // The view is aimed at the spot (the fit settles on the box round it, so within its size).
+    let to = h.app.cam;
+    let dist2 = |p: solidcraft_kernel::api::Vec3| {
+        let d = p - f.at;
+        d.x * d.x + d.y * d.y + d.z * d.z
+    };
+    assert!(dist2(to.target) < dist2(before.target), "{:?} vs {:?}", to.target, before.target);
+    assert!(dist2(to.target) < 12.0 * 12.0, "{:?} vs {:?}", to.target, f.at);
 }
 
 #[test]

@@ -1,6 +1,7 @@
-//! How the 3D strategies' settings are written and read.
+//! How the 3D strategies' settings are written and read, and how operations saved before a
+//! field existed read.
 
-use solidcraft_cam_model::{Boundary3d, CutDirection, Strategy};
+use solidcraft_cam_model::{Boundary3d, CutDirection, Strategy, ThreadDirection, ThreadHand};
 
 const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
     "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
@@ -55,4 +56,70 @@ fn surface_groups_read_with_their_role_and_default_to_none() {
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     let plain: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pencil3d","faces":[],{PASSES}}}"#)).unwrap();
     assert!(matches!(plain, Strategy::Pencil3d { ref surfaces, .. } if surfaces.is_empty()));
+}
+
+#[test]
+fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
+    let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
+    let s: Strategy = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        s,
+        Strategy::ThreadMill {
+            holes: vec!["h1".into()],
+            internal: true,
+            pitch: 1.5,
+            thread: None,
+            hand: ThreadHand::Right,
+            starts: 1,
+            major_diameter: None,
+            thread_depth: None,
+            top: None,
+            bottom: None,
+            teeth_per_step: None,
+            radial_passes: 1,
+            spring_pass: false,
+            direction: ThreadDirection::Climb,
+        }
+    );
+}
+
+#[test]
+fn thread_mill_fields_round_trip() {
+    let s = Strategy::ThreadMill {
+        holes: vec!["h1".into()],
+        internal: false,
+        pitch: 1.0,
+        thread: Some("M16xPh3P1.5-LH".into()),
+        hand: ThreadHand::Left,
+        starts: 2,
+        major_diameter: Some(16.0),
+        thread_depth: Some(0.92),
+        top: Some(0.0),
+        bottom: Some(-20.0),
+        teeth_per_step: Some(3),
+        radial_passes: 2,
+        spring_pass: true,
+        direction: ThreadDirection::Conventional,
+    };
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(json.contains(r#""hand":"left""#) && json.contains(r#""direction":"conventional""#), "{json}");
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
+}
+
+#[test]
+fn a_tools_centre_cutting_reads_as_unknown_when_left_out_and_survives_a_round_trip() {
+    let mut v = serde_json::json!({
+        "id": "t1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill",
+        "description": "1/2 EM", "vendor": null, "product_id": null, "diameter": 12.7,
+        "corner_radius": 0.0, "tip_angle": null, "flute_length": 25.0, "shoulder_length": 25.0,
+        "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 12.7, "flutes": 3,
+        "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+    });
+    let t: solidcraft_cam_model::Tool = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(t.centre_cutting, None);
+    v["centre_cutting"] = serde_json::json!(false);
+    let t: solidcraft_cam_model::Tool = serde_json::from_value(v).unwrap();
+    assert_eq!(t.centre_cutting, Some(false));
+    let back: solidcraft_cam_model::Tool = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+    assert_eq!(back.centre_cutting, Some(false));
 }
