@@ -45,6 +45,7 @@ impl Field {
             Field::Diameter => "diameter",
             Field::CornerRadius => "corner_radius",
             Field::TipAngle => "tip_angle",
+            Field::TipDiameter => "tip_diameter",
             Field::FluteLength => "flute_length",
             Field::BodyLength => "body_length",
             Field::OverallLength => "overall_length",
