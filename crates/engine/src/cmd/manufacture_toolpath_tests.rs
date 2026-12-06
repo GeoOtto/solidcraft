@@ -423,7 +423,9 @@ fn a_setup_taking_the_earlier_setups_stock_measures_and_faces_it_from_its_own_wc
     // point p is (p.x, 40 - p.y, 20 - p.z): X -2..62, Y -2..42, Z -1..20.
     let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
     assert!((m["stock_top"].as_f64().unwrap() - 20.0).abs() < 1e-9, "{m}");
-    assert!((m["stock_bottom"].as_f64().unwrap() + 1.0).abs() < 1e-9, "{m}");
+    // Its box bottom (z −1) is OP10's unfaced top: OP20 sits on whatever OP10 left there, so the
+    // bottom is not known and not given.
+    assert!(m["stock_bottom"].is_null(), "{m}");
     // Facing the turned-over plate covers that outline: before, it was refused as a body stock.
     let face = add_op(&mut s, &second, json!({"kind": "three_axis", "strategy": "face", "passes": passes(20.0, 19.0)}));
     let g = run(&mut s, "cam.operation.generate", json!({"operation": face}));
@@ -440,8 +442,6 @@ fn a_setup_taking_the_earlier_setups_stock_measures_and_faces_it_from_its_own_wc
     let again = run(&mut s, "cam.operation.generate", json!({"operation": face}));
     assert_eq!(again["generated"][0]["reused"], json!(true));
     run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "box", "min": [-2.0, -2.0, 0.0], "max": [62.0, 42.0, 25.0]}}));
-    let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
-    assert!((m["stock_bottom"].as_f64().unwrap() + 5.0).abs() < 1e-9, "{m}");
     let after = run(&mut s, "cam.operation.generate", json!({"operation": face}));
     assert_eq!(after["generated"][0]["reused"], json!(false));
 }
@@ -456,7 +456,7 @@ fn a_body_stock_is_measured_by_its_exact_box_and_followed_through_later_setups()
     // Turned over, the blank's bottom (z -4) is the top: 20 - (-4) = 24.
     let second = flipped(&mut s, json!({"kind": "from_setup", "setup": first}));
     let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
-    assert!((m["stock_top"].as_f64().unwrap() - 24.0).abs() < 1e-9 && (m["stock_bottom"].as_f64().unwrap() + 6.0).abs() < 1e-9, "{m}");
+    assert!((m["stock_top"].as_f64().unwrap() - 24.0).abs() < 1e-9 && m["stock_bottom"].is_null(), "{m}");
     let face = add_op(&mut s, &second, json!({"kind": "three_axis", "strategy": "face", "passes": passes(24.0, 23.0)}));
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": face}))["generated"][0]["reused"], json!(false));
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": face}))["generated"][0]["reused"], json!(true));
@@ -475,4 +475,32 @@ fn a_stock_chain_that_comes_back_on_itself_is_refused_by_name() {
     let face = add_op(&mut s, &second, json!({"kind": "three_axis", "strategy": "face", "passes": passes(20.0, 19.0)}));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face})).contains("comes back to itself"));
     assert!(refused(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []})).contains("comes back to itself"));
+}
+
+#[test]
+fn a_flipped_setup_on_a_faced_top_gives_no_stock_bottom() {
+    // OP10's stock is 2 mm taller than the part on top (z 0..22). OP10 faces it to z 20 and OP20
+    // turns it over onto that face. Seen from OP20 the box bottom is z −2 (the unfaced top), 2 mm
+    // below the face the part sits on: a cut "to stock bottom" would run 2 mm into the parallels.
+    let (mut s, first) = plate();
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "box", "min": [-2.0, -2.0, 0.0], "max": [62.0, 42.0, 22.0]}}));
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": first, "refs": []}));
+    assert!(m["stock_bottom"].as_f64().unwrap().abs() < 1e-9, "OP10's own box bottom is exact: {m}");
+    let second = flipped(&mut s, json!({"kind": "from_setup", "setup": first}));
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": second, "refs": []}));
+    assert!((m["stock_top"].as_f64().unwrap() - 20.0).abs() < 1e-9, "{m}");
+    assert!(m["stock_bottom"].is_null(), "{m}");
+    // A body stock in a tilted WCS: its exact box's corners reach below it, so no bottom either.
+    run(&mut s, "solid.box", json!({"length": 70, "width": 50, "height": 30, "corner": [-5, -5, -4], "operation": "new", "body_name": "Blank"}));
+    let tilted = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 30, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"},
+        "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -0.6, 0.8]}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": tilted, "refs": []}));
+    assert!(m["stock_top"].is_number() && m["stock_bottom"].is_null(), "{m}");
 }
