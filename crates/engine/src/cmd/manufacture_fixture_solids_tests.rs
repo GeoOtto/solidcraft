@@ -53,7 +53,11 @@ fn vise(sha256: &str) -> FixtureDef {
         ],
         slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
         jaw_sets: vec![],
-        seat: Some(Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 40.0 }),
+        seat: Some(Seat {
+            frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
+            jaw_height: 40.0,
+            jaw_width: None,
+        }),
         mounts: vec![],
         stations: vec![],
         min_grip: None,
@@ -113,7 +117,7 @@ fn a_vises_bodies_are_read_and_moved_round_the_stock() {
 fn parallels_are_box_obstacles() {
     let dir = folder();
     let hash = write_vise(dir.path());
-    let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0 }), ..plain() };
+    let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
     let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), config);
     let solids = fixture_solids(&st, Some(dir.path()), None).unwrap();
     let obstacles = fixture_obstacles(&solids).unwrap();
@@ -167,7 +171,7 @@ fn a_part_reaching_into_the_grip_is_found_by_its_common_volume() {
     // Stock from z -5 to 20 round the 40 x 30 x 20 part. 25 mm parallels in 40 mm jaws: a 15 mm
     // grip, from -5 to 10, so the part's bottom 10 mm is held: 40 x 30 x 10 = 12000 mm³.
     let stock = Stock::Box { min: [-10.0, -10.0, -5.0], max: [50.0, 40.0, 20.0], tenon: None };
-    let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 3.0 }), ..plain() };
+    let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 3.0, length: None }), ..plain() };
     let found = part_in_workholding(&setup(stock, vise(&hash), config.clone()), &part, None).unwrap();
     let [SetupFinding::PartInWorkholding { fixture, body, volume }] = found.as_slice() else { panic!("{found:?}") };
     assert_eq!((fixture.as_str(), body.as_str()), ("vise", "Part"));
