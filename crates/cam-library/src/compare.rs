@@ -100,7 +100,7 @@ fn first_by_id(tools: &[Tool]) -> HashMap<&str, &Tool> {
 }
 
 /// The top-level fields of two tools that differ, compared as the file holds them.
-fn differing_fields(a: &Tool, b: &Tool) -> Vec<String> {
+pub(crate) fn differing_fields(a: &Tool, b: &Tool) -> Vec<String> {
     let (Ok(Value::Object(a)), Ok(Value::Object(b))) = (serde_json::to_value(a), serde_json::to_value(b)) else {
         return vec![String::new()];
     };
