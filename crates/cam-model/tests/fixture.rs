@@ -1,8 +1,8 @@
 //! How workholding and dovetail stock are written and read.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole, QuarterTurn,
-    Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
+    QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
 };
 
 fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
@@ -22,7 +22,8 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
 }
 
 fn vise() -> FixtureDef {
-    let seat = Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 44.45 };
+    let seat =
+        Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 44.45, jaw_width: None };
     FixtureDef {
         id: "vise-6".into(),
         name: "6 in vise".into(),
@@ -45,9 +46,10 @@ fn vise() -> FixtureDef {
             name: "soft, 90".into(),
             jaw_set: Some("soft".into()),
             opening: Opening::ToStock,
-            grip: Some(10.0),
+            grip: None,
             turn: QuarterTurn::R90,
             on: None,
+            parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
         }],
     }
 }
@@ -97,6 +99,7 @@ fn workholding_and_a_tenon_round_trip() {
                     grip: None,
                     turn: QuarterTurn::R0,
                     on: None,
+                    parallels: None,
                 },
                 at: Some(Frame::IDENTITY),
             },
@@ -113,7 +116,18 @@ fn workholding_and_a_tenon_round_trip() {
 #[test]
 fn a_config_with_only_a_name_takes_the_defaults() {
     let c: FixtureConfig = serde_json::from_str(r#"{"name":"plain"}"#).unwrap();
-    assert_eq!(c, FixtureConfig { name: "plain".into(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None });
+    assert_eq!(
+        c,
+        FixtureConfig {
+            name: "plain".into(),
+            jaw_set: None,
+            opening: Opening::ToStock,
+            grip: None,
+            turn: QuarterTurn::R0,
+            on: None,
+            parallels: None
+        }
+    );
 }
 
 #[test]
