@@ -62,6 +62,17 @@ pub struct SimEvent {
     pub kind: EventKind,
     pub depth: f64,
     pub at: [f64; 3],
+    /// Only for a stock event of a [`crate::StockModel::Conservative`] run: at every pose of the
+    /// move that showed it, the flutes and shank shrunk by that run's erosion (see
+    /// [`crate::Cutter::shrunk`]) were clear of the stock. That copy keeps a skin up to the erosion
+    /// thick along every cut, which the full tool back in its own sweep touches; so this says
+    /// the overlap is no deeper into real material than the erosion plus half the
+    /// [`SimOptions::collision_step`] (the check runs at sampled poses), plus the dexel cell's
+    /// error. Run with a collision step no larger than the cell for "the erosion plus a cell". It
+    /// is NOT proof of clearance. The holder is never shrunk: it is wider than the cut, so it never sits
+    /// in the skin of a sweep the tool made itself, and a holder event is never within it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub within_erosion: bool,
 }
 
 /// Events, one per move and kind, the deepest kept; in move order.
@@ -73,11 +84,17 @@ struct Events {
 
 impl Events {
     fn add(&mut self, pose: &Pose, kind: EventKind, depth: f64) {
+        self.add_within(pose, kind, depth, false);
+    }
+    /// `within`: this pose's overlap is within the erosion (every pose must be for the event).
+    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool) {
         let key = (pose.move_index, kind.key());
         if let Some(e) = self.found.get_mut(&key) {
             e.depth = e.depth.max(depth);
+            e.within_erosion &= within;
         } else if self.found.len() < self.cap {
-            self.found.insert(key, SimEvent { move_index: pose.move_index, kind, depth, at: [pose.tip.x, pose.tip.y, pose.tip.z] });
+            self.found
+                .insert(key, SimEvent { move_index: pose.move_index, kind, depth, at: [pose.tip.x, pose.tip.y, pose.tip.z], within_erosion: within });
         }
     }
     fn full(&self) -> bool {
@@ -149,6 +166,8 @@ pub(crate) fn simulate_eroded(
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let shrunk = if erode > 0.0 { Cutter::eroded_flutes(tool, erode)? } else { Some(cutter.clone()) };
+    // The check under Conservative stock: flutes and shank shrunk by the erosion, holder full.
+    let check = if erode > 0.0 { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
     let step = crate::positive("collision_step", options.collision_step)?;
     let spans = spans(toolpath, options.start, options.chord_tol)?;
     let reach = cutter.length();
@@ -172,7 +191,9 @@ pub(crate) fn simulate_eroded(
                 }
                 if let Some(depth) = stock.overlap(&cutter, pose.tip, pose.axis, |k| k == part) {
                     let kind = if span.rapid { EventKind::RapidIntoStock { part } } else { EventKind::StockCollision { part } };
-                    events.add(&pose, kind, depth);
+                    let within =
+                        check.as_ref().is_some_and(|c| part != ToolPart::Holder && stock.overlap(c, pose.tip, pose.axis, |k| k == part).is_none());
+                    events.add_within(&pose, kind, depth, within);
                 }
             }
         }
