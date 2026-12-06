@@ -17,12 +17,17 @@
 //!   carry the same JSON.
 #![forbid(unsafe_code)]
 
+pub mod fixture;
 pub mod machine;
 pub mod operation;
 pub mod setup;
 pub mod tool;
 pub mod toolpath;
 
+pub use fixture::{
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, PartRole,
+    QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
+};
 pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
 pub use operation::{Compensation, DrillCycle, Engrave, EngraveContent, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy};
 pub use setup::{Setup, Stock, Wcs, WorkOffset};
