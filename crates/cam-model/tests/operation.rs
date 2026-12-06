@@ -23,8 +23,27 @@ fn a_3d_strategy_without_tolerance_boundary_or_direction_reads_the_defaults() {
 fn passes_have_no_default_and_the_steep_slope_reads_30_degrees() {
     assert!(serde_json::from_str::<Strategy>(r#"{"strategy":"pencil3d","faces":[]}"#).is_err());
     let s: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES}}}"#)).unwrap();
-    let Strategy::SteepShallow3d { slope, .. } = s else { panic!("{s:?}") };
+    let Strategy::SteepShallow3d { slope, cusp, overlap, shallow_angle, .. } = s else { panic!("{s:?}") };
     assert_eq!(slope, std::f64::consts::FRAC_PI_6, "30 degrees from flat (George, 2026-12-06)");
+    assert_eq!((cusp, overlap, shallow_angle), (None, None, None), "saved before they existed: the passes' own spacing");
+    let Strategy::SteepShallow3d { edge_band, .. } =
+        serde_json::from_str(&format!(r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES}}}"#)).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(edge_band, 0.0, "saved before it existed: parallel only, as before");
+}
+
+#[test]
+fn steep_and_shallow_cusp_overlap_and_angle_round_trip() {
+    let s: Strategy = serde_json::from_str(&format!(
+        r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES},"cusp":0.005,"overlap":0.25,"shallow_angle":0.785,"edge_band":0.3}}"#
+    ))
+    .unwrap();
+    let Strategy::SteepShallow3d { cusp, overlap, shallow_angle, .. } = &s else { panic!("{s:?}") };
+    assert_eq!((*cusp, *overlap, *shallow_angle), (Some(0.005), Some(0.25), Some(0.785)));
+    assert!(matches!(s, Strategy::SteepShallow3d { edge_band, .. } if edge_band == 0.3));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
 }
 
 #[test]

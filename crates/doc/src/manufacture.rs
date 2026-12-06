@@ -480,9 +480,23 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, .. } => {
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, .. } => {
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
+            }
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            if let Some(o) = overlap {
+                non_negative_length("overlap", *o)?;
+            }
+            if shallow_angle.is_some_and(|a| !a.is_finite()) {
+                return Err("`shallow_angle` must be an angle in radians".into());
+            }
+            if !(edge_band.is_finite() && (0.0..=solidcraft_cam_model::MAX_EDGE_BAND).contains(edge_band)) {
+                return Err(format!("`edge_band` must be a share of the tool diameter from 0 to {}", solidcraft_cam_model::MAX_EDGE_BAND));
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
@@ -1110,6 +1124,10 @@ mod tests {
             boundary,
             surfaces: vec![],
             direction: solidcraft_cam_model::CutDirection::Both,
+            cusp: None,
+            overlap: None,
+            shallow_angle: None,
+            edge_band: 0.0,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -1122,6 +1140,48 @@ mod tests {
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![] })).is_err(), "no loops");
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]]] })).is_err());
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Faces { faces: vec![] })).is_err(), "no faces");
+        let with = |cusp: Option<f64>, overlap: Option<f64>, shallow_angle: Option<f64>| match steep(0.7, 0.01016, Boundary3d::Stock) {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => Strategy::SteepShallow3d {
+                faces,
+                passes,
+                slope,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cusp,
+                overlap,
+                shallow_angle,
+                edge_band: 0.0,
+            },
+            other => other,
+        };
+        assert!(check_strategy(&with(Some(0.005), Some(0.0), Some(-0.5))).is_ok());
+        assert!(check_strategy(&with(Some(0.0), None, None)).is_err(), "no cusp height");
+        assert!(check_strategy(&with(Some(f64::NAN), None, None)).is_err());
+        assert!(check_strategy(&with(None, Some(-0.1), None)).is_err(), "negative overlap");
+        assert!(check_strategy(&with(None, None, Some(f64::INFINITY))).is_err());
+        let edges = |band: f64| match with(None, None, None) {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => Strategy::SteepShallow3d {
+                faces,
+                passes,
+                slope,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cusp: None,
+                overlap: None,
+                shallow_angle: None,
+                edge_band: band,
+            },
+            other => other,
+        };
+        assert!(check_strategy(&edges(0.3)).is_ok());
+        assert!(check_strategy(&edges(solidcraft_cam_model::MAX_EDGE_BAND)).is_ok());
+        assert!(check_strategy(&edges(-0.1)).is_err(), "negative band");
+        assert!(check_strategy(&edges(solidcraft_cam_model::MAX_EDGE_BAND + 0.1)).is_err(), "band too wide");
+        assert!(check_strategy(&edges(f64::NAN)).is_err());
         let rough = Strategy::Adaptive3d {
             faces: vec![],
             passes: Passes { bottom: 5.0, ..passes() },
