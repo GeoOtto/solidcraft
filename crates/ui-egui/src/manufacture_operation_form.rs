@@ -177,7 +177,7 @@ pub struct GroupForm {
 }
 
 /// The probe types, in the Type list's order: the shop's, most used first (the model's order).
-const PROBE_KINDS: [ProbeKind; 13] = [
+const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::SurfaceZ,
     ProbeKind::RectBoss,
     ProbeKind::WebX,
