@@ -22,6 +22,7 @@ mod error;
 pub mod parallel;
 pub mod part;
 pub mod path;
+pub mod plane;
 pub mod region;
 pub mod search;
 pub mod smooth;

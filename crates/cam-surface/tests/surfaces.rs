@@ -921,3 +921,95 @@ fn parallel_passes_beside_vertical_walls_down_to_the_floor_are_made_and_never_be
         }
     }
 }
+
+/// Every patch piece of `part` down to `depth` halvings (alternating directions).
+fn pieces_of(part: &Part3d, depth: u32) -> Vec<Patch> {
+    let mut out = Vec::new();
+    let mut work: Vec<(Patch, u32)> = part.patches.iter().map(|fp| (fp.patch.clone(), 0)).collect();
+    while let Some((p, d)) = work.pop() {
+        if d == depth {
+            out.push(p);
+        } else {
+            let (a, b) = p.halve(d % 2 == 0);
+            work.push((a, d + 1));
+            work.push((b, d + 1));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_plane_bound_of_a_piece_is_never_below_the_tool_resting_on_it() {
+    // Brute force from below: the tool on dense samples of the piece is a true contact, so a bound
+    // under any of them would be a gouge. Pieces of a sphere and a torus (saddles, steep sides),
+    // halved 0 to 4 times; a ball, a bull, a flat and a holder's cone; places all round.
+    use solidcraft_cam_surface::plane::Slab;
+    let sphere = sphere_part(20.0);
+    let torus = Part3d::read(&[ok(solidcraft_kernel::torus(Vec3::ZERO, 20.0, 6.0)).record()], &Frame::IDENTITY).unwrap();
+    let mut held = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    held.body_length = 10.0;
+    held.holder = Some(Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 20.0, lower_diameter: 12.0, upper_diameter: 30.0 }],
+    });
+    let stacks = [ball(10.0), bull(10.0, 2.0), flat(8.0), Stack::of(&held, 0.0).unwrap()];
+    let mut seed = 12345u64;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+    };
+    let (mut checked, mut tighter) = (0usize, 0usize);
+    for part in [&sphere, &torus] {
+        for depth in 0..=4 {
+            for piece in pieces_of(part, depth).iter().step_by(3) {
+                let Some(bounds) = piece.bounds() else { continue };
+                let Some(slab) = Slab::of(piece, &bounds) else { continue };
+                let samples: Vec<[f64; 3]> =
+                    (0..=24).flat_map(|i| (0..=24).map(move |j| (i as f64 / 24.0, j as f64 / 24.0))).filter_map(|(u, v)| piece.point(u, v)).collect();
+                for stack in &stacks {
+                    for tool_piece in stack.group(0) {
+                        for _ in 0..3 {
+                            let span = tool_piece.radius + 2.0;
+                            let x = bounds.min[0] - span + rnd() * (bounds.max[0] - bounds.min[0] + 2.0 * span);
+                            let y = bounds.min[1] - span + rnd() * (bounds.max[1] - bounds.min[1] + 2.0 * span);
+                            let truth = samples
+                                .iter()
+                                .filter_map(|q| tool_piece.height((q[0] - x).hypot(q[1] - y)).map(|h| q[2] - h))
+                                .fold(f64::NEG_INFINITY, f64::max);
+                            let bound = slab.drop(tool_piece, x, y, 1e-4);
+                            if truth.is_finite() {
+                                let b = bound.unwrap_or_else(|| panic!("no bound where the tool reaches the piece at ({x}, {y})"));
+                                assert!(b >= truth - 1e-9, "drop bound {b} below a contact {truth} at ({x}, {y})");
+                                checked += 1;
+                                if bounds.drop(tool_piece, x, y).is_some_and(|z| b < z - 1e-9) {
+                                    tighter += 1;
+                                }
+                            }
+                            // A move past the piece: never below the worst contact along it.
+                            let a = [x, y, bounds.max[2] + rnd() * 6.0 - 3.0];
+                            let e = [x + rnd() * 12.0 - 6.0, y + rnd() * 12.0 - 6.0, bounds.max[2] + rnd() * 6.0 - 3.0];
+                            let mut worst = f64::NEG_INFINITY;
+                            for k in 0..=40 {
+                                let t = k as f64 / 40.0;
+                                let p = [a[0] + (e[0] - a[0]) * t, a[1] + (e[1] - a[1]) * t, a[2] + (e[2] - a[2]) * t];
+                                for q in &samples {
+                                    if let Some(h) = tool_piece.height((q[0] - p[0]).hypot(q[1] - p[1])) {
+                                        worst = worst.max(q[2] - h - p[2]);
+                                    }
+                                }
+                            }
+                            if worst.is_finite()
+                                && let Some(r) = slab.sweep(tool_piece, a, e, 1e-4)
+                            {
+                                assert!(r >= worst - 1e-9, "move bound {r} below a contact {worst} from {a:?} to {e:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "{checked} checks");
+    assert!(tighter * 4 > checked, "the plane bound should beat the box often: {tighter} of {checked}");
+}
