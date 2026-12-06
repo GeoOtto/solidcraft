@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, ProcessStock, SetupRun, StockModel};
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -536,20 +536,33 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
 }
 
 /// The conservative in-process stock after the operations before `oi` of setup `si` (those of
-/// the setups in `chain` before it whole), made from their toolpaths. An error names the
-/// operation whose toolpath could not be made.
-fn stock_before(s: &Session, st: &ModelState, chain: &[usize], si: usize, oi: usize) -> std::result::Result<ProcessStock, String> {
+/// the setups in `chain` before it whole), made from their toolpaths, and the operations left out
+/// because they could not be made (name, why).
+fn stock_before(
+    s: &Session,
+    st: &ModelState,
+    chain: &[usize],
+    si: usize,
+    oi: usize,
+) -> std::result::Result<(ProcessStock, Vec<(String, String)>), String> {
     let mfg = &s.doc.manufacture;
+    let mut skipped = Vec::new();
     let mut made: Vec<(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool)>)> = Vec::new();
     for &k in chain {
         let Some(su) = mfg.setups.get(k) else { continue };
         let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
         let mut runs = Vec::new();
         for o in ops.iter().filter(|o| !o.suppressed) {
-            let (t, _, _) = toolpath_of(s, st, &o.id)
-                .map_err(|e| format!("rest roughing starts from what the operations before it leave, and {:?} could not be made: {e}", o.name))?;
-            let tool = mfg.tool(&o.tool).ok_or_else(|| format!("the tool {:?} of operation {:?} is not in the program", o.tool, o.name))?;
-            runs.push((t, tool));
+            // One that can't be made counts as cutting nothing: the stock is then more than is
+            // there, still a superset, so the rest toolpath stays safe and says so.
+            let Some(tool) = mfg.tool(&o.tool) else {
+                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                continue;
+            };
+            match toolpath_of(s, st, &o.id) {
+                Ok((t, _, _)) => runs.push((t, tool)),
+                Err(e) => skipped.push((o.name.clone(), e)),
+            }
         }
         made.push((k, runs));
     }
@@ -571,7 +584,8 @@ fn stock_before(s: &Session, st: &ModelState, chain: &[usize], si: usize, oi: us
         })
         .collect();
     let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
-    solidcraft_cam_sim::process::run(&setups, &bodies, &options, &|| false).map_err(|e| e.to_string())
+    let stock = solidcraft_cam_sim::process::run(&setups, &bodies, &options, &|| false).map_err(|e| e.to_string())?;
+    Ok((stock, skipped))
 }
 
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
@@ -651,24 +665,28 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
     };
-    let left = match before.as_ref().map(|p| p.after_setup(&setup.id).ok_or("the simulation did not reach this setup")) {
+    let skipped = before.as_ref().map(|(_, k)| k.clone()).unwrap_or_default();
+    let left = match before.as_ref().map(|(p, _)| p.after_setup(&setup.id).ok_or("the simulation did not reach this setup")) {
         Some(stock) => Some(super::manufacture_surface::StockLeft::new(stock?, setup, work_plane)?),
         None => None,
     };
     // The 3D strategies have their own entry (`manufacture_surface`), which answers `None` for
     // every other strategy.
-    let (toolpath, mut used) = match super::manufacture_surface::generate_3d(st, setup, op, tool, left.as_ref().map(|l| l as &dyn Remaining), None)? {
-        Some(made) => made,
-        None => {
-            let (geometry, used) = geometry(st, setup, &frame, strategy)?;
-            let toolpath = match strategy {
-                // Engraving has its own crate: the text's font and the control's engraving cycle.
-                Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
-            };
-            (toolpath, used)
-        }
-    };
+    let (mut toolpath, mut used) =
+        match super::manufacture_surface::generate_3d(st, setup, op, tool, left.as_ref().map(|l| l as &dyn Remaining), None)? {
+            Some(made) => made,
+            None => {
+                let (geometry, used) = geometry(st, setup, &frame, strategy)?;
+                let toolpath = match strategy {
+                    // Engraving has its own crate: the text's font and the control's engraving cycle.
+                    Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                    _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+                };
+                (toolpath, used)
+            }
+        };
+    let first = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    toolpath.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));
     // A rest toolpath also depends on the bodies the setups before it cut and start from.
     for k in chain.iter().flatten() {
         if let Some(su) = mfg.setups.get(*k) {

@@ -479,3 +479,49 @@ fn a_rest_toolpath_is_made_again_when_an_operation_before_it_changes() {
     run(&mut s, "cam.operation.update", json!({"operation": rest, "kind": rest_changed}));
     assert_eq!(key_of(&s, &first).unwrap().0, after_first);
 }
+
+/// The rest operation's findings that name an operation before it as left out.
+fn rest_skipped(s: &mut Session, rest: &str) -> Vec<(String, String)> {
+    run(s, "cam.operation.generate", json!({"operation": rest}));
+    let t = run(s, "cam.toolpath", json!({"operation": rest}));
+    let t: Toolpath = serde_json::from_value(t["toolpath"].clone()).unwrap();
+    assert!(cut_length(&t.moves) > 0.0, "the rest toolpath still comes out");
+    t.findings
+        .into_iter()
+        .filter_map(|f| match f.kind {
+            FindingKind::RestSkipped { operation, why } => Some((operation, why)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_operation_before_a_rest_that_cannot_be_made_counts_as_cutting_nothing() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    // The first made unmakeable: a pocket on a face the part does not have.
+    let (si, oi) = s.doc.manufacture.find_operation(&first).unwrap();
+    let name = s.doc.manufacture.setups[si].operations[oi].name.clone();
+    let broken: solidcraft_doc::manufacture::model::OperationKind =
+        serde_json::from_value(json!({"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::no such face"], "passes": passes(17.0, 11.0)}))
+            .unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].kind = broken;
+    let skipped = rest_skipped(&mut s, &rest);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].0, name);
+}
+
+#[test]
+fn an_operation_before_a_rest_whose_tool_is_gone_counts_as_cutting_nothing() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let (si, oi) = s.doc.manufacture.find_operation(&first).unwrap();
+    let name = s.doc.manufacture.setups[si].operations[oi].name.clone();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    let skipped = rest_skipped(&mut s, &rest);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].0, name);
+    assert!(skipped[0].1.contains("T9"), "{skipped:?}");
+}

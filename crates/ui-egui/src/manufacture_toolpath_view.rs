@@ -251,6 +251,7 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
         FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
         FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
+        FindingKind::RestSkipped { operation, .. } => tr!("ui.cam.finding.rest_skipped", operation = operation).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }
