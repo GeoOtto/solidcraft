@@ -889,18 +889,128 @@ fn wear_comp_posts_g41_d_on_the_lead_in_and_g40_on_the_lead_out_and_inverse_wear
     assert!(!text.contains("G41") && !text.contains("G42") && !text.lines().any(|l| l.contains("G01 G40")), "{text}");
 }
 
+/// The unit square climb-cut outside (clockwise, tool on the left) with a 0.25 in tool: the
+/// centre path, with a corner arc of the tool radius round each corner, and the Control profile,
+/// the sharp square with an arc of no radius at each corner (one for one with the centre path).
+fn rounded_square() -> (Vec<Move>, Vec<Move>) {
+    use solidcraft_cam_model::CompSide;
+    let z = -0.1;
+    let r = 0.25;
+    let ends = |m: Vec<Move>| {
+        let mut v = vec![rapid(p(0.5, -1.0, 1.0)), rapid(p(0.5, -1.0, z)), mark(Some(CompSide::Left))];
+        v.extend(m);
+        v.extend([mark(None), line(p(0.5, -1.0, z), 10.0), rapid(p(0.5, -1.0, 1.0))]);
+        v
+    };
+    let corner = |to: [f64; 3], c: [f64; 3]| arc(to, c, UP, false, 10.0);
+    let centre = ends(vec![
+        line(p(0.5, -r, z), 10.0),
+        line(p(0.0, -r, z), 10.0),
+        corner(p(-r, 0.0, z), p(0.0, 0.0, z)),
+        line(p(-r, 1.0, z), 10.0),
+        corner(p(0.0, 1.0 + r, z), p(0.0, 1.0, z)),
+        line(p(1.0, 1.0 + r, z), 10.0),
+        corner(p(1.0 + r, 1.0, z), p(1.0, 1.0, z)),
+        line(p(1.0 + r, 0.0, z), 10.0),
+        corner(p(1.0, -r, z), p(1.0, 0.0, z)),
+        line(p(0.5, -r, z), 10.0),
+    ]);
+    let edge = ends(vec![
+        line(p(0.5, 0.0, z), 10.0),
+        line(p(0.0, 0.0, z), 10.0),
+        corner(p(0.0, 0.0, z), p(0.0, 0.0, z)),
+        line(p(0.0, 1.0, z), 10.0),
+        corner(p(0.0, 1.0, z), p(0.0, 1.0, z)),
+        line(p(1.0, 1.0, z), 10.0),
+        corner(p(1.0, 1.0, z), p(1.0, 1.0, z)),
+        line(p(1.0, 0.0, z), 10.0),
+        corner(p(1.0, 0.0, z), p(1.0, 0.0, z)),
+        line(p(0.5, 0.0, z), 10.0),
+    ]);
+    (centre, edge)
+}
+
+fn control_refusal(centre: Vec<Move>, edge: Vec<Move>) -> String {
+    let mut tp = path("Contour", "em", 5000.0, centre);
+    tp.control_profile = Some(edge);
+    match post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()) {
+        Err(PostError::Toolpath(op, why)) if op == "Contour" => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
 #[test]
 fn control_comp_checks_the_centre_path_and_posts_the_part_edge() {
-    let mut tp = path("Contour", "em", 5000.0, square(0.25));
-    tp.control_profile = Some(square(0.0));
-    let text = post_comp(Compensation::Control, tp.clone(), &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    // Sharp profile corners, rounded centre corners: the corner arcs are not posted (the control
+    // goes round an outside corner by itself), so the program is the part's sharp square.
+    let (centre, edge) = rounded_square();
+    let mut tp = path("Contour", "em", 5000.0, centre.clone());
+    tp.control_profile = Some(edge.clone());
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
     assert_block(&text, &["G01 G41 D1 X0.5 Y0. F10.", "X0.", "Y1.", "X1.", "Y0.", "X0.5", "G01 G40 X0.5 Y-1."]);
-    // A profile point 0.01 in off where the tool radius puts it is refused (move 6, the left wall).
-    let mut off = square(0.0);
-    off[5].to = p(-0.01, 1.0, -0.1);
-    tp.control_profile = Some(off);
-    let r = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default());
-    assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Contour" && why.contains("move 6") && why.contains("tool radius")), "{r:?}");
+    assert!(!text.lines().any(|l| l.starts_with("G02") || l.starts_with("G03")), "{text}");
+    // Wear on the same centre path posts the corner arcs: G02 round (0, 0) from (0, -0.25).
+    let text = post_comp(Compensation::Wear, path("Contour", "em", 5000.0, centre.clone()), &vf2(), PostOptions::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["X0.", "G02 X-0.25 Y0. I0. J0.25"]);
+
+    // A profile point 0.01 in off where the tool radius puts it (move 7, the left wall's end).
+    let mut off = edge.clone();
+    off[6].to = p(-0.01, 1.0, -0.1);
+    let why = control_refusal(centre.clone(), off);
+    assert!(why.contains("move 7") && why.contains("tool radius"), "{why}");
+
+    // The last profile point slid 0.02 in (0.508 mm) along its own line, toward the lead-out:
+    // still on the line, so only tying the point to its own centre point finds it.
+    let mut slid = edge.clone();
+    slid[12].to = p(0.48, 0.0, -0.1);
+    let why = control_refusal(centre.clone(), slid);
+    assert!(why.contains("move 13") && why.contains("0.5080 mm from where the tool radius"), "{why}");
+
+    // Sharp corners on both: the centre path has no corner arc, so the control's would not be
+    // the path the checks read.
+    let sharp = |o: f64| square(o);
+    let why = control_refusal(sharp(0.25), sharp(0.0));
+    assert!(why.contains("move 5") && why.contains("sharp outside corner"), "{why}");
+}
+
+#[test]
+fn control_comp_ties_each_arc_point_to_its_own_radial() {
+    use solidcraft_cam_model::CompSide;
+    // A 0.1 in profile round on the corner at (0, 0), split in two at 45 degrees; the centre path
+    // goes round it at 0.35 in. Tool on the left, turning right: the tool is outside the arcs.
+    let z = -0.1;
+    let (rp, rc) = (0.1, 0.35);
+    let c = (0.1, 0.1);
+    let on = |r: f64, deg: f64| {
+        let a = deg.to_radians();
+        p(c.0 + r * a.cos(), c.1 + r * a.sin(), z)
+    };
+    let build = |r: f64, lead_in_end: [f64; 3], mid_deg: f64, wall: f64| {
+        vec![
+            rapid(p(0.5, -1.0, 1.0)),
+            rapid(p(0.5, -1.0, z)),
+            mark(Some(CompSide::Left)),
+            line(lead_in_end, 10.0),
+            line(on(r, 270.0), 10.0),
+            arc(on(r, mid_deg), p(c.0, c.1, z), UP, false, 10.0),
+            arc(on(r, 180.0), p(c.0, c.1, z), UP, false, 10.0),
+            line(p(wall, 1.0, z), 10.0),
+            mark(None),
+            line(p(-1.0, 1.0, z), 10.0),
+            rapid(p(-1.0, 1.0, 1.0)),
+        ]
+    };
+    let centre = build(rc, p(0.5, -0.25, z), 225.0, -0.25);
+    let edge = build(rp, p(0.5, 0.0, z), 225.0, 0.0);
+    let mut tp = path("Contour", "em", 5000.0, centre.clone());
+    tp.control_profile = Some(edge);
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G01 G41 D1 X0.5 Y0. F10.", "X0.1", "G02 X0.0293 Y0.0293 I0. J0.1", "G02 X0. Y0.1 I0.0707 J0.0707", "G01 Y1."]);
+    // The profile's middle point turned 2 degrees about the centre: both arcs keep their radius,
+    // so only the point's own radial finds it (0.35 in x 2 degrees = 0.3103 mm off).
+    let why = control_refusal(centre, build(rp, p(0.5, 0.0, z), 227.0, 0.0));
+    assert!(why.contains("move 6") && why.contains("0.3103 mm from where the tool radius"), "{why}");
 }
 
 #[test]

@@ -576,6 +576,9 @@ impl<'a> Haas<'a> {
         // Control posts its profile (checked against `moves` in `comp_plan`); the moves before
         // the first lead-in are the same in both.
         for (i, m) in plan.moves.iter().enumerate().skip(first) {
+            if plan.skip.contains(&i) {
+                continue;
+            }
             if let Some((_, code)) = plan.lead_ins.iter().find(|(at, _)| *at == i) {
                 self.comp_word = Some(vec![(*code).to_string(), format!("D{}", tool.diameter_offset)]);
             } else if plan.lead_outs.contains(&i) {
@@ -894,7 +897,7 @@ impl<'a> Haas<'a> {
             _ => &tp.moves,
         };
         if spans.is_empty() {
-            return Ok(CompPlan { moves, lead_ins: Vec::new(), lead_outs: Vec::new() });
+            return Ok(CompPlan { moves, lead_ins: Vec::new(), lead_outs: Vec::new(), skip: Vec::new() });
         }
         if matches!(frame, Frame::Tcpc { .. }) {
             return Err("cutter compensation is not posted with a tilting tool axis (TCPC)".into());
@@ -964,10 +967,8 @@ impl<'a> Haas<'a> {
             lead_outs.push(span.lead_out);
         }
         // Last, so a span's own rule (a lead too short, an arc too tight) is the reason given.
-        if comp == Compensation::Control {
-            check_profile_offset(&tp.moves, moves, &spans, radius)?;
-        }
-        Ok(CompPlan { moves, lead_ins, lead_outs })
+        let skip = if comp == Compensation::Control { check_profile_offset(&tp.moves, moves, &spans, radius)? } else { Vec::new() };
+        Ok(CompPlan { moves, lead_ins, lead_outs, skip })
     }
 
     // ----- moves -------------------------------------------------------------------------------
@@ -1418,6 +1419,8 @@ struct CompPlan<'t> {
     moves: &'t [Move],
     lead_ins: Vec<(usize, &'static str)>,
     lead_outs: Vec<usize>,
+    /// Control: the profile's corner arcs, which are not posted (`check_profile_offset`).
+    skip: Vec<usize>,
 }
 
 /// Whether the tool runs on the inside of an XY arc: the side it sits on is the side the arc
@@ -1427,14 +1430,46 @@ fn tool_inside_arc(side: CompSide, ccw: bool, sign: f64) -> bool {
     turns_left == (side == CompSide::Left)
 }
 
+/// The unit tangent and the unit normal toward the tool's side of an XY move at one of its ends
+/// (`at_end`), from `from` to `to`: a line's own direction; an arc's direction about its centre,
+/// whose normal is then radial. `None` for a move with no XY travel or an arc of no radius.
+fn side_frame(kind: &MoveKind, from: Vec3, to: Vec3, at_end: bool, side: CompSide) -> Option<(Vec3, Vec3)> {
+    let xy = |v: Vec3| Vec3::new(v.x, v.y, 0.0);
+    let ccw_of = |v: Vec3| Vec3::new(-v.y, v.x, 0.0);
+    let cw_of = |v: Vec3| Vec3::new(v.y, -v.x, 0.0);
+    let t = match kind {
+        MoveKind::Linear => xy(to - from).normalized()?,
+        MoveKind::Arc { center, normal, ccw } => {
+            let r = xy((if at_end { to } else { from }) - Vec3::from(*center)).normalized()?;
+            let turns_left = *ccw == (normal[2] > 0.0);
+            if turns_left { ccw_of(r) } else { cw_of(r) }
+        }
+        _ => return None,
+    };
+    let n = if side == CompSide::Left { ccw_of(t) } else { cw_of(t) };
+    Some((t, n))
+}
+
 /// A Control profile is its toolpath's moves with each compensated point moved the tool radius
-/// back across the tool's side (cam-plan "Plan - Cutter compensation", Post): outside the spans
-/// every point is the same in both; the lead-in ends `radius` from its centre-path point; along
-/// each line the centre path is `radius` from the profile's line on the tool's side; each arc is
-/// concentric, `radius` larger with the tool outside it or smaller with the tool inside.
-fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], radius: f64) -> Result<(), String> {
+/// back across the tool's side (cam-plan "Plan - Cutter compensation", Post). Proved two ways:
+/// - each move: along a line the centre path is `radius` from the profile's line on the tool's
+///   side; each arc is concentric, `radius` larger with the tool outside it or smaller inside;
+/// - each point, tied to its own profile point (Vera on #120): the centre point is the profile
+///   point plus `radius` along the normal, on the tool's side, of the profile move ending there
+///   and of the one starting there (the lead-in's end only by the move after it, the lead-out's
+///   start only by the move before it, as the control turns compensation on and off). Where the
+///   two normals differ the profile has a sharp corner: turning toward the tool, the centre
+///   point is where the two offset moves meet (both move checks, on the tool's side of both
+///   normals); turning away, the centre path must go round it on its own move, a corner arc of
+///   the tool radius about the corner, which the profile carries as an arc of no radius there.
+///
+/// Outside the spans every point is the same in both. Returns the profile's corner arcs, which
+/// are not posted: at an outside corner the control goes round by itself.
+fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], radius: f64) -> Result<Vec<usize>, String> {
     let tol = PROFILE_TOLERANCE;
     let xy = |v: Vec3| Vec3::new(v.x, v.y, 0.0);
+    let side_name = |s: CompSide| if s == CompSide::Left { "left" } else { "right" };
+    let mut corners = Vec::new();
     let mut prev: Option<(Vec3, Vec3)> = None;
     for (i, (c, p)) in moves.iter().zip(profile).enumerate() {
         if c.kind.is_marker() {
@@ -1449,12 +1484,7 @@ fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], ra
                     return Err(format!("move {n}: the control profile differs from the toolpath where compensation is off"));
                 }
             }
-            Some(s) if i == s.lead_in => {
-                let d = (xy(ct) - xy(pt)).len();
-                if (d - radius).abs() > tol {
-                    return Err(format!("move {n}: the lead-in ends {d:.4} mm from the profile, not the tool radius {radius:.4} mm"));
-                }
-            }
+            Some(s) if i == s.lead_in => {}
             Some(s) => {
                 let Some((cs, ps)) = prev else {
                     return Err(format!("move {n}: compensated move with no start"));
@@ -1476,7 +1506,7 @@ fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], ra
                                     "move {n}: the tool centre is {:.4} mm from the profile on the {} side; it must be the tool radius {radius:.4} mm on the {} side",
                                     off.abs(),
                                     if off >= 0.0 { "left" } else { "right" },
-                                    if s.side == CompSide::Left { "left" } else { "right" }
+                                    side_name(s.side)
                                 ));
                             }
                         }
@@ -1489,11 +1519,26 @@ fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], ra
                         let sign = Vec3::from(*normal).z.signum();
                         let rp = (xy(pt) - xy(pc)).len();
                         let rc = (xy(ct) - xy(cc)).len();
-                        let want = if tool_inside_arc(s.side, *ccw, sign) { rp - radius } else { rp + radius };
+                        let inside = tool_inside_arc(s.side, *ccw, sign);
+                        let want = if inside { rp - radius } else { rp + radius };
                         if (rc - want).abs() > tol {
                             return Err(format!(
                                 "move {n}: the toolpath's arc radius {rc:.4} mm is not the profile's {rp:.4} mm offset by the tool radius"
                             ));
+                        }
+                        if rp <= tol {
+                            // A corner arc: the profile stays on its corner while the centre
+                            // goes round it, away from the tool, less than half a turn.
+                            if (xy(ps) - xy(pc)).len() > tol || inside {
+                                return Err(format!("move {n}: an arc of no radius in the profile that is not a corner the tool goes round"));
+                            }
+                            let (a, b) = (xy(cs) - xy(cc), xy(ct) - xy(cc));
+                            let turn = (a.x * b.y - a.y * b.x).atan2(a.dot(b));
+                            let sweep = if *ccw == (sign > 0.0) { turn } else { -turn };
+                            if sweep < 0.0 {
+                                return Err(format!("move {n}: the corner arc goes the long way round its corner"));
+                            }
+                            corners.push(i);
                         }
                     }
                     _ => return Err(format!("move {n}: the control profile's move is not the same kind as the toolpath's")),
@@ -1502,7 +1547,76 @@ fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], ra
         }
         prev = Some((ct, pt));
     }
-    Ok(())
+
+    // Each compensated point against its own profile point.
+    for s in spans {
+        // The span's moves (index, centre end, profile end, profile kind), with the point before
+        // the lead-in first, so each move's start is the entry before it.
+        let before = moves.iter().zip(profile).take(s.lead_in).rev().find(|(m, _)| !m.kind.is_marker());
+        let Some((bc, bp)) = before else {
+            return Err(format!("move {}: compensation turns on before the tool has been anywhere", s.lead_in + 1));
+        };
+        let mut seq = vec![(s.lead_in, Vec3::from(bc.to), Vec3::from(bp.to), &bp.kind)];
+        seq.extend(
+            moves
+                .iter()
+                .zip(profile)
+                .enumerate()
+                .take(s.lead_out + 1)
+                .skip(s.lead_in)
+                .filter(|(_, (m, _))| !m.kind.is_marker())
+                .map(|(i, (m, p))| (i, Vec3::from(m.to), Vec3::from(p.to), &p.kind)),
+        );
+        // seq[1] is the lead-in, the last entry the lead-out.
+        let last = seq.len().saturating_sub(1);
+        for k in 1..last {
+            let (Some(&(_, _, ps, _)), Some(&(i, ct, pt, kind)), Some(&(o, _, po, kind_o))) = (seq.get(k - 1), seq.get(k), seq.get(k + 1)) else {
+                break;
+            };
+            let n = i + 1;
+            let rel = xy(ct) - xy(pt);
+            let (corner_in, corner_out) = (corners.contains(&i), corners.contains(&o));
+            if corner_in && corner_out {
+                return Err(format!("move {n}: two corner arcs in a row"));
+            }
+            if (k == 1 && corner_out) || (k + 1 == last && corner_in) {
+                return Err(format!("move {n}: a corner arc next to a compensation lead; the lead must meet a profile move"));
+            }
+            let incoming = if k == 1 || corner_in { None } else { side_frame(kind, ps, pt, true, s.side) };
+            let outgoing = if k + 1 == last || corner_out { None } else { side_frame(kind_o, pt, po, false, s.side) };
+            let at = |nn: Vec3| -> Result<(), String> {
+                let miss = (rel - nn * radius).len();
+                if miss > tol {
+                    return Err(format!(
+                        "move {n}: the tool centre is {miss:.4} mm from where the tool radius {radius:.4} mm puts it off this profile point, on the {} side",
+                        side_name(s.side)
+                    ));
+                }
+                Ok(())
+            };
+            match (incoming, outgoing) {
+                (Some((t1, n1)), Some((t2, n2))) => {
+                    if (n1 - n2).len() * radius <= tol {
+                        at(n1)?;
+                        at(n2)?;
+                    } else if (t1.x * t2.y - t1.y * t2.x > 0.0) == (s.side == CompSide::Left) {
+                        // Toward the tool: where the offset moves meet (checked above), on the
+                        // tool's side of both.
+                        if rel.dot(n1) <= 0.0 || rel.dot(n2) <= 0.0 {
+                            return Err(format!("move {n}: at this inside corner the tool centre is not on the tool's side of the profile"));
+                        }
+                    } else {
+                        return Err(format!(
+                            "move {n}: the profile turns a sharp outside corner here; the toolpath must go round it on a corner arc of the tool radius"
+                        ));
+                    }
+                }
+                (Some((_, nn)), None) | (None, Some((_, nn))) => at(nn)?,
+                (None, None) => return Err(format!("move {n}: a compensated point with no profile move to set its side")),
+            }
+        }
+    }
+    Ok(corners)
 }
 
 /// The shortest straight lead on which the control turns compensation on or off, beyond the tool
