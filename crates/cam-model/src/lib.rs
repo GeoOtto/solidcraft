@@ -33,8 +33,8 @@ pub use fixture::{
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
-    Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes,
-    Side, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand,
+    Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, MAX_EDGE_BAND, MultiAxisStrategy, Operation,
+    OperationKind, Passes, Side, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
 pub use setup::{Setup, Stock, StockRule, Wcs, WorkOffset};
