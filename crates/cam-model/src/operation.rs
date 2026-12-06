@@ -192,9 +192,21 @@ pub enum Strategy {
         /// `None` runs them along X.
         #[serde(default)]
         shallow_angle: Option<f64>,
+        /// How wide a band along the edge of each shallow area is finished by passes that follow
+        /// the edge, wrapping round fillets and corners, before parallel passes finish the
+        /// middle, as a share of the tool's diameter (0.3 = 30%). George, 2026-12-06: parallel
+        /// leaves step marks where the tool is a little too big for a radius, and the band
+        /// should follow the tool size and stepover, not a set number of passes. 0 is parallel
+        /// only. At most [`MAX_EDGE_BAND`].
+        #[serde(default)]
+        edge_band: f64,
     },
     Engrave(Engrave),
 }
+
+/// The widest edge band a steep and shallow operation may ask for, as a share of the tool's
+/// diameter.
+pub const MAX_EDGE_BAND: f64 = 2.0;
 
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
 pub fn rough_tolerance() -> f64 {

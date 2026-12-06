@@ -19,16 +19,23 @@ fn a_3d_strategy_without_tolerance_boundary_or_direction_reads_the_defaults() {
 fn passes_and_the_steep_slope_have_no_default() {
     assert!(serde_json::from_str::<Strategy>(r#"{"strategy":"pencil3d","faces":[]}"#).is_err());
     assert!(serde_json::from_str::<Strategy>(&format!(r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES}}}"#)).is_err());
+    let Strategy::SteepShallow3d { edge_band, .. } =
+        serde_json::from_str(&format!(r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES},"slope":0.5}}"#)).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(edge_band, 0.0, "saved before it existed: parallel only, as before");
 }
 
 #[test]
 fn steep_and_shallow_cusp_overlap_and_angle_round_trip() {
     let s: Strategy = serde_json::from_str(&format!(
-        r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES},"slope":0.7,"cusp":0.005,"overlap":0.25,"shallow_angle":0.785}}"#
+        r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES},"slope":0.7,"cusp":0.005,"overlap":0.25,"shallow_angle":0.785,"edge_band":0.3}}"#
     ))
     .unwrap();
     let Strategy::SteepShallow3d { cusp, overlap, shallow_angle, .. } = &s else { panic!("{s:?}") };
     assert_eq!((*cusp, *overlap, *shallow_angle), (Some(0.005), Some(0.25), Some(0.785)));
+    assert!(matches!(s, Strategy::SteepShallow3d { edge_band, .. } if edge_band == 0.3));
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     let old: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES},"slope":0.7}}"#)).unwrap();
     assert!(matches!(old, Strategy::SteepShallow3d { cusp: None, overlap: None, shallow_angle: None, .. }), "saved before they existed");
