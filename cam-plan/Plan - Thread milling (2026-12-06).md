@@ -1,0 +1,65 @@
+# Plan: thread milling (2026-12-06)
+
+Owner: the toolpath thread (Toolpath Theo). Reviewer: Verify Vera. Contract changes: the integrator (cam-model) and Tooling Tess (tool record).
+
+## 1. What George asked
+
+> "One thing I did notice we're missing is the thread milling that Fusion has. And I have seen someone complain about when you have a multi-start thread or a thread mill with multiple threads on it, you can't tell it to do multiple steps with the thread mill. It'll just do as many as it can do."
+
+So: thread milling as Fusion has it (internal and external, right and left hand, radial passes, a spring pass, arc lead-in and lead-out), plus two things beyond it: multi-start threads, and a choice of how many axial steps a multi-tooth thread mill takes, instead of always covering as much of the thread as its teeth reach in one orbit.
+
+## 2. Shop terms used here
+
+- **Pitch** `p`: the distance from one thread crest to the next. **Starts** `n`: how many separate thread grooves wind together (1 for almost every thread). **Lead** `L = n p`: how far one groove advances in one turn. The helix the tool follows rises by `L` per orbit.
+- **Single-profile mill**: one row of teeth. It cuts one pitch at a time, so it orbits the whole thread length (one orbit per lead).
+- **Multi-tooth mill**: `t` rows of teeth spaced at the tool's pitch. One orbit cuts `t` pitches at once. Its tooth pitch must equal the thread's pitch `p`, not the lead.
+- **Axial step**: one helical orbit (or a run of orbits) at one height band. A step using `m` of the tool's `t` teeth covers `m p` of thread length.
+
+## 3. The operation
+
+`Strategy::ThreadMill` today holds `holes`, `internal` and `pitch`. Proposed fields (the integrator's call, serde defaults so nothing saved breaks):
+
+| Field | Meaning | Default |
+|---|---|---|
+| `hand` | Right or left | Right |
+| `starts` | Number of starts `n` | 1 |
+| `major_diameter` | Thread major diameter (internal: the finished groove root; external: the stock OD) | from the hole feature when it carries one, else required |
+| `thread_depth` | Radial depth of the profile | from pitch and profile (60°: 0.6134 p internal, 0.6134 p external as a start; editable) |
+| `top`, `bottom` | Thread start and end heights (bottom = usable thread depth) | from the hole |
+| `teeth_per_step` | How many of the tool's teeth each axial step uses, 1..t | as many as fit (Fusion's behaviour) |
+| `radial_passes` | Number of radial passes to full depth, equal chip area per pass | 1 |
+| `spring_pass` | Repeat the last pass at full depth | off |
+| `direction` | Climb or conventional | Climb |
+
+**Axial steps (George's ask).** With `m = teeth_per_step` the number of steps is `ceil(thread length / (m p))`, each step overlapping the last by at most one pitch so no tooth starts outside the thread. `m = 1` makes a multi-tooth tool cut like a single-profile one (lowest load, longest time); `m = t` is what Fusion does. The dialog shows the step count beside it, so "3 steps" and "8 teeth per step" are two views of one number.
+
+**Multi-start (George's ask).** Each start is the same helix turned by `360°/n` (equivalently shifted up by `p`). The path cuts start 1 completely (all axial steps and radial passes), then start 2, and so on. The helix rises by the lead `L` per orbit. A multi-tooth tool on a multi-start thread: its teeth are spaced at `p`, so tooth `k` lands on start `1 + k mod n`. One orbit at lead `L` therefore cuts several starts at once, and the steps above still hold with `m p` as the band height. This is exactly the case the complaint was about, and it is why the band is counted in teeth, not in turns.
+
+**Direction.** Seen from above with the spindle turning clockwise (M03):
+- Internal right-hand, climb: counter-clockwise orbit (G03), bottom to top.
+- External right-hand, climb: clockwise orbit (G02), top to bottom.
+- Left-hand reverses the Z direction; conventional reverses the orbit.
+
+**Entry and exit.** Internal: from the hole centre, a straight move to a point half a lead-in radius off the wall, then a quarter-turn helical arc in, tangent, rising an eighth of the lead; the mirror on the way out, back to the centre. External: the same from outside the major diameter. Every orbit is posted as helical arcs (`to.z != center z`), at most a half turn each, which the Haas NGC post already writes (ramps use them).
+
+**Feeds.** The orbit is at the tool centre, so the cutting feed is corrected to the cutting edge: internal `F_centre = F_edge (D_thread - D_tool) / D_thread`, external `(D_thread + D_tool) / D_thread`. Fusion's sheet calls this the feed at the cutting edge; it is shop practice, and the setup sheet says which feed is posted.
+
+**3+2.** The orbit is in the operation's work plane, like drilling; the existing frame resolution does it (the hole's axis must be the work plane's Z, else a finding names the hole and it is skipped).
+
+## 4. What is refused or reported
+
+Following George's rule (a toolpath by default, problems as findings): a hole whose diameter leaves no room for the tool (internal: `D_tool >= minor diameter`) is skipped with a TooNarrow finding; a thread deeper than the tool's reach, Unreached with the depth reached. Only invalid values Err: pitch, starts, depth or passes not positive, `teeth_per_step` above the tool's teeth, a tool that is not a thread mill or whose tooth pitch differs from the thread's pitch (a wrong-pitch multi-tooth tool would cut a wrong thread, so that is an Err, not a finding).
+
+## 5. The tool record (Tooling Tess)
+
+`Tool` needs, for `ToolKind::ThreadMill`: `thread_teeth` (rows, `t`, 1 for single-profile), `thread_pitch` (tooth spacing, mm; none for a single-profile tool, which cuts any pitch its profile allows) and `profile_angle` (60° metric/UN, 55° Whitworth). Shop libraries carry these in Fusion's thread mill records; the neutral export maps them.
+
+## 6. Proof (Vera)
+
+- Geometry: for internal and external, RH and LH, 1 and 3 starts, `m` = 1, 2, t: the swept tool tip covers the thread's helical groove band exactly once per start and per radial pass (sampled along the helix, every orbit and step), and no tooth ever starts above the thread top or below the bottom.
+- Numbers: the step count is `ceil(length / (m p))`; Z rises by exactly `L` per orbit; the edge-feed correction.
+- Posted: one M6 x 1 internal (single-profile and 3-tooth) and one 1/2-13 UNC external posted through the Haas NGC post and read back (G02/G03 with Z, I/J), checked against Haas's thread milling guidance in its manual. Shop acceptance (outside the repo): compare with Fusion's posted code for the same holes.
+
+## 7. Order
+
+clear_level for 3D adaptive first (the 3D thread waits on it), then this, then the stay-down linking and in-process stock.
