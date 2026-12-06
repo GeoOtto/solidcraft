@@ -49,7 +49,7 @@ At depth z, the tool occupies a column. Each tool part i (flutes of radius r, th
   - Raising a move is safe and gives no finding; the setup sheet shows the clearance plane used.
 - **Every descent is checked down the whole column** (Vera, point 2): plunges, ramps, helixes, the rapid down to the feed height, and the re-entry after a dropped span. The tool centre must lie outside `K_z` at every height it passes on the way down, not only at the bottom level. A helix circle must fit in `C − K_z` at every height it passes. A ramp that would run beside a jaw is moved to where it fits, or becomes a finding.
 - **Stay-down links (#145):** `K_z` joins the obstacles the link router avoids. A link that cannot stay down lifts as above.
-- **Feed height (the next contract):** the rapid down stops at the higher of the feed height and the fixture top under the move plus the clearance.
+- **Feed height (`Feeds.feed_plane`, PR #184/#185; Vera on #185):** the rapid down stops at the higher of the feed plane and the top of every fixture section the tool column meets on the way down (the tool centre checked against `K_z` at every height from the clearance plane to the feed plane, as for any descent), plus the clearance. Below the feed plane the move is at feed and is checked the same way. With carried stock the feed plane already sits above the Conservative top under the tool (#185 boss test).
 - **2D adaptive from outside (plan #159):** this is its fixture input. The air region is `A − K_z`, and the floor is cut by the same `K_z`.
 
 ## Tests
