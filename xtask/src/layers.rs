@@ -108,6 +108,8 @@ pub const TABLE: &[(&str, Class)] = &[
     // CAM shop calculators: thread wires, percent of thread, tap drills and thread mill depth, on the
     // app's thread service through kernel-api (no thread table of its own)
     ("cam-calc", Class::Layer(1)),
+    // CAM: toolpath smoothing (lines and arcs fitted to runs of feed moves, each proved by the strategy's guard), on cam-model alone
+    ("cam-smooth", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend
