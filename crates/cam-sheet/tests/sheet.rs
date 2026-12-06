@@ -335,6 +335,7 @@ fn machine() -> Machine {
         dynamic_work_offset: true,
         models: Vec::new(),
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
     }
 }
 

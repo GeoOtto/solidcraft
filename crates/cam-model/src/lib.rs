@@ -20,6 +20,7 @@
 pub mod fixture;
 pub mod machine;
 pub mod operation;
+pub mod post;
 pub mod setup;
 pub mod tool;
 pub mod toolpath;
@@ -32,6 +33,7 @@ pub use machine::{Axis, AxisKind, Machine, RotaryLimits};
 pub use operation::{
     Compensation, DrillCycle, Engrave, EngraveContent, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy,
 };
+pub use post::{ControlSmoothing, PostOptions, Units};
 pub use setup::{Setup, Stock, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
 pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};

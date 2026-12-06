@@ -32,6 +32,10 @@ pub struct Machine {
     /// simulation and travel checks must say so.
     #[serde(default)]
     pub pivot_measured: bool,
+    /// The post options a new program for this machine starts from; the programmer may change
+    /// them per program. Missing from a file: the post's own defaults.
+    #[serde(default)]
+    pub post_defaults: crate::PostOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -10,7 +10,7 @@ use solidcraft_cam_model::{
 };
 
 use crate::format::{comment_text, num};
-use crate::{PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Smoothing, Units, post, post_programs};
+use crate::{ControlSmoothing, Piece, PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Units, plan_programs, post, post_programs};
 
 const IN: f64 = 25.4;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -38,6 +38,7 @@ fn vf2() -> Machine {
         dynamic_work_offset: false,
         models: vec![],
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
     }
 }
 
@@ -188,6 +189,7 @@ fn run_setup(
         setups: vec![PostSetup { setup: s, toolpaths: paths }],
         kinematics: kin,
         options,
+        program_names: Vec::new(),
     })
 }
 
@@ -400,8 +402,11 @@ fn five_axis_moves_post_tool_tip_positions_under_tcpc() {
 fn smoothing_and_block_numbers_follow_the_options() {
     let moves =
         vec![section("Rough", false), rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.1), 20.0), section("Finish", true), line(p(2.0, 0.0, 0.1), 20.0)];
-    let options =
-        PostOptions { sequence_numbers: Some(10), smoothing: Some(Smoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let options = PostOptions {
+        sequence_numbers: Some(10),
+        smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+        ..PostOptions::default()
+    };
     let text = run_with(&vf2(), 1543, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
     assert_block(&text, &["N10 G20", "N20 G00 G17 G40 G49 G80 G90 G94 G98", "(OP10 - TOP)", "N30 G00 G53 Z0.", "N40 T1 M06"]);
     assert_block(&text, &["N50 G00 G90 G154 P3 X0. Y0. S5000 M03", "N60 G187 P2", "N70 G43 H1 Z0.1 M08"]);
@@ -509,7 +514,7 @@ fn a_serial_number_posts_g47_p1_with_one_hash_per_digit_and_sharp_corners_wrap_i
     assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187", "M09"]);
 
     // With smoothing on, the level the toolpath was at (rough, P2) comes back after the cycle.
-    let options = PostOptions { smoothing: Some(Smoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
     let text = run_with(&vf2(), 54, &[path("Serial", "em", 10_000.0, moves)], options, None).unwrap_or_default();
     assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187 P2", "M09"]);
 }
@@ -739,6 +744,7 @@ fn a_hand_loaded_tool_gets_a_program_of_its_own_in_machining_order() {
         setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
         kinematics: None,
         options: PostOptions::default(),
+        program_names: Vec::new(),
     }) {
         Ok(p) => p,
         Err(e) => panic!("post failed: {e}"),
@@ -802,6 +808,7 @@ M30
         setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
         kinematics: None,
         options: PostOptions::default(),
+        program_names: Vec::new(),
     };
     assert_eq!(post_programs(&job), Err(PostError::ProgramNumber(100_000)));
 }
@@ -823,4 +830,81 @@ fn an_extended_work_offset_posts_g154_p() {
         run_with(&vf2(), 1540 + 42, &[path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0))])], PostOptions::default(), None).unwrap_or_default();
     assert_block(&text, &["G00 G90 G154 P42 X0. Y0. S5000 M03"]);
     assert!(matches!(run_with(&vf2(), 1540 + 100, &[], PostOptions::default(), None), Err(PostError::WorkOffset(_))));
+}
+
+#[test]
+fn a_caller_can_number_and_name_each_program_of_a_split_job() {
+    // The shop's rule numbers programs O + op x 100 + stage; the NC Program side counts the pieces
+    // with plan_programs and gives each its own number and name.
+    let mut t = tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let paths = [face("Rough", "em"), face("Spot", "drill"), face("Face", "big"), face("Tap", "tap")];
+    let (m0, s0) = (vf2(), setup(54));
+    let job = |names: Vec<(u32, String)>| PostJob {
+        program_number: 5001,
+        comment: "00STD-4800-0004_OP50-1A".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: names,
+    };
+    let pieces = plan_programs(&job(Vec::new())).unwrap_or_default();
+    assert_eq!(
+        pieces,
+        [
+            Piece { hand_loaded_tool: None, tools: vec![1, 2] },
+            Piece { hand_loaded_tool: Some(9), tools: vec![9] },
+            Piece { hand_loaded_tool: None, tools: vec![3] },
+        ]
+    );
+    let names =
+        vec![(5001, "00STD-4800-0004_OP50-1A".to_string()), (5002, "00STD-4800-0004_OP50-2A".into()), (5003, "00STD-4800-0004_OP50-3A".into())];
+    let programs = post_programs(&job(names)).unwrap_or_default();
+    let summary: Vec<(u32, &str)> = programs.iter().map(|p| (p.number, p.name.as_str())).collect();
+    assert_eq!(summary, [(5001, "00STD-4800-0004_OP50-1A"), (5002, "00STD-4800-0004_OP50-2A"), (5003, "00STD-4800-0004_OP50-3A")]);
+    assert!(programs[0].text.starts_with("%\nO05001 (00STD-4800-0004_OP50-1A)\n"), "{}", programs[0].text);
+    assert!(programs[1].text.starts_with("%\nO05002 (00STD-4800-0004_OP50-2A)\n"), "{}", programs[1].text);
+
+    // One entry per program, and no number twice.
+    assert_eq!(post_programs(&job(vec![(5001, "A".into())])), Err(PostError::ProgramNames { given: 1, pieces: 3 }));
+    let twice = vec![(5001, "A".to_string()), (5002, "B".into()), (5001, "C".into())];
+    assert_eq!(post_programs(&job(twice)), Err(PostError::ProgramNumberTwice(5001)));
+    let big_op = vec![(5001, "A".to_string()), (5002, "B".into()), (100_001, "OP1000-1".into())];
+    assert_eq!(post_programs(&job(big_op)), Err(PostError::ProgramNumber(100_001)));
+}
+
+#[test]
+fn optional_stop_comes_before_every_tool_change_but_the_first() {
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let paths = [face("Rough", "em"), face("Spot", "drill"), face("Tap", "tap")];
+    let off = run_with(&vf2(), 54, &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(!off.contains("M01"), "{off}");
+    let options = PostOptions { optional_stop: true, ..PostOptions::default() };
+    let on = run_with(&vf2(), 54, &paths, options, None).unwrap_or_default();
+    assert_eq!(on.matches("M01").count(), 2, "{on}");
+    assert_block(&on, &["(OP10 - TOP)", "G00 G53 Z0.", "T1 M06"]);
+    assert_block(&on, &["M09", "G00 G53 Z0.", "M01", "T2 M06"]);
+    assert_block(&on, &["M01", "T3 M06"]);
+    // With it off, nothing else changes.
+    assert_eq!(on.replace("M01\n", ""), off);
+}
+
+#[test]
+fn post_options_and_machine_defaults_read_from_older_files() {
+    // A file written before a field existed takes that field's default, so it posts as before.
+    let o: PostOptions = serde_json::from_str(r#"{"units":"millimetre","sequence_numbers":5}"#).unwrap_or_default();
+    assert_eq!(o, PostOptions { units: Units::Millimetre, sequence_numbers: Some(5), ..PostOptions::default() });
+    let mut m = vf2();
+    m.post_defaults.optional_stop = true;
+    let mut v = serde_json::to_value(&m).unwrap_or_default();
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("post_defaults");
+    }
+    let back: Machine = serde_json::from_value(v).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(back.post_defaults, PostOptions::default());
 }

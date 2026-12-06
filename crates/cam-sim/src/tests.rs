@@ -502,6 +502,7 @@ fn three_axis_machine() -> Machine {
         dynamic_work_offset: false,
         models: vec![],
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
     }
 }
 
