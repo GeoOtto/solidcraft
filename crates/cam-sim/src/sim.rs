@@ -171,35 +171,113 @@ pub(crate) fn simulate_eroded(
     let step = crate::positive("collision_step", options.collision_step)?;
     let spans = spans(toolpath, options.start, options.chord_tol)?;
     let reach = cutter.length();
-    let mut events = Events { cap: options.max_events, ..Events::default() };
-    let mut removed = 0.0;
+    // The poses checked along each span. A span that cannot be sampled ends the run there: the
+    // spans before it are still cut, as going through them one by one would have.
+    let mut samples: Vec<usize> = Vec::with_capacity(spans.len());
+    let mut failed = None;
     for span in &spans {
-        if !span.rapid
-            && let Some(c) = &shrunk
-        {
-            removed += stock.cut_span(c, span);
-        }
-        let n = span_samples(span, step, reach)?;
-        for i in 0..=n {
-            if i == 0 && !span.rapid {
-                continue;
-            }
-            let pose = span.at(i as f64 / n as f64);
-            for part in PARTS {
-                if !span.rapid && part == ToolPart::Flutes {
-                    continue;
-                }
-                if let Some(depth) = stock.overlap(&cutter, pose.tip, pose.axis, |k| k == part) {
-                    let kind = if span.rapid { EventKind::RapidIntoStock { part } } else { EventKind::StockCollision { part } };
-                    let within =
-                        check.as_ref().is_some_and(|c| part != ToolPart::Holder && stock.overlap(c, pose.tip, pose.axis, |k| k == part).is_none());
-                    events.add_within(&pose, kind, depth, within);
-                }
+        match span_samples(span, step, reach) {
+            Ok(n) => samples.push(n),
+            Err(e) => {
+                failed = Some(e);
+                break;
             }
         }
     }
+    let spans = spans.get(..samples.len()).unwrap_or(&spans);
+    // A span's reach in Y, so a strip of the stock passes over the spans that are nowhere near
+    // it: the whole tool is within its largest radius of the tip across a vertical axis, and
+    // within its length and that radius of the tip whichever way it leans.
+    let wide = cutter.max_radius(|_| true) + 1e-6;
+    let reach_y: Vec<(f64, f64)> = spans
+        .iter()
+        .map(|s| {
+            let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
+            (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
+        })
+        .collect();
+    // Each strip of the stock follows the whole toolpath over its own columns, the strips on
+    // every core at once (`DexelStock::in_strips`): what a cut leaves in a column depends on that
+    // column alone, and a pose's overlap is the deepest of its columns' and so of the strips'.
+    let walked = stock.in_strips(|strip| {
+        let (y0, y1) = strip.y_extent();
+        let mut removed = 0.0;
+        let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
+        for (k, span) in spans.iter().enumerate() {
+            let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
+            if hi < y0 || lo > y1 {
+                continue;
+            }
+            if !span.rapid
+                && let Some(c) = &shrunk
+            {
+                removed += strip.cut_span(c, span);
+            }
+            for i in 0..=n {
+                if i == 0 && !span.rapid {
+                    continue;
+                }
+                let pose = span.at(i as f64 / n as f64);
+                for (p, part) in PARTS.into_iter().enumerate() {
+                    if !span.rapid && part == ToolPart::Flutes {
+                        continue;
+                    }
+                    let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
+                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner) {
+                        let within = inner.is_some() && inner_clear;
+                        found
+                            .entry((span.move_index, span.rapid, p))
+                            .and_modify(|h| {
+                                h.depth = h.depth.max(depth);
+                                h.within &= within;
+                            })
+                            .or_insert(Hit { first: (k, i), depth, within });
+                    }
+                }
+            }
+        }
+        (removed * strip.cell() * strip.cell(), found)
+    });
+    // The strips' answers put together: a move's event is as deep as its deepest strip's, within
+    // the erosion only if every strip's is, and stands where the first pose that found it was.
+    // Events are then taken in the order the poses come, up to the cap, as one walk takes them.
+    let mut removed = 0.0;
+    let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
+    for (volume, hits) in walked {
+        removed += volume;
+        for (key, hit) in hits {
+            found
+                .entry(key)
+                .and_modify(|h| {
+                    h.first = h.first.min(hit.first);
+                    h.depth = h.depth.max(hit.depth);
+                    h.within &= hit.within;
+                })
+                .or_insert(hit);
+        }
+    }
+    let mut hits: Vec<((usize, bool, usize), Hit)> = found.into_iter().collect();
+    hits.sort_by_key(|((_, _, p), h)| (h.first, *p));
+    let mut events = Events { cap: options.max_events, ..Events::default() };
+    for ((_, rapid, p), hit) in hits {
+        let (Some(span), Some(&n), Some(&part)) = (spans.get(hit.first.0), samples.get(hit.first.0), PARTS.get(p)) else { continue };
+        let pose = span.at(hit.first.1 as f64 / n as f64);
+        let kind = if rapid { EventKind::RapidIntoStock { part } } else { EventKind::StockCollision { part } };
+        events.add_within(&pose, kind, hit.depth, hit.within);
+    }
+    if let Some(e) = failed {
+        return Err(e);
+    }
     let truncated = events.full();
     Ok(SimReport { removed_volume: removed, events: events.into_vec(), truncated })
+}
+
+/// What one kind of event of one move came to: the first pose that found it (span, sample), how
+/// deep, and whether every pose's overlap was within the erosion.
+struct Hit {
+    first: (usize, usize),
+    depth: f64,
+    within: bool,
 }
 
 /// How [`check_part`] samples and what it allows.

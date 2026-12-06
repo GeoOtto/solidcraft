@@ -52,7 +52,7 @@ impl DexelStock {
             Stock::Body { body } => {
                 Err(SimError::Stock(format!("stock from body {body} is not supported yet: build the dexel stock from the body's exact sections")))
             }
-            Stock::FromSetup { setup } => Err(SimError::Stock(format!("stock from setup {setup}: pass that setup's simulated stock"))),
+            Stock::FromSetup { setup, .. } => Err(SimError::Stock(format!("stock from setup {setup}: pass that setup's simulated stock"))),
         }
     }
 
@@ -178,76 +178,264 @@ impl DexelStock {
         self.top
     }
 
-    /// The column range covering `lo..hi` in XY, or `None` when it misses the grid.
-    fn range(&self, lo: Vec3, hi: Vec3) -> Option<(usize, usize, usize, usize)> {
+    fn layout(&self) -> Layout {
+        Layout { x0: self.x0, y0: self.y0, cell: self.cell, nx: self.nx, top: self.top }
+    }
+
+    /// The whole stock as one strip.
+    fn whole(&mut self) -> Strip<'_> {
+        Strip { g: self.layout(), j0: 0, columns: &mut self.columns }
+    }
+
+    /// `f` on each strip of the stock (rows of columns, the same strips whatever the machine: the
+    /// grid alone decides them), every strip on its own core at once; what each answered, in strip
+    /// order. A strip changes only its own columns, so the stock afterwards is the same as going
+    /// through the strips one after another.
+    pub(crate) fn in_strips<R: Send>(&mut self, f: impl Fn(&mut Strip<'_>) -> R + Sync) -> Vec<R> {
+        let g = self.layout();
+        let rows = self.ny.div_ceil(STRIPS).max(MIN_STRIP_ROWS);
+        solidcraft_cam_par::map_chunks_mut(&mut self.columns, rows * g.nx, |k, columns| f(&mut Strip { g, j0: k * rows, columns }))
+    }
+
+    /// A saw cut made by hand: takes away the material on the `normal` side of the plane through
+    /// `point` (both in this stock's coordinates); returns the volume removed, mm³. A column keeps
+    /// whatever any point of its cell keeps, so a slanted cut never takes material that is still
+    /// there (the stock left is a superset of the real one, which is the safe side for rest
+    /// machining and collision checks).
+    ///
+    /// # Errors
+    /// [`SimError::Stock`] for a point that is not finite or a normal that is zero.
+    pub fn saw_cut(&mut self, point: Vec3, normal: Vec3) -> Result<f64, SimError> {
+        let len = normal.length();
+        if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite() && len.is_finite() && len > 1e-12) {
+            return Err(SimError::Stock("a saw cut needs a point and a direction".to_owned()));
+        }
+        let n = normal / len;
+        let h = 0.5 * self.cell;
+        let mut removed = 0.0;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let (cx, cy) = self.center(i, j);
+                // The plane's value n·(q − point) at height z is a + n.z·z; `a` at its least
+                // over the cell, so material is taken only where the whole cell is beyond it.
+                let a = n.x * (cx - point.x) + n.y * (cy - point.y) - (n.x.abs() + n.y.abs()) * h - n.z * point.z;
+                let mut cut = if n.z.abs() < 1e-12 {
+                    if a > -1e-9 { vec![(f64::MIN, f64::MAX)] } else { continue }
+                } else if n.z > 0.0 {
+                    vec![(-a / n.z, f64::MAX)]
+                } else {
+                    vec![(f64::MIN, -a / n.z)]
+                };
+                if let Some(col) = self.columns.get_mut(j * self.nx + i) {
+                    removed += subtract(col, &mut cut);
+                }
+            }
+        }
+        Ok(removed * self.cell * self.cell)
+    }
+
+    /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
+    pub fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
+        let cell = self.cell;
+        self.whole().cut_pose(cutter, tip, axis) * cell * cell
+    }
+
+    /// Cuts the flutes swept along a feed span; returns the volume removed, mm³.
+    pub fn cut_span(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+        let cell = self.cell;
+        self.whole().cut_span(cutter, span) * cell * cell
+    }
+
+    /// How deep the pieces `part` accepts overlap the material at a pose: the longest overlap of
+    /// any column, mm, or `None` when they are clear.
+    #[must_use]
+    pub fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
+        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None).map(|(depth, _)| depth)
+    }
+}
+
+/// The stock is cut in at most about this many strips of rows.
+const STRIPS: usize = 64;
+/// A strip is at least this many rows.
+const MIN_STRIP_ROWS: usize = 4;
+
+/// Where a stock's columns stand.
+#[derive(Clone, Copy)]
+struct Layout {
+    x0: f64,
+    y0: f64,
+    cell: f64,
+    nx: usize,
+    top: f64,
+}
+
+impl Layout {
+    fn center(&self, i: usize, j: usize) -> (f64, f64) {
+        (self.x0 + i as f64 * self.cell, self.y0 + j as f64 * self.cell)
+    }
+
+    /// The column range covering `lo..hi` in XY within the rows `rows.0 .. rows.1`, or `None` when
+    /// it misses them.
+    fn range(&self, lo: Vec3, hi: Vec3, rows: (usize, usize)) -> Option<(usize, usize, usize, usize)> {
         let half = self.cell / 2.0;
         let fi = |v: f64, o: f64| (v - o) / self.cell;
         let (i0, i1) = (fi(lo.x - half, self.x0).ceil().max(0.0), fi(hi.x + half, self.x0).floor().min(self.nx as f64 - 1.0));
-        let (j0, j1) = (fi(lo.y - half, self.y0).ceil().max(0.0), fi(hi.y + half, self.y0).floor().min(self.ny as f64 - 1.0));
+        let (j0, j1) = (fi(lo.y - half, self.y0).ceil().max(rows.0 as f64), fi(hi.y + half, self.y0).floor().min(rows.1 as f64 - 1.0));
         if !(i0 <= i1 && j0 <= j1) {
             return None;
         }
         Some((i0 as usize, i1 as usize, j0 as usize, j1 as usize))
     }
+}
 
-    /// Takes `cut` (any intervals, possibly overlapping) out of column `k`; returns the length
-    /// removed.
-    fn subtract(&mut self, k: usize, cut: &mut [(f64, f64)]) -> f64 {
-        let Some(col) = self.columns.get_mut(k) else { return 0.0 };
-        if col.is_empty() || cut.is_empty() {
-            return 0.0;
-        }
-        cut.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let before: f64 = col.iter().map(|(a, b)| b - a).sum();
-        let mut out: Vec<(f64, f64)> = Vec::with_capacity(col.len() + 1);
-        for &(a, b) in col.iter() {
-            let mut lo = a;
-            for &(c0, c1) in cut.iter() {
-                if c1 <= lo || c0 >= b {
-                    continue;
-                }
-                if c0 > lo {
-                    out.push((lo, c0));
-                }
-                lo = lo.max(c1);
-                if lo >= b {
-                    break;
-                }
+/// Takes `cut` (any intervals, possibly overlapping) out of a column; returns the length removed.
+fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
+    if col.is_empty() || cut.is_empty() {
+        return 0.0;
+    }
+    cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let before: f64 = col.iter().map(|(a, b)| b - a).sum();
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(col.len() + 1);
+    for &(a, b) in col.iter() {
+        let mut lo = a;
+        for &(c0, c1) in cut.iter() {
+            if c1 <= lo || c0 >= b {
+                continue;
             }
-            if lo < b {
-                out.push((lo, b));
+            if c0 > lo {
+                out.push((lo, c0));
+            }
+            lo = lo.max(c1);
+            if lo >= b {
+                break;
             }
         }
-        let after: f64 = out.iter().map(|(a, b)| b - a).sum();
-        *col = out;
-        (before - after).max(0.0)
+        if lo < b {
+            out.push((lo, b));
+        }
+    }
+    let after: f64 = out.iter().map(|(a, b)| b - a).sum();
+    *col = out;
+    (before - after).max(0.0)
+}
+
+/// The longest overlap of any of `cut` with any of a column's material, when over 1e-9 mm.
+fn longest(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<f64> {
+    let mut deepest: Option<f64> = None;
+    for &(c0, c1) in cut {
+        for &(m0, m1) in col {
+            let o = c1.min(m1) - c0.max(m0);
+            if o > 1e-9 {
+                deepest = Some(deepest.map_or(o, |d| d.max(o)));
+            }
+        }
+    }
+    deepest
+}
+
+/// The overlap of the pieces `part` accepts with the material in `columns` (rows from `j0` on) at
+/// a pose: the longest overlap of any column, and whether `inner` (a smaller tool at the same
+/// pose) is clear of the material in every column the tool overlaps (`true` without one).
+#[allow(clippy::too_many_arguments)]
+fn overlap_in(
+    g: &Layout,
+    j0: usize,
+    columns: &[Vec<(f64, f64)>],
+    cutter: &Cutter,
+    tip: Vec3,
+    axis: Vec3,
+    part: impl Fn(ToolPart) -> bool + Copy,
+    inner: Option<&Cutter>,
+) -> Option<(f64, bool)> {
+    let low = cutter.lowest_z(tip, axis, part)?;
+    if low >= g.top {
+        return None;
+    }
+    let (lo, hi) = cutter.bounds(tip, axis, part)?;
+    let (i0, i1, ja, jb) = g.range(lo, hi, (j0, j0 + columns.len() / g.nx.max(1)))?;
+    let mut cut = Vec::new();
+    let mut cut_inner = Vec::new();
+    let mut deepest: Option<f64> = None;
+    let mut inner_clear = true;
+    for j in ja..=jb {
+        for i in i0..=i1 {
+            let Some(col) = columns.get((j - j0) * g.nx + i) else { continue };
+            if col.is_empty() {
+                continue;
+            }
+            let (x, y) = g.center(i, j);
+            cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
+            let Some(o) = longest(&cut, col) else { continue };
+            deepest = Some(deepest.map_or(o, |d| d.max(o)));
+            if inner_clear && let Some(c) = inner {
+                c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut_inner);
+                inner_clear = longest(&cut_inner, col).is_none();
+            }
+        }
+    }
+    deepest.map(|d| (d, inner_clear))
+}
+
+/// Some rows of a stock, cut on their own: what a cut does to a column depends on nothing but that
+/// column, so each strip of a stock can follow a whole toolpath apart from the others.
+pub(crate) struct Strip<'a> {
+    g: Layout,
+    /// The strip's first row.
+    j0: usize,
+    columns: &'a mut [Vec<(f64, f64)>],
+}
+
+impl Strip<'_> {
+    fn rows(&self) -> (usize, usize) {
+        (self.j0, self.j0 + self.columns.len() / self.g.nx.max(1))
     }
 
-    /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
-    pub fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
+    /// The grid size, mm.
+    pub(crate) fn cell(&self) -> f64 {
+        self.g.cell
+    }
+
+    /// The Y extent the strip's columns stand for (their centres and half a cell each way).
+    pub(crate) fn y_extent(&self) -> (f64, f64) {
+        let (a, b) = self.rows();
+        let half = self.g.cell / 2.0;
+        (self.g.y0 + a as f64 * self.g.cell - half, self.g.y0 + (b as f64 - 1.0) * self.g.cell + half)
+    }
+
+    fn subtract(&mut self, i: usize, j: usize, cut: &mut [(f64, f64)]) -> f64 {
+        match self.columns.get_mut((j - self.j0) * self.g.nx + i) {
+            Some(col) => subtract(col, cut),
+            None => 0.0,
+        }
+    }
+
+    /// Cuts the flutes at one pose out of the strip; returns the length removed, summed over its
+    /// columns, mm.
+    pub(crate) fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let flutes = |k: ToolPart| k == ToolPart::Flutes;
         let Some((lo, hi)) = cutter.bounds(tip, axis, flutes) else { return 0.0 };
-        let Some((i0, i1, j0, j1)) = self.range(lo, hi) else { return 0.0 };
+        let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
         let mut cut = Vec::new();
         let mut removed = 0.0;
         for j in j0..=j1 {
             for i in i0..=i1 {
-                let (x, y) = self.center(i, j);
+                let (x, y) = self.g.center(i, j);
                 cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
-                removed += self.subtract(j * self.nx + i, &mut cut);
+                removed += self.subtract(i, j, &mut cut);
             }
         }
-        removed * self.cell * self.cell
+        removed
     }
 
-    /// Cuts the flutes swept along a feed span; returns the volume removed, mm³.
-    pub fn cut_span(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+    /// Cuts the flutes swept along a feed span out of the strip; returns the length removed, summed
+    /// over its columns, mm.
+    pub(crate) fn cut_span(&mut self, cutter: &Cutter, span: &Span) -> f64 {
         let vertical = span.fixed_axis() && (span.axis_from - Vec3::Z).len2() < 1e-18 && cutter.flutes_widen();
         if vertical {
             return self.cut_vertical(cutter, span);
         }
         let reach = cutter.flute_length();
-        let n = crate::motion::span_samples(span, self.cell / 2.0, reach).unwrap_or(1);
+        let n = crate::motion::span_samples(span, self.g.cell / 2.0, reach).unwrap_or(1);
         let mut removed = 0.0;
         for i in 0..=n {
             let p = span.at(i as f64 / n as f64);
@@ -263,14 +451,14 @@ impl DexelStock {
         let (a, b) = (span.from, span.to);
         let lo = a.min(b) - Vec3::new(radius, radius, 0.0);
         let hi = a.max(b) + Vec3::new(radius, radius, 0.0);
-        let Some((i0, i1, j0, j1)) = self.range(lo, hi) else { return 0.0 };
+        let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let l2 = dx * dx + dy * dy;
         let mut cut = Vec::with_capacity(1);
         let mut removed = 0.0;
         for j in j0..=j1 {
             for i in i0..=i1 {
-                let (x, y) = self.center(i, j);
+                let (x, y) = self.g.center(i, j);
                 let (ex, ey) = (a.x - x, a.y - y);
                 // t where the column is within the flutes' reach: |e + t d|² ≤ R².
                 let (t0, t1) = if l2 < 1e-24 {
@@ -304,43 +492,24 @@ impl DexelStock {
                 let z_high = a.z.max(b.z) + flute;
                 cut.clear();
                 cut.push((z_low, z_high));
-                removed += self.subtract(j * self.nx + i, &mut cut);
+                removed += self.subtract(i, j, &mut cut);
             }
         }
-        removed * self.cell * self.cell
+        removed
     }
 
-    /// How deep the pieces `part` accepts overlap the material at a pose: the longest overlap of
-    /// any column, mm, or `None` when they are clear.
-    #[must_use]
-    pub fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
-        let low = cutter.lowest_z(tip, axis, part)?;
-        if low >= self.top {
-            return None;
-        }
-        let (lo, hi) = cutter.bounds(tip, axis, part)?;
-        let (i0, i1, j0, j1) = self.range(lo, hi)?;
-        let mut cut = Vec::new();
-        let mut deepest: Option<f64> = None;
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let col = self.column(i, j);
-                if col.is_empty() {
-                    continue;
-                }
-                let (x, y) = self.center(i, j);
-                cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
-                for &(c0, c1) in &cut {
-                    for &(m0, m1) in col {
-                        let o = c1.min(m1) - c0.max(m0);
-                        if o > 1e-9 {
-                            deepest = Some(deepest.map_or(o, |d| d.max(o)));
-                        }
-                    }
-                }
-            }
-        }
-        deepest
+    /// How deep the pieces `part` accepts overlap the strip's material at a pose (the longest
+    /// overlap of any of its columns, mm; `None` when they are clear), and whether `inner`, a
+    /// smaller tool at the same pose, is clear of the material in every column the tool overlaps.
+    pub(crate) fn overlap(
+        &self,
+        cutter: &Cutter,
+        tip: Vec3,
+        axis: Vec3,
+        part: impl Fn(ToolPart) -> bool + Copy,
+        inner: Option<&Cutter>,
+    ) -> Option<(f64, bool)> {
+        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner)
     }
 }
 
