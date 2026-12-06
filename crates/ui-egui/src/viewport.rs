@@ -10901,6 +10901,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
     if let Some(p) = hover.filter(|_| inside && !finger_double_tap) {
+        // A click on a drawn toolpath picks its pass or the whole toolpath (Manufacture), not what lies under it.
+        let resp = crate::manufacture_toolpath_pick::take_click(app, &proj, p, resp.clone());
         let pen_select = resp.clicked_by(egui::PointerButton::Primary) && crate::pencil::is_pen_release(app.pen_release, p);
         if app.tool.is_some() && !freehand {
             crate::tools::on_hover(app, &proj, p, mods.shift);

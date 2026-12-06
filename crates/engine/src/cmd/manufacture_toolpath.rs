@@ -428,6 +428,9 @@ pub struct DisplayPath {
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
+    /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
+    /// there (the first point: the first piece's), so a click on a piece names its move.
+    pub moves: Vec<usize>,
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -689,7 +692,7 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
 /// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
-fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
+pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
     match t.work_plane {
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z)).unwrap_or(*wcs),
         None => *wcs,
@@ -724,6 +727,7 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
         .map(|p| DisplayPath {
             rapid: p.rapid,
             feed: p.feed,
+            moves: p.moves,
             points: p
                 .points
                 .into_iter()
@@ -894,4 +898,4 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 #[path = "manufacture_toolpath_tests.rs"]
-mod tests;
+pub(crate) mod tests;

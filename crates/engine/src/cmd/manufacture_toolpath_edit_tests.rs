@@ -7,7 +7,7 @@ use solidcraft_doc::manufacture::model::{Move, MoveKind};
 
 use crate::Session;
 
-fn run(s: &mut Session, id: &str, params: Value) -> Value {
+pub(crate) fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
@@ -20,7 +20,7 @@ fn refused(s: &mut Session, id: &str, params: Value) -> String {
 
 /// A 60 x 40 x 20 plate with a 40 x 20 pocket 5 deep at (10..50, 10..30), stock 1 mm above it, a
 /// 10 mm end mill and a pocket operation on the floor in 2.5 mm steps (two levels).
-fn pocket() -> (Session, String) {
+pub(crate) fn pocket() -> (Session, String) {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.box", json!({"length": 40, "width": 20, "height": 5, "corner": [10, 10, 15], "operation": "cut", "targets": ["Part"]}));
@@ -68,7 +68,7 @@ fn pocket() -> (Session, String) {
 }
 
 /// Change the pocket's retract height and ramp angle.
-fn set_passes(s: &mut Session, op: &str, retract: f64, ramp_angle: Option<f64>) {
+pub(crate) fn set_passes(s: &mut Session, op: &str, retract: f64, ramp_angle: Option<f64>) {
     let (si, oi) = s.doc.manufacture.find_operation(op).unwrap();
     let mut kind = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi].kind).unwrap();
     kind["passes"]["retract_height"] = json!(retract);
@@ -76,16 +76,16 @@ fn set_passes(s: &mut Session, op: &str, retract: f64, ramp_angle: Option<f64>) 
     run(s, "cam.operation.update", json!({"operation": op, "kind": kind}));
 }
 
-fn generate(s: &mut Session, op: &str) -> Value {
+pub(crate) fn generate(s: &mut Session, op: &str) -> Value {
     run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone()
 }
 
-fn moves_of(s: &mut Session, op: &str) -> Vec<Move> {
+pub(crate) fn moves_of(s: &mut Session, op: &str) -> Vec<Move> {
     let t = run(s, "cam.toolpath", json!({"operation": op}));
     serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap()
 }
 
-fn passes_of(s: &mut Session, op: &str) -> Vec<Value> {
+pub(crate) fn passes_of(s: &mut Session, op: &str) -> Vec<Value> {
     run(s, "cam.toolpath.passes", json!({"operation": op}))["passes"].as_array().unwrap().clone()
 }
 

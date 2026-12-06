@@ -448,4 +448,4 @@ fn edit_move(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 #[path = "manufacture_toolpath_edit_tests.rs"]
-mod tests;
+pub(crate) mod tests;
