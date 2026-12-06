@@ -46,6 +46,10 @@ pub struct BoreHole {
     /// What is there now: inside, the drilled hole's diameter (`None`: solid); outside, the
     /// stock's outline round the boss (`None`: the boss is already near size, one ring).
     pub start_diameter: Option<f64>,
+    /// Inside: how deep the hole that is there now goes (absolute Z; `None`: at least to the
+    /// bore's bottom). A hole that stops short of the bottom is not used: the bore starts from
+    /// solid, since below it the centre is still metal.
+    pub start_bottom: Option<f64>,
     /// Whether the picked face is a whole cylinder. A half hole or a slot end is not bored.
     pub full: bool,
 }
@@ -59,6 +63,9 @@ pub struct BoreSpec {
     pub finishing_passes: u32,
     pub spring_pass: bool,
     pub climb: bool,
+    /// The tool's radial-width limit (mm, its preset's stepover); `None`: the stepover in use.
+    /// A ring wider than this is cut and named ([`FindingKind::EngagementOverLimit`]).
+    pub ae_limit: Option<f64>,
 }
 
 /// The default pitch for a tool: 10% of its diameter a turn.
@@ -134,6 +141,10 @@ pub fn bore(
     let lead_r = finite("lead radius", passes.lead_radius)?.max(0.0);
     let step = if passes.stepover.is_finite() && passes.stepover > 0.0 { passes.stepover } else { r };
     let step = step.min(d - OVERLAP).max(OVERLAP);
+    let ae_limit = match spec.ae_limit {
+        Some(a) => positive("radial width limit", a)?,
+        None => step,
+    };
     let turns = ((top - bottom) / pitch - 1e-9).ceil().max(1.0);
     if turns > MAX_RINGS as f64 {
         return Err(ToolpathError::TooManyPasses);
@@ -162,7 +173,9 @@ pub fn bore(
                 findings.push(Finding { at: at3, kind: FindingKind::TooNarrow { needs: 2.0 * (r + stock + MIN_ORBIT) } });
                 continue;
             }
-            match hole.start_diameter.map(|s| s / 2.0).filter(|s| s.is_finite() && *s > 0.0) {
+            // A drilled hole that stops above the bottom leaves metal at the centre below it.
+            let reaches = hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9);
+            match hole.start_diameter.map(|s| s / 2.0).filter(|s| reaches && s.is_finite() && *s > 0.0) {
                 // Already open past the tool's centre: rings from the hole that is there.
                 Some(open) if open < end => ring_edges(open, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?,
                 Some(_) => vec![end],
@@ -189,6 +202,30 @@ pub fn bore(
         if edges.len() > MAX_RINGS {
             return Err(ToolpathError::TooManyPasses);
         }
+        // What is open before the first ring: the drilled hole (inside), the stock's outline
+        // (outside), or nothing (from solid: the first ring is a full-width cut).
+        let mut open = if spec.internal {
+            hole.start_diameter
+                .map(|s| s / 2.0)
+                .filter(|s| hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9) && s.is_finite() && *s > 0.0 && *s < wall - stock)
+        } else {
+            Some(hole.start_diameter.map_or(wall + stock, |s| (s / 2.0).max(wall + stock)))
+        };
+        for edge in &edges {
+            let width = open.map_or(d, |o| (edge - o).abs());
+            if width > ae_limit + 1e-9 {
+                let rc = if spec.internal { edge - r } else { edge + r };
+                findings.push(Finding {
+                    at: [hole.at.x + rc, hole.at.y, top],
+                    kind: FindingKind::EngagementOverLimit {
+                        angle: ring_engagement(spec.internal, rc, r, open),
+                        limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
+                        length: 2.0 * PI * rc * (turns + 1) as f64,
+                    },
+                });
+            }
+            open = Some(*edge);
+        }
         let mut edges = edges;
         if spec.spring_pass
             && let Some(last) = edges.last().copied()
@@ -212,6 +249,22 @@ pub fn bore(
         }
     }
     Ok((path.finish(clearance), findings))
+}
+
+/// The engagement angle (radians, from the tool's outward side to where its edge leaves the
+/// metal, as `acos(1 - ae / r)` for a straight cut) of a tool of radius `r` orbiting at `rc`
+/// when the metal is open to radius `open` (inside: within it; outside: beyond it). `None`
+/// (from solid): a full slot, pi.
+pub fn ring_engagement(internal: bool, rc: f64, r: f64, open: Option<f64>) -> f64 {
+    let Some(o) = open else { return PI };
+    if rc <= 0.0 || r <= 0.0 {
+        return PI;
+    }
+    // A point of the tool's edge at angle phi from the outward (inside) or inward (outside)
+    // direction is at distance^2 = rc^2 + r^2 +- 2 rc r cos(phi) from the centre; it is in metal
+    // beyond (inside) or within (outside) `o`.
+    let c = if internal { (o * o - rc * rc - r * r) / (2.0 * rc * r) } else { (rc * rc + r * r - o * o) / (2.0 * rc * r) };
+    c.clamp(-1.0, 1.0).acos()
 }
 
 /// One ring at orbit radius `rc` round `c`: lead arc in at `top`, `turns` helical turns down to

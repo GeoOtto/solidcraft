@@ -3,7 +3,7 @@
 //! plan (`cam-plan/Plan - Bore and Trace (2026-12-06).md`).
 
 use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, ToolKind};
-use solidcraft_cam_toolpath::bore::{BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, orbit_ccw, ring_edges};
+use solidcraft_cam_toolpath::bore::{BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, orbit_ccw, ring_edges, ring_engagement};
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
 const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood };
@@ -60,11 +60,11 @@ fn passes() -> Passes {
 }
 
 fn spec(internal: bool) -> BoreSpec {
-    BoreSpec { internal, pitch: Some(1.0), finishing_passes: 1, spring_pass: false, climb: true }
+    BoreSpec { internal, pitch: Some(1.0), finishing_passes: 1, spring_pass: false, climb: true, ae_limit: None }
 }
 
 fn hole(diameter: f64, start: Option<f64>) -> BoreHole {
-    BoreHole { at: AT, diameter, start_diameter: start, full: true }
+    BoreHole { at: AT, diameter, start_diameter: start, start_bottom: None, full: true }
 }
 
 fn dist(p: [f64; 3]) -> f64 {
@@ -240,5 +240,55 @@ fn hostile_values_never_panic() {
         let _ = bore(&[hole(x, Some(x))], &BoreSpec { pitch: Some(x), ..spec(true) }, &p, &mill(x), &FEEDS, Stop::NEVER);
         let _ = bore(&[hole(20.0, Some(x))], &spec(false), &passes(), &mill(10.0), &FEEDS, Stop::NEVER);
         let _ = bore(&[hole(20.0, None)], &BoreSpec { pitch: Some(1e-9), ..spec(true) }, &passes(), &mill(10.0), &FEEDS, Stop::NEVER);
+    }
+}
+
+#[test]
+fn a_ring_wider_than_the_tool_takes_is_cut_and_named() {
+    // From solid in a 30 mm hole, 10 mm mill, stepover 4: the first ring (edge 7.5) is a full
+    // slot, 10 wide > 4: one EngagementOverLimit, angle pi, limit acos(1 - 4 / 5) = 78.46°. The
+    // rings after it step 7.5 to 15 in ceil(7.5 / 4) = 2 steps of 3.75, under 4: no finding.
+    let (_, findings) = run(&[hole(30.0, None)], &spec(true), &passes(), &mill(10.0));
+    let over: Vec<_> = findings.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).collect();
+    assert_eq!(over.len(), 1, "{findings:?}");
+    let FindingKind::EngagementOverLimit { angle, limit, length } = over[0].kind else { unreachable!() };
+    assert!((angle - std::f64::consts::PI).abs() < 1e-12 && (limit - 0.2f64.acos()).abs() < 1e-12);
+    // The ring's orbit is 7.5 - 5 = 2.5 for 15 turns and the flat one: 2 pi 2.5 x 16.
+    assert!((length - 2.0 * std::f64::consts::PI * 2.5 * 16.0).abs() < 1e-9, "{length}");
+    // Drilled 12 to 30 by 4 (widths 3, 3, 3): none. With the tool's limit 2.5 all three are named.
+    let (_, findings) = run(&[hole(30.0, Some(12.0))], &spec(true), &passes(), &mill(10.0));
+    assert!(findings.is_empty(), "{findings:?}");
+    let (_, findings) = run(&[hole(30.0, Some(12.0))], &BoreSpec { ae_limit: Some(2.5), ..spec(true) }, &passes(), &mill(10.0));
+    assert_eq!(findings.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).count(), 3);
+    // The angle for a ring 3 wide from an open 6 (orbit 4, r 5): the edge point at phi from
+    // outward is in metal past 6 while 16 + 25 + 40 cos(phi) > 36, cos(phi) > -0.125: 97.18°,
+    // more than a straight 3 mm cut's acos(1 - 3 / 5) = 66.42° (the wall curves round the tool).
+    assert!((ring_engagement(true, 4.0, 5.0, Some(6.0)) - (-0.125f64).acos()).abs() < 1e-12);
+    // Outside, round a boss from an outline of 12 to an edge of 9, orbit 14: metal within 12 while 196 + 25 - 140 cos(phi) < 144, cos(phi) > 0.55.
+    assert!((ring_engagement(false, 14.0, 5.0, Some(12.0)) - 0.55f64.acos()).abs() < 1e-12);
+    for bad in [0.0, -1.0, f64::NAN] {
+        let got = bore(&[hole(30.0, None)], &BoreSpec { ae_limit: Some(bad), ..spec(true) }, &passes(), &mill(10.0), &FEEDS, Stop::NEVER);
+        assert!(matches!(got, Err(ToolpathError::Parameter { .. })), "{bad}");
+    }
+}
+
+#[test]
+fn a_drilled_hole_short_of_the_bottom_is_bored_from_solid() {
+    // A 12 mm drill to -5 in a 30 mm bore to -15: below -5 the centre is metal, so the rings
+    // must not use the drilled hole: the first ring is the from-solid one (edge 7.5, orbit 2.5),
+    // named as a full slot, and no move goes to the centre below -5 before that ring is cut.
+    let shallow = BoreHole { start_bottom: Some(-5.0), ..hole(30.0, Some(12.0)) };
+    let (moves, findings) = run(&[shallow], &spec(true), &passes(), &mill(10.0));
+    let radii: Vec<f64> = rings(&moves).iter().map(|r| r.0).collect();
+    assert!((radii[0] - 2.5).abs() < 1e-9, "{radii:?}");
+    assert!(findings.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })));
+    let first_deep = moves.iter().position(|m| m.to[2] < -5.0 - 1e-9).expect("goes deep");
+    // The first move below the drill's bottom is the first ring's helix, on its orbit.
+    assert!((dist(moves[first_deep].to) - 2.5).abs() < 1e-9, "{:?}", moves[first_deep]);
+    // A drill to the bottom (or past it) is used: rings 9, 12, 15 from the 6 mm radius.
+    for z in [-15.0, -16.0] {
+        let deep = BoreHole { start_bottom: Some(z), ..hole(30.0, Some(12.0)) };
+        let (moves, _) = run(&[deep], &spec(true), &passes(), &mill(10.0));
+        assert!((rings(&moves)[0].0 - 4.0).abs() < 1e-9);
     }
 }
