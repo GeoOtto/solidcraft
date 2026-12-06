@@ -47,6 +47,11 @@ impl Path {
         self.moves.push(Move { kind: MoveKind::Compensation { side }, to, axis: AXIS, feed: 0.0 });
     }
 
+    /// The feeds this path cuts at.
+    pub fn feeds(&self) -> Feeds {
+        self.feeds
+    }
+
     pub fn rapid(&mut self, to: Vec3) {
         if self.pos.is_some_and(|p| same(p, to)) {
             return;

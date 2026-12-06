@@ -9,7 +9,9 @@
 //! wear in its D register. A loop with no straight segment, or no room for the lead on its free
 //! side, or a contour on the boundary (no side to compensate), runs uncompensated as Computer
 //! would, and is named as a [`FindingKind::Uncompensated`] finding (George's rule: make the
-//! toolpath, name the problem).
+//! toolpath, name the problem). With a ramp angle, each level is reached by zigzagging down along
+//! the lead before compensation turns on (the lead is clear of the part); without one, by a
+//! plunge at the lead's free end, as Computer's lead arcs do.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::{CompSide, Finding, FindingKind, Move, Passes, Side};
@@ -98,7 +100,15 @@ fn contour_with<K: Regions>(
             if let Some((_, q)) = straight {
                 // Down beside the loop at the lead's free end, compensation on along the lead,
                 // round, off along the same lead back out.
-                path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
+                match passes.ramp_angle {
+                    // Zigzag down along the lead itself (clear of the part, uncompensated), so the
+                    // ramp angle holds here too and no level is entered by plunging into stock.
+                    Some(angle) => {
+                        path.retract_and_enter(q, z_above, passes.retract_height, passes.clearance_height);
+                        zigzag_down(&mut path, q, p, z_above, z, angle)?;
+                    }
+                    None => path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height),
+                }
                 path.compensation(Some(CompSide::Left));
                 path.line([p.x, p.y, z], feeds.cutting);
                 path.segs_at(&segs, z);
@@ -129,6 +139,33 @@ fn contour_with<K: Regions>(
     }
     Ok((path.finish(passes.clearance_height), findings))
 }
+
+/// Down from `z_from` to `z_to` back and forth along the line `q`-`p`, starting and ending at
+/// `q`, never steeper than `angle`: an even number of legs, each dropping the same height. An
+/// angle so shallow that it needs more than [`MAX_ZIGZAG_LEGS`] legs is refused by name.
+fn zigzag_down(path: &mut Path, q: Vec2, p: Vec2, z_from: f64, z_to: f64, angle: f64) -> Result<(), ToolpathError> {
+    let drop = z_from - z_to;
+    if drop <= TOL {
+        path.line([q.x, q.y, z_to], path.feeds().plunge);
+        return Ok(());
+    }
+    let legs = drop / (q.dist(p) * angle.tan());
+    if !(legs.is_finite() && legs <= MAX_ZIGZAG_LEGS as f64) {
+        return Err(ToolpathError::Parameter { name: "ramp angle (too shallow to zigzag down the compensation lead)", value: angle });
+    }
+    let mut legs = (legs.ceil() as usize).max(1);
+    legs += legs % 2;
+    let step = drop / legs as f64;
+    let ramp = path.feeds().ramp;
+    for k in 1..=legs {
+        let at = if k % 2 == 1 { p } else { q };
+        path.line([at.x, at.y, z_from - step * k as f64], ramp);
+    }
+    Ok(())
+}
+
+/// The most back-and-forth legs a zigzag down a compensation lead may take.
+pub const MAX_ZIGZAG_LEGS: usize = 2000;
 
 /// `lp` restarted at the middle of its longest straight segment, and the free end of a straight
 /// lead `length` long square to it there, when the lead stays clear of the kept-out region (it

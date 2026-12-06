@@ -280,6 +280,24 @@ fn wear_compensation_enters_each_level_on_a_straight_lead_between_markers() {
     let (moves, found) = contour::contour_comp(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
     assert!(found.is_empty(), "{found:?}");
     check_comp_leads(&moves, &levels, contour::COMP_LEAD_MIN, |q: Vec2| q.y.min(50.0 - q.y));
+    // With a ramp angle every level is reached by zigzagging down the lead at no more than 5°
+    // (even levels 10/3 = 3.333 mm deep over 2.54 mm legs at tan 5° = 0.2222 mm a leg: 15.0003
+    // rounds up to 16, already even), never a plunge into stock; the markers and leads are
+    // unchanged.
+    let mut pr = p.clone();
+    pr.ramp_angle = Some(5f64.to_radians());
+    let (moves, _) = contour::contour_comp(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &pr, &feeds(), Stop::NEVER).unwrap();
+    assert_no_plunge_below(&moves, 0.0, 5f64.to_radians());
+    check_comp_leads(&moves, &levels, contour::COMP_LEAD_MIN, outside);
+    let spans = compensation_spans(&moves).unwrap();
+    let ramps = moves[..spans[0].lead_in].iter().filter(|m| m.kind == MoveKind::Linear && m.feed == feeds().ramp).count();
+    assert_eq!(ramps, 16);
+    // A ramp so shallow it needs more than the leg limit is refused by name.
+    pr.ramp_angle = Some(1e-6);
+    assert!(matches!(
+        contour::contour_comp(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &pr, &feeds(), Stop::NEVER),
+        Err(ToolpathError::Parameter { .. })
+    ));
 }
 
 #[test]
