@@ -51,7 +51,7 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{Compensation, Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -173,6 +173,11 @@ pub fn generate_until<K: Regions>(
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return Err(ToolpathError::Unsupported("simultaneous multi-axis strategies")),
     };
+    // Only contour places compensation markers yet (cam-plan "Plan - Cutter compensation"); every
+    // other strategy refuses the setting rather than ignore it.
+    if op.compensation != Compensation::Computer && !matches!(strategy, Strategy::Contour2d { .. }) {
+        return Err(ToolpathError::Unsupported("cutter compensation in the control on this strategy"));
+    }
     let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
@@ -185,7 +190,16 @@ pub fn generate_until<K: Regions>(
             };
             face::face(area, cutter, passes, &feeds)?
         }
-        Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
+        Strategy::Contour2d { passes, side, .. } => match op.compensation {
+            Compensation::Computer => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
+            Compensation::Wear | Compensation::InverseWear => {
+                let (moves, found) = contour::contour_comp(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?;
+                findings = found;
+                moves
+            }
+            // INTERFACES: an unbuilt setting is refused, never ignored.
+            Compensation::Control => return Err(ToolpathError::Unsupported("Control compensation (the posted profile)")),
+        },
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.

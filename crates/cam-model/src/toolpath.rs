@@ -98,6 +98,11 @@ pub enum FindingKind {
     /// cut is left: later passes and later operations meet it. `at` is the middle of the stretch
     /// removed, `length` its length at feed (mm).
     EditLeftUncut { edit: String, length: f64 },
+    /// The operation asks for compensation in the control (Wear or Inverse wear), but this loop
+    /// runs without it, as Computer would: it has no straight stretch for the lead, no room for
+    /// the lead on its free side, or no side (a contour on the boundary). The wear in the D
+    /// register does not move this wall. `at` is a point of the loop at its last level.
+    Uncompensated,
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]

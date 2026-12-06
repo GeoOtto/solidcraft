@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    CompSide, Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
+    Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset, compensation_spans,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -228,6 +228,116 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
     assert!((len - (300.0 + TAU * 5.0 + PI * 3.0)).abs() < 1e-6, "{len}");
     let arcs = moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
     assert!(arcs >= 6, "{arcs}");
+}
+
+/// Checks one wear-compensated loop per level: the marker pairs read back as spans, each lead
+/// is `lead` long, square to the loop's line at the loop's start, and starts at its free end.
+fn check_comp_leads(moves: &[Move], levels: &[f64], lead: f64, wall: impl Fn(Vec2) -> f64) {
+    let spans = compensation_spans(moves).unwrap();
+    assert_eq!(spans.len(), levels.len());
+    for (span, &z) in spans.iter().zip(levels) {
+        assert_eq!(span.side, CompSide::Left);
+        let (q, p) = (moves[span.lead_in - 1].to, moves[span.lead_in].to);
+        assert_eq!(moves[span.lead_in].kind, MoveKind::Linear);
+        assert!((q[2] - z).abs() < 1e-9 && (p[2] - z).abs() < 1e-9, "{q:?} {p:?}");
+        assert!((v(q[0], q[1]).dist(v(p[0], p[1])) - lead).abs() < 1e-9);
+        // The loop's start is one tool radius off the wall, the lead's free end `lead` further.
+        assert!((wall(v(p[0], p[1])) - 5.0).abs() < 1e-9, "{p:?}");
+        assert!((wall(v(q[0], q[1])) - 5.0 - lead).abs() < 1e-9, "{q:?}");
+        // Out along the same lead.
+        assert_eq!(moves[span.lead_out].kind, MoveKind::Linear);
+        let out = moves[span.lead_out].to;
+        assert!((out[0] - q[0]).abs() < 1e-9 && (out[1] - q[1]).abs() < 1e-9 && (out[2] - z).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn wear_compensation_enters_each_level_on_a_straight_lead_between_markers() {
+    // Outside a 100 x 50 block, tool radius 5: the centre loop's longest lines are the 100-long
+    // sides at y = -5 and y = 55. The lead starts at the middle of one of them
+    // and runs straight out, square to it, max(lead radius, 2.54) long.
+    let r = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
+    let p = passes(0.0, -10.0, 4.0, 4.0);
+    let levels = depth_levels(&p).unwrap();
+    let (moves, found) = contour::contour_comp(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let outside = |q: Vec2| (-q.y).max(q.y - 50.0);
+    check_comp_leads(&moves, &levels, contour::COMP_LEAD_MIN, outside);
+    // Each lead starts at the middle of a long side.
+    let spans = compensation_spans(&moves).unwrap();
+    assert!((moves[spans[0].lead_in].to[0] - 50.0).abs() < 1e-9);
+    // The loop itself is unchanged: perimeter plus one tool circle, plus the lead in and out.
+    for &z in &levels {
+        let len = cut_length_at(&moves, z);
+        assert!((len - (300.0 + TAU * 5.0 + 2.0 * contour::COMP_LEAD_MIN)).abs() < 1e-6, "z {z}: {len}");
+    }
+    // A longer lead radius makes a longer straight lead.
+    let mut p4 = p.clone();
+    p4.lead_radius = 4.0;
+    let (moves, _) = contour::contour_comp(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p4, &feeds(), Stop::NEVER).unwrap();
+    check_comp_leads(&moves, &levels, 4.0, outside);
+    // Inside the same block (a pocket wall): the lead runs into the pocket.
+    let (moves, found) = contour::contour_comp(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    check_comp_leads(&moves, &levels, contour::COMP_LEAD_MIN, |q: Vec2| q.y.min(50.0 - q.y));
+    // With a ramp angle every level is reached by zigzagging down the lead at no more than 5°
+    // (even levels 10/3 = 3.333 mm deep over 2.54 mm legs at tan 5° = 0.2222 mm a leg: 15.0003
+    // rounds up to 16, already even), never a plunge into stock; the markers and leads are
+    // unchanged.
+    let mut pr = p.clone();
+    pr.ramp_angle = Some(5f64.to_radians());
+    let (moves, _) = contour::contour_comp(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &pr, &feeds(), Stop::NEVER).unwrap();
+    assert_no_plunge_below(&moves, 0.0, 5f64.to_radians());
+    check_comp_leads(&moves, &levels, contour::COMP_LEAD_MIN, outside);
+    let spans = compensation_spans(&moves).unwrap();
+    let ramps = moves[..spans[0].lead_in].iter().filter(|m| m.kind == MoveKind::Linear && m.feed == feeds().ramp).count();
+    assert_eq!(ramps, 16);
+    // A ramp so shallow it needs more than the leg limit is refused by name.
+    pr.ramp_angle = Some(1e-6);
+    assert!(matches!(
+        contour::contour_comp(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &pr, &feeds(), Stop::NEVER),
+        Err(ToolpathError::Parameter { .. })
+    ));
+}
+
+#[test]
+fn a_loop_with_no_straight_side_or_no_side_runs_uncompensated_and_is_named() {
+    // A round wall has no line for the lead; a contour on the boundary has no side.
+    let round = [region(circle(v(10.0, 10.0), 20.0), vec![])];
+    let block = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
+    let p = passes(0.0, -5.0, 5.0, 4.0);
+    for (r, side) in [(&round[..], Side::Inside), (&round[..], Side::Outside), (&block[..], Side::On)] {
+        let (moves, found) = contour::contour_comp(&K, r, Cutter { radius: 5.0 }, side, &p, &feeds(), Stop::NEVER).unwrap();
+        assert_eq!(found.len(), 1, "{side:?}");
+        assert_eq!(found[0].kind, FindingKind::Uncompensated);
+        assert_eq!(found[0].at[2], -5.0);
+        assert!(compensation_spans(&moves).unwrap().is_empty());
+        // Cut exactly as Computer would.
+        let plain = contour::contour(&K, r, Cutter { radius: 5.0 }, side, &p, &feeds(), Stop::NEVER).unwrap();
+        assert_eq!(moves, plain, "{side:?}");
+    }
+}
+
+#[test]
+fn generate_puts_wear_markers_on_contours_and_refuses_what_is_not_built() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
+    let p = passes(0.0, -5.0, 5.0, 4.0);
+    let contour_op = |comp: Compensation| {
+        let mut o = op(Strategy::Contour2d { edges: vec![], passes: p.clone(), side: Side::Outside });
+        o.compensation = comp;
+        o
+    };
+    let plain = generate(&K, &setup(), &contour_op(Compensation::Computer), &tool(), &geo).unwrap();
+    assert!(compensation_spans(&plain.moves).unwrap().is_empty());
+    for comp in [Compensation::Wear, Compensation::InverseWear] {
+        let tp = generate(&K, &setup(), &contour_op(comp), &tool(), &geo).unwrap();
+        assert_eq!(compensation_spans(&tp.moves).unwrap().len(), 1, "{comp:?}");
+        assert!(tp.findings.is_empty());
+    }
+    assert!(matches!(generate(&K, &setup(), &contour_op(Compensation::Control), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let mut pocket_op = op(Strategy::Pocket2d { faces: vec![], passes: p.clone() });
+    pocket_op.compensation = Compensation::Wear;
+    assert!(matches!(generate(&K, &setup(), &pocket_op, &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }
 
 #[test]
