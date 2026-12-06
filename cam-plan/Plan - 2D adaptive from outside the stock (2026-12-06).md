@@ -23,10 +23,11 @@ The most used roughing on plates: a 2D adaptive round the outside of the part, e
 
 Per piece of the tool-centre region `C = (F ⊖ (r + radial stock)) ∩ (F's own pieces)` at level z:
 
-1. **Air.** `A = C − (S_band ⊕ (r + TOL_LINK))`, where:
-   - `S_band` is the stock over the whole column from z up to the stock top: the box or cylinder outline, or `section(z, stock_top)` for carried stock;
-   - fixtures come in through the same `Remaining`-shaped obstacle (`generate_with(.., obstacles)` later). Until the engine passes fixture sections, a piece whose air lies within a fixture's footprint cannot be proven clear, so only the stock outline counts.
-   - **Question for Vera:** may this PR ship with stock-only clearance and a finding, "entry beside the stock, fixtures not checked", until the fixture sections arrive? Or must it wait for them?
+1. **Air.** `A = C − (S_band ⊕ (r + TOL_LINK)) − ⋃ (X_band ⊕ (ρ + TOL_LINK))`, where:
+   - `S_band` is the stock over the whole column from z up to the stock top: the box or cylinder outline, or `section(z, stock_top)` for carried stock.
+   - `X_band` is each fixture's section over [z, stock top], and ρ is each tool part's own radius over its height range (flutes r, shank, holder; Vera's rest side-entry rule 1). The engine passes them as `generate_with(.., fixtures: Option<&dyn Remaining>)`, built from the setup's fixture and workholding bodies.
+   - **The same fixture sections clip the floor too:** `F = (S ⊕ (r + c)) − P − ⋃ (X_band ⊕ (r + TOL_LINK))`. Vise jaws sit flush against the stock, so without this the floor would run the tool into the jaws (Vera, #159).
+   - **Fallback (Vera):** with no fixture sections given, or no workholding in the setup, `from_outside` cuts today's helix-entry adaptive on the floor as picked, with one finding: "from outside needs the setup's fixtures; entered by helix". It never enters beside the stock unchecked. An "enter from outside with nothing modelled" box ticked per operation would be George's call, and is not part of this plan.
 2. **No air in a piece** (an inside pocket of the outside area, or no room past the stock): use the helix exactly as today. If there is no room for a helix either: NoEntry.
 3. **Moves.**
    - Rapid to clearance.
@@ -51,6 +52,9 @@ Per piece of the tool-centre region `C = (F ⊖ (r + radial stock)) ∩ (F's own
 - **Part touching the stock edge on one side** (no air there): the entry is on the other sides.
 - **Stock ≡ part outline** (nothing to rough): no moves.
 - **Carried stock:** a `Remaining` block narrower than the box gives an entry beside the block, not the box.
+- **Vise on two sides** (fixture sections along ±Y flush to the stock): the entry comes from an open side (±X), and no floor point lies within r + TOL_LINK of a jaw.
+- **A clamp blocking the open side** as well: no air anywhere, so the helix is used and the finding is given.
+- **No fixture sections given:** the helix is used and the finding is given.
 - **Ledge above E** (carried stock wider at the top than at z): the entry moves out past it (the column rule), or NoEntry.
 - **`from_outside` with no stock available:** Unsupported.
 
