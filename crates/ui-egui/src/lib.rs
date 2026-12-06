@@ -58,6 +58,7 @@ mod control_joint_pose;
 mod control_params;
 pub mod control_switch;
 pub mod crash_ui;
+mod crosshair_cursor;
 pub mod deferred;
 pub mod delete;
 pub mod design_properties;
@@ -185,6 +186,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_operation_form;
+mod manufacture_toolpath_view;
 pub mod manufacture_window;
 mod material_card_review;
 mod material_editor;

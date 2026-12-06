@@ -16,6 +16,7 @@
 
 pub mod job;
 pub mod motion;
+pub mod pictures;
 
 use std::collections::BTreeMap;
 
@@ -25,7 +26,7 @@ use solidcraft_cam_model::{
     WorkOffset,
 };
 
-pub use job::{JobContext, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -449,15 +450,21 @@ pub const MAX_PICTURE_NAME_LEN: usize = 128;
 /// separators, no drive, not `.` or `..`, no control characters, not over the length limit. The
 /// reader opens it beside the sheet, so anything else could reach outside the job's folder.
 fn plain_file_name(setup: &str, name: &str, warnings: &mut Vec<String>) -> Option<String> {
-    let ok = !name.is_empty()
-        && name.chars().count() <= MAX_PICTURE_NAME_LEN
-        && name != "."
-        && name != ".."
-        && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'));
+    let ok = is_plain_file_name(name);
     if !ok {
         warnings.push(format!("{setup}: picture {name:?} is not a plain file name, so it was left out"));
     }
     ok.then(|| name.to_string())
+}
+
+/// Whether `name` is a plain file name a reader may open beside the sheet (see
+/// [`plain_file_name`]).
+pub(crate) fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_PICTURE_NAME_LEN
+        && name != "."
+        && name != ".."
+        && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
 }
 
 fn finite3(v: &Vec3) -> bool {
@@ -627,11 +634,11 @@ fn stock_size(stock: &Stock) -> Option<[f64; 3]> {
     stock_box(stock).and_then(box_size)
 }
 
-/// A box or cylinder stock's bounding box; its coordinates are the setup's WCS already.
+/// A box, cylinder or tube stock's bounding box; its coordinates are the setup's WCS already.
 fn stock_box(stock: &Stock) -> Option<BoxWcs> {
     let b = match stock {
         Stock::Box { min, max, .. } => BoxWcs { min: *min, max: *max },
-        Stock::Cylinder { center, radius, z_min, z_max } => {
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
             BoxWcs { min: [center[0] - radius, center[1] - radius, *z_min], max: [center[0] + radius, center[1] + radius, *z_max] }
         }
         Stock::Body { .. } | Stock::FromSetup { .. } => return None,
