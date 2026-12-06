@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+pub mod bore;
 mod build;
 pub mod chamfer;
 pub mod contour;
