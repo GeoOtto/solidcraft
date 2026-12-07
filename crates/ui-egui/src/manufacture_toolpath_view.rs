@@ -238,6 +238,7 @@ fn millimetres(v: f64) -> String {
 }
 
 /// One finding in words, lengths in a note in mm.
+#[cfg_attr(not(test), expect(dead_code, reason = "only the tests call it until the findings list (#137) does; remove this then"))]
 pub(crate) fn finding_text(kind: &FindingKind) -> String {
     finding_text_with(kind, &|mm| format!("{} mm", millimetres(mm)))
 }
