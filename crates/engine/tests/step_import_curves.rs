@@ -1,0 +1,76 @@
+//! Curves an imported file gives on their own, outside any solid (scribe lines, marking and
+//! layout curves): they come in with the part and `model.curves` lists them.
+
+use serde_json::{Value, json};
+use solidcraft_engine::Session;
+
+fn run(s: &mut Session, id: &str, p: Value) -> Value {
+    s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+}
+
+/// Scribe lines a customer's file gives beside the part, outside any solid, come in with it:
+/// `model.curves` lists them by a name that stays the same while the file does.
+#[test]
+fn curves_beside_an_inserted_part_are_listed() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-step-curves-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10}));
+    let p = dir.join("Plate.step");
+    run(&mut s, "file.export", json!({"path": p.to_string_lossy()}));
+    // A wireframe representation of its own, in millimetres: a named line 1 mm over the top
+    // face, and a quarter arc of radius 2.5 with no name.
+    let curves = "#900020=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#900021))GLOBAL_UNIT_ASSIGNED_CONTEXT((#900022,#900023))REPRESENTATION_CONTEXT('',''));\n\
+        #900021=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#900022,'','');\n\
+        #900022=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+        #900023=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+        #900900=CARTESIAN_POINT('',(0.,5.,11.));\n#900901=CARTESIAN_POINT('',(10.,5.,11.));\n#900902=DIRECTION('',(1.,0.,0.));\n\
+        #900903=VECTOR('',#900902,1.);\n#900904=LINE('',#900900,#900903);\n\
+        #900905=TRIMMED_CURVE('SCRIBE-1',#900904,(#900900),(#900901),.T.,.CARTESIAN.);\n\
+        #900906=CARTESIAN_POINT('',(5.,5.,11.));\n#900907=DIRECTION('',(0.,0.,1.));\n#900908=AXIS2_PLACEMENT_3D('',#900906,#900907,#900902);\n\
+        #900909=CIRCLE('',#900908,2.5);\n\
+        #900910=TRIMMED_CURVE('',#900909,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.5707963267948966)),.T.,.PARAMETER.);\n\
+        #900911=GEOMETRIC_CURVE_SET('SCRIBES',(#900905,#900910));\n\
+        #900060=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#900911),#900020);\n";
+    let text = std::fs::read_to_string(&p).unwrap();
+    let (data, end) = text.rsplit_once("ENDSEC;").unwrap();
+    std::fs::write(&p, format!("{data}{curves}ENDSEC;{end}")).unwrap();
+
+    let mut d = Session::default();
+    let r = run(&mut d, "file.insert_step", json!({"path": p.to_string_lossy()}));
+    assert_eq!(d.model.state().bodies.len(), 1, "{r}");
+    let listed = run(&mut d, "model.curves", json!({}));
+    let [line, arc] = listed["curves"].as_array().map(Vec::as_slice).unwrap_or_default() else { panic!("{listed}") };
+    let feature = line["feature"].as_u64().unwrap();
+    assert_eq!(
+        (line["name"].as_str(), line["kind"].as_str(), line["reference"].as_str()),
+        (Some("SCRIBE-1"), Some("line"), Some(format!("{feature}::SCRIBE-1").as_str())),
+        "{listed}"
+    );
+    assert_eq!((line["start"].clone(), line["end"].clone()), (json!([0.0, 5.0, 11.0]), json!([10.0, 5.0, 11.0])), "{listed}");
+    assert!((line["length"].as_f64().unwrap() - 10.0).abs() < 1e-9, "{listed}");
+    assert_eq!((arc["name"].as_str(), arc["kind"].as_str(), arc["closed"].as_bool()), (Some("SCRIBES"), Some("arc"), Some(false)), "{listed}");
+    // The arc's length is measured along a drawing fine to a micron: a quarter of 2 π 2.5.
+    assert!((arc["length"].as_f64().unwrap() - 2.5 * std::f64::consts::FRAC_PI_2).abs() < 1e-3, "{listed}");
+    assert_ne!(line["chain"], arc["chain"]);
+    // One import's curves by its id; a feature that is no import is refused by name.
+    let own = run(&mut d, "model.curves", json!({"feature": feature}));
+    assert_eq!(own["curves"].as_array().map(Vec::len), Some(2), "{own}");
+    let e = d.execute("model.curves", &json!({"feature": 999_999})).unwrap_err().to_string();
+    assert!(e.contains("not an import"), "{e}");
+
+    // The curves are read from the file the design keeps, not kept apart from it: saved,
+    // reopened without the STEP file and with no read of it remembered, the same references
+    // name the same curves.
+    let design = p.with_extension("solidcraft");
+    run(&mut d, "file.save_as", json!({"path": design.to_string_lossy()}));
+    std::fs::remove_file(&p).unwrap();
+    solidcraft_kernel::forget_recent_step_imports();
+    let mut again = Session::default();
+    run(&mut again, "doc.open", json!({"path": design.to_string_lossy()}));
+    solidcraft_kernel::forget_recent_step_imports();
+    let reopened = run(&mut again, "model.curves", json!({}));
+    assert_eq!(reopened["curves"], listed["curves"], "{reopened}");
+    assert!(reopened.get("warnings").is_none(), "{reopened}");
+    std::fs::remove_dir_all(&dir).ok();
+}

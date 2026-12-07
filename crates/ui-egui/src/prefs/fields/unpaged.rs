@@ -29,6 +29,10 @@ macro_rules! unpaged_preferences {
             /// folder or a share such as K:); empty: none chosen. The setup form's Fixture section
             /// reads it, and its Choose button sets it.
             cam_fixture_library: String = String::new();
+            /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
+            /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
+            /// materials, and its Choose button sets it.
+            cam_tool_library: String = String::new();
             /// The programs the user added to the slicer list, newest first.
             custom_slicers: Vec<String> = Vec::new();
             /// Imported theme files (`theme_files`), kept here so they also work in the browser.

@@ -1,0 +1,78 @@
+//! The shop's Mazak VC-Ez 16X as [`Machine`] data, from Mazak's published specifications, never
+//! from another CAM product's machine files. Sources, per number:
+//! - Mazak's VC-Ez X product page (mazak.com, products / VC-Ez X) and the dealer brochure built
+//!   from Mazak's sheet (A.W. Miller, `VC-EzX-5-25.pdf`): travel X 27.76 in (705 mm), Y 16.14 in
+//!   (410 mm), Z 16.14 in (410 mm); tilt -110 to +40 degrees; C 360 degrees; table 15.75 in
+//!   (400 mm); 12,000 rpm spindle (15,000 and 20,000 optional; the shop's not confirmed);
+//!   rapids 1,260 ipm in X, Y and Z; MAZATROL SmoothEz 5 control.
+//! - NOT from a source: the cutting feed limit (taken as the rapid until read off the machine),
+//!   the pivot, and which way B and C turn. The directions here copy the UMCs' (B about -Y, C
+//!   about -Z) as placeholders until George checks at the machine (proshop-project #25, item 11).
+//!   Whether tool tip point control is installed is not known either, so `tcpc` and
+//!   `dynamic_work_offset` are false: the Mazak post solves no rotary moves and checks only that
+//!   a tilted plane's angles are within B's travel.
+//!
+//! The machine is a C-frame vertical with the trunnion on the table. Like the UMCs it is
+//! modelled by relative motion: three linear head axes and the B/C table, which gives the same
+//! tool-to-part moves. Machine coordinates follow the UMCs' convention (home 0, travel negative).
+//! The pivot is nominal (travel centre in X, Y and Z) and `pivot_measured` is false, so every
+//! simulation and travel check on it says it is nominal.
+
+use solidcraft_cam_model::{Axis, AxisKind, Machine, PostOptions, RotaryLimits};
+
+const INCH: f64 = 25.4;
+
+fn linear(address: char, direction: [f64; 3], travel_mm: f64) -> Axis {
+    Axis {
+        address,
+        kind: AxisKind::Linear,
+        direction,
+        pivot: [0.0; 3],
+        limits: RotaryLimits { min: Some(-travel_mm), max: Some(0.0) },
+        model: None,
+        near_limit: None,
+    }
+}
+
+fn rotary(address: char, direction: [f64; 3], pivot: [f64; 3], limits: RotaryLimits) -> Axis {
+    Axis { address, kind: AxisKind::Rotary, direction, pivot, limits, model: None, near_limit: None }
+}
+
+/// The Mazak VC-Ez 16X: 705 x 410 x 410 mm travel, B -110 to +40 degrees, C continuous, 400 mm
+/// table, 12,000 rpm, 1,260 ipm rapids, posted by `mazak-smooth`. Rotary directions and the
+/// pivot are placeholders (see the module notes).
+#[must_use]
+pub fn mazak_vc_ez_16x() -> Machine {
+    let (x, y, z) = (705.0, 410.0, 410.0);
+    // Nominal until measured: the middle of travel.
+    let pivot = [-x / 2.0, -y / 2.0, -z / 2.0];
+    let rapid = 1260.0 * INCH;
+    Machine {
+        id: "mazak-vc-ez-16x".into(),
+        name: "Mazak VC-Ez 16X".into(),
+        post: "mazak-smooth".into(),
+        head_axes: vec![linear('Z', [0.0, 0.0, 1.0], z), linear('Y', [0.0, 1.0, 0.0], y), linear('X', [1.0, 0.0, 0.0], x)],
+        table_axes: vec![
+            rotary('B', [0.0, -1.0, 0.0], pivot, RotaryLimits { min: Some((-110.0f64).to_radians()), max: Some(40.0f64.to_radians()) }),
+            rotary('C', [0.0, 0.0, -1.0], pivot, RotaryLimits { min: None, max: None }),
+        ],
+        max_spindle_rpm: 12_000.0,
+        // Not published: the rapid until the machine's own limit is read.
+        max_feed: rapid,
+        rapid_feed: rapid,
+        // The shop's programs send X to machine X-27. (inches) before a tool change and before the
+        // table tilts, for clearance (GeoOtto/proshop-project #25; George, 2026-12-06). The post
+        // reads X alone; Z is at home by then and Y stays where it is.
+        tool_change_position: Some([-27.0 * 25.4, 0.0, 0.0]),
+        tcpc: false,
+        dynamic_work_offset: false,
+        models: Vec::new(),
+        rapid: Default::default(),
+        spindle_gauge: [0.0; 3],
+        pivot_measured: false,
+        // The Mazak post refuses control smoothing and parking the table forward.
+        post_defaults: PostOptions { smoothing: None, park_table_forward: false, ..PostOptions::default() },
+        proshop_resources: Vec::new(),
+        tool_library: None,
+    }
+}
