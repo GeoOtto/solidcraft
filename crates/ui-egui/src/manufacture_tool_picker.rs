@@ -13,17 +13,15 @@ use crate::length_input;
 use crate::manufacture_tools::{kind_icon, kind_label};
 use crate::ui_kit;
 
-/// The folder the shared libraries are read from until a setting names it (George: a folder at
-/// the root of K:, one file per machine).
-pub const DEFAULT_FOLDER: &str = r"K:\SolidCraft Tool Library";
-
 /// Rows shown before the library list scrolls.
 const LIST_ROWS: f32 = 14.0;
 
 /// The picker, open over the job's tool list.
 #[derive(Default)]
 pub struct LibraryPicker {
-    pub folder: String,
+    /// The library folder (`preferences.cam_tool_library`, shared with the setup's Material
+    /// row) these libraries were read from.
+    pub folder: Option<String>,
     /// The library files in the folder.
     pub libraries: Vec<String>,
     pub library: usize,
@@ -37,11 +35,11 @@ pub struct LibraryPicker {
     pub pockets: BTreeMap<String, String>,
     pub filter: String,
     pub error: Option<String>,
-    /// The folder or library changed: read again after drawing.
+    /// The library changed: read again after drawing.
     pub reload: bool,
 }
 
-/// Where the last folder and library are kept between sessions.
+/// Where the last library picked is kept between sessions.
 fn remembered_id() -> egui::Id {
     egui::Id::unique("sc_cam_tool_library_picked")
 }
@@ -124,41 +122,46 @@ pub fn matches(tool: &Value, filter: &str) -> bool {
 }
 
 impl LibraryPicker {
-    /// A picker on the folder and library picked last time.
+    /// A picker on the library picked last time.
     pub fn open(ctx: &egui::Context) -> Self {
-        let (folder, library): (String, String) = ctx.data_mut(|m| m.get_persisted(remembered_id())).unwrap_or_default();
-        let folder = if folder.trim().is_empty() { DEFAULT_FOLDER.to_string() } else { folder };
-        let mut picker = LibraryPicker { folder, reload: true, ..Default::default() };
-        picker.libraries = vec![library];
-        picker
+        let library: String = ctx.data_mut(|m| m.get_persisted(remembered_id())).unwrap_or_default();
+        LibraryPicker { libraries: vec![library], reload: true, ..Default::default() }
     }
 
     fn library_name(&self) -> Option<&str> {
         self.libraries.get(self.library).map(String::as_str).filter(|n| !n.is_empty())
     }
 
-    /// Read the folder's libraries and the picked one's tools.
-    pub fn load(&mut self, session: &mut solidcraft_engine::Session, ctx: &egui::Context) {
+    /// Read the libraries again when the library folder setting changed, or the library did.
+    pub fn refresh(&mut self, app: &mut crate::SolveApp, ctx: &egui::Context) {
+        let folder = app.preferences.cam_tool_library.trim().to_string();
+        if !self.reload && self.folder.as_deref() == Some(folder.as_str()) {
+            return;
+        }
         self.reload = false;
+        self.folder = Some(folder.clone());
         self.error = None;
+        self.tools.clear();
+        self.problems = 0;
+        if folder.is_empty() {
+            self.error = Some(tr!("ui.cam_tools_pick_no_folder").to_string());
+            return;
+        }
         let wanted = self.library_name().map(str::to_string);
-        let listing = match session.execute("cam.tools.library", &json!({ "folder": self.folder })) {
+        let listing = match app.session.execute("cam.tools.library", &json!({ "folder": folder })) {
             Ok(v) => v,
             Err(e) => {
-                self.libraries.clear();
-                self.tools.clear();
-                self.error = Some(e.to_string());
+                self.error = Some(tr!("ui.cam_tools_pick_not_read", reason = &e.to_string()).to_string());
                 return;
             }
         };
         self.libraries = listing["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
         self.library = wanted.and_then(|w| self.libraries.iter().position(|n| *n == w)).unwrap_or(0);
-        self.tools.clear();
         let Some(name) = self.library_name().map(str::to_string) else {
             self.error = Some(tr!("ui.cam_tools_pick_no_libraries").to_string());
             return;
         };
-        match session.execute("cam.tools.library", &json!({ "folder": self.folder, "name": name })) {
+        match app.session.execute("cam.tools.library", &json!({ "folder": folder, "name": name })) {
             Ok(v) => {
                 let library = &v["library"];
                 self.tools = library["tools"].as_array().cloned().unwrap_or_default();
@@ -166,27 +169,28 @@ impl LibraryPicker {
                 self.problems = library["problems"].as_array().map_or(0, Vec::len);
                 self.age_seconds = library["age_seconds"].as_u64();
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(tr!("ui.cam_tools_pick_not_read", reason = &e.to_string()).to_string()),
         }
-        let remembered = (self.folder.clone(), name);
-        ctx.data_mut(|m| m.insert_persisted(remembered_id(), remembered));
+        ctx.data_mut(|m| m.insert_persisted(remembered_id(), name));
     }
 }
 
 /// Draw the picker. `job` is the program's tools. Add puts `cam.tools.add` in `run`. Returns
 /// whether it stays open.
-pub fn show(
-    doc: &solidcraft_engine::doc::Document,
-    ui: &mut egui::Ui,
-    job: &[Value],
-    p: &mut LibraryPicker,
-    run: &mut Option<(&'static str, Value)>,
-) -> bool {
+pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut LibraryPicker, run: &mut Option<(&'static str, Value)>) -> bool {
     ui_kit::text(ui, tr!("ui.cam_tools_pick_heading"), ui_kit::Text::Heading("cam_tools_pick"));
-    let (enter, _) = ui_kit::text_row(ui, tr!("ui.cam_tools_pick_folder"), &mut p.folder, DEFAULT_FOLDER);
-    if enter {
-        p.reload = true;
+    let folder = app.preferences.cam_tool_library.trim().to_string();
+    let shown = if folder.is_empty() { tr!("ui.cam_tools_pick_folder_none").to_string() } else { folder.clone() };
+    ui_kit::value_row(ui, tr!("ui.cam_tools_pick_folder"), &shown);
+    // The same folder setting as the setup's Material row.
+    if app.services.pick_folder.is_some() && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false).clicked() {
+        app.pick_folder(&folder, |app, path| {
+            if let Some(path) = path {
+                app.preferences.cam_tool_library = path;
+            }
+        });
     }
+    let doc = &app.session.doc;
     if p.libraries.len() > 1 {
         let names: Vec<&str> = p.libraries.iter().map(String::as_str).collect();
         let before = p.library;

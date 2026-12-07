@@ -442,6 +442,8 @@ fn new_id(program: &Value, number: u32) -> String {
 /// The open Tools window.
 pub struct ToolsWindow {
     document: String,
+    /// Drawn as its own window (opened from the button); otherwise only where a panel docks it.
+    pub floating: bool,
     /// The picked tool's id.
     pub pick: Option<String>,
     pub form: Option<Box<ToolForm>>,
@@ -450,12 +452,19 @@ pub struct ToolsWindow {
     pub error: Option<String>,
 }
 
+impl ToolsWindow {
+    fn new(app: &crate::SolveApp, floating: bool) -> Self {
+        ToolsWindow { document: app.session.document_id.clone(), floating, pick: None, form: None, picker: None, error: None }
+    }
+}
+
 /// Open the Tools window on the design (or keep it open).
 pub fn open(app: &mut crate::SolveApp) {
-    if app.manufacture_tools.as_ref().is_some_and(|w| w.document == app.session.document_id) {
+    if let Some(w) = app.manufacture_tools.as_mut().filter(|w| w.document == app.session.document_id) {
+        w.floating = true;
         return;
     }
-    app.manufacture_tools = Some(ToolsWindow { document: app.session.document_id.clone(), pick: None, form: None, picker: None, error: None });
+    app.manufacture_tools = Some(ToolsWindow::new(app, true));
 }
 
 /// The icon for a tool type in the list, from the model icons whose shape is closest to the
@@ -652,17 +661,50 @@ fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, pi
     ui.interact(rect, ui.scope_id().with(("cam_tool_row", id)), egui::Sense::click()).on_hover_text(hover).clicked()
 }
 
-/// Draw the Tools window when it is open. Called once per frame.
-pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
-    let Some(mut w) = app.manufacture_tools.take() else { return };
-    if w.document != app.session.document_id {
-        app.manufacture_tools = Some(w);
-        return;
-    }
+/// A tool the operation form offers: one of the job's, or one from the machine's library that
+/// picking adds to the job.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolChoice {
+    pub tool: Value,
+    pub in_job: bool,
+}
+
+/// The operation form's tool list: the job's tools in T order, then the library's tools not
+/// already in the job (same id), in T order. No document reads.
+pub fn job_then_library(program_tools: &[Value], library_tools: &[Value]) -> Vec<ToolChoice> {
+    let by_number = |a: &Value, b: &Value| num(&a["number"]).total_cmp(&num(&b["number"]));
+    let mut job: Vec<Value> = program_tools.to_vec();
+    job.sort_by(by_number);
+    let ids: std::collections::BTreeSet<&str> = program_tools.iter().filter_map(|t| t["id"].as_str()).collect();
+    let mut library: Vec<Value> = library_tools.iter().filter(|t| t["id"].as_str().is_some_and(|id| !ids.contains(id))).cloned().collect();
+    library.sort_by(by_number);
+    job.into_iter().map(|tool| ToolChoice { tool, in_job: true }).chain(library.into_iter().map(|tool| ToolChoice { tool, in_job: false })).collect()
+}
+
+/// The pocket number a library tool takes in the job: `wanted` (its library number) unless a job
+/// tool holds it, else the lowest free number above.
+pub fn free_number(program: &Value, wanted: u32) -> u32 {
+    let used: std::collections::BTreeSet<u32> =
+        program["tools"].as_array().into_iter().flatten().filter_map(|t| t["number"].as_u64().and_then(|n| u32::try_from(n).ok())).collect();
+    crate::manufacture_tool_picker::free_number(&used, wanted)
+}
+
+/// What one frame of the list works from, and what its clicks asked for.
+struct Pass {
+    program: Value,
+    tools: Vec<Value>,
+    used: std::collections::BTreeMap<String, usize>,
+    order: ToolOrder,
+    order_before: ToolOrder,
+    run: Option<(&'static str, Value)>,
+    import: bool,
+    open_picker: bool,
+}
+
+fn prepare(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) -> Pass {
     let program = app.session.execute("cam.program", &json!({})).map(|v| v["program"].clone()).unwrap_or(Value::Null);
     let mut tools = program["tools"].as_array().cloned().unwrap_or_default();
-    let mut order: ToolOrder = ctx.data_mut(|m| m.get_persisted(order_id())).unwrap_or_default();
-    let order_before = order;
+    let order: ToolOrder = ctx.data_mut(|m| m.get_persisted(order_id())).unwrap_or_default();
     let used = uses(&program);
     sort_tools(&mut tools, order, &used);
     if let Some(id) = &w.pick
@@ -670,88 +712,88 @@ pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
     {
         w.pick = None;
     }
-    let title = tr!("ui.cam_tools_window").to_string();
-    let mut run: Option<(&'static str, Value)> = None;
-    let mut import = false;
-    let mut open_picker = false;
-    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_tools_window"), "list", &title)
-        .fields()
-        .keep_open_on_escape()
-        .actions("", tr!("ui.close"), None)
-        .show(ctx, true, |ui| {
-            if let Some(e) = &w.error {
-                ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_error"));
+    Pass { program, tools, used, order, order_before: order, run: None, import: false, open_picker: false }
+}
+
+/// The list (or the tool form, or the library picker, when one is open) in `ui`.
+fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: &mut Pass) {
+    if let Some(e) = &w.error {
+        ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_error"));
+    }
+    if let Some(mut f) = w.form.take() {
+        if show(app, ui, &pass.program, &mut f, &mut pass.run, &mut w.error) {
+            w.form = Some(f);
+        }
+        return;
+    }
+    if let Some(mut p) = w.picker.take() {
+        if crate::manufacture_tool_picker::show(app, ui, &pass.tools, &mut p, &mut pass.run) {
+            w.picker = Some(p);
+        }
+        return;
+    }
+    let tools = &pass.tools;
+    if tools.is_empty() {
+        ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_tools_none"));
+    }
+    ui_kit::text(ui, tr!("ui.cam_tools_job_note"), ui_kit::Text::Note("cam_tools_job_note"));
+    egui::ScrollArea::horizontal().id_salt("cam_tools_list_across").show(ui, |ui| {
+        ui.vertical(|ui| {
+            if !tools.is_empty() {
+                headers(ui, &mut pass.order);
             }
-            if let Some(mut f) = w.form.take() {
-                if show(app, ui, &program, &mut f, &mut run, &mut w.error) {
-                    w.form = Some(f);
-                }
-                return;
-            }
-            if let Some(mut p) = w.picker.take() {
-                if crate::manufacture_tool_picker::show(&app.session.doc, ui, &tools, &mut p, &mut run) {
-                    w.picker = Some(p);
-                }
-                return;
-            }
-            if tools.is_empty() {
-                ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_tools_none"));
-            }
-            ui_kit::text(ui, tr!("ui.cam_tools_job_note"), ui_kit::Text::Note("cam_tools_job_note"));
-            egui::ScrollArea::horizontal().id_salt("cam_tools_list_across").show(ui, |ui| {
-                ui.vertical(|ui| {
-                    if !tools.is_empty() {
-                        headers(ui, &mut order);
+            egui::ScrollArea::vertical().id_salt("cam_tools_list").max_height(ui_kit::row_height() * LIST_ROWS).show(ui, |ui| {
+                for t in tools {
+                    let id = t["id"].as_str().unwrap_or_default().to_string();
+                    let picked = w.pick.as_deref() == Some(id.as_str());
+                    if tool_row(app, ui, t, pass.used.get(&id).copied().unwrap_or(0), picked) {
+                        w.pick = Some(id);
                     }
-                    egui::ScrollArea::vertical().id_salt("cam_tools_list").max_height(ui_kit::row_height() * LIST_ROWS).show(ui, |ui| {
-                        for t in &tools {
-                            let id = t["id"].as_str().unwrap_or_default().to_string();
-                            let picked = w.pick.as_deref() == Some(id.as_str());
-                            if tool_row(app, ui, t, used.get(&id).copied().unwrap_or(0), picked) {
-                                w.pick = Some(id);
-                            }
-                        }
-                    });
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui_kit::icon_label_button(ui, tr!("ui.cam_tool_new"), "new", true, false).on_hover_text(tr!("ui.cam_tool_new_help")).clicked() {
-                    w.form = Some(Box::new(ToolForm::new(&app.session.doc, &program)));
-                }
-                let picked = w.pick.as_ref().and_then(|id| tools.iter().find(|t| t["id"] == id.as_str()));
-                if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", picked.is_some(), false).clicked()
-                    && let Some(t) = picked
-                {
-                    w.form = Some(Box::new(ToolForm::edit(&app.session.doc, t)));
-                }
-                if ui_kit::icon_label_button(ui, tr!("ui.cam.delete"), "delete", picked.is_some(), true).clicked()
-                    && let Some(id) = &w.pick
-                {
-                    run = Some(("cam.tool.remove", json!({ "tool": id })));
-                }
-                if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_open"), "list", true, false)
-                    .on_hover_text(tr!("ui.cam_tools_pick_open_help"))
-                    .clicked()
-                {
-                    open_picker = true;
-                }
-                if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
-                    import = true;
                 }
             });
         });
-    if open_picker {
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam_tool_new"), "new", true, false).on_hover_text(tr!("ui.cam_tool_new_help")).clicked() {
+            w.form = Some(Box::new(ToolForm::new(&app.session.doc, &pass.program)));
+        }
+        let picked = w.pick.as_ref().and_then(|id| tools.iter().find(|t| t["id"] == id.as_str()));
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", picked.is_some(), false).clicked()
+            && let Some(t) = picked
+        {
+            w.form = Some(Box::new(ToolForm::edit(&app.session.doc, t)));
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.delete"), "delete", picked.is_some(), true).clicked()
+            && let Some(id) = &w.pick
+        {
+            pass.run = Some(("cam.tool.remove", json!({ "tool": id })));
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_open"), "list", true, false)
+            .on_hover_text(tr!("ui.cam_tools_pick_open_help"))
+            .clicked()
+        {
+            pass.open_picker = true;
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
+            pass.import = true;
+        }
+    });
+}
+
+/// After drawing: open the picker, read the library, keep the order, run the command asked
+/// for. Returns whether the import was asked for (started once the state is put back).
+fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, pass: Pass) -> bool {
+    if pass.open_picker {
         w.picker = Some(Box::new(crate::manufacture_tool_picker::LibraryPicker::open(ctx)));
     }
-    if let Some(p) = w.picker.as_mut()
-        && p.reload
-    {
-        p.load(&mut app.session, ctx);
+    if let Some(p) = w.picker.as_mut() {
+        p.refresh(app, ctx);
     }
-    if order != order_before {
+    if pass.order != pass.order_before {
+        let order = pass.order;
         ctx.data_mut(|m| m.insert_persisted(order_id(), order));
     }
-    if let Some((id, params)) = run {
+    if let Some((id, params)) = pass.run {
         match app.run(id, params.clone()) {
             Ok(_) => {
                 w.error = None;
@@ -764,8 +806,44 @@ pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
             Err(e) => w.error = Some(e),
         }
     }
-    if closed || action != ui_kit::Action::None {
+    pass.import
+}
+
+/// The job's tool list drawn into `ui`, for a docked panel (the Manufacture tree). Shares its
+/// state with the Tools window.
+pub fn show_list(app: &mut crate::SolveApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let mut w = match app.manufacture_tools.take() {
+        Some(w) if w.document == app.session.document_id => w,
+        _ => ToolsWindow::new(app, false),
+    };
+    let mut pass = prepare(app, &ctx, &mut w);
+    body(app, ui, &mut w, &mut pass);
+    let import = finish(app, &ctx, &mut w, pass);
+    app.manufacture_tools = Some(w);
+    if import {
+        crate::manufacture_window::start(app, "cam.tools.import");
+    }
+}
+
+/// Draw the Tools window when it is open. Called once per frame.
+pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
+    let Some(mut w) = app.manufacture_tools.take() else { return };
+    if w.document != app.session.document_id || !w.floating {
+        app.manufacture_tools = Some(w);
         return;
+    }
+    let mut pass = prepare(app, ctx, &mut w);
+    let title = tr!("ui.cam_tools_window").to_string();
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_tools_window"), "list", &title)
+        .fields()
+        .keep_open_on_escape()
+        .actions("", tr!("ui.close"), None)
+        .show(ctx, true, |ui| body(app, ui, &mut w, &mut pass));
+    let import = finish(app, ctx, &mut w, pass);
+    if closed || action != ui_kit::Action::None {
+        // Closed: a docked list keeps the state.
+        w.floating = false;
     }
     app.manufacture_tools = Some(w);
     if import {

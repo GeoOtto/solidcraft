@@ -308,3 +308,18 @@ fn the_tool_list_starts_in_number_order_and_sorts_by_any_column() {
     sort_tools(&mut tools, ToolOrder { column: ToolColumn::Uses, sort: Sort::Descending }, &used);
     assert_eq!(numbers(&tools), [10, 2, 1, 12]);
 }
+
+#[test]
+fn the_operation_form_lists_job_tools_first_then_the_library() {
+    let tool = |id: &str, n: u32| json!({ "id": id, "number": n, "kind": "drill", "diameter": 5.0, "description": id });
+    let job = [tool("b", 4), tool("a", 1)];
+    let library = [tool("z", 3), tool("a", 1), tool("y", 2)];
+    let choices = job_then_library(&job, &library);
+    let order: Vec<(&str, bool)> = choices.iter().map(|c| (c.tool["id"].as_str().unwrap_or_default(), c.in_job)).collect();
+    assert_eq!(order, [("a", true), ("b", true), ("y", false), ("z", false)]);
+    let program = json!({ "tools": job });
+    assert_eq!(free_number(&program, 2), 2);
+    assert_eq!(free_number(&program, 4), 5);
+    assert_eq!(free_number(&program, 1), 2);
+    assert_eq!(free_number(&json!({}), 7), 7);
+}

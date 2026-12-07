@@ -88,7 +88,10 @@
     "ui.cam_tools_pick_none": "Tick the tools to add first.",
     "ui.cam_tools_pick_bad_pocket": "{tool}: the pocket number must be a whole number from 1.",
     "ui.cam_tools_pick_pocket_in_job": "{tool}: T{pocket} is already {other} in this job. Give it another pocket number.",
-    "ui.cam_tools_pick_pocket_twice": "{tool}: T{pocket} is also given to {other}. Give it another pocket number."
+    "ui.cam_tools_pick_pocket_twice": "{tool}: T{pocket} is also given to {other}. Give it another pocket number.",
+    "ui.cam_tools_pick_no_folder": "No tool library folder is set. Choose the folder that holds the shop's tool libraries.",
+    "ui.cam_tools_pick_not_read": "The tool libraries could not be read: {reason}",
+    "ui.cam_tools_pick_folder_none": "Not set"
   },
   "en-GB": {
     "ui.cam_tool_kind_center_drill": "Centre drill",
@@ -133,6 +136,9 @@
     "ui.cam_tools_pick_none": "Tick the tools to add first.",
     "ui.cam_tools_pick_bad_pocket": "{tool}: the pocket number must be a whole number from 1.",
     "ui.cam_tools_pick_pocket_in_job": "{tool}: T{pocket} is already {other} in this job. Give it another pocket number.",
-    "ui.cam_tools_pick_pocket_twice": "{tool}: T{pocket} is also given to {other}. Give it another pocket number."
+    "ui.cam_tools_pick_pocket_twice": "{tool}: T{pocket} is also given to {other}. Give it another pocket number.",
+    "ui.cam_tools_pick_no_folder": "No tool library folder is set. Choose the folder that holds the shop's tool libraries.",
+    "ui.cam_tools_pick_not_read": "The tool libraries could not be read: {reason}",
+    "ui.cam_tools_pick_folder_none": "Not set"
   }
 }
