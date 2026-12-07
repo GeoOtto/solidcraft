@@ -75,6 +75,10 @@ pub fn contour<K: Regions>(
 /// [`crate::tabs`]); the tabs sit where the last pass puts them and every other pass lifts at
 /// the point of its loop nearest each. A tab too near where a loop's pass starts is left out and
 /// named.
+///
+/// With `entry` (a point in the operation's plane), every pass of each loop starts at the loop's
+/// point nearest it, with its lead there when one fits; where none fits the tool goes straight in
+/// there, and that is named.
 #[allow(clippy::too_many_arguments)]
 pub fn contour_passes<K: Regions>(
     kernel: &K,
@@ -86,10 +90,11 @@ pub fn contour_passes<K: Regions>(
     finish_passes: u32,
     finish_stepover: f64,
     tabs: Option<&Tabs>,
+    entry: Option<Vec2>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    if stepovers == 1 && finish_passes == 0 && tabs.is_none() {
+    if stepovers == 1 && finish_passes == 0 && tabs.is_none() && entry.is_none() {
         return Ok((contour(kernel, regions, cutter, side, passes, feeds, stop)?, Vec::new()));
     }
     check_passes(passes)?;
@@ -117,15 +122,20 @@ pub fn contour_passes<K: Regions>(
     let levels = depth_levels(passes)?;
     // The centre loops of every pass, the same at each depth; a pass inside that vanishes or
     // splits is dropped (None) and named once.
-    let edge = centre_loops(kernel, regions, cutter, side, stock, stop)?;
+    let mut edge = centre_loops(kernel, regions, cutter, side, stock, stop)?;
+    edge.entry = entry;
     let mut findings = Vec::new();
     let mut dropped = 0usize;
     let mut loops_of = |left: f64| -> Result<Option<CentreLoops>, ToolpathError> {
+        let picked = |mut p: CentreLoops| {
+            p.entry = entry;
+            p
+        };
         if side != Side::Inside || left <= stock {
-            return centre_loops(kernel, regions, cutter, side, left, stop).map(Some);
+            return centre_loops(kernel, regions, cutter, side, left, stop).map(|p| Some(picked(p)));
         }
         match centre_loops(kernel, regions, cutter, side, left, stop) {
-            Ok(p) if p.loops.len() == edge.loops.len() => Ok(Some(p)),
+            Ok(p) if p.loops.len() == edge.loops.len() => Ok(Some(picked(p))),
             Ok(_) | Err(ToolpathError::ToolDoesNotFit) => {
                 dropped += 1;
                 Ok(None)
@@ -156,6 +166,18 @@ pub fn contour_passes<K: Regions>(
         let lead = passes.lead_radius.min(lead_in_room(room, cutter.radius + left));
         if lead > MIN_LEAD { lead } else { 0.0 }
     };
+    // A picked start with no room for the lead there: the tool goes straight in at the pick.
+    if let (Some(_), Some(&z), None) = (entry, levels.last(), passes.ramp_angle)
+        && passes.lead_radius > MIN_LEAD
+    {
+        for lp in &edge.loops {
+            let (segs, lead) = start_and_lead(kernel, lp, &edge, passes.lead_radius, cutter.radius)?;
+            if let (None, Some(p)) = (lead, segs.first().map(|s| s.start())) {
+                let text = "No room for the lead at the picked start: the tool goes straight down there".to_string();
+                findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
+            }
+        }
+    }
     let mut tab_cut = match (tabs, levels.last()) {
         (Some(t), Some(&z)) => Some(TabCut::new(kernel, t, &edge, passes, cutter.radius, z, &mut findings)?),
         _ => None,
@@ -449,6 +471,9 @@ pub struct CentreLoops {
     /// The tool centre must stay `Outside` (outside contours) or `Inside` (inside contours) this
     /// region; `None` for a contour on the boundary.
     pub keep: Option<(Vec<Region2>, RegionPlace)>,
+    /// A picked start in the operation's plane (George, 2026-12-07): each loop starts at its
+    /// point nearest it instead of at a corner. `None`: [`starts`] chooses.
+    pub entry: Option<Vec2>,
 }
 
 /// The loops the tool centre follows for a contour on `side` of `regions`, leaving `stock`.
@@ -469,7 +494,7 @@ pub fn centre_loops<K: Regions>(
             let grown = offset_regions_until(kernel, regions, d, stop)?;
             // Round the outside clockwise: the part is on the right.
             let loops = grown.iter().map(|r| r.outer.reversed()).collect();
-            Ok(CentreLoops { loops, keep: Some((grown, RegionPlace::Outside)) })
+            Ok(CentreLoops { loops, keep: Some((grown, RegionPlace::Outside)), entry: None })
         }
         Side::Inside => {
             let shrunk = offset_regions_until(kernel, regions, -d, stop)?;
@@ -478,9 +503,9 @@ pub fn centre_loops<K: Regions>(
             }
             // Outer loops counter-clockwise and holes clockwise already put the wall on the right.
             let loops = shrunk.iter().flat_map(|r| r.loops().cloned()).collect();
-            Ok(CentreLoops { loops, keep: Some((shrunk, RegionPlace::Inside)) })
+            Ok(CentreLoops { loops, keep: Some((shrunk, RegionPlace::Inside)), entry: None })
         }
-        Side::On => Ok(CentreLoops { loops: regions.iter().flat_map(|r| r.loops().cloned()).collect(), keep: None }),
+        Side::On => Ok(CentreLoops { loops: regions.iter().flat_map(|r| r.loops().cloned()).collect(), keep: None, entry: None }),
     }
 }
 
@@ -519,10 +544,24 @@ fn starts(lp: &Loop2, tool_radius: f64) -> Vec<(usize, f64)> {
     out
 }
 
+/// The segment of `lp` and the parameter on it (0..1) of its point nearest `q`.
+fn nearest_on(lp: &Loop2, q: Vec2) -> (usize, f64) {
+    let mut best = (0, 0.0, f64::INFINITY);
+    for (i, seg) in lp.segs.iter().enumerate() {
+        let t = seg.closest_param(q);
+        let d = seg.point_at(t).dist(q);
+        if d < best.2 {
+            best = (i, t, d);
+        }
+    }
+    (best.0, best.1)
+}
+
 /// The least turn (radians) that makes a corner to start a contour at: 30°.
 pub const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_6;
 
-/// `lp` restarted at its first start ([`starts`]) where a lead of at most `radius` fits on the
+/// `lp` restarted at its picked start (`paths.entry`, its point nearest the pick), else at its
+/// first start ([`starts`]) where a lead of at most `radius` fits on the
 /// free side (at a sharp inside corner, two lead radii along the side after it), with the lead-in and lead-out arcs there. With no lead wanted, or none fitting
 /// anywhere, it starts in the middle of its longest side with no lead: a plunge or ramp at a
 /// corner would go in against two walls at once (Bench Ben, #208).
@@ -533,7 +572,10 @@ fn start_and_lead<K: Regions>(
     radius: f64,
     tool_radius: f64,
 ) -> Result<(Vec<Seg2>, Option<(Seg2, Seg2)>), ToolpathError> {
-    let candidates = starts(lp, tool_radius);
+    let candidates = match paths.entry {
+        Some(q) => vec![nearest_on(lp, q)],
+        None => starts(lp, tool_radius),
+    };
     let restart = |(i, t): (usize, f64)| split_full_circles(restart_loop(lp, i, t));
     let plain = candidates.last().copied().unwrap_or((0, 0.5));
     if restart(plain).is_empty() {
