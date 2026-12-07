@@ -98,9 +98,18 @@ pub enum Strategy {
         width: f64,
         tip_offset: f64,
     },
+    /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
+    /// the cycle goes deeper than the hole's depth by the tool's point length
+    /// (`(diameter / 2) / tan(tip_angle / 2)`) when `tip_through`, plus `break_through` (mm), so
+    /// a through hole is drilled to its full diameter. Taps ignore `tip_through` (a tap's depth
+    /// is the thread's); `break_through` applies to every cycle. Older files read off and 0.
     Drill {
         holes: Vec<String>,
         cycle: DrillCycle,
+        #[serde(default)]
+        tip_through: bool,
+        #[serde(default)]
+        break_through: f64,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a

@@ -201,6 +201,10 @@ pub fn generate_until<K: Regions>(
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
+        // Not built yet (cam-plan MD995101S gap 5): refused when set, never ignored.
+        Strategy::Drill { tip_through, break_through, .. } if *tip_through || *break_through != 0.0 => {
+            return Err(ToolpathError::Unsupported("drilling deeper than the hole (tip through, break through)"));
+        }
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;

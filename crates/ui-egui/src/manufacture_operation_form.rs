@@ -185,6 +185,10 @@ pub struct OperationForm {
     pub peck: String,
     pub dwell: String,
     pub rigid: bool,
+    /// Drill: go the tool's point length deeper (carried as the operation has it; no control yet).
+    pub tip_through: bool,
+    /// Drill: extra depth below the hole, mm (carried as the operation has it; no control yet).
+    pub break_through: f64,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Engrave a serial number the control counts (else the text).
@@ -275,6 +279,8 @@ impl OperationForm {
             peck: len(1.0),
             dwell: "0".into(),
             rigid: true,
+            tip_through: false,
+            break_through: 0.0,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -357,8 +363,10 @@ impl OperationForm {
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle } => {
+            Strategy::Drill { holes, cycle, tip_through, break_through } => {
                 self.geometry = holes.clone();
+                self.tip_through = *tip_through;
+                self.break_through = *break_through;
                 let (index, peck, dwell, rigid) = match *cycle {
                     DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
                     DrillCycle::Peck { peck } => (1, Some(peck), None, None),
@@ -542,7 +550,7 @@ impl OperationForm {
                     "bore" => DrillCycle::Bore { dwell_s: dwell()? },
                     _ => DrillCycle::Drill { dwell_s: dwell()? },
                 };
-                Strategy::Drill { holes: geometry, cycle }
+                Strategy::Drill { holes: geometry, cycle, tip_through: self.tip_through, break_through: self.break_through }
             }
         };
         let kind = match self.work_plane {
