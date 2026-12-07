@@ -671,7 +671,7 @@ fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
 }
 
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
-    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool or air"))
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
 
 /// A short name for what an operation does, for default operation names.
