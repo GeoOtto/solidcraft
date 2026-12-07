@@ -257,8 +257,10 @@ fn every_strategy_makes_an_operation_the_program_takes() {
             "drill",
             "drill",
             "thread_mill",
+            "bore",
             "slot",
             "chamfer2d",
+            "trace",
             "engrave",
             "adaptive3d",
             "parallel3d",
@@ -267,6 +269,91 @@ fn every_strategy_makes_an_operation_the_program_takes() {
     );
     let cycles: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().filter_map(|o| o["kind"]["cycle"]["cycle"].as_str()).collect();
     assert_eq!(cycles, ["drill", "peck", "chip_break", "tap", "bore"]);
+}
+
+/// Bore (holes or bosses, one way round) and Trace (edges, an optional chamfer with no tip offset)
+/// save and read back (George uses Bore a lot, 2026-12-07).
+#[test]
+fn a_bore_and_a_trace_save_and_read_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let edge = level_edges(&app, &setup).remove(0);
+    let (edges, holes) = {
+        let at = wcs(&app, &st, &setup);
+        (refs_from_selection(&at, std::slice::from_ref(&edge), Geometry::Edges).refs, refs_from_selection(&at, &all, Geometry::Holes).refs)
+    };
+
+    let mut bore = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Bore);
+    assert_eq!(bore.tool, "em10", "an end mill suits a bore");
+    bore.geometry = holes.clone();
+    bore.bottom = "5 mm".into();
+    assert!(bore.bore_pitch.is_empty(), "blank: 10% of the tool");
+    let (_, params) = bore.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!((kind["strategy"].as_str(), kind["internal"].as_bool(), kind["direction"].as_str()), (Some("bore"), Some(true), Some("climb")));
+    assert!(kind["pitch"].is_null());
+    assert_eq!(kind["finishing_passes"], 1);
+    bore.internal = false;
+    bore.bore_pitch = "1.5 mm".into();
+    bore.bore_finish = "2".into();
+    bore.bore_direction = 1;
+    bore.spring_pass = true;
+    let (id, params) = bore.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let back = OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap();
+    assert_eq!(back.strategy, StrategyChoice::Bore);
+    assert_eq!((back.internal, back.bore_pitch.as_str(), back.bore_finish.as_str(), back.bore_direction, back.spring_pass), (false, "1.5 mm", "2", 1, true));
+    assert_eq!(back.geometry, holes);
+
+    let mut trace = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Trace);
+    trace.geometry = edges.clone();
+    trace.bottom = "19 mm".into();
+    trace.axial_offset = "0.2 mm".into();
+    trace.trace_chamfer = true;
+    trace.chamfer_width = "0.5 mm".into();
+    let (id, params) = trace.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["chamfer"], json!({"width": 0.5, "tip_offset": 0.0}), "never a tip offset");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let back = OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap();
+    assert_eq!((back.strategy, back.trace_chamfer, back.chamfer_width.as_str(), back.axial_offset.as_str()), (StrategyChoice::Trace, true, "0.5 mm", "0.2 mm"));
+    assert_eq!(back.geometry, edges);
+}
+
+/// A new contour comes straight down in one full-depth pass (George, 2026-12-07): no ramp, and
+/// a blank or 0 stepdown is the whole depth. A preset's stepdown still counts.
+#[test]
+fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    assert!(!form.ramp);
+    assert!(form.stepdown.is_empty(), "the preset gives no stepdown: one pass");
+    form.geometry = edges;
+    form.bottom = "12 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert!(params["kind"]["passes"]["ramp_angle"].is_null());
+    assert_eq!(params["kind"]["passes"]["stepdown"], 9.0, "21 mm down to 12 mm in one pass");
+    form.stepdown = "0".into();
+    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 9.0);
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let back = OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap();
+    assert!(back.stepdown.is_empty() && !back.ramp, "read back as one pass, no ramp");
+
+    // Other types keep their ramp and half-diameter stepdown, also when switched to and back.
+    let mut pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    assert!(pocket.ramp);
+    assert_eq!(pocket.stepdown, "5 mm");
+    let tool = program_of(&p).tool("em10").cloned();
+    pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
+    assert!(!pocket.ramp && pocket.stepdown.is_empty());
+    pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
+    assert!(pocket.ramp);
+    assert_eq!(pocket.stepdown, "5 mm");
 }
 
 #[test]
