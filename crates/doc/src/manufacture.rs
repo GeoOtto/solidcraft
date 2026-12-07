@@ -354,6 +354,9 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
             return Err("`passes.helix_diameter` must be above 0".into());
         }
     }
+    if let Some(h) = p.feed_height {
+        non_negative_length("passes.feed_height", h)?;
+    }
     non_negative_length("passes.lead_radius", p.lead_radius)?;
     if let Some(h) = &p.height_refs {
         check_height_refs(h)?;
@@ -921,6 +924,34 @@ mod tests {
 
     fn wcs() -> Wcs {
         Wcs { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], z_axis: [0.0, 0.0, 3.0], offset: solidcraft_cam_model::WorkOffset::G54 }
+    }
+
+    #[test]
+    fn a_feed_height_must_be_finite_and_not_negative() {
+        let mut p = Passes {
+            top: 0.0,
+            bottom: -5.0,
+            stepdown: 1.0,
+            stepover: 1.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 15.0,
+            retract_height: 5.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+        };
+        assert!(check_passes(&p).is_ok());
+        for ok in [0.0, 5.08, 50.0] {
+            p.feed_height = Some(ok);
+            assert!(check_passes(&p).is_ok(), "{ok}");
+        }
+        for bad in [-0.1, f64::NAN, f64::INFINITY] {
+            p.feed_height = Some(bad);
+            assert!(check_passes(&p).unwrap_err().contains("passes.feed_height"), "{bad}");
+        }
     }
 
     #[test]
