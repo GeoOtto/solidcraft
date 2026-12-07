@@ -409,7 +409,7 @@ fn a_new_drilling_picks_every_hole_its_drill_fits() {
 }
 
 /// A drilling can chamfer its holes' top edges (George, 2026-12-07; contract #236): sized by
-/// width or top diameter, a hole's top edge picked by a click, no tap while it chamfers, and a
+/// width or top diameter, a hole picked by a click on its top edge, no tap while it chamfers, and a
 /// chamfering tool's size never picks holes. It saves and reads back.
 #[test]
 fn a_drilling_chamfers_its_holes_top_edges() {
@@ -436,10 +436,18 @@ fn a_drilling_chamfers_its_holes_top_edges() {
     assert!(form.geometry[0].starts_with("Part::") && form.geometry[0].contains('|'), "an edge name: {}", form.geometry[0]);
     refresh_shown(&app, &mut form);
     assert_eq!(form.shown.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec![tr!("ui.cam_op_row_hole_top", n = "1").as_str()]);
-    // Unticked, a click on an edge picks nothing for a drilling.
+    // Unticked, the top edge still stands for its hole (the engine drills the wall it meets);
+    // a second click takes it out, a third puts it back.
     form.hole_chamfer = false;
     let before = form.geometry.clone();
     click_edge(&mut app, top);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.geometry.is_empty());
+    click_edge(&mut app, top);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry, before);
+    // A straight edge is no hole's rim.
+    click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry, before);
     form.hole_chamfer = true;
