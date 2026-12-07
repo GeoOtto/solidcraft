@@ -193,6 +193,11 @@ impl Placement {
                     _ => return Ok(()),
                 };
                 let name = name.ok_or_else(|| tr!("ui.cam.pick_face_or_edge").to_string())?;
+                // A face takes zero's height only when flat and square to the tool axis: said at
+                // the click, not at Save (Bench Ben).
+                if let (Sel::Face { body, index, .. }, Some(z)) = (item, self.z_dir()) {
+                    solidcraft_engine::cmd::manufacture_pick::zero_face(st, body, *index, z)?;
+                }
                 let at = match item {
                     Sel::Face { point, .. } | Sel::Edge { point, .. } => [point.x, point.y, point.z],
                     _ => [0.0; 3],
@@ -372,7 +377,7 @@ pub fn show_origin_words(ui: &mut egui::Ui, words: Option<&str>) {
     }
 }
 
-/// Where zero is, in words: "Stock: Top, Back, Left", "Corner of Part::E3", ... (George,
+/// Where zero is, in words: "Stock: Top, Back, Left", "A corner of the part", ... (George,
 /// 2026-12-07: the picker must say what point it is). `None` while it is left as set.
 pub fn origin_words(f: &Placement, st: Option<&solidcraft_engine::doc::ModelState>) -> Option<String> {
     use solidcraft_engine::cmd::manufacture_pick::{Zero, zero_kind};
@@ -390,9 +395,9 @@ pub fn origin_words(f: &Placement, st: Option<&solidcraft_engine::doc::ModelStat
         Origin::Design => Some(tr!("ui.cam.origin_design").to_string()),
         Origin::Picked(None) => Some(tr!("ui.cam.origin_none_picked").to_string()),
         Origin::Picked(Some((r, _))) => Some(match st.and_then(|st| zero_kind(st, r)) {
-            Some(Zero::Corner) => tr!("ui.cam.zero_corner", at = r).to_string(),
-            Some(Zero::RoundCentre) => tr!("ui.cam.zero_round_centre", at = r).to_string(),
-            Some(Zero::FaceHeight) => tr!("ui.cam.zero_face_height", at = r).to_string(),
+            Some(Zero::Corner) => tr!("ui.cam.zero_corner").to_string(),
+            Some(Zero::RoundCentre) => tr!("ui.cam.zero_round_centre").to_string(),
+            Some(Zero::FaceHeight) => tr!("ui.cam.zero_face_height").to_string(),
             None => r.clone(),
         }),
     }
