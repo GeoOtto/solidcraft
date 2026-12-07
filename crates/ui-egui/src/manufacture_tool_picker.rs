@@ -24,12 +24,14 @@ pub struct LibraryPicker {
     pub folder: Option<String>,
     /// The library files in the folder.
     pub libraries: Vec<String>,
+    /// The library shown: 0 is every library, then `libraries[n - 1]`.
     pub library: usize,
-    /// The picked library's tools, as `cam.tools.library` gives them.
+    /// Every library's tools, as `cam.tools.library` gives them (a tool in two libraries is
+    /// listed once), and the index in `libraries` each came from.
     pub tools: Vec<Value>,
-    /// What the library read left out, and how old its file is.
+    pub tool_library: Vec<usize>,
+    /// What the library reads left out.
     pub problems: usize,
-    pub age_seconds: Option<u64>,
     /// Ticked tools, by id, with the pocket number typed for each.
     pub ticked: BTreeSet<String>,
     pub pockets: BTreeMap<String, String>,
@@ -38,6 +40,13 @@ pub struct LibraryPicker {
     /// The library changed: read again after drawing.
     pub reload: bool,
 }
+
+/// Most libraries read from one folder.
+const MAX_LIBRARIES: usize = 200;
+
+/// The folder George's Fusion add-in writes the shop's libraries to, used when no folder is set
+/// yet and this PC has it.
+pub const SHOP_FOLDER: &str = r"K:\SolidCraft Tool Library";
 
 /// Where the last library picked is kept between sessions.
 fn remembered_id() -> egui::Id {
@@ -122,32 +131,37 @@ pub fn matches(tool: &Value, filter: &str) -> bool {
 }
 
 impl LibraryPicker {
-    /// A picker on the library picked last time.
+    /// A picker showing the library picked last time (or every library); the folder is read
+    /// afresh each time it opens, so a library exported since shows without an import.
     pub fn open(ctx: &egui::Context) -> Self {
         let library: String = ctx.data_mut(|m| m.get_persisted(remembered_id())).unwrap_or_default();
-        LibraryPicker { libraries: vec![library], reload: true, ..Default::default() }
+        LibraryPicker { libraries: vec![library], library: 1, reload: true, ..Default::default() }
     }
 
     fn library_name(&self) -> Option<&str> {
-        self.libraries.get(self.library).map(String::as_str).filter(|n| !n.is_empty())
+        self.library.checked_sub(1).and_then(|i| self.libraries.get(i)).map(String::as_str).filter(|n| !n.is_empty())
     }
 
-    /// Read the libraries again when the library folder setting changed, or the library did.
-    pub fn refresh(&mut self, app: &mut crate::SolveApp, ctx: &egui::Context) {
+    /// Read the folder again when it opens, when the folder setting changed, or on Refresh.
+    pub fn refresh(&mut self, app: &mut crate::SolveApp) {
+        if app.preferences.cam_tool_library.trim().is_empty() && std::path::Path::new(SHOP_FOLDER).is_dir() {
+            app.preferences.cam_tool_library = SHOP_FOLDER.to_string();
+        }
         let folder = app.preferences.cam_tool_library.trim().to_string();
         if !self.reload && self.folder.as_deref() == Some(folder.as_str()) {
             return;
         }
+        let wanted = if self.folder.is_none() || self.library > 0 { self.library_name().map(str::to_string) } else { None };
         self.reload = false;
         self.folder = Some(folder.clone());
         self.error = None;
         self.tools.clear();
+        self.tool_library.clear();
         self.problems = 0;
         if folder.is_empty() {
             self.error = Some(tr!("ui.cam_tools_pick_no_folder").to_string());
             return;
         }
-        let wanted = self.library_name().map(str::to_string);
         let listing = match app.session.execute("cam.tools.library", &json!({ "folder": folder })) {
             Ok(v) => v,
             Err(e) => {
@@ -155,22 +169,51 @@ impl LibraryPicker {
                 return;
             }
         };
-        self.libraries = listing["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
-        self.library = wanted.and_then(|w| self.libraries.iter().position(|n| *n == w)).unwrap_or(0);
-        let Some(name) = self.library_name().map(str::to_string) else {
+        self.libraries =
+            listing["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).take(MAX_LIBRARIES).collect();
+        if self.libraries.is_empty() {
             self.error = Some(tr!("ui.cam_tools_pick_no_libraries").to_string());
             return;
-        };
-        match app.session.execute("cam.tools.library", &json!({ "folder": folder, "name": name })) {
-            Ok(v) => {
-                let library = &v["library"];
-                self.tools = library["tools"].as_array().cloned().unwrap_or_default();
-                self.tools.sort_by(|a, b| num(&a["number"]).total_cmp(&num(&b["number"])));
-                self.problems = library["problems"].as_array().map_or(0, Vec::len);
-                self.age_seconds = library["age_seconds"].as_u64();
-            }
-            Err(e) => self.error = Some(tr!("ui.cam_tools_pick_not_read", reason = &e.to_string()).to_string()),
         }
+        let mut seen = BTreeSet::new();
+        let mut failed = Vec::new();
+        for (i, name) in self.libraries.iter().enumerate() {
+            match app.session.execute("cam.tools.library", &json!({ "folder": folder, "name": name })) {
+                Ok(v) => {
+                    let library = &v["library"];
+                    self.problems += library["problems"].as_array().map_or(0, Vec::len);
+                    for tool in library["tools"].as_array().into_iter().flatten() {
+                        if tool["id"].as_str().is_some_and(|id| seen.insert(id.to_string())) {
+                            self.tools.push(tool.clone());
+                            self.tool_library.push(i);
+                        }
+                    }
+                }
+                Err(_) => failed.push(name.clone()),
+            }
+        }
+        if !failed.is_empty() {
+            self.error = Some(tr!("ui.cam_tools_pick_not_read", reason = &failed.join(", ")).to_string());
+        }
+        self.library = wanted.and_then(|w| self.libraries.iter().position(|n| *n == w)).map_or(0, |i| i + 1);
+    }
+
+    /// The listed tools in the library shown, in T order, with their library's name.
+    fn shown(&self) -> Vec<(&Value, &str)> {
+        let mut out: Vec<(&Value, &str)> = self
+            .tools
+            .iter()
+            .zip(&self.tool_library)
+            .filter(|(_, lib)| self.library == 0 || **lib + 1 == self.library)
+            .map(|(t, lib)| (t, self.libraries.get(*lib).map_or("", String::as_str)))
+            .collect();
+        out.sort_by(|a, b| num(&a.0["number"]).total_cmp(&num(&b.0["number"])));
+        out
+    }
+
+    /// Keep the library shown for next time.
+    fn remember(&self, ctx: &egui::Context) {
+        let name = self.library_name().unwrap_or_default().to_string();
         ctx.data_mut(|m| m.insert_persisted(remembered_id(), name));
     }
 }
@@ -190,13 +233,19 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
             }
         });
     }
+    if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_refresh"), "refresh", true, false)
+        .on_hover_text(tr!("ui.cam_tools_pick_refresh_help"))
+        .clicked()
+    {
+        p.reload = true;
+    }
     let doc = &app.session.doc;
-    if p.libraries.len() > 1 {
-        let names: Vec<&str> = p.libraries.iter().map(String::as_str).collect();
+    if !p.libraries.is_empty() {
+        let names: Vec<&str> = std::iter::once(tr!("ui.cam_tools_pick_all")).chain(p.libraries.iter().map(String::as_str)).collect();
         let before = p.library;
         ui_kit::choice_row(ui, tr!("ui.cam_tools_pick_library"), "cam_tools_pick_library", &mut p.library, &names);
         if p.library != before {
-            p.reload = true;
+            p.remember(ui.ctx());
         }
     }
     if let Some(e) = &p.error {
@@ -209,7 +258,10 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
     let in_job: BTreeSet<&str> = job.iter().filter_map(|t| t["id"].as_str()).collect();
     let size = ui_kit::row_height();
     egui::ScrollArea::vertical().id_salt("cam_tools_pick_list").max_height(size * LIST_ROWS).show(ui, |ui| {
-        for tool in p.tools.iter().filter(|t| matches(t, &p.filter)) {
+        let all = p.library == 0;
+        let shown: Vec<(Value, String)> =
+            p.shown().into_iter().filter(|(t, _)| matches(t, &p.filter)).map(|(t, l)| (t.clone(), l.to_string())).collect();
+        for (tool, library) in &shown {
             let Some(id) = tool["id"].as_str() else { continue };
             let kind = serde_json::from_value::<ToolKind>(tool["kind"].clone()).unwrap_or(ToolKind::Other);
             ui.horizontal(|ui| {
@@ -236,6 +288,10 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
                     kind_label(kind),
                     length_input::shown(doc, num(&tool["diameter"]))
                 );
+                if all && !library.is_empty() {
+                    line.push_str("  · ");
+                    line.push_str(library);
+                }
                 if in_job.contains(id) {
                     line.push_str("  ");
                     line.push_str(tr!("ui.cam_tools_pick_in_job"));

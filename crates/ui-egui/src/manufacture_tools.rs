@@ -787,7 +787,7 @@ fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, p
         w.picker = Some(Box::new(crate::manufacture_tool_picker::LibraryPicker::open(ctx)));
     }
     if let Some(p) = w.picker.as_mut() {
-        p.refresh(app, ctx);
+        p.refresh(app);
     }
     if pass.order != pass.order_before {
         let order = pass.order;
