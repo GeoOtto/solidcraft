@@ -108,7 +108,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();
     assert_eq!(ids, ["cam:edit", "cam:generate", "cam:suppress", "cam:move_down", "cam:delete"]);
     assert_eq!(first[1].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": "op-1", "dependents": true })));
-    assert_eq!(first[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1", "dependents": true })));
+    assert_eq!(first[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
     let last = operation_menu("op-2", true, &["op-1", "op-2"]);
     assert_eq!(last[2].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
     assert_eq!(last[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
