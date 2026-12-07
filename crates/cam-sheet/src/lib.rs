@@ -686,6 +686,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::RestSkipped { operation, why } => {
             ("rest_skipped", format!("Rest roughing does not count what {operation} cuts ({why}): it may cut air {place}"))
         }
+        FindingKind::HeightUnresolved { height, why } => {
+            ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
