@@ -26,7 +26,7 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, OperationKind, Passes, Probe, ProbeKind, Setup, Side, Stock,
-    Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, WorkOffset,
+    Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -54,6 +54,8 @@ pub enum StrategyChoice {
     Engrave,
     Adaptive,
     ThreadMill,
+    Bore,
+    Trace,
     Adaptive3d,
     Parallel,
     SteepShallow,
@@ -68,8 +70,10 @@ impl StrategyChoice {
         StrategyChoice::Adaptive,
         StrategyChoice::Drill,
         StrategyChoice::ThreadMill,
+        StrategyChoice::Bore,
         StrategyChoice::Slot,
         StrategyChoice::Chamfer,
+        StrategyChoice::Trace,
         StrategyChoice::Engrave,
         StrategyChoice::Adaptive3d,
         StrategyChoice::Parallel,
@@ -87,6 +91,8 @@ impl StrategyChoice {
             StrategyChoice::Engrave => tr!("ui.cam_op_strategy_engrave"),
             StrategyChoice::Adaptive => tr!("ui.cam_op_strategy_adaptive"),
             StrategyChoice::ThreadMill => tr!("ui.cam_op_strategy_thread_mill"),
+            StrategyChoice::Bore => tr!("ui.cam_op_strategy_bore"),
+            StrategyChoice::Trace => tr!("ui.cam_op_strategy_trace"),
             StrategyChoice::Probe => tr!("ui.cam_op_strategy_probe"),
             StrategyChoice::Adaptive3d => tr!("ui.cam_op_strategy_adaptive3d"),
             StrategyChoice::Parallel => tr!("ui.cam_op_strategy_parallel"),
@@ -98,10 +104,11 @@ impl StrategyChoice {
     pub(crate) fn geometry(self) -> Geometry {
         match self {
             StrategyChoice::Face => Geometry::None,
-            StrategyChoice::Contour | StrategyChoice::Slot | StrategyChoice::Chamfer => Geometry::Edges,
+            StrategyChoice::Contour | StrategyChoice::Slot | StrategyChoice::Chamfer | StrategyChoice::Trace => Geometry::Edges,
             StrategyChoice::Pocket | StrategyChoice::Adaptive => Geometry::Floors,
             StrategyChoice::Engrave => Geometry::Surface,
-            StrategyChoice::Drill | StrategyChoice::ThreadMill => Geometry::Holes,
+            // A bore's round wall: a hole's or a boss's (George, 2026-12-07).
+            StrategyChoice::Drill | StrategyChoice::ThreadMill | StrategyChoice::Bore => Geometry::Holes,
             StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Probe => Geometry::Surfaces,
         }
     }
@@ -134,6 +141,8 @@ impl StrategyChoice {
             StrategyChoice::Chamfer => &[K::ChamferMill, K::CounterSink, K::SpotDrill],
             StrategyChoice::Drill => &[K::Drill, K::SpotDrill, K::CenterDrill, K::Tap, K::Reamer, K::CounterBore, K::CounterSink, K::BoringBar],
             StrategyChoice::ThreadMill => &[K::ThreadMill],
+            StrategyChoice::Bore => &[K::FlatEndMill, K::BullNoseEndMill],
+            StrategyChoice::Trace => &[K::FlatEndMill, K::BallEndMill, K::BullNoseEndMill, K::ChamferMill, K::SpotDrill],
             StrategyChoice::Engrave => &[K::SpotDrill, K::ChamferMill, K::BallEndMill],
             StrategyChoice::Parallel | StrategyChoice::SteepShallow => &[K::BallEndMill, K::BullNoseEndMill],
         };
@@ -161,6 +170,8 @@ impl StrategyChoice {
             Strategy::Engrave(_) => StrategyChoice::Engrave,
             Strategy::Adaptive2d { .. } => StrategyChoice::Adaptive,
             Strategy::ThreadMill { .. } => StrategyChoice::ThreadMill,
+            Strategy::Bore { .. } => StrategyChoice::Bore,
+            Strategy::Trace { .. } => StrategyChoice::Trace,
             Strategy::Probe(_) => StrategyChoice::Probe,
             Strategy::Adaptive3d { .. } => StrategyChoice::Adaptive3d,
             Strategy::Parallel3d { .. } => StrategyChoice::Parallel,
@@ -220,6 +231,8 @@ const ROLES: [&str; 3] = ["avoid", "cut", "ride"];
 const STEEP_SLOPE: &str = "30 deg";
 /// A 3D finishing pass's directions, in the list's order.
 const CUT_DIRECTIONS: [CutDirection; 3] = [CutDirection::Climb, CutDirection::Conventional, CutDirection::Both];
+/// A bore's directions, in the list's order: it cuts one way round (Both is refused).
+const BORE_DIRECTIONS: [CutDirection; 2] = [CutDirection::Climb, CutDirection::Conventional];
 
 /// The drilling cycles, in the Cycle list's order.
 const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
@@ -319,6 +332,13 @@ pub struct OperationForm {
     pub(crate) shown: Shown,
     /// The pick list row the pointer is on: only its picks are lit then.
     pub(crate) hover_row: Option<usize>,
+    /// Where the form and the hole size boxes were last drawn: Enter acts only on the form's own
+    /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
+    pub(crate) area: Option<egui::Rect>,
+    pub(crate) hole_boxes: Option<egui::Rect>,
+    /// The widget that had the keyboard as the last frame ended: a box drawn before the form
+    /// gives the keyboard up as it takes Enter, so this frame's focus can't tell.
+    pub(crate) focus: Option<egui::Id>,
     /// Each picked hole's diameter, mm, as `cam.geometry.measure` last answered.
     pub(crate) diameters: Vec<(String, f64)>,
     pub strategy: StrategyChoice,
@@ -355,6 +375,15 @@ pub struct OperationForm {
     pub finish_stepover: String,
     pub chamfer_width: String,
     pub tip_offset: String,
+    /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
+    /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
+    pub bore_pitch: String,
+    pub bore_finish: String,
+    pub bore_direction: usize,
+    /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
+    /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
+    pub axial_offset: String,
+    pub trace_chamfer: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -505,6 +534,9 @@ impl OperationForm {
             colour_cache: ColourCache::default(),
             shown: Shown::default(),
             hover_row: None,
+            area: None,
+            hole_boxes: None,
+            focus: None,
             diameters: Vec::new(),
             strategy,
             name: String::new(),
@@ -533,6 +565,11 @@ impl OperationForm {
             rough_passes: "1".into(),
             finish_passes: "0".into(),
             finish_stepover: len(FINISH_STEPOVER),
+            bore_pitch: String::new(),
+            bore_finish: "1".into(),
+            bore_direction: 0,
+            axial_offset: len(0.0),
+            trace_chamfer: false,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -596,6 +633,9 @@ impl OperationForm {
         if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
+        // A new contour comes straight down, no ramp (George, 2026-12-07); its stepdown is the
+        // tool's (`take_tool`), one full-depth pass when the preset gives none.
+        form.ramp = strategy != StrategyChoice::Contour;
         form
     }
 
@@ -650,6 +690,9 @@ impl OperationForm {
                 self.finish_stepover = len(if *finish_stepover > 0.0 { *finish_stepover } else { FINISH_STEPOVER });
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
+                if passes.stepdown <= 0.0 || passes.stepdown >= passes.top - passes.bottom - 1e-6 {
+                    self.stepdown.clear();
+                }
             }
             Strategy::Pocket2d { faces, passes, .. } => {
                 self.geometry = faces.clone();
@@ -661,6 +704,24 @@ impl OperationForm {
                 self.optimal_load = len(*optimal_load);
                 self.from_outside = *from_outside;
                 self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
+            }
+            Strategy::Bore { holes, internal, passes, pitch, finishing_passes, spring_pass, direction } => {
+                self.geometry = holes.clone();
+                self.internal = *internal;
+                self.read_passes(doc, passes);
+                self.bore_pitch = pitch.map(len).unwrap_or_default();
+                self.bore_finish = finishing_passes.to_string();
+                self.spring_pass = *spring_pass;
+                self.bore_direction = BORE_DIRECTIONS.iter().position(|d| d == direction).unwrap_or(0);
+            }
+            Strategy::Trace { curves, passes, axial_offset, chamfer } => {
+                self.geometry = curves.clone();
+                self.read_passes(doc, passes);
+                self.axial_offset = len(*axial_offset);
+                self.trace_chamfer = chamfer.is_some();
+                if let Some(c) = chamfer {
+                    self.chamfer_width = len(c.width);
+                }
             }
             Strategy::ThreadMill {
                 holes,
@@ -855,7 +916,11 @@ impl OperationForm {
                 _ => 0.4,
             };
             self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
-            self.stepdown = len(preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5));
+            self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
+                (_, Some(s)) => len(s),
+                (StrategyChoice::Contour, None) => String::new(),
+                (_, None) => len(d * 0.5),
+            };
             self.lead_radius = len(d * 0.25);
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
@@ -897,6 +962,18 @@ impl OperationForm {
         let was = self.strategy;
         self.strategy = choice;
         self.note = None;
+        // Into a new contour: no ramp and the tool's stepdown, else one pass; out of one, the
+        // other types' defaults back (George, 2026-12-07).
+        if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
+            self.ramp = choice != StrategyChoice::Contour;
+            let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
+            self.stepdown = match (choice, preset, tool) {
+                (_, Some(s), _) => length_input::shown(doc, s),
+                (StrategyChoice::Contour, None, _) => String::new(),
+                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, t.diameter * 0.5),
+                _ => self.stepdown.clone(),
+            };
+        }
         self.pick_into = PickInto::Geometry;
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
             self.tolerance = length_input::shown(doc, choice.tolerance());
@@ -981,10 +1058,23 @@ impl OperationForm {
                 None
             };
             let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
+            let top = len(&self.top, tr!("ui.cam_op_top").to_string())?;
+            let bottom = len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?;
+            // A contour's blank or 0 stepdown is one pass at full depth (George, 2026-12-07).
+            let stepdown = match self.strategy {
+                StrategyChoice::Contour if self.stepdown.trim().is_empty() => (top - bottom).max(0.0),
+                StrategyChoice::Contour => match len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())? {
+                    s if s <= 0.0 => (top - bottom).max(0.0),
+                    s => s,
+                },
+                // A bore drops by its pitch and shows no stepdown: keep what was saved (Bench Ben).
+                StrategyChoice::Bore => base.stepdown,
+                _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
+            };
             Ok(Passes {
-                top: len(&self.top, tr!("ui.cam_op_top").to_string())?,
-                bottom: len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?,
-                stepdown: len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
+                top,
+                bottom,
+                stepdown,
                 stepover: len(&self.stepover, tr!("ui.cam_op_stepover").to_string())?,
                 radial_stock_to_leave: len(&self.radial_stock, tr!("ui.cam_op_radial_stock").to_string())?,
                 axial_stock_to_leave: len(&self.axial_stock, tr!("ui.cam_op_axial_stock").to_string())?,
@@ -1024,6 +1114,40 @@ impl OperationForm {
                 rest: false,
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
+            StrategyChoice::Bore => {
+                let finishing_passes = self
+                    .bore_finish
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_finish"), reason = self.bore_finish.trim()))?;
+                let pitch =
+                    if self.bore_pitch.trim().is_empty() { None } else { Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?) };
+                Strategy::Bore {
+                    holes: geometry,
+                    internal: self.internal,
+                    passes: passes()?,
+                    pitch,
+                    finishing_passes,
+                    spring_pass: self.spring_pass,
+                    direction: BORE_DIRECTIONS.get(self.bore_direction).copied().unwrap_or_default(),
+                }
+            }
+            StrategyChoice::Trace => {
+                let chamfer = if self.trace_chamfer {
+                    Some(TraceChamfer { width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?, tip_offset: 0.0 })
+                } else {
+                    None
+                };
+                Strategy::Trace {
+                    curves: geometry,
+                    passes: passes()?,
+                    axial_offset: length_input::eval(doc, &self.axial_offset, ValueKind::Length)
+                        .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_axial_offset"), reason = &e.to_string()))?,
+                    chamfer,
+                }
+            }
             StrategyChoice::Probe => Strategy::Probe(self.probe(doc, geometry)?),
             StrategyChoice::Adaptive3d => {
                 let optimal_load = len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?;
@@ -1500,6 +1624,8 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
         StrategyChoice::Adaptive => tr!("ui.cam_op_name_adaptive"),
         StrategyChoice::Drill => tr!("ui.cam_op_name_drill"),
         StrategyChoice::ThreadMill => tr!("ui.cam_op_name_thread"),
+        StrategyChoice::Bore => tr!("ui.cam_op_name_bore"),
+        StrategyChoice::Trace => tr!("ui.cam_op_name_trace"),
         StrategyChoice::Slot => tr!("ui.cam_op_name_slot"),
         StrategyChoice::Chamfer => tr!("ui.cam_op_name_chamfer"),
         StrategyChoice::Engrave => tr!("ui.cam_op_name_engrave"),
@@ -1604,6 +1730,36 @@ fn enter_pressed(ui: &mut egui::Ui) -> bool {
     })
 }
 
+/// What a fresh Enter does to the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EnterDoes {
+    /// Enter belongs to something else: a Browser rename, the command search, a list.
+    Nothing,
+    Save,
+    /// Enter in a hole size box: Pick holes in range.
+    HoleRange,
+}
+
+/// Enter saves only from the form's own fields, or with nothing focused and the pointer over
+/// the form (Bench Ben, 2026-12-07); `focus` is the widget that had the keyboard as the last
+/// frame ended (a text box gives it up as it takes Enter). Never while a list is open.
+fn enter_does(ui: &egui::Ui, form: &OperationForm, focus: Option<egui::Id>) -> EnterDoes {
+    let Some(area) = form.area else { return EnterDoes::Nothing };
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return EnterDoes::Nothing;
+    }
+    match focus {
+        Some(id) => match ui.ctx().read_response(id) {
+            Some(r) if r.layer_id == ui.layer_id() && area.contains(r.rect.center()) => {
+                if form.hole_boxes.is_some_and(|b| b.contains(r.rect.center())) { EnterDoes::HoleRange } else { EnterDoes::Save }
+            }
+            _ => EnterDoes::Nothing,
+        },
+        None if ui.rect_contains_pointer(area) => EnterDoes::Save,
+        None => EnterDoes::Nothing,
+    }
+}
+
 /// Draw the form for `form` and act on its buttons. `program` is `cam.program`'s answer. OK puts
 /// the command in `run` (`cam.operation.create` or `cam.operation.update` and its parameters) for
 /// the window to run after drawing; a value that can't be used is written to `error` instead.
@@ -1631,13 +1787,21 @@ pub(crate) fn show(
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_op_form"));
     // Enter saves, as Save does (George, 2026-12-07). A text box hands its value over as Enter
-    // leaves it, so the typed value is saved too. Never while a list is open (Enter picks there).
-    let press = draw(app, ui, program, form);
-    let enter = !egui::Popup::is_any_open(ui.ctx()) && enter_pressed(ui);
+    // leaves it, so the typed value is saved too. Only Enter meant for the form counts.
+    let focus = form.focus;
+    let top = ui.next_widget_position();
+    form.hole_boxes = None;
+    let mut press = draw(app, ui, program, form);
+    let does = enter_does(ui, form, focus);
+    let enter = does != EnterDoes::Nothing && enter_pressed(ui);
+    if enter && does == EnterDoes::HoleRange && matches!(press, Press::None) {
+        press = Press::DiameterRange;
+    }
+    let save = enter && does == EnterDoes::Save;
     let open = {
         let doc = &app.session.doc;
         let f = &*form;
-        if enter {
+        if save {
             match f.command(doc) {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),
@@ -1651,6 +1815,8 @@ pub(crate) fn show(
         }
         open
     };
+    form.area = Some(egui::Rect::from_min_max(top, ui.min_rect().max));
+    form.focus = ui.memory(|m| m.focused());
     match press {
         Press::None => {}
         Press::SameDiameter => {
@@ -2294,12 +2460,16 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         tip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
             ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
                 ui_kit::dropdown_menu(ui, "cam_op_tool", &shown, |ui| {
-                    for (heading, group) in [(tr!("ui.cam_op_tools_suited"), &suited), (tr!("ui.cam_op_tools_other"), &others)] {
+                    let groups = [
+                        (tr!("ui.cam_op_tools_suited"), "cam_op_tools_suited", &suited),
+                        (tr!("ui.cam_op_tools_other"), "cam_op_tools_other", &others),
+                    ];
+                    for (heading, id, group) in groups {
                         if group.is_empty() {
                             continue;
                         }
                         if !suited.is_empty() && !others.is_empty() {
-                            ui.label(egui::RichText::new(heading).small().weak());
+                            ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         }
                         for t in group.iter() {
                             if ui.selectable_label(t.id == form.tool, tool_label(doc, t)).clicked() {
@@ -2434,10 +2604,15 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             {
                 press = Press::SameDiameter;
             }
-            tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
-                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from);
-                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_to"), &mut form.hole_to);
+            let boxes = tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
+                ui.scope(|ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from);
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_to"), &mut form.hole_to);
+                })
+                .response
+                .rect
             });
+            form.hole_boxes = Some(boxes);
             if ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range")) {
                 press = Press::DiameterRange;
             }
@@ -2487,6 +2662,30 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
         StrategyChoice::ThreadMill => draw_thread(app, ui, form),
+        StrategyChoice::Bore => {
+            let on = [tr!("ui.cam_op_bore_holes"), tr!("ui.cam_op_bore_bosses")];
+            let mut side = usize::from(!form.internal);
+            tip(ui, tr!("ui.cam_op_tip_bore_on"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_bore_on"), "cam_op_bore_on", &mut side, &on));
+            form.internal = side == 0;
+            let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional")];
+            tip(ui, tr!("ui.cam_op_tip_bore_direction"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_bore_direction", &mut form.bore_direction, &directions)
+            });
+            tip(ui, tr!("ui.cam_op_tip_bore_pitch"), |ui| {
+                ui_kit::hint_row_positive(ui, tr!("ui.cam_op_bore_pitch"), &mut form.bore_pitch, tr!("ui.cam_op_bore_pitch_auto"))
+            });
+            tip(ui, tr!("ui.cam_op_tip_bore_finish"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_bore_finish"), &mut form.bore_finish, ""));
+            tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
+        }
+        StrategyChoice::Trace => {
+            tip(ui, tr!("ui.cam_op_tip_axial_offset"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_offset"), &mut form.axial_offset));
+            tip(ui, tr!("ui.cam_op_tip_trace_chamfer"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_trace_chamfer"), &mut form.trace_chamfer));
+            if form.trace_chamfer {
+                tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width)
+                });
+            }
+        }
         StrategyChoice::Probe => draw_probe(app, ui, &p, form),
         StrategyChoice::Parallel => {
             tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle));
@@ -2506,8 +2705,17 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     if form.strategy.has_passes() {
         tip(ui, tr!("ui.cam_op_tip_top"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top));
         tip(ui, tr!("ui.cam_op_tip_bottom"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
-        if form.strategy != StrategyChoice::Parallel {
-            tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
+        match form.strategy {
+            StrategyChoice::Parallel | StrategyChoice::Bore => {}
+            // Blank or 0 cuts the contour in one pass at full depth (George, 2026-12-07).
+            StrategyChoice::Contour => {
+                tip(ui, tr!("ui.cam_op_tip_stepdown_contour"), |ui| {
+                    ui_kit::hint_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown, tr!("ui.cam_op_one_pass"))
+                });
+            }
+            _ => {
+                tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
+            }
         }
         match form.strategy {
             StrategyChoice::Slot => {}

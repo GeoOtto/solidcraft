@@ -257,8 +257,10 @@ fn every_strategy_makes_an_operation_the_program_takes() {
             "drill",
             "drill",
             "thread_mill",
+            "bore",
             "slot",
             "chamfer2d",
+            "trace",
             "engrave",
             "adaptive3d",
             "parallel3d",
@@ -267,6 +269,106 @@ fn every_strategy_makes_an_operation_the_program_takes() {
     );
     let cycles: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().filter_map(|o| o["kind"]["cycle"]["cycle"].as_str()).collect();
     assert_eq!(cycles, ["drill", "peck", "chip_break", "tap", "bore"]);
+}
+
+/// Bore (holes or bosses, one way round) and Trace (edges, an optional chamfer with no tip offset)
+/// save and read back (George uses Bore a lot, 2026-12-07).
+#[test]
+fn a_bore_and_a_trace_save_and_read_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let edge = level_edges(&app, &setup).remove(0);
+    let (edges, holes) = {
+        let at = wcs(&app, &st, &setup);
+        (refs_from_selection(&at, std::slice::from_ref(&edge), Geometry::Edges).refs, refs_from_selection(&at, &all, Geometry::Holes).refs)
+    };
+
+    let mut bore = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Bore);
+    assert_eq!(bore.tool, "em10", "an end mill suits a bore");
+    bore.geometry = holes.clone();
+    bore.bottom = "5 mm".into();
+    assert!(bore.bore_pitch.is_empty(), "blank: 10% of the tool");
+    let (_, params) = bore.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!((kind["strategy"].as_str(), kind["internal"].as_bool(), kind["direction"].as_str()), (Some("bore"), Some(true), Some("climb")));
+    assert!(kind["pitch"].is_null());
+    assert_eq!(kind["finishing_passes"], 1);
+    // No stepdown row on a bore, so a blank one (from a new contour) never stops Save; and it
+    // takes at least one finishing turn, naming the field (Bench Ben).
+    bore.stepdown.clear();
+    assert!(bore.command(&app.session.doc).is_ok());
+    bore.bore_finish = "0".into();
+    assert!(bore.command(&app.session.doc).unwrap_err().starts_with(tr!("ui.cam_op_bore_finish")));
+    bore.internal = false;
+    bore.bore_pitch = "1.5 mm".into();
+    bore.bore_finish = "2".into();
+    bore.bore_direction = 1;
+    bore.spring_pass = true;
+    let (id, params) = bore.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p2 = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    assert_eq!(back.strategy, StrategyChoice::Bore);
+    assert_eq!(
+        (back.internal, back.bore_pitch.as_str(), back.bore_finish.as_str(), back.bore_direction, back.spring_pass),
+        (false, "1.5 mm", "2", 1, true)
+    );
+    assert_eq!(back.geometry, holes);
+
+    let mut trace = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Trace);
+    trace.geometry = edges.clone();
+    trace.bottom = "19 mm".into();
+    trace.axial_offset = "0.2 mm".into();
+    trace.trace_chamfer = true;
+    trace.chamfer_width = "0.5 mm".into();
+    let (id, params) = trace.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["chamfer"], json!({"width": 0.5, "tip_offset": 0.0}), "never a tip offset");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p2 = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    assert_eq!(
+        (back.strategy, back.trace_chamfer, back.chamfer_width.as_str(), back.axial_offset.as_str()),
+        (StrategyChoice::Trace, true, "0.5 mm", "0.2 mm")
+    );
+    assert_eq!(back.geometry, edges);
+}
+
+/// A new contour comes straight down in one full-depth pass (George, 2026-12-07): no ramp, and
+/// a blank or 0 stepdown is the whole depth. A preset's stepdown still counts.
+#[test]
+fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    assert!(!form.ramp);
+    assert!(form.stepdown.is_empty(), "the preset gives no stepdown: one pass");
+    form.geometry = edges;
+    form.bottom = "12 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert!(params["kind"]["passes"]["ramp_angle"].is_null());
+    assert_eq!(params["kind"]["passes"]["stepdown"], 9.0, "21 mm down to 12 mm in one pass");
+    form.stepdown = "0".into();
+    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 9.0);
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p2 = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    assert!(back.stepdown.is_empty() && !back.ramp, "read back as one pass, no ramp");
+
+    // Other types keep their ramp and half-diameter stepdown, also when switched to and back.
+    let mut pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    assert!(pocket.ramp);
+    assert_eq!(pocket.stepdown, "5 mm");
+    let tool = program_of(&p).tool("em10").cloned();
+    pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
+    assert!(!pocket.ramp && pocket.stepdown.is_empty());
+    pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
+    assert!(pocket.ramp);
+    assert_eq!(pocket.stepdown, "5 mm");
 }
 
 #[test]
@@ -952,6 +1054,13 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
     h.frames(2);
     assert!(h.app.session.doc.manufacture.setups[0].operations.is_empty());
+    // Nothing has the keyboard: Enter counts with the pointer over the form.
+    let area = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(crate::manufacture_window::Form::Operation(f)) => f.area.expect("drawn"),
+        _ => panic!("the form is open"),
+    };
+    h.app.synthetic.push(egui::Event::PointerMoved(area.center()));
+    h.frames(1);
     h.app.synthetic.push(egui::Event::Key {
         key: egui::Key::Enter,
         physical_key: None,
@@ -961,6 +1070,64 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     });
     h.frames(2);
     assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 1, "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
+}
+
+/// Enter in a box elsewhere in the window (a Browser rename, the command search) is not the form's:
+/// it stays open and saves nothing. Enter in a hole size box picks the holes (Bench Ben).
+#[test]
+fn enter_outside_the_form_leaves_it_open_and_enter_in_a_hole_size_box_picks_holes() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let outside = egui::Id::unique("a box outside the form");
+    let mut typed = String::from("Bracket");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+    // Each Enter is a press and a release, so the next one is fresh rather than a held key.
+    let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let enter = [key(true), key(false)];
+    let mut frame = |app: &mut SolveApp, form: &mut OperationForm, events: Vec<egui::Event>| {
+        let (mut run, mut error, mut open) = (None, None, true);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut typed).id(outside).desired_width(200.0));
+                ui.vertical(|ui| open = show(app, ui, &p, form, &mut run, &mut error));
+            });
+        });
+        out.textures_delta.clear();
+        (run, open)
+    };
+
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    frame(&mut app, &mut form, Vec::new());
+    ctx.memory_mut(|m| m.request_focus(outside));
+    frame(&mut app, &mut form, Vec::new());
+    assert_eq!(ctx.memory(|m| m.focused()), Some(outside));
+    let over_form = egui::Event::PointerMoved(form.area.expect("drawn").center());
+    let (run, open) = frame(&mut app, &mut form, [vec![over_form.clone()], enter.to_vec()].concat());
+    assert!(run.is_none() && open, "Enter in another box neither saves nor closes the form");
+
+    // The same Enter with the form under the pointer and nothing focused saves.
+    ctx.memory_mut(|m| m.surrender_focus(outside));
+    frame(&mut app, &mut form, vec![over_form.clone()]);
+    let (run, _) = frame(&mut app, &mut form, enter.to_vec());
+    assert!(run.is_some(), "Enter over the form saves it");
+
+    // A drill: Enter in the hole size boxes picks the holes in the range instead of saving.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    frame(&mut app, &mut form, Vec::new());
+    frame(&mut app, &mut form, Vec::new());
+    let boxes = form.hole_boxes.expect("the hole size boxes are drawn");
+    let at = egui::pos2(boxes.right() - 8.0, boxes.top() + 6.0);
+    let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    let release = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, &mut form, vec![egui::Event::PointerMoved(at), press, release]);
+    assert!(ctx.memory(|m| m.focused()).is_some_and(|id| id != outside), "a hole size box has the keyboard");
+    form.hole_from = "1".into();
+    form.hole_to = "2".into();
+    form.note = None;
+    let (run, open) = frame(&mut app, &mut form, enter.to_vec());
+    assert!(run.is_none() && open, "Enter in a hole size box does not save");
+    assert!(form.note.is_some(), "it ran Pick holes in range");
 }
 
 #[test]
