@@ -31,7 +31,7 @@ pub fn contour<K: Regions>(
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     for lp in &paths.loops {
-        let (segs, lead) = start_and_lead(kernel, lp, &paths, passes.lead_radius)?;
+        let (segs, lead) = start_and_lead(kernel, lp, &paths, passes.lead_radius, cutter.radius)?;
         let mut z_above = passes.top;
         for (i, &z) in levels.iter().enumerate() {
             stop.check()?;
@@ -311,20 +311,77 @@ pub fn centre_loops<K: Regions>(
 /// comes back from the circle-line maths as two points up to the square root of rounding apart.
 const TOUCH: f64 = 1e-3;
 
-/// `lp` restarted at the middle of its longest segment, and the lead-in and lead-out arcs there
-/// when a lead of at most `radius` fits on the free side.
-fn start_and_lead<K: Regions>(kernel: &K, lp: &Loop2, paths: &CentreLoops, radius: f64) -> Result<(Vec<Seg2>, Option<(Seg2, Seg2)>), ToolpathError> {
+/// Where a contour starts, best first: its corners, so the mark the lead leaves on the wall sits
+/// at a corner rather than in the middle of a face (George, 2026-12-07). A corner is a joint
+/// where the path turns by at least [`CORNER_TURN`], or the middle of an arc of at least that
+/// sweep no wider than twice the tool radius (the arc a tool centre runs round an outside
+/// corner, or a small fillet). The sharpest turn comes first; the middle of the longest segment
+/// comes last, for a loop with no corner (a circle).
+fn starts(lp: &Loop2, tool_radius: f64) -> Vec<(usize, f64)> {
+    let n = lp.segs.len();
+    let mut corners: Vec<(f64, usize, f64)> = Vec::new();
+    for (i, seg) in lp.segs.iter().enumerate() {
+        let prev = &lp.segs[(i + n - 1) % n];
+        if let (Some(a), Some(b)) = (prev.end_tangent().normalized(), seg.start_tangent().normalized()) {
+            let turn = a.dot(b).clamp(-1.0, 1.0).acos();
+            if turn >= CORNER_TURN {
+                corners.push((turn, i, 0.0));
+            }
+        }
+        if let Seg2::Arc { radius, sweep, .. } = seg
+            && sweep.abs() >= CORNER_TURN
+            && *radius <= 2.0 * tool_radius + TOL
+        {
+            corners.push((sweep.abs(), i, 0.5));
+        }
+    }
+    corners.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<(usize, f64)> = corners.into_iter().map(|(_, i, t)| (i, t)).collect();
     let longest = lp.segs.iter().enumerate().max_by(|a, b| a.1.length().total_cmp(&b.1.length())).map(|(i, _)| i).unwrap_or(0);
-    let segs = split_full_circles(restart_loop(lp, longest, 0.5));
-    let Some(first) = segs.first() else {
+    out.push((longest, 0.5));
+    out
+}
+
+/// The least turn (radians) that makes a corner to start a contour at: 30°.
+pub const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_6;
+
+/// `lp` restarted at its first start ([`starts`]) where a lead of at most `radius` fits on the
+/// free side, with the lead-in and lead-out arcs there; with no lead wanted, or none fitting
+/// anywhere, restarted at its first start with no lead.
+fn start_and_lead<K: Regions>(
+    kernel: &K,
+    lp: &Loop2,
+    paths: &CentreLoops,
+    radius: f64,
+    tool_radius: f64,
+) -> Result<(Vec<Seg2>, Option<(Seg2, Seg2)>), ToolpathError> {
+    let candidates = starts(lp, tool_radius);
+    let restart = |(i, t): (usize, f64)| split_full_circles(restart_loop(lp, i, t));
+    let first = candidates.first().copied().unwrap_or((0, 0.5));
+    if restart(first).is_empty() {
         return Err(ToolpathError::NoGeometry);
-    };
+    }
     let (Some((keep, place)), true) = (&paths.keep, radius > TOL) else {
-        return Ok((segs, None));
+        return Ok((restart(first), None));
+    };
+    for &c in &candidates {
+        let segs = restart(c);
+        if let Some(lead) = lead_at(kernel, &segs, keep, *place, radius)? {
+            return Ok((segs, Some(lead)));
+        }
+    }
+    Ok((restart(first), None))
+}
+
+/// The lead-in and lead-out arcs (at most `radius`, halved up to three times to fit) at the start
+/// of `segs`, on the free side, meeting no loop of `keep` but where they touch the contour.
+fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: RegionPlace, radius: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
+    let Some(first) = segs.first() else {
+        return Ok(None);
     };
     let p = first.start();
     let Some(d) = first.start_tangent().normalized() else {
-        return Ok((segs, None));
+        return Ok(None);
     };
     let free = d.perp();
     let mut rho = radius;
@@ -358,9 +415,9 @@ fn start_and_lead<K: Regions>(kernel: &K, lp: &Loop2, paths: &CentreLoops, radiu
             };
         }
         if fits {
-            return Ok((segs, Some((lead_in, lead_out))));
+            return Ok(Some((lead_in, lead_out)));
         }
         rho /= 2.0;
     }
-    Ok((segs, None))
+    Ok(None)
 }

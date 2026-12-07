@@ -330,7 +330,8 @@ pub fn generate_until<K: Regions>(
 }
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
-/// apart, ending at `bottom + axial_stock_to_leave`. Errors for a hostile or impossible set.
+/// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.
+/// Errors for a hostile or impossible set.
 pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     check_passes(passes)?;
     let last = passes.bottom + passes.axial_stock_to_leave;
@@ -338,7 +339,7 @@ pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     if span < -solidcraft_math::EPS {
         return Err(ToolpathError::Parameter { name: "bottom height (above the top)", value: passes.bottom });
     }
-    if span <= solidcraft_math::EPS {
+    if span <= solidcraft_math::EPS || passes.stepdown == 0.0 {
         return Ok(vec![last]);
     }
     let n = (span / passes.stepdown - 1e-9).ceil().max(1.0);
@@ -371,7 +372,8 @@ pub(crate) fn check_passes(p: &Passes) -> Result<(), ToolpathError> {
             return Err(ToolpathError::Parameter { name, value });
         }
     }
-    if !(p.stepdown.is_finite() && p.stepdown > 0.0) {
+    // A stepdown of 0 is one pass at full depth (George, 2026-12-07), not an error.
+    if !(p.stepdown.is_finite() && p.stepdown >= 0.0) {
         return Err(ToolpathError::Parameter { name: "stepdown", value: p.stepdown });
     }
     if p.lead_radius < 0.0 {

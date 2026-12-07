@@ -56,6 +56,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        height_refs: None,
     }
 }
 
@@ -179,6 +180,11 @@ fn depth_levels_are_even_and_end_on_the_floor_plus_stock() {
     assert_eq!(*depth_levels(&p).unwrap().last().unwrap(), -9.5);
     p.stepdown = 10.0;
     assert_eq!(depth_levels(&p).unwrap().len(), 1);
+    // A stepdown of 0 is one pass at full depth (George); a negative one is still refused.
+    p.stepdown = 0.0;
+    assert_eq!(depth_levels(&p).unwrap(), vec![-9.5]);
+    p.stepdown = -1.0;
+    assert!(depth_levels(&p).is_err());
 }
 
 // ---- contour -------------------------------------------------------------------------------
@@ -228,6 +234,27 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
     assert!((len - (300.0 + TAU * 5.0 + PI * 3.0)).abs() < 1e-6, "{len}");
     let arcs = moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
     assert!(arcs >= 6, "{arcs}");
+    // The lead meets the wall at a corner (George: a mid-face lead leaves a mark): the lead-in
+    // ends in the middle of the tool's arc round a corner of the part, 45 degrees out.
+    let first_arc = moves.iter().find(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap();
+    let q = first_arc.to;
+    let at_corner = [[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [0.0, 50.0]].iter().any(|c| {
+        let (dx, dy) = (q[0] - c[0], q[1] - c[1]);
+        (dx.hypot(dy) - 5.0).abs() < 1e-6 && (dx.abs() - dy.abs()).abs() < 1e-6
+    });
+    assert!(at_corner, "the lead meets the wall at {q:?}");
+}
+
+#[test]
+fn an_inside_contour_starts_at_a_corner_of_the_pocket() {
+    // A 60 x 40 pocket wall with the 10 mm tool and no lead: the path starts in a corner of the
+    // tool centre's rectangle (5..55 x 5..35), not in the middle of a side.
+    let r = [region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
+    let p = passes(0.0, -5.0, 5.0, 4.0);
+    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
+    let first = moves.iter().find(|m| (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
+    let corner = |a: f64, lo: f64, hi: f64| (a - lo).abs() < 1e-6 || (a - hi).abs() < 1e-6;
+    assert!(corner(first[0], 5.0, 55.0) && corner(first[1], 5.0, 35.0), "starts at {first:?}");
 }
 
 #[test]
@@ -1759,7 +1786,7 @@ fn a_finish_lead_fits_in_what_the_roughing_cleared() {
     let contour = |finish_stepover: f64| {
         let mut p = passes(0.0, -5.0, 5.0, 2.0);
         p.lead_radius = 5.0;
-        let s = Strategy::Contour2d { edges: vec![], passes: p, side: Side::Outside, stepovers: 1, finish_passes: 1, finish_stepover };
+        let s = Strategy::Contour2d { edges: vec![], passes: p, side: Side::Outside, stepovers: 1, finish_passes: 1, finish_stepover, tabs: None };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
     let off = |m: &Move| {

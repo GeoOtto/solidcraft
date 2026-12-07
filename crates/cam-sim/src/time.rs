@@ -187,7 +187,14 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
                         t.dwell_s += dwell_s.max(0.0);
                     }
                 }
-                at = Some(r_plane);
+                // G98, as the posts write cycles: back up along the axis to where it came in.
+                let rise = dot(sub(from, r_plane), a);
+                if rise > 0.0 {
+                    rapid_axis(&mut t, rise);
+                    at = Some(add_scaled(r_plane, a, rise));
+                } else {
+                    at = Some(r_plane);
+                }
                 continue;
             }
         }
