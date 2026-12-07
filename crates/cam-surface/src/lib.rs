@@ -27,6 +27,7 @@ pub mod part;
 pub mod path;
 pub mod plane;
 pub mod region;
+pub mod rest;
 pub mod search;
 pub mod smooth;
 pub mod stack;

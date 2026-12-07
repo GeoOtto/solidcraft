@@ -567,3 +567,114 @@ fn contours_round_a_block_with_sharp_corners_name_no_gaps() {
     assert!(gaps.is_empty(), "{} gaps, first {:?}", gaps.len(), gaps.iter().take(5).collect::<Vec<_>>());
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
 }
+
+/// A pocket 30 x 20, 6 deep, R2 upright corners, its floor meeting the walls sharp.
+fn sharp_pocket() -> Part3d {
+    Part3d::read(&[sharp_pocket_body().record()], &Frame::IDENTITY).unwrap()
+}
+
+fn sharp_pocket_body() -> solidcraft_kernel::Body {
+    use solidcraft_kernel::BoolOp;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -25.0, -15.0), Vec3::new(30.0, 25.0, 0.0)));
+    let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0, -10.0, -6.0), Vec3::new(15.0, 10.0, 1.0)));
+    let cut = ok(solidcraft_kernel::ops::boolean(&block, &pocket, BoolOp::Cut)).expect("the pocket");
+    let corners: Vec<(Vec3, f64)> =
+        [(-15.0, -10.0), (15.0, -10.0), (15.0, 10.0), (-15.0, 10.0)].iter().map(|&(x, y)| (Vec3::new(x, y, -3.0), 2.0)).collect();
+    ok(solidcraft_kernel::fillet_radii(&cut, &corners))
+}
+
+/// Rest finishing (plan part B): after a 10 mm ball, a 3 mm ball cuts only where the big ball
+/// could not reach (along the floor's creases and up the corners), not the open floor or the
+/// walls' tops, and leaves no gap there.
+#[test]
+fn rest_finishing_cuts_only_where_the_earlier_ball_could_not_reach() {
+    use solidcraft_cam_surface::rest::{Earlier, Rest};
+    let part = sharp_pocket();
+    let big = ball(10.0);
+    let small = ball(3.0);
+    let region = vec![vec![[-14.5, -9.5], [14.5, -9.5], [14.5, 9.5], [-14.5, 9.5]]];
+    let set = SteepShallow { stepdown: 0.5, stepover: 0.5, floor: -20.0, ..settings() };
+    let rest = Rest {
+        earlier: vec![Earlier { part: &part, stack: &big, frame: Frame::IDENTITY, region: Vec::new(), stock: 0.0, complete: true }],
+        frame: Frame::IDENTITY,
+        stock: 0.0,
+    };
+    let started = std::time::Instant::now();
+    let plan = solidcraft_cam_surface::steep::steep_shallow_rest(&part, &small, &region, &set, &rest, Stop::NEVER).unwrap();
+    eprintln!("rest op: {:.1} s, {} moves", started.elapsed().as_secs_f64(), plan.moves.len());
+    verify(&part, &small, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    let full = steep_shallow(&part, &small, &region, &set, Stop::NEVER).unwrap();
+    let cut_length = |moves: &[Move]| {
+        let mut at: Option<[f64; 3]> = None;
+        let mut l = 0.0;
+        for m in moves {
+            if let Some(p) = at
+                && m.kind == MoveKind::Linear
+            {
+                l += (m.to[0] - p[0]).hypot(m.to[1] - p[1]);
+            }
+            at = Some(m.to);
+        }
+        l
+    };
+    let (mine, whole) = (cut_length(&plan.moves), cut_length(&full.moves));
+    eprintln!("cut length: rest {mine:.0} mm, the whole op {whole:.0} mm");
+    // Every cut stands near a crease: within reach of a wall (the big ball's radius, the small
+    // one's, a stepover to grow and a margin) and low (the big ball reaches the walls' tops).
+    let to_wall = |p: [f64; 3]| (15.0 - p[0].abs()).min(10.0 - p[1].abs());
+    let mut at: Option<[f64; 3]> = None;
+    let mut cuts = 0;
+    for m in &plan.moves {
+        if let (Some(p), MoveKind::Linear) = (at, &m.kind)
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+        {
+            for q in [p, m.to] {
+                assert!(to_wall(q) <= 5.0 + 1.5 + 0.5 + 0.6, "{q:?} is {} from a wall", to_wall(q));
+                assert!(q[2] <= -6.0 + 5.0 + 0.5 + 0.6, "{q:?} high on a wall");
+            }
+            cuts += 1;
+        }
+        at = Some(m.to);
+    }
+    assert!(cuts > 20, "only {cuts} cutting moves");
+    // Every floor spot the big ball cannot reach (closer than its radius to a wall, here along
+    // the walls' middles) has a rest cut on the floor within half a stepover of it.
+    let floor_cuts: Vec<[f64; 3]> = densely(&plan.moves).into_iter().filter(|p| (p[2] + 6.0).abs() < 0.05).collect();
+    for d in [1.6, 2.5, 3.5, 4.5] {
+        for spot in [[0.0, -10.0 + d], [0.0, 10.0 - d], [-15.0 + d, 0.0], [15.0 - d, 0.0], [7.0, -10.0 + d], [-7.0, 10.0 - d]] {
+            let near = floor_cuts.iter().map(|q| (q[0] - spot[0]).hypot(q[1] - spot[1])).fold(f64::INFINITY, f64::min);
+            assert!(near <= 0.5 * set.stepover + 0.05, "{spot:?} left: nearest floor cut {near:.2} away");
+        }
+    }
+    // A small pocket: most of its floor is within the big ball's reach of a wall.
+    assert!(mine < 0.8 * whole, "rest cuts {mine:.0} mm, the whole op {whole:.0}");
+}
+
+/// The earlier operation in another frame (here turned 30 degrees about Z, so it reaches the same
+/// ground) gives the same rest as in this one: points and normals go between the frames.
+#[test]
+fn rest_reads_an_earlier_operation_in_its_own_frame() {
+    use solidcraft_cam_surface::rest::{Earlier, Rest};
+    let body = sharp_pocket_body();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let (c, s30) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+    let turned = Frame::new([1.0, 2.0, 0.0], [c, s30, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let there = Part3d::read(&[body.record()], &turned).unwrap();
+    let big = ball(10.0);
+    let small = ball(3.0);
+    let region = vec![vec![[-14.5, -9.5], [14.5, -9.5], [14.5, 9.5], [-14.5, 9.5]]];
+    let set = SteepShallow { stepdown: 1.0, stepover: 1.0, floor: -20.0, ..settings() };
+    let run = |earlier: Earlier| {
+        let rest = Rest { earlier: vec![earlier], frame: Frame::IDENTITY, stock: 0.0 };
+        solidcraft_cam_surface::steep::steep_shallow_rest(&part, &small, &region, &set, &rest, Stop::NEVER).unwrap()
+    };
+    let here = run(Earlier { part: &part, stack: &big, frame: Frame::IDENTITY, region: Vec::new(), stock: 0.0, complete: true });
+    let away = run(Earlier { part: &there, stack: &big, frame: turned, region: Vec::new(), stock: 0.0, complete: true });
+    let length = |moves: &[Move]| densely(moves).len();
+    let (a, b) = (length(&here.moves) as f64, length(&away.moves) as f64);
+    assert!((a - b).abs() <= 0.02 * a.max(b), "{a} vs {b}");
+    // An earlier operation that left more stock leaves everything.
+    let thick = run(Earlier { part: &part, stack: &big, frame: Frame::IDENTITY, region: Vec::new(), stock: 0.2, complete: true });
+    assert_eq!(thick, steep_shallow(&part, &small, &region, &set, Stop::NEVER).unwrap());
+}

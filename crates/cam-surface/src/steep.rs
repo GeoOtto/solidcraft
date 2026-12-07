@@ -39,6 +39,7 @@ use crate::band::{self, EdgeBand};
 use crate::parallel::{self, Parallel, Planned};
 use crate::path::{follow, widened};
 use crate::search::{self, Fit, MoveCheck};
+use crate::rest::Rest;
 use crate::stack::{Part, Stack};
 use crate::{Part3d, Stop, SurfaceError};
 
@@ -216,6 +217,26 @@ fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepSh
 /// Steep and shallow passes over `part` with `stack`, inside `region` (closed loops the tool's
 /// centre may be in, in the toolpath frame's XY: outer loops counter-clockwise, holes clockwise).
 pub fn steep_shallow(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, stop: Stop) -> Result<Planned, SurfaceError> {
+    plan(part, stack, region, s, None, stop)
+}
+
+/// Steep and shallow as rest finishing after `rest`'s earlier finishing operations (plan part
+/// B): the same passes, each cut only along the stretches that touch ground no earlier tool
+/// finished, grown by the stepover ([`crate::rest`]).
+pub fn steep_shallow_rest(
+    part: &Part3d,
+    stack: &Stack,
+    region: &[Vec<[f64; 2]>],
+    s: &SteepShallow,
+    rest: &Rest,
+    stop: Stop,
+) -> Result<Planned, SurfaceError> {
+    // An earlier operation cut short leaves everything (Rest::all_left); the engine names it
+    // with its finding (RestSkipped), which this crate's model does not carry yet.
+    plan(part, stack, region, s, Some(rest), stop)
+}
+
+fn plan(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, rest: Option<&Rest>, stop: Stop) -> Result<Planned, SurfaceError> {
     for (name, v) in [
         ("slope", s.slope),
         ("stepdown", s.stepdown),
@@ -260,9 +281,9 @@ pub fn steep_shallow(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
     let from = out.moves.len();
-    steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    steep_passes(part, stack, region, &sp, s, rest, link_z, &mut out, &mut at, stop)?;
     named(&mut out, from, "Steep contours");
-    shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    shallow_passes(part, stack, region, &sp, s, rest, link_z, &mut out, &mut at, stop)?;
     if let Some(end) = at
         && end[2] < link_z
     {
@@ -439,6 +460,7 @@ fn steep_passes(
     region: &[Vec<[f64; 2]>],
     sp: &Split,
     s: &SteepShallow,
+    rest: Option<&Rest>,
     link_z: f64,
     out: &mut Planned,
     at: &mut Option<[f64; 3]>,
@@ -628,6 +650,14 @@ fn steep_passes(
             })?;
             proved = trimmed.into_iter().filter(|p| p.len() >= 2).collect();
         }
+        // Rest finishing: only the stretches touching left ground.
+        if let Some(rest) = rest {
+            let cut = solidcraft_cam_par::try_map(proved.len(), |i| match proved.get(i) {
+                Some(piece) => rest_stretches(rest, part, stack, piece, s, Stop::quiet(flag)),
+                None => Ok(Vec::new()),
+            })?;
+            proved = cut.into_iter().flatten().collect();
+        }
         // Holder or shank held a piece off the wall: named once per piece (read before the
         // pieces are turned for the cut direction, while the part is on their right).
         let held = solidcraft_cam_par::try_map(proved.len(), |i| match proved.get(i) {
@@ -708,6 +738,7 @@ fn shallow_passes(
     region: &[Vec<[f64; 2]>],
     sp: &Split,
     s: &SteepShallow,
+    rest: Option<&Rest>,
     link_z: f64,
     out: &mut Planned,
     at: &mut Option<[f64; 3]>,
@@ -855,7 +886,8 @@ fn shallow_passes(
                     all.held.extend(f.held);
                 }
                 let held = parallel::held(part, &flutes, &all.held, &ps, stop)?;
-                Ok(Some((touching_pieces(part, stack, all, roll, cut_tan, trim_span, stop)?, held)))
+                let pieces = touching_pieces(part, stack, all, roll, cut_tan, trim_span, stop)?;
+                Ok(Some((rest_pieces(rest, part, stack, pieces, s, stop)?, held)))
             },
             &mut |started| stop.report(0.6 + 0.1 * started as f64 / total),
         )?;
@@ -881,7 +913,8 @@ fn shallow_passes(
             let Some(&(a, b)) = lines.get(i) else { return Ok(None) };
             let f = follow(part, stack, a, b, s.floor, s.tolerance, stop)?;
             let held = parallel::held(part, &flutes, &f.held, &ps, stop)?;
-            Ok(Some((touching_pieces(part, stack, f, roll, cut_tan, trim_span, stop)?, held)))
+            let pieces = touching_pieces(part, stack, f, roll, cut_tan, trim_span, stop)?;
+            Ok(Some((rest_pieces(rest, part, stack, pieces, s, stop)?, held)))
         },
         &mut |started| stop.report(0.7 + 0.2 * started as f64 / total),
     )?;
@@ -926,6 +959,12 @@ fn shallow_passes(
                 continue;
             }
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).hypot(m[1] - c[1]) > 2.0 * s.stepover) {
+                // Rest finishing leaves finished ground on purpose.
+                if let Some(rest) = rest
+                    && !rest.left_at(part, stack, c[0], c[1], s.tolerance, stop)?
+                {
+                    continue;
+                }
                 let d = search::drop(part, stack, c[0], c[1], s.tolerance, stop)?;
                 let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
@@ -1081,6 +1120,37 @@ fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
         }
     }
     marks
+}
+
+/// Rest finishing's sampling step along a pass and how far each left stretch grows along it.
+fn rest_step(s: &SteepShallow) -> (f64, f64) {
+    ((0.5 * s.stepover).max(s.tolerance), s.stepover)
+}
+
+/// `piece`'s stretches touching left ground ([`crate::rest::left_stretches`]).
+fn rest_stretches(rest: &Rest, part: &Part3d, stack: &Stack, piece: &[[f64; 3]], s: &SteepShallow, stop: Stop) -> Result<Vec<Vec<[f64; 3]>>, SurfaceError> {
+    let (step, grow) = rest_step(s);
+    crate::rest::left_stretches(rest, part, stack, piece, step, grow, s.tolerance, stop)
+}
+
+/// The followed pieces cut to their stretches touching left ground (all of them without rest).
+fn rest_pieces(
+    rest: Option<&Rest>,
+    part: &Part3d,
+    stack: &Stack,
+    pieces: Vec<crate::path::Followed>,
+    s: &SteepShallow,
+    stop: Stop,
+) -> Result<Vec<crate::path::Followed>, SurfaceError> {
+    let Some(rest) = rest else { return Ok(pieces) };
+    let mut out = Vec::new();
+    for f in pieces {
+        let mut unsettled = f.unsettled;
+        for points in rest_stretches(rest, part, stack, &f.points, s, stop)? {
+            out.push(crate::path::Followed { points, unsettled: std::mem::take(&mut unsettled), held: Vec::new() });
+        }
+    }
+    Ok(out)
 }
 
 /// A followed pass cut where the tool touches its own ground (George, 2026-12-06: a
