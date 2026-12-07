@@ -28,6 +28,7 @@ pub mod adaptive;
 pub mod bore;
 mod build;
 pub mod chamfer;
+mod clip;
 pub mod contour;
 pub mod drill;
 pub mod engagement;
@@ -219,7 +220,12 @@ pub fn generate_with<K: Regions>(
     // names them as not checked yet, so Post holds the program.
     let keeps_out = matches!(
         strategy,
-        Strategy::Face { .. } | Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. }
+        Strategy::Face { .. }
+            | Strategy::Contour2d { .. }
+            | Strategy::Pocket2d { .. }
+            | Strategy::Adaptive2d { .. }
+            | Strategy::Drill { .. }
+            | Strategy::ThreadMill { .. }
     );
     let moves = match strategy {
         Strategy::Face { passes } => {
@@ -242,17 +248,21 @@ pub fn generate_with<K: Regions>(
                 let q = tabs::point_in_op_frame(p, &setup.wcs, work_plane.as_ref());
                 Vec2::new(q[0], q[1])
             });
-            let (moves, found) = contour::contour_passes(
+            // Among fixtures: the heights raised over them, each pass cut where it would enter one.
+            let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
+            let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
+            let (moves, found) = contour::contour_passes_around(
                 kernel,
                 &geometry.regions,
                 cutter,
                 *side,
-                passes,
+                lifted.as_ref().unwrap_or(passes),
                 *stepovers,
                 *finish_passes,
                 *finish_stepover,
                 tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
                 entry,
+                keep.as_ref(),
                 &feeds,
                 stop,
             )?;

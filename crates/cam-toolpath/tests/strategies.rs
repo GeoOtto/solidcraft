@@ -2560,11 +2560,27 @@ fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
 
 #[test]
 fn a_strategy_that_does_not_keep_out_yet_names_every_fixture_as_unchecked() {
-    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let geo = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 20.0), b: v(40.0, 20.0) }]], ..Default::default() };
     let fx = Boxes(vec![("vise", [-20.0, -10.0, -50.0], [80.0, -2.0, -3.0])], vec![]);
+    let s = Strategy::Slot { edges: vec![], passes: passes(0.0, -5.0, 5.0, 1.0) };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    assert!(
+        tp.findings
+            .iter()
+            .any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "vise" && reason.contains("slot")))
+    );
+}
+
+/// A 40 mm square held in a vise whose jaws (top -3) stand 2 mm off its -Y and +Y sides.
+fn vise_jaws() -> Boxes {
+    Boxes(vec![("vise", [-20.0, -12.0, -50.0], [60.0, -2.0, -3.0]), ("vise", [-20.0, 42.0, -50.0], [60.0, 52.0, -3.0])], vec![])
+}
+
+fn contour_in_vise(p: Passes) -> Toolpath {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let s = Strategy::Contour2d {
         edges: vec![],
-        passes: passes(0.0, -5.0, 5.0, 1.0),
+        passes: p,
         side: Side::Outside,
         stepovers: 1,
         finish_passes: 0,
@@ -2572,12 +2588,97 @@ fn a_strategy_that_does_not_keep_out_yet_names_every_fixture_as_unchecked() {
         tabs: None,
         entry: None,
     };
-    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
-    assert!(
-        tp.findings
-            .iter()
-            .any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "vise" && reason.contains("2D contour")))
-    );
+    generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&vise_jaws()), Stop::NEVER).unwrap()
+}
+
+/// Every cut point at or below the jaws' reach is the tool radius plus the clearance off both.
+fn assert_clear_of_jaws(tp: &Toolpath) {
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let jaws = vise_jaws().0;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -2.0 + 1e-9).collect();
+    assert!(!cuts.is_empty());
+    for m in cuts {
+        for j in &jaws {
+            assert!(outside_box(m.to, j.1, j.2) >= keep - 0.01, "a cut at {:?}", m.to);
+        }
+    }
+}
+
+#[test]
+fn a_contour_in_a_vise_leaves_out_the_stretches_by_the_jaws_and_names_each() {
+    // The tool centre runs 5 mm off the square; the jaws' keep-out reaches 6 mm off them, to
+    // y = 4 and y = 36. By each jaw it leaves out the whole side, both corner arcs and 4 mm up
+    // each side: 50 + 2 x 7.854 + 2 x 4.
+    let tp = contour_in_vise(passes(0.0, -5.0, 5.0, 1.0));
+    assert_clear_of_jaws(&tp);
+    let blocked: Vec<(f64, f64)> = tp
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, length } if fixture == "vise" => Some((f.at[1], *length)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocked.len(), 2, "{:?}", tp.findings);
+    let expect = 50.0 + 5.0 * std::f64::consts::PI + 8.0;
+    for (_, len) in &blocked {
+        assert!((len - expect).abs() < 0.05, "left out {len}, expected {expect}");
+    }
+    assert!(blocked.iter().any(|b| b.0 < 20.0) && blocked.iter().any(|b| b.0 > 20.0));
+    // The sides between the jaws are cut at full depth.
+    assert!(tp.moves.iter().any(|m| m.to[2] <= -5.0 + 1e-9 && (m.to[0] + 5.0).abs() < 1e-6 && m.to[1] > 4.0 && m.to[1] < 36.0));
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
+}
+
+#[test]
+fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
+    // A lead of 2 mm right where the side leaves the keep-out would start inside it (its start is
+    // 2 back and 2 out): it slides a lead's width (4 mm) up the side, and that much more is left
+    // out by the jaw before it.
+    let mut p = passes(0.0, -5.0, 5.0, 1.0);
+    p.lead_radius = 2.0;
+    let tp = contour_in_vise(p);
+    assert_clear_of_jaws(&tp);
+    // A lead arc comes in at full depth on the left side, 2 mm outside the path.
+    let mut leads = 0;
+    for w in tp.moves.windows(2) {
+        if matches!(w[1].kind, MoveKind::Arc { .. }) && w[0].to[2] <= -5.0 + 1e-9 && (w[0].to[0] + 7.0).abs() < 1e-6 {
+            leads += 1;
+            assert!(w[0].to[1] >= 6.0 - 1e-6, "lead starts at {:?}", w[0].to);
+        }
+    }
+    assert!(leads >= 1);
+    let lens: Vec<f64> = tp
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { length, .. } => Some(*length),
+            _ => None,
+        })
+        .collect();
+    let plain = 50.0 + 5.0 * std::f64::consts::PI + 8.0;
+    assert_eq!(lens.len(), 2);
+    assert!(lens.iter().all(|l| *l >= plain - 0.05 && *l <= plain + 8.05), "{lens:?}");
+    assert!(lens.iter().any(|l| (l - plain - 4.0).abs() < 0.05), "{lens:?}");
+}
+
+#[test]
+fn a_contour_with_a_ramp_ramps_back_in_past_a_jaw_never_plunging_to_depth() {
+    // Steps of 1 mm: from -3 down the jaws are in the way; each stretch between them is entered
+    // down a 10 degree ramp from the depth above, never straight down to its own depth.
+    let mut p = passes(0.0, -5.0, 1.0, 1.0);
+    p.ramp_angle = Some(10f64.to_radians());
+    let tp = contour_in_vise(p);
+    assert_clear_of_jaws(&tp);
+    for w in tp.moves.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        let vertical = matches!(w[1].kind, MoveKind::Linear) && (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 && b[2] < a[2] - 1e-9;
+        if vertical {
+            assert!(b[2] > -5.0 + 1e-6, "straight down to the final depth at {b:?}");
+        }
+    }
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { .. }) && format!("{:?}", f.kind).contains("straight down")));
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })));
 }
 
 #[test]

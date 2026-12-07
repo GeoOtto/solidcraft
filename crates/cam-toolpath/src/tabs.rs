@@ -53,6 +53,21 @@ impl Profile {
         k.last().map(|l| l.2).unwrap_or(first.2)
     }
 
+    /// The stretch from `s0` to `s1` of the walk, as a walk of its own from 0.
+    pub fn window(&self, s0: f64, s1: f64) -> Profile {
+        let z0 = self.at(s0, false);
+        let mut knots = vec![(0.0, z0, z0)];
+        knots.extend(self.knots.iter().filter(|k| k.0 > s0 + KNOT_TOL && k.0 < s1 - KNOT_TOL).map(|&(t, zl, zr)| (t - s0, zl, zr)));
+        let z1 = self.at(s1, true);
+        knots.push(((s1 - s0).max(0.0), z1, z1));
+        Profile { knots }
+    }
+
+    /// The height where the walk starts.
+    pub fn start(&self) -> f64 {
+        self.at(0.0, false)
+    }
+
     /// The higher of `self` and `other` at every `t` in `0..=len`.
     pub fn max(&self, other: &Profile, len: f64) -> Profile {
         let mut ts: Vec<f64> = self.knots.iter().chain(&other.knots).map(|k| k.0).filter(|&t| t > KNOT_TOL && t < len - KNOT_TOL).collect();
