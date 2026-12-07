@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use solidcraft_engine::cmd::manufacture_fixture_solids::{ShownFixtures, shown_fixtures};
+use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_fixtures};
 use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup};
 use solidcraft_theme::Tokens;
 

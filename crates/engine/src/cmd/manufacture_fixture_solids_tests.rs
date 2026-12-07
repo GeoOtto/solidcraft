@@ -10,6 +10,7 @@ use solidcraft_doc::manufacture::model::{
 use solidcraft_math::Vec3;
 
 use super::*;
+use crate::cmd::manufacture_fixture_view::shown_fixtures;
 use crate::Session;
 
 fn run(s: &mut Session, id: &str, params: Value) -> Value {

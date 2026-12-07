@@ -167,7 +167,7 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
 /// [`fixture_solids`]; with `by_stamp`, a model whose file still has the size and time it had when
 /// it last read with the right hash is taken from the kept models without reading it again (for
 /// drawing only: checks always read and hash the file).
-fn solids_of(
+pub(crate) fn solids_of(
     setup: &Setup,
     folder: Option<&Path>,
     stock_box: Option<StockBox>,
@@ -256,66 +256,6 @@ fn solids_of(
     Ok(out)
 }
 
-/// The most triangles [`shown_fixtures`] gives, so a detailed vise model can't stall the view.
-pub const MAX_SHOWN_TRIANGLES: usize = 1_500_000;
-
-/// A setup's workholding to draw, in design coordinates, each piece with its fixture's id: the
-/// fixtures' bodies as display meshes (their triangles shaded, their own edges drawn) and the
-/// parallels as boxes. Display only: nothing decides geometry from it.
-#[derive(Clone, Debug, Default)]
-pub struct ShownFixtures {
-    pub meshes: Vec<(String, solidcraft_geom::Mesh)>,
-    /// The parallels' boxes in the WCS, by their low and high corners: placed with `to_design`.
-    pub boxes: Vec<(String, [f64; 3], [f64; 3])>,
-    /// The WCS-to-design matrix (by columns) the boxes are placed with.
-    pub to_design: [[f64; 4]; 4],
-    /// Fixtures with nothing to draw (no library folder, a missing or changed model), and why.
-    pub unchecked: Vec<Unchecked>,
-    /// Only part of the workholding is in `meshes`: the models had more than
-    /// [`MAX_SHOWN_TRIANGLES`] triangles, a body would not mesh, or the work was cancelled. The
-    /// view says so, so a part drawing never reads as all.
-    pub cut_short: bool,
-}
-
-/// The matrix (by columns) taking WCS coordinates back into the design's.
-pub fn wcs_to_design(w: &Wcs) -> [[f64; 4]; 4] {
-    let (x, z) = (w.x_axis, w.z_axis);
-    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
-    [[x[0], x[1], x[2], 0.0], [y[0], y[1], y[2], 0.0], [z[0], z[1], z[2], 0.0], [w.origin[0], w.origin[1], w.origin[2], 1.0]]
-}
-
-/// The setup's workholding placed and read as in [`fixture_solids`], meshed for display and taken
-/// back from the WCS into design coordinates. Slow the first time a model is read
-/// (a STEP import): call it off the window thread.
-///
-/// # Errors
-/// The placement's refusal, in words.
-pub fn shown_fixtures(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, cancel: &dyn Fn() -> bool) -> Result<ShownFixtures, String> {
-    let solids = solids_of(setup, folder, stock_box, cancel, true)?;
-    let to_design = wcs_to_design(&setup.wcs);
-    let mut out = ShownFixtures { meshes: Vec::new(), boxes: Vec::new(), to_design, unchecked: solids.unchecked.clone(), cut_short: false };
-    let mut triangles = 0;
-    for s in &solids.solids {
-        if cancel() {
-            out.cut_short = true;
-            break;
-        }
-        // Fine enough to read as the vise, coarse enough for a big casting: a thousandth of it.
-        let chord = (s.solid.size() * 1e-3).max(0.05);
-        let Some(mesh) = s.solid.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).ok().and_then(|m| solidcraft_kernel::body::placed_mesh(&m, &to_design)) else {
-            out.cut_short = true;
-            continue;
-        };
-        triangles += mesh.triangles.len();
-        if triangles > MAX_SHOWN_TRIANGLES {
-            out.cut_short = true;
-            break;
-        }
-        out.meshes.push((s.fixture.clone(), mesh));
-    }
-    out.boxes = solids.parallels.iter().map(|p| (p.fixture.clone(), p.min, p.max)).collect();
-    Ok(out)
-}
 
 /// The workholding as `cam-sim` obstacles: one per fixture (the union of its bodies), then one
 /// per parallel, each with the fixture's id.
