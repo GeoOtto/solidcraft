@@ -3008,8 +3008,7 @@ fn a_thread_mill_orbit_is_checked_against_a_clamp_not_only_the_hole_axis() {
         spring_pass: false,
         direction: Default::default(),
     };
-    let threads =
-        Geometry { threads: vec![ThreadHole { at: v(30.0, 30.0), top: 0.0, depth: 10.0, diameter: 20.0, diameter: None }], ..Default::default() };
+    let threads = Geometry { threads: vec![ThreadHole { at: v(30.0, 30.0), top: 0.0, depth: 10.0, diameter: 20.0 }], ..Default::default() };
     let open = generate_with(&K, &setup(), &op(s.clone()), &mill, &threads, None, None, Stop::NEVER).unwrap();
     assert!(open.moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. })), "threaded without the clamp");
     let tp = generate_with(&K, &setup(), &op(s), &mill, &threads, None, Some(&fx), Stop::NEVER).unwrap();
