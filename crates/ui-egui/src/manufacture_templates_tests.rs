@@ -90,7 +90,8 @@ fn a_new_setup_on_a_machine_starts_from_its_first_template() {
 fn save_as_template_writes_the_setups_choices() {
     let root = folder("save");
     let mut h = harness(&root);
-    let setup = h.app.run("cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 0}})).unwrap()["setup"].as_str().unwrap().to_string();
+    let setup =
+        h.app.run("cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 0}})).unwrap()["setup"].as_str().unwrap().to_string();
     h.app.start("cam.program");
     h.frames(1);
     let program = h.app.session.execute("cam.program", &json!({})).unwrap()["program"].clone();
