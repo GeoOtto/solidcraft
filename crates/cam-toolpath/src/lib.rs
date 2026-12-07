@@ -520,20 +520,30 @@ fn face_around<K: Regions>(
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let lifted = fixtures::KeepOut::lift(fx, passes);
     let ([x0, y0], [x1, y1]) = area;
-    let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
-    let centres = vec![Region2 {
-        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
-        holes: vec![],
-    }];
+    let rect = |[x0, y0]: [f64; 2], [x1, y1]: [f64; 2]| {
+        let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
+        vec![Region2 {
+            outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+            holes: vec![],
+        }]
+    };
+    let centres = rect([x0, y0], [x1, y1]);
     let mut keep = fixtures::KeepOut::new(fx, tool, passes).with_stock(passes.radial_stock_to_leave);
-    if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL || !keep.reaches(kernel, &centres, &depth_levels(&lifted)?)? {
+    if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL {
+        return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
+    }
+    // Every tool centre of the rows, entries and run-outs past the stock included (Verify Vera,
+    // #209); one row is a line, so the rectangle is opened a hair to make it a region.
+    let ([sx0, sy0], [sx1, sy1]) = face::swept(area, cutter, passes.stepover)?;
+    let sweep = rect([sx0, sy0 - geom2::TOL], [sx1, sy1 + geom2::TOL]);
+    if !keep.reaches(kernel, &sweep, &depth_levels(&lifted)?)? {
         return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
     }
     let floor = offset::offset_regions(kernel, &centres, cutter.radius + passes.radial_stock_to_leave)?;
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
     findings.push(Finding {
         at: [x0, y0, passes.top],
-        kind: FindingKind::note("Faced in rings round the fixtures instead of rows: a fixture reaches the area", &[]),
+        kind: FindingKind::note("Faced in rings round the fixtures instead of rows: a fixture stands where the rows would run", &[]),
     });
     // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
     // mill that can't do that needs a pocketing tool here (Bench Ben, #209).

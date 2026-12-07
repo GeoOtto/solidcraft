@@ -2213,6 +2213,47 @@ fn facing_round_a_clamp_on_the_stock_cuts_rings_clear_of_it() {
 }
 
 #[test]
+fn facing_rows_past_the_stock_end_keep_clear_of_a_clamp_there() {
+    // The stock is 100 x 50; a clamp stands just past its +X end (x 106.5..115), more than the
+    // tool radius plus the clearance off the stock but where the rows run out (to x 107). The
+    // face must see it and keep every cut the tool radius plus the clearance off it (Vera, #209).
+    let geo = Geometry::default();
+    let clamp = ("end clamp", [106.5, 20.0, -20.0], [115.0, 30.0, 10.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0) };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 1.0 - 1e-9).collect();
+    assert!(!cuts.is_empty());
+    for m in &cuts {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01, "a cut at {:?}", m.to);
+    }
+    assert!(notes(&tp).iter().any(|n| n.starts_with("Faced in rings")), "{:?}", tp.findings);
+}
+
+#[test]
+fn a_floor_just_above_a_parallel_is_kept_off_it() {
+    // A 60 x 40 pocket 10 deep over a parallel (y 5..15) whose top is 0.5 mm under the floor:
+    // within the clearance, so the floor over it is not cut and the parallel is named. With its
+    // top 1.5 mm under the floor it is clear and nothing is named (Vera, #209).
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let run = |top: f64| {
+        let parallel = ("parallel", [-10.0, 5.0, -30.0], [70.0, 15.0, top]);
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -10.0, 5.0, 4.0), rest: false };
+        (parallel, generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&Boxes(vec![parallel], vec![])), Stop::NEVER).unwrap())
+    };
+    let (parallel, near) = run(-10.5);
+    let named = |tp: &Toolpath| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "parallel"));
+    assert!(named(&near), "{:?}", near.findings);
+    for m in near.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (m.to[2] + 10.0).abs() < 1e-9) {
+        assert!(outside_box(m.to, parallel.1, parallel.2) >= keep - 0.01, "a cut at {:?}", m.to);
+    }
+    let (_, clear) = run(-11.5);
+    assert!(!named(&clear), "{:?}", clear.findings);
+}
+
+#[test]
 fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
