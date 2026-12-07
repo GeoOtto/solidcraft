@@ -212,3 +212,93 @@ fn an_edge_click_stands_for_its_whole_level_loop() {
     let plane: Plane = ([60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
     assert_eq!(edge_loop(&st, &s, &setup, Some(&plane), "Part", upright).len(), 4);
 }
+
+/// `body`'s faces that read as a modelled chamfer in `setup`'s WCS, with their size.
+fn chamfers(s: &Session, setup: &str) -> Vec<(usize, ChamferFace)> {
+    let st = s.world_state().unwrap();
+    let n = solidcraft_doc::naming::face_names(st.body("Part").unwrap()).len();
+    (0..n).filter_map(|i| chamfer_face(&st, s, setup, None, "Part", i).map(|c| (i, c))).collect()
+}
+
+/// A 60 x 40 x 20 plate with an 8 mm hole right through at (20, 20), both its mouths chamfered
+/// 1 mm, and the bottom front edge chamfered 1 mm (Vera, #237): only the top countersink faces a
+/// tool coming down Z, so only it is a chamfer, 1 wide, 1 high, 45 degrees from the axis.
+#[test]
+fn only_chamfers_facing_the_tool_count_and_a_countersink_has_its_size() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 4, "height": 20, "base": [20, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.chamfer", json!({"edges": [[24, 20, 20], [24, 20, 0], [30, 0, 0]], "distance": 1, "body": "Part"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let cone = |up: bool| {
+        (0..solidcraft_doc::naming::face_names(b).len())
+            .find(|i| {
+                matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Cone { .. }))
+                    && b.body
+                        .edge_faces_and_points()
+                        .iter()
+                        .any(|(fs, pts)| fs.contains(&(*i as u32)) && pts.iter().all(|p| if up { p.z > 19.0 - 1e-6 } else { p.z < 1.0 + 1e-6 }))
+            })
+            .expect("cone")
+    };
+    let (top, bottom) = (cone(true), cone(false));
+    let down_plane = face_index(&s, |f| matches!(f, FaceSurface::Plane { normal, .. } if normal.z < -0.5 && normal.z > -0.9));
+    assert_eq!(chamfer_face(&st, &s, &setup, None, "Part", bottom), None, "the hole's bottom mouth faces down");
+    assert_eq!(chamfer_face(&st, &s, &setup, None, "Part", down_plane), None, "the bottom edge's chamfer faces down");
+    let c = chamfer_face(&st, &s, &setup, None, "Part", top).expect("the countersink");
+    assert!((c.width - 1.0).abs() < 1e-6 && (c.height - 1.0).abs() < 1e-6, "{c:?}");
+    assert!((c.angle - std::f64::consts::FRAC_PI_4).abs() < 1e-6, "{c:?}");
+    assert_eq!(chamfers(&s, &setup).iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![top], "nothing else");
+    let (edges, _) = chamfer_edges(&st, &s, &setup, None, "Part", top).expect("its wall edge");
+    let all = b.body.edge_faces_and_points();
+    assert!(!edges.is_empty() && edges.iter().all(|e| all[*e].1.iter().all(|p| (p.z - 19.0).abs() < 1e-6)), "the hole's edge at the chamfer's foot");
+}
+
+/// A 40 x 30 x 10 boss with its four upright corners rounded 5 mm and its whole top edge
+/// chamfered 1 mm (Vera, #237): four flat chamfer faces and four cone corners are one chamfer, and
+/// a click on any of them picks the same closed ring of eight wall-side edges at z 9.
+#[test]
+fn a_boss_chamfer_of_flats_and_cone_corners_is_one_closed_ring() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 5], [40, 0, 5], [40, 30, 5], [0, 30, 5]], "radius": 5}));
+    let k = 5.0 - 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let tops = [
+        [20.0, 0.0, 10.0],
+        [40.0, 15.0, 10.0],
+        [20.0, 30.0, 10.0],
+        [0.0, 15.0, 10.0],
+        [k, k, 10.0],
+        [40.0 - k, k, 10.0],
+        [40.0 - k, 30.0 - k, 10.0],
+        [k, 30.0 - k, 10.0],
+    ];
+    run(&mut s, "solid.chamfer", json!({"edges": tops, "distance": 1, "body": "Part"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let found = chamfers(&s, &setup);
+    let cones = found.iter().filter(|(i, _)| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Cone { .. }))).count();
+    assert_eq!((found.len(), cones), (8, 4), "four flats and four cone corners: {found:?}");
+    let all = b.body.edge_faces_and_points();
+    let mut rings = found.iter().map(|(i, _)| chamfer_edges(&st, &s, &setup, None, "Part", *i).expect("a ring").0);
+    let ring = rings.next().unwrap();
+    assert!(rings.all(|r| r == ring), "every face of the chamfer gives the same ring");
+    assert_eq!(ring.len(), 8, "four straight edges and four arcs");
+    assert!(ring.iter().all(|e| all[*e].1.iter().all(|p| (p.z - 9.0).abs() < 1e-6)), "all at the chamfer's foot");
+    // Closed: every end point of the ring is shared by exactly two of its edges.
+    let ends: Vec<Vec3> = ring.iter().flat_map(|e| [all[*e].1[0], *all[*e].1.last().unwrap()]).collect();
+    for p in &ends {
+        assert_eq!(
+            ends.iter().filter(|q| ((q.x - p.x).powi(2) + (q.y - p.y).powi(2) + (q.z - p.z).powi(2)).sqrt() < 1e-6).count(),
+            2,
+            "an open end at {p:?}"
+        );
+    }
+}

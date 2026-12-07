@@ -40,6 +40,10 @@ const LEVEL: f64 = 1e-9;
 const LEVEL_MM: f64 = 1e-6;
 /// Shorter than this (mm, or as a unit vector's length) is no direction.
 const TINY: f64 = 1e-6;
+/// Chamfer faces whose angles differ by no more than this (radians) are one chamfer.
+const SAME_ANGLE: f64 = 1e-6;
+/// More faces than this in one chamfer chain: the pick is refused rather than cut short.
+const MAX_CHAMFER_FACES: usize = 10_000;
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -192,7 +196,12 @@ fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(
             }
             c.clamp(-1.0, 1.0).asin()
         }
-        FaceSurface::Cone { axis, half_angle, .. } if dot(arr(axis.vec()), f.z).abs() > 1.0 - LEVEL => half_angle,
+        FaceSurface::Cone { axis, half_angle, .. } if dot(arr(axis.vec()), f.z).abs() > 1.0 - LEVEL => {
+            if !faces_tool(b, f, face) {
+                return None;
+            }
+            half_angle
+        }
         _ => return None,
     };
     if !(angle.is_finite() && angle > LEVEL && angle < std::f64::consts::FRAC_PI_2 - LEVEL) {
@@ -218,6 +227,31 @@ fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(
     Some((ChamferFace { width: height * angle.tan(), height, angle }, low))
 }
 
+/// Whether every point of face `face` has an outward normal with a part along the tool axis
+/// (frame `f`'s Z), so a tool coming down that axis can reach it: a countersink or a boss's top
+/// chamfer, never the underside of a lip (Vera, #237). Proved over the whole face when the kernel
+/// can; else read at a point on the face's boundary.
+fn faces_tool(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> bool {
+    let z = Vec3::new(f.z[0], f.z[1], f.z[2]);
+    if let Ok(Some([_, hi])) = b.body.face_normal_angle_interval(face, z) {
+        return hi < std::f64::consts::FRAC_PI_2 - LEVEL;
+    }
+    let all = b.body.edge_faces_and_points();
+    let Some(p) = b
+        .body
+        .topology()
+        .face_edge_loops(face)
+        .unwrap_or_default()
+        .iter()
+        .flatten()
+        .filter_map(|(e, _)| all.get(*e as usize))
+        .find_map(|(_, pts)| pts.get(pts.len() / 2).copied())
+    else {
+        return false;
+    };
+    matches!(b.body.face_normal_at(face, p), Ok(Some(n)) if dot(arr(n), f.z) > LEVEL)
+}
+
 /// The wall-side edges of the modelled chamfer face `face` is part of (George, 2026-12-07): the
 /// level edges along its lower side, across every neighbouring face of the same chamfer (the
 /// same slope and height), which a 2D chamfer follows as the sharp edge the chamfer replaced.
@@ -228,7 +262,7 @@ pub fn chamfer_edges(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
     let (first, low) = chamfer_at(b, &f, face)?;
     let same = |g: usize| {
         chamfer_at(b, &f, g).is_some_and(|(c, l)| {
-            (c.angle - first.angle).abs() <= LEVEL_MM && (l - low).abs() <= LEVEL_MM && (c.height - first.height).abs() <= LEVEL_MM
+            (c.angle - first.angle).abs() <= SAME_ANGLE && (l - low).abs() <= LEVEL_MM && (c.height - first.height).abs() <= LEVEL_MM
         })
     };
     let all = b.body.edge_faces_and_points();
@@ -250,8 +284,8 @@ pub fn chamfer_edges(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
                 }
             }
         }
-        if seen.len() > 10_000 {
-            break;
+        if seen.len() > MAX_CHAMFER_FACES {
+            return None;
         }
     }
     edges.sort_unstable();
