@@ -375,7 +375,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
-    egui::ScrollArea::vertical().id_salt("cam_form").show(ui, |ui| {
+    with_pinned_buttons(ui, "cam_form", |ui| {
         if let Some(e) = &w.error {
             ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
         }
@@ -710,6 +710,26 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
 
 /// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
 /// an unusable value stays in the form with its reason.
+/// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
+fn footer_id() -> egui::Id {
+    egui::Id::new("cam_form_footer")
+}
+
+/// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
+/// puts Save and Cancel, so they never move (George, 2026-12-07: "locked to the bottom of the
+/// window").
+pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let full = ui.available_rect_before_wrap();
+    let height = ui_kit::row_height() * 1.6;
+    let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - height), full.max);
+    ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
+    egui::ScrollArea::vertical().id_salt(salt).max_height((full.height() - height).max(0.0)).auto_shrink([false, false]).show(ui, add);
+    ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
+    let t = solidcraft_theme::Tokens::get();
+    ui.painter().hline(footer.x_range(), footer.top(), egui::Stroke::new(1.0, t.border));
+    ui.allocate_rect(footer, egui::Sense::hover());
+}
+
 pub(crate) fn form_buttons(
     ui: &mut egui::Ui,
     params: impl FnOnce() -> Result<(&'static str, Value), String>,
@@ -717,6 +737,18 @@ pub(crate) fn form_buttons(
     error: &mut Option<String>,
 ) -> bool {
     let mut open = true;
+    // Inside [`with_pinned_buttons`] the buttons sit in its bottom strip, not after the fields.
+    let pinned = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id()));
+    let mut child;
+    let ui = match pinned {
+        Some(rect) => {
+            let inner = rect.shrink2(egui::vec2(0.0, ui_kit::row_height() * 0.3));
+            child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            child.set_clip_rect(rect);
+            &mut child
+        }
+        None => ui,
+    };
     ui.horizontal(|ui| {
         if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "check", true, false).clicked() {
             match params() {
