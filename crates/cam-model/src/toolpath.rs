@@ -128,7 +128,9 @@ impl FindingKind {
     #[must_use]
     pub fn holds_post(&self) -> bool {
         match self {
-            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::Other => true,
+            // A probe cycle left out leaves the work offset unchecked there: held, like a fixture
+            // not checked (Verify Vera to confirm on the probing contract).
+            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::ProbeCycleLeftOut { .. } | Self::Other => true,
             Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
