@@ -1407,7 +1407,12 @@ fn registry() -> PanelResult<PanelRegistry> {
             // Its grid is a bottom strip of rows; a side column is too narrow for it.
             allowed_zones.retain(|zone| !zone.side());
         }
-        allowed_zones.insert(Zone::Window);
+        // The Manufacture tree and form live with the design's MANUFACTURE tab: a pop-out window
+        // lost them (George, 2026-12-07), so they dock only, like the tab's own column.
+        let manufacture = matches!(product, Product::Manufacture | Product::ManufactureForm);
+        if !manufacture {
+            allowed_zones.insert(Zone::Window);
+        }
         registry.register(PanelSpec {
             kind: PanelKind::new(product.kind())?,
             title_key: product.title_key().into(),
@@ -1449,7 +1454,7 @@ fn registry() -> PanelResult<PanelRegistry> {
             surface: PanelSurface::Translucent,
             // The 2D Timeline needs the full width and its own height; a tab beside the Browser cramps it.
             features: PanelFeatures {
-                popout: !library,
+                popout: !library && !manufacture,
                 hot_closable: assistant || bom || library || matches!(product, Product::DrawingInspector | Product::ManufactureForm),
                 closable: !sketch,
                 tabbable: !two_d,
