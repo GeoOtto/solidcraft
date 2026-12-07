@@ -24,14 +24,15 @@
 //! The tip goes `w / tan a + tip_offset` below the top face. The model carries no wall heights
 //! yet, so an edge whose wall is shorter than that (a shallow step, thin sheet) has its floor cut
 //! by the tip; check the depth against the part until it does. Each loop is entered with a plunge
-//! beside its edge (a lead-in arc is a later addition).
+//! beside its edge, or on the operation's arc on and arc off when it has them.
 
 use cad_values::Region2;
-use solidcraft_cam_model::{Finding, FindingKind, Move, Tool};
+use solidcraft_cam_model::{Finding, FindingKind, Leads, Move, Tool};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
+use crate::contour::{CentreLoops, start_and_lead};
 use crate::geom2::{check_regions, restart_loop, split_full_circles};
 use crate::offset::offset_regions_until;
 use crate::{Feeds, Stop, ToolpathError};
@@ -104,14 +105,18 @@ pub fn chamfer_with_openings<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, feeds, stop)
+    chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, None, feeds, stop)
 }
 
 /// [`chamfer_with_openings`] among fixtures (cam-plan "Plan - Fixture keep-out", path
 /// following): with `keep` (whose bands reach up to `heights.retract`, raised over the fixtures
 /// by the caller), each loop is cut where it leaves `K` at the chamfer's depth, entered straight
-/// down as every chamfer loop is, and each stretch left out is named by one
-/// [`FindingKind::FixtureBlocked`] with its length.
+/// down, and each stretch left out is named by one [`FindingKind::FixtureBlocked`] with its
+/// length.
+///
+/// With `leads` (George, 2026-12-07: arc on and arc off), each loop starts where a lead fits off
+/// the part (a corner first, as a contour does) and is entered and left on it; a loop with no
+/// room for one, or whose lead would reach a fixture, goes straight down beside its edge.
 #[allow(clippy::too_many_arguments)]
 pub fn chamfer_around<K: Regions>(
     kernel: &K,
@@ -122,10 +127,22 @@ pub fn chamfer_around<K: Regions>(
     tip_offset: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
+    leads: Option<Leads>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_regions(regions)?;
+    if let Some(l) = &leads
+        && !(l.radius.is_finite() && l.radius >= 0.0 && l.straight.is_finite() && l.straight >= 0.0)
+    {
+        return Err(ToolpathError::Parameter { name: "lead arc radius or straight run", value: l.radius });
+    }
+    if let Some(l) = &leads
+        && !(l.sweep.is_finite() && l.sweep > 0.0 && l.sweep <= std::f64::consts::PI)
+    {
+        return Err(ToolpathError::Parameter { name: "lead arc sweep", value: l.sweep });
+    }
+    let leads = leads.filter(crate::contour::wants_lead);
     check_regions(openings)?;
     if regions.is_empty() && openings.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -200,10 +217,44 @@ pub fn chamfer_around<K: Regions>(
     // Climb: round the grown regions the part is on the tool's right, so every loop runs reversed
     // (the outer one clockwise, each hole counter-clockwise); inside an opening the part is
     // outside the loop, so it runs as it is.
-    let loops = centre.iter().flat_map(|r| r.loops().map(|lp| lp.reversed())).chain(inside.iter().flat_map(|r| r.loops().cloned()));
-    for lp in loops {
+    // With leads, each family's loops know the side the tool centre must stay on for its lead:
+    // off the grown regions, inside the shrunk openings.
+    let families = [
+        CentreLoops {
+            loops: centre.iter().flat_map(|r| r.loops().map(|lp| lp.reversed())).collect(),
+            keep: Some((centre.clone(), RegionPlace::Outside)),
+            entry: None,
+        },
+        CentreLoops {
+            loops: inside.iter().flat_map(|r| r.loops().cloned()).collect(),
+            keep: Some((inside.clone(), RegionPlace::Inside)),
+            entry: None,
+        },
+    ];
+    let tool_radius = tool.diameter / 2.0;
+    for (family, lp) in families.iter().flat_map(|f| f.loops.iter().map(move |lp| (f, lp))) {
         stop.check()?;
-        let segs = split_full_circles(restart_loop(&lp, 0, 0.0));
+        let (segs, lead) = match leads {
+            Some(l) => start_and_lead(kernel, lp, family, l, tool_radius)?,
+            None => (split_full_circles(restart_loop(lp, 0, 0.0)), None),
+        };
+        let lead = match lead {
+            Some(pair) if fence.is_empty() => Some(pair),
+            Some(pair)
+                if crate::clip::runs(kernel, &segs, true, &fence)?.iter().all(|r| r.dropped.is_none())
+                    && crate::clip::clear_of(kernel, &pair.all(), &fence)? =>
+            {
+                Some(pair)
+            }
+            _ => None,
+        };
+        if let Some(pair) = lead {
+            path.retract_and_enter(pair.start(), z, retract, clearance);
+            path.segs_at(&pair.ins, z);
+            path.segs_at(&segs, z);
+            path.segs_at(&pair.outs, z);
+            continue;
+        }
         if !fence.is_empty() {
             crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked)?;
             continue;

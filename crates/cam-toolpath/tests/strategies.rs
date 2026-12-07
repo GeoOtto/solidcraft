@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Leads, Move, MoveKind, Operation, OperationKind, Passes,
+    Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -13,6 +13,7 @@ use solidcraft_cam_toolpath::{
     depth_levels, drill, engagement, face, generate, generate_until, generate_with, link, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
+use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -58,6 +59,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -247,6 +249,69 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
 }
 
 #[test]
+fn arc_on_and_off_take_their_radius_turn_and_straight_run_from_the_leads() {
+    // George (2026-12-07): arc on and arc off on every contour. The 100 x 50 block with the
+    // 10 mm tool: the loop is 300 + 10 pi long; each lead adds its arc and its straight run.
+    let r = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
+    let run = |leads: Option<Leads>, lead_radius: f64| {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.lead_radius = lead_radius;
+        p.leads = leads;
+        contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap()
+    };
+    let lap = 300.0 + TAU * 5.0;
+    let quarter = Leads { radius: 3.0, sweep: PI / 2.0, straight: 0.0, lead_out: true };
+    // Unset leads keep exactly what the lead radius did.
+    assert_eq!(run(Some(quarter), 0.0), run(None, 3.0));
+    // Arc, straight, arc off: two quarter arcs of radius 3 and two 1 mm straights.
+    let full = run(Some(Leads { straight: 1.0, ..quarter }), 0.0);
+    let len = cut_length_at(&full, -5.0);
+    assert!((len - (lap + PI * 3.0 + 2.0)).abs() < 1e-6, "{len}");
+    // The lead arcs turn the same way in and out (never reversed); the corners turn the other.
+    let lead_arcs = full.iter().filter(|m| matches!(m.kind, MoveKind::Arc { ccw: true, .. }) && (m.to[2] + 5.0).abs() < 1e-9).count();
+    assert_eq!(lead_arcs, 2);
+    // The tool comes down at the straight's start, a straight's length off the arc's start.
+    let down = full.iter().position(|m| (m.to[2] + 5.0).abs() < 1e-9).unwrap();
+    let (a, b) = (full[down].to, full[down + 1].to);
+    assert!(matches!(full[down + 1].kind, MoveKind::Linear));
+    assert!(((a[0] - b[0]).hypot(a[1] - b[1]) - 1.0).abs() < 1e-6, "{a:?} {b:?}");
+    // An eighth turn: shorter arcs.
+    let eighth = run(Some(Leads { sweep: PI / 4.0, straight: 1.0, ..quarter }), 0.0);
+    let len = cut_length_at(&eighth, -5.0);
+    assert!((len - (lap + 2.0 * 3.0 * PI / 4.0 + 2.0)).abs() < 1e-6, "{len}");
+    // No arc off: only the way in.
+    let in_only = run(Some(Leads { straight: 1.0, lead_out: false, ..quarter }), 0.0);
+    let len = cut_length_at(&in_only, -5.0);
+    assert!((len - (lap + 1.5 * PI + 1.0)).abs() < 1e-6, "{len}");
+    // Radius 0 keeps the straight runs, square to the wall, and no lead arc.
+    let straight = run(Some(Leads { radius: 0.0, straight: 2.0, ..quarter }), 0.0);
+    let len = cut_length_at(&straight, -5.0);
+    assert!((len - (lap + 4.0)).abs() < 1e-6, "{len}");
+    assert!(!straight.iter().any(|m| matches!(m.kind, MoveKind::Arc { ccw: true, .. })));
+    // A turn past half a circle or a negative run is refused by name, never guessed.
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.leads = Some(Leads { sweep: 4.0, ..quarter });
+    assert!(matches!(
+        contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER),
+        Err(ToolpathError::Parameter { name: "lead arc sweep", .. })
+    ));
+}
+
+#[test]
+fn a_lead_with_no_room_for_its_straight_drops_the_straight_before_the_arc() {
+    // A 30 x 20 pocket wall with the 10 mm tool: the tool centre runs on a 20 x 10 rectangle,
+    // 10 mm across, so a lead of radius 2 fits on the free side but a 9.8 mm straight run
+    // (square to the wall at a quarter turn) can't with the arc or any halved one (2, 1, 0.5,
+    // 0.25 mm): the straight goes, the full arc stays.
+    let r = [region(rect(0.0, 0.0, 30.0, 20.0), vec![])];
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 9.8, lead_out: true });
+    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
+    let len = cut_length_at(&moves, -5.0);
+    assert!((len - (60.0 + PI * 2.0)).abs() < 1e-6, "{len}");
+}
+
+#[test]
 fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
     // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts by a corner of
     // the tool centre's rectangle (5..55 x 5..35); with no lead it plunges in the middle of a long
@@ -314,6 +379,107 @@ fn a_round_pocket_clears_in_rings_one_stepover_apart() {
     // One plunge, no retract inside the pocket.
     let rapids_low = moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] < 0.0).count();
     assert_eq!(rapids_low, 0);
+}
+
+#[test]
+fn a_pocket_wall_ring_arcs_off_the_wall_and_on_only_where_it_cuts_no_harder() {
+    // The round pocket above with arc on and arc off asked (George, 2026-12-07). Coming onto the
+    // wall ring's full 4 mm band on an arc would turn the tool's front into the wall while it is
+    // still going in, a heavier bite than the ring's own (Vera's condition): so no arc on, and
+    // the tool comes to the ring as before; the arc off (a quarter turn of radius 2) leaves into
+    // what the ring just cut.
+    let r = [region(circle(v(0.0, 0.0), 20.0), vec![])];
+    let mut p = passes(0.0, -6.0, 6.0, 4.0);
+    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 0.0, lead_out: true });
+    let moves = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
+    let rings = TAU * (15.0 + 11.0 + 7.0 + 3.0);
+    let len = cut_length_at(&moves, -6.0);
+    assert!((len - (rings + 3.0 * 4.0 + PI)).abs() < 1e-6, "{len}");
+    // The arc off ends inside the wall ring, a lead's radius in from it at most.
+    let last = moves.iter().rev().find(|m| (m.to[2] + 6.0).abs() < 1e-9).unwrap().to;
+    let d = last[0].hypot(last[1]);
+    assert!((15.0 - 2.0 * 2.0 - 1e-6..15.0 - 1e-6).contains(&d), "{last:?}");
+    // The tool centre never leaves the wall ring's tool-centre region, so the tool takes nothing
+    // the pocket doesn't (the removed area is the same floor).
+    assert_centres_inside(&moves, &r, 5.0, -6.0);
+    // No leads asked: the pocket as before.
+    p.leads = None;
+    let plain = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
+    assert!((cut_length_at(&plain, -6.0) - (rings + 12.0)).abs() < 1e-6);
+}
+
+/// Every cutting point at `z` lies in `regions` shrunk by the tool radius `r`: the tool's
+/// sweep stays inside the floor.
+fn assert_centres_inside(moves: &[Move], regions: &[Region2], r: f64, z: f64) {
+    let allowed = offset_regions(&K, regions, -(r - 1e-6)).unwrap();
+    for q in cut_points_at(moves, z, 0.25) {
+        assert!(allowed.iter().any(|a| K.region_place(a, q).unwrap() != RegionPlace::Outside), "{q:?} outside the tool-centre region");
+    }
+}
+
+/// The highest engagement measured every eighth of `radius` along `segs` against `material`.
+fn peak_along(material: &[Region2], segs: &[Seg2], radius: f64) -> f64 {
+    let mut worst: f64 = 0.0;
+    for s in segs {
+        let n = ((s.length() / (radius / 8.0)).ceil() as usize).max(2);
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            worst = worst.max(engagement::engagement(&K, material, s.point_at(t), radius, Some(s.derivative(t))).unwrap());
+        }
+    }
+    worst
+}
+
+#[test]
+fn a_square_pocket_wall_ring_arcs_on_no_harder_than_its_own_corners() {
+    // Vera's ruling on #244 (2026-12-07): an arc on may bite more than the ring's straight side
+    // cut, up to the ring's own peak at its inside corners. A 40 mm square, 10 mm tool, 4 mm
+    // stepover: the wall ring is the 30 mm square, and in its corners it meets the rounded
+    // corner the inner ring left, so it bites harder there; the arc on (radius 2, a quarter
+    // turn) is taken and peaks no higher.
+    let r = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let mut p = passes(0.0, -6.0, 6.0, 4.0);
+    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 0.0, lead_out: true });
+    let cutter = Cutter { radius: 5.0 };
+    let moves = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    p.leads = None;
+    let plain = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    // The material the wall ring cuts: what its tool reaches less what the inner rings swept.
+    let plan = pocket::rings(&K, &r, cutter, &p, Stop::NEVER).unwrap();
+    let reach = offset_regions(&K, &plan.rings[0].1, 5.0).unwrap();
+    let swept = offset_regions(&K, &plan.rings[1].1, 5.0).unwrap();
+    let band = K.region_boolean(&reach, &swept, BoolOp::Cut, 1e-9).unwrap();
+    let ring_peak = peak_along(&band, &plan.rings[0].1[0].outer.segs, 5.0);
+    let straight = engagement::side_cut_angle(4.0, 5.0);
+    assert!(ring_peak > straight + 0.05, "corner {ring_peak} straight {straight}");
+    // The arc on: an arc at the floor from inside the ring onto it.
+    let on_ring = |q: [f64; 3]| ((q[0] - 20.0).abs().max((q[1] - 20.0).abs()) - 15.0).abs() < 1e-6;
+    let mut at = [f64::NAN; 3];
+    let mut ons = Vec::new();
+    for m in &moves {
+        if let MoveKind::Arc { center, ccw, .. } = m.kind
+            && (at[2] + 6.0).abs() < 1e-9
+            && (m.to[2] + 6.0).abs() < 1e-9
+            && on_ring(m.to)
+            && !on_ring(at)
+        {
+            let c = v(center[0], center[1]);
+            let a0 = (at[1] - c.y).atan2(at[0] - c.x);
+            let turn = ((m.to[1] - c.y).atan2(m.to[0] - c.x) - a0).rem_euclid(TAU);
+            let sweep = if ccw { turn } else { turn - TAU };
+            ons.push(Seg2::Arc { center: c, radius: v(at[0], at[1]).dist(c), start: a0, sweep });
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    assert_eq!(ons.len(), 1, "one arc on at the floor");
+    let lead_peak = peak_along(&band, &ons, 5.0);
+    assert!(lead_peak > straight && lead_peak <= ring_peak + 2e-3, "lead {lead_peak} ring {ring_peak} straight {straight}");
+    // More cut at the floor than without leads (the arcs on and off), and nothing outside the
+    // tool-centre region: the removed area is the same.
+    assert!(cut_length_at(&moves, -6.0) > cut_length_at(&plain, -6.0) + PI, "{}", cut_length_at(&moves, -6.0));
+    assert_centres_inside(&moves, &r, 5.0, -6.0);
 }
 
 #[test]
@@ -755,6 +921,29 @@ fn adaptive_findings_name_the_square_corners_and_agree_with_a_dense_measure() {
 }
 
 #[test]
+fn adaptive_finish_ring_arcs_off_the_wall_with_leads_and_is_unchanged_without() {
+    // A 40 mm square at a 1 mm width with arc on and arc off asked (George, 2026-12-07). The
+    // finish ring comes off the wall on its arc (on as well only where that cuts no harder
+    // than the clearing's limit); what the ring and fronts cut is the same.
+    let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let mut p = passes(0.0, -3.0, 3.0, 4.0);
+    p.ramp_angle = Some(3f64.to_radians());
+    let (plain, _) = adaptive::adaptive(&K, &floor, Cutter { radius: 5.0 }, &p, 1.0, &feeds(), Stop::NEVER).unwrap();
+    p.leads = Some(Leads { radius: 1.0, sweep: PI / 2.0, straight: 0.0, lead_out: true });
+    let (led, _) = adaptive::adaptive(&K, &floor, Cutter { radius: 5.0 }, &p, 1.0, &feeds(), Stop::NEVER).unwrap();
+    // The ring no longer ends on the wall offset: its arc off (a quarter turn of radius at
+    // most 1) ends inside it. (Whether the arc on is taken moves the link before the ring,
+    // so the total length is not compared.)
+    let end = |m: &[Move]| m.iter().rev().find(|m| (m.to[2] + 3.0).abs() < 1e-9).unwrap().to;
+    let off = |q: [f64; 3]| (q[0] - 5.0).min(35.0 - q[0]).min(q[1] - 5.0).min(35.0 - q[1]);
+    assert!(off(end(&plain)).abs() < 1e-6, "{:?}", end(&plain));
+    // The ring starts by a corner, so the arc may be halved to fit there (here to 1/8).
+    assert!(off(end(&led)) > 0.1 && off(end(&led)) <= 1.0 + 1e-6, "{:?}", end(&led));
+    // Every lead point stays inside the tool-centre square (5..35): nothing new is cut.
+    assert!(cut_points_at(&led, -3.0, 0.25).iter().all(|q| q.x >= 5.0 - 1e-6 && q.x <= 35.0 + 1e-6 && q.y >= 5.0 - 1e-6 && q.y <= 35.0 + 1e-6));
+}
+
+#[test]
 fn adaptive_leaves_a_piece_with_no_room_for_the_helix_and_names_it() {
     // A 40 mm square beside an 11 mm slot: the slot's tool-centre strip is 1 mm wide and the
     // smallest helix needs 2.5. The square is cleared; the slot is left and named, never plunged.
@@ -881,6 +1070,38 @@ fn chamfer_depth_and_offset_follow_the_tool_angle() {
     assert!((h - (1.0 / t + 0.2)).abs() < 1e-12 && (d - 0.2 * t).abs() < 1e-12);
     // A cone of radius 1 can't reach a chamfer that needs 1.5 at the top face.
     assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+}
+
+#[test]
+fn a_chamfer_with_leads_arcs_on_and_off_round_the_outside_and_in_the_hole() {
+    // George (2026-12-07): arc on and arc off on the chamfer too. The same block as below, each
+    // loop entered on a 0.5 mm straight and a 1 mm quarter arc off the part and left the same way.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let r = [region(rect(0.0, 0.0, 40.0, 40.0), vec![circle(v(20.0, 20.0), 5.0)])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let leads = Leads { radius: 1.0, sweep: PI / 2.0, straight: 0.5, lead_out: true };
+    let (moves, found) = chamfer::chamfer_around(&K, &r, &[], &t, 1.0, 0.5, heights, None, Some(leads), &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let len = cut_length_at(&moves, -1.5);
+    let leads_len = 2.0 * 2.0 * (PI / 2.0 + 0.5);
+    assert!((len - (160.0 + PI + TAU * 4.5 + leads_len)).abs() < 1e-6, "{len}");
+    // Every lead stays off the part: no point at depth is closer to the block than the path.
+    let pts = cut_points_at(&moves, -1.5, 0.25);
+    let off_block = |q: &Vec2| {
+        let dx = (-q.x).max(q.x - 40.0).max(0.0);
+        let dy = (-q.y).max(q.y - 40.0).max(0.0);
+        dx.hypot(dy)
+    };
+    for q in &pts {
+        let hole = q.dist(v(20.0, 20.0));
+        assert!(hole <= 4.5 + 1e-6 || hole >= 10.0 && off_block(q) >= 0.5 - 1e-6, "{q:?}");
+    }
+    // No leads: exactly the chamfer as before.
+    let plain = chamfer::chamfer(&K, &r, &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER).unwrap();
+    let none = chamfer::chamfer_around(&K, &r, &[], &t, 1.0, 0.5, heights, None, None, &feeds(), Stop::NEVER).unwrap();
+    assert_eq!(plain, none);
 }
 
 #[test]
@@ -2394,7 +2615,7 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) > 5.0 || m.to[2] > z + 1e-9));
     // Through generate: the opening rides in Geometry.openings.
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
-    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
+    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016, leads: None });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
@@ -2614,7 +2835,7 @@ fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
     let clamp = ("clamp", [-20.0, 44.0, -50.0], [60.0, 60.0, 0.5]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0 };
+    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None };
     let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 0.0).collect();

@@ -2,7 +2,7 @@
 //! at every depth level, entering by a tangent lead arc or a ramp along the contour.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Side, Tabs};
+use solidcraft_cam_model::{Finding, FindingKind, Leads, Move, Passes, Side, Tabs};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
@@ -10,7 +10,7 @@ use solidcraft_math::prelude::*;
 use crate::build::Path;
 use crate::clip::{self, Fence, Run};
 use crate::fixtures::KeepOut;
-use crate::geom2::{TOL, arc_meets_seg, check_regions, length, restart_loop, split_full_circles};
+use crate::geom2::{TOL, check_regions, length, restart_loop, seg_meets_seg, split_full_circles};
 use crate::offset::offset_regions_until;
 use crate::{Cutter, Feeds, Stop, ToolpathError, check_passes, depth_levels};
 
@@ -33,23 +33,23 @@ pub fn contour<K: Regions>(
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     for lp in &paths.loops {
-        let (segs, lead) = start_and_lead(kernel, lp, &paths, passes.lead_radius, cutter.radius)?;
+        let (segs, lead) = start_and_lead(kernel, lp, &paths, leads_of(passes), cutter.radius)?;
         let mut z_above = passes.top;
         for (i, &z) in levels.iter().enumerate() {
             stop.check()?;
             path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
             let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
-            match (passes.ramp_angle, lead) {
+            match (passes.ramp_angle, &lead) {
                 (Some(angle), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
                     let rest = path.ramp_on_loop(&segs, z_above, z, angle);
                     path.segs_at(&rest, z);
                 }
-                (None, Some((lead_in, lead_out))) => {
-                    path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                    path.segs_at(&[lead_in], z);
+                (None, Some(pair)) => {
+                    path.retract_and_enter(pair.start(), z, passes.retract_height, passes.clearance_height);
+                    path.segs_at(&pair.ins, z);
                     path.segs_at(&segs, z);
-                    path.segs_at(&[lead_out], z);
+                    path.segs_at(&pair.outs, z);
                 }
                 (None, None) => {
                     path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
@@ -191,17 +191,23 @@ pub fn contour_passes_around<K: Regions>(
         };
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
     }
+    let leads = leads_of(passes);
     let finish_lead = |left: f64| {
         let room = (cleared - left).max(0.0);
-        let lead = passes.lead_radius.min(lead_in_room(room, cutter.radius + left));
-        if lead > MIN_LEAD { lead } else { 0.0 }
+        // At most a quarter turn: the lead comes from the roughed side, and a wider arc would
+        // reach further off the path than the room measured for it.
+        let radius = leads.radius.min(lead_in_room(room, cutter.radius + left));
+        let radius = if radius > MIN_LEAD { radius } else { 0.0 };
+        let straight = leads.straight.min((room - radius).max(0.0));
+        let straight = if straight > MIN_LEAD { straight } else { 0.0 };
+        Leads { radius, straight, sweep: leads.sweep.min(std::f64::consts::FRAC_PI_2), ..leads }
     };
     // A picked start with no room for the lead there: the tool goes straight in at the pick.
     if let (Some(_), Some(&z), None) = (entry, levels.last(), passes.ramp_angle)
-        && passes.lead_radius > MIN_LEAD
+        && wants_lead(&leads)
     {
         for lp in &edge.loops {
-            let (segs, lead) = start_and_lead(kernel, lp, &edge, passes.lead_radius, cutter.radius)?;
+            let (segs, lead) = start_and_lead(kernel, lp, &edge, leads, cutter.radius)?;
             if let (None, Some(p)) = (lead, segs.first().map(|s| s.start())) {
                 let text = "No room for the lead at the picked start: the tool goes straight down there".to_string();
                 findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
@@ -216,7 +222,7 @@ pub fn contour_passes_around<K: Regions>(
     // tool never cuts through it on one pass and lifts over it on another (Bench Ben, #222).
     if let Some(t) = tab_cut.as_mut() {
         let mut out = Vec::new();
-        let rough_passes = rough.iter().flatten().map(|p| (p, passes.lead_radius));
+        let rough_passes = rough.iter().flatten().map(|p| (p, leads));
         let finish_passes = finish_left.iter().zip(&finish).filter_map(|(left, p)| p.as_ref().map(|p| (p, finish_lead(*left))));
         for (paths, lead) in rough_passes.chain(finish_passes) {
             for (k, lp) in paths.loops.iter().enumerate() {
@@ -239,7 +245,7 @@ pub fn contour_passes_around<K: Regions>(
         log.record = i + 1 == last;
         for paths in rough.iter().flatten() {
             let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-            let round = Round { lead_radius: passes.lead_radius, z_above, z, lead_first: false, fence: fence.as_deref() };
+            let round = Round { leads, z_above, z, lead_first: false, fence: fence.as_deref() };
             pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
         }
         z_above = z;
@@ -257,9 +263,9 @@ pub fn contour_passes_around<K: Regions>(
             let Some(paths) = paths else { continue };
             let lead = finish_lead(*left);
             let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-            let round = Round { lead_radius: lead, z_above: passes.top, z, lead_first: true, fence: fence.as_deref() };
+            let round = Round { leads: lead, z_above: passes.top, z, lead_first: true, fence: fence.as_deref() };
             let entered = pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
-            if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
+            if wants_lead(&leads) && !wants_lead(&lead) && passes.ramp_angle.is_none() {
                 plunged = plunged.or(entered);
             }
         }
@@ -329,7 +335,7 @@ impl TabCut {
         let chains = edge
             .loops
             .iter()
-            .map(|lp| start_and_lead(kernel, lp, edge, passes.lead_radius, tool_radius).map(|(segs, _)| segs))
+            .map(|lp| start_and_lead(kernel, lp, edge, leads_of(passes), tool_radius).map(|(segs, _)| segs))
             .collect::<Result<Vec<_>, _>>()?;
         let half = tabs.width / 2.0 + tool_radius;
         let mut at = Vec::new();
@@ -455,11 +461,11 @@ struct FenceLog {
     plunged: Option<Vec2>,
 }
 
-/// How one pass is entered: from `z_above` to `z`, by a ramp, or a lead arc of at most
-/// `lead_radius` (tried first when `lead_first`), or straight down; kept out of `fence`.
+/// How one pass is entered: from `z_above` to `z`, by a ramp, or a lead of at most `leads`
+/// (tried first when `lead_first`), or straight down; kept out of `fence`.
 #[derive(Clone, Copy)]
 struct Round<'a> {
-    lead_radius: f64,
+    leads: Leads,
     z_above: f64,
     z: f64,
     lead_first: bool,
@@ -484,11 +490,11 @@ fn pass_round<K: Regions>(
     log: &mut FenceLog,
     stop: Stop,
 ) -> Result<Option<Vec2>, ToolpathError> {
-    let Round { lead_radius, z_above, z, lead_first, fence } = round;
+    let Round { leads, z_above, z, lead_first, fence } = round;
     let mut first = None;
     for (k, lp) in paths.loops.iter().enumerate() {
         stop.check()?;
-        let (segs, mut lead) = start_and_lead(kernel, lp, paths, lead_radius, tool_radius)?;
+        let (segs, mut lead) = start_and_lead(kernel, lp, paths, leads, tool_radius)?;
         let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
         first.get_or_insert(p);
         if let Some(f) = fence.filter(|f| !f.is_empty()) {
@@ -498,8 +504,8 @@ fn pass_round<K: Regions>(
                 cut_runs(kernel, path, paths, passes, round, &segs, &runs, centres, f, log)?;
                 continue;
             }
-            if let Some((a, b)) = lead
-                && !clip::clear_of(kernel, &[a, b], f)?
+            if let Some(pair) = &lead
+                && !clip::clear_of(kernel, &pair.all(), f)?
             {
                 lead = None;
                 if passes.ramp_angle.is_none() {
@@ -520,12 +526,12 @@ fn pass_round<K: Regions>(
             Some(if entry > 0.0 { lifted.max(&entered, len) } else { lifted })
         });
         if let Some(prof) = over {
-            match (ramp, lead) {
-                (None, Some((lead_in, lead_out))) => {
-                    path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                    path.segs_at(&[lead_in], z);
+            match (ramp, &lead) {
+                (None, Some(pair)) => {
+                    path.retract_and_enter(pair.start(), z, passes.retract_height, passes.clearance_height);
+                    path.segs_at(&pair.ins, z);
                     crate::tabs::follow(path, &segs, &prof);
-                    path.segs_at(&[lead_out], z);
+                    path.segs_at(&pair.outs, z);
                 }
                 (Some(_), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
@@ -538,17 +544,17 @@ fn pass_round<K: Regions>(
             }
             continue;
         }
-        match (ramp, lead) {
+        match (ramp, &lead) {
             (Some(angle), _) => {
                 path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
                 let rest = path.ramp_on_loop(&segs, z_above, z, angle);
                 path.segs_at(&rest, z);
             }
-            (None, Some((lead_in, lead_out))) => {
-                path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                path.segs_at(&[lead_in], z);
+            (None, Some(pair)) => {
+                path.retract_and_enter(pair.start(), z, passes.retract_height, passes.clearance_height);
+                path.segs_at(&pair.ins, z);
                 path.segs_at(&segs, z);
-                path.segs_at(&[lead_out], z);
+                path.segs_at(&pair.outs, z);
             }
             _ => {
                 path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
@@ -563,8 +569,8 @@ fn pass_round<K: Regions>(
 enum Entry {
     /// Down a ramp of this length along the stretch.
     Ramp(f64),
-    /// On this lead arc.
-    Lead(Seg2),
+    /// On this lead (straight and arc).
+    Lead(Vec<Seg2>),
     /// Straight down.
     Down,
 }
@@ -587,7 +593,7 @@ fn cut_runs<K: Regions>(
     fence: &Fence,
     log: &mut FenceLog,
 ) -> Result<(), ToolpathError> {
-    let Round { lead_radius, z_above, z, lead_first, .. } = round;
+    let Round { leads, z_above, z, lead_first, .. } = round;
     let lap = length(segs);
     let mut skipped = vec![0.0; runs.len()];
     for (j, r) in runs.iter().enumerate() {
@@ -609,7 +615,7 @@ fn cut_runs<K: Regions>(
             .filter(|_| z_above > z + TOL)
             .map(|a| (z_above - z) / a.tan())
             .filter(|run| run.is_finite() && *run > TOL && *run <= len - TOL);
-        let lead = || lead_on_run(kernel, paths, lead_radius, &r.segs, len, &base, z, fence);
+        let lead = || lead_on_run(kernel, paths, leads, &r.segs, len, &base, z, fence);
         let (d, how) = match (lead_first, ramp) {
             (true, ramp) => match lead()? {
                 Some((d, arc)) => (d, Entry::Lead(arc)),
@@ -629,14 +635,15 @@ fn cut_runs<K: Regions>(
                 let entered = crate::tabs::Profile::through(&[(0.0, z_above), (run, z), (rest_len, z)]);
                 crate::tabs::follow(path, &rest, &prof.max(&entered, rest_len));
             }
-            Entry::Lead(arc) => {
-                path.retract_and_enter(arc.start(), z, passes.retract_height, passes.clearance_height);
-                path.segs_at(&[arc], z);
+            Entry::Lead(ins) => {
+                let at = ins.first().map(|s| s.start()).unwrap_or(p);
+                path.retract_and_enter(at, z, passes.retract_height, passes.clearance_height);
+                path.segs_at(&ins, z);
                 crate::tabs::follow(path, &rest, &prof);
             }
             Entry::Down => {
                 path.retract_and_enter(p, prof.start(), passes.retract_height, passes.clearance_height);
-                if passes.ramp_angle.is_some() || lead_radius > MIN_LEAD {
+                if passes.ramp_angle.is_some() || wants_lead(&leads) {
                     log.plunged.get_or_insert(p);
                 }
                 crate::tabs::follow(path, &rest, &prof);
@@ -660,17 +667,17 @@ fn cut_runs<K: Regions>(
 fn lead_on_run<K: Regions>(
     kernel: &K,
     paths: &CentreLoops,
-    radius: f64,
+    leads: Leads,
     run: &[Seg2],
     len: f64,
     base: &crate::tabs::Profile,
     z: f64,
     fence: &Fence,
-) -> Result<Option<(f64, Seg2)>, ToolpathError> {
-    let (Some((keep, place)), true) = (&paths.keep, radius > MIN_LEAD) else {
+) -> Result<Option<(f64, Vec<Seg2>)>, ToolpathError> {
+    let (Some((keep, place)), true) = (&paths.keep, wants_lead(&leads)) else {
         return Ok(None);
     };
-    let step = 2.0 * radius;
+    let step = lead_width(&leads).max(MIN_LEAD);
     for k in 0..=MAX_LEAD_SLIDES {
         let d = k as f64 * step;
         if d + step > len + TOL {
@@ -680,10 +687,10 @@ fn lead_on_run<K: Regions>(
             continue;
         }
         let rest = clip::from_distance(run, d);
-        if let Some((arc, _)) = lead_at(kernel, &rest, keep, *place, radius)?
-            && clip::clear_of(kernel, &[arc], fence)?
+        if let Some(pair) = lead_at(kernel, &rest, keep, *place, leads)?
+            && clip::clear_of(kernel, &pair.ins, fence)?
         {
-            return Ok(Some((d, arc)));
+            return Ok(Some((d, pair.ins)));
         }
     }
     Ok(None)
@@ -790,13 +797,13 @@ pub const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_6;
 /// free side (at a sharp inside corner, two lead radii along the side after it), with the lead-in and lead-out arcs there. With no lead wanted, or none fitting
 /// anywhere, it starts in the middle of its longest side with no lead: a plunge or ramp at a
 /// corner would go in against two walls at once (Bench Ben, #208).
-fn start_and_lead<K: Regions>(
+pub(crate) fn start_and_lead<K: Regions>(
     kernel: &K,
     lp: &Loop2,
     paths: &CentreLoops,
-    radius: f64,
+    leads: Leads,
     tool_radius: f64,
-) -> Result<(Vec<Seg2>, Option<(Seg2, Seg2)>), ToolpathError> {
+) -> Result<(Vec<Seg2>, Option<LeadPair>), ToolpathError> {
     let candidates = match paths.entry {
         Some(q) => vec![nearest_on(lp, q)],
         None => starts(lp, tool_radius),
@@ -806,9 +813,10 @@ fn start_and_lead<K: Regions>(
     if restart(plain).is_empty() {
         return Err(ToolpathError::NoGeometry);
     }
-    let (Some((keep, place)), true) = (&paths.keep, radius > TOL) else {
+    let (Some((keep, place)), true) = (&paths.keep, wants_lead(&leads)) else {
         return Ok((restart(plain), None));
     };
+    let width = lead_width(&leads);
     for &(i, t) in &candidates {
         // A lead arc set right at a sharp inside corner would run back over the wall before it:
         // a joint that fails is tried again a lead's width (two radii) along its side, so the
@@ -816,13 +824,13 @@ fn start_and_lead<K: Regions>(
         let mut tries = vec![t];
         if t <= 0.0
             && let Some(seg) = lp.segs.get(i)
-            && seg.length() > 4.0 * radius
+            && seg.length() > 2.0 * width
         {
-            tries.push(2.0 * radius / seg.length());
+            tries.push(width / seg.length());
         }
         for t in tries {
             let segs = restart((i, t));
-            if let Some(lead) = lead_at(kernel, &segs, keep, *place, radius)? {
+            if let Some(lead) = lead_at(kernel, &segs, keep, *place, leads)? {
                 return Ok((segs, Some(lead)));
             }
         }
@@ -830,41 +838,128 @@ fn start_and_lead<K: Regions>(
     Ok((restart(plain), None))
 }
 
-/// The lead-in and lead-out arcs (at most `radius`, halved up to three times to fit) at the start
-/// of `segs`, on the free side, meeting no loop of `keep` but where they touch the contour.
-fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: RegionPlace, radius: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
-    let Some(first) = segs.first() else {
-        return Ok(None);
-    };
+/// The arc on and arc off at one start of a pass: `ins` runs from where the tool comes down to
+/// the start of the pass (a straight, then the arc), `outs` from the end of the pass (back at
+/// its start on a closed loop) off the wall (the arc, then the straight), empty without arc off.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LeadPair {
+    pub ins: Vec<Seg2>,
+    pub outs: Vec<Seg2>,
+}
+
+impl LeadPair {
+    /// Where the tool comes down.
+    pub fn start(&self) -> Vec2 {
+        self.ins.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0))
+    }
+
+    /// Every piece, in and out, for a fixture check.
+    pub fn all(&self) -> Vec<Seg2> {
+        self.ins.iter().chain(&self.outs).copied().collect()
+    }
+}
+
+/// The arc on and arc off a pass takes: the operation's `leads` when set (George, 2026-12-07),
+/// else what `lead_radius` alone always did (a quarter-turn arc in and out, no straight).
+pub(crate) fn leads_of(passes: &Passes) -> Leads {
+    passes.leads.unwrap_or(Leads { radius: passes.lead_radius, sweep: std::f64::consts::FRAC_PI_2, straight: 0.0, lead_out: true })
+}
+
+/// Whether `l` asks for any lead: an arc or a straight run long enough to cut.
+pub(crate) fn wants_lead(l: &Leads) -> bool {
+    l.radius > MIN_LEAD || l.straight > MIN_LEAD
+}
+
+/// About how far along the pass a lead reaches: its arc's chord and its straight run.
+fn lead_width(l: &Leads) -> f64 {
+    2.0 * l.radius + l.straight
+}
+
+/// The lead of shape `l` onto the start of `segs`, on the free side (left of the cut, which
+/// runs with the material on its right): the arc turns with the cut into the start's tangent,
+/// the straight runs on along the arc's tangent before it; the arc off mirrors it from the
+/// same point, turning the same way. A radius below [`MIN_LEAD`] gives the straight alone, at
+/// the turn the arc would have had.
+fn lead_shape(segs: &[Seg2], l: &Leads) -> Option<LeadPair> {
+    let first = segs.first()?;
     let p = first.start();
-    let Some(d) = first.start_tangent().normalized() else {
+    let d = first.start_tangent().normalized()?;
+    let free = d.perp();
+    let turn = |v: Vec2, a: f64| Vec2::new(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos());
+    let sweep = l.sweep.clamp(0.0, std::f64::consts::PI);
+    let (mut ins, mut outs) = (Vec::new(), Vec::new());
+    let (a, b, ta, tb) = if l.radius > MIN_LEAD {
+        let c = p + free * l.radius;
+        let end = (-free).angle();
+        let arc_in = Seg2::Arc { center: c, radius: l.radius, start: end - sweep, sweep };
+        let arc_out = Seg2::Arc { center: c, radius: l.radius, start: end, sweep };
+        ins.push(arc_in);
+        outs.push(arc_out);
+        (arc_in.start(), arc_out.end(), turn(d, -sweep), turn(d, sweep))
+    } else {
+        (p, p, turn(d, -sweep), turn(d, sweep))
+    };
+    if l.straight > MIN_LEAD {
+        ins.insert(0, Seg2::Line { a: a - ta * l.straight, b: a });
+        outs.push(Seg2::Line { a: b, b: b + tb * l.straight });
+    }
+    if ins.is_empty() {
+        return None;
+    }
+    if !l.lead_out {
+        outs.clear();
+    }
+    Some(LeadPair { ins, outs })
+}
+
+/// The lead of shape `l` at the start of `segs`, meeting no loop of `keep` but where it
+/// touches the contour, with its middle on the free side. Where the whole lead doesn't fit,
+/// the arc is halved up to three times, then the same without the straight run (Vera's plan
+/// conditions, 2026-12-07); `None` when nothing fits.
+pub(crate) fn lead_at<K: Regions>(
+    kernel: &K,
+    segs: &[Seg2],
+    keep: &[Region2],
+    place: RegionPlace,
+    l: Leads,
+) -> Result<Option<LeadPair>, ToolpathError> {
+    let Some(p) = segs.first().map(|s| s.start()) else {
         return Ok(None);
     };
-    let free = d.perp();
-    let mut rho = radius;
-    for _ in 0..4 {
-        let c = p + free * rho;
-        let lead_in = Seg2::Arc { center: c, radius: rho, start: (-d).angle(), sweep: std::f64::consts::FRAC_PI_2 };
-        let lead_out = Seg2::Arc { center: c, radius: rho, start: (-free).angle(), sweep: std::f64::consts::FRAC_PI_2 };
-        // Exact: neither arc meets a loop of the kept-out region except where it touches the
+    let mut shapes = Vec::new();
+    let straights = if l.straight > MIN_LEAD { vec![l.straight, 0.0] } else { vec![l.straight] };
+    for straight in straights {
+        let mut rho = l.radius;
+        for _ in 0..4 {
+            shapes.push(Leads { radius: rho, straight, ..l });
+            if rho <= MIN_LEAD {
+                break;
+            }
+            rho /= 2.0;
+        }
+    }
+    for shape in shapes {
+        let Some(pair) = lead_shape(segs, &shape) else { continue };
+        // Exact: no piece meets a loop of the kept-out region except where it touches the
         // contour at `p`, and the lead-in's middle lies on the free side.
+        let pieces = pair.all();
         let mut fits = true;
         'loops: for region in keep {
             for lp in region.loops() {
                 for seg in &lp.segs {
-                    let meets = arc_meets_seg(&lead_in, seg).into_iter().chain(arc_meets_seg(&lead_out, seg));
-                    if meets.into_iter().any(|q| q.dist(p) > TOUCH) {
-                        fits = false;
-                        break 'loops;
+                    for piece in &pieces {
+                        if seg_meets_seg(piece, seg).into_iter().any(|q| q.dist(p) > TOUCH) {
+                            fits = false;
+                            break 'loops;
+                        }
                     }
                 }
             }
         }
-        if fits {
-            let q = lead_in.mid();
+        if fits && let Some(mid) = pair.ins.last().map(|s| s.mid()) {
             let mut inside_any = false;
             for region in keep {
-                inside_any |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+                inside_any |= kernel.region_place(region, mid).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
             }
             fits = match place {
                 RegionPlace::Outside => !inside_any,
@@ -872,9 +967,8 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
             };
         }
         if fits {
-            return Ok(Some((lead_in, lead_out)));
+            return Ok(Some(pair));
         }
-        rho /= 2.0;
     }
     Ok(None)
 }

@@ -956,6 +956,21 @@ fn cut_plan<K: Regions>(
     let measured =
         pieces.iter().map(|p| measure(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop)).collect::<Result<Vec<_>, _>>()?;
     let limit = side_cut_angle(ae, cutter.radius);
+    // The finish rings' leads (George, 2026-12-07: arc on and arc off), measured against what
+    // the last front left, per piece: up to the ring's own peak, slowed over the limit.
+    let ring_leads: Vec<Option<crate::pocket::WallLeads>> = match passes.leads.filter(crate::contour::wants_lead) {
+        Some(l) => pieces
+            .iter()
+            .map(|p| match p.ring.is_empty() {
+                true => Ok(None),
+                false => {
+                    crate::pocket::WallLeads::new(kernel, l, vec![p.region.clone()], &swept_before(p, p.fronts.len()), cutter.radius, limit, stop)
+                        .map(Some)
+                }
+            })
+            .collect::<Result<_, _>>()?,
+        None => Vec::new(),
+    };
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
     let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
@@ -1009,11 +1024,45 @@ fn cut_plan<K: Regions>(
                 }
             }
             // The finish ring lies on the piece's wall offset, all of whose floor the fronts have
-            // cleared: linked inside the piece, or landed on that floor.
+            // cleared: linked inside the piece, or landed on that floor. With leads, it comes on
+            // and off the wall as the pocket's wall ring does ([`crate::pocket::wall_lead`]).
             for (c, chain) in piece.ring.iter().enumerate() {
                 stop.check()?;
                 let slowed = slow_of(pi, piece.fronts.len(), c);
-                let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
+                // Vera's ruling on #244 (2026-12-07): the arc on may bite up to the ring's own
+                // peak (as measured for its slowdown), and is slowed to the op's limit as any
+                // over-limit stretch is.
+                let lead = match ring_leads.get(pi) {
+                    Some(Some(w)) if chain.closed => {
+                        let lp = Loop2 { segs: chain.segs.clone() };
+                        let peak = measured
+                            .get(pi)
+                            .into_iter()
+                            .flatten()
+                            .filter(|s| s.front == piece.fronts.len() && s.chain == c)
+                            .map(|s| s.angle)
+                            .fold(0.0, f64::max);
+                        crate::pocket::wall_lead(kernel, w, &lp, 0, cutter.radius, false, peak)?
+                    }
+                    _ => None,
+                };
+                let lead_slow: Vec<(f64, f64, f64)> = match &lead {
+                    Some(l) => {
+                        let mut along = 0.0;
+                        let mut out = Vec::new();
+                        for (seg, &worst) in l.pair.ins.iter().zip(&l.worst) {
+                            let len = seg.length();
+                            if let Some(f) = slow_factor(limit, worst) {
+                                out.push((along, along + len, f));
+                            }
+                            along += len;
+                        }
+                        out
+                    }
+                    None => Vec::new(),
+                };
+                let lead = lead.map(|l| l.pair);
+                let Some(q) = lead.as_ref().and_then(|l| l.ins.first()).or(chain.segs.first()).map(|s| s.start()) else { continue };
                 let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
                 match here {
                     Some(h) if link_inside(kernel, std::slice::from_ref(&piece.region), h, q)? => path.line(v3(q, z), feeds.cutting),
@@ -1023,7 +1072,13 @@ fn cut_plan<K: Regions>(
                         }
                     }
                 }
+                if let Some(pair) = &lead {
+                    path.segs_at_slowed(&pair.ins, z, &lead_slow);
+                }
                 path.segs_at_slowed(&chain.segs, z, slowed);
+                if let Some(pair) = &lead {
+                    path.segs_at(&pair.outs, z);
+                }
             }
         }
         z_above = z;
@@ -1105,6 +1160,7 @@ pub fn clear_level<K: Regions>(
         helix_diameter: entry.helix_diameter,
         feed_height: None,
         height_refs: None,
+        leads: None,
     };
     check_passes(&passes)?;
     if let Some(d) = entry.helix_diameter
@@ -1248,10 +1304,7 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<
         for m in 0..run.len() {
             let from = if m == 0 { 0.0 } else { run[m - 1].along };
             let worst = run[m.saturating_sub(1)..=m].iter().map(|s| s.angle).fold(0.0, f64::max);
-            if !(worst > limit + slow_tolerance(limit)) {
-                continue;
-            }
-            let factor = ((limit / worst / SLOW_STEP).floor() * SLOW_STEP).max(SLOW_MIN);
+            let Some(factor) = slow_factor(limit, worst) else { continue };
             match spans.last_mut() {
                 Some(last) if (last.1 - from).abs() <= TOL && (last.2 - factor).abs() < 1e-9 => last.1 = run[m].along,
                 _ => spans.push((from, run[m].along, factor)),
@@ -1263,6 +1316,16 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<
         i = j;
     }
     out
+}
+
+/// The feed factor for a bite of `worst` (radians) against the engagement `limit`, or `None`
+/// when it is within [`slow_tolerance`] of the limit: `limit / worst` rounded down to 5% steps,
+/// never below [`SLOW_MIN`].
+pub fn slow_factor(limit: f64, worst: f64) -> Option<f64> {
+    if !(worst > limit + slow_tolerance(limit)) {
+        return None;
+    }
+    Some(((limit / worst / SLOW_STEP).floor() * SLOW_STEP).max(SLOW_MIN))
 }
 
 /// The engagement of the tool at one point of a front.

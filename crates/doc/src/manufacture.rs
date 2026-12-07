@@ -358,8 +358,21 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
         non_negative_length("passes.feed_height", h)?;
     }
     non_negative_length("passes.lead_radius", p.lead_radius)?;
+    if let Some(l) = &p.leads {
+        check_leads("passes.leads", l)?;
+    }
     if let Some(h) = &p.height_refs {
         check_height_refs(h)?;
+    }
+    Ok(())
+}
+
+/// Arc on and arc off: lengths finite and not negative, a turn above 0 and at most a half turn.
+fn check_leads(name: &str, l: &solidcraft_cam_model::Leads) -> Result<(), Refusal> {
+    non_negative_length(&format!("{name}.radius"), l.radius)?;
+    non_negative_length(&format!("{name}.straight"), l.straight)?;
+    if !(l.sweep.is_finite() && l.sweep > 0.0 && l.sweep <= std::f64::consts::PI) {
+        return Err(format!("`{name}.sweep` must be above 0 and at most a half turn (radians)"));
     }
     Ok(())
 }
@@ -484,10 +497,14 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Chamfer2d { edges, width, tip_offset } => {
+        Strategy::Chamfer2d { edges, width, tip_offset, leads } => {
             refs("edges", edges)?;
             non_negative_length("width", *width)?;
-            non_negative_length("tip_offset", *tip_offset)
+            non_negative_length("tip_offset", *tip_offset)?;
+            match leads {
+                Some(l) => check_leads("leads", l),
+                None => Ok(()),
+            }
         }
         Strategy::Drill { holes, cycle } => {
             refs("holes", holes)?;
@@ -947,6 +964,7 @@ mod tests {
             helix_diameter: None,
             feed_height: None,
             height_refs: None,
+            leads: None,
         };
         assert!(check_passes(&p).is_ok());
         for ok in [0.0, 5.08, 50.0] {
@@ -956,6 +974,42 @@ mod tests {
         for bad in [-0.1, f64::NAN, f64::INFINITY] {
             p.feed_height = Some(bad);
             assert!(check_passes(&p).unwrap_err().contains("passes.feed_height"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn leads_must_be_finite_with_a_sweep_up_to_a_half_turn() {
+        let mut p = Passes {
+            top: 0.0,
+            bottom: -5.0,
+            stepdown: 1.0,
+            stepover: 1.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 15.0,
+            retract_height: 5.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: Some(solidcraft_cam_model::Leads::for_tool(12.7)),
+        };
+        assert!(check_passes(&p).is_ok());
+        let good = solidcraft_cam_model::Leads::for_tool(12.7);
+        // No arc but a straight run is a real choice.
+        p.leads = Some(solidcraft_cam_model::Leads { radius: 0.0, ..good });
+        assert!(check_passes(&p).is_ok());
+        for (name, bad) in [
+            ("radius", solidcraft_cam_model::Leads { radius: -1.0, ..good }),
+            ("radius", solidcraft_cam_model::Leads { radius: f64::NAN, ..good }),
+            ("straight", solidcraft_cam_model::Leads { straight: f64::INFINITY, ..good }),
+            ("sweep", solidcraft_cam_model::Leads { sweep: 0.0, ..good }),
+            ("sweep", solidcraft_cam_model::Leads { sweep: 4.0, ..good }),
+            ("sweep", solidcraft_cam_model::Leads { sweep: f64::NAN, ..good }),
+        ] {
+            p.leads = Some(bad);
+            assert!(check_passes(&p).unwrap_err().contains(&format!("passes.leads.{name}")), "{bad:?}");
         }
     }
 

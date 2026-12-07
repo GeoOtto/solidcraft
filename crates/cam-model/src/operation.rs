@@ -129,6 +129,11 @@ pub enum Strategy {
         edges: Vec<String>,
         width: f64,
         tip_offset: f64,
+        /// Arc on and arc off at each loop's start (George, 2026-12-07). `None` (older files)
+        /// goes straight down beside the edge as before; new operations start with
+        /// [`Leads::for_tool`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leads: Option<Leads>,
     },
     Drill {
         holes: Vec<String>,
@@ -375,6 +380,39 @@ pub struct Passes {
     /// absolute values are kept. Decided 2026-12-07 (integrator).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_refs: Option<Box<HeightRefs>>,
+    /// Arc on and arc off at each start and end of a cut along a wall (contour, chamfer, trace,
+    /// the wall ring of pocket and adaptive). `Some` wins over `lead_radius`; `None` (older
+    /// files) keeps what `lead_radius` alone did. New operations start with
+    /// [`Leads::for_tool`]. George, 2026-12-07: "usually not something that you have to touch".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads: Option<Leads>,
+}
+
+/// How a cut along a wall is joined on and off: a straight run, then an arc that turns onto the
+/// wall (and the same mirrored at the end when `lead_out`). Lengths in mm, `sweep` in radians.
+/// A strategy that finds no room shrinks the arc, then drops it, and says so in a finding; it
+/// never drops the straight run under cutter compensation (the control turns comp on there).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Leads {
+    /// Radius of the tool centre's arc onto the wall; 0 is no arc (the straight still applies).
+    pub radius: f64,
+    /// How far the arc turns, radians, above 0 and at most a half turn.
+    pub sweep: f64,
+    /// Straight run before the arc (and after the arc off), 0 for none.
+    pub straight: f64,
+    /// Arc off the wall at the end as well as on at the start.
+    pub lead_out: bool,
+}
+
+impl Leads {
+    /// The shop default for a tool of this diameter: arc radius a quarter of the diameter, a
+    /// quarter turn, a straight run a tenth of the diameter, arc off on. The form and the engine
+    /// both start new operations from this, so they never disagree. A diameter that isn't finite
+    /// or above 0 gives zero lengths (no arc, no straight).
+    pub fn for_tool(diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { radius: 0.25 * d, sweep: std::f64::consts::FRAC_PI_2, straight: 0.1 * d, lead_out: true }
+    }
 }
 
 /// The four heights of [`Passes`] as references plus offsets. Every level and offset is measured
