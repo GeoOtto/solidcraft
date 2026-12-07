@@ -293,7 +293,22 @@ fn shown_fixtures_are_the_placed_edges_back_in_design_coordinates() {
     st.wcs.origin = [0.0, 0.0, 20.0];
     let shown = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
     assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
+    assert!(!shown.cut_short, "the whole vise is drawn");
     assert!(!shown.lines.is_empty() && shown.lines.iter().all(|(id, l)| id == "vise" && l.len() > 1));
+    // Cancelled at the last face: some edges, and it says it is a part drawing.
+    let calls = std::cell::Cell::new(0_usize);
+    let _ = shown_fixtures(&st, Some(dir.path()), None, &|| {
+        calls.set(calls.get() + 1);
+        false
+    });
+    let all = calls.get();
+    calls.set(0);
+    let part = shown_fixtures(&st, Some(dir.path()), None, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() >= all
+    })
+    .unwrap();
+    assert!(part.cut_short && part.lines.len() < shown.lines.len(), "{} of {}", part.lines.len(), shown.lines.len());
     let (lo, hi) = shown
         .lines
         .iter()

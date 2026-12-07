@@ -107,21 +107,44 @@ fn answer(ctx: &egui::Context, setup: Setup, folder: String) -> Option<Arc<Resul
     }
 }
 
-/// Draw the shown setup's workholding.
+/// Draw the shown setup's workholding, and say in words what is not drawn: a fixture whose model
+/// couldn't be read, a part drawing, or a placement that failed. An empty drawing never reads as
+/// "no vise".
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let Some(setup) = shown_setup(app) else { return };
     if setup.workholding.is_empty() {
         return;
     }
     let Some(shown) = answer(painter.ctx(), setup, library_folder(app)) else { return };
-    let Ok(shown) = shown.as_ref() else { return };
-    let stroke = Stroke::new(1.25, Tokens::get().text_dim);
-    for (_, line) in &shown.lines {
-        let pts: Vec<Pos2> = line.iter().filter_map(|p| proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2]))).collect();
-        if pts.len() == line.len() && pts.len() > 1 {
-            painter.add(egui::Shape::line(pts, stroke));
+    let tokens = Tokens::get();
+    let notes = match shown.as_ref() {
+        Ok(shown) => {
+            let stroke = Stroke::new(1.25, tokens.text_dim);
+            for (_, line) in &shown.lines {
+                let pts: Vec<Pos2> =
+                    line.iter().filter_map(|p| proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2]))).collect();
+                if pts.len() == line.len() && pts.len() > 1 {
+                    painter.add(egui::Shape::line(pts, stroke));
+                }
+            }
+            notes(shown)
         }
+        Err(e) => vec![format!("{} {e}", tr!("ui.cam.fix_view_failed"))],
+    };
+    if notes.is_empty() {
+        return;
     }
+    let font = egui::TextStyle::Small.resolve(&painter.ctx().global_style());
+    painter.text(painter.clip_rect().left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
+}
+
+/// The lines that say what of `shown` is missing from the drawing, in words.
+fn notes(shown: &ShownFixtures) -> Vec<String> {
+    let mut out: Vec<String> = shown.unchecked.iter().map(|u| format!("{} {}: {}", tr!("ui.cam.fix_view_not_drawn"), u.fixture, u.reason)).collect();
+    if shown.cut_short {
+        out.push(tr!("ui.cam.fix_view_part").to_string());
+    }
+    out
 }
 
 #[cfg(test)]

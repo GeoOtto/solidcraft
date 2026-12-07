@@ -49,7 +49,10 @@
     "ui.cam.fix_saved": "Saved to the library.",
     "ui.cam.fix_station": "Station",
     "ui.cam.fix_turn": "Turned",
-    "ui.cam.fix_use_library": "Use the library's copy"
+    "ui.cam.fix_use_library": "Use the library's copy",
+    "ui.cam.fix_view_failed": "Workholding not drawn:",
+    "ui.cam.fix_view_not_drawn": "Not drawn:",
+    "ui.cam.fix_view_part": "Workholding drawn in part: its models are too detailed to draw whole."
   },
   "ar": {
     "cmd.cam.fixtures.add": "إضافة مثبت",
@@ -101,7 +104,10 @@
     "ui.cam.fix_saved": "حُفظ في المكتبة.",
     "ui.cam.fix_station": "المحطة",
     "ui.cam.fix_turn": "مُدار",
-    "ui.cam.fix_use_library": "استخدام نسخة المكتبة"
+    "ui.cam.fix_use_library": "استخدام نسخة المكتبة",
+    "ui.cam.fix_view_failed": "لم تُرسم أدوات التثبيت:",
+    "ui.cam.fix_view_not_drawn": "لم يُرسم:",
+    "ui.cam.fix_view_part": "رُسمت أدوات التثبيت جزئيًا: نماذجها مفصّلة أكثر من أن تُرسم كاملة."
   },
   "de": {
     "cmd.cam.fixtures.add": "Spannmittel hinzufügen",
@@ -153,7 +159,10 @@
     "ui.cam.fix_saved": "In der Bibliothek gespeichert.",
     "ui.cam.fix_station": "Station",
     "ui.cam.fix_turn": "Gedreht",
-    "ui.cam.fix_use_library": "Bibliothekskopie verwenden"
+    "ui.cam.fix_use_library": "Bibliothekskopie verwenden",
+    "ui.cam.fix_view_failed": "Spannmittel nicht gezeichnet:",
+    "ui.cam.fix_view_not_drawn": "Nicht gezeichnet:",
+    "ui.cam.fix_view_part": "Spannmittel nur teilweise gezeichnet: Die Modelle sind zu detailliert, um sie ganz zu zeichnen."
   },
   "he": {
     "cmd.cam.fixtures.add": "הוספת התקן קיבוע",
@@ -205,7 +214,10 @@
     "ui.cam.fix_saved": "נשמר בספרייה.",
     "ui.cam.fix_station": "תחנה",
     "ui.cam.fix_turn": "מסובב",
-    "ui.cam.fix_use_library": "שימוש בעותק הספרייה"
+    "ui.cam.fix_use_library": "שימוש בעותק הספרייה",
+    "ui.cam.fix_view_failed": "אמצעי הקיבוע לא צוירו:",
+    "ui.cam.fix_view_not_drawn": "לא צויר:",
+    "ui.cam.fix_view_part": "אמצעי הקיבוע צוירו בחלקם: המודלים מפורטים מדי לציור מלא."
   },
   "ja": {
     "cmd.cam.fixtures.add": "治具を追加",
@@ -257,7 +269,10 @@
     "ui.cam.fix_saved": "ライブラリに保存しました。",
     "ui.cam.fix_station": "ステーション",
     "ui.cam.fix_turn": "回転",
-    "ui.cam.fix_use_library": "ライブラリのものを使用"
+    "ui.cam.fix_use_library": "ライブラリのものを使用",
+    "ui.cam.fix_view_failed": "治具は描画されていません:",
+    "ui.cam.fix_view_not_drawn": "描画されていません:",
+    "ui.cam.fix_view_part": "治具は一部のみ描画されています: モデルが細かすぎて全体を描画できません。"
   },
   "ko": {
     "cmd.cam.fixtures.add": "고정구 추가",
@@ -309,7 +324,10 @@
     "ui.cam.fix_saved": "라이브러리에 저장했습니다.",
     "ui.cam.fix_station": "스테이션",
     "ui.cam.fix_turn": "회전",
-    "ui.cam.fix_use_library": "라이브러리 것을 사용"
+    "ui.cam.fix_use_library": "라이브러리 것을 사용",
+    "ui.cam.fix_view_failed": "고정구가 그려지지 않았습니다:",
+    "ui.cam.fix_view_not_drawn": "그려지지 않음:",
+    "ui.cam.fix_view_part": "고정구가 일부만 그려졌습니다: 모델이 너무 상세해서 전체를 그릴 수 없습니다."
   },
   "vi": {
     "cmd.cam.fixtures.add": "Thêm đồ gá",
@@ -361,7 +379,10 @@
     "ui.cam.fix_saved": "Đã lưu vào thư viện.",
     "ui.cam.fix_station": "Trạm",
     "ui.cam.fix_turn": "Xoay",
-    "ui.cam.fix_use_library": "Dùng bản trong thư viện"
+    "ui.cam.fix_use_library": "Dùng bản trong thư viện",
+    "ui.cam.fix_view_failed": "Chưa vẽ đồ gá:",
+    "ui.cam.fix_view_not_drawn": "Chưa vẽ:",
+    "ui.cam.fix_view_part": "Đồ gá chỉ được vẽ một phần: mô hình quá chi tiết để vẽ toàn bộ."
   },
   "zh": {
     "cmd.cam.fixtures.add": "添加夹具",
@@ -413,6 +434,9 @@
     "ui.cam.fix_saved": "已保存到库。",
     "ui.cam.fix_station": "工位",
     "ui.cam.fix_turn": "旋转",
-    "ui.cam.fix_use_library": "使用库中的版本"
+    "ui.cam.fix_use_library": "使用库中的版本",
+    "ui.cam.fix_view_failed": "未绘制夹具:",
+    "ui.cam.fix_view_not_drawn": "未绘制:",
+    "ui.cam.fix_view_part": "夹具仅部分绘制:模型过于精细，无法完整绘制。"
   }
 }

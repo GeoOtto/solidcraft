@@ -78,3 +78,18 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert!(answer(&ctx, setup, library_folder(&h.app)).is_some());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn what_is_not_drawn_is_said_in_words() {
+    use solidcraft_engine::cmd::manufacture_fixture_solids::Unchecked;
+    assert!(notes(&ShownFixtures::default()).is_empty(), "all drawn: nothing to say");
+    let shown = ShownFixtures {
+        lines: Vec::new(),
+        unchecked: vec![Unchecked { fixture: "kurt-dx6".into(), reason: "its model is missing".into() }],
+        cut_short: true,
+    };
+    let said = notes(&shown);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("kurt-dx6") && said[0].contains("its model is missing"), "{said:?}");
+    assert_eq!(said[1], tr!("ui.cam.fix_view_part").to_string(), "{said:?}");
+}
