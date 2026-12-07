@@ -144,6 +144,40 @@ pub enum Strategy {
         #[serde(default)]
         direction: ThreadDirection,
     },
+    /// Helical boring of round holes (`internal`) or bosses, picked by their round wall face as
+    /// for `Drill`: down on a helix at `pitch` per turn (mm; None = 10% of the tool's diameter),
+    /// then a flat circle at `passes.bottom`, in radial rings `passes.stepover` apart from the
+    /// drilled hole (or from solid) out to the wall less `passes.radial_stock_to_leave`.
+    /// `finishing_passes` more turns at the full radius, `spring_pass` one repeat there.
+    /// `direction` is Climb or Conventional (Both is refused). Plan
+    /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
+    Bore {
+        holes: Vec<String>,
+        #[serde(default = "yes")]
+        internal: bool,
+        passes: Passes,
+        #[serde(default)]
+        pitch: Option<f64>,
+        #[serde(default = "one_pass")]
+        finishing_passes: u32,
+        #[serde(default)]
+        spring_pass: bool,
+        #[serde(default)]
+        direction: CutDirection,
+    },
+    /// The tool's centre along picked edges and curves (`<owner>::<name>` refs, as Scribe), joined
+    /// into chains, at each depth from `passes.top` to `passes.bottom` by `passes.stepdown`.
+    /// `axial_offset` lowers the tip further (mm; negative raises it). `chamfer` puts a chamfer
+    /// mill's flank on the curve at `width`, the tip `tip_offset` below it, as `Chamfer2d`.
+    /// Same plan.
+    Trace {
+        curves: Vec<String>,
+        passes: Passes,
+        #[serde(default)]
+        axial_offset: f64,
+        #[serde(default)]
+        chamfer: Option<TraceChamfer>,
+    },
     /// 3D strategies (made by cam-surface; `cam-plan/Plan - 3D milling toolpaths (2026-12-05).md`).
     /// For each: `faces` are the faces to machine, and empty means every face of the setup's part
     /// bodies; every other part face is still avoided, never cut into. `passes` gives the heights
@@ -328,6 +362,34 @@ pub enum ThreadDirection {
     #[default]
     Climb,
     Conventional,
+}
+
+/// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
+/// Climb or Conventional, the 3D finishing passes all three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutDirection {
+    #[default]
+    Climb,
+    Conventional,
+    /// Both ways, the tool staying down between passes where it can.
+    Both,
+}
+
+/// A trace's chamfer: the chamfer's width on the curve and how far the tool's tip goes below
+/// the chamfer (mm), as `Strategy::Chamfer2d`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceChamfer {
+    pub width: f64,
+    pub tip_offset: f64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn one_pass() -> u32 {
+    1
 }
 
 /// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its
