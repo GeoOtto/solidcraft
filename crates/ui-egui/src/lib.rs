@@ -5940,8 +5940,8 @@ impl SolveApp {
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
         manufacture_calc::show(self, ui.ctx());
-        key_tips::paint(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
+        key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
         mesh_units::show(self, ui.ctx());
