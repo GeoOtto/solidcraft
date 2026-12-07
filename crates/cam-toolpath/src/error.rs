@@ -60,6 +60,9 @@ pub enum ToolpathError {
     /// The material left by the operations before could not be read ([`crate::remaining`]).
     #[error("the material left by the operations before could not be read: {0}")]
     Remaining(String),
+    /// The setup's fixtures could not be read ([`crate::fixtures`]).
+    #[error("the setup's fixtures could not be read: {0}")]
+    Fixtures(String),
 }
 
 impl ToolpathError {

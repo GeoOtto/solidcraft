@@ -373,6 +373,10 @@ pub struct OperationForm {
     pub rough_passes: String,
     pub finish_passes: String,
     pub finish_stepover: String,
+    /// A contour's holding tabs, carried as the operation has them until the form shows them.
+    pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
+    /// A contour's picked start (design coordinates, mm), carried until the form has its pick button.
+    pub contour_entry: Option<[f64; 3]>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
@@ -570,6 +574,8 @@ impl OperationForm {
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
+            contour_tabs: None,
+            contour_entry: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -681,13 +687,15 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
                 self.geometry = edges.clone();
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
                 // A contour saved with no finishing passes stores stepover 0; show the default so
                 // adding a pass later doesn't run it on the same line (Bench Ben).
                 self.finish_stepover = len(if *finish_stepover > 0.0 { *finish_stepover } else { FINISH_STEPOVER });
+                self.contour_tabs = tabs.clone();
+                self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
                 if passes.stepdown <= 0.0 || passes.stepdown >= passes.top - passes.bottom - 1e-6 {
@@ -1102,6 +1110,8 @@ impl OperationForm {
                     stepovers,
                     finish_passes,
                     finish_stepover,
+                    tabs: self.contour_tabs.clone(),
+                    entry: self.contour_entry,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: false },
