@@ -776,7 +776,12 @@ pub(crate) fn drain_production_actions(app: &mut crate::SolveApp) -> PanelResult
             }
             Product::Browser => crate::browser::menu_action(app, &action.action.0).map_err(|reason| error(Rule::Availability, reason))?,
             Product::PartsLibrary => crate::parts_library::header_action(app, &action.action.0),
-            Product::RenderShots | Product::SketchOptions | Product::Bom | Product::DrawingInspector | Product::Manufacture | Product::ManufactureForm => {}
+            Product::RenderShots
+            | Product::SketchOptions
+            | Product::Bom
+            | Product::DrawingInspector
+            | Product::Manufacture
+            | Product::ManufactureForm => {}
         }
     }
     Ok(())
@@ -1415,7 +1420,9 @@ fn registry() -> PanelResult<PanelRegistry> {
             allowed_zones,
             default_zone: match product {
                 Product::History | Product::RenderShots | Product::Timeline2d => Zone::Bottom,
-                Product::RenderInspector | Product::SketchOptions | Product::Bom | Product::DrawingInspector | Product::ManufactureForm => Zone::Right,
+                Product::RenderInspector | Product::SketchOptions | Product::Bom | Product::DrawingInspector | Product::ManufactureForm => {
+                    Zone::Right
+                }
                 _ => Zone::Left,
             },
             min_size: Size {

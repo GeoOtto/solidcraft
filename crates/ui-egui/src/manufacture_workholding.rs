@@ -1,0 +1,511 @@
+//! The setup form's Fixture section: the vises, plates and part fixtures from the shop's fixture
+//! library (the folder in Preferences) that hold the setup's stock, each in one of its saved setups
+//! or as set here (jaws, turn, opening, parallels, what it stands on). It builds the `workholding`
+//! parameter of `cam.setup.create` and `cam.setup.update`; the command places and checks the
+//! fixtures around the stock (George, 2026-12-05: fixtures belong to the CAM setup only).
+//!
+//! A new setup starts with the library's default fixture in its first saved setup (the shop's: a 6"
+//! Kurt vise). Parallels are asked each time, height and each thickness (George, 2026-12-06).
+//! Lengths are typed and shown in the shop's unit and sent in mm.
+//!
+//! A fixture too involved for the library is modelled in the design itself (George, 2026-12-06:
+//! "when fixtures are more complicated, I like to do them in the model"): the section's "Fixtures
+//! in the design" ticks pick those bodies (`fixture_bodies`), which are then never part of the part.
+
+use serde_json::{Value, json};
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::expr::Kind;
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, Mount, Opening, Parallels, QuarterTurn};
+
+use crate::SolveApp;
+use crate::length_input;
+use crate::ui_kit;
+
+const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
+const TURN_NAMES: [&str; 4] = ["0°", "90°", "180°", "270°"];
+
+/// One fixture in the setup, as typed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UseFields {
+    /// The setup's copy of the fixture's definition.
+    pub def: FixtureDef,
+    /// Where a fixture with no seat stands, kept as it was made.
+    pub at: Option<Frame>,
+    /// 0: as set here; `i`: the fixture's saved setup `i - 1`, as it was picked.
+    pub config: usize,
+    /// 0: the jaws the model shows; `i`: jaw set `i - 1`.
+    pub jaw_set: usize,
+    /// An index into [`TURNS`].
+    pub turn: usize,
+    /// 0: closed on the stock; 1: the typed opening.
+    pub opening: usize,
+    pub opening_value: String,
+    pub parallels: bool,
+    pub parallel_height: String,
+    pub parallel_fixed: String,
+    pub parallel_moving: String,
+    /// Blank: the jaws' width.
+    pub parallel_length: String,
+    /// Blank: the seat's full jaw height.
+    pub grip: String,
+    /// The fixture it stands on, by id; `None` for the table.
+    pub on: Option<String>,
+    pub station: String,
+    pub on_turn: usize,
+    /// The name to save the fixture's setup under.
+    pub save_name: String,
+}
+
+/// The Fixture section's fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkholdingFields {
+    /// The library folder the fixtures were read from (Preferences); empty for none.
+    pub folder: String,
+    /// The library has been read (on the form's first frame, and again when the folder changes).
+    pub read: bool,
+    /// A new setup: the first read puts the library's default fixture in it.
+    pub start_with_default: bool,
+    pub library: Vec<FixtureDef>,
+    pub default_fixture: Option<String>,
+    /// Why the library could not be read, or what it skipped.
+    pub library_note: Option<String>,
+    pub uses: Vec<UseFields>,
+    /// The library fixture the Add row offers.
+    pub add: usize,
+    /// The last library write's answer, shown under the fixture it was for.
+    pub saved: Option<(usize, Result<(), String>)>,
+    /// The parameter the fields made when the form opened (an edit sends it only when changed);
+    /// `None` for a new setup.
+    pub loaded: Option<Value>,
+    /// Bodies of the design that are fixtures, in the design's body order.
+    pub design: Vec<String>,
+    /// What they were when the form opened, so an edit sends them only when changed.
+    pub design_was: Option<Vec<String>>,
+}
+
+/// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
+fn plain_config() -> FixtureConfig {
+    FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
+}
+
+fn turn_index(t: QuarterTurn) -> usize {
+    TURNS.iter().position(|x| *x == t).unwrap_or(0)
+}
+
+/// The fields showing `config` on fixture `def`.
+fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Option<Frame>) -> UseFields {
+    let len = |mm: f64| length_input::shown(doc, mm);
+    let saved = def.configs.iter().position(|c| !config.name.is_empty() && c == config).map_or(0, |i| i + 1);
+    let jaw_set = config.jaw_set.as_ref().and_then(|n| def.jaw_sets.iter().position(|j| &j.name == n)).map_or(0, |i| i + 1);
+    let p = config.parallels;
+    UseFields {
+        at,
+        config: saved,
+        jaw_set,
+        turn: turn_index(config.turn),
+        opening: usize::from(matches!(config.opening, Opening::Value { .. })),
+        opening_value: match config.opening {
+            Opening::Value { mm } => len(mm),
+            Opening::ToStock => String::new(),
+        },
+        parallels: p.is_some(),
+        parallel_height: p.map(|p| len(p.height)).unwrap_or_default(),
+        parallel_fixed: p.map(|p| len(p.fixed_thickness)).unwrap_or_default(),
+        parallel_moving: p.map(|p| len(p.moving_thickness)).unwrap_or_default(),
+        parallel_length: p.and_then(|p| p.length).map(len).unwrap_or_default(),
+        grip: config.grip.map(len).unwrap_or_default(),
+        on: config.on.as_ref().map(|m| m.fixture.clone()),
+        station: config.on.as_ref().map(|m| m.station.to_string()).unwrap_or_else(|| "1".into()),
+        on_turn: config.on.as_ref().map_or(0, |m| turn_index(m.turn)),
+        save_name: config.name.clone(),
+        def,
+    }
+}
+
+/// A library fixture as a new setup takes it: in its first saved setup, else plain.
+fn fresh_use(doc: &Document, def: &FixtureDef) -> UseFields {
+    let config = def.configs.first().cloned().unwrap_or_else(plain_config);
+    use_fields(doc, def.clone(), &config, None)
+}
+
+/// What a fixture's typed fields make, or why they can't.
+fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
+    let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
+    let opt = |v: &str| if v.trim().is_empty() { Ok(None) } else { mm(v).map(Some) };
+    let seat = u.def.seat.is_some() || !u.def.jaw_sets.is_empty();
+    let parallels = if seat && u.parallels {
+        Some(Parallels {
+            height: mm(&u.parallel_height)?,
+            fixed_thickness: mm(&u.parallel_fixed)?,
+            moving_thickness: mm(&u.parallel_moving)?,
+            length: opt(&u.parallel_length)?,
+        })
+    } else {
+        None
+    };
+    let on = match &u.on {
+        Some(fixture) => {
+            let station = u.station.trim().parse::<u32>().ok().filter(|s| *s >= 1).ok_or_else(|| tr!("ui.cam.fix_bad_station").to_string())?;
+            Some(Mount { fixture: fixture.clone(), station, turn: TURNS.get(u.on_turn).copied().unwrap_or_default() })
+        }
+        None => None,
+    };
+    let mut config = FixtureConfig {
+        name: String::new(),
+        jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()),
+        opening: if u.def.slide.is_some() && u.opening == 1 { Opening::Value { mm: mm(&u.opening_value)? } } else { Opening::ToStock },
+        grip: if seat && parallels.is_none() { opt(&u.grip)? } else { None },
+        turn: TURNS.get(u.turn).copied().unwrap_or_default(),
+        on,
+        parallels,
+    };
+    // A saved setup left as it was keeps its name.
+    if let Some(saved) = u.config.checked_sub(1).and_then(|i| u.def.configs.get(i)) {
+        config.name = saved.name.clone();
+        if config != *saved {
+            config.name.clear();
+        }
+    }
+    Ok(config)
+}
+
+/// Read the library in `folder`; an empty folder reads nothing.
+fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
+    f.folder = folder.to_string();
+    f.library.clear();
+    f.default_fixture = None;
+    f.library_note = None;
+    f.add = 0;
+    if folder.trim().is_empty() {
+        return;
+    }
+    match app.session.execute("cam.fixtures.library", &json!({ "folder": folder })) {
+        Ok(answer) => {
+            f.library = answer["fixtures"].as_array().into_iter().flatten().filter_map(|d| serde_json::from_value(d.clone()).ok()).collect();
+            f.default_fixture = answer["default_fixture"].as_str().map(str::to_string);
+            let skipped = answer["problems"].as_array().map_or(0, Vec::len);
+            if skipped > 0 {
+                f.library_note = Some(format!("{} {skipped}", tr!("ui.cam.fix_library_skipped")));
+            } else if f.library.is_empty() {
+                // Model files alone are not a library: each fixture is added to its list first.
+                f.library_note = Some(tr!("ui.cam.fix_library_empty").to_string());
+            }
+        }
+        Err(e) => f.library_note = Some(e.to_string()),
+    }
+    if let Some(i) = f.default_fixture.as_ref().and_then(|d| f.library.iter().position(|x| &x.id == d)) {
+        f.add = i;
+    }
+}
+
+/// Fields for a new setup. Its first frame reads the library and puts in the library's default
+/// fixture, in its first saved setup.
+pub fn new_fields() -> WorkholdingFields {
+    WorkholdingFields { start_with_default: true, ..WorkholdingFields::default() }
+}
+
+/// Fields showing setup `s` (the program's JSON) as it was made.
+pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
+    let mut f = WorkholdingFields::default();
+    let uses: Vec<FixtureUse> = serde_json::from_value(s["workholding"].clone()).unwrap_or_default();
+    f.uses = uses.into_iter().map(|u| use_fields(doc, u.def, &u.config, u.at)).collect();
+    f.loaded = Some(list_param(doc, &f).unwrap_or(Value::Null));
+    f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
+    f.design_was = Some(f.design.clone());
+    f
+}
+
+/// Fields for a NEW setup holding `uses` (a setup template's fixtures). The library is read on the
+/// first frame as for any form; nothing is taken as already sent.
+pub fn template_fields(doc: &Document, uses: &[FixtureUse]) -> WorkholdingFields {
+    let uses = uses
+        .iter()
+        .map(|u| {
+            let mut config = u.config.clone();
+            // Placing refuses a grip with parallels.
+            if config.parallels.is_some() {
+                config.grip = None;
+            }
+            use_fields(doc, u.def.clone(), &config, u.at)
+        })
+        .collect();
+    WorkholdingFields { uses, ..WorkholdingFields::default() }
+}
+
+/// The `fixture_bodies` parameter the ticks make: `None` when an edit leaves them as they were,
+/// or a new setup has none.
+pub fn design_param(f: &WorkholdingFields) -> Option<Value> {
+    match &f.design_was {
+        Some(was) if *was == f.design => None,
+        None if f.design.is_empty() => None,
+        _ => Some(json!(f.design)),
+    }
+}
+
+/// "Fixtures in the design": one tick per body of the design. A body ticked here stops being part
+/// of the part (`part`, the Model section's ticks), and one ticked as the part again stops being a
+/// fixture.
+pub fn show_design(ui: &mut egui::Ui, f: &mut WorkholdingFields, bodies: &[String], part: &mut Vec<String>) {
+    f.design.retain(|b| bodies.contains(b) && !part.contains(b));
+    ui_kit::text(ui, tr!("ui.cam.fix_design"), ui_kit::Text::Heading("cam_fix_design"));
+    if bodies.len() < 2 {
+        ui_kit::text(ui, tr!("ui.cam.fix_design_none"), ui_kit::Text::Note("cam_fix_design_none"));
+        return;
+    }
+    for body in bodies {
+        let mut on = f.design.contains(body);
+        ui.push_id(("cam_fix_design", body.as_str()), |ui| {
+            if ui_kit::checkbox(ui, body, &mut on).changed() {
+                if on {
+                    f.design.push(body.clone());
+                    f.design.sort_by_key(|b| bodies.iter().position(|x| x == b));
+                    part.retain(|b| b != body);
+                } else {
+                    f.design.retain(|b| b != body);
+                }
+            }
+        });
+    }
+}
+
+/// Read the library on the form's first frame, and again when its folder (Preferences, or Choose)
+/// changes. A new setup takes the default fixture from the first read.
+pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
+    if f.read && f.folder == app.preferences.cam_fixture_library {
+        return;
+    }
+    let folder = app.preferences.cam_fixture_library.clone();
+    read_library(app, f, &folder);
+    f.read = true;
+    if std::mem::take(&mut f.start_with_default)
+        && f.uses.is_empty()
+        && let Some(def) = f.default_fixture.as_ref().and_then(|d| f.library.iter().find(|x| &x.id == d))
+    {
+        f.uses.push(fresh_use(&app.session.doc, def));
+    }
+}
+
+fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value, String> {
+    let mut out = Vec::with_capacity(f.uses.len());
+    for u in &f.uses {
+        let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
+        let fixture = FixtureUse { def: u.def.clone(), config, at: u.at };
+        out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
+    }
+    Ok(Value::Array(out))
+}
+
+/// The `workholding` parameter the fields make. `None` when an edit leaves the fixtures as they
+/// were, or a new setup has none.
+pub fn workholding_param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Value>, String> {
+    let list = list_param(doc, f)?;
+    Ok(match &f.loaded {
+        Some(loaded) if *loaded == list => None,
+        None if f.uses.is_empty() => None,
+        _ => Some(list),
+    })
+}
+
+/// The definition with its saved setups left out, to tell a changed fixture from a new setup saved.
+fn without_configs(def: &FixtureDef) -> FixtureDef {
+    FixtureDef { configs: Vec::new(), ..def.clone() }
+}
+
+/// Ask for the library folder with the host's dialog; the form reads it on its next frame.
+fn choose_folder(app: &mut SolveApp) {
+    if app.services.pick_folder.is_none() {
+        app.set_status(tr!("ui.cam.fix_no_picker").to_string(), true);
+        return;
+    }
+    let current = app.preferences.cam_fixture_library.clone();
+    app.pick_folder(&current, |app, path| {
+        if let Some(p) = path {
+            app.preferences.cam_fixture_library = p;
+        }
+    });
+}
+
+/// Save fixture `i`'s setup to the library under its typed name.
+fn save_config(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) {
+    let Some(u) = f.uses.get(i) else { return };
+    let name = u.save_name.trim().to_string();
+    let result = if name.is_empty() {
+        Err(tr!("ui.cam.fix_save_needs_name").to_string())
+    } else {
+        config_of(&app.session.doc, u).and_then(|mut config| {
+            config.name = name;
+            let p = json!({ "folder": f.folder, "fixture": u.def.id, "config": config });
+            app.session.execute("cam.fixtures.config.save", &p).map(|_| config).map_err(|e| e.to_string())
+        })
+    };
+    match result {
+        Ok(config) => {
+            let folder = f.folder.clone();
+            read_library(app, f, &folder);
+            if let Some(u) = f.uses.get_mut(i) {
+                match u.def.configs.iter_mut().find(|c| c.name == config.name) {
+                    Some(old) => *old = config.clone(),
+                    None => u.def.configs.push(config.clone()),
+                }
+                u.config = u.def.configs.iter().position(|c| *c == config).map_or(0, |k| k + 1);
+            }
+            f.saved = Some((i, Ok(())));
+        }
+        Err(e) => f.saved = Some((i, Err(e))),
+    }
+}
+
+/// One fixture's rows. True when it is to be removed.
+fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
+    let doc = &app.session.doc;
+    let others: Vec<(String, String)> = f
+        .uses
+        .iter()
+        .enumerate()
+        .filter(|(k, o)| *k != i && !o.def.stations.is_empty())
+        .map(|(_, o)| (o.def.id.clone(), o.def.name.clone()))
+        .collect();
+    let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
+    let Some(u) = f.uses.get_mut(i) else { return false };
+    ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
+    if let Some(lib) = &library_def
+        && without_configs(lib) != without_configs(&u.def)
+    {
+        ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "", true, false).clicked() {
+            let configs = std::mem::take(&mut u.def.configs);
+            u.def = FixtureDef { configs, ..lib.clone() };
+        }
+    }
+    // A saved setup picked fills the rows; a row changed afterwards makes it "as set here".
+    let mut names = vec![tr!("ui.cam.fix_config_typed").to_string()];
+    names.extend(u.def.configs.iter().map(|c| c.name.clone()));
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let before = u.config;
+    ui_kit::choice_row(ui, tr!("ui.cam.fix_config"), "cam_fix_config", &mut u.config, &names);
+    if u.config != before
+        && let Some(saved) = u.config.checked_sub(1).and_then(|k| u.def.configs.get(k)).cloned()
+    {
+        *u = use_fields(doc, u.def.clone(), &saved, u.at);
+    }
+    if !u.def.jaw_sets.is_empty() {
+        let mut jaws = vec![tr!("ui.cam.fix_jaws_model").to_string()];
+        jaws.extend(u.def.jaw_sets.iter().map(|j| j.name.clone()));
+        let jaws: Vec<&str> = jaws.iter().map(String::as_str).collect();
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_jaws"), "cam_fix_jaws", &mut u.jaw_set, &jaws);
+    }
+    ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
+    if u.def.slide.is_some() {
+        let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed")];
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, &kinds);
+        if u.opening == 1 {
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
+        }
+    }
+    if u.def.seat.is_some() || !u.def.jaw_sets.is_empty() {
+        if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
+            u.parallels = !u.parallels;
+        }
+        if u.parallels {
+            ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), &mut u.parallel_height);
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
+            ui_kit::hint_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"));
+        } else {
+            ui_kit::hint_row(ui, tr!("ui.cam.fix_grip"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
+        }
+    }
+    if !others.is_empty() || u.on.is_some() {
+        let mut names = vec![tr!("ui.cam.fix_on_table").to_string()];
+        names.extend(others.iter().map(|(_, n)| n.clone()));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut on = u.on.as_ref().and_then(|id| others.iter().position(|(o, _)| o == id)).map_or(0, |k| k + 1);
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_on"), "cam_fix_on", &mut on, &names);
+        u.on = on.checked_sub(1).and_then(|k| others.get(k)).map(|(id, _)| id.clone());
+        if u.on.is_some() {
+            ui_kit::text_row(ui, tr!("ui.cam.fix_station"), &mut u.station, "");
+            ui_kit::choice_row(ui, tr!("ui.cam.fix_on_turn"), "cam_fix_on_turn", &mut u.on_turn, &TURN_NAMES);
+        }
+    }
+    // A row changed since a saved setup was picked: it is now set here.
+    if let Some(saved) = u.config.checked_sub(1).and_then(|k| u.def.configs.get(k))
+        && config_of(doc, u).is_ok_and(|c| c.name != saved.name)
+    {
+        u.config = 0;
+    }
+    let mut save = false;
+    if library_def.is_some() && !f.folder.is_empty() {
+        ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
+        save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "", true, false).clicked();
+    }
+    let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "", true, true).clicked();
+    if save {
+        save_config(app, f, i);
+    }
+    match &f.saved {
+        Some((k, Ok(()))) if *k == i => {
+            ui_kit::text(ui, tr!("ui.cam.fix_saved"), ui_kit::Text::Note("cam_fix_saved"));
+        }
+        Some((k, Err(e))) if *k == i => {
+            ui_kit::text(ui, e, ui_kit::Text::Error("cam_fix_save_error"));
+        }
+        _ => {}
+    }
+    remove
+}
+
+/// Draw the Fixture section.
+pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
+    refresh(app, f);
+    ui_kit::text(ui, tr!("ui.cam.fix_heading"), ui_kit::Text::Heading("cam_fix_heading"));
+    if f.folder.is_empty() {
+        ui_kit::text(ui, tr!("ui.cam.fix_library_none"), ui_kit::Text::Note("cam_fix_library_none"));
+    } else {
+        ui_kit::value_row(ui, tr!("ui.cam.fix_library"), &f.folder);
+    }
+    if let Some(note) = &f.library_note {
+        ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_library_note"));
+    }
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "", true, false).clicked() {
+        choose_folder(app);
+    }
+    if f.uses.is_empty() {
+        ui_kit::text(ui, tr!("ui.cam.fix_none"), ui_kit::Text::Note("cam_fix_none"));
+    }
+    let mut remove = None;
+    for i in 0..f.uses.len() {
+        ui.push_id(("cam_fix_use", i), |ui| {
+            if use_rows(app, ui, f, i) {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        let gone = f.uses.remove(i).def.id;
+        // What stood on it now stands on the table.
+        for u in &mut f.uses {
+            if u.on.as_deref() == Some(gone.as_str()) {
+                u.on = None;
+            }
+        }
+        f.saved = None;
+    }
+    // A fixture's id is used once in a setup.
+    let free: Vec<&FixtureDef> = f.library.iter().filter(|d| !f.uses.iter().any(|u| u.def.id == d.id)).collect();
+    if !free.is_empty() {
+        let names: Vec<&str> = free.iter().map(|d| d.name.as_str()).collect();
+        f.add = f.add.min(free.len() - 1);
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_add_pick"), "cam_fix_add_pick", &mut f.add, &names);
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_add"), "", true, false).clicked()
+            && let Some(def) = free.get(f.add).map(|d| (*d).clone())
+        {
+            f.uses.push(fresh_use(&app.session.doc, &def));
+            f.add = 0;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_workholding_tests.rs"]
+mod tests;

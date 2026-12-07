@@ -72,8 +72,9 @@ pub(crate) fn setup_shown(ctx: &egui::Context, ops: &[&str]) -> bool {
     ops.is_empty() || ops.iter().any(|op| !h.contains(*op))
 }
 
-/// The toolpaths drawn now: the current ones whose operations' eyes are open.
-fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
+/// The toolpaths drawn now: the current ones whose operations' eyes are open. Anything that
+/// picks or measures toolpaths in the view uses this set, so a hidden one can't be clicked.
+pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
     let h = hidden(ctx);
     shown_toolpaths(&app.session).into_iter().filter(|tp| !h.contains(&tp.operation)).collect()
 }
