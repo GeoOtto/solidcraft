@@ -31,8 +31,18 @@ pub struct SetupForm {
     /// The part bodies, which way the part sits, and where zero is.
     pub place: crate::manufacture_setup::Placement,
     pub stock: crate::manufacture_stock::StockFields,
+    /// The fixtures that hold the stock (the Fixture section).
+    pub workholding: crate::manufacture_workholding::WorkholdingFields,
     /// The setup's stock was sized around the part, so Update Stock can size it again.
     pub refit: bool,
+    /// The machine a setup is made on (its template's, else the last setup's, else the program's or
+    /// the shop's first); `Some("")` for none. `None` until the Machine row has shown: the engine
+    /// then picks the same default.
+    pub machine: Option<String>,
+    /// The Machine row's choices, `(id, name)`: the program's machines, then the shop's.
+    pub machines: Vec<(String, String)>,
+    /// A new setup's Template row.
+    pub template: crate::manufacture_templates::TemplateChoice,
     /// The work material: picked from the shop's materials file, or typed.
     pub material: crate::manufacture_material::MaterialFields,
     /// What the view draws for the form now: the parameters it was made from, and the setup they
@@ -44,6 +54,7 @@ pub struct SetupForm {
 pub enum Form {
     Setup(Box<SetupForm>),
     Operation(Box<crate::manufacture_operation_form::OperationForm>),
+    SaveTemplate(Box<crate::manufacture_templates::SaveTemplateForm>),
 }
 
 /// The open window.
@@ -99,10 +110,13 @@ pub fn start(app: &mut SolveApp, id: &str) {
 fn start_in_unit(app: &mut SolveApp, id: &str) {
     open(app);
     match id {
-        "cam.setup.create" => {
+        "cam.setup.create" | "cam.setup.from_template" => {
             let n = app.session.doc.manufacture.setups.len();
             let p = program(app);
-            let form = new_setup_form(app, &p, n);
+            let mut form = new_setup_form(app, &p, n);
+            if id == "cam.setup.from_template" {
+                form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
+            }
             if let Some(w) = &mut app.manufacture {
                 w.form = Some(Form::Setup(Box::new(form)));
             }
@@ -210,10 +224,79 @@ pub(crate) fn parse_offset(text: &str) -> Option<Value> {
     (54..=59).contains(&n).then(|| json!({"kind": "standard", "number": n}))
 }
 
-fn setup_line(s: &Value) -> String {
+/// A setup's row in the tree: its name, work offset, operations and the machine it runs on.
+fn setup_line(program: &Value, s: &Value) -> String {
     let ops = s["operations"].as_array().map_or(0, Vec::len);
     let offset = offset_text(&s["wcs"]["offset"]);
-    tr!("ui.cam.setup_line", name = text(&s["name"]), offset = &offset, count = &ops.to_string()).to_string()
+    let line = tr!("ui.cam.setup_line", name = text(&s["name"]), offset = &offset, count = &ops.to_string()).to_string();
+    match machine_name(program, &s["machine"]) {
+        Some(m) => format!("{line} · {m}"),
+        None => line,
+    }
+}
+
+/// The name of machine `id` in the program, else the id itself; `None` for no machine.
+fn machine_name(program: &Value, id: &Value) -> Option<String> {
+    let id = id.as_str().filter(|m| !m.is_empty())?;
+    let named = program["machines"].as_array().into_iter().flatten().find(|m| m["id"] == id).and_then(|m| m["name"].as_str());
+    Some(named.unwrap_or(id).to_string())
+}
+
+/// The Machine row's choices, read once. A new setup with no machine yet starts on the one the
+/// engine would give it: the last setup's, else the program's first. A program with no machine
+/// leaves it unset, and Save asks for a pick (never a silent default: the integrator, 2026-12-06).
+fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
+    if !f.machines.is_empty() {
+        return;
+    }
+    if let Ok(answer) = app.session.execute("cam.machines.shop", &json!({})) {
+        f.machines = answer["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                let id = m["id"].as_str()?.to_string();
+                Some((id.clone(), m["name"].as_str().unwrap_or(&id).to_string()))
+            })
+            .collect();
+    }
+    if f.machine.is_none() && f.editing.is_none() {
+        let m = &app.session.doc.manufacture;
+        f.machine = m.setups.iter().rev().find_map(|x| x.machine.clone()).or_else(|| m.machines.first().map(|x| x.id.clone()));
+    }
+}
+
+/// The Machine row: the program's machines, then the shop's (picking one of those adds it to the
+/// program on Save), then No machine. A new setup shows the machine it will get, or "Pick a
+/// machine" when there is none to start from.
+fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
+    if f.machines.is_empty() {
+        return;
+    }
+    // A machine the list lacks (a file from elsewhere) still shows.
+    let current = f.machine.clone().unwrap_or_default();
+    if !current.is_empty() && !f.machines.iter().any(|(id, _)| *id == current) {
+        f.machines.push((current.clone(), current.clone()));
+    }
+    let asking = f.machine.is_none();
+    let mut names: Vec<String> = Vec::new();
+    if asking {
+        names.push(tr!("ui.cam.machine_pick").to_string());
+    }
+    names.extend(f.machines.iter().map(|(_, name)| name.clone()));
+    names.push(tr!("ui.cam.machine_none").to_string());
+    let skip = usize::from(asking);
+    let mut pick = if asking { 0 } else { skip + f.machines.iter().position(|(id, _)| *id == current).unwrap_or(f.machines.len()) };
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.machine_tip"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam.machine"), "cam_setup_machine", &mut pick, &names);
+    });
+    if asking {
+        ui_kit::text(ui, tr!("ui.cam.machine_pick_note"), ui_kit::Text::Note("cam_machine_pick_note"));
+    }
+    if !(asking && pick == 0) {
+        f.machine = Some(f.machines.get(pick.saturating_sub(skip)).map(|(id, _)| id.clone()).unwrap_or_default());
+    }
 }
 
 fn operation_line(program: &Value, op: &Value) -> String {
@@ -252,7 +335,13 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
         place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
+        workholding: crate::manufacture_workholding::new_fields(),
         refit: false,
+        // A plain New Setup on a machine that has templates starts from its first (George's card,
+        // 2026-12-06): the machine is the last setup's.
+        machine: program["setups"].as_array().and_then(|s| s.last()).and_then(|s| s["machine"].as_str()).map(str::to_string),
+        machines: Vec::new(),
+        template: crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::MachineFirst),
     }
     .with_origin_on_the_part_after_earlier_setups()
 }
@@ -280,7 +369,11 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         offset: offset_text(&s["wcs"]["offset"]),
         place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
+        workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
         refit: s["stock_rule"].is_object(),
+        machine: Some(s["machine"].as_str().unwrap_or_default().to_string()),
+        machines: Vec::new(),
+        template: Default::default(),
         material: crate::manufacture_material::edit_fields(s),
     }
 }
@@ -294,6 +387,14 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if !f.name.trim().is_empty() {
         p.insert("name".into(), json!(f.name.trim()));
     }
+    // "" is no machine. A new setup whose Machine row still asks is refused: no silent default.
+    match &f.machine {
+        Some(m) => {
+            p.insert("machine".into(), json!(m));
+        }
+        None if f.editing.is_none() && !f.machines.is_empty() => return Err(tr!("ui.cam.machine_pick_first").to_string()),
+        None => {}
+    }
     if !f.op_number.trim().is_empty() || f.editing.is_some() {
         let op: u32 =
             if f.op_number.trim().is_empty() { 0 } else { f.op_number.trim().parse().map_err(|_| tr!("ui.cam.bad_op_number").to_string())? };
@@ -306,6 +407,12 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     p.insert("wcs".into(), Value::Object(wcs));
     if let Some((key, stock)) = crate::manufacture_stock::stock_param(doc, &f.stock)? {
         p.insert(key, stock);
+    }
+    if let Some(workholding) = crate::manufacture_workholding::workholding_param(doc, &f.workholding)? {
+        p.insert("workholding".into(), workholding);
+    }
+    if let Some(bodies) = crate::manufacture_workholding::design_param(&f.workholding) {
+        p.insert("fixture_bodies".into(), bodies);
     }
     f.material.params(&mut p);
     Ok(Value::Object(p))
@@ -366,6 +473,7 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
     match app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
         Some(Form::Setup(f)) if f.editing.is_some() => tr!("cmd.cam.setup.update").to_string(),
         Some(Form::Setup(_)) => tr!("cmd.cam.setup.create").to_string(),
+        Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
         _ => tr!("ui.cam.operation_title").to_string(),
     }
 }
@@ -397,6 +505,9 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
             Some(Form::Operation(mut f)) => {
                 w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+            }
+            Some(Form::SaveTemplate(mut f)) => {
+                w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
             }
             None => {}
         }
@@ -509,6 +620,7 @@ pub(crate) enum RowAction {
     EditSetup(String),
     NewOperation(String),
     EditOperation(String),
+    SaveTemplate(String),
     Run(&'static str, Value),
 }
 
@@ -521,6 +633,7 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
         ),
+        (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "save"), RowAction::SaveTemplate(id.into())),
         (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.setup.delete", json!({ "setup": id }))),
     ]
 }
@@ -593,6 +706,10 @@ pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWin
                 w.form = Some(Form::Operation(Box::new(form)));
             }
         }
+        RowAction::SaveTemplate(setup) => {
+            let name = program["setups"].as_array().into_iter().flatten().find(|s| s["id"] == *setup).map(|s| text(&s["name"]).to_string()).unwrap_or_default();
+            w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
+        }
         RowAction::EditOperation(id) => {
             w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
         }
@@ -620,7 +737,7 @@ fn program_view(
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let row = tree_row(ui, &id, &setup_line(s), picked, false, 0.0);
+        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0);
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
         }
@@ -819,6 +936,10 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
         probe.place = place;
     }
     probe.preview = None;
+    // Save waits for a machine to be picked; the drawing doesn't.
+    if probe.machine.is_none() {
+        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
+    }
     let Ok(params) = setup_params(&app.session.doc, &probe) else {
         f.preview = None;
         return;
@@ -837,15 +958,22 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         if f.editing.is_some() { tr!("cmd.cam.setup.update") } else { tr!("cmd.cam.setup.create") },
         ui_kit::Text::Heading("cam_setup_form"),
     );
+    load_machines(app, f);
+    if f.editing.is_none() {
+        crate::manufacture_templates::show(app, ui, f);
+    }
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
+    machine_row(ui, f);
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
-    crate::manufacture_stock::show(ui, &mut f.stock);
+    crate::manufacture_stock::show(app, ui, &mut f.stock);
     crate::manufacture_material::show(app, ui, &mut f.material);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     take_setup_click(app, f, error);
+    crate::manufacture_workholding::show(app, ui, &mut f.workholding);
+    crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
     crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some());
     let shown = hovered_placement(app, f);
