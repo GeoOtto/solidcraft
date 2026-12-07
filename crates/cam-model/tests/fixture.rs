@@ -295,3 +295,34 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
     let at = s.workholding[0].at.as_ref().unwrap();
     assert!(close(at.origin[0], -20.0) && close(at.origin[1], -15.0) && close(at.origin[2], 0.0), "the fixture stays put: {at:?}");
 }
+
+/// An operation carried to a setup whose zero is 5 mm higher keeps a height typed in the WCS
+/// where it was (Verify Vera, on #220): the typed number drops by 5, a model-top ref is measured
+/// again and stays as it is.
+#[test]
+fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
+    use solidcraft_cam_model::{HeightFrom, HeightRef, HeightRefs, OperationKind, Strategy};
+    let mut op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
+        "id": "op1", "name": "Face 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "face", "passes": {
+            "top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
+    }))
+    .unwrap();
+    let OperationKind::ThreeAxis(Strategy::Face { passes }) = &mut op.kind else { panic!() };
+    passes.height_refs = Some(Box::new(HeightRefs {
+        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0 },
+        bottom: HeightRef { from: HeightFrom::ModelTop, offset: -1.0 },
+        clearance: HeightRef { from: HeightFrom::Top, offset: 15.0 },
+        retract: HeightRef { from: HeightFrom::Top, offset: 5.0 },
+    }));
+    let from = Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 };
+    let to = Wcs { origin: [0.0, 0.0, 5.0], ..from.clone() };
+    solidcraft_cam_model::setup::carry_operation(&mut op, &from, &to).unwrap();
+    let OperationKind::ThreeAxis(Strategy::Face { passes }) = &op.kind else { panic!() };
+    let refs = passes.height_refs.as_ref().unwrap();
+    assert!((refs.top.offset + 5.0).abs() < 1e-9, "{refs:?}");
+    assert!((refs.bottom.offset + 1.0).abs() < 1e-9 && refs.bottom.from == HeightFrom::ModelTop, "{refs:?}");
+    assert!((passes.top + 5.0).abs() < 1e-9, "{passes:?}");
+}
