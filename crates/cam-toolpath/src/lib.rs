@@ -529,14 +529,22 @@ fn face_around<K: Regions>(
     };
     let centres = rect([x0, y0], [x1, y1]);
     let mut keep = fixtures::KeepOut::new(fx, tool, passes).with_stock(passes.radial_stock_to_leave);
-    if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL {
-        return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
-    }
     // Every tool centre of the rows, entries and run-outs past the stock included (Verify Vera,
     // #209); one row is a line, so the rectangle is opened a hair to make it a region.
     let ([sx0, sy0], [sx1, sy1]) = face::swept(area, cutter, passes.stepover)?;
     let sweep = rect([sx0, sy0 - geom2::TOL], [sx1, sy1 + geom2::TOL]);
-    if !keep.reaches(kernel, &sweep, &depth_levels(&lifted)?)? {
+    let levels = depth_levels(&lifted)?;
+    if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL {
+        // Too thin to face in rings round a fixture: the rows when clear of every fixture, else
+        // nothing, with the fixture in the way named (Verify Vera, #209).
+        for &z in &levels {
+            if let Some(fixture) = keep.blocking(kernel, &sweep, z)? {
+                return Ok((Vec::new(), vec![Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } }]));
+            }
+        }
+        return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
+    }
+    if !keep.reaches(kernel, &sweep, &levels)? {
         return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
     }
     let floor = offset::offset_regions(kernel, &centres, cutter.radius + passes.radial_stock_to_leave)?;
