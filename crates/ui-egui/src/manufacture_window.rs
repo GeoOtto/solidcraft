@@ -1046,7 +1046,7 @@ pub(crate) fn stock_summary(s: &crate::manufacture_stock::StockFields) -> String
     use crate::manufacture_stock::StockType;
     let Some((t, key)) = crate::manufacture_stock::STOCK_TYPES.get(s.kind) else { return String::new() };
     let name = solidcraft_ui_text::tr_by_id(key).to_string();
-    let typed = |v: &[&String]| v.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    let typed = |v: &[&String]| v.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
     let sizes = match t {
         StockType::FixedBox | StockType::FixedDovetail => typed(&[&s.size[0], &s.size[1], &s.size[2]]).join(" x "),
         StockType::FixedCylinder => typed(&[&s.diameter, &s.length]).join(" x "),
