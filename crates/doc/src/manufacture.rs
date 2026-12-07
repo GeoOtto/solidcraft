@@ -964,6 +964,7 @@ mod tests {
             overlap: None,
             shallow_angle: None,
             edge_band: 0.0,
+            rest: false,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -989,6 +990,7 @@ mod tests {
                 overlap,
                 shallow_angle,
                 edge_band: 0.0,
+                rest: false,
             },
             other => other,
         };
@@ -1010,6 +1012,7 @@ mod tests {
                 overlap: None,
                 shallow_angle: None,
                 edge_band: band,
+                rest: true,
             },
             other => other,
         };
