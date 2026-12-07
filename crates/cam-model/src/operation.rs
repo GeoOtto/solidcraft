@@ -238,6 +238,17 @@ pub enum Strategy {
         /// only. At most [`MAX_EDGE_BAND`].
         #[serde(default)]
         edge_band: f64,
+        /// Rest finishing: cut only where the finishing operations before this one (in this
+        /// setup and the setups it carries stock from, at any tilt) could not have finished the
+        /// part. A point counts as finished only when an earlier tool could touch it AND it lies
+        /// inside that operation's boundary and zone, and that operation left no more stock than
+        /// this one (Verify Vera's 3D rest rule). Anything unproved is left, so the area cut is
+        /// never smaller than the true rest area. An earlier operation that is missing, out of
+        /// date, or has Unreached or held findings makes the whole part count as left, with a
+        /// finding naming it. Saved files read off; a new operation starts with it off until
+        /// George picks otherwise.
+        #[serde(default)]
+        rest: bool,
     },
     Engrave(Engrave),
 }
