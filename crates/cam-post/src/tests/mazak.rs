@@ -507,3 +507,21 @@ fn the_clearance_move_can_be_turned_off_and_needs_a_position() {
     // On is the default, and a file saved before the option existed reads as on.
     assert!(PostOptions::default().clearance_park);
 }
+
+#[test]
+fn air_through_the_tool_posts_m132_with_a_single_block_note_the_first_time() {
+    // proshop-project #25: the shop's VC-Ez programs turn air through the tool on with M132 and
+    // everything off with M09. Not yet proved at the machine: the first M132 carries the note.
+    let mut a = contour();
+    a.coolant = Coolant::AirThroughTool;
+    let mut b = contour();
+    b.operation = "Contour 2".into();
+    b.coolant = Coolant::AirThroughTool;
+    let text = run_with(&mill(), 54, &[a, b], PostOptions::default(), Some(&TestTable)).unwrap();
+    assert_eq!(text.matches("(M132 AIR THROUGH TOOL - NOT YET PROVED)\n(SINGLE BLOCK THE FIRST RUN)\nG43").count(), 1, "{text}");
+    let note = text.find("NOT YET PROVED").unwrap();
+    let on = text.find("M132\n").unwrap();
+    assert!(note < on, "{text}");
+    assert!(text.lines().any(|l| l.starts_with("G43") && l.ends_with("M132")), "{text}");
+    assert!(text.contains("M09") && !text.contains("M08") && !text.contains("M51"), "{text}");
+}
