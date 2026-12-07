@@ -70,6 +70,17 @@ pub struct Rename {
     pub setup_id: String,
     pub from: String,
     pub to: String,
+    /// The op the new name is for; the setup is set for it too, so Post files it in `OP<op>`.
+    pub op: u32,
+}
+
+/// A setup as it stands, for Name Setups.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupNow {
+    pub id: String,
+    pub name: String,
+    /// The OP number the setup is already set for, if any.
+    pub op_number: Option<u32>,
 }
 
 /// What Name Setups proposes, shown for OK before anything changes.
@@ -80,15 +91,15 @@ pub struct SetupNames {
     pub left_alone: Vec<(String, String)>,
 }
 
-/// Names the setups (id, name, in setup order) from the job's ops: the ops the Work Order plans a
-/// machine for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order. A setup
-/// already named from one of those ops, and a fixture setup, keeps its name; every other setup
-/// takes the next op no setup has claimed, as `<part>_OP<op>-1A`. Nothing is proposed without a
-/// part number.
-pub fn propose_setup_names(job: &JobContext, setups: &[(String, String)]) -> SetupNames {
+/// Names the setups (in setup order) from the job's ops: the ops the Work Order plans a machine
+/// for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order. A setup already set
+/// for an OP number or named from one of the job's ops, and a fixture setup, keeps its name (plan
+/// #201: "never touching a setup that already has an op"); every other setup takes the next op no
+/// setup has claimed, as `<part>_OP<op>-1A`. Nothing is proposed without a part number.
+pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames {
     let mut out = SetupNames::default();
     let Some(part) = job.part_number.as_deref() else {
-        out.left_alone = setups.iter().map(|(_, n)| (n.clone(), "no part number: open the part from ProShop".to_string())).collect();
+        out.left_alone = setups.iter().map(|s| (s.name.clone(), "no part number: open the part from ProShop".to_string())).collect();
         return out;
     };
     let mut ops: Vec<u32> = job.machines.iter().filter_map(|m| m.op).collect();
@@ -100,15 +111,18 @@ pub fn propose_setup_names(job: &JobContext, setups: &[(String, String)]) -> Set
     ops.sort_unstable();
     ops.dedup();
     let own_op = |name: &str| -> Option<u32> { parse_program_name(name).name.and_then(|n| n.op.parse::<u32>().ok()).filter(|op| ops.contains(op)) };
-    let claimed: Vec<u32> = setups.iter().filter(|(_, n)| !is_fixture_program(n)).filter_map(|(_, n)| own_op(n)).collect();
+    let claimed: Vec<u32> = setups.iter().filter(|s| !is_fixture_program(&s.name)).filter_map(|s| s.op_number.or_else(|| own_op(&s.name))).collect();
     let mut free = ops.iter().copied().filter(|op| !claimed.contains(op));
-    for (id, name) in setups {
+    for s in setups {
+        let name = &s.name;
         if is_fixture_program(name) {
             out.left_alone.push((name.clone(), "a fixture program".to_string()));
+        } else if let Some(op) = s.op_number {
+            out.left_alone.push((name.clone(), format!("already set for OP{op}")));
         } else if let Some(op) = own_op(name) {
             out.left_alone.push((name.clone(), format!("already named for OP{op}")));
         } else if let Some(op) = free.next() {
-            out.renames.push(Rename { setup_id: id.clone(), from: name.clone(), to: format!("{part}_OP{op}-1A") });
+            out.renames.push(Rename { setup_id: s.id.clone(), from: name.clone(), to: format!("{part}_OP{op}-1A"), op });
         } else {
             out.left_alone.push((name.clone(), "no op left for it on the Work Order".to_string()));
         }

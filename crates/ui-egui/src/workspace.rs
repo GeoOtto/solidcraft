@@ -1058,6 +1058,8 @@ pub const SECTIONS: &[Section] = &[
     // The machining program: its window (setups and operations), a new setup, the tools.
     Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 2, ids: &["cam.program", "cam.setup.create"] },
     Section { tab: "MANUFACTURE", panel: "TOOLS", promoted: 1, ids: &["cam.tools.import"] },
+    // The shop job the design was opened for: its Work Order page, setups named from its ops.
+    Section { tab: "MANUFACTURE", panel: "JOB", promoted: 2, ids: &["cam.job.work_order", "cam.setups.name"] },
 ];
 
 const LEGACY_SURFACE_CREATE: Section =

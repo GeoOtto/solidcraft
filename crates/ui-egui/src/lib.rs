@@ -186,6 +186,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
+pub mod manufacture_job;
 mod manufacture_engrave_view;
 pub mod manufacture_operation_form;
 mod manufacture_toolpath_view;
@@ -978,6 +979,8 @@ pub struct SolveApp {
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
     /// The Manufacture window's last Simulate or Post answer.
     pub(crate) manufacture_actions: manufacture_actions::State,
+    /// Open Work Order, Open Job and Name Setups (`manufacture_job`).
+    pub(crate) manufacture_job: manufacture_job::State,
     /// The CAM Tools window, when open.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
@@ -1465,6 +1468,7 @@ impl SolveApp {
             design_report: None,
             manufacture: None,
             manufacture_actions: Default::default(),
+            manufacture_job: Default::default(),
             manufacture_tools: None,
             bom: None,
             material_card_review: None,
@@ -3657,6 +3661,9 @@ impl SolveApp {
         }
         if id == "document.inspect" {
             design_report::open(self);
+            return;
+        }
+        if manufacture_job::start(self, id) {
             return;
         }
         if matches!(id, "cam.program" | "cam.setup.create" | "cam.tools.import") {
@@ -5926,6 +5933,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_job::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());

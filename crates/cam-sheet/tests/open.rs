@@ -1,6 +1,6 @@
 //! The SolidCraft side of the shop's Open Work Order, open-part and Name Setups commands.
 
-use solidcraft_cam_sheet::open::{FolderMatch, PartFolder, Rename, find_part_folder, newest_design, propose_setup_names};
+use solidcraft_cam_sheet::open::{FolderMatch, PartFolder, Rename, SetupNow, find_part_folder, newest_design, propose_setup_names};
 use solidcraft_cam_sheet::{JobContext, take_job_args};
 
 fn args(v: &[&str]) -> Vec<String> {
@@ -97,8 +97,8 @@ fn job(part: Option<&str>, machine_ops: &[u32], op_names: &[&str]) -> JobContext
     take_job_args(a).expect("job").0
 }
 
-fn setups(names: &[&str]) -> Vec<(String, String)> {
-    names.iter().enumerate().map(|(i, n)| (format!("s{i}"), n.to_string())).collect()
+fn setups(names: &[&str]) -> Vec<SetupNow> {
+    names.iter().enumerate().map(|(i, n)| SetupNow { id: format!("s{i}"), name: n.to_string(), op_number: None }).collect()
 }
 
 #[test]
@@ -109,9 +109,9 @@ fn name_setups_from_the_jobs_ops() {
     assert_eq!(
         p.renames,
         vec![
-            Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "7501-201.a_OP40-1A".into() },
-            Rename { setup_id: "s1".into(), from: "Setup2".into(), to: "7501-201.a_OP50-1A".into() },
-            Rename { setup_id: "s2".into(), from: "Setup3".into(), to: "7501-201.a_OP60-1A".into() },
+            Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "7501-201.a_OP40-1A".into(), op: 40 },
+            Rename { setup_id: "s1".into(), from: "Setup2".into(), to: "7501-201.a_OP50-1A".into(), op: 50 },
+            Rename { setup_id: "s2".into(), from: "Setup3".into(), to: "7501-201.a_OP60-1A".into(), op: 60 },
         ]
     );
     assert_eq!(p.left_alone, vec![("Setup4".to_string(), "no op left for it on the Work Order".to_string())]);
@@ -123,11 +123,23 @@ fn name_setups_from_the_jobs_ops() {
 fn named_and_fixture_setups_are_left_alone() {
     let j = job(Some("P"), &[50, 60], &[]);
     let p = propose_setup_names(&j, &setups(&["Setup1", "P_OP50-2B", "P-FX50_OP10-1A"]));
-    assert_eq!(p.renames, vec![Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "P_OP60-1A".into() }]);
+    assert_eq!(p.renames, vec![Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "P_OP60-1A".into(), op: 60 }]);
     assert_eq!(
         p.left_alone,
         vec![("P_OP50-2B".to_string(), "already named for OP50".to_string()), ("P-FX50_OP10-1A".to_string(), "a fixture program".to_string())]
     );
     let none = propose_setup_names(&job(None, &[50], &[]), &setups(&["Setup1"]));
     assert!(none.renames.is_empty() && none.left_alone[0].1.contains("no part number"));
+}
+
+/// A setup already set for an OP number keeps its name, whatever it is called, and its op is
+/// never given to another setup (plan #201).
+#[test]
+fn a_setup_set_for_an_op_is_left_alone() {
+    let j = job(Some("P"), &[50, 60], &[]);
+    let mut s = setups(&["Setup1", "Roughing"]);
+    s[1].op_number = Some(50);
+    let p = propose_setup_names(&j, &s);
+    assert_eq!(p.renames, vec![Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "P_OP60-1A".into(), op: 60 }]);
+    assert_eq!(p.left_alone, vec![("Roughing".to_string(), "already set for OP50".to_string())]);
 }

@@ -25,6 +25,9 @@ macro_rules! unpaged_preferences {
             /// The local appearance library the Appearance panel loads whenever it opens (#20361); empty:
             /// none, the panel opens with no library, as it always has. Set by the panel's own checkbox.
             appearance_library: String = String::new();
+            /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
+            /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
+            cam_jobs_folder: String = String::new();
             /// The programs the user added to the slicer list, newest first.
             custom_slicers: Vec<String> = Vec::new();
             /// Imported theme files (`theme_files`), kept here so they also work in the browser.
