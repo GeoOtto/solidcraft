@@ -2458,7 +2458,7 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) > 5.0 || m.to[2] > z + 1e-9));
     // Through generate: the opening rides in Geometry.openings.
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
-    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
+    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016, leads: None });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
@@ -2678,7 +2678,7 @@ fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
     let clamp = ("clamp", [-20.0, 44.0, -50.0], [60.0, 60.0, 0.5]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0 };
+    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None };
     let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 0.0).collect();

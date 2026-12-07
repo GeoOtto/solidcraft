@@ -129,6 +129,11 @@ pub enum Strategy {
         edges: Vec<String>,
         width: f64,
         tip_offset: f64,
+        /// Arc on and arc off at each loop's start (George, 2026-12-07). `None` (older files)
+        /// goes straight down beside the edge as before; new operations start with
+        /// [`Leads::for_tool`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leads: Option<Leads>,
     },
     Drill {
         holes: Vec<String>,
