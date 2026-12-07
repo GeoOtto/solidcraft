@@ -20,6 +20,7 @@ fn a_setup_form_sends_its_stock_growth_in_millimetres() {
         place: crate::manufacture_setup::Placement { part: vec!["Part".into()], ..Default::default() },
         refit: false,
         editing: None,
+        material: Default::default(),
     };
     let p = setup_params(&inch_doc(), &f).unwrap();
     assert_eq!(p["name"], "Vise");

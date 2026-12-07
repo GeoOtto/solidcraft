@@ -33,6 +33,8 @@ pub struct SetupForm {
     pub stock: crate::manufacture_stock::StockFields,
     /// The setup's stock was sized around the part, so Update Stock can size it again.
     pub refit: bool,
+    /// The work material: picked from the shop's materials file, or typed.
+    pub material: crate::manufacture_material::MaterialFields,
 }
 
 #[derive(Clone, Debug)]
@@ -233,12 +235,14 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
 
 fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
+    let place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
     SetupForm {
         editing: None,
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
-        place: crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b)),
+        material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
+        place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         refit: false,
     }
@@ -269,6 +273,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
         refit: s["stock_rule"].is_object(),
+        material: crate::manufacture_material::edit_fields(s),
     }
 }
 
@@ -294,6 +299,7 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if let Some((key, stock)) = crate::manufacture_stock::stock_param(doc, &f.stock)? {
         p.insert(key, stock);
     }
+    f.material.params(&mut p);
     Ok(Value::Object(p))
 }
 
@@ -677,6 +683,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
     crate::manufacture_stock::show(ui, &mut f.stock);
+    crate::manufacture_material::show(app, ui, &mut f.material);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
