@@ -269,10 +269,11 @@ pub fn show_design(ui: &mut egui::Ui, f: &mut WorkholdingFields, bodies: &[Strin
 }
 
 /// Read the library on the form's first frame, and again when its folder (Preferences, or Choose)
-/// changes. With none in Preferences, the shop's own folder is read when this computer has it.
+/// changes. With none in Preferences, the shop's own folder is read when this computer has it
+/// (the drive is asked on the form's first frame only; after that its cached answer is used).
 /// A new setup takes the default fixture from the first read.
 pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
-    let folder = crate::manufacture_fixture_view::library_folder(app, true);
+    let folder = crate::manufacture_fixture_view::library_folder(app, !f.read);
     if f.read && f.folder == folder {
         return;
     }
