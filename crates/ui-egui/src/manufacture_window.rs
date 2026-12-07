@@ -604,14 +604,18 @@ fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, 
     } else {
         ui_kit::Text::NameCell(false)
     };
+    let end_space = solidcraft_theme::Tokens::get().space_10;
+    // The label stops before the eye, cut short with an ellipsis, never running under it.
+    let eye_width = if eye.is_some() { ui_kit::row_height() + end_space } else { 0.0 };
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
-        ui_kit::text(ui, label, style)
+        let width = (ui.available_width() - eye_width).max(0.0);
+        ui.allocate_ui(egui::vec2(width, ui_kit::row_height()), |ui| ui_kit::text(ui, label, style)).inner
     });
     let full = response.response.rect.with_max_x(ui.max_rect().right());
     // Clear of the panel's edge (its resize grip and a floating scroll bar), as the Browser's eyes.
     let side = full.height();
-    let end = full.right() - solidcraft_theme::Tokens::get().space_10;
+    let end = full.right() - end_space;
     let eye_rect = egui::Rect::from_min_max(egui::pos2(end - side, full.top()), egui::pos2(end, full.bottom()));
     let rect = if eye.is_some() { full.with_max_x(eye_rect.left()) } else { full };
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), rect.center());
