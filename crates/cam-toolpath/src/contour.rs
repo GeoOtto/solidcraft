@@ -523,7 +523,7 @@ fn starts(lp: &Loop2, tool_radius: f64) -> Vec<(usize, f64)> {
 pub const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_6;
 
 /// `lp` restarted at its first start ([`starts`]) where a lead of at most `radius` fits on the
-/// free side, with the lead-in and lead-out arcs there. With no lead wanted, or none fitting
+/// free side (at a sharp inside corner, two lead radii along the side after it), with the lead-in and lead-out arcs there. With no lead wanted, or none fitting
 /// anywhere, it starts in the middle of its longest side with no lead: a plunge or ramp at a
 /// corner would go in against two walls at once (Bench Ben, #208).
 fn start_and_lead<K: Regions>(
@@ -542,10 +542,22 @@ fn start_and_lead<K: Regions>(
     let (Some((keep, place)), true) = (&paths.keep, radius > TOL) else {
         return Ok((restart(plain), None));
     };
-    for &c in &candidates {
-        let segs = restart(c);
-        if let Some(lead) = lead_at(kernel, &segs, keep, *place, radius)? {
-            return Ok((segs, Some(lead)));
+    for &(i, t) in &candidates {
+        // A lead arc set right at a sharp inside corner would run back over the wall before it:
+        // a joint that fails is tried again a lead's width (two radii) along its side, so the
+        // mark still sits by the corner.
+        let mut tries = vec![t];
+        if t <= 0.0
+            && let Some(seg) = lp.segs.get(i)
+            && seg.length() > 4.0 * radius
+        {
+            tries.push(2.0 * radius / seg.length());
+        }
+        for t in tries {
+            let segs = restart((i, t));
+            if let Some(lead) = lead_at(kernel, &segs, keep, *place, radius)? {
+                return Ok((segs, Some(lead)));
+            }
         }
     }
     Ok((restart(plain), None))
