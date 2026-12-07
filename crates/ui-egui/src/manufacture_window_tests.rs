@@ -411,8 +411,14 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     assert_eq!(ring.len(), 8);
     assert!(ring.iter().any(|i| i == "cam.setup.create") && ring.iter().any(|i| i == "cam.operation.face"), "{ring:?}");
     assert!(!ring.iter().any(|i| i.starts_with("solid.") || i.starts_with("sketch.")), "{ring:?}");
+    assert!(!ring.iter().any(|i| i == "ui.delete"), "no Delete of the picked face or body on this tab: {ring:?}");
+    // Labels are the commands' own, translated.
+    let face = crate::context_menu::radial_items(&h.app).into_iter().find(|i| i.id == "cam.operation.face").unwrap();
+    assert_eq!(face.label, solidcraft_ui_text::tr_command("cam.operation.face", "Face"));
     let list: Vec<String> = crate::context_menu::items(&h.app, &crate::context_menu::Target::Viewport).into_iter().map(|i| i.id).collect();
-    for id in MENU_OPERATIONS.iter().chain(&["cam.setup.create", "cam.tools.import", "edit.undo"]) {
+    let ops = menu_operations();
+    assert_eq!(ops.len(), 7, "every operation button on the ribbon: {ops:?}");
+    for id in ops.iter().chain(&["cam.setup.create", "cam.tools.import", "edit.undo"]) {
         assert!(list.iter().any(|i| i == id), "{id} in {list:?}");
     }
     assert!(!list.iter().any(|i| i.starts_with("solid.") || i.starts_with("sketch.")), "{list:?}");

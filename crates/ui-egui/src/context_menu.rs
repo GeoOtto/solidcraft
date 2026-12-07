@@ -655,7 +655,7 @@ pub fn radial_items(app: &SolveApp) -> Vec<Item> {
         None => act("ui.repeat", "Repeat", "redo").key(&key).on(false),
     };
     let delete = act("ui.delete", "Delete", "delete").key("Del").on(app.session.has_selection());
-    if let Some(v) = crate::manufacture_window::radial_items(app, repeat.clone(), delete.clone()) {
+    if let Some(v) = crate::manufacture_window::radial_items(app, repeat.clone()) {
         return v;
     }
     if app.session.active_sketch.is_some() {

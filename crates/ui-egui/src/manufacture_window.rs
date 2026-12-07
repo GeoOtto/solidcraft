@@ -1157,32 +1157,29 @@ pub(crate) fn form_buttons(
 #[path = "manufacture_window_tests.rs"]
 mod tests;
 
-/// The operation types the right-click menu offers, in the ribbon's order.
-const MENU_OPERATIONS: [&str; 7] = [
-    "cam.operation.face",
-    "cam.operation.pocket",
-    "cam.operation.contour",
-    "cam.operation.slot",
-    "cam.operation.chamfer",
-    "cam.operation.engrave",
-    "cam.operation.drill",
-];
+/// The operation types the right-click menu offers: the ribbon's own buttons on the MANUFACTURE
+/// tab that open an operation form, in the ribbon's order, so a type added to the ribbon is in the
+/// menu too (Bench Ben on #240).
+pub(crate) fn menu_operations() -> Vec<&'static str> {
+    crate::workspace::SECTIONS.iter().filter(|s| s.tab == TAB).flat_map(|s| s.ids.iter().copied()).filter(|id| operation_type(id).is_some()).collect()
+}
+
+/// A command's item under its own (translated) label.
+fn command_item(app: &SolveApp, id: &str) -> crate::ui_kit::Item {
+    let label = solidcraft_engine::find_command(id).map(|c| c.info(&app.session).label).unwrap_or_default();
+    crate::context_menu::cmd(app, id, label)
+}
 
 /// The right-click menu's list on the MANUFACTURE tab (George, 2026-12-07: "the right-click menu
 /// should show all of the setup, all the toolpaths you can use, not the modeling stuff"): new
 /// setups, every operation type, the picked operation's Generate, the tools, then Undo and Redo.
 /// `None` off the tab.
 pub(crate) fn menu_items(app: &SolveApp) -> Option<Vec<crate::ui_kit::Item>> {
-    use crate::context_menu::cmd;
     if app.ui.tab != TAB || app.session.active_sketch.is_some() {
         return None;
     }
-    let mut v =
-        vec![cmd(app, "cam.setup.create", "New Setup"), cmd(app, "cam.setup.from_template", "New Setup from Template"), crate::ui_kit::Item::sep()];
-    for id in MENU_OPERATIONS {
-        let label = solidcraft_engine::find_command(id).map(|c| c.info(&app.session).label.to_string()).unwrap_or_default();
-        v.push(cmd(app, id, &label));
-    }
+    let mut v = vec![command_item(app, "cam.setup.create"), command_item(app, "cam.setup.from_template"), crate::ui_kit::Item::sep()];
+    v.extend(menu_operations().into_iter().map(|id| command_item(app, id)));
     // Generate: the picked operation's toolpath, or every toolpath of the picked setup.
     let picked = app.manufacture.as_ref().and_then(|w| match &w.pick {
         Some(Pick::Operation(id)) => Some(json!({ "operation": id })),
@@ -1191,31 +1188,32 @@ pub(crate) fn menu_items(app: &SolveApp) -> Option<Vec<crate::ui_kit::Item>> {
     });
     if let Some(params) = picked {
         v.push(crate::ui_kit::Item::sep());
-        v.push(cmd(app, crate::manufacture_toolpath_view::GENERATE_COMMAND, "Generate Toolpath").with(params));
+        v.push(command_item(app, crate::manufacture_toolpath_view::GENERATE_COMMAND).with(params));
     }
     v.push(crate::ui_kit::Item::sep());
-    v.push(cmd(app, "cam.tools.import", "Import Tools"));
+    v.push(command_item(app, "cam.tools.import"));
     v.push(crate::ui_kit::Item::sep());
-    v.push(cmd(app, "edit.undo", "Undo").on(!app.session.undo.is_empty()));
-    v.push(cmd(app, "edit.redo", "Redo").on(!app.session.redo.is_empty()));
+    v.push(command_item(app, "edit.undo").on(!app.session.undo.is_empty()));
+    v.push(command_item(app, "edit.redo").on(!app.session.redo.is_empty()));
     Some(v)
 }
 
-/// The right-click ring's eight on the MANUFACTURE tab, clockwise from the top: Repeat and Delete
-/// stay where they are everywhere, the rest are a new setup and the operations used most.
-pub(crate) fn radial_items(app: &SolveApp, repeat: crate::ui_kit::Item, delete: crate::ui_kit::Item) -> Option<Vec<crate::ui_kit::Item>> {
-    use crate::context_menu::cmd;
+/// The right-click ring's eight on the MANUFACTURE tab, clockwise from the top: Repeat where it is
+/// everywhere, then a new setup and the operations used most. No Delete: there it would delete the
+/// face or body picked in the view, which reads as "delete this operation" (Bench Ben on #240);
+/// an operation or setup is deleted from its own row's menu, which asks first.
+pub(crate) fn radial_items(app: &SolveApp, repeat: crate::ui_kit::Item) -> Option<Vec<crate::ui_kit::Item>> {
     if app.ui.tab != TAB || app.session.active_sketch.is_some() {
         return None;
     }
     Some(vec![
         repeat,
-        delete,
-        cmd(app, "cam.operation.face", "Face"),
-        cmd(app, "cam.operation.contour", "2D Contour"),
-        cmd(app, "cam.setup.create", "New Setup"),
-        cmd(app, "cam.operation.pocket", "2D Pocket"),
-        cmd(app, "edit.undo", "Undo").on(!app.session.undo.is_empty()),
-        cmd(app, "cam.operation.drill", "Drill"),
+        command_item(app, "edit.redo").on(!app.session.redo.is_empty()),
+        command_item(app, "cam.operation.face"),
+        command_item(app, "cam.operation.contour"),
+        command_item(app, "cam.setup.create"),
+        command_item(app, "cam.operation.pocket"),
+        command_item(app, "edit.undo").on(!app.session.undo.is_empty()),
+        command_item(app, "cam.operation.drill"),
     ])
 }
