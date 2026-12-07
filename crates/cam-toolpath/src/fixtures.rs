@@ -9,7 +9,8 @@
 //!
 //! `K(z) = ⋃ᵢ section(z + aᵢ, R + bᵢ) ⊕ (ρᵢ + FIXTURE_CLEARANCE)`
 //!
-//! where `R` is the retract height. The band reaches up to `R`, not only to `z`: a point outside
+//! where `R` is the retract height, and the band at the tip starts [`FIXTURE_CLEARANCE`] below
+//! it, so a fixture just under a floor is kept off too. The band reaches up to `R`, not only to `z`: a point outside
 //! `K(z)` is clear for the cutting at `z` and for every height the tool passes coming down to it
 //! from the retract height (Verify Vera: every descent checked down the whole column). The
 //! retract and clearance heights are raised above the tallest fixture plus the clearance
@@ -161,7 +162,11 @@ impl<'a> KeepOut<'a> {
     pub fn at<K: Regions>(&self, kernel: &K, z: f64) -> Result<Vec<(String, Vec<Region2>)>, ToolpathError> {
         let mut out: Vec<(String, Vec<Region2>)> = Vec::new();
         for band in &self.column.bands {
-            let (low, high) = (z + band.low, self.retract.max(z) + band.high);
+            // The band at the tip reads down to the clearance below it too: a fixture top just
+            // under a floor is kept the same distance off as one beside the tool (Verify Vera,
+            // #209).
+            let below = if band.low <= 0.0 { FIXTURE_CLEARANCE } else { 0.0 };
+            let (low, high) = (z + band.low - below, self.retract.max(z) + band.high);
             if !(low.is_finite() && high.is_finite()) {
                 return Err(ToolpathError::Parameter { name: "fixture band", value: low });
             }

@@ -126,16 +126,18 @@ pub fn regions_bounds(regions: &[Region2]) -> Result<Rect, ToolpathError> {
     Ok(([b.min.x, b.min.y], [b.max.x, b.max.y]))
 }
 
-/// Facing moves over `area`: rows along X spaced by the stepover, the first one taking a full
-/// stepover of the area's low-Y edge and the last one's cutter reaching its high-Y edge.
-pub fn face(area: Rect, cutter: Cutter, passes: &Passes, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
-    check_passes(passes)?;
+/// The rows [`face`] runs over `area`: the first row's centre Y, how many rows `s` apart, and
+/// the X every row's centre runs between (past the area by the tool radius and [`RUN_OUT`]).
+struct Rows {
+    first: f64,
+    rows: usize,
+    xa: f64,
+    xb: f64,
+}
+
+fn rows(area: Rect, cutter: Cutter, s: f64) -> Result<Rows, ToolpathError> {
     let ([x0, y0], [x1, y1]) = area;
-    if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 < x0 || y1 < y0 {
-        return Err(ToolpathError::NoGeometry);
-    }
     let r = cutter.radius;
-    let s = passes.stepover;
     if !(s.is_finite() && s > 0.0 && s <= 2.0 * r) {
         return Err(ToolpathError::Parameter { name: "stepover", value: s });
     }
@@ -145,8 +147,30 @@ pub fn face(area: Rect, cutter: Cutter, passes: &Passes, feeds: &Feeds) -> Resul
     if rows + 1.0 > MAX_LEVELS as f64 {
         return Err(ToolpathError::TooManyPasses);
     }
-    let rows = rows as usize + 1;
-    let (xa, xb) = (x0 - r - RUN_OUT, x1 + r + RUN_OUT);
+    Ok(Rows { first, rows: rows as usize + 1, xa: x0 - r - RUN_OUT, xb: x1 + r + RUN_OUT })
+}
+
+/// The rectangle every tool centre of [`face`] over `area` lies in, entries and run-outs
+/// included: `([xa, first row], [xb, last row])`. A fixture check of a face must use this, not
+/// the area (Verify Vera, #209: the rows run past the stock).
+///
+/// # Errors
+/// As [`face`] for the stepover and the number of rows.
+pub fn swept(area: Rect, cutter: Cutter, stepover: f64) -> Result<Rect, ToolpathError> {
+    let Rows { first, rows, xa, xb } = rows(area, cutter, stepover)?;
+    Ok(([xa, first], [xb, first + stepover * (rows - 1) as f64]))
+}
+
+/// Facing moves over `area`: rows along X spaced by the stepover, the first one taking a full
+/// stepover of the area's low-Y edge and the last one's cutter reaching its high-Y edge.
+pub fn face(area: Rect, cutter: Cutter, passes: &Passes, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
+    check_passes(passes)?;
+    let ([x0, y0], [x1, y1]) = area;
+    if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 < x0 || y1 < y0 {
+        return Err(ToolpathError::NoGeometry);
+    }
+    let s = passes.stepover;
+    let Rows { first, rows, xa, xb } = rows(area, cutter, s)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     for (i, &z) in levels.iter().enumerate() {
