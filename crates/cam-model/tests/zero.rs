@@ -193,3 +193,23 @@ fn a_setup_saved_before_zero_picks_reads_with_none_and_writes_none() {
     assert!(text.contains(r#""zero_from":[{"on":"datum","fixture":"kurt-dx6","datum":"bed"}]"#), "{text}");
     assert_eq!(serde_json::from_str::<Setup>(&text).unwrap(), s);
 }
+
+#[test]
+fn a_face_taken_as_agreeing_is_still_held_to_the_zero_far_along_it() {
+    // Two faces 0.4 degrees apart that meet where they were picked count as one direction. With
+    // zero pinned 150 mm along them, the second face is about 1 mm from it: that is named, not
+    // passed over (Verify Vera, review of #277).
+    let a = 0.4_f64.to_radians();
+    let tilted = plane([0.0, 5.0, 0.0], [0.0, a.cos(), a.sin()]);
+    let near = [plane([0.0, 5.0, 0.0], Y), tilted, plane([0.0, 0.0, 0.0], X), plane([0.0, 0.0, 0.0], Z)];
+    assert!(matches!(solve(&near).unwrap(), ZeroSolve::Pinned(p) if p == [0.0, 5.0, 0.0]));
+    let far = [plane([0.0, 5.0, 0.0], Y), tilted, plane([0.0, 0.0, 0.0], X), plane([0.0, 0.0, 150.0], Z)];
+    let got = solve(&far).unwrap();
+    let ZeroSolve::Clash { first: 0, second: 1, by } = got else { panic!("{got:?}") };
+    assert!((by - 150.0 * a.sin()).abs() < 1e-9, "{by}");
+    // An edge taken as lying in a pinned face, but leaving it by 0.3 degrees: the same.
+    let b = 0.3_f64.to_radians();
+    let edge = ZeroRule::Line { point: [0.0, 5.0, 0.0], direction: [0.0, b.sin(), b.cos()] };
+    let got = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 0.0, 0.0], X), edge, plane([0.0, 0.0, 150.0], Z)]).unwrap();
+    assert!(matches!(got, ZeroSolve::Clash { second: 2, by, .. } if by > 0.5), "{got:?}");
+}

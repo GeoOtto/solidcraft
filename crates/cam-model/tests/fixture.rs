@@ -54,7 +54,8 @@ fn vise() -> FixtureDef {
             turn: QuarterTurn::R90,
             on: None,
             parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
-        }],        datums: vec![],
+        }],
+        datums: vec![],
     }
 }
 
@@ -96,6 +97,7 @@ fn workholding_and_a_tenon_round_trip() {
         Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: Some(tenon) },
         vec![
             FixtureUse {
+                id: String::new(),
                 def: plate,
                 config: FixtureConfig {
                     name: String::new(),
@@ -108,7 +110,7 @@ fn workholding_and_a_tenon_round_trip() {
                 },
                 at: Some(Frame::IDENTITY),
             },
-            FixtureUse { def: vise(), config, at: None },
+            FixtureUse { id: String::new(), def: vise(), config, at: None },
         ],
     );
     let json = serde_json::to_string(&s).unwrap();
@@ -166,7 +168,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
     assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
     let def = vise();
     let config = def.configs[0].clone();
-    s.workholding = vec![FixtureUse { def, config, at: None }];
+    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None }];
     s.clear_settled_findings();
     assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }
@@ -182,6 +184,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     }))
     .unwrap();
     let plate = FixtureUse {
+        id: String::new(),
         def: vise(),
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [10.0, 0.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
@@ -275,6 +278,7 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
         sharp_corners: false,
     }));
     let plate = FixtureUse {
+        id: String::new(),
         def: vise(),
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [20.0, 15.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
@@ -327,4 +331,16 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
     assert!((refs.top.offset + 5.0).abs() < 1e-9, "{refs:?}");
     assert!((refs.bottom.offset + 1.0).abs() < 1e-9 && refs.bottom.from == HeightFrom::ModelTop, "{refs:?}");
     assert!((passes.top + 5.0).abs() < 1e-9, "{passes:?}");
+}
+
+#[test]
+fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions() {
+    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None };
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(text.starts_with("{\"def\":"), "a use with no id of its own writes none: {text}");
+    let read: FixtureUse = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.use_id(), vise().id);
+    let second = FixtureUse { id: "vise-2".into(), ..read };
+    assert_eq!(second.use_id(), "vise-2");
+    assert_eq!(serde_json::from_str::<FixtureUse>(&serde_json::to_string(&second).unwrap()).unwrap(), second);
 }

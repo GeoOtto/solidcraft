@@ -23,9 +23,11 @@ pub const ZERO_SAME_DIRECTION: f64 = 0.5 * std::f64::consts::PI / 180.0;
 /// [`ZERO_SAME_DIRECTION`] and this, two faces a few degrees apart would put zero far away, and
 /// the picks are refused as nearly parallel.
 pub const ZERO_SQUARE_ENOUGH: f64 = 5.0 * std::f64::consts::PI / 180.0;
-/// Picks that pin the same thing agree when they are within this distance, mm (imported models
-/// carry about this much rounding). Beyond it they clash; nothing is averaged.
-pub const ZERO_AGREE_TOL: f64 = 1e-5;
+/// Every pick must lie within this distance of the solved zero, mm (one micron: an imported
+/// fixture's faces carry about 1e-7 rad of rounding, 2e-5 mm over 200 mm, and nothing the shop
+/// measures is this small). Beyond it the picks clash; nothing is averaged, and zero still sits
+/// exactly on the earliest picks.
+pub const ZERO_AGREE_TOL: f64 = 1e-3;
 /// A stored zero has moved from where its picks solve to when it is further than this, mm. The
 /// geometry is exact, so anything over it is a real move.
 pub const ZERO_MOVED_TOL: f64 = 1e-6;
@@ -39,15 +41,16 @@ pub enum ZeroPick {
     /// On the setup's stock, by the stock's own names. Only an exactly defined stock (a box, a
     /// cylinder, a picked body) can be picked; stock carried from an earlier setup is refused.
     Stock { geometry: ZeroGeometry },
-    /// On a library fixture in the setup's workholding. `fixture` is its `FixtureUse.def.id`
-    /// (used once in a setup), never its place in the list: a removed fixture leaves the pick
+    /// On a library fixture in the setup's workholding. `fixture` is its `FixtureUse::use_id`
+    /// (its own id in the setup, so one of three like vises is told from the others), never its
+    /// place in the list: a removed fixture leaves the pick
     /// unresolved, and it never lands on the fixture next to it. `body` is the body's path in the
     /// fixture's model.
     Fixture { fixture: String, body: String, geometry: ZeroGeometry },
     /// On a design body that is a fixture (`Setup.fixture_bodies`).
     DesignFixture { body: String, geometry: ZeroGeometry },
-    /// A named datum of a library fixture (`FixtureDef.datums`), by the fixture's id and the
-    /// datum's id.
+    /// A named datum of a library fixture (`FixtureDef.datums`), by the fixture's
+    /// `FixtureUse::use_id` and the datum's id.
     Datum { fixture: String, datum: String },
     /// A kind of pick a newer version wrote. It can not be resolved here, so the zero counts as
     /// not checked.
@@ -265,6 +268,8 @@ fn off(rule: &ZeroRule, p: Vec3) -> f64 {
 ///
 /// The earliest picks in the list that pin a point decide it, and every later pick is checked
 /// against that point: nothing is averaged, so two picks that disagree are named, not blended.
+/// Once the point is known every pick is held to it within [`ZERO_AGREE_TOL`], the ones taken as
+/// agreeing earlier too, so the result is never more than that off any pick.
 /// Directions within [`ZERO_SAME_DIRECTION`] count as the same direction and must agree within
 /// [`ZERO_AGREE_TOL`]; a pick less than [`ZERO_SQUARE_ENOUGH`] from what is already pinned is
 /// refused as nearly parallel.
@@ -279,19 +284,8 @@ pub fn solve(rules: &[ZeroRule]) -> Result<ZeroSolve, String> {
     let mut pinned = Pinned { pins: Vec::with_capacity(3) };
     for (i, rule) in rules.iter().enumerate() {
         let bad = || format!("pick {} has no usable geometry", i + 1);
-        if let Some(p) = pinned.point() {
-            // Zero is pinned: a later pick only has to agree with it.
-            let by = off(rule, p);
-            if !by.is_finite() {
-                return Err(bad());
-            }
-            if by > ZERO_AGREE_TOL {
-                let first = match rule {
-                    ZeroRule::Plane { normal, .. } => unit(*normal).map_or(0, |n| pinned.leans_on(n)),
-                    _ => pinned.pins.first().map_or(0, |p| p.pick),
-                };
-                return Ok(ZeroSolve::Clash { first, second: i, by });
-            }
+        if pinned.point().is_some() {
+            // Zero is pinned: a later pick only has to agree with it, checked below.
             continue;
         }
         // The directions this pick pins, those lying in what is already pinned first, so each
@@ -328,7 +322,24 @@ pub fn solve(rules: &[ZeroRule]) -> Result<ZeroSolve, String> {
             }
         }
     }
-    Ok(pinned.point().map_or_else(|| ZeroSolve::Free(pinned.free()), ZeroSolve::Pinned))
+    let Some(p) = pinned.point() else { return Ok(ZeroSolve::Free(pinned.free())) };
+    // Every pick is held to the point the earliest ones gave, also those taken as agreeing
+    // before the point was known: they were judged only where they were picked, and a face up
+    // to [`ZERO_SAME_DIRECTION`] off another can be far from zero a long way along it.
+    for (i, rule) in rules.iter().enumerate() {
+        let by = off(rule, p);
+        if !by.is_finite() {
+            return Err(format!("pick {} has no usable geometry", i + 1));
+        }
+        if by > ZERO_AGREE_TOL {
+            let first = match rule {
+                ZeroRule::Plane { normal, .. } => unit(*normal).map_or(0, |n| pinned.leans_on(n)),
+                _ => pinned.pins.first().map_or(0, |p| p.pick),
+            };
+            return Ok(ZeroSolve::Clash { first, second: i, by });
+        }
+    }
+    Ok(ZeroSolve::Pinned(p))
 }
 
 /// Whether a stored zero has moved from where its picks solve to now.
