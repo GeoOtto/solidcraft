@@ -2098,7 +2098,13 @@ fn a_clamp_taller_than_the_retract_height_lifts_every_link_over_it() {
     let without = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let high = 30.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     assert!(with.moves.iter().all(|m| m.to[2] <= 1e-9 || m.to[2] >= high - 1e-9), "a move between the stock and the clamp top");
-    assert!(with.findings.is_empty(), "{:?}", with.findings);
+    // The only finding: this tool has no holder, so only its flutes and shank were kept out.
+    assert!(
+        with.findings.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("The tool has no holder"))),
+        "{:?}",
+        with.findings
+    );
+    assert_eq!(with.findings.len(), 1);
     let cut = |t: &Toolpath| t.moves.iter().filter(|m| m.to[2] < -1e-9).count();
     assert_eq!(cut(&with), cut(&without));
 }
@@ -2116,6 +2122,61 @@ fn an_unchecked_fixture_is_named_and_the_moves_are_as_without_it() {
             .iter()
             .any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "step clamp" && reason.contains("missing")))
     );
+    // Named where the operation starts cutting, never at the origin (Bench Ben, #209).
+    assert!(with.findings.iter().all(|f| f.at != [0.0; 3]), "{:?}", with.findings);
+}
+
+/// Every point a cutting move passes through, its lines sampled every 0.1 mm.
+fn cut_points(tp: &Toolpath, below: f64) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    let mut at = [f64::NAN; 3];
+    for m in &tp.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < below && at[0].is_finite() {
+            let n = ((m.to[0] - at[0]).hypot(m.to[1] - at[1]) / 0.1).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let t = k as f64 / n as f64;
+                if matches!(m.kind, MoveKind::Linear) || k == n {
+                    out.push([at[0] + (m.to[0] - at[0]) * t, at[1] + (m.to[1] - at[1]) * t, at[2] + (m.to[2] - at[2]) * t]);
+                }
+            }
+        }
+        at = m.to;
+    }
+    out
+}
+
+#[test]
+fn pocket_rings_with_radial_stock_never_close_over_a_thin_finger() {
+    // A 2 mm wide clamp finger standing in a 60 x 40 pocket, radial stock 3 (more than the 1 mm
+    // clearance): the rings run on the tool centres closed by r + 3, which would fill the finger's
+    // 2 + 2 x 6 = 14 wide notch (narrower than 2 x 8); the keep-out grown by r + 3 keeps every
+    // tool centre r + 1 off the finger at every level (Bench Ben, #209).
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let finger = ("finger", [29.0, 25.0, -50.0], [31.0, 45.0, 10.0]);
+    let fx = Boxes(vec![finger], vec![]);
+    let mut p = passes(0.0, -10.0, 5.0, 4.0);
+    p.radial_stock_to_leave = 3.0;
+    let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let pts = cut_points(&tp, -1e-9);
+    assert!(!pts.is_empty());
+    for q in &pts {
+        let d = outside_box(*q, finger.1, finger.2);
+        assert!(d >= keep - 0.01, "a cut at {q:?} is {d} from the finger");
+    }
+}
+
+#[test]
+fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
+    let geo = Geometry::default();
+    let fx = Boxes(vec![("clamp", [40.0, 20.0, 1.0], [60.0, 30.0, 10.0])], vec![]);
+    let tp =
+        generate_with(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0) }), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("face mill can't"))), "{:?}", tp.findings);
 }
 
 #[test]

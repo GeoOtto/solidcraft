@@ -107,6 +107,9 @@ pub struct KeepOut<'a> {
     fixtures: &'a dyn Fixtures,
     column: Column,
     retract: f64,
+    /// How far past each band's radius the keep-out reaches: [`FIXTURE_CLEARANCE`], or the
+    /// radial stock where that is more ([`KeepOut::with_stock`]).
+    margin: f64,
     /// Fixtures already named in a [`FindingKind::FixtureBlocked`] finding (one per fixture).
     named: BTreeSet<String>,
 }
@@ -115,7 +118,21 @@ impl<'a> KeepOut<'a> {
     /// The keep-out of `tool` among `fixtures`, for `passes` as [`KeepOut::lift`] raises them.
     pub fn new(fixtures: &'a dyn Fixtures, tool: &Tool, passes: &Passes) -> KeepOut<'a> {
         let lifted = Self::lift(fixtures, passes);
-        KeepOut { fixtures, column: Column::of(tool), retract: lifted.retract_height, named: BTreeSet::new() }
+        KeepOut { fixtures, column: Column::of(tool), retract: lifted.retract_height, margin: FIXTURE_CLEARANCE, named: BTreeSet::new() }
+    }
+
+    /// The keep-out for a path that runs on the tool centres' region closed by the tool radius
+    /// plus `stock` (pocket rings: the floor offset in by `d` = r + stock, out again, then in):
+    /// each band's region grown by its radius plus the larger of [`FIXTURE_CLEARANCE`] and
+    /// `stock`. Then the closing (a disc of radius `d` rolled round the outside of the keep-out)
+    /// never fills a narrow notch or rounds a corner back into the fixture grown by its band
+    /// radius and the clearance: a region grown by at least `d` is unchanged by opening by `d`
+    /// (Bench Ben, #209).
+    pub fn with_stock(mut self, stock: f64) -> KeepOut<'a> {
+        if stock.is_finite() {
+            self.margin = FIXTURE_CLEARANCE.max(stock);
+        }
+        self
     }
 
     /// `passes` with the retract and clearance heights raised, where needed, above the tallest
@@ -150,7 +167,7 @@ impl<'a> KeepOut<'a> {
             }
             let found = self.fixtures.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)?;
             for (name, region) in found {
-                let grown = offset_regions(kernel, &[region], band.radius + FIXTURE_CLEARANCE)?;
+                let grown = offset_regions(kernel, &[region], band.radius + self.margin)?;
                 if grown.is_empty() {
                     continue;
                 }

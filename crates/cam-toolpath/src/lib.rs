@@ -204,13 +204,7 @@ pub fn generate_with<K: Regions>(
     // The setup's fixtures (cam-plan "Plan - Fixture keep-out"): unchecked ones are named on
     // every operation; area clearing keeps out of the checked ones, and every other strategy
     // names them as not checked yet, so Post holds the program.
-    let mut fixture_findings = Vec::new();
-    if let Some(fx) = fixtures {
-        fixture_findings.extend(fixtures::unchecked_findings(fx, [0.0, 0.0, 0.0]));
-        if !matches!(strategy, Strategy::Face { .. } | Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. }) {
-            fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), [0.0, 0.0, 0.0]));
-        }
-    }
+    let keeps_out = matches!(strategy, Strategy::Face { .. } | Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. });
     let moves = match strategy {
         Strategy::Face { passes } => {
             let area = if geometry.regions.is_empty() {
@@ -347,6 +341,20 @@ pub fn generate_with<K: Regions>(
             return Err(ToolpathError::Unsupported("3D strategies"));
         }
     };
+    // Named where the operation starts cutting (a fixture that can't be sectioned has no place
+    // of its own); a checked fixture a strategy doesn't keep out of yet, at the fixture.
+    let mut fixture_findings = Vec::new();
+    if let Some(fx) = fixtures {
+        let at =
+            moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
+        fixture_findings.extend(fixtures::unchecked_findings(fx, at));
+        if !keeps_out {
+            fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
+        } else if !fixtures::Column::of(tool).holder && !moves.is_empty() {
+            let text = "The tool has no holder: only its flutes and shank were kept out of the fixtures";
+            fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+        }
+    }
     Ok(Toolpath {
         operation: op.id.clone(),
         tool: tool.id.clone(),
@@ -385,6 +393,9 @@ fn clear_around<K: Regions>(
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let lifted = fixtures::KeepOut::lift(fx, passes);
     let mut keep = fixtures::KeepOut::new(fx, tool, passes);
+    if matches!(how, Around::Pocket) {
+        keep = keep.with_stock(passes.radial_stock_to_leave);
+    }
     let centres = offset::offset_regions(kernel, floor, -(cutter.radius + passes.radial_stock_to_leave))?;
     let reaches = keep.reaches(kernel, &centres, &depth_levels(&lifted)?)?;
     let (keep, mut findings) = if reaches { (Some(&mut keep), Vec::new()) } else { (None, Vec::new()) };
@@ -419,7 +430,7 @@ fn face_around<K: Regions>(
         outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
         holes: vec![],
     }];
-    let mut keep = fixtures::KeepOut::new(fx, tool, passes);
+    let mut keep = fixtures::KeepOut::new(fx, tool, passes).with_stock(passes.radial_stock_to_leave);
     if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL || !keep.reaches(kernel, &centres, &depth_levels(&lifted)?)? {
         return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
     }
@@ -429,6 +440,12 @@ fn face_around<K: Regions>(
         at: [x0, y0, passes.top],
         kind: FindingKind::note("Faced in rings round the fixtures instead of rows: a fixture reaches the area", &[]),
     });
+    // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
+    // mill that can't do that needs a pocketing tool here (Bench Ben, #209).
+    if let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })) {
+        let text = "Faced rings start inside the stock: each level goes in by a ramp or plunge, which a face mill can't do";
+        findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
+    }
     Ok((moves, findings))
 }
 
@@ -444,6 +461,8 @@ fn strategy_words(s: &Strategy) -> &'static str {
         Strategy::Chamfer2d { .. } => "2D chamfer",
         Strategy::ThreadMill { .. } => "thread mill",
         Strategy::Engrave(_) => "engrave",
+        Strategy::Bore { .. } => "bore",
+        Strategy::Trace { .. } => "trace",
         _ => "3D",
     }
 }
