@@ -2301,10 +2301,12 @@ fn measure_rows(
                 }
             }
         } else {
+            // An approximate closest distance (no exact solve took it) reads "≈" before it.
+            let approximate = if r["closest_exact"] == false { "≈ " } else { "" };
             rows.push((
                 "distance".to_owned(),
                 solidcraft_ui_text::tr_label("Distance").to_owned(),
-                crate::prefs::show_measure(app, distance, 1, *dual),
+                format!("{approximate}{}", crate::prefs::show_measure(app, distance, 1, *dual)),
                 None,
                 true,
             ));

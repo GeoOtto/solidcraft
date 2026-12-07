@@ -6087,6 +6087,7 @@ const MEASURE_SPACING_ITEMS: usize = 64;
 
 /// Measure again when the picked items changed.
 fn update_measure(app: &SolveApp, d: &mut Dialog) {
+    crate::manufacture_toolpath_pick::drop_remade_picks(&app.session, d);
     let items: Vec<Sel> = sels(d, 0).to_vec();
     if let Kind::Measure { result, of, labels, .. } = &mut d.kind
         && *of != items

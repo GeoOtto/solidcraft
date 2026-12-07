@@ -150,4 +150,12 @@ fn with_measure_open_a_toolpath_gives_its_move_or_the_end_of_one_to_measure() {
     let (si, oi) = m.find_operation(&op).expect("the operation");
     let name = m.setups[si].operations[oi].name.clone();
     assert_eq!(label, tr!("ui.cam.pick.measure_point", operation = &name, number = &(e + 1).to_string()).to_string());
+    // Kept while the toolpath is drawn as it was; dropped once it is gone (made again, deleted).
+    let d = h.app.dialog.as_mut().expect("Measure open");
+    drop_remade_picks(&h.app.session, d);
+    assert_eq!(d.inputs[0].items, vec![sel.clone()]);
+    h.app.session.execute("cam.operation.delete", &json!({"operation": op})).expect("deleted");
+    let d = h.app.dialog.as_mut().expect("Measure open");
+    drop_remade_picks(&h.app.session, d);
+    assert!(d.inputs[0].items.is_empty());
 }

@@ -144,8 +144,31 @@ fn a_toolpath_point_or_move_measures_against_the_part() {
     // Toolpath to toolpath: a move's end and the move.
     let r = measure(&mut s, json!([point, slope]));
     assert!(distance(&r) > 0.0, "{r}");
-    // An arc drawn as points: its length along them.
-    let arc = json!({"type": "toolpath_move", "operation": "op1", "index": 6, "points": [[0, 0, 20], [3, 4, 20], [3, 9, 20]]});
-    let r = measure(&mut s, json!([arc]));
+    // Points on no one circle: the length along them.
+    let bent = json!({"type": "toolpath_move", "operation": "op1", "index": 6, "points": [[0, 0, 20], [3, 4, 20], [3, 9, 20]]});
+    let r = measure(&mut s, json!([bent]));
     assert!((r["items"][0]["length_mm"].as_f64().unwrap() - 10.0).abs() < 1e-9, "{r}");
+    // A quarter arc of radius 5 about (20, 15, 20), drawn as 9 points: the circle through them,
+    // its length 5 pi / 2 and radius exact.
+    let quarter: Vec<[f64; 3]> = (0..=8)
+        .map(|k| {
+            let t = f64::from(k) * std::f64::consts::FRAC_PI_2 / 8.0;
+            [20.0 + 5.0 * t.cos(), 15.0 + 5.0 * t.sin(), 20.0]
+        })
+        .collect();
+    let arc = json!({"type": "toolpath_move", "operation": "op1", "index": 7, "points": quarter});
+    let r = measure(&mut s, json!([arc.clone()]));
+    assert!((r["items"][0]["length_mm"].as_f64().unwrap() - 5.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{r}");
+    assert!((r["radius"].as_f64().unwrap() - 5.0).abs() < 1e-9, "{r}");
+    // Against the face no exact solve takes the arc: the distance (10 down) is marked approximate.
+    let r = measure(&mut s, json!([arc, {"type": "face", "body": "Block", "point": [20, 15, 10]}]));
+    assert!((distance(&r) - 10.0).abs() < 1e-6, "{r}");
+    assert_eq!(r["closest_exact"], false, "{r}");
+    // Hostile picks measure nothing: too many points, an operation id too long.
+    let many = vec![[0.0, 0.0, 0.0]; super::super::measure_sel::MAX_TOOLPATH_MOVE_POINTS + 1];
+    assert!(s.execute("inspect.measure", &json!({"items": [{"type": "toolpath_move", "operation": "op1", "index": 0, "points": many}]})).is_err());
+    let long = "x".repeat(10_000);
+    assert!(
+        s.execute("inspect.measure", &json!({"items": [{"type": "toolpath_point", "operation": long, "index": 0, "point": [0, 0, 0]}]})).is_err()
+    );
 }

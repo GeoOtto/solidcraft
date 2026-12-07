@@ -150,6 +150,36 @@ fn move_points(path: &solidcraft_engine::cmd::manufacture_toolpath::DisplayPath,
     Some(path.points[first.saturating_sub(1)..=last].to_vec())
 }
 
+/// Takes out of the Measure tool the toolpath points and moves no longer drawn as picked: the
+/// toolpath was made again (or its operation deleted), so the pick names a move that moved.
+pub(crate) fn drop_remade_picks(s: &solidcraft_engine::Session, d: &mut crate::dialogs::Dialog) {
+    use solidcraft_engine::Sel;
+    let toolpath = |x: &Sel| matches!(x, Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. });
+    if !d.inputs.iter().any(|i| i.items.iter().any(toolpath)) {
+        return;
+    }
+    let toolpaths = shown_toolpaths(s);
+    for input in &mut d.inputs {
+        input.items.retain(|x| !toolpath(x) || still_drawn(&toolpaths, x));
+    }
+}
+
+/// Whether a toolpath pick is still drawn as it was picked.
+fn still_drawn(toolpaths: &[ShownToolpath], sel: &solidcraft_engine::Sel) -> bool {
+    use solidcraft_engine::Sel;
+    let (operation, index) = match sel {
+        Sel::ToolpathPoint { operation, index, .. } | Sel::ToolpathMove { operation, index, .. } => (operation, *index),
+        _ => return true,
+    };
+    toolpaths.iter().filter(|t| &t.operation == operation).flat_map(|t| t.paths.iter()).filter_map(|path| move_points(path, index)).any(|drawn| {
+        match sel {
+            Sel::ToolpathPoint { point, .. } => drawn.last() == Some(point),
+            Sel::ToolpathMove { points, .. } => drawn == *points,
+            _ => true,
+        }
+    })
+}
+
 /// How a toolpath point or move reads in the Measure tool's list: the operation's name and the
 /// move's number.
 pub(crate) fn item_label(s: &solidcraft_engine::Session, sel: &solidcraft_engine::Sel) -> String {
