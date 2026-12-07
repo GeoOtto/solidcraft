@@ -79,6 +79,7 @@ fn coolant_label(c: Coolant) -> &'static str {
         Coolant::Mist => tr!("ui.cam_op_coolant_mist"),
         Coolant::ThroughTool => tr!("ui.cam_op_coolant_through"),
         Coolant::Air => tr!("ui.cam_op_coolant_air"),
+        Coolant::AirThroughTool => tr!("ui.cam_op_coolant_air_through"),
     }
 }
 
