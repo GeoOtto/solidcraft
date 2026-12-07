@@ -134,6 +134,8 @@ struct Mazak<'a> {
     cycle: Option<String>,
     tool: Option<u32>,
     coolant: Coolant,
+    /// The operator has been told this program's M132 is not yet proved (once a program).
+    air_warned: bool,
     /// `G68.2` is active.
     inclined: bool,
     /// The rotary angles last worked out for a plane, to pick the next solution near them.
@@ -174,6 +176,7 @@ impl<'a> Mazak<'a> {
             cycle: None,
             tool: None,
             coolant: Coolant::Off,
+            air_warned: false,
             inclined: false,
             angles: None,
             pos: None,
@@ -622,6 +625,14 @@ impl<'a> Mazak<'a> {
         if !on.is_empty() {
             z.push(on.to_string());
         }
+        // M132 is read off the shop's own programs, not yet proved on the machine: said where it
+        // first turns on, so the first run is single-blocked there.
+        if tp.coolant == Coolant::AirThroughTool && self.coolant != Coolant::AirThroughTool && !self.air_warned {
+            for line in AIR_NOT_PROVED {
+                self.w.comment(line);
+            }
+            self.air_warned = true;
+        }
         self.w.block(&z);
         self.coolant = tp.coolant;
         self.pos = Some(start);
@@ -872,6 +883,10 @@ fn work_offset(offset: WorkOffset) -> Result<Vec<String>, String> {
     }
 }
 
+/// The operator comments (each within the control's comment length) before the first M132 of a program, until M132 is proved at the machine
+/// or read in George's own Fusion post (GeoOtto/proshop-project#25 stays open for it).
+const AIR_NOT_PROVED: [&str; 2] = ["M132 AIR THROUGH TOOL - NOT YET PROVED", "SINGLE BLOCK THE FIRST RUN"];
+
 /// M-codes to turn a coolant on and off (HA12PB0013E: M08 flood coolant on, M51 milling
 /// spindle-through coolant on, M09 all coolant off; the shop's programs use these three).
 fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
@@ -879,6 +894,12 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
         Coolant::Off => Ok(("", "")),
         Coolant::Flood => Ok(("M08", "M09")),
         Coolant::ThroughTool => Ok(("M51", "M09")),
+        // Air through the tool: M132 on, M09 off, as the shop's own VC-Ez programs write it
+        // (GeoOtto/proshop-project#25: M132 ten times in the three newest programs, always alone,
+        // never with M08 or M51; one M09 turns all off). On trust: not in a Mazak manual cited
+        // here, and George is not sure his Fusion post writes it, so the program says so where it
+        // first turns on (AIR_NOT_PROVED).
+        Coolant::AirThroughTool => Ok(("M132", "M09")),
         other => Err(format!("the M-code for {other:?} coolant on this machine is not confirmed yet; choose flood, through-tool or off")),
     }
 }
