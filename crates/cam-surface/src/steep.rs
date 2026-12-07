@@ -105,13 +105,18 @@ pub(crate) struct Split {
     steep_grown: Vec<bool>,
     /// Lowest and highest tip height at the corners of the steep cells.
     steep_z: Option<(f64, f64)>,
+    /// Rest finishing: the cells within reach of left ground (grown); passes go nowhere else.
+    rest_near: Option<Vec<bool>>,
+    /// Rest finishing: blocks (`side` mm from `origin`, `bm` a column) whose middle and every
+    /// neighbour's middle touch left ground: a pass point there is left without asking.
+    rest_sure: Option<(Vec<bool>, usize, f64)>,
 }
 
 impl Split {
     #[cfg(test)]
     pub(crate) fn for_tests(origin: [f64; 2], cell: f64, n: usize, m: usize, shallow: Vec<bool>) -> Self {
         let steep: Vec<bool> = shallow.iter().map(|&b| !b).collect();
-        Split { origin, cell, n, m, shallow_grown: shallow.clone(), shallow, steep_grown: steep, steep_z: None }
+        Split { origin, cell, n, m, shallow_grown: shallow.clone(), shallow, steep_grown: steep, steep_z: None, rest_near: None, rest_sure: None }
     }
     pub(crate) fn index_of(&self, p: [f64; 2]) -> Option<usize> {
         self.index(p)
@@ -211,7 +216,7 @@ fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepSh
     let steep: Vec<bool> = shallow.iter().map(|&b| !b).collect();
     let shallow_grown = grow(&shallow, n, m, cell, reach);
     let steep_grown = grow(&steep, n, m, cell, reach);
-    Ok(Split { origin: min, cell, n, m, shallow, shallow_grown, steep_grown, steep_z })
+    Ok(Split { origin: min, cell, n, m, shallow, shallow_grown, steep_grown, steep_z, rest_near: None, rest_sure: None })
 }
 
 /// Steep and shallow passes over `part` with `stack`, inside `region` (closed loops the tool's
@@ -277,7 +282,40 @@ fn plan(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow
     let Some((min, max)) = extent(region) else { return Ok(Planned::default()) };
     let link_z = part.bounds().map_or(s.link_z, |b| (b.max[2] + stack.below_tip() + s.tolerance).max(s.link_z));
 
-    let sp = split(part, stack, min, max, s, stop)?;
+    let mut sp = split(part, stack, min, max, s, stop)?;
+    if let Some(rest) = rest
+        && !rest.all_left(s.tolerance)
+    {
+        // Rest finishing finds its ground first (B3): each cell's middle asked, on every core,
+        // then grown by a stepover and a cell (so ground between two middles is inside), and
+        // passes are only made there. Each kept pass is still cut to its left stretches.
+        // Asked on blocks of cells about a stepover and a half across (a cell's middle each was
+        // dearer than the passes themselves); ground left between two block middles is a strip
+        // along a crease or wall, and the growth takes it in.
+        let flag = stop.flag();
+        let b = ((1.5 * s.stepover / sp.cell).round() as usize).max(1);
+        let (bn, bm) = (sp.n.div_ceil(b), sp.m.div_ceil(b));
+        let side = b as f64 * sp.cell;
+        let left = solidcraft_cam_par::try_map(bn * bm, |k| {
+            let c = [sp.origin[0] + ((k / bm) as f64 + 0.5) * side, sp.origin[1] + ((k % bm) as f64 + 0.5) * side];
+            rest.left_at(part, stack, c[0], c[1], s.tolerance, Stop::quiet(flag))
+        })?;
+        let blocks = grow(&left, bn, bm, side, s.stepover + side);
+        let near: Vec<bool> = (0..sp.n * sp.m).map(|k| blocks[(k / sp.m / b) * bm + (k % sp.m) / b]).collect();
+        for (k, &g) in near.iter().enumerate() {
+            sp.shallow_grown[k] &= g;
+            sp.steep_grown[k] &= g;
+        }
+        sp.rest_near = Some(near);
+        let at = |i: i64, j: i64| i >= 0 && j >= 0 && (i as usize) < bn && (j as usize) < bm && left[i as usize * bm + j as usize];
+        let sure: Vec<bool> = (0..bn * bm)
+            .map(|k| {
+                let (i, j) = ((k / bm) as i64, (k % bm) as i64);
+                (-1..=1).all(|a| (-1..=1).all(|c| at(i + a, j + c)))
+            })
+            .collect();
+        sp.rest_sure = Some((sure, bm, side));
+    }
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
     let from = out.moves.len();
@@ -652,11 +690,13 @@ fn steep_passes(
         }
         // Rest finishing: only the stretches touching left ground.
         if let Some(rest) = rest {
-            let cut = solidcraft_cam_par::try_map(proved.len(), |i| match proved.get(i) {
-                Some(piece) => rest_stretches(rest, part, stack, piece, s, Stop::quiet(flag)),
-                None => Ok(Vec::new()),
-            })?;
-            proved = cut.into_iter().flatten().collect();
+            // Piece by piece: a level has few pieces (often one loop), so each piece's samples
+            // are what is spread over the cores.
+            let mut cut = Vec::new();
+            for piece in &proved {
+                cut.extend(rest_stretches(rest, sp, part, stack, piece, s, stop)?);
+            }
+            proved = cut;
         }
         // Holder or shank held a piece off the wall: named once per piece (read before the
         // pieces are turned for the cut direction, while the part is on their right).
@@ -887,7 +927,7 @@ fn shallow_passes(
                 }
                 let held = parallel::held(part, &flutes, &all.held, &ps, stop)?;
                 let pieces = touching_pieces(part, stack, all, roll, cut_tan, trim_span, stop)?;
-                Ok(Some((rest_pieces(rest, part, stack, pieces, s, stop)?, held)))
+                Ok(Some((rest_pieces(rest, sp, part, stack, pieces, s, stop)?, held)))
             },
             &mut |started| stop.report(0.6 + 0.1 * started as f64 / total),
         )?;
@@ -914,7 +954,7 @@ fn shallow_passes(
             let f = follow(part, stack, a, b, s.floor, s.tolerance, stop)?;
             let held = parallel::held(part, &flutes, &f.held, &ps, stop)?;
             let pieces = touching_pieces(part, stack, f, roll, cut_tan, trim_span, stop)?;
-            Ok(Some((rest_pieces(rest, part, stack, pieces, s, stop)?, held)))
+            Ok(Some((rest_pieces(rest, sp, part, stack, pieces, s, stop)?, held)))
         },
         &mut |started| stop.report(0.7 + 0.2 * started as f64 / total),
     )?;
@@ -960,6 +1000,9 @@ fn shallow_passes(
             }
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).hypot(m[1] - c[1]) > 2.0 * s.stepover) {
                 // Rest finishing leaves finished ground on purpose.
+                if sp.rest_near.as_ref().is_some_and(|near| !near[k]) {
+                    continue;
+                }
                 if let Some(rest) = rest
                     && !rest.left_at(part, stack, c[0], c[1], s.tolerance, stop)?
                 {
@@ -1128,14 +1171,29 @@ fn rest_step(s: &SteepShallow) -> (f64, f64) {
 }
 
 /// `piece`'s stretches touching left ground ([`crate::rest::left_stretches`]).
-fn rest_stretches(rest: &Rest, part: &Part3d, stack: &Stack, piece: &[[f64; 3]], s: &SteepShallow, stop: Stop) -> Result<Vec<Vec<[f64; 3]>>, SurfaceError> {
+fn rest_stretches(
+    rest: &Rest,
+    sp: &Split,
+    part: &Part3d,
+    stack: &Stack,
+    piece: &[[f64; 3]],
+    s: &SteepShallow,
+    stop: Stop,
+) -> Result<Vec<Vec<[f64; 3]>>, SurfaceError> {
     let (step, grow) = rest_step(s);
-    crate::rest::left_stretches(rest, part, stack, piece, step, grow, s.tolerance, stop)
+    let sure = |p: [f64; 2]| {
+        sp.rest_sure.as_ref().is_some_and(|(sure, bm, side)| {
+            let (i, j) = (((p[0] - sp.origin[0]) / side).floor(), ((p[1] - sp.origin[1]) / side).floor());
+            i >= 0.0 && j >= 0.0 && j < *bm as f64 && sure.get(i as usize * bm + j as usize).copied().unwrap_or(false)
+        })
+    };
+    crate::rest::left_stretches(rest, part, stack, piece, step, grow, s.tolerance, &sure, stop)
 }
 
 /// The followed pieces cut to their stretches touching left ground (all of them without rest).
 fn rest_pieces(
     rest: Option<&Rest>,
+    sp: &Split,
     part: &Part3d,
     stack: &Stack,
     pieces: Vec<crate::path::Followed>,
@@ -1146,7 +1204,7 @@ fn rest_pieces(
     let mut out = Vec::new();
     for f in pieces {
         let mut unsettled = f.unsettled;
-        for points in rest_stretches(rest, part, stack, &f.points, s, stop)? {
+        for points in rest_stretches(rest, sp, part, stack, &f.points, s, stop)? {
             out.push(crate::path::Followed { points, unsettled: std::mem::take(&mut unsettled), held: Vec::new() });
         }
     }

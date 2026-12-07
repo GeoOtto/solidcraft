@@ -134,7 +134,8 @@ impl Rest<'_> {
 /// The stretches of a pass (points of proved straight moves) that touch left ground, grown along
 /// the pass by `grow`. The pass is sampled every `step` along its moves (the samples lie on the
 /// moves, so every stretch kept is still proved). `closed`: the pass is a loop (first point =
-/// last); a loop left whole comes back whole.
+/// last); a loop left whole comes back whole. `sure` says where ground is known to be left
+/// (deep in the area found first), so those samples are not asked.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn left_stretches(
     rest: &Rest,
@@ -144,6 +145,7 @@ pub(crate) fn left_stretches(
     step: f64,
     grow: f64,
     tolerance: f64,
+    sure: &dyn Fn([f64; 2]) -> bool,
     stop: Stop,
 ) -> Result<Vec<Vec<[f64; 3]>>, SurfaceError> {
     if points.len() < 2 {
@@ -167,24 +169,65 @@ pub(crate) fn left_stretches(
     for i in 1..samples.len() {
         along[i] = along[i - 1] + (samples[i][0] - samples[i - 1][0]).hypot(samples[i][1] - samples[i - 1][1]);
     }
+    // Asked only every `step` along the pass (a fitted contour carries many close points; the
+    // ones between are covered by the growth, which is at least `step`), and at the ends.
+    // Those not known already are asked on every core (each answer stands alone).
     let mut left = vec![false; samples.len()];
+    let mut ask = Vec::new();
+    let mut asked_at = f64::NEG_INFINITY;
+    let last = samples.len() - 1;
     for (i, p) in samples.iter().enumerate() {
-        left[i] = rest.left_at(part, stack, p[0], p[1], tolerance, stop)?;
+        if i != last && along[i] - asked_at < step * 0.999 {
+            continue;
+        }
+        asked_at = along[i];
+        if sure([p[0], p[1]]) {
+            left[i] = true;
+        } else {
+            ask.push(i);
+        }
     }
+    let flag = stop.flag();
+    let answers = solidcraft_cam_par::try_map(ask.len(), |k| {
+        let p = samples[ask[k]];
+        rest.left_at(part, stack, p[0], p[1], tolerance, Stop::quiet(flag))
+    })?;
+    for (k, a) in answers.into_iter().enumerate() {
+        left[ask[k]] = a;
+    }
+    stop.check()?;
     if !left.iter().any(|&l| l) {
         return Ok(Vec::new());
     }
     // Grown along the pass (both ways), and round a loop's join.
     let closed = points.len() > 2 && points.first() == points.last();
     let total = along.last().copied().unwrap_or(0.0);
-    let marked: Vec<f64> = (0..samples.len()).filter(|&i| left[i]).map(|i| along[i]).collect();
-    let keep: Vec<bool> = along
-        .iter()
-        .map(|&s| {
-            marked.iter().any(|&m| {
-                let d = (s - m).abs();
-                d <= grow || (closed && total - d <= grow)
-            })
+    // Each sample's distance along the pass to the nearest marked one, both ways (linear).
+    let n = samples.len();
+    let mut near = vec![f64::INFINITY; n];
+    let mut prev = f64::NEG_INFINITY;
+    for i in 0..n {
+        if left[i] {
+            prev = along[i];
+        }
+        near[i] = along[i] - prev;
+    }
+    let mut next = f64::INFINITY;
+    for i in (0..n).rev() {
+        if left[i] {
+            next = along[i];
+        }
+        near[i] = near[i].min(next - along[i]);
+    }
+    // Round a loop's join: the first and last marks reach across it.
+    let (first_mark, last_mark) = (
+        (0..n).find(|&i| left[i]).map(|i| along[i]).unwrap_or(f64::INFINITY),
+        (0..n).rev().find(|&i| left[i]).map(|i| along[i]).unwrap_or(f64::NEG_INFINITY),
+    );
+    let keep: Vec<bool> = (0..n)
+        .map(|i| {
+            near[i] <= grow
+                || (closed && (total - along[i] + first_mark <= grow || along[i] + total - last_mark <= grow))
         })
         .collect();
     if keep.iter().all(|&k| k) {
