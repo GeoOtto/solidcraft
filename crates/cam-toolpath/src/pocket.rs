@@ -72,7 +72,7 @@ pub fn pocket<K: Regions>(
                 // The wall ring, reached staying down, comes on and off the wall on its leads
                 // where one fits and cuts no harder than the ring itself ([`wall_lead`]).
                 let lead = match (&wall, *ring, n > 0, at) {
-                    (Some(w), 0, true, Some(zq)) if (zq - z).abs() <= TOL => wall_lead(kernel, w, lp, start, cutter.radius)?,
+                    (Some(w), 0, true, Some(zq)) if (zq - z).abs() <= TOL => wall_lead(kernel, w, lp, start, cutter.radius, true)?,
                     _ => None,
                 };
                 if let Some((segs, pair)) = &lead {
@@ -186,11 +186,27 @@ pub(crate) fn wall_leads<K: Regions>(
     if plan.stepover_used > cutter.radius {
         return Ok(None);
     }
-    let reach = offset_regions_until(kernel, &wall.1, cutter.radius, stop)?;
-    let swept = offset_regions_until(kernel, &inner.1, cutter.radius, stop)?;
-    let band = kernel.region_boolean(&reach, &swept, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-    let limit = side_cut_angle(plan.stepover_used.min(cutter.radius), cutter.radius) + LEAD_ENGAGE_SLACK;
-    Ok(Some(WallLeads { leads, band, limit, wall: wall.1.clone() }))
+    let limit = side_cut_angle(plan.stepover_used.min(cutter.radius), cutter.radius);
+    WallLeads::new(kernel, leads, wall.1.clone(), &inner.1, cutter.radius, limit, stop).map(Some)
+}
+
+impl WallLeads {
+    /// Leads of shape `leads` onto a wall ring whose tool-centre region is `wall`, after the
+    /// tool centre has swept all of `swept`, held to engagement `limit` (radians).
+    pub(crate) fn new<K: Regions>(
+        kernel: &K,
+        leads: Leads,
+        wall: Vec<Region2>,
+        swept: &[Region2],
+        radius: f64,
+        limit: f64,
+        stop: Stop,
+    ) -> Result<WallLeads, ToolpathError> {
+        let reach = offset_regions_until(kernel, &wall, radius, stop)?;
+        let swept = offset_regions_until(kernel, swept, radius, stop)?;
+        let band = kernel.region_boolean(&reach, &swept, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        Ok(WallLeads { leads, wall, band, limit: limit + LEAD_ENGAGE_SLACK })
+    }
 }
 
 /// The wall ring loop `lp` restarted where its lead goes and the lead, or `None` when no lead
@@ -202,16 +218,21 @@ pub(crate) fn wall_leads<K: Regions>(
 /// while it is still going in, so it measures over the ring's straight side cut wherever the
 /// band is a full stepover; then only the arc off is taken (at the ring's start): it leaves
 /// into what the ring has just cut and takes no engagement.
+///
+/// With `elsewhere` false, only the ring's start is tried (a ring whose slowed stretches are
+/// measured from its start).
 pub(crate) fn wall_lead<K: Regions>(
     kernel: &K,
     w: &WallLeads,
     lp: &Loop2,
     start: usize,
     radius: f64,
+    elsewhere: bool,
 ) -> Result<Option<(Vec<Seg2>, LeadPair)>, ToolpathError> {
     let longest = lp.segs.iter().enumerate().max_by(|a, b| a.1.length().total_cmp(&b.1.length())).map(|(i, _)| i).unwrap_or(0);
     let mut off_only = None;
-    for (i, t) in [(start, 0.0), (start, 0.5), (longest, 0.5)] {
+    let tries: &[(usize, f64)] = if elsewhere { &[(start, 0.0), (start, 0.5), (longest, 0.5)] } else { &[(start, 0.0)] };
+    for &(i, t) in tries {
         let segs = split_full_circles(restart_loop(lp, i, t));
         let Some(pair) = lead_at(kernel, &segs, &w.wall, RegionPlace::Inside, w.leads)? else { continue };
         if lead_engagement_within(kernel, &w.band, &pair.ins, radius, w.limit)? {

@@ -956,6 +956,21 @@ fn cut_plan<K: Regions>(
     let measured =
         pieces.iter().map(|p| measure(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop)).collect::<Result<Vec<_>, _>>()?;
     let limit = side_cut_angle(ae, cutter.radius);
+    // The finish rings' leads (George, 2026-12-07: arc on and arc off): held to the clearing's
+    // engagement limit against what the last front left, per piece.
+    let ring_leads: Vec<Option<crate::pocket::WallLeads>> = match passes.leads.filter(crate::contour::wants_lead) {
+        Some(l) => pieces
+            .iter()
+            .map(|p| match p.ring.is_empty() {
+                true => Ok(None),
+                false => {
+                    crate::pocket::WallLeads::new(kernel, l, vec![p.region.clone()], &swept_before(p, p.fronts.len()), cutter.radius, limit, stop)
+                        .map(Some)
+                }
+            })
+            .collect::<Result<_, _>>()?,
+        None => Vec::new(),
+    };
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
     let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
@@ -1009,11 +1024,19 @@ fn cut_plan<K: Regions>(
                 }
             }
             // The finish ring lies on the piece's wall offset, all of whose floor the fronts have
-            // cleared: linked inside the piece, or landed on that floor.
+            // cleared: linked inside the piece, or landed on that floor. With leads, it comes on
+            // and off the wall as the pocket's wall ring does ([`crate::pocket::wall_lead`]).
             for (c, chain) in piece.ring.iter().enumerate() {
                 stop.check()?;
                 let slowed = slow_of(pi, piece.fronts.len(), c);
-                let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
+                let lead = match ring_leads.get(pi) {
+                    Some(Some(w)) if chain.closed => {
+                        let lp = Loop2 { segs: chain.segs.clone() };
+                        crate::pocket::wall_lead(kernel, w, &lp, 0, cutter.radius, false)?.map(|(_, pair)| pair)
+                    }
+                    _ => None,
+                };
+                let Some(q) = lead.as_ref().and_then(|l| l.ins.first()).or(chain.segs.first()).map(|s| s.start()) else { continue };
                 let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
                 match here {
                     Some(h) if link_inside(kernel, std::slice::from_ref(&piece.region), h, q)? => path.line(v3(q, z), feeds.cutting),
@@ -1023,7 +1046,13 @@ fn cut_plan<K: Regions>(
                         }
                     }
                 }
+                if let Some(pair) = &lead {
+                    path.segs_at(&pair.ins, z);
+                }
                 path.segs_at_slowed(&chain.segs, z, slowed);
+                if let Some(pair) = &lead {
+                    path.segs_at(&pair.outs, z);
+                }
             }
         }
         z_above = z;

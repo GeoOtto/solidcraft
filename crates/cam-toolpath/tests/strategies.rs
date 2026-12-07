@@ -843,6 +843,24 @@ fn adaptive_findings_name_the_square_corners_and_agree_with_a_dense_measure() {
 }
 
 #[test]
+fn adaptive_finish_ring_arcs_off_the_wall_with_leads_and_is_unchanged_without() {
+    // A 40 mm square at a 1 mm width with arc on and arc off asked (George, 2026-12-07). The
+    // finish ring comes off the wall on its arc (on as well only where that cuts no harder
+    // than the clearing's limit); what the ring and fronts cut is the same.
+    let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let mut p = passes(0.0, -3.0, 3.0, 4.0);
+    p.ramp_angle = Some(3f64.to_radians());
+    let (plain, _) = adaptive::adaptive(&K, &floor, Cutter { radius: 5.0 }, &p, 1.0, &feeds(), Stop::NEVER).unwrap();
+    p.leads = Some(Leads { radius: 1.0, sweep: PI / 2.0, straight: 0.0, lead_out: true });
+    let (led, _) = adaptive::adaptive(&K, &floor, Cutter { radius: 5.0 }, &p, 1.0, &feeds(), Stop::NEVER).unwrap();
+    let (a, b) = (cut_length_at(&plain, -3.0), cut_length_at(&led, -3.0));
+    // At least the arc off (a quarter turn of radius 1), at most an arc on as well.
+    assert!(b >= a + PI / 2.0 - 1e-6 && b <= a + PI + 1e-6, "{a} {b}");
+    // Every lead point stays inside the tool-centre square (5..35): nothing new is cut.
+    assert!(cut_points_at(&led, -3.0, 0.25).iter().all(|q| q.x >= 5.0 - 1e-6 && q.x <= 35.0 + 1e-6 && q.y >= 5.0 - 1e-6 && q.y <= 35.0 + 1e-6));
+}
+
+#[test]
 fn adaptive_leaves_a_piece_with_no_room_for_the_helix_and_names_it() {
     // A 40 mm square beside an 11 mm slot: the slot's tool-centre strip is 1 mm wide and the
     // smallest helix needs 2.5. The square is cleared; the slot is left and named, never plunged.
