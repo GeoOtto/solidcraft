@@ -98,6 +98,8 @@ nix = { workspace = true }
 winreg = "0.56"
 
 [dev-dependencies]
+# The tool form's tests check what it sends against the tool library's own checks.
+solidcraft-cam-library = { workspace = true }
 craft-plugin-wasm = { workspace = true }
 solidcraft-io = { workspace = true }
 # Tests report a context locked inside its own lock (#21091).
