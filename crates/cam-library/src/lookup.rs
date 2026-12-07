@@ -26,7 +26,6 @@ pub enum Field {
     FluteLength,
     /// Stick-out from the holder.
     BodyLength,
-    OverallLength,
     /// Shank (shaft) diameter.
     ShankDiameter,
     NeckDiameter,
@@ -103,7 +102,8 @@ fn same_holder(a: Option<&Holder>, b: Option<&Holder>) -> bool {
 }
 
 /// The fields in which two tools' shapes differ: everything the gouge, holder and collision
-/// checks use, so a program checked with one tool is not passed for another.
+/// checks use, so a program checked with one tool is not passed for another. Overall length is
+/// not one: machining reads the stick-out (`body_length`), never the length in the holder.
 pub fn shape_differences(program: &Tool, library: &Tool) -> Vec<Field> {
     let mut out = Vec::new();
     if program.kind != library.kind {
@@ -114,7 +114,6 @@ pub fn shape_differences(program: &Tool, library: &Tool) -> Vec<Field> {
         (Field::CornerRadius, program.corner_radius, library.corner_radius),
         (Field::FluteLength, program.flute_length, library.flute_length),
         (Field::BodyLength, program.body_length, library.body_length),
-        (Field::OverallLength, program.overall_length, library.overall_length),
         (Field::ShankDiameter, program.shaft_diameter, library.shaft_diameter),
         (Field::ShoulderLength, program.shoulder_length, library.shoulder_length),
     ];

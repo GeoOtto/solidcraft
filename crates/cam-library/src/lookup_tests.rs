@@ -140,3 +140,26 @@ fn field_names_are_the_library_files_names() {
     assert_eq!(Field::ShankDiameter.name(), "shaft_diameter");
     assert_eq!(Field::Holder.name(), "holder");
 }
+
+#[test]
+fn stick_out_still_differs_and_overall_length_never_does() {
+    let base = library().tools[0].clone();
+    let mut t = base.clone();
+    t.body_length += 1.0;
+    assert_eq!(shape_differences(&t, &base), vec![Field::BodyLength]);
+    let mut t = base.clone();
+    t.overall_length += 10.0;
+    assert!(shape_differences(&t, &base).is_empty());
+}
+
+#[test]
+fn a_probes_body_length_and_shaft_still_differ() {
+    let mut base = library().tools[0].clone();
+    base.kind = solidcraft_cam_model::ToolKind::Probe;
+    let mut t = base.clone();
+    t.body_length += 2.0;
+    assert_eq!(shape_differences(&t, &base), vec![Field::BodyLength]);
+    let mut t = base.clone();
+    t.shaft_diameter += 1.0;
+    assert_eq!(shape_differences(&t, &base), vec![Field::ShankDiameter]);
+}
