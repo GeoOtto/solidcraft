@@ -41,7 +41,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// `APP_NAME` in `crates/ui-egui/src/fork_options.rs`; a build script cannot read that crate.
 /// Returns (company, description, product).
 fn names() -> (&'static str, &'static str, &'static str) {
-    if std::env::var_os("CARGO_FEATURE_SHOP_BUILD").is_some() {
+    if std::env::var_os("CARGO_FEATURE_PREVIEW").is_some() {
+        ("Millennium Mold & Tool", "Millmold Preview, based on SolidCraft", "Millmold Preview")
+    } else if std::env::var_os("CARGO_FEATURE_SHOP_BUILD").is_some() {
         ("Millennium Mold & Tool", "Millmold, based on SolidCraft", "Millmold")
     } else {
         ("SolidCraft contributors", "SolidCraft, parametric 3D CAD", "SolidCraft")
