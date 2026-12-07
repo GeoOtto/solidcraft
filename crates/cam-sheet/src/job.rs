@@ -75,7 +75,6 @@ impl JobContext {
         let link = self.link.as_deref()?;
         let rest = link.split_once("://")?.1;
         let host = rest.split(['/', '?', '#']).next()?;
-        let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
         (!host.is_empty()).then_some(host)
     }
 
@@ -248,6 +247,10 @@ fn link(name: &str, value: &str) -> Result<String, String> {
     let host = v.split_once("://").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or_default()).unwrap_or_default();
     if host.is_empty() {
         return Err(format!("{name} has no host"));
+    }
+    if host.contains('@') {
+        // `https://good@evil/` opens `evil`: a name in front of the host only misleads.
+        return Err(format!("{name} must not carry a user name before its host"));
     }
     Ok(v.to_string())
 }

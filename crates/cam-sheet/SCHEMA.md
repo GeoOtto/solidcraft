@@ -147,7 +147,7 @@ center as the Work Order shows it.
 
 `--op-name OP40=DT Dovetail` gives an op's description from the Work Order (once per op, at most
 128 characters); Name Setups gives a dovetail op its setup. `--job-link https://...` is the Work
-Order's own page for the Open Work Order command: only `http`/`https`, no spaces, at most 2048
+Order's own page for the Open Work Order command: only `http`/`https`, no spaces or user name before the host, at most 2048
 characters, opened only when the person presses the command, and never written into the sheet
 or the design.
 

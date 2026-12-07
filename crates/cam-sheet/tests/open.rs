@@ -23,9 +23,10 @@ fn job_link_and_op_names_are_taken_and_checked() {
     assert_eq!(job.link_host(), Some("shop.example.com"));
     assert_eq!(job.op_names.len(), 2);
     assert_eq!((job.op_names[0].op, job.op_names[0].name.as_str()), (40, "DT Dovetail"));
-    // A user name in front of the host is not the host.
-    let (job, _) = take_job_args(args(&["--job-link", "https://good.example.com@evil.example.net/x"])).expect("taken");
-    assert_eq!(job.link_host(), Some("evil.example.net"));
+    // A user name in front of the host only misleads, so it is refused (Vera, #202).
+    assert!(take_job_args(args(&["--job-link", "https://good.example.com@evil.example.net/x"])).expect_err("user@").contains("user name"));
+    let (job, _) = take_job_args(args(&["--job-link", "https://shop.example.com/a?b=c@d"])).expect("an @ after the host is fine");
+    assert_eq!(job.link_host(), Some("shop.example.com"));
     for bad in ["file:///C:/x", "javascript:alert(1)", "https://", "https://a b", "https://a\u{7}b", "ftp://x"] {
         assert!(take_job_args(args(&["--job-link", bad])).is_err(), "{bad}");
     }
