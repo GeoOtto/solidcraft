@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Leads, Move, MoveKind, Operation, OperationKind, Passes,
+    Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -245,6 +245,69 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
         (dx.hypot(dy) - 5.0).abs() < 1e-6 && (dx.abs() - dy.abs()).abs() < 1e-6
     });
     assert!(at_corner, "the lead meets the wall at {q:?}");
+}
+
+#[test]
+fn arc_on_and_off_take_their_radius_turn_and_straight_run_from_the_leads() {
+    // George (2026-12-07): arc on and arc off on every contour. The 100 x 50 block with the
+    // 10 mm tool: the loop is 300 + 10 pi long; each lead adds its arc and its straight run.
+    let r = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
+    let run = |leads: Option<Leads>, lead_radius: f64| {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.lead_radius = lead_radius;
+        p.leads = leads;
+        contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap()
+    };
+    let lap = 300.0 + TAU * 5.0;
+    let quarter = Leads { radius: 3.0, sweep: PI / 2.0, straight: 0.0, lead_out: true };
+    // Unset leads keep exactly what the lead radius did.
+    assert_eq!(run(Some(quarter), 0.0), run(None, 3.0));
+    // Arc, straight, arc off: two quarter arcs of radius 3 and two 1 mm straights.
+    let full = run(Some(Leads { straight: 1.0, ..quarter }), 0.0);
+    let len = cut_length_at(&full, -5.0);
+    assert!((len - (lap + PI * 3.0 + 2.0)).abs() < 1e-6, "{len}");
+    // The lead arcs turn the same way in and out (never reversed); the corners turn the other.
+    let lead_arcs = full.iter().filter(|m| matches!(m.kind, MoveKind::Arc { ccw: true, .. }) && (m.to[2] + 5.0).abs() < 1e-9).count();
+    assert_eq!(lead_arcs, 2);
+    // The tool comes down at the straight's start, a straight's length off the arc's start.
+    let down = full.iter().position(|m| (m.to[2] + 5.0).abs() < 1e-9).unwrap();
+    let (a, b) = (full[down].to, full[down + 1].to);
+    assert!(matches!(full[down + 1].kind, MoveKind::Linear));
+    assert!(((a[0] - b[0]).hypot(a[1] - b[1]) - 1.0).abs() < 1e-6, "{a:?} {b:?}");
+    // An eighth turn: shorter arcs.
+    let eighth = run(Some(Leads { sweep: PI / 4.0, straight: 1.0, ..quarter }), 0.0);
+    let len = cut_length_at(&eighth, -5.0);
+    assert!((len - (lap + 2.0 * 3.0 * PI / 4.0 + 2.0)).abs() < 1e-6, "{len}");
+    // No arc off: only the way in.
+    let in_only = run(Some(Leads { straight: 1.0, lead_out: false, ..quarter }), 0.0);
+    let len = cut_length_at(&in_only, -5.0);
+    assert!((len - (lap + 1.5 * PI + 1.0)).abs() < 1e-6, "{len}");
+    // Radius 0 keeps the straight runs, square to the wall, and no lead arc.
+    let straight = run(Some(Leads { radius: 0.0, straight: 2.0, ..quarter }), 0.0);
+    let len = cut_length_at(&straight, -5.0);
+    assert!((len - (lap + 4.0)).abs() < 1e-6, "{len}");
+    assert!(!straight.iter().any(|m| matches!(m.kind, MoveKind::Arc { ccw: true, .. })));
+    // A turn past half a circle or a negative run is refused by name, never guessed.
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.leads = Some(Leads { sweep: 4.0, ..quarter });
+    assert!(matches!(
+        contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Outside, &p, &feeds(), Stop::NEVER),
+        Err(ToolpathError::Parameter { name: "lead arc sweep", .. })
+    ));
+}
+
+#[test]
+fn a_lead_with_no_room_for_its_straight_drops_the_straight_before_the_arc() {
+    // A 30 x 20 pocket wall with the 10 mm tool: the tool centre runs on a 20 x 10 rectangle,
+    // 10 mm across, so a lead of radius 2 fits on the free side but a 2 mm arc plus a 9 mm
+    // straight run (square to the wall at a quarter turn) can't, nor can any halved arc with
+    // it: the straight goes, the full arc stays.
+    let r = [region(rect(0.0, 0.0, 30.0, 20.0), vec![])];
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 9.0, lead_out: true });
+    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
+    let len = cut_length_at(&moves, -5.0);
+    assert!((len - (60.0 + PI * 2.0)).abs() < 1e-6, "{len}");
 }
 
 #[test]

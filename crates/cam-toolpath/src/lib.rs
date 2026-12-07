@@ -717,6 +717,16 @@ pub(crate) fn check_passes(p: &Passes) -> Result<(), ToolpathError> {
     if p.lead_radius < 0.0 {
         return Err(ToolpathError::Parameter { name: "lead radius", value: p.lead_radius });
     }
+    if let Some(l) = &p.leads {
+        for (name, value) in [("lead arc radius", l.radius), ("lead straight run", l.straight)] {
+            if !(value.is_finite() && value >= 0.0) {
+                return Err(ToolpathError::Parameter { name, value });
+            }
+        }
+        if !(l.sweep.is_finite() && l.sweep > 0.0 && l.sweep <= std::f64::consts::PI) {
+            return Err(ToolpathError::Parameter { name: "lead arc sweep", value: l.sweep });
+        }
+    }
     if p.retract_height < p.top {
         return Err(ToolpathError::Parameter { name: "retract height (below the top)", value: p.retract_height });
     }
