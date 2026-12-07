@@ -178,7 +178,7 @@ pub fn contour_passes<K: Regions>(
         for (left, paths) in finish_left.iter().zip(&finish) {
             let Some(paths) = paths else { continue };
             let room = (cleared - left).max(0.0);
-            let lead = passes.lead_radius.min(room);
+            let lead = passes.lead_radius.min(lead_in_room(room, cutter.radius + left));
             let lead = if lead > MIN_LEAD { lead } else { 0.0 };
             let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
             let entered = pass_round(kernel, &mut path, paths, passes, cutter.radius, lead, passes.top, z, true, tabs, stop)?;
@@ -294,6 +294,19 @@ pub fn stock_past_outermost<K: Regions>(
 pub const MAX_PASSES: u32 = 50;
 
 /// Shortest lead arc a finish pass takes (mm); a shorter room gives no lead.
+/// The largest lead arc that stays within `room` past a path `d` from the part when the pass
+/// starts at a corner: the quarter-circle lead's far end is `radius` back along the path and
+/// `radius` out from it, so on the corner's arc (radius `d` about the part's corner) it lies
+/// `sqrt((d + radius)^2 + radius^2)` from the corner, more than `d + radius`. Solving that for
+/// `d + room` gives the radius; on a straight side the lead then strays less than `room`.
+fn lead_in_room(room: f64, d: f64) -> f64 {
+    let d = d.max(0.0);
+    let reach = (d + room).powi(2) - d * d;
+    if !(room > 0.0 && reach > 0.0) {
+        return 0.0;
+    }
+    ((d * d + 2.0 * reach).sqrt() - d) / 2.0
+}
 const MIN_LEAD: f64 = 0.05;
 
 /// One pass round every loop of `paths` at `z`, entered from `z_above` by a ramp along the
