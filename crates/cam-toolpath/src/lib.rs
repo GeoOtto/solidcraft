@@ -44,6 +44,7 @@ pub mod remaining;
 pub mod resolve;
 pub mod rest;
 pub mod slot;
+mod tabs;
 pub mod thread;
 pub mod trace;
 
@@ -236,7 +237,47 @@ pub fn generate_with<K: Regions>(
                 None => face::face(area, cutter, passes, &feeds)?,
             }
         }
-        Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+            let entry = entry.map(|p| {
+                let q = tabs::point_in_op_frame(p, &setup.wcs, work_plane.as_ref());
+                Vec2::new(q[0], q[1])
+            });
+            let (moves, found) = contour::contour_passes(
+                kernel,
+                &geometry.regions,
+                cutter,
+                *side,
+                passes,
+                *stepovers,
+                *finish_passes,
+                *finish_stepover,
+                tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
+                entry,
+                &feeds,
+                stop,
+            )?;
+            findings = found;
+            // Roughing passes asked for: say so when they leave stock standing past the outermost.
+            if *stepovers > 1
+                && let Ok(outline) = face::stock_outline(&setup.stock, work_plane.as_ref())
+            {
+                let outermost =
+                    passes.radial_stock_to_leave + f64::from(*finish_passes) * finish_stepover + f64::from(stepovers - 1) * passes.stepover;
+                let z = passes.bottom + passes.axial_stock_to_leave;
+                findings.extend(contour::stock_past_outermost(
+                    kernel,
+                    &geometry.regions,
+                    cutter,
+                    *side,
+                    outline,
+                    outermost,
+                    passes.stepover,
+                    z,
+                    stop,
+                )?);
+            }
+            moves
+        }
         // Rest machining reads the stock the operations before left: without it, refused, never
         // cut as a whole pocket (cam-plan "Plan - 2.5D rest machining").
         Strategy::Pocket2d { rest: true, .. } | Strategy::Adaptive2d { rest: true, .. } if remaining.is_none() => {
@@ -573,7 +614,8 @@ fn strategy_words(s: &Strategy) -> &'static str {
 }
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
-/// apart, ending at `bottom + axial_stock_to_leave`. Errors for a hostile or impossible set.
+/// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.
+/// Errors for a hostile or impossible set.
 pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     check_passes(passes)?;
     let last = passes.bottom + passes.axial_stock_to_leave;
@@ -581,7 +623,7 @@ pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     if span < -solidcraft_math::EPS {
         return Err(ToolpathError::Parameter { name: "bottom height (above the top)", value: passes.bottom });
     }
-    if span <= solidcraft_math::EPS {
+    if span <= solidcraft_math::EPS || passes.stepdown == 0.0 {
         return Ok(vec![last]);
     }
     let n = (span / passes.stepdown - 1e-9).ceil().max(1.0);
@@ -614,7 +656,8 @@ pub(crate) fn check_passes(p: &Passes) -> Result<(), ToolpathError> {
             return Err(ToolpathError::Parameter { name, value });
         }
     }
-    if !(p.stepdown.is_finite() && p.stepdown > 0.0) {
+    // A stepdown of 0 is one pass at full depth (George, 2026-12-07), not an error.
+    if !(p.stepdown.is_finite() && p.stepdown >= 0.0) {
         return Err(ToolpathError::Parameter { name: "stepdown", value: p.stepdown });
     }
     if p.lead_radius < 0.0 {
