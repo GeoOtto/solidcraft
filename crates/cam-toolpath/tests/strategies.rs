@@ -247,7 +247,7 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
 
 #[test]
 fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
-    // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts in a corner of
+    // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts by a corner of
     // the tool centre's rectangle (5..55 x 5..35); with no lead it plunges in the middle of a long
     // side, never against two walls at once (Bench Ben, #208).
     let r = [region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
@@ -263,9 +263,14 @@ fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
     // The lead-in ends on the loop at its start: the first cutting move at depth after it.
     let leads: Vec<[f64; 3]> =
         moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).map(|m| m.to).collect();
-    let corner = |a: f64, lo: f64, hi: f64| (a - lo).abs() < 1e-6 || (a - hi).abs() < 1e-6;
+    // A sharp inside corner has no room for the arc right in it (it would run back over the wall
+    // before the corner), so the lead meets the wall a lead's width (4 mm) after the corner.
     let start = leads.first().copied().unwrap();
-    assert!(corner(start[0], 5.0, 55.0) && corner(start[1], 5.0, 35.0), "lead ends at {start:?}");
+    let near = [[5.0, 5.0], [55.0, 5.0], [55.0, 35.0], [5.0, 35.0]].iter().any(|c| {
+        let d = (start[0] - c[0]).hypot(start[1] - c[1]);
+        (d - 4.0).abs() < 1e-6 && ((start[0] - c[0]).abs() < 1e-6 || (start[1] - c[1]).abs() < 1e-6)
+    });
+    assert!(near, "lead ends at {start:?}");
 }
 
 #[test]
