@@ -46,6 +46,81 @@ pub struct EdgeBand {
 /// Most corners of the band's distance grid (memory bound); a coarser cell is taken to fit.
 pub const MAX_BAND_CORNERS: usize = 4_000_000;
 
+/// Most loops added past the band to fill narrow pieces (each is one step further out).
+const MAX_EXTRA_LOOPS: usize = 64;
+
+/// Distance (mm) from each corner of an `n` x `m` grid of cell `cell` to the nearest marked
+/// corner (infinite when none is marked): the exact distance between corners, by two passes of
+/// the lower envelope of parabolas (Felzenszwalb and Huttenlocher's distance transform).
+fn distance_to(marked: &[bool], n: usize, m: usize, cell: f64) -> Vec<f64> {
+    const FAR: f64 = 1e20;
+    let mut g: Vec<f64> = marked.iter().map(|&x| if x { 0.0 } else { FAR }).collect();
+    // Along each row (fixed a, over b), then along each column (fixed b, over a).
+    let mut line = Vec::new();
+    for a in 0..n {
+        line.clear();
+        line.extend((0..m).map(|b| g[a * m + b]));
+        let out = envelope(&line);
+        for b in 0..m {
+            g[a * m + b] = out[b];
+        }
+    }
+    for b in 0..m {
+        line.clear();
+        line.extend((0..n).map(|a| g[a * m + b]));
+        let out = envelope(&line);
+        for a in 0..n {
+            g[a * m + b] = out[a];
+        }
+    }
+    g.iter().map(|&v| if v >= FAR { f64::INFINITY } else { v.sqrt() * cell }).collect()
+}
+
+/// One pass of the squared distance transform: `out[q] = min_p (q - p)^2 + f[p]`.
+fn envelope(f: &[f64]) -> Vec<f64> {
+    let n = f.len();
+    let mut out = vec![0.0; n];
+    if n == 0 {
+        return out;
+    }
+    let mut v = vec![0usize; n];
+    let mut z = vec![0.0f64; n + 1];
+    let mut k = 0usize;
+    z[0] = f64::NEG_INFINITY;
+    z[1] = f64::INFINITY;
+    let cross = |q: usize, p: usize| ((f[q] + (q * q) as f64) - (f[p] + (p * p) as f64)) / (2.0 * (q as f64 - p as f64));
+    for q in 1..n {
+        let mut s = cross(q, v[k]);
+        while s <= z[k] {
+            if k == 0 {
+                break;
+            }
+            k -= 1;
+            s = cross(q, v[k]);
+        }
+        if s <= z[k] {
+            // k == 0 and q replaces it.
+            v[0] = q;
+            z[0] = f64::NEG_INFINITY;
+            z[1] = f64::INFINITY;
+            continue;
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f64::INFINITY;
+    }
+    let mut k = 0usize;
+    for (q, o) in out.iter_mut().enumerate() {
+        while z[k + 1] < q as f64 {
+            k += 1;
+        }
+        let dq = q as f64 - v[k] as f64;
+        *o = dq * dq + f[v[k]];
+    }
+    out
+}
+
 /// The band's passes in XY and what the parallel side needs to know about them.
 pub(crate) struct Band {
     /// Runs in cutting order; a run whose last point is its first is a closed loop.
@@ -198,7 +273,13 @@ pub(crate) fn plan(
     let e = 0.5 * sp.cell;
     let count = ((band.width / step).ceil() as usize).max(1);
     let levels: Vec<f64> = (0..count).map(|k| e + k as f64 * step).collect();
-    let reach = levels.last().copied().unwrap_or(e) + 2.0 * cb + sp.cell;
+    let mut levels = levels;
+    let last = levels.last().copied().unwrap_or(e);
+    // Parallel pieces narrower than this get loops instead (George, 2026-12-07: "steep and
+    // shallow needs 3 splits"; short parallel passes in a strip should be Blend loops).
+    let min_run = (0.5 * band.tool_diameter).max(2.0 * w);
+    // Far enough to measure a narrow piece beyond the band to its far side.
+    let reach = last + 0.5 * w + 0.5 * min_run + 2.0 * cb + sp.cell;
     let nb = ((span[0] / cb).ceil() as usize).max(1);
     let mb = ((span[1] / cb).ceil() as usize).max(1);
     let corner = |i: usize, j: usize| [sp.origin[0] + i as f64 * cb, sp.origin[1] + j as f64 * cb];
@@ -233,14 +314,81 @@ pub(crate) fn plan(
     // first loop runs inside cells marked steep by a corner, and clipping it to the cells' marks
     // broke it into scraps.
     let shallow = |p: [f64; 2]| sp.shallow_at(p) || matches!(edge.nearest_side(p, reach), Some((_, true)));
+
+    // Three zones: what the band leaves for parallel passes, in pieces; a piece narrower than
+    // `min_run` across (twice its deepest point's distance to its own edge) gets more loops, at
+    // the band's step, out to its far side, and parallel leaves it (its passes would all be
+    // short). Only where loops go depends on this: coverage still rests on the drawn runs.
+    let corners = (nb + 1) * (mb + 1);
+    let mut open = vec![false; corners];
+    for a in 0..=nb {
+        stop.check()?;
+        for b in 0..=mb {
+            let k = a * (mb + 1) + b;
+            let p = corner(a, b);
+            open[k] = d[k] > last + 0.5 * w && parallel::inside(region, p, p) && shallow(p);
+        }
+    }
+    let inner = distance_to(&open.iter().map(|o| !o).collect::<Vec<_>>(), nb + 1, mb + 1, cb);
+    let mut narrow = vec![false; corners];
+    let mut far = last;
+    let mut seen = vec![false; corners];
+    for start in 0..corners {
+        if !open[start] || seen[start] {
+            continue;
+        }
+        // One piece (corners joined across their four sides).
+        let mut piece = vec![start];
+        seen[start] = true;
+        let mut i = 0;
+        while i < piece.len() {
+            let k = piece[i];
+            i += 1;
+            let (a, b) = (k / (mb + 1), k % (mb + 1));
+            let next = [(a > 0).then(|| k - (mb + 1)), (a < nb).then(|| k + mb + 1), (b > 0).then(|| k - 1), (b < mb).then(|| k + 1)];
+            for q in next.into_iter().flatten() {
+                if open[q] && !seen[q] {
+                    seen[q] = true;
+                    piece.push(q);
+                }
+            }
+        }
+        let deepest = piece.iter().map(|&k| inner[k]).fold(0.0, f64::max);
+        let measured = piece.iter().all(|&k| d[k].is_finite());
+        if measured && 2.0 * deepest < min_run {
+            for &k in &piece {
+                narrow[k] = true;
+                far = far.max(d[k]);
+            }
+        }
+    }
+    // The extra loops run in the narrow pieces and the band's last step before them (so no gap
+    // opens between the band's last loop and the first extra one).
+    let to_narrow = distance_to(&narrow, nb + 1, mb + 1, cb);
+    let near_narrow = |p: [f64; 2]| {
+        let a = ((p[0] - sp.origin[0]) / cb).round();
+        let b = ((p[1] - sp.origin[1]) / cb).round();
+        a >= 0.0 && b >= 0.0 && (a as usize) <= nb && (b as usize) <= mb && to_narrow[a as usize * (mb + 1) + b as usize] <= w + cb
+    };
+    let extra_from = levels.len();
+    if far > last {
+        let mut k = extra_from;
+        while e + k as f64 * step <= far && k < extra_from + MAX_EXTRA_LOOPS {
+            levels.push(e + k as f64 * step);
+            k += 1;
+        }
+    }
+    let in_narrow = |p: [f64; 2]| shallow(p) && near_narrow(p);
+
     let mut by_level: Vec<Vec<Vec<[f64; 2]>>> = Vec::new();
-    for &level in &levels {
+    for (index, &level) in levels.iter().enumerate() {
         stop.check()?;
         let mut runs = Vec::new();
+        let side: &dyn Fn([f64; 2]) -> bool = if index < extra_from { &shallow } else { &in_narrow };
         for (pts, closed) in contours(&d, nb, mb, level, &corner, &linear) {
             let line = if closed && pts.len() >= 3 { sampled(&fit_band(&pts, 0.5 * tol, 0.5 * tol).segs, tol) } else { pts };
             let line = if closed { closed_up(line) } else { line };
-            for mut run in clip(region, &shallow, &densified(&line, cb), closed) {
+            for mut run in clip(region, side, &densified(&line, cb), closed) {
                 if !climb {
                     run.reverse();
                 }
@@ -275,7 +423,6 @@ pub(crate) fn plan(
     for (k, run) in runs.iter().enumerate() {
         index.add(run, k as u32);
     }
-    let min_run = (0.5 * band.tool_diameter).max(2.0 * w);
     Ok(Planned::Band(Band { runs, cell: cb, index, min_run }))
 }
 
@@ -725,5 +872,47 @@ mod round_tests {
         }
         assert!(b.runs.len() >= 3, "{} loops", b.runs.len());
         assert!(worst < 0.05, "edge off a circle by {worst}");
+    }
+
+    #[test]
+    fn a_strip_too_narrow_for_long_parallel_passes_is_filled_with_loops() {
+        // Steep from x = 0 to 4 and from 13 to 20: a shallow strip 9 wide. The band (2 wide from
+        // each side) leaves about 5 between, under min_run = max(D/2, 2w) for a 12 mm tool: the
+        // loops go on to the strip's middle. For a 2 mm tool (min_run 2) the middle is left to
+        // the parallel passes.
+        let (n, m) = (20, 20);
+        let shallow: Vec<bool> = (0..n * m).map(|k| (4..13).contains(&(k / m))).collect();
+        let sp = Split::for_tests([0.0, 0.0], 1.0, n, m, shallow);
+        let w = 1.0;
+        let strip_region = vec![vec![[0.5, 0.5], [19.5, 0.5], [19.5, 19.5], [0.5, 19.5]]];
+        let middle: Vec<[f64; 2]> = (0..=10).flat_map(|i| (0..=10).map(move |j| [6.5 + 0.4 * i as f64, 4.0 + 1.2 * j as f64])).collect();
+        let covered = |b: &Band| middle.iter().filter(|&&p| b.index.near(p, 0.5 * w + b.cell + 0.02, &|_| false).is_finite()).count();
+        let wide = EdgeBand { width: 2.0, tool_diameter: 12.0 };
+        let Planned::Band(b) = plan(&strip_region, &sp, &wide, w, 0.01, true, None, Stop::NEVER).unwrap() else { panic!("no band") };
+        assert_eq!(covered(&b), middle.len(), "loops fill the narrow strip");
+        let small = EdgeBand { width: 2.0, tool_diameter: 2.0 };
+        let Planned::Band(c) = plan(&strip_region, &sp, &small, w, 0.01, true, None, Stop::NEVER).unwrap() else { panic!("no band") };
+        assert!(covered(&c) < middle.len() / 2, "the strip's middle stays parallel: {} of {}", covered(&c), middle.len());
+        assert!(c.runs.len() < b.runs.len());
+    }
+
+    #[test]
+    fn distances_to_marked_corners_are_exact() {
+        // A 7 x 5 grid of cell 0.5 with two marked corners.
+        let (n, m) = (7, 5);
+        let mut marked = vec![false; n * m];
+        marked[m + 1] = true;
+        marked[5 * m + 4] = true;
+        let d = distance_to(&marked, n, m, 0.5);
+        for a in 0..n {
+            for b in 0..m {
+                let want = [(1.0, 1.0), (5.0, 4.0)]
+                    .iter()
+                    .map(|&(x, y): &(f64, f64)| (a as f64 - x).hypot(b as f64 - y) * 0.5)
+                    .fold(f64::INFINITY, f64::min);
+                assert!((d[a * m + b] - want).abs() < 1e-9, "{a} {b}: {} vs {want}", d[a * m + b]);
+            }
+        }
+        assert!(distance_to(&[false; 6], 2, 3, 1.0).iter().all(|v| v.is_infinite()));
     }
 }
