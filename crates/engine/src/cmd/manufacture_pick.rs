@@ -6,6 +6,7 @@ use serde_json::Value;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Stock, Wcs};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::record::brep::Curve;
 
 use super::manufacture::{from_wcs, setup_preview, stock_box};
 use crate::Session;
@@ -68,17 +69,19 @@ pub fn direction(st: &ModelState, clicked: Clicked) -> Result<[f64; 3], String> 
         }
         Clicked::Edge { body, index, near } => {
             let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
-            let all = b.body.edge_faces_and_points();
-            let pts: Vec<[f64; 3]> = all.get(index).map(|(_, p)| p.iter().map(|q| [q.x, q.y, q.z]).collect()).unwrap_or_default();
-            let (Some(a), Some(e)) = (pts.first().copied(), pts.last().copied()) else {
-                return Err("the edge could not be read".into());
-            };
-            let along = sub(e, a);
-            let l = dot(along, along).sqrt();
-            let off = |p: &[f64; 3]| dot(cross(sub(*p, a), along), cross(sub(*p, a), along)).sqrt() / l;
-            if !(l > TINY) || pts.iter().any(|p| off(p) > TINY * l.max(1.0)) {
+            // The edge's own exact curve (Verify Vera, on #219): a line's own ends, anything
+            // else refused, never points sampled along it.
+            let exact = b.body.edge_exact(index).ok_or_else(|| "the edge could not be read".to_string())?;
+            if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge: an axis is taken along a straight edge".into());
             }
+            let c = solidcraft_geom::brep::eval::CurveEval::new(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
+            let [t0, t1] = exact.interval;
+            let (Some(a), Some(e)) = (c.point(t0), c.point(t1)) else {
+                return Err("the edge could not be read".into());
+            };
+            let (a, e) = ([a.x, a.y, a.z], [e.x, e.y, e.z]);
+            let along = sub(e, a);
             let away = |p: [f64; 3]| dot(sub(p, near), sub(p, near));
             let along = if away(a) <= away(e) { along } else { scale(along, -1.0) };
             unit(along).map(tidy).ok_or_else(|| "the edge has no length".to_string())
@@ -105,7 +108,11 @@ pub fn x_for(z: [f64; 3], old_x: Option<[f64; 3]>) -> Option<[f64; 3]> {
 pub fn zero_face(st: &ModelState, body: &str, index: usize, z: [f64; 3]) -> Result<(), String> {
     let n = direction(st, Clicked::Face { body, index }).map_err(|_| "pick a flat face to put zero on its height".to_string())?;
     let z = unit(z).ok_or_else(|| "set the tool axis first".to_string())?;
-    if dot(n, z).abs() > 1.0 - 1e-9 { Ok(()) } else { Err("that face is not square to the tool axis: pick one that is to put zero on its height".into()) }
+    if dot(n, z).abs() > 1.0 - 1e-9 {
+        Ok(())
+    } else {
+        Err("that face is not square to the tool axis: pick one that is to put zero on its height".into())
+    }
 }
 
 /// What a picked zero point is, for the form to say in words.
@@ -155,7 +162,12 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
     let y = cross(w.z_axis, w.x_axis);
     let mut out = Preview { origin: w.origin, x: w.x_axis, y, z: w.z_axis, ..Preview::default() };
     let boxed = |out: &mut Preview, min: [f64; 3], max: [f64; 3]| {
-        let c = |i: usize| from_wcs(w, [if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }]);
+        let c = |i: usize| {
+            from_wcs(
+                w,
+                [if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }],
+            )
+        };
         for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
             out.stock_edges.push([c(a), c(b)]);
         }
@@ -166,7 +178,9 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
     match &setup.stock {
         Stock::Box { min, max, .. } => boxed(&mut out, *min, *max),
         Stock::Cylinder { center, radius, z_min, z_max } => round(&mut out, w, *center, &[*radius], *z_min, *z_max),
-        Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => round(&mut out, w, *center, &[*outer_radius, *inner_radius], *z_min, *z_max),
+        Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
+            round(&mut out, w, *center, &[*outer_radius, *inner_radius], *z_min, *z_max)
+        }
         // A body stock is drawn already, as itself.
         Stock::Body { .. } => {}
         Stock::FromSetup { .. } => {
