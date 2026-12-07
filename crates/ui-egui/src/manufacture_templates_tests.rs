@@ -1,0 +1,114 @@
+//! Setup templates in the form: From Template opens the form filled, a machine's first template
+//! starts a plain New Setup on it, and Save as Template writes the setup's choices.
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::manufacture_window::{Form, RowAction, setup_params};
+use crate::scenario::Harness;
+
+/// A library folder with two templates: UMC-500 A (a box 5 mm around the part, the part on its
+/// side with the tool along the design's -Y, G55) and VF-2SS B (as set).
+fn folder(name: &str) -> std::path::PathBuf {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-templates-form-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("templates")).unwrap();
+    let a = json!({
+        "id": "umc-500-a", "name": "A", "machine": "umc-500",
+        "stock": {"kind": "box", "min": [0, 0, 0], "max": [1, 1, 1]},
+        "stock_rule": {"kind": "relative_box", "side": 5, "top": 1, "bottom": 0},
+        "z_axis": [0, -1, 0], "x_axis": [1, 0, 0],
+        "offset": {"kind": "standard", "number": 55},
+    });
+    std::fs::write(root.join("templates/umc-500-a.json"), a.to_string()).unwrap();
+    let b = json!({"id": "vf-2ss-b", "name": "B", "machine": "vf-2ss"});
+    std::fs::write(root.join("templates/vf-2ss-b.json"), b.to_string()).unwrap();
+    root
+}
+
+fn harness(root: &std::path::Path) -> Harness {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h
+}
+
+fn setup_form(h: &Harness) -> SetupForm {
+    match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    }
+}
+
+#[test]
+fn from_template_opens_the_setup_form_filled_in() {
+    let root = folder("from");
+    let mut h = harness(&root);
+    h.app.start("cam.setup.from_template");
+    h.frames(2);
+    let f = setup_form(&h);
+    assert_eq!(f.template.list.iter().map(|(id, _, _)| id.as_str()).collect::<Vec<_>>(), ["umc-500-a", "vf-2ss-b"]);
+    assert_eq!(f.template.pick, 1, "the first template is picked");
+    assert_eq!(f.offset, "G55");
+    // Neither the program nor the shop has a "umc-500": said, and the form still asks for a machine.
+    assert!(f.template.notes.iter().any(|n| n.contains("umc-500")), "{:?}", f.template.notes);
+    assert_eq!(f.machine, None);
+    assert!(setup_params(&h.app.session.doc, &f).is_err(), "no machine guessed");
+    let f = crate::manufacture_window::SetupForm { machine: Some("haas-umc-750".into()), ..f };
+    let p = setup_params(&h.app.session.doc, &f).unwrap();
+    assert_eq!(p["stock_around"]["side"], 5.0, "{p}");
+    assert_eq!(p["wcs"]["z_axis"], json!([0.0, -1.0, 0.0]), "{p}");
+    assert_eq!(p["wcs"]["offset"], json!({"kind": "standard", "number": 55}), "{p}");
+    assert_eq!(p["machine"], "haas-umc-750", "{p}");
+    // Nothing is made until Save.
+    assert!(h.app.session.doc.manufacture.setups.is_empty());
+    h.app.run("cam.setup.create", p).unwrap();
+    assert_eq!(h.app.session.doc.manufacture.setups[0].wcs.z_axis, [0.0, -1.0, 0.0]);
+}
+
+#[test]
+fn a_new_setup_on_a_machine_starts_from_its_first_template() {
+    let root = folder("machine");
+    let mut h = harness(&root);
+    h.app.start("cam.setup.create");
+    h.frames(1);
+    // A plain New Setup with no machine starts blank.
+    assert_eq!(setup_form(&h).template.pick, 0);
+    let mut f = setup_form(&h);
+    f.machine = Some("vf-2ss".into());
+    f.template = TemplateChoice::starting(Start::MachineFirst);
+    refresh(&mut h.app, &mut f);
+    assert_eq!(f.template.pick, 2, "VF-2SS B");
+    // Picking None again leaves the form as it is; picking another template fills it.
+    f.template.pick = 1;
+    apply(&mut h.app, &mut f);
+    assert_eq!(f.offset, "G55");
+}
+
+#[test]
+fn save_as_template_writes_the_setups_choices() {
+    let root = folder("save");
+    let mut h = harness(&root);
+    let setup = h.app.run("cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 0}})).unwrap()["setup"].as_str().unwrap().to_string();
+    h.app.start("cam.program");
+    h.frames(1);
+    let program = h.app.session.execute("cam.program", &json!({})).unwrap()["program"].clone();
+    let mut w = h.app.manufacture.take().unwrap();
+    let mut run: Option<(&'static str, Value)> = None;
+    crate::manufacture_window::row_action(&h.app, &program, &mut w, RowAction::SaveTemplate(setup.clone()), &mut run);
+    let Some(Form::SaveTemplate(mut f)) = w.form.clone() else { panic!("Save as Template opens its form") };
+    assert_eq!(f.name, h.app.session.doc.manufacture.setups[0].name, "it starts with the setup's name");
+    f.name = "VF-2SS C".into();
+    let p = save_params(&h.app, &f).unwrap();
+    let answer = h.app.run("cam.setup.save_template", p).unwrap();
+    assert_eq!(answer["template"], "vf-2ss-c");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(root.join("templates/vf-2ss-c.json")).unwrap()).unwrap();
+    assert_eq!(written["stock_rule"]["side"], 2.0);
+    // A blank name or no folder says why.
+    f.name.clear();
+    assert!(save_params(&h.app, &f).is_err());
+    h.app.preferences.cam_fixture_library.clear();
+    f.name = "x".into();
+    assert!(save_params(&h.app, &f).is_err());
+}
