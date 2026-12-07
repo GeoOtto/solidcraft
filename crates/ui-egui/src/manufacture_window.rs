@@ -47,6 +47,15 @@ pub struct ManufactureWindow {
     pub pick: Option<Pick>,
     pub form: Option<Form>,
     pub error: Option<String>,
+    /// Toolpaths drawn coloured by feed (off until ticked).
+    pub feed_colours: bool,
+}
+
+impl ManufactureWindow {
+    /// Whether the window is on the design `document`.
+    pub(crate) fn is_on(&self, document: &str) -> bool {
+        self.document == document
+    }
 }
 
 /// Open the window on the design (or bring it back if it is open).
@@ -54,7 +63,7 @@ pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {
         return;
     }
-    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None });
+    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false });
 }
 
 /// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
@@ -226,7 +235,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             }
         });
     if let Some((id, params)) = run {
-        match app.run(id, params) {
+        let result = app.run(id, params.clone());
+        if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
+            crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        }
+        match result {
             Ok(v) => {
                 w.error = None;
                 w.form = None;
@@ -291,11 +304,27 @@ fn program_view(
                 let oid = text(&op["id"]).to_string();
                 let picked = w.pick == Some(Pick::Operation(oid.clone()));
                 if tree_row(ui, &oid, &operation_line(program, op), picked, op["suppressed"] == true, indent) {
-                    w.pick = Some(Pick::Operation(oid));
+                    w.pick = Some(Pick::Operation(oid.clone()));
+                }
+                if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(indent * 2.0);
+                        if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
+                            w.pick = Some(Pick::Operation(oid.clone()));
+                        }
+                    });
                 }
             }
         }
     });
+    let picked_operation = match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        _ => None,
+    };
+    if let Some(op) = &picked_operation {
+        crate::manufacture_toolpath_view::findings_list(app, ui, op);
+    }
+    crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
     // The setup a new operation goes in: the picked one, or the picked operation's.
     let target = match &w.pick {
         Some(Pick::Setup(id)) => Some(id.clone()),
@@ -367,6 +396,22 @@ fn program_view(
             }
             None => {}
         }
+        // Generate the picked operation, or every operation of the picked (or last) setup.
+        let generate = match &w.pick {
+            Some(Pick::Operation(id)) => Some(json!({ "operation": id })),
+            _ => target.as_ref().map(|setup| json!({ "setup": setup })),
+        };
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.generate"), "play", generate.is_some(), false).clicked()
+            && let Some(params) = generate
+        {
+            *run = Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params));
+        }
+        let shown = crate::manufacture_toolpath_view::shown(ui.ctx());
+        let label = if shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
+        if ui_kit::icon_label_button(ui, label, "hide", true, false).clicked() {
+            crate::manufacture_toolpath_view::set_shown(ui.ctx(), !shown);
+        }
+        ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
     });
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), true, |ui| {
         if tools.is_empty() {
@@ -377,9 +422,14 @@ fn program_view(
                 ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
             }
         });
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
-            *import = true;
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_open"), "list", true, false).clicked() {
+                crate::manufacture_tools::open(app);
+            }
+            if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
+                *import = true;
+            }
+        });
     });
     ui_kit::text(ui, tr!("ui.cam.toolpaths_coming"), ui_kit::Text::Note("cam_toolpaths_coming"));
 }

@@ -6,11 +6,11 @@ use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, Move, MoveKind, Operation, OperationKind, Passes,
-    Setup, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
-    build, file_name, from_json, motion, op_number_in, take_job_args, to_json,
+    build, file_name, from_json, motion, op_number_in, setup_finding, take_job_args, to_json,
 };
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -40,6 +40,7 @@ fn passes() -> Passes {
         ramp_angle: None,
         lead_radius: 1.0,
         helix_diameter: None,
+        height_refs: None,
     }
 }
 
@@ -56,6 +57,8 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         compensation: Compensation::Computer,
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
+        edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
@@ -81,6 +84,10 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        centre_cutting: None,
+        profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -313,10 +320,14 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         machine: Some("umc".into()),
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: UP, offset: WorkOffset::G54 },
         stock: Stock::Box { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0], tenon: None },
+        stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: Vec::new(),
+        findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: ops,
+        material: None,
+        material_text: None,
     }
 }
 
@@ -334,7 +345,12 @@ fn machine() -> Machine {
         tcpc: true,
         dynamic_work_offset: true,
         models: Vec::new(),
+        rapid: Default::default(),
+        spindle_gauge: [0.0; 3],
         pivot_measured: false,
+        post_defaults: solidcraft_cam_model::PostOptions::default(),
+        proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -364,6 +380,7 @@ fn a_setup_sheet_from_a_document() {
         revision: Some("B".into()),
         op_number: None,
         sheet_folder: None,
+        machines: Vec::new(),
     };
     let program =
         Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()) };
@@ -497,6 +514,48 @@ fn suppressed_operations_and_unknown_machines() {
     assert_eq!(s.cycle_time, None);
     assert!(sheet.warnings.iter().any(|w| w.contains("not in the document")));
     assert_eq!(file_name(&sheet), "OP60.sheet.json");
+}
+
+/// A setup's stored findings reach the sheet in shop words, in the sheet's units, and a sheet
+/// with none writes no `findings` key for the setup.
+#[test]
+fn setup_findings_reach_the_sheet() {
+    let (mut setups, tools, paths, machines) = sample();
+    let job = JobContext::default();
+    let extras = BTreeMap::new();
+    let pictures = BTreeMap::new();
+    let sheet_of = |setups: &[Setup]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Inches,
+            job: &job,
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras: &extras,
+            tool_pictures: &pictures,
+        })
+    };
+    let plain = sheet_of(&setups);
+    assert!(plain.setups[0].findings.is_empty());
+    let json = to_json(&plain).unwrap();
+    assert!(!json.contains("fixture_missing"), "{json}");
+    setups[0].findings = vec![SetupFinding::FixtureMissing { fixture: "kurt-6".into() }, SetupFinding::Other];
+    let sheet = sheet_of(&setups);
+    let f = &sheet.setups[0].findings;
+    assert_eq!(f.len(), 2);
+    assert_eq!(f[0].kind, "fixture_missing");
+    assert_eq!(f[0].at, None);
+    assert!(f[0].text.contains("kurt-6") && f[0].text.contains("not in the fixture library"), "{}", f[0].text);
+    assert_eq!(f[1].kind, "other", "an unknown kind is shown, never dropped");
+    assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
+    let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 2.54, min: 5.08 }, DisplayUnits::Inches);
+    assert!(grip.text.contains("0.1000\"") && grip.text.contains("0.2000\""), "{}", grip.text);
 }
 
 /// A cylinder's box is worked out (its coordinates are WCS); a body stock takes the caller's box;
@@ -729,6 +788,17 @@ fn job_options_are_taken_from_the_command_line() {
 
     assert_eq!(solidcraft_cam_sheet::op_folder("/jobs/ACME-1234/G-Code", 50), std::path::Path::new("/jobs/ACME-1234/G-Code/OP50"));
 
+    let (planned, rest) = take_job_args(args(&["--machine", "OP50=VF-2SS", "--machine=60=UMC-750", "--machine", "VM-3", "--op", "60", "part.step"]))
+        .unwrap_or_default();
+    assert_eq!(rest, ["part.step"]);
+    assert_eq!(planned.planned_machine(Some(50)), Some("VF-2SS"));
+    assert_eq!(planned.planned_machine(Some(60)), Some("UMC-750"));
+    assert_eq!(planned.planned_machine(Some(70)), Some("VM-3"), "the machine for every op");
+    assert_eq!(planned.planned_machine(None), Some("VM-3"));
+    assert_eq!(planned.title().as_deref(), Some("OP60 · UMC-750"));
+    let (only_one, _) = take_job_args(args(&["--machine", "OP50=VF-2SS"])).unwrap_or_default();
+    assert_eq!((only_one.planned_machine(Some(60)), only_one.planned_machine(None)), (None, None));
+
     let (none, rest) = take_job_args(args(&["design.sc"])).unwrap_or_default();
     assert!(none.is_empty() && none.title().is_none());
     assert_eq!(rest, ["design.sc"]);
@@ -744,6 +814,10 @@ fn bad_job_options_are_refused() {
         &["--op", "fifty"],
         &["--op", "-5"],
         &["--sheet-folder", "x\u{7}y"],
+        &["--machine", "OP50=VF-2SS", "--machine", "50=VM-3"],
+        &["--machine", "VF-2SS", "--machine", "VM-3"],
+        &["--machine", "fifty=VF-2SS"],
+        &["--machine", "OP50="],
         &["--rev", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
     ] {
         assert!(take_job_args(args(bad)).is_err(), "{bad:?}");
@@ -832,4 +906,68 @@ fn findings_are_listed_in_shop_words() {
 
     let text = to_json(&sheet).unwrap_or_default();
     assert_eq!(from_json(&text), Ok(sheet.clone()));
+}
+
+/// Saw cuts made by hand between two setups print on the later setup's sheet as steps before
+/// loading, in the earlier setup's WCS and the sheet's units, with the programmer's note.
+#[test]
+fn saw_cuts_print_as_steps_before_loading() {
+    let (setups, tools, paths, machines) = sample();
+    let mut first = setups[0].clone();
+    first.id = "op10".into();
+    first.op_number = Some(10);
+    // OP10's G54 sits at design (10, 0, 0).
+    first.wcs.origin = [10.0, 0.0, 0.0];
+    let mut second = setup("OP20", Vec::new());
+    second.id = "op20".into();
+    second.stock = Stock::FromSetup {
+        setup: "op10".into(),
+        cuts: vec![
+            // Square to X at design x 80.85 = OP10 X 70.85 mm = 2.7894"; the +X side goes.
+            SawCut { point: [80.85, 3.0, 4.0], normal: [1.0, 0.0, 0.0], note: "band saw, leave 0.050".into() },
+            // Slanted: read as a plane.
+            SawCut { point: [10.0, 0.0, 0.0], normal: [1.0, 0.0, 1.0], note: String::new() },
+        ],
+    };
+    let job = JobContext::default();
+    let (extras, pictures) = (BTreeMap::new(), BTreeMap::new());
+    let all = [first, second];
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Inches,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &all,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &extras,
+        tool_pictures: &pictures,
+    });
+    assert!(sheet.setups[0].before_loading.is_empty());
+    let steps = &sheet.setups[1].before_loading;
+    assert_eq!(steps[0], "Saw off at X 2.7894\" (OP10 G54); keep the −X side. band saw, leave 0.050");
+    assert!(steps[1].starts_with("Saw off along the plane through X 0.0000\" Y 0.0000\" Z 0.0000\" (OP10 G54)"), "{}", steps[1]);
+    assert!(steps[1].contains("(0.707, 0.000, 0.707)"), "{}", steps[1]);
+    assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
+    // Without the earlier setup on the sheet, the step is in design coordinates.
+    let alone = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Inches,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &all[1..],
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &extras,
+        tool_pictures: &pictures,
+    });
+    assert!(alone.setups[0].before_loading[0].contains("(design coordinates)"), "{:?}", alone.setups[0].before_loading);
 }

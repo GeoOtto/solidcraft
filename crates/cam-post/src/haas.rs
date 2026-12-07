@@ -56,7 +56,7 @@ struct Engraving<'m> {
     sharp_corners: bool,
 }
 
-const MM_PER_INCH: f64 = 25.4;
+pub(crate) const MM_PER_INCH: f64 = 25.4;
 /// How far a unit vector may be from another and still count as the same direction.
 const AXIS_TOLERANCE: f64 = 1.0e-7;
 
@@ -81,8 +81,18 @@ pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
 /// program runs, so a hand-loaded program says at its start which tool to put away and at its
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
+    post_programs_with(job, post_one)
+}
+
+/// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
+/// and holds the changer tool the control believes is in the spindle, if any.
+pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>) -> Result<String, PostError>;
+
+/// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
+/// each in its control's words.
+pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Program>, PostError> {
     let runs = runs(job)?;
-    if runs.len() <= 1 {
+    if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
         return Ok(vec![crate::Program {
             number: job.program_number,
@@ -91,13 +101,23 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
             hand_loaded_tool: hand,
         }]);
     }
+    if !job.program_names.is_empty() && job.program_names.len() != runs.len() {
+        return Err(PostError::ProgramNames { given: job.program_names.len(), pieces: runs.len() });
+    }
     let mut out = Vec::with_capacity(runs.len());
     // The changer tool the control believes is in the spindle.
     let mut in_spindle: Option<u32> = None;
     for (i, run) in runs.iter().enumerate() {
-        let number = u32::try_from(i).ok().and_then(|i| job.program_number.checked_add(i)).unwrap_or(u32::MAX);
+        let given = job.program_names.get(i);
+        let number = match given {
+            Some((n, _)) => *n,
+            None => u32::try_from(i).ok().and_then(|i| job.program_number.checked_add(i)).unwrap_or(u32::MAX),
+        };
         if !(1..=99_999).contains(&number) {
             return Err(PostError::ProgramNumber(number));
+        }
+        if out.iter().any(|p: &crate::Program| p.number == number) {
+            return Err(PostError::ProgramNumberTwice(number));
         }
         let mut setups = Vec::new();
         for (si, from, to) in &run.ranges {
@@ -106,10 +126,14 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
                 setups.push(crate::PostSetup { setup: s.setup, toolpaths });
             }
         }
-        let name = program_name(&job.comment, run.hand_loaded);
+        let name = match given {
+            Some((_, n)) => n.clone(),
+            None => program_name(&job.comment, run.hand_loaded),
+        };
         let sub = PostJob {
             program_number: number,
             comment: name.clone(),
+            program_names: Vec::new(),
             machine: job.machine,
             tools: job.tools,
             setups,
@@ -121,6 +145,29 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
             in_spindle = last_tool(job, run).or(in_spindle);
         }
         out.push(crate::Program { number, name, text, hand_loaded_tool: run.hand_loaded });
+    }
+    Ok(out)
+}
+
+/// The programs [`post_programs`] would make of `job`, in order, without posting them: one per
+/// stretch of changer tools and one per hand-loaded tool. A caller that numbers and names its
+/// programs by its own rule counts them here, then passes one entry per piece in
+/// [`PostJob::program_names`](crate::PostJob::program_names).
+pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> {
+    let runs = runs(job)?;
+    let mut out = Vec::with_capacity(runs.len());
+    for run in &runs {
+        let mut tools: Vec<u32> = Vec::new();
+        for (si, from, to) in &run.ranges {
+            let Some(s) = job.setups.get(*si) else { continue };
+            for tp in s.toolpaths.get(*from..*to).unwrap_or_default() {
+                let n = find_tool(job.tools, tp)?.number;
+                if !tools.contains(&n) {
+                    tools.push(n);
+                }
+            }
+        }
+        out.push(crate::Piece { hand_loaded_tool: run.hand_loaded, tools });
     }
     Ok(out)
 }
@@ -141,14 +188,16 @@ fn program_name(comment: &str, hand: Option<u32>) -> String {
 }
 
 /// Toolpaths that go in one program: (setup index, first toolpath, one past the last).
-struct Run {
-    hand_loaded: Option<u32>,
-    ranges: Vec<(usize, usize, usize)>,
+pub(crate) struct Run {
+    pub(crate) hand_loaded: Option<u32>,
+    pub(crate) ranges: Vec<(usize, usize, usize)>,
 }
 
 /// The job's toolpaths in order, cut wherever the tool switches between the changer and a
 /// hand-loaded tool, or between two hand-loaded tools.
-fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
+pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
+    // Every entry point (post, post_programs, plan_programs) comes through here first.
+    job.options.check().map_err(PostError::Options)?;
     let mut runs: Vec<Run> = Vec::new();
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
@@ -638,6 +687,10 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
+        if self.job.options.optional_stop && self.tool.is_some() {
+            // Haas M01: stops like M00 (spindle and coolant off) only while Optional Stop is on.
+            self.w.block(&["M01"]);
+        }
         if tool.manual_tool_change {
             // Its own program (`post_programs`): the operator has put it in the spindle before
             // cycle start, so no T word and no M06. G43 H still takes its length offset.
@@ -1180,7 +1233,7 @@ impl<'a> Haas<'a> {
 
 // ----- helpers -------------------------------------------------------------------------------------
 
-fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
+pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
 }
 
@@ -1202,16 +1255,19 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
         Coolant::Flood => Ok(("M08", "M09")),
         Coolant::ThroughTool => Ok(("M88", "M89")),
         Coolant::Air => Ok(("M83", "M84")),
+        // Through-Tool Air Blast: M73 on, M74 off (George, 2026-12-06: "Haas one is correct",
+        // for the shop's Haas mills; GeoOtto/proshop-project#28). Off wherever flood goes off.
+        Coolant::AirThroughTool => Ok(("M73", "M74")),
         Coolant::Mist => Err("Haas mills have no mist coolant code; choose flood, through-tool or air".into()),
     }
 }
 
-fn same_dir(a: Vec3, b: Vec3) -> bool {
+pub(crate) fn same_dir(a: Vec3, b: Vec3) -> bool {
     (a - b).len() < AXIS_TOLERANCE.sqrt()
 }
 
 /// The plane a normal is square to, and which way it points: (`G17`/`G18`/`G19`, +1 or -1).
-fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
+pub(crate) fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
     let n = n.normalized()?;
     let tol = 1.0e-9;
     if n.x.abs() < tol && n.y.abs() < tol {
@@ -1226,7 +1282,7 @@ fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
 }
 
 /// A work plane's origin and unit X, Y, Z from the toolpath's origin, X and Z.
-fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec3, Vec3), String> {
+pub(crate) fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec3, Vec3), String> {
     let o = Vec3::from(o);
     let z = Vec3::from(z).normalized().ok_or_else(|| "the work plane's Z axis has no direction".to_string())?;
     let x = Vec3::from(x);
@@ -1239,7 +1295,7 @@ fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec
 }
 
 /// Every number a toolpath carries is finite and every feed move has a feed.
-fn validate(tp: &Toolpath) -> Result<(), String> {
+pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
     if let Some((o, x, z)) = &tp.work_plane
         && !(finite(o) && finite(x) && finite(z))

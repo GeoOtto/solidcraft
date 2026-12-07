@@ -56,6 +56,12 @@ pub struct SetupCreateParams {
     /// The id of a machine in the program's machine list.
     #[serde(default)]
     pub machine: Option<String>,
+    /// The work material: the id of a material in the shop's materials file.
+    #[serde(default)]
+    pub material: Option<String>,
+    /// The material as the job states it (ProShop's Material and Grade), for the setup sheet.
+    #[serde(default)]
+    pub material_text: Option<String>,
     /// The work coordinate system; the design origin and G54 when left out.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -76,6 +82,11 @@ pub struct SetupCreateParams {
     /// How much a box stock made around the part bodies is grown (mm); ignored with `stock`.
     #[serde(default)]
     pub stock_around: Option<StockAround>,
+    /// Fixtures from a fixture library and how each is set up, in the CAM model's form
+    /// (`[{def, config, at?}]`, see `cam.fixtures.library`). They are placed around the stock.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub workholding: Option<Vec<Value>>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -92,6 +103,12 @@ pub struct SetupUpdateParams {
     /// A machine id; an empty string clears it.
     #[serde(default)]
     pub machine: Option<String>,
+    /// The work material's id in the shop's materials file; an empty string clears it.
+    #[serde(default)]
+    pub material: Option<String>,
+    /// The material as the job states it; an empty string clears it.
+    #[serde(default)]
+    pub material_text: Option<String>,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -106,6 +123,10 @@ pub struct SetupUpdateParams {
     /// Remake a box stock around the part bodies, grown by these amounts (mm).
     #[serde(default)]
     pub stock_around: Option<StockAround>,
+    /// The setup's workholding, whole (see `cam.setup.create`); `[]` clears it.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub workholding: Option<Vec<Value>>,
 }
 
 /// Name one setup.
@@ -140,7 +161,7 @@ pub struct OperationCreateParams {
     /// Plunge feed, mm/min; the preset's when left out.
     #[serde(default)]
     pub plunge_feed: Option<f64>,
-    /// Coolant: off, flood, mist, through_tool or air; the preset's when left out.
+    /// Coolant: off, flood, mist, through_tool, air or air_through_tool; the preset's when left out.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,

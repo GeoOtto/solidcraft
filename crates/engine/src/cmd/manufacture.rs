@@ -34,11 +34,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("box")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
-        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, x_axis?, z_axis?, offset?} (design origin and G54 by default); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock; stock_around?: {side, top, bottom} mm (a box around the part bodies by default) → setup: id"),
+        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, x_axis?, z_axis?, offset?} (design origin and G54 by default); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock; stock_around?: {side, top, bottom} mm (a box around the part bodies by default); workholding?: [CAM-model fixture use] → setup: id"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupId>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around? → setup: id"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; workholding? ([] clears) → setup: id"),
     CommandSpec::new("cam.setup.delete", "Delete Setup", crate::checked!("cam.setup.delete", setup_delete))
         .contract(&SETUP_DELETE)
         .output(output_schema_for::<Deleted>)
@@ -204,11 +204,25 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     match &stock {
         Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
-        Stock::FromSetup { setup } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
-        Stock::FromSetup { setup } if s.doc.manufacture.setup(setup).is_none() => return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}"))),
+        Stock::FromSetup { setup, .. } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
+        Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}"))),
         _ => {}
     }
     Ok(stock)
+}
+
+/// Read a setup's workholding: each entry a CAM-model fixture use, the whole list checked around
+/// `stock` (`check_workholding`).
+fn read_workholding(cmd: &str, values: Vec<Value>, stock: &Stock) -> Result<Vec<model::FixtureUse>> {
+    if values.len() > mfg::MAX_WORKHOLDING {
+        return Err(bad(cmd, format!("`workholding` holds more than {} fixtures", mfg::MAX_WORKHOLDING)));
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for (i, v) in values.into_iter().enumerate() {
+        out.push(serde_json::from_value(v).map_err(|e| bad(cmd, format!("`workholding[{i}]`: {e}")))?);
+    }
+    mfg::check_workholding(&out, stock).map_err(|e| bad(cmd, e))?;
+    Ok(out)
 }
 
 fn check_machine(cmd: &str, s: &Session, machine: &str) -> Result<()> {
@@ -249,6 +263,10 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => read_stock(CMD, s, v, None)?,
         None => stock_around(CMD, s, &wcs, &part_bodies, r.stock_around.unwrap_or_default())?,
     };
+    let workholding = match r.workholding {
+        Some(v) => read_workholding(CMD, v, &stock)?,
+        None => Vec::new(),
+    };
     let id = new_id(s, "setup")?;
     let setup = Setup {
         id: id.clone(),
@@ -257,11 +275,16 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         machine: r.machine,
         wcs,
         stock,
+        stock_rule: None,
         fixture_bodies,
-        workholding: Vec::new(),
+        workholding,
+        findings: Vec::new(),
         part_bodies,
         operations: Vec::new(),
+        material: r.material,
+        material_text: r.material_text,
     };
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }
@@ -290,6 +313,13 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
             setup.machine = Some(m.clone());
         }
     }
+    if let Some(m) = r.material {
+        setup.material = (!m.is_empty()).then_some(m);
+    }
+    if let Some(t) = r.material_text {
+        setup.material_text = (!t.is_empty()).then_some(t);
+    }
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     setup.wcs = wcs_from(CMD, r.wcs.as_ref(), setup.wcs)?;
     let known = body_names(s)?;
     if let Some(b) = r.part_bodies {
@@ -306,6 +336,12 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(around)) => setup.stock = stock_around(CMD, s, &setup.wcs, &setup.part_bodies, around)?,
         (None, None) => {}
     }
+    match r.workholding {
+        Some(v) => setup.workholding = read_workholding(CMD, v, &setup.stock)?,
+        // A new stock is checked against the workholding the setup has.
+        None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(CMD, e))?,
+    }
+    setup.clear_settled_findings();
     if setup == before {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
@@ -318,7 +354,7 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.delete";
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
-    if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup } if *setup == r.setup)) {
+    if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if *setup == r.setup)) {
         return Err(bad(CMD, format!("setup {:?} takes its stock from this one: change its stock first", user.name)));
     }
     let gone = manufacture(s).setups.remove(i);
@@ -330,7 +366,7 @@ fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
 }
 
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
-    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool or air"))
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
 
 /// A short name for what an operation does, for default operation names.
@@ -415,6 +451,8 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         compensation: Default::default(),
         kind,
         suppressed: false,
+        edits: Vec::new(),
+        feeds_source: Default::default(),
     };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;

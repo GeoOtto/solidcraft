@@ -7,6 +7,10 @@ The file is SolidCraft's own format: a `ToolLibrary` from `solidcraft-cam-model`
 format tag. SolidCraft reads no other CAM product's library format. A shop's existing tools reach
 SolidCraft through the shop's own exporter writing this file (`cam-plan/INTERFACES.md`).
 
+The format is open on purpose: anything may read it (a shop's own tool page, a crib or ERP
+tool), and this README is its description. A shared library is one file per library in a shared
+folder that every seat reads; two people's saves meet in `merge`.
+
 ## API
 
 | Item | What it does |
@@ -16,6 +20,7 @@ SolidCraft through the shop's own exporter writing this file (`cam-plan/INTERFAC
 | `check(&library)`, `check_tool(index, &tool)` | Every problem: errors (the tool can't be used) and warnings (it is kept, but looks wrong) |
 | `compare(&old, &new)` | Added, removed and changed tools (with the fields that differ) and how many are unchanged, matched by `id` |
 | `replace(&old, &new, keep_removed)` | The library after a re-import, keeping the tools the new one dropped if asked |
+| `merge(&base, &mine, &theirs)` | A save merged with what someone else saved since the file was opened, tool by tool by `id`: each side's changes, additions and removals kept; a tool both changed differently is a `Conflict` (the file's version kept until `Merged::resolve` picks a side) |
 | `FAMILY` | The file family (`solidcraft-format`): its tag and versions |
 
 ## The file, for exporter authors
@@ -42,7 +47,8 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 `corner_radius`, `flute_length`, `shoulder_length`, `body_length`, `overall_length`,
 `shaft_diameter`, `flutes` and `coolant`. Optional, left out or
 `null` when the tool has none: `vendor`, `product_id`, `tip_angle`, `thread_pitch`, `material`,
-`neck_diameter`, `taper_angle`, `manual_tool_change` (false), `holder`, `presets` (empty), `extra`.
+`neck_diameter`, `taper_angle`, `thread_teeth`, `profile_angle`, `tip_diameter`, `centre_cutting`,
+`manual_tool_change` (false), `holder`, `presets` (empty), `extra`.
 
 - `id` is the exporter's stable id for the tool. A re-import matches tools by it, so it must not
   change when the tool is renumbered or edited, and it must be unique in the library.
@@ -51,9 +57,17 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
   `drill`, `spot_drill`, `center_drill`, `counter_sink`, `counter_bore`, `reamer`, `boring_bar`,
   `tap`, `probe`, `other`.
 - `coolant` (on the tool and on each preset) is one of `off`, `flood`, `mist`, `through_tool`,
-  `air`.
+  `air`, `air_through_tool` (air blown out through the tool).
 - `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
-  angle of a point.
+  angle of a point. A chamfer mill's, countersink's, spot drill's, centre drill's or drill's
+  angle is its `tip_angle` (a 90 degree chamfer mill is `tip_angle` π/2), never `taper_angle`.
+- `tip_diameter` (mm) is the flat at the point of a chamfer mill, countersink or engraving
+  point; 0 or left out is a sharp point on a spot drill or drill, and not known on other kinds.
+  It must be less than `diameter`.
+- `thread_teeth` (rows of teeth) and `profile_angle` (included angle of the tooth profile,
+  radians) are read only on a `thread_mill`.
+- `centre_cutting` is `true` when the end cuts to the centre (the tool may plunge or ramp
+  straight into solid), `false` when it does not; left out when the library does not say.
 - `manual_tool_change` marks a tool the operator loads by hand; the post stops for it.
 - `holder.segments` run from the gauge line down, bottom segment first, each
   `{ "height", "lower_diameter", "upper_diameter" }`.
@@ -64,7 +78,7 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 
 Errors leave the tool out of a read library and stop a library being written: a number that is
 not finite, a negative length or feed, a diameter or thread pitch of 0, a corner radius over half
-the diameter, a tip angle outside (0, π], a taper angle outside [0, π/2), a neck diameter of 0, an empty id, an id used twice (the first use is kept),
+the diameter, a tip angle outside (0, π], a taper angle outside [0, π/2), a taper angle other than 0 on a pointed tool (chamfer mill, countersink, spot drill, centre drill, drill), a neck diameter of 0, an empty id, an id used twice (the first use is kept),
 text over 4096 bytes, more than 1000 presets, 256 holder segments or 256 `extra` fields.
 
 Warnings are shown and the tool is kept: number 0, a number used twice, a ball end mill whose

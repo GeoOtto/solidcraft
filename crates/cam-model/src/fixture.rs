@@ -40,6 +40,9 @@ impl Frame {
 pub struct FixtureLibrary {
     pub name: String,
     pub fixtures: Vec<FixtureDef>,
+    /// The fixture a new setup starts with, by id (the shop's: a 6" Kurt vise); `None` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fixture: Option<String>,
 }
 
 /// One fixture. Everything in it is in the fixture's own frame, the frame of its model file.
@@ -159,6 +162,10 @@ pub struct Seat {
     pub frame: Frame,
     /// Height of the jaw faces above the seat, mm: the most grip the seat gives.
     pub jaw_height: f64,
+    /// Width of the jaws along the seat's X, centred on its origin, mm: how long parallels under
+    /// the stock run unless a length is given. `None` when not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaw_width: Option<f64>,
 }
 
 /// The tenon a dovetail fixture grips: its width at the grip line, its height and the flanks' angle
@@ -193,6 +200,26 @@ pub struct FixtureConfig {
     /// What it stands on: a station of another fixture in the same setup, else the table.
     #[serde(default)]
     pub on: Option<Mount>,
+    /// Parallels under the stock, asked each time (a shop keeps all sorts). With them the grip is
+    /// the jaw height less their height, so `grip` is left `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallels: Option<Parallels>,
+}
+
+/// A pair of parallels in a vise: one against each jaw, standing on the jaw floor, the stock on
+/// both. One height; each its own thickness (across the jaws), since a pair can differ. They run
+/// the jaws' length, so they stick out past a short stock. mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parallels {
+    pub height: f64,
+    /// The one against the fixed jaw.
+    pub fixed_thickness: f64,
+    /// The one against the moving jaw.
+    pub moving_thickness: f64,
+    /// Their length along the jaws, centred on them; `None` for the jaws' width (`Seat::jaw_width`),
+    /// else the stock's length there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
 }
 
 /// The jaw opening.
@@ -219,7 +246,8 @@ pub enum QuarterTurn {
 /// A station of another fixture in the setup's workholding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mount {
-    /// The other fixture's `FixtureUse.def.id`.
+    /// The other fixture's `FixtureUse.def.id`. A fixture's id is used once in a setup's
+    /// workholding (placing refuses it twice), so this names one fixture.
     pub fixture: String,
     /// Its station, from 1.
     pub station: u32,
@@ -283,6 +311,9 @@ pub enum SetupFinding {
     ModelChanged { fixture: String, path: String },
     /// A part body reaches into the jaws' grip or the tenon: `volume` mm³ in common.
     PartInWorkholding { fixture: String, body: String, volume: f64 },
+    /// A fixture the setup's template names is not in the fixture library: the setup was made
+    /// without it, so nothing checks the stock against it.
+    FixtureMissing { fixture: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
