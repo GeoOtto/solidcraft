@@ -1057,6 +1057,15 @@ mod tests {
         assert_eq!(back.model_version, solidcraft_cam_model::MODEL_VERSION);
     }
 
+    /// Passes 20 deep, read as a saved file holds them (so new optional fields take defaults).
+    fn passes() -> Passes {
+        serde_json::from_str(
+            r#"{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
+            "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn a_bore_needs_depth_a_pitch_and_one_way_and_a_trace_a_real_chamfer() {
         let bore = |pitch: Option<f64>, finishing_passes: u32, direction: CutDirection, bottom: f64| Strategy::Bore {
