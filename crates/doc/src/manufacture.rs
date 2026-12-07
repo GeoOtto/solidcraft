@@ -352,6 +352,9 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
             return Err("`passes.helix_diameter` must be above 0".into());
         }
     }
+    if let Some(h) = p.feed_height {
+        non_negative_length("passes.feed_height", h)?;
+    }
     non_negative_length("passes.lead_radius", p.lead_radius)?;
     if let Some(h) = &p.height_refs {
         check_height_refs(h)?;
@@ -544,39 +547,6 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 return Err(format!("`edge_band` must be a share of the tool diameter from 0 to {}", solidcraft_cam_model::MAX_EDGE_BAND));
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
-        }
-        Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
-            refs("holes", holes)?;
-            check_passes(passes)?;
-            if passes.bottom >= passes.top {
-                return Err("`passes.bottom` must be below `passes.top`: a bore needs depth".into());
-            }
-            if let Some(p) = pitch {
-                length("pitch", *p)?;
-                if *p <= 0.0 {
-                    return Err("`pitch` must be above 0: a bore goes down on a helix".into());
-                }
-            }
-            if !(1..=MAX_BORE_PASSES).contains(finishing_passes) {
-                return Err(format!("`finishing_passes` must be 1 to {MAX_BORE_PASSES}"));
-            }
-            if *direction == CutDirection::Both {
-                return Err("`direction` of a bore must be climb or conventional".into());
-            }
-            Ok(())
-        }
-        Strategy::Trace { curves, passes, axial_offset, chamfer } => {
-            refs("curves", curves)?;
-            check_passes(passes)?;
-            length("axial_offset", *axial_offset)?;
-            if let Some(c) = chamfer {
-                non_negative_length("chamfer.width", c.width)?;
-                if c.width <= 0.0 {
-                    return Err("`chamfer.width` must be above 0".into());
-                }
-                non_negative_length("chamfer.tip_offset", c.tip_offset)?;
-            }
-            Ok(())
         }
         Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
             refs("holes", holes)?;
@@ -1083,6 +1053,34 @@ mod tests {
         .unwrap());
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
+}
+
+#[test]
+    fn a_feed_height_must_be_finite_and_not_negative() {
+        let mut p = Passes {
+            top: 0.0,
+            bottom: -5.0,
+            stepdown: 1.0,
+            stepover: 1.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 15.0,
+            retract_height: 5.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+        };
+        assert!(check_passes(&p).is_ok());
+        for ok in [0.0, 5.08, 50.0] {
+            p.feed_height = Some(ok);
+            assert!(check_passes(&p).is_ok(), "{ok}");
+        }
+        for bad in [-0.1, f64::NAN, f64::INFINITY] {
+            p.feed_height = Some(bad);
+            assert!(check_passes(&p).unwrap_err().contains("passes.feed_height"), "{bad}");
+        }
     }
 
     #[test]
@@ -1153,7 +1151,9 @@ mod tests {
             retract_height: 2.0,
             ramp_angle: None,
             lead_radius: 0.0,
-            helix_diameter: None, height_refs: Default::default(), 
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
         };
         let scribe = |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.127)).is_ok());
@@ -1300,7 +1300,9 @@ mod tests {
             retract_height: 5.0,
             ramp_angle: None,
             lead_radius: 1.0,
-            helix_diameter: None, height_refs: Default::default(), 
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
         }
     }
 
