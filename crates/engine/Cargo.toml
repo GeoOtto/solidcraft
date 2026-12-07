@@ -81,6 +81,7 @@ solidcraft-geom = { workspace = true }
 solidcraft-sketch = { workspace = true }
 solidcraft-kernel = { workspace = true }
 solidcraft-feature-cam = { workspace = true }
+solidcraft-cam-kinematics = { workspace = true }
 solidcraft-cam-post = { workspace = true }
 solidcraft-cam-sheet = { workspace = true }
 # machining (CAM): the 2.5D toolpath strategies, run on the design's exact faces through kernel-api's regions
