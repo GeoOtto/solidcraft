@@ -1158,8 +1158,15 @@ pub(crate) fn form_buttons(
 mod tests;
 
 /// The operation types the right-click menu offers, in the ribbon's order.
-const MENU_OPERATIONS: [&str; 7] =
-    ["cam.operation.face", "cam.operation.pocket", "cam.operation.contour", "cam.operation.slot", "cam.operation.chamfer", "cam.operation.engrave", "cam.operation.drill"];
+const MENU_OPERATIONS: [&str; 7] = [
+    "cam.operation.face",
+    "cam.operation.pocket",
+    "cam.operation.contour",
+    "cam.operation.slot",
+    "cam.operation.chamfer",
+    "cam.operation.engrave",
+    "cam.operation.drill",
+];
 
 /// The right-click menu's list on the MANUFACTURE tab (George, 2026-12-07: "the right-click menu
 /// should show all of the setup, all the toolpaths you can use, not the modeling stuff"): new
@@ -1170,7 +1177,8 @@ pub(crate) fn menu_items(app: &SolveApp) -> Option<Vec<crate::ui_kit::Item>> {
     if app.ui.tab != TAB || app.session.active_sketch.is_some() {
         return None;
     }
-    let mut v = vec![cmd(app, "cam.setup.create", "New Setup"), cmd(app, "cam.setup.from_template", "New Setup from Template"), crate::ui_kit::Item::sep()];
+    let mut v =
+        vec![cmd(app, "cam.setup.create", "New Setup"), cmd(app, "cam.setup.from_template", "New Setup from Template"), crate::ui_kit::Item::sep()];
     for id in MENU_OPERATIONS {
         let label = solidcraft_engine::find_command(id).map(|c| c.info(&app.session).label.to_string()).unwrap_or_default();
         v.push(cmd(app, id, &label));
