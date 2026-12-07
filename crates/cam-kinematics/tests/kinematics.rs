@@ -39,12 +39,13 @@ fn axis(tilt: f64, azimuth: f64) -> [f64; 3] {
 
 #[test]
 fn machines_are_table_table_with_the_published_ranges() {
-    for m in [umc_750(), umc_500()] {
+    // B's minus limit: Haas's -35 on the 750; -30 on the shop's 500 (George, 2026-12-07).
+    for (m, b_min) in [(umc_750(), -35.0f64), (umc_500(), -30.0)] {
         assert_eq!(m.head_axes.len(), 3);
         assert!(m.head_axes.iter().all(|a| a.kind == AxisKind::Linear));
         assert_eq!(m.table_axes.iter().map(|a| a.address).collect::<String>(), "BC");
         let b = &m.table_axes[0];
-        assert!(close(b.limits.min.unwrap(), (-35.0f64).to_radians()));
+        assert!(close(b.limits.min.unwrap(), b_min.to_radians()), "{}", m.id);
         assert!(close(b.limits.max.unwrap(), 120.0f64.to_radians()));
         assert_eq!(m.table_axes[1].limits.min, None);
         assert!(m.tcpc && m.dynamic_work_offset);
