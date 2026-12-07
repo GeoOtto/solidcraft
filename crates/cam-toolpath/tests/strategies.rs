@@ -2099,18 +2099,28 @@ fn a_picked_start_is_in_design_coordinates_and_every_depth_goes_in_there() {
 
 #[test]
 fn a_picked_start_takes_its_lead_there_or_says_there_is_no_room() {
-    // A 60 x 40 pocket wall, 10 mm tool, 2 mm lead. Picked mid-side, the lead-in ends there; picked
-    // in a sharp corner the lead has no room, so the tool goes straight down in the corner and
-    // that is named.
+    // A 60 x 40 pocket wall, 10 mm tool, 2 mm lead. Picked mid-side, the lead-in ends there.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
     let mut p = passes(0.0, -5.0, 5.0, 1.0);
     p.lead_radius = 2.0;
+    let lead_end = |tp: &Toolpath| tp.moves.iter().find(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
     let mid = generate(&K, &setup(), &op(picked(p.clone(), Side::Inside, [30.0, 40.0, 0.0])), &tool(), &geo).unwrap();
-    let lead_end = mid.moves.iter().find(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
-    assert!((lead_end[0] - 30.0).abs() < 1e-6 && (lead_end[1] - 35.0).abs() < 1e-6, "lead ends at {lead_end:?}");
+    let q = lead_end(&mid);
+    assert!((q[0] - 30.0).abs() < 1e-6 && (q[1] - 35.0).abs() < 1e-6, "lead ends at {q:?}");
     assert!(mid.findings.is_empty(), "{:?}", mid.findings);
-    let corner = generate(&K, &setup(), &op(picked(p, Side::Inside, [0.0, 0.0, 0.0])), &tool(), &geo).unwrap();
-    let down = corner.moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
-    assert!((down[0] - 5.0).abs() < 1e-6 && (down[1] - 5.0).abs() < 1e-6, "goes in at {down:?}");
-    assert!(notes(&corner).iter().any(|n| n.starts_with("No room for the lead at the picked start")), "{:?}", corner.findings);
+    // Picked in a sharp corner, the arc has no room right in it: like a corner the strategy
+    // chooses, the lead meets the wall two lead radii (4 mm) along the side after the corner.
+    let corner = generate(&K, &setup(), &op(picked(p.clone(), Side::Inside, [0.0, 0.0, 0.0])), &tool(), &geo).unwrap();
+    let q = lead_end(&corner);
+    assert!(
+        ((q[0] - 9.0).abs() < 1e-6 && (q[1] - 5.0).abs() < 1e-6) || ((q[0] - 5.0).abs() < 1e-6 && (q[1] - 9.0).abs() < 1e-6),
+        "lead ends at {q:?}"
+    );
+    // A pocket only 0.2 mm wider than the tool: no lead fits at all, so the tool goes straight
+    // down at the pick and that is named.
+    let narrow = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 10.2), vec![])], ..Default::default() };
+    let tight = generate(&K, &setup(), &op(picked(p, Side::Inside, [30.0, 10.2, 0.0])), &tool(), &narrow).unwrap();
+    let down = tight.moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
+    assert!((down[0] - 30.0).abs() < 1e-6 && (down[1] - 5.2).abs() < 1e-6, "goes in at {down:?}");
+    assert!(notes(&tight).iter().any(|n| n.starts_with("No room for the lead at the picked start")), "{:?}", tight.findings);
 }
