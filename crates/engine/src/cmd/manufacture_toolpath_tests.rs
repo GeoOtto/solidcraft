@@ -542,7 +542,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         let su = &mfg.setups[si];
         let o = &su.operations[oi];
         let frame = Frame::of_operation(&su.wcs, o).unwrap();
-        let OperationKind::ThreeAxis(strategy) = &o.kind else { unreachable!() };
+        let OperationKind::ThreeAxis(strategy) = &o.kind else { panic!("a three-axis operation") };
         let (g, _, findings) = geometry(&st, su, &frame, strategy, mfg.tool("T2").unwrap()).unwrap();
         assert!(findings.is_empty(), "{findings:?}");
         // Cut at the chamfer's top (the plate's top), round the walls' outline: the plate's
