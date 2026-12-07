@@ -1040,3 +1040,53 @@ fn a_drop_grazing_an_upright_wall_is_the_true_height_or_unsettled_never_a_silent
     }
     assert_eq!(checked, 64);
 }
+
+#[test]
+fn parallel_passes_a_level_and_the_last_check_are_the_same_on_one_core_and_on_many() {
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_par::with_threads;
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    let part = sphere_part(20.0);
+    let square = vec![vec![[-28.0, -28.0], [28.0, -28.0], [28.0, 28.0], [-28.0, 28.0]]];
+    for smoothing in [None, Some(0.5 * TOL)] {
+        let set = Parallel {
+            stepover: 6.0,
+            angle: 0.3,
+            floor: 0.0,
+            tolerance: TOL,
+            link_z: 5.0,
+            plunge_from: 2.0,
+            direction: CutDirection::Both,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            smoothing,
+        };
+        let one = with_threads(1, || parallel::parallel(&part, &ball(10.0), &square, &set, Stop::NEVER)).unwrap();
+        assert!(one.moves.len() > 20);
+        for cores in [2, 5] {
+            let many = with_threads(cores, || parallel::parallel(&part, &ball(10.0), &square, &set, Stop::NEVER)).unwrap();
+            assert_eq!(many, one, "{cores} cores, smoothing {smoothing:?}");
+        }
+        // The last check: the same answer for a good toolpath, and the same first bad move named.
+        let mut bad = one.moves.clone();
+        for k in [bad.len() / 3, bad.len() / 2] {
+            bad[k].to[2] = -5.0;
+        }
+        let check = |moves: &[solidcraft_cam_model::Move]| {
+            solidcraft_cam_surface::verify::verify(&part, &ball(10.0), Some(&square), moves, None, TOL, Stop::NEVER)
+        };
+        let first = with_threads(1, || check(&bad));
+        assert!(matches!(first, Err(SurfaceError::Unsafe { .. })), "{first:?}");
+        for cores in [2, 5] {
+            assert_eq!(with_threads(cores, || check(&one.moves)), Ok(()));
+            assert_eq!(with_threads(cores, || check(&bad)), first, "{cores} cores");
+        }
+    }
+    let level =
+        |cores| with_threads(cores, || waterline::level(&part, &ball(10.0), 10.0, [-40.0, -40.0], [40.0, 40.0], 0.5, TOL, Stop::NEVER)).unwrap();
+    let one = level(1);
+    for cores in [2, 5] {
+        let many = level(cores);
+        assert_eq!((&many.loops, &many.unsettled, many.drops), (&one.loops, &one.unsettled, one.drops), "{cores} cores");
+    }
+}

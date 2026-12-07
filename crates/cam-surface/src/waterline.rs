@@ -94,12 +94,81 @@ pub fn level(
     }
     let mut grid = Grid { origin: min, cell, n, m, allowed: vec![false; n * m] };
     let mut out = Level::default();
-    // Quadtree over a power-of-two block of cells.
+    // Quadtree over a power-of-two block of cells. The top of the tree is walked here; each block
+    // of `SPREAD` cells a side or less is then worked through on its own, on every core at once
+    // (a block's answer depends on nothing outside it), and the blocks' answers are put together
+    // in the order one walk of the whole tree meets them.
     let side = n.max(m).next_power_of_two();
-    let mut work = vec![(0usize, 0usize, side)];
+    let spread = (side / SPREAD_BLOCKS).max(1);
+    let flag = stop.flag();
+    let mut top = Walk::default();
+    let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
+    walk(part, stack, z, min, cell, n, m, tolerance, (0, 0, side), spread, &mut top, Some(&mut blocks), stop)?;
+    let walked = solidcraft_cam_par::try_map(blocks.len(), |k| {
+        let mut w = Walk::default();
+        if let Some(&block) = blocks.get(k) {
+            walk(part, stack, z, min, cell, n, m, tolerance, block, 0, &mut w, None, Stop::quiet(flag))?;
+        }
+        Ok(w)
+    })?;
+    for w in std::iter::once(top).chain(walked) {
+        out.drops += w.drops;
+        out.unsettled.extend(w.unsettled);
+        for (i, j, s) in w.allowed {
+            for a in i..(i + s).min(n) {
+                for b in j..(j + s).min(m) {
+                    if let Some(c) = grid.allowed.get_mut(a * m + b) {
+                        *c = true;
+                    }
+                }
+            }
+        }
+    }
+    out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
+    Ok(out)
+}
+
+/// How many blocks a side the top of a level's quadtree is cut into for the cores (so up to its
+/// square of pieces of work).
+const SPREAD_BLOCKS: usize = 8;
+
+/// What a walk of part of a level's quadtree found: the blocks of cells proved allowed
+/// (`(i, j, side)`), the cells left unsettled and the drops asked.
+#[derive(Default)]
+struct Walk {
+    allowed: Vec<(usize, usize, usize)>,
+    unsettled: Vec<[f64; 2]>,
+    drops: usize,
+}
+
+/// Walks the quadtree below `root` (`(i, j, side)`, in cells). A block of `defer` cells a side or
+/// less is not worked through but listed in `deferred`, in the order the walk comes to it.
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    part: &Part3d,
+    stack: &Stack,
+    z: f64,
+    min: [f64; 2],
+    cell: f64,
+    n: usize,
+    m: usize,
+    tolerance: f64,
+    root: (usize, usize, usize),
+    defer: usize,
+    out: &mut Walk,
+    mut deferred: Option<&mut Vec<(usize, usize, usize)>>,
+    stop: Stop,
+) -> Result<(), SurfaceError> {
+    let mut work = vec![root];
     let mut widened_cache: HashMap<usize, Stack> = HashMap::new();
     while let Some((i, j, s)) = work.pop() {
         if i >= n || j >= m {
+            continue;
+        }
+        if s <= defer
+            && let Some(d) = deferred.as_deref_mut()
+        {
+            d.push((i, j, s));
             continue;
         }
         out.drops += 1;
@@ -123,11 +192,7 @@ pub fn level(
         }
         match search::fits(part, wide, centre[0], centre[1], z, tolerance, stop)? {
             search::Fit::Proved => {
-                for a in i..(i + s).min(n) {
-                    for b in j..(j + s).min(m) {
-                        grid.allowed[a * m + b] = true;
-                    }
-                }
+                out.allowed.push((i, j, s));
                 continue;
             }
             search::Fit::Unsure if s == 1 => out.unsettled.push(centre),
@@ -141,8 +206,7 @@ pub fn level(
             work.push((a, b, k));
         }
     }
-    out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
-    Ok(out)
+    Ok(())
 }
 
 /// The outline of the allowed cells: closed loops of grid corners, allowed cells on the left.

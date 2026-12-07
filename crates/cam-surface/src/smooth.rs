@@ -34,6 +34,24 @@ impl Guard for SurfaceGuard<'_> {
     }
 }
 
+/// [`SurfaceGuard`] for fitting on several cores at once: the stop flag alone, no progress report.
+pub(crate) struct SharedGuard<'a> {
+    pub part: &'a Part3d,
+    pub stack: &'a Stack,
+    pub region: Option<&'a [Vec<[f64; 2]>]>,
+    pub tolerance: f64,
+    pub flag: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl Guard for SharedGuard<'_> {
+    fn line(&self, from: P, to: P) -> bool {
+        line_clear(self.part, self.stack, self.region, from, to, self.tolerance, Stop::quiet(self.flag)).unwrap_or(false)
+    }
+    fn arc(&self, from: P, arc: &Arc) -> bool {
+        arc_clear(self.part, self.stack, self.region, from, arc, self.tolerance, Stop::quiet(self.flag)).unwrap_or(false)
+    }
+}
+
 /// Whether a cutting line is proved clear and inside `region`.
 pub(crate) fn line_clear(
     part: &Part3d,

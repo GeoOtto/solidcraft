@@ -297,3 +297,16 @@ fn bad_values_are_refused_by_name_and_a_stop_ends_it() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn steep_and_shallow_is_the_same_on_one_core_and_on_many() {
+    use solidcraft_cam_par::with_threads;
+    let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0)).record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(26.0);
+    let set = SteepShallow { stepdown: 5.0, stepover: 5.0, direction: CutDirection::Both, smoothing: Some(0.5 * TOL), ..settings() };
+    let one = with_threads(1, || steep_shallow(&part, &stack, &region, &set, Stop::NEVER)).unwrap();
+    assert!(one.moves.len() > 50);
+    let many = with_threads(3, || steep_shallow(&part, &stack, &region, &set, Stop::NEVER)).unwrap();
+    assert_eq!(many, one);
+}

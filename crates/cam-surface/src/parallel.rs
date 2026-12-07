@@ -133,14 +133,10 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
     {
         return Err(SurfaceError::Parameter { name: "smoothing tolerance", value: t });
     }
-    let mut out = Planned::default();
-    // Where each pass's cutting moves start: smoothing never joins two passes, or a pass and its link.
-    let mut pass_starts = Vec::new();
-    let mut last: Option<[f64; 3]> = None;
+    // The passes' lines, in cutting order.
+    let mut lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
     let mut forward = true;
     for k in 0..=n {
-        stop.check()?;
-        stop.report(k as f64 / (n + 1) as f64);
         let c = (lo + spacing * k as f64).clamp(lo + nudge, hi - nudge);
         let mut runs = stretches(&turned, c);
         let towards_plus = match s.direction {
@@ -155,38 +151,61 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
             if x1 - x0 <= s.tolerance {
                 continue;
             }
-            let (a, b) = if towards_plus { ([x0, c], [x1, c]) } else { ([x1, c], [x0, c]) };
-            let f = follow(part, stack, back(a), back(b), s.floor, s.tolerance, stop)?;
-            let (Some(&first), Some(&end)) = (f.points.first(), f.points.last()) else { continue };
-            pass_starts.push(out.moves.len());
-            link(part, stack, region, &mut out, last, first, link_z, s, stop)?;
-            pass_starts.push(out.moves.len());
-            for &p in &f.points[1..] {
-                out.moves.push(mv(MoveKind::Linear, p, s.feed));
-            }
-            last = Some(end);
-            // One per pass: the first place its height could not be settled (left high, never low).
-            if let Some(&p) = f.unsettled.first() {
-                out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
-            }
-            if let Some(found) = held(part, &flutes, &f.held, s, stop)? {
-                out.findings.push(found);
-            }
+            lines.push(if towards_plus { (back([x0, c]), back([x1, c])) } else { (back([x1, c]), back([x0, c])) });
         }
         forward = !forward;
+    }
+    // Each line followed over the part: a line's heights depend on nothing but the line, so the
+    // lines are followed on every core at once and joined afterwards in their order.
+    stop.check()?;
+    stop.report(0.0);
+    let flag = stop.flag();
+    let total = lines.len().max(1) as f64;
+    let followed = solidcraft_cam_par::try_map_watched(
+        lines.len(),
+        |i| {
+            let stop = Stop::quiet(flag);
+            let Some(&(a, b)) = lines.get(i) else { return Ok(None) };
+            let f = follow(part, stack, a, b, s.floor, s.tolerance, stop)?;
+            let held = held(part, &flutes, &f.held, s, stop)?;
+            Ok(Some((f, held)))
+        },
+        &mut |started| stop.report(0.9 * started as f64 / total),
+    )?;
+    let mut out = Planned::default();
+    // Where each pass's cutting moves start: smoothing never joins two passes, or a pass and its link.
+    let mut pass_starts = Vec::new();
+    let mut last: Option<[f64; 3]> = None;
+    for (f, held) in followed.into_iter().flatten() {
+        stop.check()?;
+        let (Some(&first), Some(&end)) = (f.points.first(), f.points.last()) else { continue };
+        pass_starts.push(out.moves.len());
+        link(part, stack, region, &mut out, last, first, link_z, s, stop)?;
+        pass_starts.push(out.moves.len());
+        for &p in &f.points[1..] {
+            out.moves.push(mv(MoveKind::Linear, p, s.feed));
+        }
+        last = Some(end);
+        // One per pass: the first place its height could not be settled (left high, never low).
+        if let Some(&p) = f.unsettled.first() {
+            out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
+        }
+        if let Some(found) = held {
+            out.findings.push(found);
+        }
     }
     if let Some(end) = last {
         out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
     }
     if let Some(t) = s.smoothing {
-        let guard = crate::smooth::SurfaceGuard { part, stack, region: Some(region), tolerance: s.tolerance, stop };
-        let cancelled = || stop.check().is_err();
-        let smoothed = solidcraft_cam_smooth::smooth(&out.moves, None, t, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled).map_err(
-            |e| match e {
+        // Each pass is a run of its own, fitted apart from the others on every core at once.
+        let guard = crate::smooth::SharedGuard { part, stack, region: Some(region), tolerance: s.tolerance, flag };
+        let cancelled = || Stop::quiet(flag).check().is_err();
+        let smoothed = solidcraft_cam_smooth::smooth_spread(&out.moves, None, t, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
+            .map_err(|e| match e {
                 solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
                 solidcraft_cam_smooth::SmoothError::Tolerance(v) => SurfaceError::Parameter { name: "smoothing tolerance", value: v },
-            },
-        )?;
+            })?;
         out.moves = smoothed.moves;
     }
     crate::verify::verify(part, stack, Some(region), &out.moves, None, s.tolerance, stop)?;

@@ -33,8 +33,6 @@
 //! Each pass with its link is checked by [`crate::verify::verify`] before it is kept; one that
 //! fails is left out and named, so the rest of the toolpath is still made (George, 2026-12-06).
 
-use std::collections::HashMap;
-
 use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 
 use crate::parallel::{self, Parallel, Planned};
@@ -159,22 +157,31 @@ fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepSh
     let tan = s.slope.tan();
     // A height error of `dtol` at each end moves a slope over a cell by at most 2 dtol / cell.
     let dtol = (0.05 * cell * tan.min(1.0)).max(s.tolerance);
-    let mut heights: HashMap<(usize, usize), f64> = HashMap::new();
-    let mut height = |i: usize, j: usize| -> Result<f64, SurfaceError> {
-        if let Some(&z) = heights.get(&(i, j)) {
-            return Ok(z);
-        }
-        let d = search::drop(part, stack, min[0] + i as f64 * cell, min[1] + j as f64 * cell, dtol, stop)?;
-        let z = d.z.map_or(s.floor, |z| z.max(s.floor));
-        heights.insert((i, j), z);
-        Ok(z)
+    // The height at every grid corner, a row of corners per piece of work: each is a drop that
+    // depends on nothing but its place, so the rows are worked out on every core at once.
+    stop.check()?;
+    let flag = stop.flag();
+    let rows = solidcraft_cam_par::try_map_watched(
+        n + 1,
+        |i| {
+            let stop = Stop::quiet(flag);
+            stop.check()?;
+            (0..=m)
+                .map(|j| {
+                    let d = search::drop(part, stack, min[0] + i as f64 * cell, min[1] + j as f64 * cell, dtol, stop)?;
+                    Ok(d.z.map_or(s.floor, |z| z.max(s.floor)))
+                })
+                .collect::<Result<Vec<f64>, SurfaceError>>()
+        },
+        &mut |started| stop.report(0.1 * started as f64 / (n + 1) as f64),
+    )?;
+    let height = |i: usize, j: usize| -> Result<f64, SurfaceError> {
+        rows.get(i).and_then(|r| r.get(j)).copied().ok_or(SurfaceError::Parameter { name: "slope grid", value: cell })
     };
     let mut shallow = vec![false; n * m];
     let mut steep_z: Option<(f64, f64)> = None;
     let diag = cell * std::f64::consts::SQRT_2;
     for i in 0..n {
-        stop.check()?;
-        stop.report(0.1 * i as f64 / n as f64);
         for j in 0..m {
             let c = [height(i, j)?, height(i + 1, j)?, height(i + 1, j + 1)?, height(i, j + 1)?];
             let edges = (0..4).map(|k| (c[k] - c[(k + 1) % 4]).abs() / cell).fold(0.0f64, f64::max);
@@ -466,6 +473,11 @@ fn steep_passes(
     let flutes = widened(&stack.only(Part::Flutes), room);
     let reach = 2.0 * sp.cell * std::f64::consts::SQRT_2 + s.tolerance;
     let inside = |p: [f64; 2]| crate::region::holds(region, p, p, 1e-9);
+    // Within a level the work is spread over the cores (`solidcraft_cam_par`): the level's cells,
+    // then each outline point's push, then each stretch between neighbours, are worked out apart
+    // and put together in their order. (Whole levels at once would wait on the one or two levels
+    // that take far longer than the rest.)
+    let flag = stop.flag();
     let mut forward = true;
     for k in 1..=count {
         stop.check()?;
@@ -481,14 +493,13 @@ fn steep_passes(
                 continue;
             }
             let ns = normals(lp);
-            let mut pts: Vec<Option<Pushed>> = Vec::with_capacity(lp.len());
-            for (p, n) in lp.iter().zip(&ns) {
-                let got = match push(part, &wide, *p, *n, z, 0.5 * sp.cell, reach, step, fits_tol, stop)? {
+            let pts: Vec<Option<Pushed>> = solidcraft_cam_par::try_map(lp.len(), |i| {
+                let (Some(p), Some(n)) = (lp.get(i), ns.get(i)) else { return Ok(None) };
+                Ok(match push(part, &wide, *p, *n, z, 0.5 * sp.cell, reach, step, fits_tol, Stop::quiet(flag))? {
                     Some(q) if sp.steep_at(q) && inside(q) => Some(Pushed { p: q, n: *n }),
                     _ => None,
-                };
-                pts.push(got);
-            }
+                })
+            })?;
             // Runs of kept points, joined round the loop when the whole loop is kept.
             let all = pts.iter().all(Option::is_some);
             let mut run: Vec<Pushed> = Vec::new();
@@ -512,12 +523,18 @@ fn steep_passes(
                 pieces.push(run);
             }
         }
-        // Proved moves between neighbours; a piece is cut where a move can't be proved.
+        // Proved moves between neighbours; a piece is cut where a move can't be proved. Each
+        // stretch between two neighbours is worked out apart: the points it ends at, in order,
+        // with the places it could not be proved (`Err`: the pass ends at the point before and
+        // starts again at the next).
         let mut proved: Vec<Vec<[f64; 3]>> = Vec::new();
         for piece in pieces {
-            let mut cur: Vec<[f64; 3]> = vec![[piece[0].p[0], piece[0].p[1], z]];
-            for w in piece.windows(2) {
-                let mut work = vec![(w[0], w[1], 0u32)];
+            let Some(first) = piece.first() else { continue };
+            let stretches = solidcraft_cam_par::try_map(piece.len() - 1, |i| {
+                let stop = Stop::quiet(flag);
+                let mut steps: Vec<Result<[f64; 3], ([f64; 3], [f64; 3])>> = Vec::new();
+                let (Some(&w0), Some(&w1)) = (piece.get(i), piece.get(i + 1)) else { return Ok(steps) };
+                let mut work = vec![(w0, w1, 0u32)];
                 while let Some((a, b, depth)) = work.pop() {
                     let (pa, pb) = ([a.p[0], a.p[1], z], [b.p[0], b.p[1], z]);
                     let len = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
@@ -545,7 +562,7 @@ fn steep_passes(
                             work.push((a, m, depth + 1));
                             continue;
                         }
-                        cur.push(pb);
+                        steps.push(Ok(pb));
                         continue;
                     }
                     if depth < MAX_SPLIT
@@ -558,12 +575,21 @@ fn steep_passes(
                         continue;
                     }
                     // Not proved: the pass ends here, named, and starts again at `b`.
-                    out.findings.push(Finding { at: pa, kind: FindingKind::Unreached });
-                    if cur.len() >= 2 {
-                        proved.push(std::mem::take(&mut cur));
+                    steps.push(Err((pa, pb)));
+                }
+                Ok(steps)
+            })?;
+            let mut cur: Vec<[f64; 3]> = vec![[first.p[0], first.p[1], z]];
+            for step in stretches.into_iter().flatten() {
+                match step {
+                    Ok(pb) => cur.push(pb),
+                    Err((pa, pb)) => {
+                        out.findings.push(Finding { at: pa, kind: FindingKind::Unreached });
+                        if cur.len() >= 2 {
+                            proved.push(std::mem::take(&mut cur));
+                        }
+                        cur = vec![pb];
                     }
-                    cur = vec![pb];
-                    // The rest of this window's work is after `b`'s side: keep going from there.
                 }
             }
             if cur.len() >= 2 {
@@ -572,11 +598,11 @@ fn steep_passes(
         }
         // Holder or shank held a piece off the wall: named once per piece (read before the
         // pieces are turned for the cut direction, while the part is on their right).
-        for piece in &proved {
-            if let Some(found) = held_off(part, &flutes, piece, s, stop)? {
-                out.findings.push(found);
-            }
-        }
+        let held = solidcraft_cam_par::try_map(proved.len(), |i| match proved.get(i) {
+            Some(piece) => held_off(part, &flutes, piece, s, Stop::quiet(flag)),
+            None => Ok(None),
+        })?;
+        out.findings.extend(held.into_iter().flatten());
         // Nearest first from where the tool is.
         let towards = match s.direction {
             CutDirection::Climb => true,
@@ -678,10 +704,22 @@ fn shallow_passes(
     // The mask is read every quarter cell along a line: its runs end within that of the grown
     // shallow part's edge, well inside the overlap of at least two cells.
     let sample = 0.25 * sp.cell;
+    let ps = Parallel {
+        stepover: s.stepover,
+        angle: s.shallow_angle,
+        floor: s.floor,
+        tolerance: s.tolerance,
+        link_z,
+        plunge_from: s.plunge_from,
+        direction: s.direction,
+        feed: s.feed,
+        plunge_feed: s.plunge_feed,
+        smoothing: None,
+    };
+    // The passes' lines, in cutting order.
+    let mut lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
     let mut forward = true;
     for k in 0..=n {
-        stop.check()?;
-        stop.report(0.6 + 0.4 * k as f64 / (n + 1) as f64);
         let c = (lo + spacing * k as f64).clamp(lo + nudge, hi - nudge);
         let towards_plus = match s.direction {
             CutDirection::Climb => false,
@@ -716,24 +754,32 @@ fn shallow_passes(
             if x1 - x0 <= s.tolerance {
                 continue;
             }
-            let (a, b) = if towards_plus { ([x0, c], [x1, c]) } else { ([x1, c], [x0, c]) };
-            let f = follow(part, stack, back(a), back(b), s.floor, s.tolerance, stop)?;
+            lines.push(if towards_plus { (back([x0, c]), back([x1, c])) } else { (back([x1, c]), back([x0, c])) });
+        }
+    }
+    // Each line followed over the part on every core at once (a line's heights depend on nothing
+    // but the line), then joined in their order.
+    stop.check()?;
+    let flag = stop.flag();
+    let total = lines.len().max(1) as f64;
+    let followed = solidcraft_cam_par::try_map_watched(
+        lines.len(),
+        |i| {
+            let stop = Stop::quiet(flag);
+            let Some(&(a, b)) = lines.get(i) else { return Ok(None) };
+            let f = follow(part, stack, a, b, s.floor, s.tolerance, stop)?;
+            let held = parallel::held(part, &flutes, &f.held, &ps, stop)?;
+            Ok(Some((f, held)))
+        },
+        &mut |started| stop.report(0.6 + 0.3 * started as f64 / total),
+    )?;
+    {
+        for (f, held) in followed.into_iter().flatten() {
+            stop.check()?;
             if let Some(&p) = f.unsettled.first() {
                 out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
             }
-            let ps = Parallel {
-                stepover: s.stepover,
-                angle: s.shallow_angle,
-                floor: s.floor,
-                tolerance: s.tolerance,
-                link_z,
-                plunge_from: s.plunge_from,
-                direction: s.direction,
-                feed: s.feed,
-                plunge_feed: s.plunge_feed,
-                smoothing: None,
-            };
-            if let Some(found) = parallel::held(part, &flutes, &f.held, &ps, stop)? {
+            if let Some(found) = held {
                 out.findings.push(found);
             }
             // Contact only: the stretches where the tip is above the floor (on the floor, or with

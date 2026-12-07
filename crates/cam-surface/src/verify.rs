@@ -22,26 +22,34 @@ pub fn verify(
     tolerance: f64,
     stop: Stop,
 ) -> Result<(), SurfaceError> {
+    // Each move with where it starts: the moves are proved one by one, so on every core at once
+    // (`solidcraft_cam_par`: the first failing move's error, as going through them in order).
     let mut at = start;
+    let mut steps: Vec<([f64; 3], &Move)> = Vec::with_capacity(moves.len());
     for m in moves {
-        stop.check()?;
         // A section name marks where the next moves start; the tool does not move.
         if matches!(m.kind, MoveKind::Section { .. }) {
             continue;
         }
+        if let Some(p) = at {
+            steps.push((p, m));
+        }
+        at = Some(m.to);
+    }
+    stop.check()?;
+    let flag = stop.flag();
+    solidcraft_cam_par::try_map(steps.len(), |i| {
+        let stop = Stop::quiet(flag);
+        stop.check()?;
+        let Some(&(p, m)) = steps.get(i) else { return Ok(()) };
         let q = m.to;
         let unsafe_at = |why| SurfaceError::Unsafe { x: q[0], y: q[1], z: q[2], why };
-        let Some(p) = at else {
-            at = Some(q);
-            continue;
-        };
         if let MoveKind::Arc { center, normal, ccw } = m.kind {
             let arc = solidcraft_cam_smooth::Arc { to: q, center, normal, ccw };
             if !crate::smooth::arc_clear(part, stack, region, p, &arc, tolerance, stop)? {
                 return Err(unsafe_at("an arc not proved clear of the surfaces or inside the boundary"));
             }
-            at = Some(q);
-            continue;
+            return Ok(());
         }
         if !matches!(m.kind, MoveKind::Rapid | MoveKind::Linear) {
             return Err(unsafe_at("a move kind a 3D strategy does not make"));
@@ -64,7 +72,7 @@ pub fn verify(
         {
             return Err(unsafe_at("a cutting move outside the boundary"));
         }
-        at = Some(q);
-    }
+        Ok(())
+    })?;
     Ok(())
 }
