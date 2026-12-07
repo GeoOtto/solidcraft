@@ -706,8 +706,6 @@ pub const MAX_THREAD_STARTS: u32 = 12;
 pub const MAX_RADIAL_PASSES: u32 = 100;
 /// Most rows of teeth a thread mill has (and so the most a step can use).
 pub const MAX_THREAD_TEETH: u32 = 200;
-/// Most finishing turns a bore may have.
-pub const MAX_BORE_PASSES: u32 = 100;
 
 /// Longest engraved text, characters.
 pub const MAX_ENGRAVE_CHARS: usize = 200;

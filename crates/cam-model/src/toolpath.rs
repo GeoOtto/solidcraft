@@ -164,7 +164,7 @@ impl FindingKind {
     #[must_use]
     pub fn holds_post(&self) -> bool {
         match self {
-            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::Other => true,
+            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::ProbeCycleLeftOut { .. } | Self::Other => true,
             Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
@@ -172,7 +172,9 @@ impl FindingKind {
             | Self::TooNarrow { .. }
             | Self::EditLeftUncut { .. }
             | Self::Note { .. }
-            | Self::FixtureBlocked { .. } => false,
+            | Self::FixtureBlocked { .. }
+            | Self::HolderLimited { .. }
+            | Self::RestSkipped { .. } => false,
         }
     }
 }
