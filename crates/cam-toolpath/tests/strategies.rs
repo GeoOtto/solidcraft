@@ -2018,7 +2018,7 @@ fn face_of_stock_carried_from_another_setup_reads_the_in_process_stock() {
     let tp = generate_with(&K, &s, &above, &tool(), &Geometry::default(), Some(&Left), Stop::NEVER).unwrap();
     assert!(tp.moves.is_empty(), "{:?}", tp.moves);
     assert!(
-        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text } if text.starts_with("Nothing to face")) && (f.at[2] - 3.0).abs() < 1e-9),
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Nothing to face")) && (f.at[2] - 3.0).abs() < 1e-9),
         "{:?}",
         tp.findings
     );
