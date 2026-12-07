@@ -299,12 +299,12 @@ fn arc_on_and_off_take_their_radius_turn_and_straight_run_from_the_leads() {
 #[test]
 fn a_lead_with_no_room_for_its_straight_drops_the_straight_before_the_arc() {
     // A 30 x 20 pocket wall with the 10 mm tool: the tool centre runs on a 20 x 10 rectangle,
-    // 10 mm across, so a lead of radius 2 fits on the free side but a 2 mm arc plus a 9 mm
-    // straight run (square to the wall at a quarter turn) can't, nor can any halved arc with
-    // it: the straight goes, the full arc stays.
+    // 10 mm across, so a lead of radius 2 fits on the free side but a 9.8 mm straight run
+    // (square to the wall at a quarter turn) can't with the arc or any halved one (2, 1, 0.5,
+    // 0.25 mm): the straight goes, the full arc stays.
     let r = [region(rect(0.0, 0.0, 30.0, 20.0), vec![])];
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
-    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 9.0, lead_out: true });
+    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 9.8, lead_out: true });
     let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
     let len = cut_length_at(&moves, -5.0);
     assert!((len - (60.0 + PI * 2.0)).abs() < 1e-6, "{len}");
