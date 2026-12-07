@@ -12,6 +12,21 @@ fn passes_saved_before_feed_height_read_with_none() {
 }
 
 #[test]
+fn passes_saved_before_leads_read_with_none_and_tool_defaults_round_trip() {
+    let json = r#"{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":1}"#;
+    let p: solidcraft_cam_model::Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.leads, None);
+    assert!(!serde_json::to_string(&p).unwrap().contains("leads"), "None is not written");
+    let l = solidcraft_cam_model::Leads::for_tool(10.0);
+    assert_eq!((l.radius, l.straight, l.lead_out), (2.5, 1.0, true));
+    assert!((l.sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    let none = solidcraft_cam_model::Leads::for_tool(f64::NAN);
+    assert_eq!((none.radius, none.straight), (0.0, 0.0));
+    let set = solidcraft_cam_model::Passes { leads: Some(l), ..p };
+    assert_eq!(serde_json::from_value::<solidcraft_cam_model::Passes>(serde_json::to_value(&set).unwrap()).unwrap(), set);
+}
+
+#[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
     let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
     let s: Strategy = serde_json::from_str(json).unwrap();

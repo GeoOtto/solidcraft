@@ -33,7 +33,7 @@ pub use fixture::{
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
-    Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs,
+    Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, Leads,
     MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, ThreadDirection, ThreadHand, TraceChamfer,
     UnresolvedHeight,
 };
