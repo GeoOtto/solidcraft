@@ -91,7 +91,7 @@ fn stock_top(
                 let top = bodies_top(st, std::slice::from_ref(body), surface, "stock body")?;
                 return top.map(|z| (z, Some(body.clone()))).ok_or_else(|| format!("the setup's stock body {body:?} has no faces"));
             }
-            Stock::FromSetup { setup: earlier } => {
+            Stock::FromSetup { setup: earlier, .. } => {
                 of = program
                     .setups
                     .iter()

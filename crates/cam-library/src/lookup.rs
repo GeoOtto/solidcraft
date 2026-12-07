@@ -21,6 +21,8 @@ pub enum Field {
     Diameter,
     CornerRadius,
     TipAngle,
+    /// The flat at the point (chamfer mills, countersinks, engraving points).
+    TipDiameter,
     FluteLength,
     /// Stick-out from the holder.
     BodyLength,
@@ -101,6 +103,7 @@ pub fn shape_differences(program: &Tool, library: &Tool) -> Vec<Field> {
     }
     let options = [
         (Field::TipAngle, program.tip_angle, library.tip_angle, ANGLE_TOLERANCE),
+        (Field::TipDiameter, nonzero(program.tip_diameter), nonzero(library.tip_diameter), LENGTH_TOLERANCE),
         (Field::NeckDiameter, program.neck_diameter, library.neck_diameter, LENGTH_TOLERANCE),
         (Field::TaperAngle, nonzero(program.taper_angle), nonzero(library.taper_angle), ANGLE_TOLERANCE),
         (Field::ThreadPitch, program.thread_pitch, library.thread_pitch, LENGTH_TOLERANCE),

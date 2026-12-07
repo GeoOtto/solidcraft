@@ -33,7 +33,9 @@ pub(crate) fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         holder: None,
@@ -457,6 +459,30 @@ fn a_finish_pass_on_the_wall_is_clear_and_reaches_it() {
 }
 
 #[test]
+fn a_cancelled_part_check_stops_and_says_it_was_not_finished() {
+    let opts = PartCheckOptions::default();
+    let tp = wall_pass(-4.9);
+    let full = check_part(&tp, &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    assert!(!full.cancelled && full.first_gouge().is_some());
+    // A cancel that never fires changes nothing.
+    let same = check_part_cancellable(&tp, &flat(10.0), Some(&part_block()), None, &opts, &|| false).unwrap();
+    assert_eq!(same, full);
+    // Stopped before the first pose: nothing checked, and it says so rather than reading clear.
+    let none = check_part_cancellable(&tp, &flat(10.0), Some(&part_block()), None, &opts, &|| true).unwrap();
+    assert!(none.cancelled && none.events.is_empty() && none.cells_searched == 0);
+    assert!(none.min_clearance.iter().all(Option::is_none));
+    // Stopped on its second ask: within the operation, after CANCEL_EVERY_POSES poses.
+    let asked = std::cell::Cell::new(0);
+    let part_way = check_part_cancellable(&tp, &flat(10.0), Some(&part_block()), None, &opts, &|| {
+        asked.set(asked.get() + 1);
+        asked.get() >= 2
+    })
+    .unwrap();
+    assert_eq!(asked.get(), 2);
+    assert!(part_way.cancelled && part_way.cells_searched < full.cells_searched, "{} vs {}", part_way.cells_searched, full.cells_searched);
+}
+
+#[test]
 fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     let opts = PartCheckOptions::default();
     let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
@@ -565,6 +591,7 @@ fn three_axis_machine() -> Machine {
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -936,8 +963,11 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: Vec::new(),
+        findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
+        material: None,
+        material_text: None,
     }
 }
 
@@ -995,7 +1025,7 @@ fn a_flipped_setup_cuts_what_the_first_left_from_below() {
     let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     // Flipped about X: WCS x = x, y = 40 − y, z = −z (its origin at design (0, 40, 0)).
-    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into() });
+    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
     let tool = flat(10.0);
     let (a, b) = (slot("slot-top", 20.0, 15.0), slot("slot-bottom", 20.0, -5.0));
     let runs = [
@@ -1122,6 +1152,44 @@ fn a_section_holds_all_the_models_material_and_little_else() {
 }
 
 #[test]
+fn a_band_section_holds_the_material_at_every_height_in_it() {
+    // The block with a slot cut down to 15 (its middle at x 50, y 20): from 12 to 17.5 the slot's
+    // middle has material under it (12..15); from 16 to 19 it is air.
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let turned = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
+    for frame in [Rigid3::IDENTITY, turned] {
+        let v = stock.view(&frame);
+        let up = frame.inverse();
+        for (lo, hi, slot_full) in [(12.0, 17.5, true), (16.0, 19.0, false)] {
+            // The band in the view (flipped frames turn it over).
+            let (a, b) = (up.point(Vec3::new(0.0, 0.0, lo)).z, up.point(Vec3::new(0.0, 0.0, hi)).z);
+            let sec = v.section_between(a.min(b), a.max(b), 0.5).unwrap();
+            for k in 0..=11 {
+                let zs = lo + (hi - lo) * k as f64 / 11.0;
+                for i in 0..=100 {
+                    for j in 0..=40 {
+                        let p = Vec3::new(i as f64, j as f64, zs);
+                        if stock.dexels.contains(p) {
+                            let q = up.point(p);
+                            assert!(in_regions(&sec, q.x, q.y), "material at {p:?} outside the band {lo}..{hi}");
+                        }
+                    }
+                }
+            }
+            let gap = up.point(Vec3::new(50.0, 20.0, lo));
+            assert_eq!(in_regions(&sec, gap.x, gap.y), slot_full, "slot middle in the band {lo}..{hi}");
+        }
+        // One height is the band from it to itself.
+        assert_eq!(v.section_between(5.0, 5.0, 0.5).unwrap(), v.section_at(5.0, 0.5).unwrap());
+        assert!(v.section_between(6.0, 5.0, 0.5).is_err());
+        assert!(v.section_between(f64::NAN, 5.0, 0.5).is_err());
+    }
+}
+
+#[test]
 fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     // A cylinder body of radius 20, 30 tall, as the stock of a setup whose WCS is the design's.
     let bar = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 20.0, z_min: 0.0, z_max: 30.0 };
@@ -1144,7 +1212,7 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
     // A body with no solid, and stock from a setup that has not run, are refused by name.
     assert!(process::run(&runs, &[], &opts, &|| false).unwrap_err().to_string().contains("op1"));
-    let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into() });
+    let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
     assert!(process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).is_err());
 }
 
@@ -1402,4 +1470,107 @@ fn a_rapid_back_through_its_own_cut_touches_only_the_conservative_skin() {
     let r = back_along(StockModel::Centre, 9.0);
     assert!(!r.events.is_empty() && r.events.iter().all(|e| !e.within_erosion));
     assert!(!serde_json::to_string(&r).unwrap().contains("within_erosion"));
+}
+
+#[test]
+fn a_saw_cut_takes_the_offcut_and_never_material_that_is_still_there() {
+    // Straight across X at 60 on a 100 × 50 × 20 box at a 1 mm grid: columns whose cells lie
+    // wholly past x = 60 go, 40 × 50 columns of 20 = 40 000 mm³, exactly.
+    let mut s = DexelStock::boxed([0.0; 3], [100.0, 50.0, 20.0], 1.0).unwrap();
+    let removed = s.saw_cut(Vec3::new(60.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)).unwrap();
+    assert!(near(removed, 40_000.0, 1e-6) && near(s.volume(), 60_000.0, 1e-6), "{removed}");
+    assert!(s.contains(Vec3::new(59.6, 10.0, 10.0)) && !s.contains(Vec3::new(60.6, 10.0, 10.0)));
+    // A slanted cut, x + z > 60: the true offcut is ∫₀²⁰ (40 + z) dz × 50 = 50 000 mm³. A column
+    // keeps what any point of its cell keeps, so less goes, by at most a cell's slope band.
+    let mut s = DexelStock::boxed([0.0; 3], [100.0, 50.0, 20.0], 1.0).unwrap();
+    let removed = s.saw_cut(Vec3::new(60.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0)).unwrap();
+    assert!((50_000.0 - 50.0 * 20.0..=50_000.0 + 1e-6).contains(&removed), "{removed}");
+    // Every point really kept is still stock.
+    for (x, z) in [(59.9, 0.05), (50.0, 9.9), (40.5, 19.4), (10.0, 10.0)] {
+        assert!(s.contains(Vec3::new(x, 25.0, z)), "({x}, {z})");
+    }
+    assert!(!s.contains(Vec3::new(90.0, 25.0, 10.0)));
+    // A cut from below and one that misses: the flat bottom, z < 5, goes; nothing above z 30.
+    let mut s = DexelStock::boxed([0.0; 3], [100.0, 50.0, 20.0], 1.0).unwrap();
+    assert!(near(s.saw_cut(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0)).unwrap(), 25_000.0, 1e-6));
+    assert_eq!(s.saw_cut(Vec3::new(0.0, 0.0, 30.0), Vec3::new(0.0, 0.0, 1.0)).unwrap(), 0.0);
+    assert!(s.saw_cut(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)).is_err());
+    assert!(s.saw_cut(Vec3::new(f64::NAN, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).is_err());
+}
+
+#[test]
+fn the_next_setup_gets_the_stock_less_the_saw_cuts_made_between() {
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    // Sawn off at design x = 70 (the +X side is the offcut), then flipped as above. The cut is
+    // given in the design, not in either setup's WCS.
+    let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
+    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut] });
+    let tool = flat(10.0);
+    let a = slot("slot-top", 20.0, 15.0);
+    let runs =
+        [SetupRun { setup: &top, operations: vec![OperationRun { toolpath: &a, tool: &tool }] }, SetupRun { setup: &flip, operations: vec![] }];
+    let p = process::run(&runs, &[], &opts, &|| false).unwrap();
+    let after_top = p.after_setup("op1").unwrap().volume();
+    let start = p.start("op2").unwrap().volume();
+    // The slot runs the length; the offcut is 30 of the 100 long: 30% of what OP10 left.
+    assert!(near(start, after_top * 0.7, 0.01 * after_top), "{start} vs {after_top}");
+    let design = p.start("op2").unwrap().view(&Rigid3::IDENTITY);
+    assert!(design.contains(Vec3::new(69.0, 5.0, 10.0)) && !design.contains(Vec3::new(71.0, 5.0, 10.0)));
+}
+
+#[test]
+fn a_simulation_is_the_same_on_one_core_and_on_many() {
+    use solidcraft_cam_par::with_threads;
+    // Wavy passes with a ball over a block of 120 rows (so thirty strips), a pass leaning 20° that
+    // is cut pose by pose, a rapid through the stock and a pass deep enough to bury the shank.
+    let mut moves = vec![rapid([0.0, 0.0, 40.0])];
+    for k in 0..=12 {
+        let y = 2.5 * k as f64;
+        let xs: Vec<f64> = (0..=20).map(|i| if k % 2 == 0 { 3.0 * i as f64 } else { 60.0 - 3.0 * i as f64 }).collect();
+        moves.push(rapid([xs[0], y, 40.0]));
+        moves.extend(xs.iter().map(|&x| line([x, y, 20.0 + 3.0 * (0.2 * x).sin() * (0.3 * y).cos()])));
+        moves.push(rapid([xs[20], y, 40.0]));
+    }
+    let lean = [0.0, 20f64.to_radians().sin(), 20f64.to_radians().cos()];
+    moves.push(Move { kind: MoveKind::Rapid, to: [5.0, 10.0, 40.0], axis: lean, feed: 0.0 });
+    moves.push(Move { kind: MoveKind::Linear, to: [5.0, 10.0, 22.0], axis: lean, feed: 500.0 });
+    moves.push(Move { kind: MoveKind::Linear, to: [55.0, 14.0, 22.0], axis: lean, feed: 500.0 });
+    moves.push(rapid([55.0, 14.0, 40.0]));
+    moves.push(rapid([30.0, 15.0, 10.0]));
+    moves.push(line([45.0, 15.0, -8.0]));
+    let t = path(moves);
+    let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
+    for (erode, max_events) in [(0.0, 1000), (0.2, 1000), (0.2, 2)] {
+        let run = |cores: usize| {
+            let mut s = DexelStock::boxed([0.0, 0.0, 0.0], [60.0, 30.0, 30.0], 0.25).unwrap();
+            let options = SimOptions { max_events, ..SimOptions::default() };
+            let r = with_threads(cores, || crate::sim::simulate_eroded(&t, &ball, &mut s, &options, erode)).unwrap();
+            (s, r)
+        };
+        let (stock, report) = run(1);
+        assert!(report.removed_volume > 1000.0 && !report.events.is_empty(), "{report:?}");
+        assert_eq!(report.truncated, max_events == 2);
+        for cores in [2, 3, 7] {
+            let (s, r) = run(cores);
+            assert!(s == stock, "{cores} cores, erosion {erode}: another stock");
+            assert_eq!(r, report, "{cores} cores, erosion {erode}");
+        }
+    }
+}
+
+#[test]
+fn a_move_that_cannot_be_sampled_ends_the_simulation_with_the_moves_before_it_cut() {
+    // At a step of 5e-6 mm the 1 mm move is 200 000 poses and is cut; the 120 mm move after it
+    // would be 24 million, past MAX_POSES, and ends the run.
+    let t = path(vec![rapid([4.0, 20.0, 15.0]), line([5.0, 20.0, 15.0]), line([125.0, 20.0, 15.0])]);
+    let options = SimOptions { collision_step: 5.0e-6, ..SimOptions::default() };
+    let mut s = block();
+    let before = s.volume();
+    let r = simulate(&t, &flat(10.0), &mut s, &options);
+    assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
+    assert!(before - s.volume() > 100.0, "the first move was not cut");
+    // Under the first move the floor is at 15; where only the second would have gone, untouched.
+    assert_eq!(s.column(9, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(100, 40), &[(0.0, 20.0)]);
 }

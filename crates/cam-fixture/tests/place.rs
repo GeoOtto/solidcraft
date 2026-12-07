@@ -171,12 +171,23 @@ fn a_new_grip_opening_jaw_set_or_turn_moves_only_the_fixture() {
 }
 
 #[test]
-fn stock_wider_than_the_vise_opens_is_a_warning_with_the_jaws_at_their_limit() {
+fn stock_wider_than_the_vise_opens_is_a_warning_with_the_jaws_open_to_the_stock() {
     let wide = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 260.0, 0.0], tenon: None };
     let p = place(&[uses(vise(), config(QuarterTurn::R0, None))], &wide, None).unwrap();
     assert_eq!(p.findings, vec![SetupFinding::OpeningOutOfRange { fixture: "vise".into(), needed: 260.0, max: 200.0 }]);
-    assert_eq!(p.fixtures[0].opening, Some(200.0));
-    assert_frame(body(&p, "Moving"), [40.0, 150.0, -80.0], X);
+    // Not limited: the moving jaw meets the stock's far side, 260 mm from the fixed jaw.
+    assert_eq!(p.fixtures[0].opening, Some(260.0));
+    assert_frame(body(&p, "Moving"), [40.0, 210.0, -80.0], X);
+    // A typed opening past the most is not limited either.
+    let mut c = config(QuarterTurn::R0, None);
+    c.opening = Opening::Value { mm: 300.0 };
+    let t = place(&[uses(vise(), c)], &wide, None).unwrap();
+    assert_eq!(t.fixtures[0].opening, Some(300.0));
+    // But a typed opening past the longest length anything may be is refused by name.
+    let mut c = config(QuarterTurn::R0, None);
+    c.opening = Opening::Value { mm: solidcraft_cam_fixture::MAX_LENGTH * 2.0 };
+    let e = place(&[uses(vise(), c)], &wide, None).unwrap_err();
+    assert!(e.0.contains("vise") && e.0.contains("opening"), "{e:?}");
 }
 
 #[test]

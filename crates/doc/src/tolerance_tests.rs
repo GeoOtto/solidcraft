@@ -449,8 +449,15 @@ fn fits_accept_exact_letter_codes_and_grade_forms() {
                 assert_eq!(text.tolerance, ToleranceText::Code(class.clone()));
                 assert_eq!(text.plain(), format!("Ø25 {class}"));
                 assert!(text.warnings.is_empty());
+                // As limits, a class the ISO 286 tables give at 25 mm shows them; any other
+                // shows its code, as before.
                 v.presentation = TolerancePresentation::Limits;
-                assert_eq!(format_dimension(&v, &s).unwrap(), text);
+                let limits = format_dimension(&v, &s).unwrap();
+                if crate::tolerance::fit_deviations(&class, 25.0, Kind::Length).is_some() {
+                    assert!(matches!(limits.tolerance, ToleranceText::Limits { .. }), "{class}: {limits:?}");
+                } else {
+                    assert_eq!(limits, text);
+                }
             }
         }
     }
@@ -463,6 +470,38 @@ fn fits_accept_exact_letter_codes_and_grade_forms() {
     let v = value(25.0, Tolerance::Fit { class: "H".repeat(1_000_000) });
     let error = format_dimension(&v, &s).unwrap_err();
     assert!(error.to_string().len() < 160, "a hostile fit must not be copied into the error");
+}
+
+#[test]
+fn fits_shown_as_limits_come_from_the_iso_286_tables() {
+    // ISO 286-2 at 25 mm (over 24 up to 30): H7 0/+21 µm, g6 -7/-20 µm.
+    let mut s = style();
+    s.tolerance_decimals = 3;
+    let mut v = value(25.0, Tolerance::Fit { class: "H7".into() });
+    v.indicator = Some(Indicator::Diameter);
+    v.presentation = TolerancePresentation::Limits;
+    assert_eq!(format_dimension(&v, &s).unwrap().tolerance, ToleranceText::Limits { upper: "25,021".into(), lower: "25,000".into() });
+    v.tolerance = Tolerance::Fit { class: "g6".into() };
+    assert_eq!(format_dimension(&v, &s).unwrap().tolerance, ToleranceText::Limits { upper: "24,993".into(), lower: "24,980".into() });
+    // A 1.000 in bore (25.4 mm, the same step) shown in inches: H7 is +0.0008 in.
+    let mut inch = style();
+    (inch.unit, inch.tolerance_decimals) = ("in".into(), 4);
+    let mut b = value(25.4, Tolerance::Fit { class: "H7".into() });
+    b.presentation = TolerancePresentation::Limits;
+    assert_eq!(format_dimension(&b, &inch).unwrap().tolerance, ToleranceText::Limits { upper: "1,0008".into(), lower: "1,0000".into() });
+    // A size a hair over a step's end is in that step: 30 ± 1e-9 is over 18 up to 30 (H7
+    // +21 µm); 30.001 is over 30 up to 50 (H7 +25 µm).
+    for (size, upper) in [(30.0 + 1e-9, 0.021), (30.0 - 1e-9, 0.021), (30.000_000_000_002, 0.021), (30.001, 0.025)] {
+        assert_eq!(crate::tolerance::fit_deviations("H7", size, Kind::Length), Some((upper, 0.0)), "{size}");
+    }
+    // Where the standard gives none, the code alone: g6 above 500 mm, and any fit on an angle.
+    let big = DimensionValue { nominal: 600.0, ..v.clone() };
+    assert_eq!(format_dimension(&big, &s).unwrap().tolerance, ToleranceText::Code("g6".into()));
+    assert_eq!(crate::tolerance::fit_deviations("H7", 0.5, Kind::Angle), None);
+    // Shown as a code, the fit still judges rounding: 25.4 shown as 25 is outside H7 at 25.
+    let mut r = value(25.4, Tolerance::Fit { class: "H7".into() });
+    r.presentation = TolerancePresentation::Deviations;
+    assert_eq!(format_dimension(&r, &style()).unwrap().warnings, vec![DimensionWarning::RoundingOutsideTolerance]);
 }
 
 #[test]

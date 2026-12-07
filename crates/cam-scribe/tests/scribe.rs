@@ -32,6 +32,8 @@ fn tool(kind: ToolKind, d: f64, tip_angle: Option<f64>) -> Tool {
         diameter: d,
         corner_radius: if kind == ToolKind::BallEndMill { d / 2.0 } else { 0.0 },
         tip_angle,
+        tip_diameter: None,
+        centre_cutting: None,
         flute_length: 20.0,
         shoulder_length: 25.0,
         body_length: 40.0,
@@ -70,6 +72,8 @@ fn passes() -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
     }
 }
 
@@ -87,6 +91,7 @@ fn op(kind: OperationKind) -> Operation {
         kind,
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
