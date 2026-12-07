@@ -84,18 +84,46 @@ pub struct Feeds {
     /// Feed for ramps (helical or along the profile).
     pub ramp: f64,
     pub coolant: Coolant,
+    /// Where a descent stops rapiding and goes on at the plunge feed (Z, the operation's frame):
+    /// [`feed_plane`]. `None`, or at or above the retract height, feeds down from the retract
+    /// height.
+    pub feed_plane: Option<f64>,
+}
+
+/// The feed height when an operation sets none (mm above the top): 0.2 in.
+pub const DEFAULT_FEED_HEIGHT: f64 = 5.08;
+
+/// The Z a descent rapids down to before it feeds (INTERFACES, `Passes.feed_height`): the feed
+/// height above the higher of the operation's top and the highest material, `material_top`.
+/// `None` when the material's top is not known (stock given as a body with no in-process stock):
+/// the descent then feeds from the retract height, as before.
+pub fn feed_plane(passes: &Passes, material_top: Option<f64>) -> Option<f64> {
+    let top = passes.top.max(material_top?);
+    Some(top + passes.feed_height.unwrap_or(DEFAULT_FEED_HEIGHT))
 }
 
 impl Feeds {
     /// The operation's feeds, or the tool preset it names.
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
         let feeds = match op.preset {
-            None => {
-                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant }
-            }
+            None => Feeds {
+                spindle_rpm: op.spindle_rpm,
+                cutting: op.cutting_feed,
+                plunge: op.plunge_feed,
+                ramp: op.plunge_feed,
+                coolant: op.coolant,
+                feed_plane: None,
+            },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
-                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant }
+                Feeds {
+                    spindle_rpm: p.spindle_rpm,
+                    cutting: p.cutting_feed,
+                    plunge: p.plunge_feed,
+                    ramp: p.ramp_feed,
+                    coolant: p.coolant,
+                    feed_plane: None,
+                }
             }
         };
         for (name, v) in
@@ -177,17 +205,21 @@ pub fn generate_until<K: Regions>(
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return Err(ToolpathError::Unsupported("simultaneous multi-axis strategies")),
     };
-    // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
+    let mut feeds = Feeds::of(op, tool)?;
+    // The feed height: descents rapid to it, then feed (INTERFACES, `Passes.feed_height`).
     if let Strategy::Face { passes }
     | Strategy::Contour2d { passes, .. }
     | Strategy::Slot { passes, .. }
     | Strategy::Pocket2d { passes, .. }
     | Strategy::Adaptive2d { passes, .. } = strategy
-        && passes.feed_height.is_some()
     {
-        return Err(ToolpathError::Unsupported("a set feed height (until the strategies are built for it)"));
+        if let Some(h) = passes.feed_height
+            && !(h.is_finite() && h >= 0.0)
+        {
+            return Err(ToolpathError::Parameter { name: "feed height", value: h });
+        }
+        feeds.feed_plane = feed_plane(passes, face::stock_top(&setup.stock, work_plane.as_ref()).ok());
     }
-    let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
     let moves = match strategy {

@@ -40,7 +40,7 @@ fn area(regions: &[Region2]) -> f64 {
 }
 
 fn feeds() -> Feeds {
-    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood }
+    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None }
 }
 
 fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
@@ -1698,10 +1698,46 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
 }
 
 #[test]
-fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
+fn descents_rapid_to_the_feed_height_then_feed() {
+    // A pocket with its retract 25 above the top; the stock's top is 1 above the top. With no
+    // feed height set, each descent rapids down to 1 + 5.08 and feeds from there; with 2 set,
+    // to 1 + 2. No rapid goes below the stock's top, and the feed down is shorter than from
+    // the retract height. A negative feed height is refused by name.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
-    let mut p = passes(0.0, -5.0, 5.0, 4.0);
-    p.feed_height = Some(2.54);
-    let s = Strategy::Pocket2d { faces: vec![], passes: p };
-    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let run = |feed_height: Option<f64>| {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.retract_height = 25.0;
+        p.clearance_height = 30.0;
+        p.feed_height = feed_height;
+        generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p }), &tool(), &geo)
+    };
+    // (lowest rapid end, longest run of straight-down feed moves).
+    let measure = |moves: &[Move]| {
+        let mut at = [f64::NAN; 3];
+        let (mut low, mut plunge, mut run) = (f64::INFINITY, 0.0f64, 0.0f64);
+        for m in moves {
+            match m.kind {
+                MoveKind::Rapid => {
+                    low = low.min(m.to[2]);
+                    run = 0.0;
+                }
+                MoveKind::Linear if m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] => {
+                    run += at[2] - m.to[2];
+                    plunge = plunge.max(run);
+                }
+                MoveKind::Section { .. } => {}
+                _ => run = 0.0,
+            }
+            if !matches!(m.kind, MoveKind::Section { .. }) {
+                at = m.to;
+            }
+        }
+        (low, plunge)
+    };
+    let (low, plunge) = measure(&run(None).unwrap().moves);
+    assert!((low - (1.0 + 5.08)).abs() < 1e-9, "lowest rapid {low}");
+    assert!((plunge - (1.0 + 5.08 + 5.0)).abs() < 1e-9, "plunge {plunge}");
+    let (low, plunge) = measure(&run(Some(2.0)).unwrap().moves);
+    assert!((low - 3.0).abs() < 1e-9 && (plunge - 8.0).abs() < 1e-9, "{low} {plunge}");
+    assert!(matches!(run(Some(-1.0)), Err(ToolpathError::Parameter { .. })));
 }
