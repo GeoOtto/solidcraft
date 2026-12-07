@@ -963,7 +963,7 @@ mod tests {
         let probing = op(probe(10.16, 1016.0, 5.08, "part::top"));
         assert!(check_operation_tool(&probing, &tool("probe")).is_ok());
         assert!(check_operation_tool(&probing, &tool("flat_end_mill")).is_err());
-        let facing = op(Strategy::Pencil3d { faces: vec!["part::top".into()] });
+        let facing = op(Strategy::Face { passes: passes() });
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
     }
@@ -1158,6 +1158,7 @@ mod tests {
             ramp_angle: None,
             lead_radius: 1.0,
             helix_diameter: None,
+            height_refs: None,
         }
     }
 
