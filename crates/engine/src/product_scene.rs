@@ -19,7 +19,7 @@ pub fn extract(s: &Session) -> Result<ProductScene> {
 /// body the design places.
 pub fn extract_where(s: &Session, keep: impl Fn(&ModelBody) -> bool) -> Result<ProductScene> {
     if s.model.is_stale() {
-        return Err(EngineError::Other("render scene is stale; finish the modelling gesture before previewing".into()));
+        return Err(EngineError::Other("render scene is stale; finish the modeling gesture before previewing".into()));
     }
     let world = s.world_state()?;
     let mut scene = ProductScene { meshes: Vec::new(), bounds: Aabb3::EMPTY };

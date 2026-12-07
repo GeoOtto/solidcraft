@@ -596,7 +596,7 @@ fn the_check_names_what_is_wrong_with_a_key() {
     );
     assert_eq!(
         issues("frame.profile.insert", json!({"profile": {"kind": "round_bar", "diameter": 1}, "at": 3})),
-        ["`at` must be [x, y] in sketch millimetres"]
+        ["`at` must be [x, y] in sketch millimeters"]
     );
     assert_eq!(
         issues("frame.profile.insert", json!({"profile": {"kind": "round_bar", "diameter": 1}, "fixed": "no"})),

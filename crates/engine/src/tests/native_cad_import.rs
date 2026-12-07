@@ -601,9 +601,9 @@ fn file_export_writes_step_and_iges_with_either_writer() {
                             == um([74.0, -6.0, 0.0, 86.0, 6.0, 15.0])
                     })
                     .unwrap_or_else(|| panic!("{ext} {writer:?} {reader}: no cylinder body"));
-                let colour = colour_of(&cylinder.body).unwrap_or_else(|| panic!("{ext} {writer:?} {reader}: the cylinder is not coloured"));
+                let colour = colour_of(&cylinder.body).unwrap_or_else(|| panic!("{ext} {writer:?} {reader}: the cylinder is not colored"));
                 for (got, want) in colour.iter().zip(blue) {
-                    assert!((f64::from(*got) - want).abs() < 1e-3, "{ext} {writer:?} {reader}: the cylinder's colour: {colour:?}");
+                    assert!((f64::from(*got) - want).abs() < 1e-3, "{ext} {writer:?} {reader}: the cylinder's color: {colour:?}");
                 }
                 assert_eq!(
                     world

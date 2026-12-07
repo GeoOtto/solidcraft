@@ -435,7 +435,7 @@ mod tests {
         let k = editor(&app);
         assert_eq!(k.family.sizes[k.size].0, "M5");
         assert_eq!(k.length, Some(20.5));
-        assert!(k.lengths().unwrap().contains(&20.5), "keep non-catalogue lengths on opening");
+        assert!(k.lengths().unwrap().contains(&20.5), "keep non-catalog lengths on opening");
         assert_eq!(app.session.undo.len(), undo);
         change(&mut app, "M6", Some(30.0));
         apply(&mut app);

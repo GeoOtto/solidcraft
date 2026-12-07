@@ -315,7 +315,7 @@ fn an_ellipse_axis_moved_turned_or_scaled_alone_takes_its_ellipse_along() {
             let sk = sketch(&s);
             let ei = sk.curve_index(&e).unwrap();
             let CurveKind::Ellipse { c, m, .. } = sk.curves[ei].kind else { panic!("an ellipse") };
-            assert!(sk.point(c).unwrap().dist(centre) < 1e-6, "{cmd} {params} {which}: the ellipse's centre follows: {:?}", sk.point(c));
+            assert!(sk.point(c).unwrap().dist(centre) < 1e-6, "{cmd} {params} {which}: the ellipse's center follows: {:?}", sk.point(c));
             assert!(sk.point(m).unwrap().dist(major) < 1e-6, "{cmd} {params} {which}: its major end follows: {:?}", sk.point(m));
             assert!(sk.ellipse_axis_lines(ei).is_some_and(|(a, b)| a.is_some() && b.is_some()), "{cmd} {params} {which}: still its axes");
             assert!(ids(&r["curves"]).contains(&e), "{cmd} {params} {which}: the reply lists the ellipse: {r}");
@@ -793,7 +793,7 @@ fn trimming_half_a_center_rectangle_diagonal_keeps_one_centre() {
         run(&mut s, "sketch.trim", json!({"curve": cut, "at": at}));
         let sk = sketch(&s);
         let at_centre = sk.points.iter().filter(|p| p.pos.dist(Vec2::new(3.0, 2.0)) < 1e-7).count();
-        assert_eq!(at_centre, 1, "diagonal {cut}: {} points at the centre", at_centre);
+        assert_eq!(at_centre, 1, "diagonal {cut}: {} points at the center", at_centre);
         let si = run(&mut s, "sketch.inspect", json!({}));
         assert_eq!(si["dof"], 4, "diagonal {cut}: {si}");
         assert_ne!(si["status"], "conflict", "diagonal {cut}: {si}");
@@ -855,9 +855,9 @@ fn trimming_a_diagonal_of_a_center_rectangle_held_by_other_constraints_keeps_one
     run(&mut s, "sketch.trim", json!({"curve": diagonal, "at": [7.5, 4.25]}));
     let sk = sketch(&s);
     let at_centre = sk.points.iter().filter(|p| p.pos.dist(Vec2::new(3.0, 2.0)) < 1e-7).count();
-    assert_eq!(at_centre, 1, "{at_centre} points at the centre");
+    assert_eq!(at_centre, 1, "{at_centre} points at the center");
     let si = run(&mut s, "sketch.inspect", json!({}));
-    assert_eq!(si["dof"], dof, "the trim frees the centre: {si}");
+    assert_eq!(si["dof"], dof, "the trim frees the center: {si}");
 }
 
 /// A line's held midpoint trimmed at a crossing line that only happens to have its middle there
@@ -904,7 +904,7 @@ fn breaking_a_center_rectangle_diagonal_at_its_centre_keeps_one_centre() {
         run(&mut s, "sketch.break", json!({"curve": cut, "at": at}));
         let sk = sketch(&s);
         let at_centre = sk.points.iter().filter(|p| p.pos.dist(Vec2::new(3.0, 2.0)) < 1e-7).count();
-        assert_eq!(at_centre, 1, "diagonal {cut}: {} points at the centre", at_centre);
+        assert_eq!(at_centre, 1, "diagonal {cut}: {} points at the center", at_centre);
         let si = run(&mut s, "sketch.inspect", json!({}));
         assert_eq!(si["dof"], 4, "diagonal {cut}: {si}");
         assert_ne!(si["status"], "conflict", "diagonal {cut}: {si}");
@@ -1029,7 +1029,7 @@ fn extending_a_line_to_a_center_rectangle_centre_ends_it_on_the_centre() {
     let dof = run(&mut s, "sketch.inspect", json!({}))["dof"].as_i64().unwrap();
     run(&mut s, "sketch.extend", json!({"curve": line, "at": [3, -0.1]}));
     let si = run(&mut s, "sketch.inspect", json!({}));
-    assert_eq!(si["dof"], dof - 2, "the extended end is held at the centre: {si}");
+    assert_eq!(si["dof"], dof - 2, "the extended end is held at the center: {si}");
     assert!(si["status"].as_str().is_none_or(|t| !t.contains("over")), "{si}");
     run(&mut s, "sketch.drag", json!({"entity": "l2.end", "from": [12, 6.5], "to": [16, 9]}));
     let sk = sketch(&s);
@@ -1046,7 +1046,7 @@ fn extending_a_line_to_a_center_rectangle_centre_ends_it_on_the_centre() {
             .filter(|c| !c.construction)
             .filter_map(|c| c.kind.ends())
             .any(|(p, q)| [p, q].iter().any(|e| sk.point(*e).is_some_and(|x| x.dist(centre) < 1e-6)));
-    assert!(joined, "no line ends at the centre {centre:?} after the drag");
+    assert!(joined, "no line ends at the center {centre:?} after the drag");
 }
 
 #[test]
@@ -2226,7 +2226,7 @@ fn a_circle_drawn_at_the_origin_can_be_moved() {
     let drawn = run(&mut s, "sketch.circle.center", json!({"center": "origin", "radius": 10}));
     let c = ids(&drawn["curves"])[0].clone();
     // The circle's centre is a point of the sketch, and the sketch can name it.
-    assert!(sketch(&s).resolve_point(&format!("{c}.center")).is_some(), "the circle's centre is a point of the sketch");
+    assert!(sketch(&s).resolve_point(&format!("{c}.center")).is_some(), "the circle's center is a point of the sketch");
     let moved = run(&mut s, "sketch.move", json!({"entities": [c], "translate": [10, 5]}));
     let sk = sketch(&s);
     let centre = sk.center(sk.curve_index(&c).unwrap()).unwrap();
@@ -2367,7 +2367,7 @@ fn transform_stretches_width_and_height_apart() {
     for q in sk.polyline(i) {
         assert!(close(Vec2::new(q.x / 2.0, q.y).dist(Vec2::new(40.0, 0.0)), 10.0), "{q:?} is off the stretched arc");
     }
-    assert!(sk.points.iter().all(|q| q.pos.dist(Vec2::new(80.0, 0.0)) > 1e-6), "the arc's centre is not left behind");
+    assert!(sk.points.iter().all(|q| q.pos.dist(Vec2::new(80.0, 0.0)) > 1e-6), "the arc's center is not left behind");
     let half_disc = std::f64::consts::PI * 50.0;
     let areas = profiles(&s);
     assert!(areas.len() == 2 && (areas[0] - 2.0 * half_disc).abs() < 1e-3 && (areas[1] - 200.0 * std::f64::consts::PI).abs() < 1e-3, "{areas:?}");
@@ -2526,7 +2526,7 @@ fn transform_stretch_refuses_only_the_dimensions_it_changes() {
     run(&mut s, "sketch.dimension", json!({"entities": [circle.clone()], "type": "radius", "value": "5 mm"}));
     let sk = sketch(&s);
     let Some(CurveKind::Circle { c, .. }) = sk.curve_index(&circle).map(|i| sk.curves[i].kind.clone()) else { panic!() };
-    assert_eq!(Some(c), sk.resolve_point(&format!("{line}.start")), "the circle is centred on the line's start");
+    assert_eq!(Some(c), sk.resolve_point(&format!("{line}.start")), "the circle is centered on the line's start");
     let out = run(&mut s, "sketch.transform", json!({"entities": [line.clone()], "scale_x": 2, "center": [50, 0]}));
     assert_eq!(out["sketch"]["solved"], true, "{out}");
     let sk = sketch(&s);
@@ -3523,7 +3523,7 @@ fn an_ellipse_comes_with_its_axes_as_construction_lines() {
     run(&mut s, "sketch.drag", json!({"entity": &e, "from": [moved.x, moved.y + 8.0], "to": [moved.x, moved.y + 10.0]}));
     run(&mut s, "sketch.drag_end", json!({}));
     let (at, a, b) = half_axes(&s);
-    assert!(at.dist(moved) < 1e-6 && close(a, 20.0) && close(b, 10.0), "dragging the outline: centre {at:?}, half-axes {a} {b}");
+    assert!(at.dist(moved) < 1e-6 && close(a, 20.0) && close(b, 10.0), "dragging the outline: center {at:?}, half-axes {a} {b}");
     let lengths = axes(&s);
     assert!(close(lengths[0], 20.0) && close(lengths[1], 40.0), "dragging the outline: {lengths:?}");
     // Sizing the ellipse resizes its axes, and they stay through its centre.
@@ -3549,7 +3549,7 @@ fn an_ellipse_comes_with_its_axes_as_construction_lines() {
     assert!(sk.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::Perpendicular { .. })));
     let centres: Vec<usize> =
         sk.constraints.iter().filter_map(|c| if let ConstraintKind::Midpoint { p, .. } = c.kind { Some(p) } else { None }).collect();
-    assert!(centres.len() == 2 && centres[0] == centres[1], "both axes keep their midpoint on the centre: {:?}", sk.constraints);
+    assert!(centres.len() == 2 && centres[0] == centres[1], "both axes keep their midpoint on the center: {:?}", sk.constraints);
     // The same as a Center Rectangle whose edges are deleted: its diagonals stay.
     let mut s = new_sketch();
     let edges = ids(&run(&mut s, "sketch.rectangle.center", json!({"center": [0, 0], "corner": [20, 10]}))["curves"]);
@@ -4116,7 +4116,7 @@ fn periodic_offset_extrusion_survives_post_extrude_span_changes_and_cold_reopen(
         let ellipse = centre + u * (major * t.cos()) + v * (5.0 * t.sin());
         let gradient = u * (t.cos() / major) + v * (t.sin() / 5.0);
         let normal = gradient / gradient.len();
-        eprintln!("major={major} centre={centre:?} axis={axis:?}");
+        eprintln!("major={major} center={centre:?} axis={axis:?}");
         assert!(ring.region.contains(ellipse + normal * 1.25), "major={major}, ring area={}", ring.area);
         assert!(!ring.region.contains(ellipse + normal * 0.5));
         assert!(!ring.region.contains(ellipse + normal * 1.75));
@@ -4787,7 +4787,7 @@ fn an_offset_slot_still_moves_with_the_dimension_that_places_it() {
     };
     for (source, output) in [("a1", "a3"), ("a2", "a4")] {
         let ((c, r), (oc, or)) = (arc(source), arc(output));
-        assert!(c == oc && close(or - r, 1.0), "{output} is round {source}'s centre, 1 mm out: {r} and {or}");
+        assert!(c == oc && close(or - r, 1.0), "{output} is round {source}'s center, 1 mm out: {r} and {or}");
     }
 }
 
@@ -6372,7 +6372,7 @@ fn a_tangent_arc_can_end_on_an_existing_point() {
     let sk = sketch(&s);
     assert_eq!(sk.resolve_point(&format!("{arc}.end")), sk.resolve_point(&format!("{far}.start")), "the arc ends on that point");
     assert_eq!(sk.resolve_point(&format!("{arc}.start")), sk.resolve_point(&format!("{line}.end")));
-    assert_eq!(sk.points.len(), points + 1, "only the arc's centre is new");
+    assert_eq!(sk.points.len(), points + 1, "only the arc's center is new");
     let ai = sk.curve_index(&arc).unwrap();
     assert!(sk.center(ai).unwrap().dist(Vec2::new(10.0, 12.5)) < 1e-6, "{:?}", sk.center(ai));
     assert!(close(sk.radius(ai).unwrap(), 12.5));
@@ -6941,7 +6941,7 @@ fn trim_cuts_a_circle_or_arc_with_an_offset_and_keeps_the_gap_driving() {
             let sk = sketch(&s);
             for id in [&src, &copy] {
                 let CurveKind::Arc { c: centre, .. } = sk.curves[sk.curve_index(id).unwrap()].kind else { panic!("{source} {id}: cut into an arc") };
-                assert!(sk.points[centre].pos.dist(Vec2::ZERO) < 1e-7, "{source} {id}: the centre stays");
+                assert!(sk.points[centre].pos.dist(Vec2::ZERO) < 1e-7, "{source} {id}: the center stays");
             }
             run(&mut s, "parameters.change", json!({"name": parameter, "expression": "3 mm"}));
             assert!((radius(&s, &copy) - radius(&s, &src) - 3.0).abs() < 1e-7, "{source}: the parameter still drives the gap");

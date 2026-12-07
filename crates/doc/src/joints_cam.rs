@@ -748,7 +748,7 @@ fn setup(doc: &Document, st: &ModelState, l: &MotionLink, c: &Cam) -> Result<Set
     if Vec2::new(d.x, d.y).len() > 1e-6 {
         return Err(bad("the follower must swing about an axis parallel to the cam's"));
     }
-    let t = tip.ok_or_else(|| bad("an oscillating follower needs its tip (the knife's point or the roller's centre)"))?;
+    let t = tip.ok_or_else(|| bad("an oscillating follower needs its tip (the knife's point or the roller's center)"))?;
     if at.len() <= 1e-9 * size {
         return Err(bad("the follower's pivot is on the cam's axis"));
     }

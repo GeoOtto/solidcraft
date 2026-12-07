@@ -725,10 +725,24 @@ pub fn write_csv(pack: &RulePack) -> String {
 pub fn standard() -> &'static RulePack {
     static LIBRARY: OnceLock<RulePack> = OnceLock::new();
     LIBRARY.get_or_init(|| {
-        read(include_str!(concat!(env!("OUT_DIR"), "/package-inputs/assets/sheet-metal/standard-library.json")).as_bytes())
+        let mut pack = read(include_str!(concat!(env!("OUT_DIR"), "/package-inputs/assets/sheet-metal/standard-library.json")).as_bytes())
             .map(|r| r.pack)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // The pack spells `Aluminium`; the app shows `Aluminum` (US spelling).
+        for r in &mut pack.rules {
+            r.rule.name = us_material_name(&r.rule.name);
+            r.rule.material = us_material_name(&r.rule.material);
+        }
+        pack
     })
+}
+
+/// A material name in US spelling, as the app shows it: `Aluminium` reads `Aluminum`, in
+/// any case. A design or pack that saved the British name still finds its rule, because every
+/// lookup by name compares the names this way.
+pub fn us_material_name(name: &str) -> String {
+    const SWAPS: [(&str, &str); 3] = [("Aluminium", "Aluminum"), ("aluminium", "aluminum"), ("ALUMINIUM", "ALUMINUM")];
+    SWAPS.iter().fold(name.to_string(), |text, (from, to)| text.replace(from, to))
 }
 
 /// The standard library's materials, in its order.
@@ -748,16 +762,17 @@ fn gauge_key(gauge: &str) -> String {
     g.strip_suffix("gauge").or_else(|| g.strip_suffix("ga")).unwrap_or(&g).to_string()
 }
 
-/// The standard library's rule for `material` (ignoring case) in `gauge`.
+/// The standard library's rule for `material` (ignoring case, `Aluminium` or `Aluminum`) in `gauge`.
 pub fn standard_rule(material: &str, gauge: &str) -> Option<&'static PackRule> {
-    let material = material.trim();
+    let material = us_material_name(material.trim());
     let gauge = gauge_key(gauge);
-    standard().rules.iter().find(|r| r.rule.material.eq_ignore_ascii_case(material) && gauge_key(&r.gauge) == gauge)
+    standard().rules.iter().find(|r| r.rule.material.eq_ignore_ascii_case(&material) && gauge_key(&r.gauge) == gauge)
 }
 
 /// The gauges the standard library has of `material`.
 pub fn standard_gauges(material: &str) -> Vec<&'static PackRule> {
-    standard().rules.iter().filter(|r| r.rule.material.eq_ignore_ascii_case(material.trim())).collect()
+    let material = us_material_name(material.trim());
+    standard().rules.iter().filter(|r| r.rule.material.eq_ignore_ascii_case(&material)).collect()
 }
 
 #[cfg(test)]

@@ -998,9 +998,9 @@ fn a_faces_licence_says_how_a_pdf_carries_it() {
 #[test]
 fn a_face_with_no_outlines_is_refused() {
     let bitmap = Patched::new("no-outlines", |b| without(b, b"glyf"));
-    assert_eq!(bitmap.admitted().unwrap_err(), "it has no outlines: a bitmap or colour font");
+    assert_eq!(bitmap.admitted().unwrap_err(), "it has no outlines: a bitmap or color font");
     let note = paper_font_note(std::slice::from_ref(&bitmap.0), "IBM Plex Mono");
-    assert_eq!(note.as_deref(), Some("IBM Plex Mono can't be set on paper (it has no outlines: a bitmap or colour font): set in Liberation Sans"));
+    assert_eq!(note.as_deref(), Some("IBM Plex Mono can't be set on paper (it has no outlines: a bitmap or color font): set in Liberation Sans"));
 }
 
 #[test]

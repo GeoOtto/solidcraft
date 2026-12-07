@@ -134,7 +134,7 @@ mod tests {
         boss_and_skirt(&mut s);
         // Before the match the skirt's boundary is the 1 mm-wider line it was extruded at.
         let (gap, _, _) = seam(&s);
-        assert!((gap - 1.0).abs() < 0.05, "the skirt starts a millimetre off the seam: {gap}");
+        assert!((gap - 1.0).abs() < 0.05, "the skirt starts a millimeter off the seam: {gap}");
         let chain = picks(&s);
         run(&mut s, "surface.match", json!({"body": "Skirt", "target": "Boss", "edges": chain, "order": "g2"}));
         let st = s.world_state().unwrap();

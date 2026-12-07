@@ -64,7 +64,7 @@ mod tests {
             assert_eq!(accent(c.icon), want, "{} ({})", c.id, c.icon);
         }
         for id in ["move", "scale", "copy", "delete", "export", "ground", "axis_two_planes"] {
-            assert_eq!(accent(id), None, "shared utility / modelling icon {id}");
+            assert_eq!(accent(id), None, "shared utility / modeling icon {id}");
         }
         for (alias, master) in [("sketch_move", "move"), ("sketch_scale", "scale"), ("surface_fair", "spline_cv"), ("mesh_export", "export")] {
             assert_eq!(resolve(alias).master, resolve(master).master, "reuse accepted shapes");

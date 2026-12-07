@@ -73,7 +73,7 @@ with the JSON names (any case, any order); `name` and `thickness` are required.
 ```csv
 name,material,gauge,chart,thickness,k_factor,bend_radius
 CRS 16 ga,Mild steel (cold-rolled),16 ga,Acme Fab stock list,0.0598 in,0.42,0.8 * Thickness
-AL 3 mm,Aluminium 5052-H32,,,3 mm,0.45,3 mm
+AL 3 mm,Aluminum 5052-H32,,,3 mm,0.45,3 mm
 ```
 
 Fields with commas or quotes are quoted as spreadsheets write them. A field SolidCraft writes

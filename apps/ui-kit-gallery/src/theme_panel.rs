@@ -181,7 +181,7 @@ impl ThemeEditor {
         ui_kit::section(ui, "theme_colours", "Colours", true, |ui| {
             ui_kit::text(
                 ui,
-                "A colour carries the tokens that share it: the accent recolours primary buttons, focus and selection too.",
+                "A color carries the tokens that share it: the accent recolours primary buttons, focus and selection too.",
                 ui_kit::Text::Note("theme_colours_note"),
             );
             for (label, colour) in [

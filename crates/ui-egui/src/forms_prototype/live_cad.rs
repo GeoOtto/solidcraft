@@ -421,7 +421,7 @@ fn compute_with_body(definition: solidcraft_engine::doc::forms::Definition, tole
     for (i, faces) in mesh.edge_faces.iter_mut().enumerate() {
         let interior = faces.len() > 1;
         for face in faces.iter_mut() {
-            *face = *report.patch_roots.get(*face as usize).ok_or("the CAD preview lost a logical edge neighbour")? as u32;
+            *face = *report.patch_roots.get(*face as usize).ok_or("the CAD preview lost a logical edge neighbor")? as u32;
         }
         faces.sort_unstable();
         faces.dedup();

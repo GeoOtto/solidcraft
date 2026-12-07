@@ -288,7 +288,7 @@ fn find_part(img: &image::RgbaImage) -> std::result::Result<Part, String> {
                 // Take the backdrop globally instead: near the border's main colour.
                 let main = border_main_colour(&px, w, h);
                 let mask: Vec<bool> = (0..w * h).map(|i| step(main, px(i % w, i / w)) > BG_NEAR).collect();
-                (mask, "the background grew from the border over the whole picture, even with a stricter colour step: the part's colour is too close to the backdrop's".to_string())
+                (mask, "the background grew from the border over the whole picture, even with a stricter color step: the part's color is too close to the backdrop's".to_string())
             }
         }
     };

@@ -71,7 +71,7 @@ impl PunctualLight {
     /// The inverse-square response is not silently clamped.
     pub fn new(position: Vec3, color: Vec3, intensity: f64, reference_mm: f64, minimum_mm: f64, cone: Option<SpotCone>) -> Result<Self> {
         if !bounded(position) || !color.is_finite() || [color.x, color.y, color.z].into_iter().any(|x| !(0.0..=1.0).contains(&x)) {
-            return Err(TraceError::InvalidInput("punctual position or linear sRGB colour"));
+            return Err(TraceError::InvalidInput("punctual position or linear sRGB color"));
         }
         if !intensity.is_finite()
             || !(0.0..=MAX_LIGHT_INTENSITY).contains(&intensity)

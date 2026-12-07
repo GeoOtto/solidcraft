@@ -443,7 +443,7 @@ fn a_favourite_look_answers_with_its_schema() {
     let input = input.as_value();
     let mut required: Vec<&str> = input["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     required.sort_unstable();
-    assert_eq!(required, ["favorite", "look"], "a favourite names a look and the preference");
+    assert_eq!(required, ["favorite", "look"], "a favorite names a look and the preference");
     assert_eq!(input["$defs"]["FavoriteLook"]["additionalProperties"], false, "the look takes the assignment's look keys only");
     let pbr = json!({"metallic": 0.2, "roughness": 0.3, "dielectric_ior": 1.6});
     let liked = run("appearance.favorite", json!({"look": {"appearance": "Copper"}, "favorite": true}));

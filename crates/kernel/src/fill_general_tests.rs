@@ -478,7 +478,7 @@ fn a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_doe
         eprintln!("{name}: jumps of the fill's report {:?}; read off the faces, per seam [angle°, H2, H3, H4] {seams:?}", r.jumps);
         let analysed = continuity_analysis(&open, &fill, &hole);
         eprintln!("{name}: Continuity Analysis, per seam [order over the edge, order 30-70 %, worst G3 jump 30-70 % /mm²] {analysed:?}");
-        assert_eq!(analysed.len(), 4, "{name}: four seams analysed");
+        assert_eq!(analysed.len(), 4, "{name}: four seams analyzed");
         for (whole, middle, _) in &analysed {
             assert_eq!(*middle, Some(g), "{name}: the Continuity Analysis reads the order asked in the middle of each seam");
             assert_eq!(*whole, Some(Continuity::G1), "{name}: the corners, where the rounds' curvatures differ, hold the tangent plane only");

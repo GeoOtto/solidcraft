@@ -929,7 +929,7 @@ fn a_part_that_measures_other_than_its_file_says_is_named() {
     let volume = checked(washer_stating(v * 1.1, c));
     assert!(volume.len() == 1 && volume[0].contains("volume") && volume[0].contains("9.091% off"), "{volume:?}");
     let centre = checked(washer_stating(v, [c[0] + 5.0, c[1], c[2]]));
-    assert!(centre.len() == 1 && centre[0].contains("centre") && centre[0].contains("5.0000 mm away"), "{centre:?}");
+    assert!(centre.len() == 1 && centre[0].contains("center") && centre[0].contains("5.0000 mm away"), "{centre:?}");
 }
 
 /// In an assembly the file states a part's centre in the part's own coordinates: a part placed
@@ -959,7 +959,7 @@ fn a_placed_parts_centre_is_checked_in_its_own_coordinates() {
         records.warnings.into_iter().filter(|w| w.contains("the file states")).collect::<Vec<_>>()
     };
     assert_eq!(stating(own), Vec::<String>::new());
-    assert_eq!(stating(world).len(), 1, "the world centre is not the part's own");
+    assert_eq!(stating(world).len(), 1, "the world center is not the part's own");
     // A figure on the assembly (#13) is a total over its placed parts, which the neutral model does
     // not compose: it is not compared, rather than against the assembly's own bodies (none).
     let props = "#300=PROPERTY_DEFINITION('geometric validation property','volume',#13);\n\
@@ -1116,7 +1116,7 @@ fn rhino_export_keeps_colours_and_writes_a_cylinder_as_its_mesh() {
     let (bytes, warnings) = exported(&doc, "parts.3dm", crate::Format::Rhino).unwrap();
     let cylinder = &names[1];
     assert!(warnings.iter().any(|w| w.starts_with(&format!("{cylinder}: written as its mesh only"))), "{warnings:?}");
-    assert!(warnings.iter().any(|w| w.starts_with(&format!("{cylinder}: written as a mesh without its name or colour"))), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.starts_with(&format!("{cylinder}: written as a mesh without its name or color"))), "{warnings:?}");
     // The box reads back through SolidCraft's readers. The mesh is not a solid: SolidCraft's own
     // Rhino reader leaves it out, and cadmpeg's brings it in as a mesh body spanning the cylinder.
     for reader in READERS {
@@ -1277,14 +1277,14 @@ fn cadmpeg_writes_step_and_iges_that_both_readers_read_back() {
                         .iter()
                         .find(|(_, _, bb)| *bb == [74_000, -6_000, 0, 86_000, 6_000, 15_000])
                         .unwrap_or_else(|| panic!("{label} {file} {reader}: no cylinder body: {bodies:?}"));
-                    let colour = cylinder.0.unwrap_or_else(|| panic!("{label} {file} {reader}: the cylinder is not coloured"));
+                    let colour = cylinder.0.unwrap_or_else(|| panic!("{label} {file} {reader}: the cylinder is not colored"));
                     for (got, want) in colour.iter().zip(blue) {
-                        assert!((f64::from(*got) - want).abs() < 1e-3, "{label} {file} {reader}: the cylinder's colour: {colour:?}");
+                        assert!((f64::from(*got) - want).abs() < 1e-3, "{label} {file} {reader}: the cylinder's color: {colour:?}");
                     }
                     assert_eq!(
                         bodies.iter().filter(|(c, _, _)| c.is_some()).count(),
                         1,
-                        "{label} {file} {reader}: only the cylinder is coloured: {bodies:?}"
+                        "{label} {file} {reader}: only the cylinder is colored: {bodies:?}"
                     );
                 } else if format == crate::Format::Step {
                     let needles = bodies.iter().filter(|(_, p, _)| p.iter().map(String::as_str).eq(["Galvanometer", "Frame", "Needle"])).count();

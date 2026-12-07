@@ -3025,7 +3025,7 @@ fn measure_items_reports_a_bolt_circle() {
     let (x, y) = at(0);
     let rim = json!({"type": "edge", "body": "Flange", "point": [x, y + 2.0, 6.0]});
     let e = s.execute("inspect.measure", &json!({"items": [hole(0), hole(1), rim]})).unwrap_err().to_string();
-    assert!(e.ends_with("`inspect.measure`: two of the round items share one centre"), "{e}");
+    assert!(e.ends_with("`inspect.measure`: two of the round items share one center"), "{e}");
     // Bodies and vertices are never round: three of them are refused as a third item always was.
     let corner = json!({"type": "vertex", "body": "Flange", "point": [40, 0, 0]});
     let e = s.execute("inspect.measure", &json!({"items": [hole(0), hole(1), corner]})).unwrap_err().to_string();
@@ -6364,7 +6364,7 @@ fn appearances_survive_later_features() {
     let st = t.model.state();
     let b = st.body(&body).unwrap();
     assert!(b.body.paint().is_none(), "the hole made a new kernel body");
-    assert_eq!(t.doc.body_color(b), before, "the imported body colour carries on");
+    assert_eq!(t.doc.body_color(b), before, "the imported body color carries on");
     assert!(red(&mut t, &body), "the imported red face carries on");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -6389,7 +6389,7 @@ fn imported_rgb_appearances_survive_edits_reopen_and_step_export() {
         assert_eq!(state.bodies.len(), 3);
         for (name, color) in [("Red", [1., 0., 0.]), ("Green", [0., 1., 0.]), ("Blue", [0., 0., 1.])] {
             let body = state.body(name).unwrap();
-            assert_eq!(session.doc.body_color(body), Some(color), "{name} retains its imported body colour");
+            assert_eq!(session.doc.body_color(body), Some(color), "{name} retains its imported body color");
         }
         let red = state.body("Red").unwrap();
         assert!(session.doc.face_colors(red).iter().any(|(_, look)| look.color == [255, 255, 0]), "Red retains its yellow top face");
@@ -7105,7 +7105,7 @@ fn revolve_two_sides_130_and_40_builds_like_40_and_130() {
         let pappus = 2.0 * PI * PI * centre[0] * radius * radius * 170.0 / 360.0;
         for (angle, angle2) in [("130 deg", "40 deg"), ("40 deg", "130 deg")] {
             let v = sector(centre, radius, angle, angle2);
-            assert!(rel(v, pappus) < 1e-9, "centre {centre:?} r {radius} {angle} / {angle2}: {v} against {pappus}");
+            assert!(rel(v, pappus) < 1e-9, "center {centre:?} r {radius} {angle} / {angle2}: {v} against {pappus}");
         }
     }
 }
@@ -8757,7 +8757,7 @@ fn a_slot_cut_across_a_painted_top_leaves_both_halves_painted() {
     assert_eq!(tops.len(), 2, "the slot parts the top in two");
     let painted: Vec<usize> = s.doc.face_colors(body).into_iter().map(|(i, _)| i).collect();
     for top in tops {
-        assert!(painted.contains(&top), "half {top} of the top lost its colour: painted {painted:?}");
+        assert!(painted.contains(&top), "half {top} of the top lost its color: painted {painted:?}");
     }
 }
 

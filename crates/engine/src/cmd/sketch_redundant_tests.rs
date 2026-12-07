@@ -311,7 +311,7 @@ fn a_radius_dimension_on_an_exact_half_circle_is_driving_not_redundant() {
     // The half circle did not move: its radius is still 10 mm and its centre still on the chord.
     let (centre, radius) = arc_centre_radius(&sketch(&s), "a1");
     assert!((radius - 10.0).abs() < 1e-9, "the radius moved: {radius}");
-    assert!(centre.y.abs() < 1e-9, "the centre left the chord: {centre:?}");
+    assert!(centre.y.abs() < 1e-9, "the center left the chord: {centre:?}");
 }
 
 /// #21119: the radius of an exact half circle and the arc's own geometry already put its centre
@@ -407,7 +407,7 @@ fn a_radius_dimension_on_a_near_half_circle_stays_driving() {
     assert!((r["measured"].as_f64().unwrap_or(0.0) - 10.000125).abs() < 1e-9, "{r}");
     let (centre, radius) = arc_centre_radius(&sketch(&s), "a1");
     assert!((radius - 10.000125).abs() < 1e-7, "the radius moved: {radius}");
-    assert!((centre.y.abs() - 0.05).abs() < 1e-6, "the centre moved off its chord: {centre:?}");
+    assert!((centre.y.abs() - 0.05).abs() < 1e-6, "the center moved off its chord: {centre:?}");
 }
 
 /// A value typed for the radius of an exact half circle is accepted: the centre moves off the
@@ -422,7 +422,7 @@ fn a_radius_value_on_an_exact_half_circle_moves_the_centre_off_the_chord() {
     assert_eq!(rep.dof, 0, "{rep:?}");
     let (centre, radius) = arc_centre_radius(&sketch(&s), "a1");
     assert!((radius - 12.0).abs() < 1e-7, "the radius did not take: {radius}");
-    assert!((centre.y.abs() - 44.0_f64.sqrt()).abs() < 1e-6, "the centre is not 6.63325 off the chord: {centre:?}");
+    assert!((centre.y.abs() - 44.0_f64.sqrt()).abs() < 1e-6, "the center is not 6.63325 off the chord: {centre:?}");
     let (start, end) = arc_ends(&sketch(&s), "a1");
     assert!((start.x - 20.0).abs() < 1e-7 && (start.y).abs() < 1e-7, "the start left the line: {start:?}");
     assert!(end.x.abs() < 1e-7 && end.y.abs() < 1e-7, "the end left the line: {end:?}");

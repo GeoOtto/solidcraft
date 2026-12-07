@@ -13,7 +13,7 @@ use solidcraft_geom::paper::{MAX_COORDINATE_MM, MAX_SIDE_MM};
 
 /// A centre mark that cannot be represented on the paper scene.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("centre mark: {0}")]
+#[error("center mark: {0}")]
 pub struct Invalid(pub &'static str);
 
 /// Two perpendicular, view-aligned strokes through `centre_mm`. The strokes each reach
@@ -22,7 +22,7 @@ pub struct Invalid(pub &'static str);
 /// style; no dashes or interruption gaps are baked into the geometry.
 pub fn strokes(centre_mm: Vec2, radius_mm: f64, overshoot_mm: f64) -> Result<[Seg2; 2], Invalid> {
     if !centre_mm.is_finite() {
-        return Err(Invalid("the centre must be finite"));
+        return Err(Invalid("the center must be finite"));
     }
     if !radius_mm.is_finite() || radius_mm <= 0.0 {
         return Err(Invalid("the paper radius must be finite and above zero"));
@@ -68,7 +68,7 @@ pub struct GapObstacles {
 /// Returned start distances let the caller advance the dash phase without restarting it.
 pub fn gaps(a: Vec2, b: Vec2, obstacles: &GapObstacles, margin: f64) -> Result<Vec<(Seg2, f64)>, Invalid> {
     if obstacles.lines.len().saturating_add(obstacles.boxes.len()) > paper_gaps::MAX_OBSTACLES {
-        return Err(Invalid("too many dimension obstacles for centre annotation gaps"));
+        return Err(Invalid("too many dimension obstacles for center annotation gaps"));
     }
     let lines = obstacles.lines.iter().map(|(p, q)| ([p.x, p.y], [q.x, q.y])).collect::<Vec<_>>();
     let boxes = obstacles.boxes.iter().map(|c| c.map(|p| [p.x, p.y])).collect::<Vec<_>>();
@@ -80,7 +80,7 @@ pub fn gaps(a: Vec2, b: Vec2, obstacles: &GapObstacles, margin: f64) -> Result<V
 }
 
 const INVALID_GAP: Invalid = Invalid("invalid or excessive dimension gap geometry");
-const GAP_WORK_LIMIT: Invalid = Invalid("centre annotation gap work exceeds the sheet limit");
+const GAP_WORK_LIMIT: Invalid = Invalid("center annotation gap work exceeds the sheet limit");
 const MAX_GAP_WORK: usize = 1_000_000;
 
 /// The sheet's dimension obstacles indexed once for all its centre strokes.
@@ -145,7 +145,7 @@ fn paper_bounds(points: impl IntoIterator<Item = Vec2>) -> Aabb3 {
 fn obstacle_index(obstacles: &GapObstacles, margin: f64) -> Result<(Bvh, Vec<Aabb3>), Invalid> {
     let count = obstacles.lines.len().saturating_add(obstacles.boxes.len());
     if count > paper_gaps::MAX_OBSTACLES {
-        return Err(Invalid("too many dimension obstacles for centre annotation gaps"));
+        return Err(Invalid("too many dimension obstacles for center annotation gaps"));
     }
     if !(0.0..=paper_gaps::MAX_MARGIN).contains(&margin) {
         return Err(INVALID_GAP);

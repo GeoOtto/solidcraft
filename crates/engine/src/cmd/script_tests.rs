@@ -1075,7 +1075,7 @@ fn renamed_occurrences_refuse_and_odd_identification_colours_are_listed() {
     run(&mut s, "component.cycle_color", json!({"component": "Cap"}));
     run(&mut s, "component.cycle_color", json!({"component": "Cap"}));
     let r = run(&mut s, "timeline.export_script", json!({}));
-    assert!(r["omitted"].to_string().contains("identification colour"), "{r}");
+    assert!(r["omitted"].to_string().contains("identification color"), "{r}");
 }
 
 #[test]

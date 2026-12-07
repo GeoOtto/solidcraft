@@ -1487,10 +1487,10 @@ fn an_empty_pen_or_finger_tap_places_a_circular_pattern_centre() {
             }
         };
         tap(&mut h, at);
-        let d = h.app.dialog.as_ref().expect("placing a centre leaves the pattern window open");
+        let d = h.app.dialog.as_ref().expect("placing a center leaves the pattern window open");
         assert!(
             matches!(d.inputs[1].items.as_slice(), [Sel::Vertex { point, .. }] if point.dist(solidcraft_engine::kernel::api::Vec3::new(10.0, 25.0, 0.0)) < 1e-4),
-            "an empty tap places the circular pattern centre"
+            "an empty tap places the circular pattern center"
         );
         assert!(!d.confirm);
         h.app.dialog.as_mut().unwrap().active = 0;

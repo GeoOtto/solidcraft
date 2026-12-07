@@ -2340,13 +2340,13 @@ fn flat_perforations_match_export_centres_and_cutout_style() {
     }
     let cached = app.flat_view.perforations.as_ptr();
     assert_eq!(flat_circles(&mut app, &dialog, rect).len(), 155);
-    assert_eq!(app.flat_view.perforations.as_ptr(), cached, "navigation reuses the centres");
+    assert_eq!(app.flat_view.perforations.as_ptr(), cached, "navigation reuses the centers");
     app.run("sheet.perforate", json!({"diameter": 2, "pitch": 10})).unwrap();
     let state = crate::open_meshing::session_world(&app.session);
     let sheet = state.surface_sheets.last().unwrap().shown();
     let expected: usize = sheet.perforations.iter().map(|p| sheet.perforation_holes(p).len()).sum();
     assert!(expected > 155);
-    assert_eq!(flat_circles(&mut app, &dialog, rect).len(), expected, "model changes refresh the centres");
+    assert_eq!(flat_circles(&mut app, &dialog, rect).len(), expected, "model changes refresh the centers");
 }
 
 #[test]
@@ -2464,7 +2464,7 @@ fn hem_handle_runs_along_the_hem_to_its_tip() {
         let layer: Vec<f64> = m.positions.iter().filter(|v| layer_z(v.z) && v.y > 0.5).map(|v| v.z).collect();
         let centre_z = (layer.iter().copied().fold(f64::INFINITY, f64::min) + layer.iter().copied().fold(f64::NEG_INFINITY, f64::max)) / 2.0;
         assert!(dir.dist(Vec3::Y) < 1e-6, "flip={flipped}: the handle points along the hem to its tip, got {dir:?}");
-        assert!((at.z - centre_z).abs() < 0.05, "flip={flipped}: the handle starts on the hem's centre line: {at:?} vs z={centre_z}");
+        assert!((at.z - centre_z).abs() < 0.05, "flip={flipped}: the handle starts on the hem's center line: {at:?} vs z={centre_z}");
         assert!((at.y + 5.0 - tip_y).abs() < 0.05, "flip={flipped}: start plus Length reaches the tip: {at:?} vs y={tip_y}");
     }
 }

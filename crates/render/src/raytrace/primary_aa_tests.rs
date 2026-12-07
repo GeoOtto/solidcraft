@@ -139,7 +139,7 @@ fn progressive_real_png_has_stable_prefixes_quanta_and_fresh_primary_samples() {
         let absent = task.pending.is_none();
         let result = task.step_with_previews(1).unwrap();
         if absent && let Some(pending) = task.pending.as_ref() {
-            assert!(!pending.repeatable_primary, "jittered primary samples cannot use fixed-centre reuse");
+            assert!(!pending.repeatable_primary, "jittered primary samples cannot use fixed-center reuse");
             rays.push([pending.ray.origin().x.to_bits(), pending.ray.origin().y.to_bits()]);
         }
         if matches!(result, ImagePoll::Complete(_)) {
@@ -1078,7 +1078,7 @@ fn cpu_transparent_png_uses_analytic_straight_rgb_and_fixed_or_film_coverage() {
     assert_eq!(
         alpha_pixel(&complete_presentation(clear, 1).1),
         [0; 4],
-        "allowed colour finishing cannot leave lifted-black RGB in a zero-alpha pixel"
+        "allowed color finishing cannot leave lifted-black RGB in a zero-alpha pixel"
     );
 }
 
@@ -2770,7 +2770,7 @@ fn cpu_map_spatial_pixels_use_actual_world_coordinates_for_every_jittered_prefix
     let prefixes: Vec<_> = (1..=8).map(expected).collect();
     assert!(prefixes.windows(2).any(|pair| pair[0] != pair[1]), "actual jittered world coordinates must change the prefix mean");
     let fixed_centre = [encode8(0.5 / 1.5), 0, 0, 255];
-    assert!(prefixes.iter().any(|pixel| *pixel != fixed_centre), "a constant-centre lookup must not satisfy the coordinate oracle");
+    assert!(prefixes.iter().any(|pixel| *pixel != fixed_centre), "a constant-center lookup must not satisfy the coordinate oracle");
     let result = complete_presentation(make(8), 1);
     assert_eq!(result, complete_presentation(make(8), 16384));
     for (samples, png) in result.0.iter().chain(std::iter::once(&(8, result.1.clone()))) {

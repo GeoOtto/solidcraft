@@ -384,7 +384,7 @@ fn a_part_the_check_fails_after_the_import_shows_raises_the_chip_and_the_status_
     let (text, _, error) = app.status.clone().expect("the status line says so");
     assert_eq!((text, error), (crate::i18n::tr_diagnostic(&summary), false));
     let details = crate::timeline::feature_message(&app, id).unwrap();
-    assert!(details.contains("solid 'Bloco': needs repair before it can be modelled: SMLib's check fails it: "), "{details}");
+    assert!(details.contains("solid 'Bloco': needs repair before it can be modeled: SMLib's check fails it: "), "{details}");
     app.status = None;
     crate::timeline::tick_import_checks(&mut app, &ctx);
     assert!(app.status.is_none(), "once");

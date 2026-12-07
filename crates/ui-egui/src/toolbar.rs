@@ -3938,7 +3938,7 @@ mod header_report_tests {
         let mut h = crate::scenario::Harness::new();
         let result = json!({
             "path": "part.3dm",
-            "warnings": ["Pin: written as its mesh, without its name or colour", "Loose: written as its mesh"],
+            "warnings": ["Pin: written as its mesh, without its name or color", "Loose: written as its mesh"],
             "skipped": ["Hidden"]
         });
         exported(&mut h.app, "part.3dm", &result);
@@ -3950,7 +3950,7 @@ mod header_report_tests {
             "ui.exported_with_warnings",
             path = "part.3dm",
             count = "2",
-            warning = "Pin: written as its mesh, without its name or colour"
+            warning = "Pin: written as its mesh, without its name or color"
         );
         assert_eq!(line, expected + skipped.as_str());
         assert!(!error, "a warning, not a failure");
@@ -4581,7 +4581,7 @@ mod header_report_tests {
         assert!(crate::update::offered(&h.app).is_some());
         assert!(crate::scenario::rect_of("titlebar:update").is_none(), "Update is behind More");
         assert!(!h.app.updater.open);
-        assert!(h.widget("More").is_some(), "More has its catalogue accessible name");
+        assert!(h.widget("More").is_some(), "More has its catalog accessible name");
         assert_eq!(crate::scenario::rect_of("appbar:overflow").unwrap().size(), vec2(app_bar::ITEM_HEIGHT, app_bar::ITEM_HEIGHT));
         assert_eq!(crate::scenario::rect_of("appbar:overflow"), crate::scenario::rect_of("titlebar:overflow"));
         h.step(&json!({"click":{"handle":"appbar:overflow"}})).unwrap();
@@ -6737,7 +6737,7 @@ mod app_bar_tests {
             h.frames(6);
             let card = rect_of("appbar:tray").unwrap();
             assert!((card.width() - 1040.0_f32.min(width - 24.0)).abs() <= 2.0, "{card:?}");
-            assert!((card.center().x - width / 2.0).abs() <= 1.0, "the card is centred: {card:?}");
+            assert!((card.center().x - width / 2.0).abs() <= 1.0, "the card is centered: {card:?}");
             assert!((card.top() - app_bar::height(true) - 12.0).abs() <= 1.0);
             let mut tiles = Vec::new();
             for (column, ids) in [

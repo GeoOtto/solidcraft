@@ -309,7 +309,7 @@ fn a_patch_across_an_extruded_circles_seam_is_its_exact_cylinder() {
     assert!((radius - r).abs() <= 1e-10, "radius {radius}");
     let z = cross(frame.x_axis, frame.y_axis);
     assert!(z[0].abs() <= 1e-15 && z[1].abs() <= 1e-15 && frame.x_axis[2].abs() <= 1e-15, "axis {z:?}, x {:?}", frame.x_axis);
-    assert!(frame.origin[2].abs() <= 1e-12 && (frame.origin[0] - c[0]).abs() <= 1e-9 && frame.origin[1].abs() <= 1e-9, "centre {:?}", frame.origin);
+    assert!(frame.origin[2].abs() <= 1e-12 && (frame.origin[0] - c[0]).abs() <= 1e-9 && frame.origin[1].abs() <= 1e-9, "center {:?}", frame.origin);
     // u from the patch's first edge, 2 * half round; v its height.
     let [[a0, a1], [v0, v1]] = f.domain;
     assert!(a0 == 0.0 && (a1 - 2.0 * half).abs() <= 1e-12, "{:?}", f.domain);
@@ -374,7 +374,7 @@ fn an_extruded_arc_is_its_cylinder_however_its_weights_are_scaled() {
     let made = analytic::analytic(&record).unwrap();
     let Surface::Cylinder { frame, radius } = &made.faces[0].surface else { panic!("{:?}", made.faces[0].surface) };
     assert!((radius - r).abs() <= 1e-12, "radius {radius}");
-    assert!(frame.origin[0].abs() <= 1e-12 && frame.origin[2].abs() <= 1e-12, "centre {:?}", frame.origin);
+    assert!(frame.origin[0].abs() <= 1e-12 && frame.origin[2].abs() <= 1e-12, "center {:?}", frame.origin);
 }
 
 /// Equal plane coefficients mean equal parameters. Projecting the domain corners back onto

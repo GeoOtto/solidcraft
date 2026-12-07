@@ -614,7 +614,7 @@ mod tests {
         assert!(!h.app.file_load.busy() && h.app.session.doc.links.is_empty());
         // Flexible is greyed until the components are kept.
         click(&mut h, "dialog:insert_design:flexible");
-        assert!(!panel(&h).unwrap().flexible, "greyed while the design comes in as one component");
+        assert!(!panel(&h).unwrap().flexible, "grayed while the design comes in as one component");
         // Cancel inserts nothing.
         h.step(&json!({"key": "Escape"})).unwrap();
         h.settle();
@@ -1471,7 +1471,7 @@ mod tests {
         let mut app = SolveApp::new(Session::default(), Default::default());
         app.preferences.linked_file_folders = vec![format!("{folder}-old"), "parts".into()];
         open(&mut app, &case, false);
-        assert!(!app.link_folders_prompt.is_empty(), "a relative or neighbouring folder allows nothing");
+        assert!(!app.link_folders_prompt.is_empty(), "a relative or neighboring folder allows nothing");
         let _ = std::fs::remove_dir_all(root);
     }
 

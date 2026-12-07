@@ -820,7 +820,7 @@ done
         let new_notification = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"config_option_update","configOptions":[]}}}"#;
         backend.handle(acp::parse(new_notification).unwrap(), &mut events);
         assert!(matches!(events.as_slice(), [Event::ConfigOptions(options)] if options.is_empty()));
-        assert_eq!(backend.config_pending.as_ref().map(|p| p.0), Some(new_request), "a notification is not an acknowledgement");
+        assert_eq!(backend.config_pending.as_ref().map(|p| p.0), Some(new_request), "a notification is not an acknowledgment");
         events.clear();
         backend.handle(Incoming::Reply { id: new_request, result: Ok(snapshot("s2", "smart")) }, &mut events);
         assert!(backend.config_pending.is_none());

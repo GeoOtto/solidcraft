@@ -57,7 +57,7 @@ pub(crate) fn space(s: &Session, pick: Vec3, diameter: f64, length: f64, flip: b
     // A straight edge has an axis too, along itself, but no centre for a socket to turn about.
     let radial = (pick - origin) - axis * affine::distance_along(origin.into(), axis.into(), pick.into());
     if radial.len() < 1e-6 {
-        return Err(bad(cmd, "`edge` must be a point on a circular edge: a straight edge gives no centre"));
+        return Err(bad(cmd, "`edge` must be a point on a circular edge: a straight edge gives no center"));
     }
     // The side the edge has material on: points just off the edge, outside and inside the
     // circle (a hole's rim has it outside, a bolt head's top edge inside), a little along each

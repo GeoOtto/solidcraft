@@ -2535,7 +2535,7 @@ fn appearance_inspector_shared_picker_has_no_outer_hex_editor_and_keeps_mixed_va
     h.frames(3);
     let outer = format!("dialog:color_hex:{}", h.app.tr_by_id("render.inspector_colour"));
     assert!(crate::scenario::handle_at(&outer).is_none(), "Hex editing belongs only inside the shared picker");
-    assert!(crate::scenario::rect_of("dialog:note:color:mixed").is_some(), "mixed colour remains visibly labelled beside the swatch");
+    assert!(crate::scenario::rect_of("dialog:note:color:mixed").is_some(), "mixed color remains visibly labeled beside the swatch");
     let before = h.app.session.doc.to_json();
     let undo = h.app.session.undo.len();
     appearance_picker_open(&mut h);
@@ -2551,7 +2551,7 @@ fn appearance_inspector_shared_picker_has_no_outer_hex_editor_and_keeps_mixed_va
         let look = &h.app.session.doc.appearances.bodies[body];
         assert_eq!((look.color, look.opacity, look.pbr), ([18, 52, 86], 0.123456, None));
     }
-    assert_eq!(h.app.session.undo.len(), undo + 1, "accepting the first colour still sets mixed targets once");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "accepting the first color still sets mixed targets once");
 }
 
 #[test]

@@ -631,7 +631,7 @@ mod tests {
         let primary = Held::for_preview(command, Platform::Mac);
         let combined = Held::for_preview(command_control, Platform::Mac);
         assert!(PreviewModifier::Primary.matches(primary, Platform::Mac));
-        assert!(combined.other, "physical Control survives Command normalisation");
+        assert!(combined.other, "physical Control survives Command normalization");
         assert!(!PreviewModifier::Primary.matches(combined, Platform::Mac));
         assert!(!PreviewModifier::Control.matches(combined, Platform::Mac));
         assert!(PreviewModifier::default().matches(combined, Platform::Mac), "legacy matching permits extra modifiers");
@@ -672,7 +672,7 @@ mod tests {
         let ctrl = ModifierCombo::CTRL;
         let cmd_mods = Modifiers { command: true, ..Default::default() };
         assert!(ctrl.held(cmd_mods), "Cmd on macOS should match a ctrl binding");
-        assert!(ctrl.matches(Held::from_modifiers(cmd_mods), Match::Exact), "exact match also normalises command");
+        assert!(ctrl.matches(Held::from_modifiers(cmd_mods), Match::Exact), "exact match also normalizes command");
     }
 
     #[test]

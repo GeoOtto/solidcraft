@@ -651,7 +651,7 @@ fn viewport_status_every_part_is_centred_within_its_pill_in_every_theme() {
                 for (name, setting, has_key, editable) in [
                     ("Zebra", "12 stripes", false, false),
                     ("A longer surface analysis name", "R 1234.5 mm", true, false),
-                    ("Mass centre", "", false, false),
+                    ("Mass center", "", false, false),
                     ("Draft", "Z · 1°", true, true),
                 ] {
                     let ctx = crate::fonts::test_context();
@@ -687,7 +687,7 @@ fn viewport_status_every_part_is_centred_within_its_pill_in_every_theme() {
                     assert_eq!(text_centres.len(), if setting.is_empty() { 1 } else { 2 });
                     assert!(
                         text_centres.iter().all(|y| (*y - centre).abs() <= 0.5),
-                        "painted text must share the pill centre: {text_centres:?}, {pill:?}"
+                        "painted text must share the pill center: {text_centres:?}, {pill:?}"
                     );
                 }
             }
@@ -1125,7 +1125,7 @@ fn a_hovered_compass_end_turns_white_and_its_letter_takes_the_axis_colour() {
                 // White would vanish on the light compass: an axis-coloured outline keeps it visible.
                 assert!(
                     circles.iter().any(|circle| circle.center == painted && circle.stroke.color == t.axis_x && circle.stroke.width >= 2.0),
-                    "{name}: the hovered end is outlined in its axis colour on the light theme"
+                    "{name}: the hovered end is outlined in its axis color on the light theme"
                 );
             }
             let letters: Vec<_> = output.shapes.iter().filter_map(|s| if let Shape::Text(text) = &s.shape { Some(text) } else { None }).collect();
@@ -1136,7 +1136,7 @@ fn a_hovered_compass_end_turns_white_and_its_letter_takes_the_axis_colour() {
                             .iter()
                             .all(|text| text.override_text_color == Some(t.axis_x)
                                 || text.galley.job.sections.iter().all(|s| s.format.color == t.axis_x)),
-                    "the letter takes the axis colour"
+                    "the letter takes the axis color"
                 );
             } else {
                 assert!(letters.is_empty());

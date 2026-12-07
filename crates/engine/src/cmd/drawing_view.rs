@@ -210,7 +210,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Drawing View Snap
         .output(output_schema_for::<ViewMoveResult>)
         .params(concat!(
             "view: a saved view's id; ",
-            "to_mm: [x, y] for its centre; ",
+            "to_mm: [x, y] for its center; ",
             "break_alignment?: place a view lined up with its parent apart (default false: it takes only its free axis) → {view, place, centre_mm, followers: the views lined up with it that went with it, outside: [{view, boundary_mm, unmeasured?}], those now outside the sheet's drawing space}. One undo step, no model evaluated; ",
             "a move to where it is makes no step.",
         )),
@@ -262,7 +262,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Drawing View Snap
         .output(output_schema_for::<CreateResult>)
         .params(concat!(
             "parent: a saved view's id; ",
-            "side: left, right, above or below, where it sits (the drawing's projection says which side of the model it shows), or above_right, above_left, below_right or below_left for a pictorial view on that diagonal, which shows what its two neighbours show and is never lined up; ",
+            "side: left, right, above or below, where it sits (the drawing's projection says which side of the model it shows), or above_right, above_left, below_right or below_left for a pictorial view on that diagonal, which shows what its two neighbors show and is never lined up; ",
             "place?: {at: [x, y]} or {aligned: n} (a side's default: lined up with its parent, its boundary 20 mm past the parent's; a diagonal's: at the point that puts its boundary 20 mm past the parent's on both axes; a diagonal takes {at} only); ",
             "axonometry?: a pictorial view's (ISO 5456-3): \"isometric\" (default), \"dimetric\" (its depth at half: for a parent of main importance) or {scales: [x, y, depth]}, its parent's paper x, paper y and depth in that proportion (a trimetric view; each squared at most the other two squared together), refused with a side → {view, sheet: its parent's, scale: its parent's, boundary_mm, outside?}. Its scale and display settings follow its parent; ",
             "drawing.view.edit sets its own. No view is made from a pictorial or flat pattern view yet. One undo step; ",
@@ -278,7 +278,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Drawing View Snap
         .output(output_schema_for::<ProjectionForResult>)
         .params(concat!(
             "parent: a saved view's id; ",
-            "offset_mm: [dx, dy], paper mm from the parent's centre, each at most 10000 either way; ",
+            "offset_mm: [dx, dy], paper mm from the parent's center, each at most 10000 either way; ",
             "axonometry?: a diagonal's pictorial view's, as drawing.view.projected takes it (isometric by default; a side's view has none) → {kind: orthographic|pictorial|none, side? (as drawing.view.projected takes it), lined_up, direction? (as drawing.view.inspect gives it), scale? (the parent's), projection: first|third, why? (for none: on the parent's centre, or why no view is made from that parent)}: which view drawing.view.projected would make there, the nearest of eight directions (sides within 22.5° of an axis, diagonals between), under the drawing's projection. Read-only; ",
             "no model is evaluated.",
         )),
@@ -634,7 +634,7 @@ pub(super) fn drawn_warning<'a>(s: &Session, record: &Drawing, view: u64, refere
 pub(super) fn centre_warning<'a>(s: &Session, record: &Drawing, view: u64, references: impl IntoIterator<Item = Reference<'a>>) -> Vec<String> {
     let mut warnings = drawn_warning(s, record, view, references);
     if let Some(apart) = crate::drawing_view::unsupported_centre_view(record, view) {
-        warnings.push(format!("centre annotations are not drawn on {apart}; a held sheet may show its last accepted frame"));
+        warnings.push(format!("center annotations are not drawn on {apart}; a held sheet may show its last accepted frame"));
     }
     warnings
 }
@@ -1324,12 +1324,12 @@ fn check_apart(d: &Drawing, views: impl Iterator<Item = u64>, cmd: &str) -> Resu
         if let Some(apart) = crate::drawing_view::unsupported_centre_view(d, view)
             && (d.centre_marks.iter().any(|mark| mark.view == view) || d.centre_lines.iter().any(|line| line.view == view))
         {
-            return Err(bad(cmd, format!("not supported yet: {apart} with centre annotations")));
+            return Err(bad(cmd, format!("not supported yet: {apart} with center annotations")));
         }
         if let Some(apart) = crate::drawing_view::unsupported_centre_view(d, view)
             && d.view(view).is_some_and(|record| record.centre_marks.is_some())
         {
-            return Err(bad(cmd, format!("not supported yet: {apart} with automatic centre marks enabled")));
+            return Err(bad(cmd, format!("not supported yet: {apart} with automatic center marks enabled")));
         }
     }
     Ok(())
@@ -1912,7 +1912,7 @@ fn projection_for(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let reply = match (Beside::of_offset(Vec2::new(dx, dy)), d.can_project_from(parent)) {
         (_, Err(e)) => none(e.to_string()),
-        (None, Ok(())) => none("on the parent's centre".into()),
+        (None, Ok(())) => none("on the parent's center".into()),
         (Some(beside), Ok(())) => {
             let resolved = d.resolve_view(parent).map_err(|e| bad(PROJECTION_FOR, e.to_string()))?;
             let axonometry = request.axonometry.unwrap_or_default().0;

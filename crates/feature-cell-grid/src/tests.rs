@@ -864,7 +864,7 @@ fn a_circular_field_off_a_lattice_row_by_float_noise_keeps_that_row() {
         let reference = run(&[circle(0.0, row_y, 26.4)], &spec(CellShape::Hexagon));
         for d in [1e-15, -1e-15, 3.552713678800501e-15, -3.552713678800501e-15, 1e-13, -1e-13, 1e-12, -1e-12] {
             let p = run(&[circle(0.0, row_y + d, 26.4)], &spec(CellShape::Hexagon));
-            assert_eq!(counts(&p), counts(&reference), "row {row_y}, centre off by {d:e}");
+            assert_eq!(counts(&p), counts(&reference), "row {row_y}, center off by {d:e}");
             assert!((p.open_area - reference.open_area).abs() < 1e-6);
         }
     }
@@ -2761,7 +2761,7 @@ fn the_neighbour_budget_leaves_out_the_cell_itself() {
     assert_eq!((plan.whole, plan.partial), (10, 0));
     // 1000.8 tall (l = 1001.3: columns -1001..=1001, 2002 neighbours) on rows 2000 apart: refused.
     match plan_sketch(&[rect(0.0, 0.0, 10.0, 1000.0)], &strip(1000.8, 2000.0), &spec) {
-        Err(CellGridError::Layout(m)) => assert!(m.contains("neighbouring cells"), "{m}"),
+        Err(CellGridError::Layout(m)) => assert!(m.contains("neighboring cells"), "{m}"),
         other => panic!("{other:?}"),
     }
 }

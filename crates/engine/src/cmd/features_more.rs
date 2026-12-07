@@ -988,7 +988,7 @@ fn overall_height(s: &Session, p: &Value, cmd: &str, profile_mode: bool, height:
         Some(o) => return Err(bad(cmd, format!("unknown height measure `{o}` (center_line or overall)"))),
     }
     if profile_mode {
-        return Err(bad(cmd, "`height_measure: overall` does not apply with `sketch`: give the sketch's coil its centre-line height"));
+        return Err(bad(cmd, "`height_measure: overall` does not apply with `sketch`: give the sketch's coil its center-line height"));
     }
     let Some(h) = height else { return Err(bad(cmd, "`height_measure: overall` needs `height`")) };
     let unit = typed_length_unit(s);

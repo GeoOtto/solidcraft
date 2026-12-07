@@ -261,7 +261,7 @@ fn rows(all: &[(Station, bool)], f: &LoopFrame) -> SplineResult<Vec<Row>> {
         let mut gradient = None;
         let mut curvature = None;
         if let Some(a) = st.across {
-            let normal = a.normal.normalized().ok_or_else(|| SplineError::Invalid("a neighbour's normal has no direction".into()))?;
+            let normal = a.normal.normalized().ok_or_else(|| SplineError::Invalid("a neighbor's normal has no direction".into()))?;
             let side = if normal.dot(f.n) >= 0.0 { 1.0 } else { -1.0 };
             let nn = normal * side;
             let c = nn.dot(f.n);

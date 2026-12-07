@@ -528,7 +528,7 @@ fn a_note_saved_before_alignments_has_its_own_choice_in_the_notes_panel() {
     let centre = entry(&mut h, "centre", "ui.drawing_note.align_centre").expect("Center is an entry");
     click(&mut h, centre);
     ok(&mut h);
-    assert_eq!(align(&h), Some(solidcraft_engine::geom::cell::HAlign::Centre), "Centre is per-line centring");
+    assert_eq!(align(&h), Some(solidcraft_engine::geom::cell::HAlign::Centre), "Center is per-line centering");
 }
 
 /// A right-click on the sheet opens the menu a sketch's right-click opens: it selects what is under

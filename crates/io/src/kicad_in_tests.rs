@@ -853,7 +853,7 @@ fn hidden_text_is_skipped_and_text_boxes_are_warned_about() {
         (effects (font (size 1 1) (thickness 0.15)))))"#;
     let imported = read_kicad(boxes.as_bytes(), "boxes.kicad_pcb", &options, &mut load).unwrap();
     assert!(
-        imported.feature.warnings.iter().any(|w| w == "not modelled yet, so their text is not drawn: 1 text box"),
+        imported.feature.warnings.iter().any(|w| w == "not modeled yet, so their text is not drawn: 1 text box"),
         "{:?}",
         imported.feature.warnings
     );
@@ -869,12 +869,12 @@ fn hidden_text_is_skipped_and_text_boxes_are_warned_about() {
       (dimension (type aligned) (layer "F.SilkS"))
       (dimension (type leader) (layer "F.SilkS")))"#;
     let board = parse_kicad_board(many.as_bytes(), "many.kicad_pcb").unwrap();
-    assert_eq!(board.warnings, ["not modelled yet, so their text is not drawn: 2 text boxes, 3 dimensions"]);
+    assert_eq!(board.warnings, ["not modeled yet, so their text is not drawn: 2 text boxes, 3 dimensions"]);
     let table = r#"(kicad_pcb (general (thickness 1.6))
       (gr_rect (start 0 0) (end 20 10) (layer "Edge.Cuts"))
       (table (column_count 2) (layer "F.SilkS")))"#;
     let board = parse_kicad_board(table.as_bytes(), "table.kicad_pcb").unwrap();
-    assert_eq!(board.warnings, ["not modelled yet, so their text is not drawn: 1 table"]);
+    assert_eq!(board.warnings, ["not modeled yet, so their text is not drawn: 1 table"]);
 }
 
 #[test]
@@ -1725,7 +1725,7 @@ fn model_face_colours_become_one_mesh_each() {
     let meshes = model_body_meshes("part", &painted, Some([1.0, 0.0, 0.0])).expect("model meshes");
     assert_eq!(meshes.len(), 2, "{:?}", meshes.iter().map(|m| m.color).collect::<Vec<_>>());
     let blue = meshes.iter().find(|m| m.color == Some([0.0, 0.0, 1.0])).expect("the styled face");
-    let red = meshes.iter().find(|m| m.color == Some([1.0, 0.0, 0.0])).expect("the body colour");
+    let red = meshes.iter().find(|m| m.color == Some([1.0, 0.0, 0.0])).expect("the body color");
     assert!(!blue.triangles.is_empty() && !red.triangles.is_empty());
     let total: usize = meshes.iter().map(|m| m.triangles.len() / 3).sum();
     assert_eq!(total, painted.mesh(&solidcraft_kernel::MeshTolerance::chord(0.1)).expect("tessellation").triangles.len());
@@ -2031,7 +2031,7 @@ fn inner_copper_sits_inside_the_board_at_its_own_depth() {
     // Evenly spaced through the board, In1 nearest the front: 1.6 * 2/3 and 1.6 * 1/3.
     for (range, centre) in [(in1, 1.6 * 2.0 / 3.0), (in2, 1.6 / 3.0)] {
         assert!(range.0 > 0.0 && range.1 < 1.6, "inside the board: {range:?}");
-        assert!(((range.0 + range.1) / 2.0 - centre).abs() < 1e-4, "{range:?} should be centred at {centre}");
+        assert!(((range.0 + range.1) / 2.0 - centre).abs() < 1e-4, "{range:?} should be centered at {centre}");
         assert!((range.1 - range.0 - COPPER_THICKNESS).abs() < 1e-4, "the foil keeps its thickness: {range:?}");
     }
     assert!(in1.0 > in2.1, "In1 is above In2: {in1:?} {in2:?}");

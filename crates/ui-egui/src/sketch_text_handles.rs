@@ -391,7 +391,7 @@ mod tests {
         assert!((angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert_eq!(height, 10.0);
         let turned = Frame { at, angle, ..frame_at(at, angle) };
-        assert!(turned.to_sketch(turned.center()).dist(center) < 1e-9, "the centre stays put");
+        assert!(turned.to_sketch(turned.center()).dist(center) < 1e-9, "the center stays put");
         // 40° snaps to 45° with Shift.
         let to = center + rotate(Vec2::new(0.0, 10.0), 40_f64.to_radians());
         let (_, _, snapped) = follow(&d, to, true).unwrap();
@@ -523,6 +523,6 @@ mod tests {
         assert!((angle - 45_f64.to_radians()).abs() < 1e-9, "angle {}", angle.to_degrees());
         assert_eq!(height, 10.0);
         let after = frame(&h.app, &link).unwrap();
-        assert!(after.to_sketch(after.center()).dist(center) < 0.05, "it turns about its centre");
+        assert!(after.to_sketch(after.center()).dist(center) < 0.05, "it turns about its center");
     }
 }

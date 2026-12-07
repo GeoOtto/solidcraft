@@ -615,7 +615,7 @@ fn a_lined_up_view_moves_only_when_its_line_up_is_broken() {
     assert_eq!(saved(&s, front).sheet, s.drawing("test").unwrap().sheets[0].id, "its parent stays");
     run(&mut s, "edit.undo", json!({}));
     to_sheet(&mut s, MOVE, to(right, json!({"break_alignment": true})));
-    assert_eq!((saved(&s, right).place, saved(&s, top).place), (ViewPlace::At([210.0, 148.5]), ViewPlace::Aligned(248.5)), "the A3 sheet's centre");
+    assert_eq!((saved(&s, right).place, saved(&s, top).place), (ViewPlace::At([210.0, 148.5]), ViewPlace::Aligned(248.5)), "the A3 sheet's center");
     run(&mut s, "edit.undo", json!({}));
     let before = s.drawing("test").unwrap().clone();
     assert!(refused(&mut s, to(99, json!({}))).contains("no view"));
@@ -677,7 +677,7 @@ fn a_copy_takes_its_linked_views_only_when_asked() {
     assert_eq!(s.drawing("test").unwrap().views.len(), 3, "the undo takes both copies away");
     let alone = to_sheet(&mut s, COPY, json!({"view": ids::encode(front), "sheet": ids::encode(second), "with_linked": false}));
     assert_eq!(listed(&alone).len(), 1);
-    assert_eq!(saved(&s, listed(&alone)[0]).place, ViewPlace::At([210.0, 148.5]), "the sheet's centre");
+    assert_eq!(saved(&s, listed(&alone)[0]).place, ViewPlace::At([210.0, 148.5]), "the sheet's center");
     // Beside the original, on its own sheet.
     let first = saved(&s, front).sheet;
     let beside = to_sheet(&mut s, COPY, json!({"view": ids::encode(top), "sheet": ids::encode(first), "position_mm": [60.0, 60.0]}));
@@ -2993,7 +2993,7 @@ fn a_centre_line_on_a_follower_blocks_an_exploded_parent() {
         .clone();
     let (record, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
     let error = edit_refused(&mut s, parent, json!({"exploded": apart}));
-    assert!(error.contains("exploded view with centre annotations"), "{error}");
+    assert!(error.contains("exploded view with center annotations"), "{error}");
     assert_eq!((s.drawing("test").unwrap().clone(), s.undo.len()), (record, steps));
     edit_view(&mut s, above, json!({"exploded": "assembled"}));
     edit_view(&mut s, parent, json!({"exploded": apart}));
@@ -3013,7 +3013,7 @@ fn an_automatic_centre_mark_rule_on_a_follower_blocks_an_exploded_parent() {
     set(&mut s, above, true).unwrap();
     let (record, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
     let error = edit_refused(&mut s, parent, json!({"exploded": apart}));
-    assert!(error.contains("automatic centre marks enabled"), "{error}");
+    assert!(error.contains("automatic center marks enabled"), "{error}");
     assert_eq!((s.drawing("test").unwrap().clone(), s.undo.len()), (record, steps));
     edit_view(&mut s, above, json!({"exploded": "assembled"}));
     edit_view(&mut s, parent, json!({"exploded": apart}));
@@ -3021,10 +3021,10 @@ fn an_automatic_centre_mark_rule_on_a_follower_blocks_an_exploded_parent() {
 
     // Following the exploded parent again would draw the rule's view exploded: refused.
     let error = edit_refused(&mut s, above, json!({"exploded": null}));
-    assert!(error.contains("automatic centre marks enabled"), "{error}");
+    assert!(error.contains("automatic center marks enabled"), "{error}");
     // The parent now draws exploded: a rule can't be enabled on it, but a follower's can be disabled.
     let error = set(&mut s, parent, true).unwrap_err().to_string();
-    assert!(error.contains("automatic centre marks on an exploded view"), "{error}");
+    assert!(error.contains("automatic center marks on an exploded view"), "{error}");
     assert_eq!(set(&mut s, above, false).unwrap()["enabled"], false);
     edit_view(&mut s, above, json!({"exploded": null}));
     assert!((width(&mut s, above) - 70.0).abs() < 1e-6);
@@ -3938,7 +3938,7 @@ fn posed_views_refuse_and_report_centre_annotations() {
     let pose = json!({"pose": [{"joint": "Hinge", "values": [90]}]});
     let before = s.drawing("test").unwrap().clone();
     let error = edit_refused(&mut s, view, pose.clone());
-    assert!(error.contains("position of its own") && error.contains("centre annotations"), "{error}");
+    assert!(error.contains("position of its own") && error.contains("center annotations"), "{error}");
     assert_eq!(s.drawing("test").unwrap().clone(), before);
     edit_view(&mut s, other, pose);
     for (cmd, params) in [
@@ -4602,7 +4602,7 @@ fn the_view_beside_a_point_follows_the_drawings_projection() {
         (&json!("pictorial"), &json!("above_right"), &json!(false), &json!("iso_front_right"), &json!("1:2"))
     );
     let centre = ask(&mut s, [0.0, 0.0]);
-    assert_eq!((&centre["kind"], centre.get("side"), &centre["why"]), (&json!("none"), None, &json!("on the parent's centre")));
+    assert_eq!((&centre["kind"], centre.get("side"), &centre["why"]), (&json!("none"), None, &json!("on the parent's center")));
     assert!(ask(&mut s, [10000.0, -10000.0])["kind"] == "pictorial");
     assert_eq!((s.undo.len(), s.evaluations, s.drawing("test").unwrap().clone()), (steps, evaluations, record), "reads no model, saves nothing");
 

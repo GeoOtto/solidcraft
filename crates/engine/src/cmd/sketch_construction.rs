@@ -263,7 +263,7 @@ pub fn construction_line_solutions(sk: &Sketch, p: &Value, mode: &str) -> Result
         "tangent_at" => {
             let i = reference(sk, p, "curve")?;
             if let Ok((c, r)) = round(sk, i) {
-                let radial = (at - c).normalized().ok_or_else(|| bad(CMD, "the point must differ from the centre"))?;
+                let radial = (at - c).normalized().ok_or_else(|| bad(CMD, "the point must differ from the center"))?;
                 let q = c + radial * r;
                 if on_sweep(sk, i, q) {
                     push(q, radial.perp());

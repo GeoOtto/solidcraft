@@ -71,12 +71,12 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     let op = generated(&mut h);
     let t = Tokens::get();
     let colours = painted(&h);
-    assert!(colours.contains(&t.accent), "cuts in the accent colour");
-    assert!(colours.contains(&t.warning), "rapids in the warning colour");
+    assert!(colours.contains(&t.accent), "cuts in the accent color");
+    assert!(colours.contains(&t.warning), "rapids in the warning color");
     set_picked(&h.ctx, Some(op.clone()));
     assert_eq!(picked(&h.ctx), Some(op.clone()));
     let colours = painted(&h);
-    assert!(colours.iter().all(|c| *c == t.sel_edge), "the picked operation in the selection colour");
+    assert!(colours.iter().all(|c| *c == t.sel_edge), "the picked operation in the selection color");
     set_picked(&h.ctx, None);
     set_shown(&h.ctx, false);
     assert!(painted(&h).is_empty());
@@ -98,10 +98,10 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     let colours = painted(&h);
     assert!(colours.contains(&t.warning) && !colours.contains(&t.accent), "{colours:?}");
     assert!(colours.iter().any(|c| *c != t.warning), "cuts drawn in the feed scale: {colours:?}");
-    let (_, _, rows) = feed_legend(&h.app).expect("a key while coloured by feed");
+    let (_, _, rows) = feed_legend(&h.app).expect("a key while colored by feed");
     assert_eq!(rows.len(), 3);
     h.app.manufacture = None;
-    assert!(feed_legend(&h.app).is_none(), "the window closed, plain colours again");
+    assert!(feed_legend(&h.app).is_none(), "the window closed, plain colors again");
 }
 
 #[test]

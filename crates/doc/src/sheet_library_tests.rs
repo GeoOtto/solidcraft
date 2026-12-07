@@ -36,7 +36,7 @@ fn the_standard_library_has_the_issues_materials_each_value_with_its_sources() {
     let lib = standard();
     assert_eq!(
         standard_materials(),
-        ["Mild steel (cold-rolled)", "Stainless steel 304", "Aluminium 5052-H32", "Aluminium 6061-T6", "Copper C110", "Brass C260"]
+        ["Mild steel (cold-rolled)", "Stainless steel 304", "Aluminum 5052-H32", "Aluminum 6061-T6", "Copper C110", "Brass C260"]
     );
     // 55 gauge rows (10 steel, 9 stainless, 10 of each aluminium, 8 copper, 8 brass) and the 12
     // metric thicknesses of each of the 6 materials.
@@ -109,7 +109,7 @@ fn stainless_gauges_are_the_us_standard_gauge_of_15_usc_206() {
 /// Brown & Sharpe (ASTM B258): d = 0.005 in × 92^((36 − n) / 39), rounded to 0.0001 in.
 #[test]
 fn aluminium_copper_and_brass_gauges_are_brown_and_sharpe() {
-    for material in ["Aluminium 5052-H32", "Aluminium 6061-T6", "Copper C110", "Brass C260"] {
+    for material in ["Aluminum 5052-H32", "Aluminum 6061-T6", "Copper C110", "Brass C260"] {
         let rows = gauge_rows(material);
         assert!(rows.len() >= 8, "{material}");
         for r in rows {
@@ -118,7 +118,7 @@ fn aluminium_copper_and_brass_gauges_are_brown_and_sharpe() {
         }
     }
     // The values the tables print: 16 ga is 0.0508 in, 10 ga 0.1019 in.
-    assert_eq!(standard_rule("Aluminium 5052-H32", "16 ga").map(inches), Some(0.0508));
+    assert_eq!(standard_rule("Aluminum 5052-H32", "16 ga").map(inches), Some(0.0508));
     assert_eq!(standard_rule("Copper C110", "10ga").map(inches), Some(0.1019));
 }
 
@@ -162,7 +162,12 @@ fn every_material_has_the_r10_metric_thicknesses() {
         assert_eq!(metric, want, "{material}");
     }
     // A metric size is looked up as a gauge is.
-    assert_eq!(standard_rule("Aluminium 5052-H32", "1.5mm").map(|r| r.rule.name.as_str()), Some("Aluminium 5052-H32, 1.5 mm"));
+    assert_eq!(standard_rule("Aluminum 5052-H32", "1.5mm").map(|r| r.rule.name.as_str()), Some("Aluminum 5052-H32, 1.5 mm"));
+    // A design saved with the British spelling still finds the rule, shown in US spelling.
+    assert_eq!(standard_rule("Aluminium 5052-H32", "16 ga").map(|r| r.rule.name.as_str()), Some("Aluminum 5052-H32, 16 ga"));
+    assert_eq!(standard_gauges("ALUMINIUM 6061-T6").len(), standard_gauges("Aluminum 6061-T6").len());
+    assert!(!standard_gauges("aluminium 6061-t6").is_empty());
+    assert_eq!(us_material_name("Brushed aluminium, Aluminium"), "Brushed aluminum, Aluminum");
 }
 
 /// The published approximate minimum radius for a 90° cold bend, the top of each range, by the
@@ -173,7 +178,7 @@ fn every_material_has_the_r10_metric_thicknesses() {
 fn minimum_radii_are_the_published_cold_bend_chart() {
     let charts: [(&str, [(f64, Option<f64>); 6]); 2] = [
         (
-            "Aluminium 6061-T6",
+            "Aluminum 6061-T6",
             [
                 (1.0 / 64.0, Some(1.0)),
                 (1.0 / 32.0, Some(1.5)),
@@ -184,7 +189,7 @@ fn minimum_radii_are_the_published_cold_bend_chart() {
             ],
         ),
         (
-            "Aluminium 5052-H32",
+            "Aluminum 5052-H32",
             [(1.0 / 64.0, None), (1.0 / 32.0, None), (1.0 / 16.0, None), (1.0 / 8.0, Some(1.0)), (3.0 / 16.0, Some(1.0)), (0.25, Some(1.5))],
         ),
     ];

@@ -90,10 +90,10 @@ ui_kit::text(ui, "Validation report: 10 mm", ui_kit::Text::Report("check", false
 ui_kit::text(ui, "The sketch is not closed.", ui_kit::Text::Error("sketch"));
 "#,
     dos: &[
-        "Pick the style for what the text is; its size and colour follow the theme.",
+        "Pick the style for what the text is; its size and color follow the theme.",
         "Put text through `solidcraft_ui_text` so it can be translated.",
     ],
-    donts: &["Don't set font sizes or colours with `RichText` in a form."],
+    donts: &["Don't set font sizes or colors with `RichText` in a form."],
     demo: |ui, _| {
         for (name, style) in [
             ("Heading", ui_kit::Text::Heading("g")),
@@ -152,7 +152,7 @@ pub const DETAILS: Page = Page {
     title: "Details",
     group: Group::Layout,
     items: &["details", "Details", "DetailSetting", "DetailValue", "DetailKey", "DetailFinding", "DetailEvent"],
-    what: "An analysis's details card from plain data: its settings, a colour key, findings the user can click to show in the model, a readout and actions. It returns what the user changed or clicked.",
+    what: "An analysis's details card from plain data: its settings, a color key, findings the user can click to show in the model, a readout and actions. It returns what the user changed or clicked.",
     usage: r#"
 let events = ui_kit::details(ui, "draft", &ui_kit::Details {
     settings: vec![ui_kit::DetailSetting { id: "angle".into(), label: "Draft angle".into(),

@@ -2175,8 +2175,8 @@ fn spherical_cap_face_centre_snaps_to_sphere_centre_not_circular_rim_edge() {
     run(&mut s, "construct.point.vertex", json!({"point": snap(cap_face, "centre", [0.0, 0.0, 10.0]), "name": "SphereCentre"}));
 
     let pt = point(&s, "SphereCentre");
-    assert!(near(pt, Vec3::new(0.0, 0.0, 0.0)), "expected sphere centre (0, 0, 0), got {:?}", pt);
-    assert!((pt.z - 6.0).abs() > 1.0, "incorrectly snapped to rim circle centre (0, 0, 6)");
+    assert!(near(pt, Vec3::new(0.0, 0.0, 0.0)), "expected sphere center (0, 0, 0), got {:?}", pt);
+    assert!((pt.z - 6.0).abs() > 1.0, "incorrectly snapped to rim circle center (0, 0, 6)");
 }
 
 #[test]
@@ -2225,7 +2225,7 @@ fn the_centre_of_a_spline_edge_is_refused_not_fitted() {
     run(&mut s, "surface.extrude", json!({"sketch": "Curve", "curves": [cubic], "distance": 10, "body_name": "Wall"}));
     // The bottom edge of the wall is the cubic itself (y = x³/900 at z = 0).
     let error =
-        s.execute("construct.point.center", &json!({"of": {"edge": [15, 3.75, 0]}, "name": "C"})).expect_err("a spline has no centre").to_string();
+        s.execute("construct.point.center", &json!({"of": {"edge": [15, 3.75, 0]}, "name": "C"})).expect_err("a spline has no center").to_string();
     assert!(error.contains("the edge is not circular"), "{error}");
     assert!(construction_points(&s).iter().all(|p| p.1 != "C"));
 }

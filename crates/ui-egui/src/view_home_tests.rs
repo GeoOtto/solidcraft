@@ -51,7 +51,7 @@ fn home_and_fit_frame_the_moved_body_not_its_old_place() {
         h.app.animate_view(view);
         h.settle();
         // Near the body's centre (the fit leaves room for the palettes), not 250 mm away.
-        assert!(h.app.cam.target.dist(Vec3::new(505.0, 5.0, 2.5)) < 5.0, "{view} centres the body: {:?}", h.app.cam.target);
+        assert!(h.app.cam.target.dist(Vec3::new(505.0, 5.0, 2.5)) < 5.0, "{view} centers the body: {:?}", h.app.cam.target);
         assert!(h.app.cam.distance < 200.0, "{view} frames 10 mm, not 510: {}", h.app.cam.distance);
     }
     // The orbit pivot over empty space (#464) is the centre of the same box.
@@ -851,7 +851,7 @@ fn the_orbit_pivot_is_the_point_home_centres_on() {
         let home = crate::viewport_layout::framing_centre(h.app.cam, &crate::viewport::view_bounds(&h.app), layout).unwrap();
         let pivot = crate::navigation::view_middle(&h.app, rect).unwrap_or(h.app.cam.target);
         let at = proj.to_screen(pivot).unwrap();
-        assert!(at.distance(home) < 0.5, "browser {browser}: the pivot is at {at:?}, Home centres on {home:?}");
+        assert!(at.distance(home) < 0.5, "browser {browser}: the pivot is at {at:?}, Home centers on {home:?}");
         assert!(at.distance(centre) < 1.5, "browser {browser}: Home left the model at {centre:?}, the pivot is at {at:?}");
     }
 }

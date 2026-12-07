@@ -3129,7 +3129,7 @@ fn a_hole_rim_on_a_round_wall_projects_along_the_hole_as_its_circle() {
             .collect();
         assert_eq!((rims.len(), sk.curves.len()), (1, 2), "the rim projects as {:?}", sk.curves);
         for (c, r) in rims {
-            assert!(c.dist(center) < 1e-9 && (r - 1.7).abs() < 1e-9, "the rim projects as centre {c:?}, radius {r}");
+            assert!(c.dist(center) < 1e-9 && (r - 1.7).abs() < 1e-9, "the rim projects as center {c:?}, radius {r}");
         }
     }
     // The annulus between the rim and a circle of radius 2.15, cut 10 into the bar from x = -20.
@@ -3175,7 +3175,7 @@ fn an_open_hole_rim_on_a_round_wall_projects_along_the_hole_as_an_arc_of_its_cir
         panic!("the open rim projects as {pieces:?}")
     };
     let (center, radius, start, sweep) = (*center, *radius, *start, *sweep);
-    assert!(center.dist(Vec2::new(0., 19.)) < 1e-9 && (radius - 1.7).abs() < 1e-9, "centre {center:?}, radius {radius}");
+    assert!(center.dist(Vec2::new(0., 19.)) < 1e-9 && (radius - 1.7).abs() < 1e-9, "center {center:?}, radius {radius}");
     let on_arc = |angle: f64| center + Vec2::new(angle.cos(), angle.sin()) * radius;
     // The arc's ends are the edge's vertices, in the order the edge runs.
     for (angle, v) in [(start, v0), (start + sweep, v1)] {

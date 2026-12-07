@@ -622,7 +622,7 @@ pub(super) fn check_face(face: &ModelFace) -> Result<()> {
 pub(super) fn check_point(point: &ModelPoint) -> Result<()> {
     check_body(&point.body, point.origin_feature, &point.path)?;
     if point.centre {
-        require(point.edges.len() == 1, || "a centre is of one named circle or arc".into())?;
+        require(point.edges.len() == 1, || "a center is of one named circle or arc".into())?;
     } else {
         require((2..=MAX_VERTEX_EDGES).contains(&point.edges.len()), || format!("a corner is where 2 to {MAX_VERTEX_EDGES} named edges meet"))?;
     }
@@ -1668,7 +1668,7 @@ impl<'a> Lookup<'a> {
     /// pieces lie on, read from the exact curve ([`edge_circle`]) when it is one, else as
     /// construction geometry finds a round edge's ([`as_circle`]).
     fn centre(&mut self, point: &ModelPoint) -> std::result::Result<(Vec3, bool), Status> {
-        let name = point.edges.first().ok_or_else(|| Status::lost("its centre names no edge"))?;
+        let name = point.edges.first().ok_or_else(|| Status::lost("its center names no edge"))?;
         let edge = ModelEdge { body: point.body.clone(), origin_feature: point.origin_feature, name: name.clone(), path: point.path.clone() };
         let found = self.edges(&edge)?;
         let exact_centre = self.state.bodies.get(found.body).and_then(|body| {
@@ -2263,7 +2263,7 @@ impl<'a> Picker<'a> {
     fn round(&mut self, body: usize, edge: usize) -> Result<()> {
         let exact = self.state.bodies.get(body).is_some_and(|b| edge_circle(&b.body, edge).is_some());
         let round = exact || self.placed(body).and_then(|lines| lines.get(edge)).is_some_and(|line| as_circle(line).is_some());
-        require(round, || format!("edge {edge} isn't a circle or an arc: a centre is a circle's or an arc's"))
+        require(round, || format!("edge {edge} isn't a circle or an arc: a center is a circle's or an arc's"))
     }
 
     /// Body `body`'s `edges` meet at one point.

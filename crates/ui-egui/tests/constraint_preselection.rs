@@ -217,9 +217,9 @@ fn a_click_on_a_line_end_picks_the_line_for_two_curve_constraints() {
     let centre = sk.point(sk.resolve_point(&format!("{}.center", sk.curves[circle].id)).unwrap()).unwrap();
     let radius = sk.radius(circle).unwrap();
     let distance = (b - a).normalized().unwrap().cross(centre - a).abs();
-    assert!((distance - radius).abs() < 1e-6, "line {a:?}..{b:?} is {distance} from the centre, radius {radius}");
+    assert!((distance - radius).abs() < 1e-6, "line {a:?}..{b:?} is {distance} from the center, radius {radius}");
     // The clicked end lies on the circle, where the line touches it.
-    assert!((b.dist(centre) - radius).abs() < 1e-6, "the line's end {b:?} is {} from the centre, radius {radius}", b.dist(centre));
+    assert!((b.dist(centre) - radius).abs() < 1e-6, "the line's end {b:?} is {} from the center, radius {radius}", b.dist(centre));
     // Only that end moved: the line turned about its other end, and the circle stayed.
     assert!(a.x.abs() < 1e-9 && (a.y - 20.0).abs() < 1e-9, "the line's other end moved to {a:?}");
     assert!((centre.x - 50.0).abs() < 1e-9 && centre.y.abs() < 1e-9 && (radius - 10.0).abs() < 1e-9, "the circle moved: {centre:?}, radius {radius}");

@@ -2078,7 +2078,7 @@ pub(super) fn sheet_eval(
             }
             let ss = st.sketch(sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {sketch}")))?.clone();
             if curves.is_empty() || curves.len() > crate::sheet_surface_bead::MAX_BEADS {
-                return Err(DocError::Invalid(format!("a bead feature needs 1…{} centrelines", crate::sheet_surface_bead::MAX_BEADS)));
+                return Err(DocError::Invalid(format!("a bead feature needs 1…{} centerlines", crate::sheet_surface_bead::MAX_BEADS)));
             }
             let mut lines = Vec::with_capacity(curves.len());
             for id in curves {
@@ -2092,7 +2092,7 @@ pub(super) fn sheet_eval(
             // with a planar panel the first centreline lies on. Which is never a matter of the
             // sheets' order, so a centreline two sheets would take is refused.
             let Some(&(_, a0, b0)) = lines.first() else {
-                return Err(DocError::Invalid("a bead feature needs a centreline".into()));
+                return Err(DocError::Invalid("a bead feature needs a centerline".into()));
             };
             // A line of the sketch on sheet `s`, read from the sketch's component into the sheet's
             // (its body's), as a fold's line is.
@@ -2114,8 +2114,8 @@ pub(super) fn sheet_eval(
                         (0..st.surface_sheets.len()).filter(|&i| st.surface_sheets.get(i).is_some_and(|s| on(s, a0, b0).is_ok())).collect();
                     match on.as_slice() {
                         [i] => *i,
-                        [] => return Err(DocError::Invalid("a bead's centreline must lie on a planar panel of a sheet".into())),
-                        _ => return Err(DocError::Invalid("a bead's centreline lies on more than one sheet: name the sheet with `body`".into())),
+                        [] => return Err(DocError::Invalid("a bead's centerline must lie on a planar panel of a sheet".into())),
+                        _ => return Err(DocError::Invalid("a bead's centerline lies on more than one sheet: name the sheet with `body`".into())),
                     }
                 }
             };

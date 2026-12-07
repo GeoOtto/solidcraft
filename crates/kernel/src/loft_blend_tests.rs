@@ -203,8 +203,8 @@ fn three_sections_run_through_every_station() {
         let p = |k: usize| sections[k][s].p;
         let secant = p(2) - p(0);
         let second = (p(2) - p(1) * 2.0 + p(0)) * 4.0;
-        assert!((left1 - secant).len() < 1e-7 * (1.0 + secant.len()), "the tangent is the neighbours' secant: {left1:?} vs {secant:?}");
-        assert!((left2 - second).len() < 1e-4 * (1.0 + second.len()), "the curvature is the neighbours' second difference: {left2:?} vs {second:?}");
+        assert!((left1 - secant).len() < 1e-7 * (1.0 + secant.len()), "the tangent is the neighbors' secant: {left1:?} vs {secant:?}");
+        assert!((left2 - second).len() < 1e-4 * (1.0 + second.len()), "the curvature is the neighbors' second difference: {left2:?} vs {second:?}");
     }
 }
 

@@ -319,7 +319,7 @@ impl ViewFrame {
     /// own coordinates, [`Plane::to_local`]) at `position_mm` on paper.
     pub fn new(basis: Plane, scale: Scale, centre: Vec2, position_mm: Vec2) -> Result<ViewFrame> {
         validate_plane(&basis).map_err(|_| Invalid("a view's basis is finite and orthonormal"))?;
-        require(centre.is_finite() && centre.x.abs() <= MAX_NUMBER && centre.y.abs() <= MAX_NUMBER, "a view's centre is finite")?;
+        require(centre.is_finite() && centre.x.abs() <= MAX_NUMBER && centre.y.abs() <= MAX_NUMBER, "a view's center is finite")?;
         let on_paper = is_paper_coordinate(position_mm.x) && is_paper_coordinate(position_mm.y);
         require(on_paper, "a view's position is finite and at most 5000 mm from the sheet's origin")?;
         let factor = scale.factor();

@@ -572,8 +572,8 @@ fn the_drop_bar_at_the_marker_before_an_open_chip_shows_a_drop_on_the_chip_insid
     let heads = [Head { slot: 1, chip: (36.0, 96.0), inside: 98.0 }];
     assert_eq!(bar_x(1, 98.0, 60.0, Some(marker), &heads, &[]), 98.0, "on the chip: inside, after it");
     assert_eq!(bar_x(1, 98.0, 97.0, Some(marker), &heads, &[]), 98.0, "past the chip: inside");
-    assert_eq!(bar_x(1, 30.0, 31.0, Some(marker), &heads, &[]), 38.0, "right of the marker's centre: after it");
-    assert_eq!(bar_x(1, 30.0, 26.0, Some(marker), &heads, &[]), 22.0, "left of the marker's centre: before it");
+    assert_eq!(bar_x(1, 30.0, 31.0, Some(marker), &heads, &[]), 38.0, "right of the marker's center: after it");
+    assert_eq!(bar_x(1, 30.0, 26.0, Some(marker), &heads, &[]), 22.0, "left of the marker's center: before it");
     assert_eq!(bar_x(1, 98.0, 60.0, None, &heads, &[]), 98.0, "the marker elsewhere");
 }
 

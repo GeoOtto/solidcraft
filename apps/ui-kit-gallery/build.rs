@@ -7,7 +7,7 @@ type Messages = BTreeMap<String, String>;
 fn merge(messages: &mut Messages, added: Messages, source: &Path) -> Result<(), Box<dyn std::error::Error>> {
     for (id, text) in added {
         if messages.insert(id.clone(), text).is_some() {
-            return Err(format!("{}: `{id}` is already in an English catalogue or pending file", source.display()).into());
+            return Err(format!("{}: `{id}` is already in an English catalog or pending file", source.display()).into());
         }
     }
     Ok(())

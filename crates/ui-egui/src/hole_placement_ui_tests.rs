@@ -414,17 +414,17 @@ fn a_single_hole_picked_near_a_circle_centre_goes_to_the_centre() {
     h.step(&json!({"move": click})).unwrap();
     assert!(
         matches!(&h.app.viewport.hover, Some(Hit::SketchPoint { .. })),
-        "the centre lights up as what the pick snaps to: {:?}",
+        "the center lights up as what the pick snaps to: {:?}",
         h.app.viewport.hover
     );
     h.step(&json!({"click": click})).unwrap();
     let places = face_places(&h);
-    assert!(matches!(places.as_slice(), [(_, p)] if p.dist(centre) < 1e-9), "the face is picked at the centre {centre:?}, not {places:?}");
+    assert!(matches!(places.as_slice(), [(_, p)] if p.dist(centre) < 1e-9), "the face is picked at the center {centre:?}, not {places:?}");
     h.step(&json!({"key": "Enter"})).unwrap();
     assert!(h.app.dialog.is_none(), "OK closed the dialog: {:?}", h.app.dialog.as_ref().map(|d| &d.error));
     let (id, position, at_points) = hole(&h);
-    assert!(at_points, "a Single hole snapped to the centre keeps the point");
-    assert!(position.dist(centre) < 1e-9, "the hole is at the circle centre {centre:?}, not at {position:?}");
+    assert!(at_points, "a Single hole snapped to the center keeps the point");
+    assert!(position.dist(centre) < 1e-9, "the hole is at the circle center {centre:?}, not at {position:?}");
     assert!(h.app.session.model.result(id).is_some_and(|r| r.error.is_none() && r.warning.is_none()));
     // The bore (5 mm across, 10 mm deep) is round about the centre: empty on its axis and up to
     // 2.4 mm from it, solid 2.6 mm from it in every direction.
@@ -494,11 +494,11 @@ fn a_single_hole_at_a_circle_centre_follows_the_circle() {
             _ => None,
         })
         .unwrap();
-    assert!((moved.dist(centre) - 8.0).abs() < 1e-6, "the centre moved 8 mm: {centre:?} -> {moved:?}");
+    assert!((moved.dist(centre) - 8.0).abs() < 1e-6, "the center moved 8 mm: {centre:?} -> {moved:?}");
     assert!(h.app.session.model.result(id).is_some_and(|r| r.error.is_none() && r.warning.is_none()));
     let down = Vec3::new(0.0, 0.0, 5.0);
-    assert!(!solid_at(&h, moved - down), "the hole is at the moved centre {moved:?}");
-    assert!(solid_at(&h, centre - down), "the old centre {centre:?} is solid again");
+    assert!(!solid_at(&h, moved - down), "the hole is at the moved center {moved:?}");
+    assert!(solid_at(&h, centre - down), "the old center {centre:?} is solid again");
     // Edit Feature shows it as Single, picked where the centre is now, and OK keeps it there.
     h.step(&json!({"call": "ui.editFeature", "params": {"feature": id}})).unwrap();
     h.frames(4);
@@ -520,7 +520,7 @@ fn a_single_hole_picked_away_from_sketch_points_stays_where_it_was_clicked() {
     let away = centre + Vec3::new(3.0, 2.0, 0.0);
     let click = screen(&mut h, away);
     let c = screen(&mut h, centre);
-    assert!(c.iter().zip(click).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt() > 16.0, "twice a point pick's reach from the centre");
+    assert!(c.iter().zip(click).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt() > 16.0, "twice a point pick's reach from the center");
     h.step(&json!({"start": "solid.hole"})).unwrap();
     let raw = hovered_face_point(&mut h, click);
     h.step(&json!({"click": click})).unwrap();
@@ -544,7 +544,7 @@ fn a_single_hole_picked_near_a_sketch_point_off_the_face_under_it_stays_where_it
         let click = near(&mut h, centre);
         h.step(&json!({"start": "solid.hole"})).unwrap();
         let hits = hits_at(&h, click);
-        assert!(matches!(hits.first(), Some(Hit::SketchPoint { .. })), "the click reaches the centre: {hits:?}");
+        assert!(matches!(hits.first(), Some(Hit::SketchPoint { .. })), "the click reaches the center: {hits:?}");
         let raw = hovered_face_point(&mut h, click);
         h.step(&json!({"click": click})).unwrap();
         h.step(&json!({"key": "Enter"})).unwrap();
@@ -567,19 +567,19 @@ fn a_single_hole_picked_on_a_sketch_point_with_no_face_under_it_goes_to_multiple
     h.settle();
     let click = screen(&mut h, centre);
     let hits = hits_at(&h, click);
-    assert!(matches!(hits.first(), Some(Hit::SketchPoint { .. })), "the click reaches the centre: {hits:?}");
-    assert!(!hits.iter().any(|x| matches!(x, Hit::Face { .. })), "no face is under the centre: {hits:?}");
+    assert!(matches!(hits.first(), Some(Hit::SketchPoint { .. })), "the click reaches the center: {hits:?}");
+    assert!(!hits.iter().any(|x| matches!(x, Hit::Face { .. })), "no face is under the center: {hits:?}");
     h.step(&json!({"start": "solid.hole"})).unwrap();
     h.step(&json!({"move": click})).unwrap();
     assert!(
         matches!(&h.app.viewport.hover, Some(Hit::SketchPoint { .. })),
-        "the centre lights up as what the pick takes: {:?}",
+        "the center lights up as what the pick takes: {:?}",
         h.app.viewport.hover
     );
     h.step(&json!({"click": click})).unwrap();
     let d = h.app.dialog.as_ref().unwrap();
     assert!(matches!(&d.kind, Kind::Hole { opts, .. } if opts.multiple), "the hole switched to Multiple placement: {:?}", d.kind);
-    assert!(matches!(d.inputs[0].items.as_slice(), [Sel::SketchPoint { .. }]), "the centre is picked: {:?}", d.inputs[0].items);
+    assert!(matches!(d.inputs[0].items.as_slice(), [Sel::SketchPoint { .. }]), "the center is picked: {:?}", d.inputs[0].items);
     h.step(&json!({"key": "Enter"})).unwrap();
     assert!(h.app.dialog.is_none(), "OK closed the dialog: {:?}", h.app.dialog.as_ref().map(|d| &d.error));
     let (id, _, at_points) = hole(&h);
@@ -626,14 +626,14 @@ fn a_hole_opened_on_a_selected_sketch_point_starts_in_multiple_placement_at_it()
     let d = h.app.dialog.as_ref().unwrap();
     assert!(matches!(&d.kind, Kind::Hole { opts, .. } if opts.multiple), "the hole opens in Multiple placement: {:?}", d.kind);
     let point = Sel::SketchPoint { id: format!("{sketch}:{id}") };
-    assert_eq!(d.inputs[0].items, vec![point], "the selected centre is the hole's point");
+    assert_eq!(d.inputs[0].items, vec![point], "the selected center is the hole's point");
     h.step(&json!({"key": "Enter"})).unwrap();
     assert!(h.app.dialog.is_none(), "OK closed the dialog: {:?}", h.app.dialog.as_ref().map(|d| &d.error));
     let (id, _, at_points) = hole(&h);
     assert!(at_points, "the hole is at the sketch point");
     assert!(h.app.session.model.result(id).is_some_and(|r| r.error.is_none() && r.warning.is_none()));
     let down = Vec3::new(0.0, 0.0, 5.0);
-    assert!(!solid_at(&h, centre - down) && solid_at(&h, centre - down + Vec3::new(2.6, 0.0, 0.0)), "the bore is at the centre {centre:?}");
+    assert!(!solid_at(&h, centre - down) && solid_at(&h, centre - down + Vec3::new(2.6, 0.0, 0.0)), "the bore is at the center {centre:?}");
 
     // With a face selected too, the hole keeps Single placement on the face, as before.
     let (mut h, _) = block_with_circle();
@@ -658,7 +658,7 @@ fn select_other_offers_the_centre_and_the_face_as_picked() {
     for (row, want) in [(0, centre), (1, raw)] {
         let list = h.call("ui.selectOther", json!({"x": click[0], "y": click[1]}))["result"].clone();
         let labels: Vec<&str> = list["rows"].as_array().into_iter().flatten().filter_map(|r| r["label"].as_str()).collect();
-        assert!(labels.len() == 2 && labels[0].contains("centre") && labels[1].starts_with("Face"), "the snapped centre, then the face: {labels:?}");
+        assert!(labels.len() == 2 && labels[0].contains("center") && labels[1].starts_with("Face"), "the snapped center, then the face: {labels:?}");
         h.call("ui.selectOther", json!({ "pick": row }));
         let places = face_places(&h);
         assert!(matches!(places.as_slice(), [(_, p)] if p.dist(want) < 1e-9), "row {row} places at {want:?}: {places:?}");
@@ -765,7 +765,7 @@ fn a_single_hole_picked_beside_lettering_snaps_to_a_shown_point_in_reach() {
     h.step(&json!({"start": "solid.hole"})).unwrap();
     h.step(&json!({"click": click})).unwrap();
     let places = face_places(&h);
-    assert!(matches!(places.as_slice(), [(_, p)] if p.dist(centre) < 1e-9), "the face is picked at the centre {centre:?}, not {places:?}");
+    assert!(matches!(places.as_slice(), [(_, p)] if p.dist(centre) < 1e-9), "the face is picked at the center {centre:?}, not {places:?}");
 }
 
 #[test]
@@ -819,7 +819,7 @@ fn a_single_hole_snaps_only_to_points_its_sketch_shows() {
     h.step(&json!({"start": "solid.hole"})).unwrap();
     h.step(&json!({"click": click})).unwrap();
     let places = face_places(&h);
-    assert!(matches!(places.as_slice(), [(_, p)] if p.dist(centre) < 1e-9), "Show Points off: at the centre, not {places:?}");
+    assert!(matches!(places.as_slice(), [(_, p)] if p.dist(centre) < 1e-9), "Show Points off: at the center, not {places:?}");
 }
 
 /// Three Select Other lists' worth of sketch points under the cursor, with a Single hole started.

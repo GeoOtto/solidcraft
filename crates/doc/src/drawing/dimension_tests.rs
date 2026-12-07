@@ -203,7 +203,7 @@ fn the_dimensions_rules_are_kept_on_reading() {
         let read = Drawing::from_json(&v.to_string()).map_err(|e| e.to_string())?;
         Ok::<_, String>(dim(&mut file(&read), &linear_id)["kind"]["linear"]["b"].clone())
     };
-    let one = Err(rule(&linear_id, "a centre is of one named circle or arc"));
+    let one = Err(rule(&linear_id, "a center is of one named circle or arc"));
     assert_eq!([centred(0), centred(2)], [one.clone(), one]);
     assert_eq!(centred(1), Ok(json!({"body": "Box", "origin_feature": 7, "edges": ["F3:e0"], "centre": true})));
     // The feature that made the body, and the occurrence path.
@@ -364,7 +364,7 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
     let counts = [count(0), count(2), count(3), count(MAX_CHAIN_POINTS), count(MAX_CHAIN_POINTS + 1)];
     assert_eq!(counts, [three_to.clone(), three_to.clone(), "read".into(), "read".into(), three_to]);
     let two_edges = refused(&d, |v| dim(v, &chain_id)["kind"]["chain"]["points"][2]["edges"] = json!(["F3:a", "F3:b"]));
-    assert_eq!(two_edges, rule("a centre is of one named circle or arc"));
+    assert_eq!(two_edges, rule("a center is of one named circle or arc"));
     let zero = refused(&d, |v| dim(v, &chain_id)["kind"]["chain"]["direction"] = json!({"along": [0.0, 0.0]}));
     assert_eq!(zero, rule("the direction to measure along is zero or not finite"));
     let instead = refused(&d, |v| dim(v, &chain_id)["override_text"] = json!("60"));
@@ -411,7 +411,7 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
     let counts = [count(0), count(1), count(2), count(MAX_SET_TARGETS), count(MAX_SET_TARGETS + 1)];
     assert_eq!(counts, [two_to.clone(), two_to.clone(), "read".into(), "read".into(), two_to]);
     let two_edges = refused(&d, |v| dim(v, &set_id)["kind"]["baseline"]["targets"][2]["edges"] = json!(["F3:a", "F3:b"]));
-    assert_eq!(two_edges, rule("a centre is of one named circle or arc"));
+    assert_eq!(two_edges, rule("a center is of one named circle or arc"));
     let no_origin = refused(&d, |v| dim(v, &set_id)["kind"]["baseline"]["origin"]["edges"] = json!(["F1:front|F1:bottom"]));
     assert_eq!(no_origin, rule(&format!("a corner is where 2 to {MAX_VERTEX_EDGES} named edges meet")));
     let zero = refused(&d, |v| dim(v, &set_id)["kind"]["baseline"]["direction"] = json!({"along": [0.0, 0.0]}));
@@ -828,7 +828,7 @@ fn pieces_are_one_circle_only_when_they_all_lie_on_it() {
     assert!(found.dist(Vec3::new(40.0, 15.0, 0.0)) < 1e-9, "{found:?}");
     assert!(one_circle(std::slice::from_ref(&first)).is_some());
     assert!(one_circle(&[first.clone(), arc_at([40.0 + 1e-9, 15.0], 6.0, 180.0)]).is_some(), "rounding is the same circle");
-    assert!(one_circle(&[first.clone(), arc_at([40.0 + 1e-3, 15.0], 6.0, 180.0)]).is_none(), "another centre");
+    assert!(one_circle(&[first.clone(), arc_at([40.0 + 1e-3, 15.0], 6.0, 180.0)]).is_none(), "another center");
     assert!(one_circle(&[first.clone(), arc_at(c, 6.0 + 1e-3, 180.0)]).is_none(), "another radius");
     let above: Vec<Vec3> = arc_at(c, 6.0, 180.0).1.iter().map(|p| Vec3::new(p.x, p.y, 5.0)).collect();
     assert!(one_circle(&[first.clone(), (1, above)]).is_none(), "the same circle moved along its axis");

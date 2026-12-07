@@ -2237,7 +2237,7 @@ mod tests {
         // Pixels in the body's exact colour: only a plain cut has them (lit faces are shaded).
         let solid = |img: &[u8]| img.chunks(4).filter(|p| p[..3] == [40, 160, 90]).count();
         let (hatched, plain) = (picture(true), picture(false));
-        assert!(solid(&plain) > 500, "plain cut: {} pixels in the body's colour", solid(&plain));
+        assert!(solid(&plain) > 500, "plain cut: {} pixels in the body's color", solid(&plain));
         assert_eq!(solid(&hatched), 0, "the hatched cut is tinted");
         let shades = |img: &[u8]| img.chunks(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::BTreeSet<_>>().len();
         assert!(shades(&hatched) > shades(&plain), "the hatch adds its stripes' shades");

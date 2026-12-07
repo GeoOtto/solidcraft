@@ -243,7 +243,7 @@ fn rename_updates_every_reference() {
     assert_eq!(r["references_updated"], 2, "{r}");
     assert_eq!(expr_of(&mut s, "twice"), "length * 2");
     let l = run(&mut s, "parameters.list", json!({"favorites": true}));
-    assert_eq!(l["count"], 1, "the favourite follows the rename");
+    assert_eq!(l["count"], 1, "the favorite follows the rename");
     assert_eq!(row(&l, "length")["comment"], "overall length");
     run(&mut s, "parameters.change", json!({"name": "length", "expression": "80"}));
     assert!(rel(volume(&mut s), 40.0 * 40.0 * 10.0) < 1e-9);

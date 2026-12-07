@@ -1660,7 +1660,7 @@ fn refusals_name_the_parameter_in_plain_words() {
         (with(straight.clone(), json!({"minor_diameter": 30})), "`minor_diameter`: the minor diameter must be smaller than the major diameter"),
         (
             with(straight.clone(), json!({"tooth_width": 20})),
-            "`tooth_width`: neighbouring teeth would meet at the root: no space is left between them",
+            "`tooth_width`: neighboring teeth would meet at the root: no space is left between them",
         ),
         (
             with(straight.clone(), json!({"tip_corner": "chamfered", "tip_size": null})),

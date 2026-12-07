@@ -717,14 +717,14 @@ fn rotate_member_dial_sits_on_the_turn_pivot() {
     ]);
     // The post runs up Z, so its box centre is the profile's box centre at mid-length.
     let centre = app.session.model.state().body("Post").unwrap().mesh().bounds().center();
-    assert!((centre.z - 150.0).abs() < 1e-6 && centre.x.hypot(centre.y) > 1.0, "an angle's box centre is off its line: {centre:?}");
+    assert!((centre.z - 150.0).abs() < 1e-6 && centre.x.hypot(centre.y) > 1.0, "an angle's box center is off its line: {centre:?}");
     let st = app.session.model.state();
     let b = st.body("Post").unwrap();
     let index = (0..b.body.face_count()).find(|i| b.body.planar_face(*i).is_some()).unwrap();
     let mut inputs = crate::dialogs_rotate_member::start(&app, "frame.rotate_member").unwrap().1;
     inputs[0].items = vec![Sel::Face { body: "Post".into(), index, point: centre }];
     let (at, along) = crate::dialogs_rotate_member::dial(&app, &inputs).expect("a dial on the picked post");
-    assert!(at.dist(centre) < 1e-6, "dial centre {at:?}, the turn's pivot {centre:?}");
+    assert!(at.dist(centre) < 1e-6, "dial center {at:?}, the turn's pivot {centre:?}");
     assert!(along.cross(solidcore_record::Vec3::Z).len() < 1e-9 && along.z > 0.0, "dial axis {along:?}, the post's line +Z");
 }
 
@@ -1192,7 +1192,7 @@ fn this_frame_members_tubes_are_tinted_apart_from_other_frame_members() {
     let other = drawn(&app, "Rail");
     assert!(own[3] < 255 && other[3] < 255, "both see-through: {own:?} {other:?}");
     let body = solidcraft_theme::Tokens::get().body.to_srgba_unmultiplied();
-    assert_eq!(other[..3], body[..3], "other frame members are grey");
+    assert_eq!(other[..3], body[..3], "other frame members are gray");
     assert_ne!(own[..3], other[..3], "this one's are tinted");
 }
 
@@ -1219,7 +1219,7 @@ fn a_placed_models_preview_keeps_the_ghost_colour() {
         .filter_map(|v| v.get(24..28).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes))
         .filter_map(|i| built.scene.palette.get(crate::gpu::PaletteIndex(i)))
         .collect();
-    assert_eq!(drawn.into_iter().collect::<Vec<_>>(), [colors.new_body], "in the ghost colour, its alpha {}", colors.new_body[3]);
+    assert_eq!(drawn.into_iter().collect::<Vec<_>>(), [colors.new_body], "in the ghost color, its alpha {}", colors.new_body[3]);
 }
 
 #[test]
@@ -1235,7 +1235,7 @@ fn with_ghosting_off_members_draw_and_pick_as_today() {
     assert_eq!(face_under_centre(&app), "Rail");
     let r = crate::view_pick::pick_command(&mut app, &json!({"frame": "model", "pixels": [[480, 300]]})).unwrap();
     assert_eq!(r["hits"][0]["body"], "Rail");
-    assert!(super::member_ends(&app).is_empty(), "no centreline ends to pick");
+    assert!(super::member_ends(&app).is_empty(), "no centerline ends to pick");
     let colors = crate::preview::colors(&app);
     assert!(colors.new_body[3] == 255 && !colors.glass_new, "the preview's new tubes are solid");
 }
@@ -1344,7 +1344,7 @@ fn a_centreline_is_hovered_within_8_px_and_clicked_to_select() {
     assert_eq!(picked_tubes(&mut app), ["pair1"]);
     assert!(super::click_tube(&mut app, &centreline("pair1")));
     assert!(picked_tubes(&mut app).is_empty(), "a second click takes it out of the selection");
-    assert!(!super::click_tube(&mut app, &crate::viewport::Hit::Axis { name: "X".into() }), "only a centreline");
+    assert!(!super::click_tube(&mut app, &crate::viewport::Hit::Axis { name: "X".into() }), "only a centerline");
     // A right-click on a centreline selects it and opens its menu: one item, Remove Tube.
     app.viewport.hover = Some(centreline("pair1"));
     assert!(super::open_menu(&mut app, middle));
@@ -1652,7 +1652,7 @@ fn the_pick_cache_follows_the_previews_centrelines_and_ghosting() {
     let tube_hit = |app: &mut SolveApp| crate::viewport::pick_cached(app, &proj, middle).contains(&centreline("pair1"));
     assert!(tube_hit(&mut app));
     app.preview.busy = true;
-    assert!(!tube_hit(&mut app), "no centreline while the preview computes");
+    assert!(!tube_hit(&mut app), "no centerline while the preview computes");
     app.preview.busy = false;
     assert!(tube_hit(&mut app));
     let mut app = railed_box();
@@ -2271,7 +2271,7 @@ fn the_gap_field_is_sent() {
     member(h.app.dialog.as_mut().unwrap()).corner = corner_type("none");
     h.frames(2);
     let [_, cy] = h.widget("Coped").unwrap();
-    assert_eq!(gaps_under(&h, cy), [true], "Gap is greyed under None");
+    assert_eq!(gaps_under(&h, cy), [true], "Gap is grayed under None");
     assert_eq!(sent(&h), None, "under None no gap is sent");
     member(h.app.dialog.as_mut().unwrap()).corner = corner_type("butt");
     let c = apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).unwrap();
@@ -2660,7 +2660,7 @@ fn coped_is_a_tick_box_beside_fit_ends() {
     assert!(h.widget_near("Coped", "Corner 1").is_none_or(|[cx, cy]| (cx, cy) == (x, y)));
     member(h.app.dialog.as_mut().unwrap()).corner = corner_type("none");
     h.frames(2);
-    assert!(coped(&h).1, "Coped is greyed under None");
+    assert!(coped(&h).1, "Coped is grayed under None");
     assert!(h.widget("Fit Ends to Earlier Frames").is_none());
 }
 

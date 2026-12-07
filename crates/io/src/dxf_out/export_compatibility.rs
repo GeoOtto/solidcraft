@@ -367,7 +367,7 @@ pub(super) fn write(file: &DxfFile<DxfShape>, budget: Budget, profile: Option<&D
                 }
             });
             if !agree {
-                return Err(IoError::Invalid("DXF profile: two roles share a layer but give it different colours or linetypes".into()));
+                return Err(IoError::Invalid("DXF profile: two roles share a layer but give it different colors or linetypes".into()));
             }
         }
     }

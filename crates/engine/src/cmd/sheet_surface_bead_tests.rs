@@ -336,7 +336,7 @@ fn a_bead_a_hair_clear_of_an_edge_is_pressed_and_one_across_a_hole_is_not() {
     run(&mut h, "solid.extrude", json!({"sketch": "Hole", "through_all": true, "direction": "symmetric", "operation": "cut"}));
     line(&mut h, "Across", T, [50.0, 40.0], [50.0, 360.0]);
     let e = h.execute("sheet.bead", &json!({"sketch": "Across", "curves": ["c1"], "depth": 2, "width": 10})).unwrap_err().to_string();
-    assert!(e.contains("centreline must lie on a planar panel"), "{e}");
+    assert!(e.contains("centerline must lie on a planar panel"), "{e}");
 }
 
 /// #20417 for beads: a sheet in a component moved 200 along x takes a bead whose sketch lies on

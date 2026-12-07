@@ -1055,7 +1055,7 @@ mod plugin_pin_tests {
 
         let saved = settings.prefs();
         assert_eq!(saved["version"], 4, "pin state coexists with the current application-bar layout");
-        assert!(saved.get("app_bar").is_some(), "retain upstream application-bar customisation");
+        assert!(saved.get("app_bar").is_some(), "retain upstream application-bar customization");
         let mut reloaded = ToolbarCustom::default();
         reloaded.load(&saved);
         assert!(!reloaded.extra.contains_key("plugin_unpinned"), "known pin state must not be stored as an unknown toolbar key");

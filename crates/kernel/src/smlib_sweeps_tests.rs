@@ -293,7 +293,7 @@ fn a_loft_to_a_point_with_a_tangent_tip_is_a_dome() {
     }
     // Below the base and off its centre: the same volume, the base's area times 2/3 of the height.
     let b = crate::loft_to_point_tangent(&Plane::XY, &sq, Vec3::new(4.0, -7.0, -15.0)).unwrap();
-    close(volume(&b), 4000.0, 1e-7, "dome below, off centre");
+    close(volume(&b), 4000.0, 1e-7, "dome below, off center");
     let b = crate::loft_to_point_tangent(&Plane::XY, &Loop2::circle(Vec2::ZERO, 10.0), Vec3::new(0.0, 0.0, 10.0)).unwrap();
     let m = crate::measure(&b).unwrap();
     close(m.volume, 2000.0 * PI / 3.0, 1e-7, "hemisphere");

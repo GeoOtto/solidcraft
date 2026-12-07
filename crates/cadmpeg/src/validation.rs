@@ -187,9 +187,9 @@ fn quantity_name(q: &DeclaredQuantity) -> &'static str {
         DeclaredQuantity::Volume { .. } => "volume",
         DeclaredQuantity::SolidArea { .. } => "surface area",
         DeclaredQuantity::WettedArea { .. } => "outer surface area",
-        DeclaredQuantity::SolidCentroid { .. } => "centre",
+        DeclaredQuantity::SolidCentroid { .. } => "center",
         DeclaredQuantity::SheetArea { .. } => "sheet area",
-        DeclaredQuantity::SheetCentroid { .. } => "sheet centre",
+        DeclaredQuantity::SheetCentroid { .. } => "sheet center",
     }
 }
 

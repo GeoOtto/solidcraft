@@ -601,8 +601,8 @@ fn allocated_pair<'a>(
         .windows(2)
         .find(|pair| pair.first().is_some_and(|card| card.section == *first) && pair.get(1).is_some_and(|card| card.section == *second))
         .ok_or_else(|| error(Rule::Placement, "allocated sash requires presented adjacency"))?;
-    let first = pair.first().copied().ok_or_else(|| error(Rule::MissingTarget, "first allocated neighbour absent"))?;
-    let second = pair.get(1).copied().ok_or_else(|| error(Rule::MissingTarget, "second allocated neighbour absent"))?;
+    let first = pair.first().copied().ok_or_else(|| error(Rule::MissingTarget, "first allocated neighbor absent"))?;
+    let second = pair.get(1).copied().ok_or_else(|| error(Rule::MissingTarget, "second allocated neighbor absent"))?;
     let (a_min, a_max) = effective_allocation_bounds(state, service.registry(), a, &host.allocation_environment)?;
     let (b_min, b_max) = effective_allocation_bounds(state, service.registry(), b, &host.allocation_environment)?;
     let total = axis(zone, first.outer.size) + axis(zone, second.outer.size);
@@ -778,7 +778,7 @@ fn validate_allocated_pair(before: &HostLayout, after: &HostLayout, mutation: &M
             && old.section != *second
             && !after.sections.iter().any(|new| new.section == old.section && near_rect(old.outer, new.outer))
         {
-            return Err(error(Rule::Bounds, "allocated pair would move an unrelated neighbour"));
+            return Err(error(Rule::Bounds, "allocated pair would move an unrelated neighbor"));
         }
     }
     let envelope = |host: &HostLayout| -> PanelResult<LogicalRect> {
@@ -1343,7 +1343,7 @@ fn validate_capture(capture: &Gesture, service: &LayoutService, scope: &LocalSco
         }
         GestureKind::Pair { first, second, .. } => {
             if !layout.sashes.iter().any(|sash| sash.first == *first && sash.second == *second) {
-                return Err(error(Rule::MissingTarget, "sash neighbours are no longer presented"));
+                return Err(error(Rule::MissingTarget, "sash neighbors are no longer presented"));
             }
         }
     }
@@ -1434,7 +1434,7 @@ pub(super) fn keyboard_resize_action(
             HostPointerTarget::Sash { first, second } => {
                 Ok(self::action(layout.revision, vec![Mutation::ResetPair { first: first.clone(), second: second.clone() }]))
             }
-            _ => Err(error(Rule::Availability, "focused control has no neighbour split")),
+            _ => Err(error(Rule::Availability, "focused control has no neighbor split")),
         };
     }
     let step = solidcraft_theme::Tokens::get().space_8.max(HOST_DRAG_THRESHOLD);

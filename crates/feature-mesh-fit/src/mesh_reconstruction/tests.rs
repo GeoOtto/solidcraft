@@ -192,7 +192,7 @@ fn planar_boxes_are_exact_and_coarse_polygons_are_not_rounded() {
 
 fn assert_exact_circle(fitted: &Loop2, center: Vec2, radius: f64) {
     let [Seg2::Arc { center: c, radius: r, sweep, .. }] = fitted.segs.as_slice() else { panic!("not one arc: {fitted:?}") };
-    assert!(c.dist(center) < 1e-9 && (r - radius).abs() < 1e-9, "centre {c:?}, radius {r}");
+    assert!(c.dist(center) < 1e-9 && (r - radius).abs() < 1e-9, "center {c:?}, radius {r}");
     assert!((sweep.abs() - TAU).abs() < 1e-9, "sweep {sweep}");
 }
 

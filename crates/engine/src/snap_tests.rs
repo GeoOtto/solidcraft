@@ -68,12 +68,12 @@ fn a_hole_offers_the_centres_of_its_ends_and_its_rim_its_centre() {
     let wall = face(&s, |p| ((p - Vec3::new(15.0, 20.0, p.z)).len() - 3.0).abs() < 1e-3);
     let got = snap_points(&s, &wall);
     assert!(same(&of(&got, SnapKind::Centre), &[Vec3::new(15.0, 20.0, 0.0), Vec3::new(15.0, 20.0, 10.0)], 1e-6), "{got:?}");
-    assert_eq!(got.len(), 2, "only the two centres: {got:?}");
+    assert_eq!(got.len(), 2, "only the two centers: {got:?}");
 
     let rim = edge(&s, |p| (p.z - 10.0).abs() < 1e-9 && ((p - Vec3::new(45.0, 20.0, 10.0)).len() - 4.0).abs() < 1e-3);
     let got = snap_points(&s, &rim);
     assert!(same(&of(&got, SnapKind::Centre), &[Vec3::new(45.0, 20.0, 10.0)], 1e-6), "{got:?}");
-    assert_eq!(got.len(), 1, "a whole circle offers only its centre: {got:?}");
+    assert_eq!(got.len(), 1, "a whole circle offers only its center: {got:?}");
     assert!(got.iter().all(|p| p.body == "Body1"), "{got:?}");
 }
 
@@ -101,7 +101,7 @@ fn a_flat_face_offers_its_centre_corners_edge_middles_and_hole_centres() {
     assert!(same(&of(&got, SnapKind::End), &corners, 1e-9), "the four corners, none on a hole's seam: {got:?}");
     let middles = [at(30.0, 0.0), at(60.0, 20.0), at(30.0, 40.0), at(0.0, 20.0)];
     assert!(same(&of(&got, SnapKind::Middle), &middles, 1e-9), "{got:?}");
-    assert!(same(&of(&got, SnapKind::Centre), &[at(15.0, 20.0), at(45.0, 20.0)], 1e-9), "both holes' centres: {got:?}");
+    assert!(same(&of(&got, SnapKind::Centre), &[at(15.0, 20.0), at(45.0, 20.0)], 1e-9), "both holes' centers: {got:?}");
     assert_eq!(got.len(), 11, "{got:?}");
 }
 
@@ -285,7 +285,7 @@ fn a_washers_two_rims_keep_a_centre_each() {
         .filter_map(|(p, from)| from.edge.map(|e| e.dist(p.at)))
         .collect();
     radii.sort_by(f64::total_cmp);
-    assert!(radii.len() == 2 && (radii[0] - 4.0).abs() < 1e-9 && (radii[1] - 10.0).abs() < 1e-9, "one centre per rim: {got:?}");
+    assert!(radii.len() == 2 && (radii[0] - 4.0).abs() < 1e-9 && (radii[1] - 10.0).abs() < 1e-9, "one center per rim: {got:?}");
 }
 
 #[test]
@@ -304,7 +304,7 @@ fn a_washer_far_from_the_origin_keeps_both_its_rims() {
         .filter_map(|(p, from)| from.edge.map(|e| e.dist(p.at)))
         .collect();
     radii.sort_by(f64::total_cmp);
-    assert!(radii.len() == 2 && (radii[0] - 4.0).abs() < 1e-6 && (radii[1] - 4.05).abs() < 1e-6, "one centre per rim: {radii:?} in {got:?}");
+    assert!(radii.len() == 2 && (radii[0] - 4.0).abs() < 1e-6 && (radii[1] - 4.05).abs() < 1e-6, "one center per rim: {radii:?} in {got:?}");
 }
 
 #[test]

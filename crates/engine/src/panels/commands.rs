@@ -148,7 +148,7 @@ impl CatalogueState {
             || self.workspaces.len() > MAX_WORKSPACES
             || self.remembered.len() > MAX_WORKSPACES
         {
-            return Err(error(Rule::CollectionLimit, "layout catalogue count cap"));
+            return Err(error(Rule::CollectionLimit, "layout catalog count cap"));
         }
         let mut metadata = 0_usize;
         for (id, item) in &self.workspaces {
@@ -163,7 +163,7 @@ impl CatalogueState {
         let mut names = std::collections::BTreeSet::new();
         for (name, stored) in self.builtins.iter().chain(&self.users) {
             if preset_name(name)? != *name {
-                return Err(error(Rule::Schema, "preset name must be normalised"));
+                return Err(error(Rule::Schema, "preset name must be normalized"));
             }
             if !names.insert(folded_preset_name(name).collect::<String>()) {
                 return Err(error(Rule::DuplicateId, "preset names must be distinct regardless of case"));
@@ -177,7 +177,7 @@ impl CatalogueState {
             bytes = bytes.saturating_add(stored.bytes.len() + stored.rejected.as_ref().map_or(0, |r| r.len()));
         }
         if metadata > MAX_CATALOGUE_METADATA_BYTES || bytes > MAX_CATALOGUE_BYTES {
-            return Err(error(Rule::CollectionLimit, "aggregate layout catalogue byte cap"));
+            return Err(error(Rule::CollectionLimit, "aggregate layout catalog byte cap"));
         }
         Ok(())
     }
@@ -662,7 +662,7 @@ fn lower(command: PanelCommand, state: &LayoutReply, registry: &PanelRegistry, w
             revision(p.expected_revision, state)?;
             Mutation::ResetPair { first: p.first, second: p.second }
         }
-        _ => return Err(error(Rule::Capability, "catalogue/query commands require individual transactions")),
+        _ => return Err(error(Rule::Capability, "catalog/query commands require individual transactions")),
     })
 }
 
@@ -777,7 +777,7 @@ fn stage_current_prepared(
         let prepared = context.catalogue.prepare(next)?;
         let current = context.sink.inspect();
         if context.catalogue.state() != &source_catalogue || current != *state {
-            return Err(error(Rule::Revision, "layout or catalogue changed during storage staging"));
+            return Err(error(Rule::Revision, "layout or catalog changed during storage staging"));
         }
         let current_context = preparation_context(&current_envelope_snapshot(&*context.catalogue, &current, context.registry)?)?;
         if current_context != source_context {
@@ -798,11 +798,11 @@ fn stage_current_prepared(
     let stored = StoredEnvelope::new(&envelope, recovery.as_deref(), context.registry)?;
     next.remembered.insert(envelope.layout.workspace.clone(), stored);
     if context.catalogue.state() != &source_catalogue {
-        return Err(error(Rule::Revision, "catalogue changed during layout projection"));
+        return Err(error(Rule::Revision, "catalog changed during layout projection"));
     }
     let prepared = context.catalogue.prepare(next)?;
     if context.catalogue.state() != &source_catalogue {
-        return Err(error(Rule::Revision, "catalogue changed during storage staging"));
+        return Err(error(Rule::Revision, "catalog changed during storage staging"));
     }
     // Inspect can change through external adapters between planning and dispatch.
     // Every action below includes the inspected revision; no stale catalogue publishes.

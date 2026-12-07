@@ -73,7 +73,7 @@ fn icon_data() -> Result<(), String> {
     if let Some(groups) = palette.get("variants").and_then(toml::Value::as_table) {
         for (vision, group) in groups {
             if !matches!(vision.as_str(), "red-green" | "blue-yellow") {
-                return Err(format!("unknown icon colour-vision group {vision}"));
+                return Err(format!("unknown icon color-vision group {vision}"));
             }
             for (accent, overrides) in group.as_table().ok_or("invalid variant group")? {
                 let a = accent_names.iter().position(|n| n == accent).ok_or_else(|| format!("variant: unknown accent {accent}"))?;

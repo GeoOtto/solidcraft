@@ -555,7 +555,7 @@ fn a_round_edge_puts_the_hole_on_its_centre() {
     let d = h.app.dialog.as_ref().unwrap();
     assert_eq!(d.inputs[d.active].label, "Reference 1", "the next edge pick goes to Reference 1, not to the hidden Reference 2");
     // The hole jumps onto the centre; the offsets take the place of Distance 1 and Reference 2.
-    assert!(place(&h).dist(Vec3::new(20.0, 15.0, 15.0)) < 1e-6, "the hole is on the boss's centre: {:?}", place(&h));
+    assert!(place(&h).dist(Vec3::new(20.0, 15.0, 15.0)) < 1e-6, "the hole is on the boss's center: {:?}", place(&h));
     assert_eq!(offsets(&h), ["0.00 mm", "0.00 mm"]);
     assert!(h.at(&json!({"handle": "dialog:Offset Z"})).is_err(), "a hole starts on its face: no Z");
     assert!(h.at(&json!({"handle": "dialog:Offset X"})).is_ok(), "Offset X has a row");

@@ -473,7 +473,7 @@ fn pictures_show_a_plain_cut_without_the_hatch() {
     };
     let solid = |img: &[u8]| pixels(img).filter(|p| p[..3].iter().zip([40u8, 160, 90]).all(|(a, b)| a.abs_diff(b) <= 3)).count();
     let (hatched, plain) = (picture(true), picture(false));
-    assert!(solid(&plain) > 500, "plain cut: {} pixels in the body's colour", solid(&plain));
+    assert!(solid(&plain) > 500, "plain cut: {} pixels in the body's color", solid(&plain));
     assert!(solid(&hatched) < 50, "the hatched cut is tinted: {}", solid(&hatched));
 }
 
@@ -622,7 +622,7 @@ fn pictures_show_the_surface_analysis() {
     // The flat colour is dark, so the plain picture's edge lines come near it in places.
     assert!(
         flats(&curvature) > 3000 && flats(&plain) * 10 < flats(&curvature),
-        "flat faces in the flat colour: {} (plain {})",
+        "flat faces in the flat color: {} (plain {})",
         flats(&curvature),
         flats(&plain)
     );

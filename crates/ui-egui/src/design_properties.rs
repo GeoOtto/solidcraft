@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(super::axis_label(2), "Principal axis 3");
         let tk = solidcraft_theme::Tokens::view();
         for colour in tk.principal_axes() {
-            assert!(!tk.axes().contains(&colour), "{colour:?} is an X, Y or Z colour");
+            assert!(!tk.axes().contains(&colour), "{colour:?} is an X, Y or Z color");
         }
         assert_eq!(super::window_title("Untitled", &v), "Properties", "the whole design's card has no file name in its title");
 

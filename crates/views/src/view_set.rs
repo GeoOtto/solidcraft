@@ -2232,7 +2232,7 @@ mod tests {
         let a = set.open(ViewKind::Sheet, Some("a".into()), false);
         let b = set.open(ViewKind::Sheet, Some("b".into()), false);
         assert!(set.close(b));
-        assert_eq!(set.active().id, a, "the left neighbour takes over");
+        assert_eq!(set.active().id, a, "the left neighbor takes over");
         assert!(set.activate(only) && set.close(only));
         assert_eq!(set.active().id, a, "the first view closing hands over to the right");
         assert!(!set.close(only) && !set.close(12345), "unknown ids close nothing");

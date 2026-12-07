@@ -391,7 +391,7 @@ pub(crate) fn lay(start: [f64; 3], path: &[SeamPiece], n: [f64; 3], tol: f64) ->
                 let (v0, v1) = (sub(from, center), sub(to, center));
                 let radius = len(v0);
                 if !(radius.is_finite() && len(v1).is_finite()) || radius < tol || (radius - len(v1)).abs() > tol {
-                    return bad("a seam arc whose ends are not as far from its centre, or not finite");
+                    return bad("a seam arc whose ends are not as far from its center, or not finite");
                 }
                 let [_, u0] = affine::orthonormal_axes(axis, v0)?;
                 let [_, u1] = affine::orthonormal_axes(axis, v1)?;

@@ -607,13 +607,13 @@ mod tests {
             lit.r() > plain.r() && lit.g() > plain.g() && lit.b() > plain.b(),
             "the hovered face is lifted as the view lifts it: {plain:?} → {lit:?}"
         );
-        assert_ne!(lit, t.sel_face, "not the selection colour");
+        assert_ne!(lit, t.sel_face, "not the selection color");
         let middle = |img: &egui::ColorImage| img.pixels[img.size[1] / 2 * img.size[0] + img.size[0] / 2];
         let red = middle(&compose(&r, &shape, &look(NavigatorTexture::Modeled)));
         assert!(red.r() > red.g() * 3 && red.r() > red.b() * 3, "the body's red: {red:?}");
         let themed = middle(&compose(&r, &shape, &look(NavigatorTexture::Themed)));
         let shade = f32::from(themed.r()) / f32::from(t.navigator_face.r().max(1));
-        assert!((0.7..=1.01).contains(&shade), "the navigator's face colour, shaded: {themed:?}");
+        assert!((0.7..=1.01).contains(&shade), "the navigator's face color, shaded: {themed:?}");
         // The gizmo draws without a frame failing in both textures.
         custom(&mut h);
         for texture in ["modeled", "themed"] {

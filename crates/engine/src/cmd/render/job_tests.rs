@@ -2211,7 +2211,7 @@ fn saved_cpu_aging_cold_reopen_resolves_exact_target_and_changes_real_png_withou
     let image = image::load_from_memory(frame.png()).unwrap().to_rgba8();
     assert!(
         image.pixels().any(|pixel| u16::from(pixel[0]) > u16::from(pixel[1]) + 20 && u16::from(pixel[0]) > u16::from(pixel[2]) + 20),
-        "actual captured CPU aging must colour the visible panel"
+        "actual captured CPU aging must color the visible panel"
     );
     assert!(Arc::ptr_eq(&document, &s.doc));
     assert_eq!(before, (s.revision, s.evaluations, s.undo.len(), s.redo.len(), s.is_dirty()));
@@ -3479,7 +3479,7 @@ mod native_camera_queue_preparation {
         let neighbour_handle = neighbour.render_job_handle(serde_json::from_value(reply["job"].clone()).unwrap()).unwrap();
         wait_released(&neighbour_handle);
         let neighbour_frame = neighbour_handle.frame().unwrap().unwrap();
-        assert!(neighbour_host.admitted_bytes() > 0, "the neighbour's completed image stays admitted");
+        assert!(neighbour_host.admitted_bytes() > 0, "the neighbor's completed image stays admitted");
 
         let (mut first, worker) = initial(&mut s, json!({}));
         batch::finish_retained(&mut s, &mut first).unwrap();
@@ -3818,7 +3818,7 @@ mod native_camera_queue_preparation {
         assert_eq!((s.render_queue_state().running, s.render_queue_state().waiting), (0, 0));
         assert_eq!(host.admitted_bytes(), held, "window-side refusal retains all source, request and plan leases");
         worker.retire(first);
-        assert_eq!(host.admitted_bytes(), 0, "same worker drops ownership before acknowledgement");
+        assert_eq!(host.admitted_bytes(), 0, "same worker drops ownership before acknowledgment");
         s.set_command_check(None);
         let reply = s.execute("render.start", &json!({"settings":{"width":1,"height":1,"job":{"method":"raster"}}})).unwrap();
         let job: solidcraft_render::job::JobId = serde_json::from_value(reply["job"].clone()).unwrap();

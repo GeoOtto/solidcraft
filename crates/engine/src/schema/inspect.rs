@@ -499,7 +499,7 @@ impl JsonSchema for ThreadSeries {
             .filter_map(|i| Some(json!({"type": "string", "const": serde_json::to_value(i.item).ok()?, "description": format!("{}.", i.name)})))
             .collect();
         json_schema!({
-            "description": "A series of the thread catalogue, by its key: the items of the thread service's catalogue, in its order, each under the catalogue's name for it; the last, custom, a thread off the standards' lists, made from its designation (`Custom 10x1.5x60` for a 60 degree V, `Custom Tr20x2.5`).",
+            "description": "A series of the thread catalog, by its key: the items of the thread service's catalog, in its order, each under the catalog's name for it; the last, custom, a thread off the standards' lists, made from its designation (`Custom 10x1.5x60` for a 60 degree V, `Custom Tr20x2.5`).",
             "oneOf": items
         })
     }

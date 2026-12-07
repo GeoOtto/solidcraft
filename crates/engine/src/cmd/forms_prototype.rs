@@ -6068,7 +6068,7 @@ mod tests {
             assert!(hierarchy.details.iter().all(Vec::is_empty), "the authored base and its original levels stay intact");
             assert_eq!(form.logical.faces.len(), 14);
             assert_eq!(form.cage.faces.len(), 32);
-            assert!(!hierarchy.controls.contains_key(&centre), "the cap centre is not a new selectable control");
+            assert!(!hierarchy.controls.contains_key(&centre), "the cap center is not a new selectable control");
             assert_eq!(form.inspect()["undo"], 1);
             for (face, cells) in hierarchy.layout().unwrap().owners[..24].as_chunks::<4>().0.iter().enumerate() {
                 assert!(cells.iter().all(|owner| *owner == Some(face)), "every original logical face retains its four cell owners");
@@ -6087,7 +6087,7 @@ mod tests {
             for (old, new) in evaluator.faces[..4].iter().zip(&form.cage.faces[..4]) {
                 for (&old, &new) in old.iter().zip(new) {
                     let expected = source_points[old] + displacement;
-                    assert!(form.surface.vertices[new].dist(expected) < 1e-7, "retain every cap grid station, including its centre");
+                    assert!(form.surface.vertices[new].dist(expected) < 1e-7, "retain every cap grid station, including its center");
                     if !checkpoint {
                         assert!(ghost.vertices[new].dist(expected) < 1e-7, "the same affine cap response drives the ghost and authored continuation");
                     }

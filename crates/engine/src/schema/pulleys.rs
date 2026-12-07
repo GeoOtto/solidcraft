@@ -54,7 +54,7 @@ fn bore_diameter_schema(_: &mut SchemaGenerator) -> Schema {
 /// Within ±160 mm (the largest pulley's grooves); `pulley.insert` also keeps the hole inside them.
 fn bore_offset_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({
-        "description": "The axle hole's centre along +X, in mm (default 0: on the axis). The hole, offset and radius together, must stay at least 0.5 mm inside the grooves' bottoms.",
+        "description": "The axle hole's center along +X, in mm (default 0: on the axis). The hole, offset and radius together, must stay at least 0.5 mm inside the grooves' bottoms.",
         "type": ["number", "null"],
         "minimum": -160,
         "maximum": 160

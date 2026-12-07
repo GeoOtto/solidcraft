@@ -302,7 +302,7 @@ fn finish_exit_label_and_its_button_are_centred() {
     // Finish and Cancel Sketch (#3838) sit side by side, the pair centred over the label.
     let finish = scenario::handles("button:sketch.finish")[0].1;
     let cancel = scenario::handles("button:sketch.cancel")[0].1;
-    assert!(finish.x < label.x && label.x < cancel.x, "the label is centred under the pair, Finish first: {label:?} {finish:?} {cancel:?}");
+    assert!(finish.x < label.x && label.x < cancel.x, "the label is centered under the pair, Finish first: {label:?} {finish:?} {cancel:?}");
 
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
     let mut out =
@@ -313,7 +313,7 @@ fn finish_exit_label_and_its_button_are_centred() {
     let mut out = h.ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| h.app.ui(ui));
     let rows = out.shapes.iter().find_map(|shape| label_rows(&shape.shape)).expect("the Finish Sketch panel label is drawn");
     assert_eq!(rows.len(), 1, "the translated Exit section label fits one row: {rows:?}");
-    assert!((rows[0].center().x - label.x).abs() < 1.0, "the label is centred: {rows:?}");
+    assert!((rows[0].center().x - label.x).abs() < 1.0, "the label is centered: {rows:?}");
     let hover = solidcraft_theme::Tokens::get().hover;
     let lr = out.shapes.iter().find_map(|shape| hover_rect(&shape.shape, hover, label)).expect("the hovered label is highlighted");
     assert!(rows.iter().all(|row| lr.contains_rect(*row)), "the highlight holds the label: {lr:?} {rows:?}");

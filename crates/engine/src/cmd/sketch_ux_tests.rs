@@ -783,7 +783,7 @@ fn dragging_a_circumscribed_polygon_keeps_it_regular() {
         for drag_corner in [false, true] {
             let mut s = new_sketch();
             let out = run(&mut s, "sketch.polygon.circumscribed", json!({"center": [50, 50], "radius": 10, "sides": sides}));
-            assert_eq!(out["sketch"]["dof"], 4, "{sides} sides: centre, size and turn only: {}", out["sketch"]);
+            assert_eq!(out["sketch"]["dof"], 4, "{sides} sides: center, size and turn only: {}", out["sketch"]);
             let (corners, c, r) = polygon_shape(&s, &out);
             assert_regular(&corners, c, "as drawn");
             assert!((r - 10.0).abs() < 1e-9);
@@ -820,7 +820,7 @@ fn a_circumscribed_polygon_follows_a_radius_parameter() {
     run(&mut s, "parameters.add", json!({"name": "n", "expression": "5", "unit": ""}));
     let out = run(&mut s, "sketch.polygon.circumscribed", json!({"center": [0, 0], "radius": "r", "sides": "n"}));
     assert_eq!(out["curves"].as_array().unwrap().len(), 5, "sides read from the parameter n");
-    assert_eq!(out["sketch"]["dof"], 1, "only the turn is free (the centre sits on the origin, the size is driven): {}", out["sketch"]);
+    assert_eq!(out["sketch"]["dof"], 1, "only the turn is free (the center sits on the origin, the size is driven): {}", out["sketch"]);
     let (corners, _, r) = polygon_shape(&s, &out);
     assert!((r - 10.0).abs() < 1e-9);
     run(&mut s, "parameters.change", json!({"name": "r", "expression": "20 mm"}));
@@ -1418,10 +1418,10 @@ fn a_circle_centred_on_a_dragged_end_does_not_set_the_step() {
     run(&mut s, "sketch.dimension", json!({"entities": ["la"], "value": 20}));
     run(&mut s, "sketch.circle.center", json!({"center": [120, 100], "radius": 0.01}));
     let sk = sketch(&s);
-    assert_eq!(sk.resolve_point("la.end"), sk.resolve_point("c1.center"), "circle centre merges into la.end");
+    assert_eq!(sk.resolve_point("la.end"), sk.resolve_point("c1.center"), "circle center merges into la.end");
     assert!(
         !sk.constraints.iter().any(|c| matches!(c.kind, solidcraft_sketch::ConstraintKind::Coincident { .. })),
-        "shared centre needs no Coincident constraint"
+        "shared center needs no Coincident constraint"
     );
     let steps = drag_steps(&s, "la.end", [120.0, 100.0], [120.0, 101.0]);
     eprintln!("1 mm drag next to a 0.01 mm circle on the end: {steps} steps");
@@ -1764,7 +1764,7 @@ fn an_ellipse_half_axis_dimension_follows_where_its_text_is_pulled() {
         let kind = sk.constraints.iter().find(|c| c.kind.is_dimension()).map(|c| c.kind.clone()).expect("a dimension");
         let ConstraintKind::Distance { p, q, .. } = kind else { return ("radius".to_string(), 0.0, r) };
         let (pc, end) = (sk.point(p).expect("centre"), sk.point(q).expect("axis end"));
-        assert!(pc.len() < 1e-9, "measured from the centre: {pc:?}");
+        assert!(pc.len() < 1e-9, "measured from the center: {pc:?}");
         let which = if (pc.dist(end) - 20.0).abs() < 1e-6 { "major" } else { "minor" };
         assert_eq!(r["axis"], json!(which), "{r}");
         // The end on the text's side.
@@ -2340,7 +2340,7 @@ fn the_first_dimension_of_a_lone_circle_keeps_its_centre() {
         let sk = sketch(&s);
         let c = sk.curves.iter().position(|c| c.id == circle).unwrap();
         let centre = sk.center(c).unwrap();
-        assert!(centre.dist(solidcore_record::Vec2::new(-9.0, 40.5)) < 1e-6, "{ty}: the centre moved to {centre:?}");
+        assert!(centre.dist(solidcore_record::Vec2::new(-9.0, 40.5)) < 1e-6, "{ty}: the center moved to {centre:?}");
         let want = if ty == "diameter" { 3.25 } else { 6.5 };
         assert!((sk.radius(c).unwrap() - want).abs() < 1e-6, "{ty}: radius {:?}", sk.radius(c));
     }
@@ -2354,7 +2354,7 @@ fn the_first_dimension_of_a_lone_circle_keeps_its_centre() {
         let sk = sketch(&s);
         let c = sk.curves.iter().position(|c| c.id == circle).unwrap();
         let centre = sk.center(c).unwrap();
-        assert!(centre.dist(solidcore_record::Vec2::new(12.0, -7.0)) < 1e-9, "{ty}: the centre moved to {centre:?}");
+        assert!(centre.dist(solidcore_record::Vec2::new(12.0, -7.0)) < 1e-9, "{ty}: the center moved to {centre:?}");
         assert!((sk.radius(c).unwrap() - want).abs() < 1e-12, "{ty}: radius {:?}", sk.radius(c));
     }
     // A first distance from the origin to the centre still scales the lone circle (#1365).
@@ -2366,7 +2366,7 @@ fn the_first_dimension_of_a_lone_circle_keeps_its_centre() {
     let sk = sketch(&s);
     let c = sk.curves.iter().position(|c| c.id == circle).unwrap();
     let centre = sk.center(c).unwrap();
-    assert!(centre.dist(solidcore_record::Vec2::new(60.0, 80.0)) < 1e-6, "the centre is at {centre:?}");
+    assert!(centre.dist(solidcore_record::Vec2::new(60.0, 80.0)) < 1e-6, "the center is at {centre:?}");
     assert!((sk.radius(c).unwrap() - 10.0).abs() < 1e-6, "radius {:?}", sk.radius(c));
     // A sketch axis the centre is held on is not a second curve: the diameter sizes the circle in place.
     let mut s = new_sketch();
@@ -2378,7 +2378,7 @@ fn the_first_dimension_of_a_lone_circle_keeps_its_centre() {
     let sk = sketch(&s);
     let c = sk.curves.iter().position(|c| c.id == circle).unwrap();
     let centre = sk.center(c).unwrap();
-    assert!(centre.dist(solidcore_record::Vec2::new(0.0, 40.0)) < 1e-6, "the centre moved to {centre:?}");
+    assert!(centre.dist(solidcore_record::Vec2::new(0.0, 40.0)) < 1e-6, "the center moved to {centre:?}");
     assert!((sk.radius(c).unwrap() - 10.0).abs() < 1e-6, "radius {:?}", sk.radius(c));
 }
 

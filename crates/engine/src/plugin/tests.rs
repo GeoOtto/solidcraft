@@ -4071,7 +4071,7 @@ mod native {
             "form_guard":{"document_id":"another-design","revision":revision}});
         let before = s.doc.clone();
         let reply = s.execute("plugin.run", &args).unwrap();
-        assert_eq!(reply["form_validation"]["changed"], true, "a current design token still requires form acknowledgement");
+        assert_eq!(reply["form_validation"]["changed"], true, "a current design token still requires form acknowledgment");
         assert_eq!(s.doc, before);
         assert!(s.undo.is_empty(), "revalidation does not run the entry");
 

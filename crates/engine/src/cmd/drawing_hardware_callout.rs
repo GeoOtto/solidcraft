@@ -72,12 +72,12 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
                 let point = s.doc.corner_reference(&s.model, &pick, &[]).ok()?;
                 Some(Anchor::Corner { view, point })
             });
-            found.ok_or_else(|| bad(ADD, "the hole's circular edge was not found on the model: give `corner`, its centre"))?
+            found.ok_or_else(|| bad(ADD, "the hole's circular edge was not found on the model: give `corner`, its center"))?
         }
         (None, Some(corner)) => {
             let point = s.doc.corner_reference(&s.model, &corner.pick, &corner.path).map_err(|why| bad(ADD, why.to_string()))?;
             if !point.centre {
-                return Err(bad(ADD, "`corner` is the centre of the hole's circular edge, not a corner"));
+                return Err(bad(ADD, "`corner` is the center of the hole's circular edge, not a corner"));
             }
             Anchor::Corner { view, point }
         }

@@ -1209,7 +1209,7 @@ fn linked_split_face_strips_keep_distinct_colours_through_link_reopen_update_and
     run(&mut asm, "component.update_links", json!({}));
     assert_eq!(rgb(&asm, [5.0, 5.0, 10.0]), None, "locally removed strip must stay removed");
     assert_eq!(rgb(&asm, [15.0, 5.0, 10.0]), Some([255, 255, 0]), "sibling strip must still update from source");
-    assert_eq!(rgb(&asm, [25.0, 5.0, 10.0]), Some([0, 0, 255]), "untouched sibling strip must keep its colour");
+    assert_eq!(rgb(&asm, [25.0, 5.0, 10.0]), Some([0, 0, 255]), "untouched sibling strip must keep its color");
 
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -3364,7 +3364,7 @@ fn hole_on_linked_qualified_face_survives_relink_when_distant_cut_deleted() {
         let stored = s.doc.feature(hole_id).unwrap().face_names.clone();
         assert!(
             stored.first().is_some_and(|n| n.contains(":link:") && n.contains("#[")),
-            "expected linked neighbour-qualified face name: {stored:?}"
+            "expected linked neighbor-qualified face name: {stored:?}"
         );
         assert_eq!(s.model.result(hole_id).and_then(|r| r.error.clone()), None);
 
@@ -3410,7 +3410,7 @@ fn hole_on_linked_qualified_face_survives_relink_when_distant_cut_deleted() {
         let stored = s.doc.feature(hole_id).unwrap().face_names.clone();
         assert!(
             stored.first().is_some_and(|n| n.contains(":link:") && n.contains("#[") && n.contains(&format!("F{asm_cut_id}:"))),
-            "expected linked + assembly neighbour qualifier: {stored:?}"
+            "expected linked + assembly neighbor qualifier: {stored:?}"
         );
 
         run(&mut s, "component.relink", json!({"component": comp, "path": after, "names": "sync"}));

@@ -259,7 +259,7 @@ pub(crate) fn script_steps(doc: &Document, has_body: &dyn Fn(&str) -> bool, own:
     }
     let mut omitted = Vec::new();
     for (empty, what) in [
-        (doc.appearances.is_empty(), "appearances (colours of bodies and faces)"),
+        (doc.appearances.is_empty(), "appearances (colors of bodies and faces)"),
         (doc.canvases.is_empty(), "canvases (reference images)"),
         (doc.point_clouds.is_empty(), "point clouds"),
         (doc.print_faces.is_empty(), "print-face assignments (body.print_face)"),
@@ -495,7 +495,7 @@ pub(crate) fn script_steps(doc: &Document, has_body: &dyn Fn(&str) -> bool, own:
                 let predicted_color = solidcraft_doc::component_color::automatic_color(color_index);
                 color_index = color_index.saturating_add(1);
                 if doc.component_identification_color(c.id) != predicted_color {
-                    omitted.push(format!("identification colour of `{}`", c.name));
+                    omitted.push(format!("identification color of `{}`", c.name));
                 }
                 if let Some(part) = doc.parts.get(&c.id) {
                     // A part rebuilds its features at the ids its own steps

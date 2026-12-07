@@ -204,7 +204,7 @@ pub fn read_gltf(bytes: &[u8], file: &str, load: Loader<'_>) -> Result<GltfImpor
         warnings.push(format!("the node tree is too large or too deep: only the first {MAX_PLACEMENTS} placements were read"));
     }
     if doc.textures().len() > 0 {
-        warnings.push("textures are not imported: bodies take their materials' base colours".into());
+        warnings.push("textures are not imported: bodies take their materials' base colors".into());
     }
     if doc.skins().len() > 0 || doc.animations().len() > 0 {
         warnings.push("skins and animations are not imported: meshes are placed in their rest pose".into());

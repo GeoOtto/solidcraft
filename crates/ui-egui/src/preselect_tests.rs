@@ -6060,7 +6060,7 @@ fn curve_constraints_take_a_selected_origin_axis() {
         let y = |id: &str| sk.point(sk.resolve_point(id).unwrap()).unwrap().y;
         assert!(y("l1.start").abs() < 1e-6 && y("l1.end").abs() < 1e-6, "reverse {reverse}: line at y {} / {}", y("l1.start"), y("l1.end"));
         let r = sk.radius(sk.curve_index("c1").unwrap()).unwrap();
-        assert!((y("c1.center").abs() - r).abs() < 1e-6, "reverse {reverse}: circle centre at y {} with radius {r}", y("c1.center"));
+        assert!((y("c1.center").abs() - r).abs() < 1e-6, "reverse {reverse}: circle center at y {} with radius {r}", y("c1.center"));
     }
 }
 
@@ -6281,7 +6281,7 @@ fn hovering_a_picked_edge_keeps_it_lit_in_the_pick_colours() {
     assert!(hovered.contains(&(core, Some(32))) && hovered.contains(&(rim, Some(56))), "the picked edge is redrawn thicker");
     assert!(!picked.contains(&(core, Some(32))) && !picked.contains(&(rim, Some(56))), "the picked pass alone draws the narrower widths");
     for (colour, _) in &hovered {
-        assert!(colour != &crate::viewport::c4(t.hover_edge) && colour != &crate::viewport::c4(t.hover_edge_halo), "no hover colour is swapped in");
+        assert!(colour != &crate::viewport::c4(t.hover_edge) && colour != &crate::viewport::c4(t.hover_edge_halo), "no hover color is swapped in");
     }
 }
 

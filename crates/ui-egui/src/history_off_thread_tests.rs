@@ -661,7 +661,7 @@ fn a_computing_batch_says_its_step() {
     // Centred on the navigation bar and above it, clear of the window's own toasts.
     let chip = crate::scenario::rect_of("agent:chip").expect("the chip is drawn");
     let nav = h.app.viewport.layout.as_ref().expect("laid out").navigation;
-    assert!((chip.center().x - nav.center().x).abs() < 1.0 && chip.bottom() < nav.top(), "{chip:?} not centred above {nav:?}");
+    assert!((chip.center().x - nav.center().x).abs() < 1.0 && chip.bottom() < nav.top(), "{chip:?} not centered above {nav:?}");
     for toast in ["toast", "toast:computing"].into_iter().filter_map(crate::scenario::rect_of) {
         assert!(!chip.intersects(toast), "{chip:?} over {toast:?}");
     }

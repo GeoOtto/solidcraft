@@ -1306,7 +1306,7 @@ fn circles_are_one_hole_within_a_tolerance_of_centre_and_radius() {
     let hole: Circle = (Vec2::new(30.0, 40.0), 2.125);
     assert!(same_circle(hole, hole, 1e-6));
     assert!(same_circle(hole, (Vec2::new(30.0 + 5e-7, 40.0 - 5e-7), 2.125 + 5e-7), 1e-6));
-    assert!(!same_circle(hole, (Vec2::new(30.0 + 2e-6, 40.0), 2.125), 1e-6), "centres apart");
+    assert!(!same_circle(hole, (Vec2::new(30.0 + 2e-6, 40.0), 2.125), 1e-6), "centers apart");
     assert!(!same_circle(hole, (Vec2::new(30.0, 40.0), 2.125 + 2e-6), 1e-6), "radii apart");
     assert!(!same_circle(hole, hole, 0.0), "less than nothing apart is no hole");
     assert!(!same_circle(hole, hole, f64::NAN));

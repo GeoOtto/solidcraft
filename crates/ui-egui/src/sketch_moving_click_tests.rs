@@ -286,7 +286,7 @@ fn a_rest_on_the_last_point_makes_the_next_click_a_tangent_arc_and_back_to_a_lin
     assert_eq!(curves(&h), 2, "{:?}", h.app.status);
     let sk = sketch(&h);
     let (centre, radius, start, end) = last_arc(&sk);
-    assert!(centre.dist(solidcraft_kernel::api::record::Vec2::new(0.0, 10.0)) < 1e-6, "centre {centre:?}");
+    assert!(centre.dist(solidcraft_kernel::api::record::Vec2::new(0.0, 10.0)) < 1e-6, "center {centre:?}");
     assert!((radius - 10.0).abs() < 1e-6, "radius {radius}");
     assert!(start.dist(solidcraft_kernel::api::record::Vec2::ZERO) < 1e-6 && end.dist(solidcraft_kernel::api::record::Vec2::new(10.0, 10.0)) < 1e-6);
     let (line, arc) = (sk.curves.first().unwrap(), sk.curves.get(1).unwrap());
@@ -509,7 +509,7 @@ fn arcs_follow_one_another_each_tangent_to_the_last_and_a_pause_after_one_switch
     assert_eq!(curves(&h), 3, "{:?}", h.app.status);
     let sk = sketch(&h);
     let (centre, radius, start, end) = last_arc(&sk);
-    assert!(centre.dist(solidcraft_kernel::api::record::Vec2::new(20.0, 10.0)) < 1e-6, "centre {centre:?}");
+    assert!(centre.dist(solidcraft_kernel::api::record::Vec2::new(20.0, 10.0)) < 1e-6, "center {centre:?}");
     assert!((radius - 10.0).abs() < 1e-6, "radius {radius}");
     assert!(
         start.dist(solidcraft_kernel::api::record::Vec2::new(10.0, 10.0)) < 1e-6

@@ -158,5 +158,5 @@ fn an_edited_colour_carries_the_tokens_that_share_it() {
     let edited = gallery.theme.recolour(edited, shipped.accent, accent);
     assert_eq!((edited.accent, edited.form_primary), (accent, accent));
     assert_eq!(edited.control_height, shipped.control_height + 4.0, "sizes edited before stay");
-    assert_eq!(edited.text, shipped.text, "other colours stay");
+    assert_eq!(edited.text, shipped.text, "other colors stay");
 }

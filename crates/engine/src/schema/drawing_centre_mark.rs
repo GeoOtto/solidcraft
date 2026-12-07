@@ -14,8 +14,8 @@ pub struct MarkId(pub u64);
 impl<'de> Deserialize<'de> for MarkId {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         match Value::deserialize(d)? {
-            Value::String(s) => solidcraft_doc::ids::decode(&s).map(MarkId).ok_or_else(|| D::Error::custom("must be a centre mark id")),
-            _ => Err(D::Error::custom("must be a centre mark id")),
+            Value::String(s) => solidcraft_doc::ids::decode(&s).map(MarkId).ok_or_else(|| D::Error::custom("must be a center mark id")),
+            _ => Err(D::Error::custom("must be a center mark id")),
         }
     }
 }
@@ -25,7 +25,7 @@ impl JsonSchema for MarkId {
         "DrawingCentreMarkId".into()
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({"description": "Centre mark id, in lowercase Crockford base32", "type": "string", "pattern": "^[0-9a-hjkmnp-tv-z]{13}$"})
+        json_schema!({"description": "Center mark id, in lowercase Crockford base32", "type": "string", "pattern": "^[0-9a-hjkmnp-tv-z]{13}$"})
     }
 }
 

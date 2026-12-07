@@ -195,11 +195,11 @@ fn move_rotates_about_a_cylinder_wall_and_moves_from_a_circle_centre() {
     d.kind = kind(POINT_TO_POINT, &h.app.session.doc);
     d.inputs = inputs(POINT_TO_POINT);
     d.inputs[0].items = vec![Sel::Body { name: "Lug".into() }];
-    assert!(label(&d, 1, &rim).ends_with("· circle centre"), "{}", label(&d, 1, &rim));
+    assert!(label(&d, 1, &rim).ends_with("· circle center"), "{}", label(&d, 1, &rim));
     d.inputs[1].items = vec![rim];
     d.inputs[2].items = vec![Sel::Vertex { body: String::new(), point: Vec3::ZERO }];
     let p = params(&h.app, &d).unwrap();
-    assert_eq!(p["translate"], json!(["-40 mm", "0 mm", "-10 mm"]), "the rim's centre onto the origin");
+    assert_eq!(p["translate"], json!(["-40 mm", "0 mm", "-10 mm"]), "the rim's center onto the origin");
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn move_takes_the_centre_of_a_circle_in_a_placed_component_where_it_is_shown() {
     d.inputs[1].items = vec![rim];
     d.inputs[2].items = vec![Sel::Vertex { body: String::new(), point: Vec3::ZERO }];
     let p = params(&h.app, &d).unwrap();
-    assert_eq!(p["translate"], json!(["-40 mm", "-30 mm", "-10 mm"]), "the centre where the component shows it");
+    assert_eq!(p["translate"], json!(["-40 mm", "-30 mm", "-10 mm"]), "the center where the component shows it");
 }
 
 #[test]

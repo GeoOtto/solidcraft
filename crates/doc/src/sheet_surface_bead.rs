@@ -92,7 +92,7 @@ impl SurfaceBead {
     fn refused(&self, why: BeadRefusal) -> DocError {
         DocError::Invalid(match why {
             BeadRefusal::NotFinite => "a bead needs finite sizes on a sheet of positive thickness".into(),
-            BeadRefusal::NoLength => "a bead's centreline has no length".into(),
+            BeadRefusal::NoLength => "a bead's centerline has no length".into(),
             BeadRefusal::NotPositive => format!(
                 "a bead needs a depth, a width and an end length above 0 (depth {}, width {}, end length {})",
                 self.depth, self.width, self.end_length
@@ -243,7 +243,7 @@ impl SurfaceSheet {
                 return Ok((i, qa, qb, far));
             }
         }
-        Err(DocError::Invalid("a bead's centreline must lie on a face of a planar panel of the sheet".into()))
+        Err(DocError::Invalid("a bead's centerline must lie on a face of a planar panel of the sheet".into()))
     }
 
     /// Checks a new bead `b` as [`SurfaceSheet::check_bead`] does, laying the sheet out first;

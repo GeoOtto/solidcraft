@@ -388,7 +388,7 @@ fn units(flag_text: &str, label_text: &str, warnings: &mut Vec<String>) -> f64 {
         Some(3) => match from_label {
             Some(u) => u,
             None => {
-                warnings.push(format!("IGES Global fields 14 and 15: unit flag 3 needs a known label ({shown}); reading millimetres"));
+                warnings.push(format!("IGES Global fields 14 and 15: unit flag 3 needs a known label ({shown}); reading millimeters"));
                 1.0
             }
         },
@@ -405,7 +405,7 @@ fn units(flag_text: &str, label_text: &str, warnings: &mut Vec<String>) -> f64 {
                 u
             }
             None => {
-                warnings.push(format!("IGES Global fields 14 and 15: no usable unit ({shown}); reading millimetres"));
+                warnings.push(format!("IGES Global fields 14 and 15: no usable unit ({shown}); reading millimeters"));
                 1.0
             }
         },

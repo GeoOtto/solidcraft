@@ -42,7 +42,7 @@ status = "needs_review"
 source = "fixture table"
 page = 3
 status = "not_modelled"
-note = "M8 T-nuts are not modelled yet"
+note = "M8 T-nuts are not modeled yet"
 
 [[example]]
 code = "TN-M4-40"
@@ -123,7 +123,7 @@ fn refusals_say_why() {
     let g = load(&dir);
     let long = "9".repeat(200);
     for (code, kind, words) in [
-        ("TN-M8-40", RefusalKind::NotModelled, "not modelled yet"),
+        ("TN-M8-40", RefusalKind::NotModelled, "not modeled yet"),
         ("TN-M4-110", RefusalKind::Invalid, "not a Metric T-nut"),
         ("TN-M4-45", RefusalKind::Invalid, "ordering code"),
         ("XX-M4-40", RefusalKind::Invalid, "ordering code"),
@@ -232,7 +232,7 @@ fn options_outside_the_code_reach_the_script_and_a_tables_columns_are_the_proven
     std::fs::create_dir(dir.path().join("tables")).unwrap();
     std::fs::write(
         dir.path().join("tables/sizes.csv"),
-        "key,row,source,page,status\n6,M6,Lookup source,99,verified\nM6,M6,Fixture catalogue,7,needs_review\n",
+        "key,row,source,page,status\n6,M6,Lookup source,99,verified\nM6,M6,Fixture catalog,7,needs_review\n",
     )
     .unwrap();
     std::fs::write(
@@ -252,7 +252,7 @@ fn options_outside_the_code_reach_the_script_and_a_tables_columns_are_the_proven
     assert_eq!(r.description.as_deref(), Some("caps 2"));
     assert_eq!(r.fields["options"], options);
     let row = r.row.unwrap();
-    assert_eq!((row.source.as_str(), row.page.as_deref(), row.status.as_str()), ("Fixture catalogue", Some("7"), "needs_review"));
+    assert_eq!((row.source.as_str(), row.page.as_deref(), row.status.as_str()), ("Fixture catalog", Some("7"), "needs_review"));
     assert_eq!(r.warnings.len(), 1);
     assert_eq!(g.parse("TN-M6-30").unwrap().description.as_deref(), Some("caps 0"));
     // The letters of a letter map are kept next to its value.

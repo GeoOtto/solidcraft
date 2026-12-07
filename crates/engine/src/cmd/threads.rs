@@ -9,7 +9,7 @@ use solidcraft_kernel::threads as kernel_threads;
 
 /// The refusal of a Thread call that still names the `form` its series once had.
 pub(crate) const FORM_IS_GONE: &str =
-    "`form` is gone: give `series` (a series key such as iso_metric_coarse or unc, or the catalogue's name for one)";
+    "`form` is gone: give `series` (a series key such as iso_metric_coarse or unc, or the catalog's name for one)";
 
 /// The series a `series` names: its key as a design saves it (`iso_metric_coarse`, `unc`,
 /// `whitworth_bsw`) or the catalogue's name for it (`ISO metric coarse (M)`, `UNC`), in any case.
@@ -22,7 +22,7 @@ pub(crate) fn series_named(text: &str) -> Option<ThreadItem> {
 pub(crate) fn unknown_series(text: &str) -> String {
     let keys: Vec<String> = kernel_threads::items().into_iter().map(|i| forms::series_key(i.item)).collect();
     format!(
-        "unknown thread series `{}`: a series key ({}) or the catalogue's name for one (such as `UNC` or `ISO metric coarse (M)`)",
+        "unknown thread series `{}`: a series key ({}) or the catalog's name for one (such as `UNC` or `ISO metric coarse (M)`)",
         super::features::brief(text.trim()),
         keys.join(", ")
     )

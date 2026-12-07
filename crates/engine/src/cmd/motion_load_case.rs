@@ -690,7 +690,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 if j.a.occurrence != target && j.b.occurrence != target {
                     return Err(bad(
                         CMD,
-                        format!("joint `{}` does not touch `{}`: name a rigid joint that ties the part to its neighbour", key.0, params.occurrence.0),
+                        format!("joint `{}` does not touch `{}`: name a rigid joint that ties the part to its neighbor", key.0, params.occurrence.0),
                     ));
                 }
                 if !ids.contains(&j.id) {

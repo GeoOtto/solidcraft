@@ -106,12 +106,12 @@ fn legacy_packed(packed: &str, max: usize) -> Option<Vec<u8>> {
 fn catalogue_from_value(value: &Value) -> PanelResult<Vec<u8>> {
     match value {
         Value::String(packed) => legacy_packed(packed, commands::MAX_CATALOGUE_SNAPSHOT_BYTES)
-            .ok_or_else(|| error(Rule::Schema, "invalid or oversized packed panel catalogue")),
+            .ok_or_else(|| error(Rule::Schema, "invalid or oversized packed panel catalog")),
         Value::Object(object) if object.contains_key("text") || object.contains_key("bytes") => {
             commands::bytes_from_plain(value, commands::MAX_CATALOGUE_SNAPSHOT_BYTES)
         }
         Value::Object(_) => commands::snapshot_from_value(value),
-        _ => Err(error(Rule::Schema, "panel catalogue required")),
+        _ => Err(error(Rule::Schema, "panel catalog required")),
     }
 }
 
@@ -395,7 +395,7 @@ impl PreferenceRecord {
         if value.get("version").and_then(Value::as_u64) != Some(u64::from(RECORD_VERSION)) {
             return Err(error(Rule::Version, "unsupported application panel preferences"));
         }
-        let catalogue = catalogue_from_value(value.get("catalogue").ok_or_else(|| error(Rule::Schema, "panel catalogue required"))?)?;
+        let catalogue = catalogue_from_value(value.get("catalogue").ok_or_else(|| error(Rule::Schema, "panel catalog required"))?)?;
         let mut fields = value.clone();
         if let Some(object) = fields.as_object_mut() {
             object.remove("catalogue");

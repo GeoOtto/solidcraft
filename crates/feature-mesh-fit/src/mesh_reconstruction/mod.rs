@@ -352,7 +352,7 @@ fn resolve_slivers(kept: &mut Vec<[u32; 3]>, slivers: &[(u32, u32, u32)]) -> Res
             waiting.entry(edge(u, v)).or_default().push((u, v, middle));
             continue;
         };
-        let t = kept.get(i).copied().ok_or_else(|| invalid("missing sliver neighbour"))?;
+        let t = kept.get(i).copied().ok_or_else(|| invalid("missing sliver neighbor"))?;
         let Some((x, y, z)) = sides(t).into_iter().find(|&(a, b, _)| edge(a, b) == edge(u, v)) else {
             continue;
         };
@@ -364,7 +364,7 @@ fn resolve_slivers(kept: &mut Vec<[u32; 3]>, slivers: &[(u32, u32, u32)]) -> Res
         let j = kept.len();
         let left = [x, middle, z];
         let right = [middle, y, z];
-        *kept.get_mut(i).ok_or_else(|| invalid("missing sliver neighbour"))? = left;
+        *kept.get_mut(i).ok_or_else(|| invalid("missing sliver neighbor"))? = left;
         kept.push(right);
         for (index, tri) in [(i, left), (j, right)] {
             for (a, b, _) in sides(tri) {

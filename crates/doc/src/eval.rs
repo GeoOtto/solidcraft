@@ -14667,7 +14667,7 @@ fn with_references(vals: &BTreeMap<String, Value>, st: &ModelState, f: &Feature,
     let frame = crate::hole_reference::reference_frame(st, at, dir, &edges, false)?;
     let centre = frame.place(at, &distances)?;
     if on_face && !crate::hole_reference::on_reference_face(st, &frame, centre) {
-        return Err(DocError::Invalid("the reference distances put the hole's centre off its face".into()));
+        return Err(DocError::Invalid("the reference distances put the hole's center off its face".into()));
     }
     Ok(centre)
 }
@@ -19741,7 +19741,7 @@ fn pattern_seed_center(
         }
     }
     if bounds.is_empty() || !bounds.center().is_finite() {
-        return Err(DocError::Invalid("cannot find the centre of the pattern seed".into()));
+        return Err(DocError::Invalid("cannot find the center of the pattern seed".into()));
     }
     Ok(bounds.center())
 }
@@ -25228,7 +25228,7 @@ fn bodies_centre(st: &ModelState, bodies: &[crate::BodyName]) -> Result<Vec3> {
             Some((lo, hi)) => (lo.min(x.min), hi.max(x.max)),
         });
     }
-    bb.map(|(lo, hi)| (lo + hi) * 0.5).filter(|c| c.is_finite()).ok_or_else(|| DocError::Invalid("the bodies have no centre to scale about".into()))
+    bb.map(|(lo, hi)| (lo + hi) * 0.5).filter(|c| c.is_finite()).ok_or_else(|| DocError::Invalid("the bodies have no center to scale about".into()))
 }
 
 /// Evaluate one feature into its scratch state; the caller commits it only after validation.
@@ -25696,10 +25696,10 @@ fn eval_feature_kind(
                 }
             }
             if *modeled && thread.is_none() {
-                return Err(DocError::Invalid("a modelled thread needs a tapped hole".into()));
+                return Err(DocError::Invalid("a modeled thread needs a tapped hole".into()));
             }
             if ease_out.is_some() && !*modeled {
-                return Err(DocError::Invalid("a runout is cut only on a modelled thread".into()));
+                return Err(DocError::Invalid("a runout is cut only on a modeled thread".into()));
             }
             if thread_depth.is_some_and(|d| !d.is_finite() || d <= 0.0) {
                 return Err(DocError::Invalid("thread depth must be finite and positive".into()));

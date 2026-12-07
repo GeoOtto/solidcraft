@@ -2095,7 +2095,7 @@ mod tests {
                         assert_eq!(icon.size(), egui::vec2(36.0, 36.0));
                         assert!((icon.left() - card.left() - 13.0).abs() <= 1.0, "12 pt padding inside the border");
                         for control in [icon, folder, checkbox] {
-                            assert!((control.center().y - icon.center().y).abs() <= 1.0, "original card row remains vertically centred");
+                            assert!((control.center().y - icon.center().y).abs() <= 1.0, "original card row remains vertically centered");
                         }
                         assert!((checkbox.right() - card.right() + 13.0).abs() <= 1.0, "right padding matches left");
                         let mut quiet = true;

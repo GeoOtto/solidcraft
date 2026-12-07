@@ -586,10 +586,10 @@ fn a_center_rectangle_takes_snaps_for_its_centre_and_corner() {
     let mut s = with_lines();
     let before = point_count(&s);
     let r = run(&mut s, "sketch.rectangle.center", json!({"center": "on:base:20,0", "corner": "on:side:50,12"}));
-    assert_eq!(point_count(&s), before + 5, "four corners and the centre: {r}");
+    assert_eq!(point_count(&s), before + 5, "four corners and the center: {r}");
     assert_eq!(constraints_of(&mut s, "point_on_curve").len(), 2, "{r}");
     assert_eq!(constraints_of(&mut s, "midpoint").len(), 1, "{r}");
-    assert_eq!(healthy(&mut s, "centre and corner on curves"), 2);
+    assert_eq!(healthy(&mut s, "center and corner on curves"), 2);
     let top_right = r["corners"]["top_right"].as_str().unwrap();
     let si = run(&mut s, "sketch.inspect", json!({}));
     let at = si["points"].as_array().unwrap().iter().find(|q| q["id"] == top_right).map(|q| q["at"].clone()).unwrap();
@@ -605,9 +605,9 @@ fn a_center_rectangle_takes_snaps_for_its_centre_and_corner() {
         let si = run(&mut s, "sketch.inspect", json!({}));
         let at = si["points"].as_array().unwrap().iter().find(|q| q["id"] == centre.as_str()).map(|q| q["at"].clone()).unwrap();
         assert!((at[0].as_f64().unwrap() - 20.0).abs() < 1e-9 && at[1].as_f64().unwrap().abs() < 1e-9, "{corner:?}: {centre} at {at}");
-        assert_eq!(healthy(&mut s, "centre held"), 3, "{corner:?}");
+        assert_eq!(healthy(&mut s, "center held"), 3, "{corner:?}");
         run(&mut s, "sketch.delete", json!({"entities": held}));
-        assert_eq!(healthy(&mut s, "centre freed"), 4, "{corner:?}");
+        assert_eq!(healthy(&mut s, "center freed"), 4, "{corner:?}");
     }
 }
 
@@ -650,7 +650,7 @@ fn a_bad_snap_or_a_refused_rectangle_leaves_the_sketch_alone() {
         ("sketch.rectangle.two_point", json!({"p0": "on:nope:20,0", "p1": [40, 25]}), "unknown curve"),
         ("sketch.rectangle.two_point", json!({"p0": "on:base:20,0", "p1": [20, 25]}), "must differ in x and y"),
         ("sketch.rectangle.two_point", json!({"p0": "on:base:20,3", "p1": [40, 0]}), "must differ in x and y"),
-        ("sketch.rectangle.center", json!({"center": "mid:base", "corner": [30, 9]}), "must differ from the centre"),
+        ("sketch.rectangle.center", json!({"center": "mid:base", "corner": [30, 9]}), "must differ from the center"),
         ("sketch.rectangle.center", json!({"center": [10, 10], "corner": "on:side:abc"}), "must be a point [x, y] or a snap"),
     ];
     for (id, p, why) in calls {
@@ -767,18 +767,18 @@ fn a_center_rectangle_centre_takes_a_vertex_a_midpoint_and_a_crossing() {
         let r = run(&mut s, "sketch.rectangle.center", json!({"center": {"vertex": [60, 0, 10]}, "corner": [50, 8], "connect": connect}));
         let tied = constraints_of(&mut s, "coincident");
         assert_eq!(tied.len(), 1, "connect {connect}: {r}");
-        assert_eq!(healthy(&mut s, "the centre on a vertex"), 2, "connect {connect}");
+        assert_eq!(healthy(&mut s, "the center on a vertex"), 2, "connect {connect}");
         run(&mut s, "sketch.delete", json!({"entities": tied}));
-        assert_eq!(healthy(&mut s, "the centre freed"), 4, "connect {connect}");
+        assert_eq!(healthy(&mut s, "the center freed"), 4, "connect {connect}");
     }
     let mut s = with_lines();
     let r = run(&mut s, "sketch.rectangle.center", json!({"center": "mid:base", "corner": [40, 8]}));
     assert_eq!(constraints_of(&mut s, "midpoint").len(), 2, "the diagonal's and the snap's: {r}");
-    assert_eq!(healthy(&mut s, "the centre at a midpoint"), 2);
+    assert_eq!(healthy(&mut s, "the center at a midpoint"), 2);
     let mut s = with_lines();
     let r = run(&mut s, "sketch.rectangle.center", json!({"center": "x:base+side:50,0", "corner": [58, 8]}));
     assert_eq!(constraints_of(&mut s, "point_on_curve").len(), 2, "{r}");
-    assert_eq!(healthy(&mut s, "the centre at a crossing"), 2);
+    assert_eq!(healthy(&mut s, "the center at a crossing"), 2);
 }
 
 /// "Also place them from the origin" (`locate`) with a corner held on a line: the held corner is

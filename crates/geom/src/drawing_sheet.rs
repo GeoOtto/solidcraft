@@ -421,13 +421,13 @@ impl DrawingBorderProfile {
         require(g == 0.0 || g >= MIN_FIELD_MM, "the grid reference border lies on the drawing border or at least 1 mm outside it")?;
         if let Some(reach) = self.centring_mark_mm {
             let fits = reach.is_finite() && (0.0..=MAX_SIDE_MM).contains(&reach);
-            require(fits, "a centring mark ends on the drawing border or at most 5000 mm inside it")?;
+            require(fits, "a centering mark ends on the drawing border or at most 5000 mm inside it")?;
             // Else it would start and end on the drawing border.
             let outside = match self.centring_mark_start {
                 CentringMarkStart::SheetEdge => narrowest,
                 CentringMarkStart::GridBorder => g,
             };
-            require(outside > 0.0 || reach > 0.0, "a centring mark needs room outside the drawing border to start from, or a reach inside it")?;
+            require(outside > 0.0 || reach > 0.0, "a centering mark needs room outside the drawing border to start from, or a reach inside it")?;
         }
         if let Some([length, width]) = self.trimming_mark_mm {
             let fits = length.is_finite() && length <= MAX_SIDE_MM && width > 0.0 && width <= length;
@@ -631,7 +631,7 @@ fn centring_marks(start: Aabb2, drawing_border: Aabb2, size: Vec2, reach: f64) -
     let (cx, cy) = (size.x / 2.0, size.y / 2.0);
     let (lo, hi) = (drawing_border.min, drawing_border.max);
     let room = (cx - lo.x).min(hi.x - cx).min(cy - lo.y).min(hi.y - cy);
-    require(reach <= room, "a centring mark stops at the sheet's centre lines")?;
+    require(reach <= room, "a centering mark stops at the sheet's center lines")?;
     Ok(vec![
         [Vec2::new(cx, start.min.y), Vec2::new(cx, lo.y + reach)],
         [Vec2::new(cx, start.max.y), Vec2::new(cx, hi.y - reach)],
@@ -660,7 +660,7 @@ fn trimming_marks(size: Vec2, [length, width]: [f64; 2]) -> Result<Vec<Aabb2>> {
 /// The field edges from `lo` to `hi`, in rising order, for fields of `field` out from `centre`.
 fn from_centre(lo: f64, hi: f64, centre: f64, field: f64) -> Result<Vec<f64>> {
     let (below, above) = (centre - lo, hi - centre);
-    require(below > SLIVER_MM && above > SLIVER_MM, "the sheet's centre lines cross the drawing border")?;
+    require(below > SLIVER_MM && above > SLIVER_MM, "the sheet's center lines cross the drawing border")?;
     // At most MAX_SIDE_MM / MIN_FIELD_MM per half: a bounded count.
     let n = (below.max(above) / field).round().max(1.0);
     let count = |half: f64| n.min(((half - SLIVER_MM) / field).ceil()) as usize;

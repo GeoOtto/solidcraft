@@ -1197,7 +1197,7 @@ fn inspect_design_lists_joint_definitions() {
     assert_eq!(d["joints"][0]["name"], "Glue", "{d}");
     assert_eq!(d["joints"][0]["a"]["snap"]["type"], "face_center", "{d}");
     assert_eq!(d["joints"][0]["b"]["resolves"], true, "{d}");
-    assert!(d.get("joint_summary").is_none(), "nothing left out, nothing summarised: {d}");
+    assert!(d.get("joint_summary").is_none(), "nothing left out, nothing summarized: {d}");
     let d = tool(&mut s, "inspect_design", json!({"measure": false, "sketches": false, "joints": false}));
     assert!(d.get("joints").is_none(), "{d}");
 
@@ -3915,7 +3915,7 @@ fn mechanisms_skill_example_moves_as_documented() {
     assert_eq!(dof, [0, 0, 1, 1, 1, 1], "root, Frame, then Wing, Wing 2, barrel and rod: {list}");
     let near = |got: &[f64], want: [f64; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3);
     let wing = com(&mut s, "Wing:1");
-    assert!(near(&wing, [0.0, 20.0, 1.5]), "joined where it was modelled: {wing:?}");
+    assert!(near(&wing, [0.0, 20.0, 1.5]), "joined where it was modeled: {wing:?}");
 
     // The tip at (0, 30 cos θ, 30 sin θ), the root at (0, 0, -40): L² = 2500 + 2400 sin θ.
     let stroke = |deg: f64| (2500.0 + 2400.0 * deg.to_radians().sin()).sqrt() - 50.0;

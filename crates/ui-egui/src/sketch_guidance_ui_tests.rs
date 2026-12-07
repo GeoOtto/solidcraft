@@ -304,7 +304,7 @@ fn centre_and_midpoint_tracking_is_visual_in_idle_and_drawing_modes() {
         for (anchor, end) in [([-10.0, 3.0], [20.0, 3.0]), ([0.0, 20.0], [0.0, -10.0]), ([30.0, 0.0], [-10.0, 0.0])] {
             step(&mut h, json!({"move":{"sketch":anchor}}));
             step(&mut h, json!({"move":{"sketch":end}}));
-            let (a, b) = h.app.viewport.tracking.guide.expect("centre/MID guide");
+            let (a, b) = h.app.viewport.tracking.guide.expect("center/MID guide");
             assert!(a.dist(Vec2::new(anchor[0], anchor[1])) < 1e-4);
             assert!(b.dist(Vec2::new(end[0], end[1])) < 1e-4);
             step(&mut h, json!({"move":{"sketch":[15,12]}}));
@@ -661,7 +661,7 @@ fn a_point_where_two_midpoint_guides_cross_stays_lined_up_with_both() {
         step(&mut h, json!({"click":{"sketch":[60.3,30.2]}}));
         let case = format!("aligning {aligning}, crossing {crossing}");
         let Some((_, tied)) = point_and_alignments(&h, [60.0, 30.0]) else {
-            assert!(!aligning && !crossing, "{case}: the point lands on the centre");
+            assert!(!aligning && !crossing, "{case}: the point lands on the center");
             continue;
         };
         if !aligning {

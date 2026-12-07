@@ -1214,7 +1214,7 @@ impl AlignFrame {
                     CurveKind::Circle { c, .. } | CurveKind::Arc { c, .. } | CurveKind::Ellipse { c, .. } => ss.sketch.point(*c),
                     _ => return Err(DocError::Invalid(format!("sketch curve `{curve}` is not a circle, arc or ellipse"))),
                 };
-                (ss.plane.to_world(centre.ok_or_else(|| DocError::Invalid(format!("sketch curve `{curve}` has no centre")))?), ss.plane.normal())
+                (ss.plane.to_world(centre.ok_or_else(|| DocError::Invalid(format!("sketch curve `{curve}` has no center")))?), ss.plane.normal())
             }
         };
         match z.normalized() {
@@ -7604,7 +7604,7 @@ impl Document {
         }
         self.normalise_component_color_indices()?;
         let color_index = self.next_component_color_index;
-        let next_color_index = color_index.checked_add(1).ok_or_else(|| DocError::Invalid("component colour sequence exhausted".into()))?;
+        let next_color_index = color_index.checked_add(1).ok_or_else(|| DocError::Invalid("component color sequence exhausted".into()))?;
         let id = self.next_id.max(1);
         self.next_id = id.checked_add(1).ok_or_else(|| DocError::Invalid("too many items in the design".into()))?;
         let name = match name.map(str::trim) {

@@ -785,7 +785,7 @@ fn decode_cloud(bytes: &[u8], cloud: &mut solidcraft_doc::point_cloud::PointClou
     cloud.points = Points::from_bytes(bytes.get(24..middle).ok_or_else(|| invalid("truncated point cloud"))?)
         .ok_or_else(|| invalid("invalid point coordinates"))?;
     cloud.colors = if colored {
-        Colors::from_bytes(bytes.get(middle..).ok_or_else(|| invalid("truncated point cloud"))?).ok_or_else(|| invalid("invalid point colours"))?
+        Colors::from_bytes(bytes.get(middle..).ok_or_else(|| invalid("truncated point cloud"))?).ok_or_else(|| invalid("invalid point colors"))?
     } else {
         Colors::default()
     };
@@ -3720,7 +3720,7 @@ mod tests {
             layer: None,
         }));
         let step = solidcraft_kernel::step_export(&[&named], "named").unwrap();
-        let mut doc = Document::new("Named colours");
+        let mut doc = Document::new("Named colors");
         doc.add_feature(
             FeatureKind::Import {
                 file: "named.step".into(),

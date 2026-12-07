@@ -41,7 +41,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let record = s.drawing(ADD)?.clone();
     let view = request.view.0;
     record.view(view).ok_or_else(|| bad(ADD, format!("the drawing has no view {}", ids::encode(view))))?;
-    crate::drawing_view::check_centre_view(&record, view, "centre marks", ADD)?;
+    crate::drawing_view::check_centre_view(&record, view, "center marks", ADD)?;
     let edge = s.doc.edge_reference(&s.model, &request.edge.pick, &request.edge.path).map_err(|e| bad(ADD, e.to_string()))?;
     check_drawn(s, &record, view, [Reference::Edge(&edge)], ADD)?;
     let id = record.allocate_id(&mut s.ids).map_err(|e| bad(ADD, e.to_string()))?;
@@ -50,7 +50,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     probe.add_centre_marks([Arc::new(mark.clone())]);
     probe.validate().map_err(|e| bad(ADD, e.to_string()))?;
     let resolved = s.doc.resolve_centre_marks(&s.model, &probe, &[id]).map_err(|e| bad(ADD, e.to_string()))?;
-    let result = resolved.into_iter().next().ok_or_else(|| bad(ADD, "the centre mark could not be resolved"))?;
+    let result = resolved.into_iter().next().ok_or_else(|| bad(ADD, "the center mark could not be resolved"))?;
     if !matches!(&result.status, Status::Ok) {
         let (status, why, _) = status_words(result.status);
         return Err(bad(ADD, why.unwrap_or_else(|| format!("the reference is {status}"))));
@@ -70,11 +70,11 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let request: EditParams = crate::schema::read(EDIT, p)?;
     let id = request.mark.0;
     let record = s.drawing(EDIT)?;
-    let view = record.centre_mark(id).ok_or_else(|| bad(EDIT, format!("no centre mark {}", ids::encode(id))))?.view;
-    crate::drawing_view::check_centre_source(record, view, "centre marks", EDIT)?;
+    let view = record.centre_mark(id).ok_or_else(|| bad(EDIT, format!("no center mark {}", ids::encode(id))))?.view;
+    crate::drawing_view::check_centre_source(record, view, "center marks", EDIT)?;
     let changed = s.edit_drawing(EDIT, |d| {
-        let index = d.centre_mark_index(id).ok_or_else(|| bad(EDIT, format!("no centre mark {}", ids::encode(id))))?;
-        let mark = d.centre_marks.get_mut(index).map(Arc::make_mut).ok_or_else(|| bad(EDIT, "centre mark no longer exists"))?;
+        let index = d.centre_mark_index(id).ok_or_else(|| bad(EDIT, format!("no center mark {}", ids::encode(id))))?;
+        let mark = d.centre_marks.get_mut(index).map(Arc::make_mut).ok_or_else(|| bad(EDIT, "center mark no longer exists"))?;
         if mark.overshoot_mm == request.overshoot_mm {
             return Ok(Vec::new());
         }
@@ -87,7 +87,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::schema::read::<MarkParams>(REMOVE, p)?.mark.0;
     s.edit_drawing(REMOVE, |d| {
-        let index = d.centre_mark_index(id).ok_or_else(|| bad(REMOVE, format!("no centre mark {}", ids::encode(id))))?;
+        let index = d.centre_mark_index(id).ok_or_else(|| bad(REMOVE, format!("no center mark {}", ids::encode(id))))?;
         d.centre_marks.remove(index);
         Ok(())
     })?;
@@ -105,15 +105,15 @@ fn change_reply(id: u64, changed: Vec<String>) -> Result<Value> {
 
 fn answer(s: &Session, cmd: &str, id: u64) -> Result<Value> {
     let d = s.drawing(cmd)?;
-    let mark = d.centre_mark(id).ok_or_else(|| bad(cmd, format!("no centre mark {}", ids::encode(id))))?;
-    crate::drawing_view::check_centre_source(d, mark.view, "centre marks", cmd)?;
+    let mark = d.centre_mark(id).ok_or_else(|| bad(cmd, format!("no center mark {}", ids::encode(id))))?;
+    crate::drawing_view::check_centre_source(d, mark.view, "center marks", cmd)?;
     let r = s
         .doc
         .resolve_centre_marks(&s.model, d, &[id])
         .map_err(|e| bad(cmd, e.to_string()))?
         .into_iter()
         .next()
-        .ok_or_else(|| bad(cmd, "the centre mark could not be resolved"))?;
+        .ok_or_else(|| bad(cmd, "the center mark could not be resolved"))?;
     let (status, why, candidates) = status_words(r.status);
     let reply = MarkResult {
         mark: ids::encode(id),

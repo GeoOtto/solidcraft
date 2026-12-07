@@ -485,7 +485,7 @@ fn solved_fillet_stays_put_and_stays_in_its_corner_while_dragged() {
             for k in 1..=10 {
                 let at = t.points[e2].pos.lerp(to, k as f64 / 10.0);
                 drag(&mut t, e2, at, with_reference);
-                assert!(inside(&t), "centre left the corner dragging to {to:?}: {:?}", t.points[c].pos);
+                assert!(inside(&t), "center left the corner dragging to {to:?}: {:?}", t.points[c].pos);
             }
         }
     }

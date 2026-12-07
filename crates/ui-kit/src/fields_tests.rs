@@ -61,7 +61,7 @@ fn wide_cell_editor_has_one_inside_ring_around_the_editor_and_note() {
     for invalid in [false, true] {
         let ctx = context();
         let id = egui::Id::unique("wide_ring");
-        let mut value = "a long expression that wraps over the neighbouring cells".to_owned();
+        let mut value = "a long expression that wraps over the neighboring cells".to_owned();
         ctx.memory_mut(|m| m.request_focus(id));
         let mut last = egui::FullOutput::default();
         for _ in 0..4 {
@@ -167,13 +167,13 @@ fn every_text_input_centres_its_galley_for_mono_and_proportional_fonts() {
             let ink = galley.pos.y + galley.galley.mesh_bounds.center().y;
             assert!(
                 (ink - rect.center().y).abs() <= 0.5,
-                "{case}: capital ink centre {ink} is {} pt off the field centre {}",
+                "{case}: capital ink center {ink} is {} pt off the field center {}",
                 ink - rect.center().y,
                 rect.center().y
             );
         } else {
             let center = galley.pos.y + galley.galley.rect.center().y;
-            assert!((center - rect.center().y).abs() < 0.01, "{case}: galley centre {center} differs from field {rect:?}");
+            assert!((center - rect.center().y).abs() < 0.01, "{case}: galley center {center} differs from field {rect:?}");
         }
         if case == "search" {
             assert!(galley.pos.x >= rect.left() + solidcraft_theme::Tokens::get().space_24, "search text leaves room for its icon");
@@ -982,12 +982,12 @@ fn search_picker_finds_aliases_greys_rows_and_draws_symbols() {
     // A greyed row is listed but a click doesn't take it; Enter takes the first row it can.
     click("sym");
     typing("flat");
-    assert!(has("sym:flatness") && has("sym:profile"), "the greyed row stays listed");
+    assert!(has("sym:flatness") && has("sym:profile"), "the grayed row stays listed");
     click("sym:flatness");
-    assert!(picked.borrow().is_empty() && has("sym:search"), "a click on a greyed row picks nothing and keeps the list");
+    assert!(picked.borrow().is_empty() && has("sym:search"), "a click on a grayed row picks nothing and keeps the list");
     frame(&ctx, key(egui::Key::Enter), draw);
     frame(&ctx, vec![], draw);
-    assert_eq!(picked.take(), [Picked::Listed("profile".into())], "Enter skips the greyed row");
+    assert_eq!(picked.take(), [Picked::Listed("profile".into())], "Enter skips the grayed row");
 
     // Its exact value doesn't make Enter take it either.
     click("sym");

@@ -158,7 +158,7 @@ fn deleted_members_stay_deleted_and_shared_points_stay() {
     run(&mut s, "sketch.delete", json!({"preserve_projection_link":true,"entities":[victim]}));
     let after = |s: &Session| shape(s, sketch, &face);
     assert_eq!(after(&s).0, 3);
-    assert_eq!(s.doc.sketch(sketch).unwrap().link_points(&face).len(), kept_points, "the corners are still used by the neighbours");
+    assert_eq!(s.doc.sketch(sketch).unwrap().link_points(&face).len(), kept_points, "the corners are still used by the neighbors");
     // An update, a move of A:2 and a reopen do not bring it back.
     run(&mut s, "sketch.finish", json!({}));
     run(&mut s, "occurrence.move", json!({"occurrence":a2,"translate":[0,3,0]}));
@@ -711,7 +711,7 @@ fn only_arcs_on_the_circle_that_close_the_turn_are_all_of_it() {
     assert_eq!(parts(&[across, rest]), (vec![across, rest], true), "complementary arcs across 0° close the turn");
     assert_eq!(parts(&[across]), (vec![across], false));
     assert_eq!(parts(&[upper, lower_short]), (vec![upper, lower_short], false), "halves 1° apart");
-    assert_eq!(parts(&[upper, elsewhere]), (vec![upper], false), "an arc about another centre is not on the circle");
+    assert_eq!(parts(&[upper, elsewhere]), (vec![upper], false), "an arc about another center is not on the circle");
     // With nothing deleted on it, a circle is not covered, however small.
     assert_eq!(parts(&[]), (vec![], false));
     let tiny = |deleted: &[usize]| super::circle_parts(&sk, deleted, Vec2::ZERO, 1e-9, 1e-7);

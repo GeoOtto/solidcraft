@@ -62,7 +62,7 @@ fn oblique_cuts_keep_a_horizontal_plate_and_its_holes_aligned() {
     let m = BreakMap::new((-42.0_f64).to_radians(), Vec2::new(1.0, 0.0), Scale::new(1.0, 1.0).unwrap(), &[band(75.0, 130.0, 8.0)]).unwrap();
     let left = m.to_paper(Vec2::new(25.0, 35.0)).unwrap().unwrap();
     let right = m.to_paper(Vec2::new(215.0, 35.0)).unwrap().unwrap();
-    assert!((left.y - right.y).abs() < 1e-9, "hole centres drifted: {left:?}, {right:?}");
+    assert!((left.y - right.y).abs() < 1e-9, "hole centers drifted: {left:?}, {right:?}");
     for y in [0.0, 70.0] {
         let pieces = m.line(Vec2::new(0.0, y), Vec2::new(240.0, y)).unwrap();
         assert_eq!(pieces.len(), 2);

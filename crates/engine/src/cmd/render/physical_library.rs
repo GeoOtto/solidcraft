@@ -180,7 +180,7 @@ pub(super) fn prepare(_s: &mut Session, params: &Value) -> Result<Value> {
         || input.name.len() > 128
         || input.name.chars().any(char::is_control)
     {
-        return Err(bad(command, "explicit reference acknowledgement and a bounded trimmed material name are required"));
+        return Err(bad(command, "explicit reference acknowledgment and a bounded trimmed material name are required"));
     }
     let description = describe(&input.id)?;
     let card = ValidatedCard::from_value(&description["native_projection"]["card"]).map_err(|e| bad(command, e.to_string()))?;

@@ -26,7 +26,7 @@ impl DirectionalLight {
     pub fn new(direction: Vec3, linear_color: Vec3, intensity: f64) -> Result<Self> {
         let direction = unit_direction(direction).map_err(|_| TraceError::InvalidInput("finite nonzero light direction required"))?;
         if !linear_color.is_finite() || !channels(linear_color).into_iter().all(|c| (0.0..=1.0).contains(&c)) {
-            return Err(TraceError::InvalidInput("light colour must be finite linear sRGB in [0, 1]"));
+            return Err(TraceError::InvalidInput("light color must be finite linear sRGB in [0, 1]"));
         }
         if !intensity.is_finite() || !(0.0..=MAX_LIGHT_INTENSITY).contains(&intensity) {
             return Err(TraceError::InvalidInput("light intensity must be finite relative radiance in [0, 64]"));

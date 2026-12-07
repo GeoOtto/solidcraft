@@ -179,7 +179,7 @@ fn measure_opaque_overdraw() -> Result<(), Box<dyn std::error::Error>> {
         return Err(error.to_string().into());
     }
     let result = json!({"adapter":info.name,"backend":format!("{:?}",info.backend),"rows":rows,
-        "fixture":"Table frames of 13 square hollow tubes, 40 x 40 x 2 (800 x 500 x 600), procedural: one frame, and nine in a 3 x 3 rack; iso, orthographic; a plain colour with the viewport's material finish off and on (the default), and the library's Steel - Satin PBR with it on.",
+        "fixture":"Table frames of 13 square hollow tubes, 40 x 40 x 2 (800 x 500 x 600), procedural: one frame, and nine in a 3 x 3 rack; iso, orthographic; a plain color with the viewport's material finish off and on (the default), and the library's Steel - Satin PBR with it on.",
         "notes":"The opaque model pass alone: clear, then the model's triangles (no section, no ambient occlusion, as by default), MSAA 4 with stored attachments, frames submitted back to back, timed by the pass's own timestamps; resolve, presentation and readback excluded. pixels: the resolved picture (RGBA8, rows top to bottom, no padding) for comparing builds."});
     std::fs::write(output.join("opaque-overdraw.json"), serde_json::to_vec_pretty(&result)?)?;
     println!("opaque overdraw measured: {} {:?}", info.name, info.backend);

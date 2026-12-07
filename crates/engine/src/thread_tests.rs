@@ -78,11 +78,11 @@ fn a_modelled_thread_is_listed_by_model_threads_and_in_its_reply() {
     let reply = run(&mut s, "solid.thread", json!({"face":[5,0,15],"designation":"M10","modeled":true}));
     // The reply's `thread` field is the cosmetic annotation, which a modelled thread does not have
     // (see `modelled_external_threads_m3_to_m20`); the list below is where the thread is reported.
-    assert!(reply["thread"].is_null(), "a modelled thread has no cosmetic annotation to reply with: {reply}");
+    assert!(reply["thread"].is_null(), "a modeled thread has no cosmetic annotation to reply with: {reply}");
     let listed = run(&mut s, "model.threads", json!({}));
     assert!(
         listed["threads"].as_array().into_iter().flatten().any(|t| t["designation"] == "M10" && t["body"] == "Bolt"),
-        "model.threads lists the modelled thread: {listed}"
+        "model.threads lists the modeled thread: {listed}"
     );
     // The model cache keeps the record, so opening the design again still lists it.
     let saved = s.model.saved(&s.doc).expect("a checked model keeps its cache");
@@ -90,7 +90,7 @@ fn a_modelled_thread_is_listed_by_model_threads_and_in_its_reply() {
     let reopened = run(&mut s, "model.threads", json!({}));
     assert!(
         reopened["threads"].as_array().into_iter().flatten().any(|t| t["designation"] == "M10"),
-        "the modelled thread is listed after the model cache is adopted: {reopened}"
+        "the modeled thread is listed after the model cache is adopted: {reopened}"
     );
 }
 
@@ -108,7 +108,7 @@ fn a_grouped_modelled_thread_is_listed_by_model_threads() {
     );
     let listed = run(&mut s, "model.threads", json!({}));
     let bodies: Vec<&str> = listed["threads"].as_array().into_iter().flatten().filter_map(|t| t["body"].as_str()).collect();
-    assert_eq!(bodies.len(), 2, "both grouped modelled threads are listed: {listed}");
+    assert_eq!(bodies.len(), 2, "both grouped modeled threads are listed: {listed}");
 }
 
 /// #26387: a modelled thread in a component occurrence travels with the placement, as a cosmetic
@@ -123,7 +123,7 @@ fn a_placed_component_lists_its_modelled_thread_in_model_threads() {
     run(&mut s, "occurrence.move", json!({"occurrence":part["occurrence"],"translate":[30,20,10],"axis":[1,0,0],"angle":"0 deg"}));
     let listed = run(&mut s, "model.threads", json!({}));
     let threads: Vec<&Value> = listed["threads"].as_array().into_iter().flatten().collect();
-    assert_eq!(threads.len(), 1, "the placed modelled thread is listed: {listed}");
+    assert_eq!(threads.len(), 1, "the placed modeled thread is listed: {listed}");
     assert!(threads[0]["designation"].as_str().is_some_and(|d| d.starts_with("M8")), "the placed thread is an M8: {listed}");
     assert!((threads[0]["axis"][2].as_f64().unwrap_or(0.0).abs() - 1.0).abs() < 1e-9, "the placed axis stays along Z: {listed}");
 }
@@ -349,10 +349,10 @@ fn a_metric_class_changes_only_a_modelled_threads_geometry() {
     for (hole, class, basic, middle) in [(false, "M8-6g", 8.0, (7.76 + 7.972) / 2.0), (true, "M8-6H", 8.0 - 1.082532 * 1.25, (6.647 + 6.912) / 2.0)] {
         for modeled in [false, true] {
             let plain = build(hole, "M8", modeled);
-            assert!(build(hole, "M8", modeled) == plain, "the build repeats (hole {hole}, modelled {modeled})");
+            assert!(build(hole, "M8", modeled) == plain, "the build repeats (hole {hole}, modeled {modeled})");
             let classed = build(hole, class, modeled);
             if modeled {
-                assert!(classed.0 != plain.0, "{class}: the modelled thread was not made at the middle of the class");
+                assert!(classed.0 != plain.0, "{class}: the modeled thread was not made at the middle of the class");
                 assert!((plain.2 - basic).abs() < 1e-6, "M8: {} mm at its crests, not {basic}", plain.2);
                 assert!((classed.2 - middle).abs() < 1e-6, "{class}: {} mm at its crests, not {middle}", classed.2);
             } else {
@@ -884,7 +884,7 @@ fn modelled_external_threads_m3_to_m20() {
         run(&mut s, "solid.cylinder", json!({"radius": d / 2.0, "height": len + 2.0, "body_name": "Shaft"}));
         let before = volume(&mut s, "Shaft");
         let th = run(&mut s, "solid.thread", json!({"face": [d / 2.0, 0, 1], "length": len, "modeled": true}));
-        assert!(th["thread"].is_null(), "a modelled thread is real geometry, not an annotation: {th}");
+        assert!(th["thread"].is_null(), "a modeled thread is real geometry, not an annotation: {th}");
         let r_root = d / 2.0 - 5.0 * h(p) / 8.0;
         let want = per_turn(r_root, d / 2.0, |r| p / 4.0 + 2.0 * (r - r_root) * slope) * len / p;
         let got = before - volume(&mut s, "Shaft");
@@ -1757,7 +1757,7 @@ fn a_zero_offset_builds_exactly_what_no_offset_does() {
     };
     let bytes = |s: &Session| solidcraft_kernel::encode_native_body(&s.model.state().body("Rod").unwrap().body).unwrap();
     let (plain, zero) = (build(true, None), build(true, Some("0 mm")));
-    assert!(bytes(&plain) == bytes(&zero), "a zero offset changed the modelled body");
+    assert!(bytes(&plain) == bytes(&zero), "a zero offset changed the modeled body");
     let (mut plain, mut zero) = (build(false, None), build(false, Some("0 mm")));
     assert_eq!(run(&mut plain, "model.threads", json!({})), run(&mut zero, "model.threads", json!({})));
     assert!(zero.doc.to_json().contains("\"offset\""), "the offset given is saved");
@@ -2705,7 +2705,7 @@ fn a_modelled_tapped_hole_stops_clear_of_its_bottom_or_fades_out_before_it() {
     let (v0, v1, v2) = (exact_volume(&drilled, "Plate"), exact_volume(&square, "Plate"), exact_volume(&fade, "Plate"));
     assert!(v1 < v2 && v2 < v0, "drilled {v0}, square {v1}, fade {v2}");
     // The groove never reaches the drill point: the bottom's cone is the drilled one.
-    assert!(square.model.state().threads.is_empty(), "a modelled thread is cut, not listed");
+    assert!(square.model.state().threads.is_empty(), "a modeled thread is cut, not listed");
     let reopened = Session::new(solidcraft_doc::Document::from_json(&fade.doc.to_json()).unwrap());
     assert!((exact_volume(&reopened, "Plate") - v2).abs() < 1e-6);
 
@@ -2726,7 +2726,7 @@ fn a_modelled_tapped_hole_stops_clear_of_its_bottom_or_fades_out_before_it() {
 
     let err = |p: Value| Session::default().execute("solid.hole", &p).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(err(json!({"position":[0,0,0],"diameter":5,"modeled":true})).contains("`modeled` needs `thread`"));
-    assert!(err(json!({"position":[0,0,0],"thread":"M8","ease_out":"standard"})).contains("modelled thread"));
+    assert!(err(json!({"position":[0,0,0],"thread":"M8","ease_out":"standard"})).contains("modeled thread"));
     // Another drill than the thread service's (M8: ISO 2306's 6.8 mm): the drilled hole is the
     // internal thread's minor diameter, so with no class from the basic minor diameter, D1 = 8 -
     // 1.082532 x 1.25 = 6.647 mm (ISO 724), to that drill, and in class 6H within its minor diameter
@@ -3061,7 +3061,7 @@ fn a_modelled_thread_leaves_the_next_hole_a_cylinder_to_thread() {
         assert!(t2.is_ok(), "gap {gap}: the second hole still has a cylinder to thread: {t2:?}");
         // ...and a modelled one.
         let t3 = s.execute("solid.thread", &json!({"face": [22.5 + gap, 40.0, 10.0], "designation": "M6", "modeled": true}));
-        assert!(t3.is_ok(), "gap {gap}: the second hole takes a modelled thread: {t3:?}");
+        assert!(t3.is_ok(), "gap {gap}: the second hole takes a modeled thread: {t3:?}");
     }
 }
 

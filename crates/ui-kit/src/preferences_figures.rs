@@ -381,12 +381,12 @@ mod tests {
                     egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == Color32::from_rgb(90, 160, 60)) => Some(mesh.clone()),
                     _ => None,
                 })
-                .expect("the middle colour is painted");
+                .expect("the middle color is painted");
             let (high, low) = background.vertices.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.pos.y), b.max(v.pos.y)));
             let at = |y: f32| background.vertices.iter().filter(|v| (v.pos.y - y).abs() < 0.01).map(|v| v.color).collect::<Vec<_>>();
-            assert_eq!(at(high), vec![Color32::from_rgb(250, 200, 120); 2], "dark {dark}: the top colour at the top");
-            assert_eq!(at(low), vec![Color32::from_rgb(20, 40, 90); 2], "dark {dark}: the bottom colour at the bottom");
-            assert_eq!(at((high + low) / 2.0), vec![Color32::from_rgb(90, 160, 60); 2], "dark {dark}: the middle colour halfway down");
+            assert_eq!(at(high), vec![Color32::from_rgb(250, 200, 120); 2], "dark {dark}: the top color at the top");
+            assert_eq!(at(low), vec![Color32::from_rgb(20, 40, 90); 2], "dark {dark}: the bottom color at the bottom");
+            assert_eq!(at((high + low) / 2.0), vec![Color32::from_rgb(90, 160, 60); 2], "dark {dark}: the middle color halfway down");
         }
         solidcraft_theme::set_viewport_background(None);
         solidcraft_theme::set_dark(previous);

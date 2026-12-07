@@ -51,7 +51,7 @@ impl Script {
         let cx = 0.0;
         self.component(&format!("{label} wheel"));
         self.c("solid.torus", json!({"major": 311, "minor": 12, "center": [cx, 0, 340], "body_name": format!("{label} rim")}));
-        self.c("solid.torus", json!({"major": 330, "minor": 18, "center": [cx, 0, 340], "body_name": format!("{label} tyre")}));
+        self.c("solid.torus", json!({"major": 330, "minor": 18, "center": [cx, 0, 340], "body_name": format!("{label} tire")}));
         self.c("solid.cylinder", json!({"radius": 18, "height": 110, "base": [cx, -55, 340], "axis": "Y", "body_name": format!("{label} hub")}));
         for k in 0..spokes {
             let a = std::f64::consts::TAU * k as f64 / spokes as f64;

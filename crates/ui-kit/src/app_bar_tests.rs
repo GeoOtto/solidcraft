@@ -147,7 +147,7 @@ fn the_assistant_button_marks_working_counts_and_unread_finishes() {
     let count = render(crate::AssistantEntryState::BusyCount(2));
     assert!(
         count.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == t.agent_busy)),
-        "a pill on the busy colour carries the count"
+        "a pill on the busy color carries the count"
     );
     let unread = render(crate::AssistantEntryState::UnreadDone);
     assert!(unread.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius == 3.0 && c.fill == t.agent_ok)));
@@ -570,7 +570,7 @@ fn separator_mode_changes_glide_and_resize_still_snaps() {
                 Rect::from_min_size(item.drawn, vec2(if id.starts_with("separator:") { item.drawn_width } else { rect.width() }, rect.height()))
             })
         };
-        assert!(painted("separator:1").right() <= painted("file").left(), "a growing or shrinking separator cannot overlap its gliding neighbour");
+        assert!(painted("separator:1").right() <= painted("file").left(), "a growing or shrinking separator cannot overlap its gliding neighbor");
     };
     rig.frame(Vec::new());
     for active in [true, false] {
@@ -1957,7 +1957,7 @@ fn an_agent_dot_takes_its_slot_before_the_name_in_every_tab_layout() {
             let dot = circle_at(&lit, AGENT_DOT_RADIUS, t.agent_ok).unwrap_or_else(|| panic!("{case}: the dot is drawn"));
             let first = if layout == "plain" { 10.0 } else { 13.0 };
             assert!((dot.x - hit.left() - first - AGENT_DOT_RADIUS).abs() < 0.01, "{case}: the dot starts the tab: {dot:?} in {hit:?}");
-            assert!((dot.y - hit.center().y).abs() < 0.5, "{case}: the dot is centred on the tab: {dot:?} in {hit:?}");
+            assert!((dot.y - hit.center().y).abs() < 0.5, "{case}: the dot is centered on the tab: {dot:?} in {hit:?}");
             assert!(dot.x + AGENT_DOT_RADIUS < name_after, "{case}: the dot is before the name");
             if dirty && layout != "plain" {
                 let unsaved = circle_at(&lit, 3.5, t.warning).unwrap_or_else(|| panic!("{case}: the unsaved dot is drawn"));

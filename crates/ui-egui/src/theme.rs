@@ -667,7 +667,7 @@ mod tests {
                 assert_eq!(
                     (t.error, t.warning, t.axis_x, t.axis_y, t.axis_z),
                     (base.error, base.warning, base.axis_x, base.axis_y, base.axis_z),
-                    "{name}: meaning colours are untouched"
+                    "{name}: meaning colors are untouched"
                 );
                 checked += 1;
             }

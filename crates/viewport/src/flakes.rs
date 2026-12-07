@@ -346,7 +346,7 @@ mod tests {
                 shared += u32::from(previous == Some(flake));
                 previous = Some(flake);
             }
-            assert!(shared > 3000, "spread {spread}: only {shared} neighbours share a flake");
+            assert!(shared > 3000, "spread {spread}: only {shared} neighbors share a flake");
             assert!(deepest > 0.5);
             if spread == 0.0 {
                 assert_eq!(widest, 0.0);

@@ -1799,7 +1799,7 @@ mod tests {
         h.frames(2);
         assert!(h.app.prefs_window.follow.launch.is_none(), "the launch flag no longer applies");
         assert_eq!(h.app.preferences.theme_follow, path);
-        assert_eq!(Tokens::get().panel, Color32::from_rgb(0x20, 0x30, 0x40), "the organization's colours are on");
+        assert_eq!(Tokens::get().panel, Color32::from_rgb(0x20, 0x30, 0x40), "the organization's colors are on");
         assert_eq!(saved(&h.app)["theme_follow"], json!(""), "the person's own choice is kept");
 
         // The control channel refuses another file, the organization's included: only the stored

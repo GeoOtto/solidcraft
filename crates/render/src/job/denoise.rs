@@ -106,9 +106,9 @@ impl DenoiseTask {
             return Err(invalid("CPU denoising requires one admitted complete linear pass"));
         }
         let mut destination = Vec::new();
-        destination.try_reserve_exact(count).map_err(|_| JobError::new(ErrorCode::AllocationFailed, "CPU denoising colour allocation failed"))?;
+        destination.try_reserve_exact(count).map_err(|_| JobError::new(ErrorCode::AllocationFailed, "CPU denoising color allocation failed"))?;
         if destination.capacity() != count {
-            return Err(invalid("CPU denoising colour capacity exceeds admission"));
+            return Err(invalid("CPU denoising color capacity exceeds admission"));
         }
         Ok(Self { width: width as usize, height: height as usize, source, destination, pixel: 0, pass: 0, settings })
     }
@@ -217,8 +217,8 @@ fn filter_pixel(
                 continue;
             }
             let index = y as usize * width + x as usize;
-            let b = *guides.get(index).ok_or_else(|| invalid("CPU denoising neighbour guide missing"))?;
-            let value = checked_color(*source.get(index).ok_or_else(|| invalid("CPU denoising neighbour missing"))?)?;
+            let b = *guides.get(index).ok_or_else(|| invalid("CPU denoising neighbor guide missing"))?;
+            let value = checked_color(*source.get(index).ok_or_else(|| invalid("CPU denoising neighbor missing"))?)?;
             if b.body != a.body || (f64::from(value[3]) - f64::from(center[3])).abs() > 0.01 {
                 continue;
             }
@@ -253,7 +253,7 @@ fn filter_pixel(
         }
     }
     if !total.is_finite() || total <= 0.0 {
-        return Err(invalid("CPU denoising centre did not contribute"));
+        return Err(invalid("CPU denoising center did not contribute"));
     }
     // Clamp only isolated outliers with enough compatible immediate neighbours.
     if settings.firefly_suppression && !optical && step == 1 && support_count >= 5 && center_peak > 16.0 * (0.25 + support_peak) {

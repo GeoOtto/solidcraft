@@ -476,7 +476,7 @@ impl Reader {
                         Some(existing)
                             if (existing[0] - c[0]).abs() > 1e-4 || (existing[1] - c[1]).abs() > 1e-4 || (existing[2] - c[2]).abs() > 1e-4 =>
                         {
-                            self.warn("VRML model has several materials; the first colour is used");
+                            self.warn("VRML model has several materials; the first color is used");
                         }
                         _ => {}
                     }

@@ -1166,7 +1166,7 @@ fn a_sheet_with_an_offset_section_exports_across_all_shallow_blind_bore_variants
             scale: "1:1",
         },
         ShallowBlindSectionCase {
-            name: "5: jog at x=41 off centre",
+            name: "5: jog at x=41 off center",
             holes: &[(10.0, 5.0), (20.0, 10.0), (30.0, 15.0)],
             pocket: None,
             jog_x: 41.0,
@@ -1249,7 +1249,7 @@ fn a_sheet_with_an_offset_section_exports_across_shallow_features_and_scales() {
             scale: "1:1",
         },
         ShallowBlindSectionCase {
-            name: "jog at x=41 off centre with arrows left",
+            name: "jog at x=41 off center with arrows left",
             holes: &[(10.0, 5.0), (20.0, 10.0), (30.0, 15.0)],
             pocket: None,
             jog_x: 41.0,
@@ -1553,7 +1553,7 @@ fn a_shaded_views_picture_follows_the_parts_colour() {
         run(s, CMD, json!({"sheet": ids::encode(sheet)}))["svg"].as_str().unwrap().to_owned()
     };
     let red = coloured(&mut s, "#ff0000");
-    assert_ne!(red, coloured(&mut s, "#0000ff"), "the colour shows in the picture");
+    assert_ne!(red, coloured(&mut s, "#0000ff"), "the color shows in the picture");
     assert_eq!(red, coloured(&mut s, "#ff0000"));
 }
 
@@ -2125,7 +2125,7 @@ fn a_sheet_exports_as_dxf_with_a_layer_for_each_kind_of_line() {
     assert_eq!((&reply["format"], reply.get("svg"), reply.get("data")), (&json!("dxf"), None, None), "{reply}");
     assert_eq!(reply["report"]["pictures_left_out"], json!(0));
     let text = reply["dxf"].as_str().unwrap();
-    assert!(text.contains("$INSUNITS") && text.ends_with("EOF\n"), "a whole DXF in millimetres");
+    assert!(text.contains("$INSUNITS") && text.ends_with("EOF\n"), "a whole DXF in millimeters");
     let (entities, layers) = dxf_entities(text);
     let on = |layer: &str| entities.iter().filter(|(_, l, _)| l == layer).count();
     let layer = |name: &str| layers.iter().find(|(n, ..)| n == name).cloned();

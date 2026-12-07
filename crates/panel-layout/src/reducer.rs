@@ -1960,12 +1960,12 @@ fn presented_pair<'a>(
             previous = Some(&section.id);
         }
     }
-    Err(error(Rule::Placement, "allocated sash requires ordered presented neighbours"))
+    Err(error(Rule::Placement, "allocated sash requires ordered presented neighbors"))
 }
 
 fn pair<'a>(layout: &'a Layout, first: &SectionId, second: &SectionId) -> PanelResult<(&'a Section, &'a Section, Zone)> {
     if first == second {
-        return Err(error(Rule::Placement, "sash requires two distinct neighbours"));
+        return Err(error(Rule::Placement, "sash requires two distinct neighbors"));
     }
     let a = layout.section(first)?;
     let b = layout.section(second)?;
@@ -1979,7 +1979,7 @@ fn pair<'a>(layout: &'a Layout, first: &SectionId, second: &SectionId) -> PanelR
         || b.collapsed
         || !edge.windows(2).any(|p| p.first().is_some_and(|s| s.id == *first) && p.get(1).is_some_and(|s| s.id == *second))
     {
-        return Err(error(Rule::Placement, "sash requires ordered neighbours in one dock"));
+        return Err(error(Rule::Placement, "sash requires ordered neighbors in one dock"));
     }
     Ok((a, b, zone))
 }

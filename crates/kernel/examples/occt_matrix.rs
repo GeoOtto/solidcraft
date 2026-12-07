@@ -412,7 +412,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             op: "loft",
-            name: "a 4 square to a point 3 above its centre",
+            name: "a 4 square to a point 3 above its center",
             build: || some(solidcraft_kernel::loft_to_point(&Plane::XY, &rect(-2.0, -2.0, 2.0, 2.0), v(0.0, 0.0, 3.0))),
             // A pyramid: A h / 3; four triangles of base 4 and slant height √(9 + 4).
             answer: Answer::Solid { volume: 16.0, area: Some(16.0 + 8.0 * 13f64.sqrt()) },

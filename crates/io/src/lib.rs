@@ -941,7 +941,7 @@ pub fn mesh_import_feature_in_prepared(
 ) -> Result<(MeshFeature, Option<solidcraft_doc::PreparedMeshImport>)> {
     let _span = solidcraft_profile::span("import", "mesh_import_feature");
     if !mm_per_unit.is_finite() || mm_per_unit <= 0.0 {
-        return Err(IoError::Invalid("the unit must be a positive number of millimetres".into()));
+        return Err(IoError::Invalid("the unit must be a positive number of millimeters".into()));
     }
     let own_units = |what: &str| {
         if mm_per_unit == 1.0 {

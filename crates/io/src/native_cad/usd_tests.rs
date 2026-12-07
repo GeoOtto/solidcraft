@@ -554,7 +554,7 @@ fn exact_reads_colours_as_srgb() {
     doc.appearances.bodies.insert(model.state().bodies[0].name.clone(), Look::custom([255, 128, 0], 1.0));
     let (bytes, _) = usd_of(&doc, &model, "orange.usda");
     let (sf, _) = exact(&bytes, "orange.usda");
-    let c = sf.import.bodies[0].color.unwrap_or_else(|| panic!("no colour: {:?}", sf.warnings));
+    let c = sf.import.bodies[0].color.unwrap_or_else(|| panic!("no color: {:?}", sf.warnings));
     assert!((c[0] - 1.0).abs() < 1e-3 && (c[1] - 128.0 / 255.0).abs() < 1e-3 && c[2].abs() < 1e-3, "{c:?}");
 }
 

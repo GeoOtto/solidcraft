@@ -614,10 +614,10 @@ fn to_sharp(r: &Region2, source: &RegionOrigins, (a, z): (Vec2, Vec2), by: f64, 
         .chain(&r.holes)
         .enumerate()
         .find_map(|(li, l)| l.segs.iter().enumerate().find_map(|(k, s)| Some((li, &l.segs, k, s, along(s, a)?, along(s, z)?))))
-        .ok_or("meets a modelled bend along an edge that is not on a line of its outline or of a hole")?;
+        .ok_or("meets a modeled bend along an edge that is not on a line of its outline or of a hole")?;
     let n = segs.len();
     let (p, q) = if ua <= uz { (a, z) } else { (z, a) };
-    let d = (q - p).normalized().ok_or("meets a modelled bend along an edge with no length")?;
+    let d = (q - p).normalized().ok_or("meets a modeled bend along an edge with no length")?;
     let extent = crate::sheet_surface_cuts::loop_box(&r.outer).size().len().max(1e-9);
     let out = if crate::sheet_surface_cuts::region_holds(r, p.lerp(q, 0.5) + d.perp() * (extent * 1e-4)) { -d.perp() } else { d.perp() };
     // Where the edge ends at an end of the line, the line before or after it may carry on.
@@ -664,7 +664,7 @@ fn to_sharp(r: &Region2, source: &RegionOrigins, (a, z): (Vec2, Vec2), by: f64, 
             let source = origins.pop().unwrap_or_else(|| RegionOrigins::unknown(&one));
             Ok((one, source))
         }
-        Err(_) => Err("run on to a modelled bend's sharp is not one piece".into()),
+        Err(_) => Err("run on to a modeled bend's sharp is not one piece".into()),
     }
 }
 
@@ -2691,7 +2691,7 @@ fn read_surfaces(
             let Ok(sf @ Shape::Cylinder { origin, axis, .. }) = shape(f) else { continue };
             let (Some(&ea), Some(&eb)) = (on_a.get(k), on_b.get(k)) else { continue };
             let (region, uses) =
-                face_chart(b, &q, &sf, f, sag, tol).map_err(|e| DocError::Invalid(format!("a modelled bend's face can't be read: {e}")))?;
+                face_chart(b, &q, &sf, f, sag, tol).map_err(|e| DocError::Invalid(format!("a modeled bend's face can't be read: {e}")))?;
             // The angle of the face's edge along each plane.
             let angle = |e: usize| {
                 let pts = &uses.iter().find(|u| u.edge == e)?.chart;

@@ -1437,7 +1437,7 @@ fn origin_on_part(s: &Session, v: &Value, cmd: &str) -> Result<JointOrigin> {
             let snap = Snap::CircleCenter { pick, face: Some(face), end, x: Some(x.clone()) };
             let kept = settle(s, JointOrigin::new(occurrence, snap), v, cmd)?;
             if !same_frame(s, &kept, at, z) {
-                return Err(bad(cmd, "the round origin does not keep the requested axis and centre"));
+                return Err(bad(cmd, "the round origin does not keep the requested axis and center"));
             }
             return Ok(kept);
         }
@@ -3019,7 +3019,7 @@ fn size_param(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<Size> {
         Some(Value::String(t)) if t.len() <= 1000 => Ok(Size::Expr(t.trim().to_string())),
         Some(o @ Value::Object(m)) if m.contains_key("circle") => match origin_param(s, Some(o), cmd)? {
             o @ JointOrigin { snap: Snap::CircleCenter { .. }, .. } => Ok(Size::Circle(o)),
-            _ => Err(bad(cmd, format!("`{key}`: give a point on the round face, not its centre"))),
+            _ => Err(bad(cmd, format!("`{key}`: give a point on the round face, not its center"))),
         },
         _ => Err(bad(cmd, format!("`{key}` must be a length (mm or an expression) or a round face ({{circle: [x, y, z]}})"))),
     }
@@ -3173,7 +3173,7 @@ fn cam_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let old_tip = old.as_ref().and_then(|c| c.tip.clone());
     if oscillating && p.get("tip").is_none() && old_tip.is_none() && !matches!(follower, Follower::Roller { radius: Size::Circle(_) }) {
-        return Err(bad(cmd, "an oscillating follower needs `tip`: its knife's point or its roller's centre ({circle: [x, y, z]} on the roller)"));
+        return Err(bad(cmd, "an oscillating follower needs `tip`: its knife's point or its roller's center ({circle: [x, y, z]} on the roller)"));
     }
     let tip = match p.get("tip") {
         Some(v) => Some(origin_param(s, Some(v), cmd)?),

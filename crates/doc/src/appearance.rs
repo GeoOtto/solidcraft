@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(Look::imported([1, 2, 3], 2.0, None).opacity, 1.0);
         assert_eq!(named.file_name().as_deref(), Some("Steel - Satin"));
         assert_eq!(Look::imported([1, 2, 3], 1.0, None).file_name().as_deref(), Some("Custom(1,2,3)"));
-        assert_eq!(Look::custom([1, 2, 3], 1.0).file_name(), None, "a picked colour's plain name says nothing");
+        assert_eq!(Look::custom([1, 2, 3], 1.0).file_name(), None, "a picked color's plain name says nothing");
     }
 
     /// The names a file gives a body's colour and its faces' colours name the looks the body

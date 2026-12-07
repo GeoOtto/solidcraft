@@ -453,7 +453,7 @@ fn a_freed_circle_centre_on_the_origin_drags_instead_of_the_origin() {
     run(&mut h, "sketch.circle.center", json!({"center": [0, 0], "radius": 10, "id": "c1"}));
     let sid = h.app.session.active_sketch.expect("sketch mode");
     let ids: Vec<String> = h.app.session.doc.sketch(sid).expect("the sketch").constraints.iter().map(|c| c.id.clone()).collect();
-    assert!(!ids.is_empty(), "the centre starts coincident with the origin");
+    assert!(!ids.is_empty(), "the center starts coincident with the origin");
     run(&mut h, "sketch.delete", json!({"entities": ids}));
     h.call("ui.view", json!({"view": "top"}));
     h.app.cam.distance = 150.0;
@@ -490,10 +490,10 @@ fn a_centre_rectangles_centre_held_on_the_origin_keeps_the_rectangle_when_dragge
     let mut path = vec![a];
     path.extend(steps(a, b, 6));
     press_and_move(&mut h, &path);
-    assert_eq!(h.app.viewport.point_drag.as_ref().map(|(id, _, _, _, _)| id.as_str()), Some("p5"), "grabbed the centre, not the diagonal");
+    assert_eq!(h.app.viewport.point_drag.as_ref().map(|(id, _, _, _, _)| id.as_str()), Some("p5"), "grabbed the center, not the diagonal");
     h.frames(4);
     release(&mut h, b);
-    assert!(point(&h, "p5").len() < 1e-6, "the centre left the origin: {:?}", point(&h, "p5"));
+    assert!(point(&h, "p5").len() < 1e-6, "the center left the origin: {:?}", point(&h, "p5"));
     for (p, was) in ["p1", "p2", "p3", "p4"].into_iter().zip(corners) {
         assert!(point(&h, p).dist(was) < 1e-6, "{p} moved from {was:?} to {:?}", point(&h, p));
     }

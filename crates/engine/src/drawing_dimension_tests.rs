@@ -388,7 +388,7 @@ fn a_variable_fillets_end_arcs_read_their_radius_face_on() {
         assert_eq!(r.status, Status::Ok, "{r:?}");
         assert!((r.measured.unwrap().value - radius).abs() <= shown, "{r:?}");
         assert_eq!(r.text.as_deref(), Some(text));
-        assert!(near(r.points[0], centre), "centred on the ball: {r:?}");
+        assert!(near(r.points[0], centre), "centered on the ball: {r:?}");
         assert!((near(r.points[1], a) && near(r.points[3], b)) || (near(r.points[1], b) && near(r.points[3], a)), "from the front to the top: {r:?}");
         let d = radius * FRAC_1_SQRT_2;
         assert!(near(r.points[2], [centre[0], centre[1] - d, centre[2] + d]), "its middle, on the ball's circle: {r:?}");

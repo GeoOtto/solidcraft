@@ -3583,7 +3583,7 @@ mod tests {
                 assert!(last.abs() - now.abs() <= last.abs() * (1.0 - (-8.0_f64 * 0.016).exp()) + 1e-4, "start {start_roll}: no jump");
                 last = now;
                 frames += 1;
-                assert!(frames < 600, "start {start_roll}: levelled within ten seconds");
+                assert!(frames < 600, "start {start_roll}: leveled within ten seconds");
             }
         }
     }
@@ -4419,7 +4419,7 @@ mod tests {
                                 default_zooms_out != reverse,
                                 "{preset} {button:?}, tool={tool}, {caps:?}, perspective={perspective}, reverse={reverse}, dy={dy}"
                             );
-                            assert_eq!(app.cam.target, before.target, "drag zoom keeps the view centre");
+                            assert_eq!(app.cam.target, before.target, "drag zoom keeps the view center");
                             assert_eq!((app.cam.yaw, app.cam.pitch, app.cam.roll, app.cam.fov), (before.yaw, before.pitch, before.roll, before.fov));
                         }
                     }
@@ -4576,7 +4576,7 @@ mod tests {
                         // about: the target is the centre of the projection, and the model keeps
                         // its place on screen (#17815).
                         assert_eq!(app.viewport.spin_pivot, Some(held), "the point is chosen once");
-                        assert!(app.cam.target.dist(target) > 1e-6, "the view's centre follows the model");
+                        assert!(app.cam.target.dist(target) > 1e-6, "the view's center follows the model");
                     }
                     OrbitAround::Origin => assert!(app.viewport.spin_pivot.is_none()),
                 }
@@ -4772,7 +4772,7 @@ mod tests {
                     before.distance,
                     after.distance
                 );
-                assert_eq!(after.target, before.target, "a centred pinch must not pan");
+                assert_eq!(after.target, before.target, "a centered pinch must not pan");
                 assert_eq!(after.back(), before.back(), "a pinch must not orbit");
                 h.frames(90);
                 assert_eq!(h.app.cam, after, "a pinch must not replay egui's smoothing tail");
@@ -5125,8 +5125,8 @@ mod tests {
         frame(&mut app, vec![Event::PointerMoved(click)]);
         frame(&mut app, vec![button(PointerButton::Middle, true, click)]);
         frame(&mut app, vec![button(PointerButton::Middle, false, click)]);
-        let pivot = app.viewport.centred_pivot.expect("a middle click centres the view on a point");
-        let middle = super::projection(&app, view).to_screen(pivot).expect("the centred point is in view");
+        let pivot = app.viewport.centred_pivot.expect("a middle click centers the view on a point");
+        let middle = super::projection(&app, view).to_screen(pivot).expect("the centered point is in view");
         assert!(middle.distance(view.center()) < 1.0, "the clicked point is now in the middle of the view: {middle:?}");
         // ...and a turn (middle + right) keeps it there, instead of turning about the box's middle.
         let mut at = pos2(200.0, 200.0);
@@ -5135,13 +5135,13 @@ mod tests {
         frame(&mut app, vec![button(PointerButton::Secondary, true, at)]);
         let (a, b) = drag(&mut frame, &mut app, &mut at, vec2(20.0, 8.0));
         assert!(turned(&a, &b));
-        let still = super::projection(&app, view).to_screen(pivot).expect("the centred point is in view");
-        assert!(still.distance(middle) < 1.0, "the turn keeps the centred point still: {middle:?} -> {still:?}");
+        let still = super::projection(&app, view).to_screen(pivot).expect("the centered point is in view");
+        assert!(still.distance(middle) < 1.0, "the turn keeps the centered point still: {middle:?} -> {still:?}");
         frame(&mut app, vec![button(PointerButton::Secondary, false, at), button(PointerButton::Middle, false, at)]);
-        assert_eq!(app.viewport.centred_pivot, Some(pivot), "a chord press is not a click: the centre stays");
+        assert_eq!(app.viewport.centred_pivot, Some(pivot), "a chord press is not a click: the center stays");
         // A view change lets the centre go.
         app.animate_fit_all();
-        assert_eq!(app.viewport.centred_pivot, None, "Fit lets go of the centre");
+        assert_eq!(app.viewport.centred_pivot, None, "Fit lets go of the center");
     }
 
     /// An orbit drag that reaches the edge of the view keeps turning round the model: the cursor

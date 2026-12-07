@@ -227,7 +227,7 @@ fn the_page_draws_the_hosts_rows_in_their_places() {
         ["theme_picker", "theme_rows", "view_rows", "theme_file_rows", "scale_preview", "font_family_row", "font_file_row", "colour_vision_samples"]
     );
     assert!(registry::rect_of("prefs:scale").is_some());
-    assert!(registry::rect_of("prefs:color_vision").is_some(), "the colour vision segments are published");
+    assert!(registry::rect_of("prefs:color_vision").is_some(), "the color vision segments are published");
     assert_eq!(host.sets, 0, "drawing alone writes nothing back");
 }
 
@@ -304,7 +304,7 @@ fn the_window_search_finds_the_pages_rows_and_restore_defaults_resets_them() {
     let (_, _, hits) = settings_search::nav(&ctx);
     let labels: Vec<&str> = hits.iter().map(|hit| hit.label.as_str()).collect();
     // The kit's test catalogue has no Appearance words: the row's label reads as its id.
-    assert!(labels.iter().any(|label| label.contains("vision")), "search finds the colour vision row: {labels:?}");
+    assert!(labels.iter().any(|label| label.contains("vision")), "search finds the color vision row: {labels:?}");
     host.appearance = AppearanceSettings { theme: "light".into(), ui_scale: 2.0, ..Default::default() };
     appearance_defaults(&mut host);
     assert_eq!(host.appearance, AppearanceSettings::default(), "Restore Defaults resets every shared setting");

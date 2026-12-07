@@ -144,7 +144,7 @@ fn a_mirrored_cylinder_keeps_its_circles() {
                 circles += 1;
                 assert!((radius - 10.).abs() < 1e-12, "radius {radius}");
                 let [x, y, _] = frame.origin;
-                assert!((x + 50.).abs() < 1e-12 && y.abs() < 1e-12, "centre {:?}", frame.origin);
+                assert!((x + 50.).abs() < 1e-12 && y.abs() < 1e-12, "center {:?}", frame.origin);
             }
             other => panic!("a curved edge of the mirrored cylinder is not a circle: {other:?}"),
         }

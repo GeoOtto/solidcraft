@@ -36,10 +36,10 @@ fn manual_vertical_constraint_aligns_circle_centre_with_a_square_edge() {
     let mut s = square_with_circle();
     // `l2` is the square's right edge (x = 100). Align the centre vertically with it.
     run(&mut s, "sketch.constraint.horizontal_vertical", json!({"points": ["c1.center", {"midpoint": "l2"}], "mode": "vertical"}));
-    assert!((point(&s, "c1.center").x - 100.0).abs() < 1e-6, "centre x: {:?}", point(&s, "c1.center"));
+    assert!((point(&s, "c1.center").x - 100.0).abs() < 1e-6, "center x: {:?}", point(&s, "c1.center"));
     // The alignment persists through undo/redo and reopening.
     run(&mut s, "edit.undo", json!({}));
-    assert!((point(&s, "c1.center").x - 40.0).abs() < 1e-6, "undo restores the centre");
+    assert!((point(&s, "c1.center").x - 40.0).abs() < 1e-6, "undo restores the center");
     run(&mut s, "edit.redo", json!({}));
     assert!((point(&s, "c1.center").x - 100.0).abs() < 1e-6, "redo re-applies the alignment");
 }
@@ -49,7 +49,7 @@ fn manual_horizontal_constraint_aligns_circle_centre_with_a_square_edge() {
     let mut s = square_with_circle();
     // `l1` is the square's bottom edge (y = 0): align the centre horizontally with its midpoint.
     run(&mut s, "sketch.constraint.horizontal_vertical", json!({"points": ["c1.center", {"midpoint": "l1"}], "mode": "horizontal"}));
-    assert!((point(&s, "c1.center").y - 0.0).abs() < 1e-6, "centre y: {:?}", point(&s, "c1.center"));
+    assert!((point(&s, "c1.center").y - 0.0).abs() < 1e-6, "center y: {:?}", point(&s, "c1.center"));
 }
 
 #[test]

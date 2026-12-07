@@ -420,7 +420,7 @@ fn declared_property_order_survives_manifest_and_entry_round_trips() {
     let manifest = parse_manifest(bytes, "sample").unwrap();
     let mut entry = manifest.runtime.as_ref().unwrap().entries[0].clone();
     let original: Value = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(entry.input_schema, original["runtime"]["entries"][0]["input_schema"], "schema values retain ordinary JSON behaviour");
+    assert_eq!(entry.input_schema, original["runtime"]["entries"][0]["input_schema"], "schema values retain ordinary JSON behavior");
     for _ in 0..2 {
         assert_eq!(entry.input_property_order[""], ["zeta", "extra", "mode", "alpha"]);
         assert_eq!(entry.input_property_order["/properties/alpha"], ["z/n~", "a"]);

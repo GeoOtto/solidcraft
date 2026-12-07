@@ -2199,7 +2199,7 @@ mod tests {
         assert_eq!(
             dimension_value_or_definition(&inch, &inch, &length, "height", None),
             "height = 30 mm",
-            "a legacy bare model length remains millimetres in an inch design"
+            "a legacy bare model length remains millimeters in an inch design"
         );
         let angle = inch.new_model_param("45", "deg").unwrap();
         assert_eq!(dimension_value_or_definition(&inch, &inch, &angle, "sweep", None), "sweep = 45", "non-length expressions are unchanged");
@@ -2437,11 +2437,11 @@ mod tests {
             before.galley.size().y,
             after.galley.size().y
         );
-        assert_eq!(after.fallback_color, custom, "the value takes the custom colour");
+        assert_eq!(after.fallback_color, custom, "the value takes the custom color");
         let mut seen = std::collections::BTreeSet::new();
         h.shapes.iter().for_each(|s| strokes(&s.shape, &mut seen));
-        assert!(seen.contains(&custom.to_array()), "the dimension lines and arrows take the custom colour: {seen:?}");
-        assert!(!seen.contains(&Tokens::get().dimension.to_array()), "the theme's dimension colour is replaced");
+        assert!(seen.contains(&custom.to_array()), "the dimension lines and arrows take the custom color: {seen:?}");
+        assert!(!seen.contains(&Tokens::get().dimension.to_array()), "the theme's dimension color is replaced");
         cancel();
     }
 

@@ -147,7 +147,7 @@ fn a_body_drawn_see_through_is_the_picture_of_the_same_appearance_assigned() {
         dir.script("painted.json", &[json!({"command": "appearance.assign", "params": {"bodies": ["Target"], "color": "#00aa33", "opacity": 1.0}})]);
     let by_option = dir.snapshot(&plain, "painted.png", &["--body", "Target:color=#00aa33"]);
     assert_differs(&by_option, &solid, "--body color was ignored");
-    assert_same(&by_option, &dir.snapshot(&painted, "painted-script.png", &[]), "the same colour assigned by a script");
+    assert_same(&by_option, &dir.snapshot(&painted, "painted-script.png", &[]), "the same color assigned by a script");
 }
 
 /// A finish is part of the appearance: a body with a metallic finish gives a different picture
@@ -206,7 +206,7 @@ fn a_tool_shows_through_the_bodies_around_it() {
     let preview = dir.snapshot(&script, "preview.png", &["--view", "front", "--tool", "Tool"]);
     assert_differs(&preview, &plain, "--tool was ignored");
     // Seen from the front the plate hides the pin completely; the preview shows all of it.
-    assert_eq!(tool_pixels(&plain), 0, "nothing is the tool colour before the option");
+    assert_eq!(tool_pixels(&plain), 0, "nothing is the tool color before the option");
     assert!(tool_pixels(&preview) > 200, "the tool shows through the target: {} pixels", tool_pixels(&preview));
 
     // It is the two commands it stands for, run in that order.
@@ -221,7 +221,7 @@ fn a_tool_shows_through_the_bodies_around_it() {
 
     // A later --body overrides what --tool said.
     let overridden = dir.snapshot(&script, "override.png", &["--view", "front", "--tool", "Tool", "--body", "Tool:color=#2255cc"]);
-    assert!(tool_pixels(&overridden) < 50, "--body after --tool decides the tool's colour");
+    assert!(tool_pixels(&overridden) < 50, "--body after --tool decides the tool's color");
 }
 
 /// `--tool NAME` also takes the name a part was given. `parts.insert` and `file.insert_step`
@@ -254,7 +254,7 @@ fn a_tool_named_by_an_inserted_part_draws_the_bodies_inside_it() {
     let plain = dir.snapshot(&step, "plain.png", &["--view", "front"]);
     let shown = dir.snapshot(&step, "shown.png", &["--view", "front", "--tool", "Motor screw"]);
     assert_differs(&shown, &plain, "--tool named the part but drew nothing");
-    assert_eq!(tool_pixels(&plain), 0, "nothing is the tool colour before the option");
+    assert_eq!(tool_pixels(&plain), 0, "nothing is the tool color before the option");
     assert!(tool_pixels(&shown) > 50, "the screw shows through the target: {} pixels", tool_pixels(&shown));
 
     // An unknown name says what the design does have, parts included.

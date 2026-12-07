@@ -2010,7 +2010,7 @@ mod contribution_tests {
         assert!(crate::scenario::handle_at("dialog:Nominal diameter").is_none());
         assert!(h.widget("0.201 in").is_some(), "a UNC size's tap drill must read in inches (#10353)");
         let unc = apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).unwrap().remove(0).1;
-        assert!(unc.get("diameter").is_none(), "the untouched inch default keeps the catalogue's exact drill: {unc}");
+        assert!(unc.get("diameter").is_none(), "the untouched inch default keeps the catalog's exact drill: {unc}");
         super::tests::choose_listed(&mut h, "thread.series", "thread.series.unf");
         super::tests::choose_listed(&mut h, "Size", "#10-32 UNF");
         h.frames(3);

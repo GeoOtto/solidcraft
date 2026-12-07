@@ -194,7 +194,7 @@ fn the_default_browser_lists_the_themes_and_a_click_turns_one_on() {
     assert!(registry::rect_of("prefs:theme_tile:dark").is_some(), "the theme in use is in view");
     assert!(registry::rect_of("prefs:theme_import").is_none(), "no Import without a host that imports");
     assert!(registry::rect_of("prefs:section:colour:body").is_some() && registry::rect_of("prefs:section:viewport_logo:body").is_none());
-    assert!(registry::rect_of("prefs:colour_vision_samples").is_some(), "the kit's colour vision figures");
+    assert!(registry::rect_of("prefs:colour_vision_samples").is_some(), "the kit's color vision figures");
     let at = registry::rect_of("prefs:theme_tile:light").map(|rect| rect.center()).unwrap_or_else(|| panic!("Light is listed"));
     frame(&ctx, &mut host, pointer(at, true));
     frame(&ctx, &mut host, pointer(at, false));

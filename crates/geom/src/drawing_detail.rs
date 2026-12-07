@@ -112,7 +112,7 @@ fn plane_point(p: Vec2) -> bool {
 impl Boundary {
     /// A circle about `centre` of `radius` (above 0), both finite.
     pub fn circle(centre: Vec2, radius: f64) -> Result<Boundary> {
-        require(plane_point(centre), "a detail's centre is finite")?;
+        require(plane_point(centre), "a detail's center is finite")?;
         require(radius.is_finite() && radius > 0.0 && radius <= MAX_NUMBER, "a detail's radius is finite and above 0")?;
         Ok(Boundary { shape: Shape::Circle { centre, radius } })
     }
@@ -176,7 +176,7 @@ impl Detail {
         // position asked for. Half the smallest window keeps that position inside any window.
         require(
             (window.centre() - position_mm).len() <= MIN_WINDOW_MM / 2.0,
-            "a detail's centre lands at its paper position; the boundary is too far from the view's origin for this scale",
+            "a detail's center lands at its paper position; the boundary is too far from the view's origin for this scale",
         )?;
         Ok(Detail { boundary, outline, window, frame })
     }

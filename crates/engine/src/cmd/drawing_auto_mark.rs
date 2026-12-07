@@ -71,7 +71,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Disabling always cleans up; enabling needs a view that draws the design as assembled.
         if request.enabled {
-            crate::drawing_view::check_centre_view(d, id, "automatic centre marks", SET)?;
+            crate::drawing_view::check_centre_view(d, id, "automatic center marks", SET)?;
         }
         let view = d.views.get_mut(i).map(Arc::make_mut).ok_or_else(|| bad(SET, "the view no longer exists"))?;
         view.centre_marks = request.enabled.then(AutoMarks::default);
@@ -90,18 +90,18 @@ fn exclude(s: &mut Session, p: &Value) -> Result<Value> {
     let id = request.view.0;
     let view = s.drawing(EXCLUDE)?.view(id).ok_or_else(|| bad(EXCLUDE, "the drawing has no such view"))?;
     if view.centre_marks.is_none() {
-        return Err(bad(EXCLUDE, "automatic centre marks are disabled on this view"));
+        return Err(bad(EXCLUDE, "automatic center marks are disabled on this view"));
     }
-    crate::drawing_view::check_centre_view(s.drawing(EXCLUDE)?, id, "an automatic centre mark exclusion", EXCLUDE)?;
+    crate::drawing_view::check_centre_view(s.drawing(EXCLUDE)?, id, "an automatic center mark exclusion", EXCLUDE)?;
     let edge = s.doc.edge_reference(&s.model, &request.edge.pick, &request.edge.path).map_err(|e| bad(EXCLUDE, e.to_string()))?;
     let candidates = crate::drawing_scene::automatic_mark_candidates(s, id).map_err(|e| bad(EXCLUDE, e.to_string()))?;
     if !candidates.iter().any(|candidate| candidate.sources.contains(&edge)) {
-        return Err(bad(EXCLUDE, "the edge is not part of an eligible automatic centre mark"));
+        return Err(bad(EXCLUDE, "the edge is not part of an eligible automatic center mark"));
     }
     let changed = s.edit_drawing(EXCLUDE, |d| {
         let i = d.view_index(id).ok_or_else(|| bad(EXCLUDE, "the drawing has no such view"))?;
         let view = d.views.get_mut(i).map(Arc::make_mut).ok_or_else(|| bad(EXCLUDE, "the view no longer exists"))?;
-        let rule = view.centre_marks.as_mut().ok_or_else(|| bad(EXCLUDE, "automatic centre marks are disabled on this view"))?;
+        let rule = view.centre_marks.as_mut().ok_or_else(|| bad(EXCLUDE, "automatic center marks are disabled on this view"))?;
         if rule.exclude.contains(&edge) {
             return Ok(false);
         }
@@ -118,7 +118,7 @@ fn include(s: &mut Session, p: &Value) -> Result<Value> {
     let changed = s.edit_drawing(INCLUDE, |d| {
         let i = d.view_index(id).ok_or_else(|| bad(INCLUDE, "the drawing has no such view"))?;
         let view = d.views.get_mut(i).map(Arc::make_mut).ok_or_else(|| bad(INCLUDE, "the view no longer exists"))?;
-        let rule = view.centre_marks.as_mut().ok_or_else(|| bad(INCLUDE, "automatic centre marks are disabled on this view"))?;
+        let rule = view.centre_marks.as_mut().ok_or_else(|| bad(INCLUDE, "automatic center marks are disabled on this view"))?;
         let Some(index) = rule.exclude.iter().position(|item| *item == reference) else { return Ok(false) };
         rule.exclude.remove(index);
         Ok(true)
@@ -135,7 +135,7 @@ fn answer(s: &Session, cmd: &str, id: u64, changed: bool) -> Result<Value> {
         if crate::drawing_view::centre_on_another_design(d, id) {
             // Saved references belong to the host design. Keep them available for cleanup, but
             // never resolve them against host geometry when this view names another design.
-            let why = "not supported yet: automatic centre marks on a view of another design".to_string();
+            let why = "not supported yet: automatic center marks on a view of another design".to_string();
             for edge in &rule.exclude {
                 exclusions.push(ExclusionResult {
                     reference: serde_json::to_value(edge).map_err(|e| EngineError::Other(e.to_string()))?,

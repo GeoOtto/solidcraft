@@ -1659,7 +1659,7 @@ impl SurfaceSheet {
         for run in &plans {
             let (origin, to) = run.anchor;
             if !((to - origin).dot(d) > 1e-9) {
-                return err("the edge's neighbours leave its flange no length at its bend");
+                return err("the edge's neighbors leave its flange no length at its bend");
             }
         }
         let mut made = Vec::with_capacity(plans.len());
@@ -2176,7 +2176,7 @@ impl SurfaceSheet {
             "start" => l,
             "end" => l - ba,
             "mould" | "mold" => l - (bend.radius + t) * (bend.angle / 2.0).tan(),
-            o => return err(format!("unknown fold position `{o}` (centerline, start, end or mould)")),
+            o => return err(format!("unknown fold position `{o}` (centerline, start, end or mold)")),
         };
         // The zone runs from the line `x · n = s0` (on the side that stays) to `s0 + ba`; its
         // anchors run along `u`, the side that stays on their left.

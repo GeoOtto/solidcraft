@@ -373,7 +373,7 @@ pub const WINDOW_CHROME: Page = Page {
         "window_chrome::resize_zones",
         "window_chrome::drag_area",
     ],
-    what: "The window's own title bar on Windows and Linux: minimise, maximise and close at the right end, the empty bar moves the window, and resize zones along the edges. On macOS the system's traffic lights sit at the left.",
+    what: "The window's own title bar on Windows and Linux: minimize, maximize and close at the right end, the empty bar moves the window, and resize zones along the edges. On macOS the system's traffic lights sit at the left.",
     usage: r#"
 let layout = ui_kit::window_chrome::TitleBar { traffic_lights: false, caption_buttons: true }.layout(bar);
 if let Some(action) = ui_kit::window_chrome::caption_buttons(ui, bar) { action.send(ui.ctx()); }
@@ -404,7 +404,7 @@ let tone = ui_kit::theme_segments(ui, "tone", &[ui_kit::ThemeSegment::new("Light
 ui_kit::theme_card(ui, &ui_kit::ThemeCard { name: "Nord", note: "Built in", sample: ui_kit::ThemeSample::from_tokens(&tokens), /* … */ }, 160.0);
 "#,
     dos: &["Draw a theme's card from its resolved tokens, so the picture is the theme."],
-    donts: &["Don't hard-code a theme's colours in its card."],
+    donts: &["Don't hard-code a theme's colors in its card."],
     demo: |ui, d| {
         state(ui, "Tone segments", |ui| {
             let options = [

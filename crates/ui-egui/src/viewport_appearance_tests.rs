@@ -45,7 +45,7 @@ fn a_finished_sketch_on_a_face_draws_a_halo_under_its_own_curves_only() {
                 assert_eq!(cores_only.len(), without_halos.len(), "off draws only the original curves");
                 for (a, b) in cores_only.iter().zip(without_halos) {
                     assert_eq!(a[..24], b[..24], "same segment");
-                    assert_eq!(line_color(&scene, a), line_color(&disabled, b), "same colour");
+                    assert_eq!(line_color(&scene, a), line_color(&disabled, b), "same color");
                     assert_eq!(a[28..32], b[28..32], "same width");
                 }
                 if !finished {
@@ -114,14 +114,14 @@ fn sketches_of_other_components_fade_while_a_component_is_active() {
 
     assert!(faded(&app, sketch_a) && !faded(&app, sketch_b));
     let (full, faint) = counts(&app);
-    assert!(full > 0 && faint > 0, "B's sketch in its colour, A's faded: {full} and {faint}");
+    assert!(full > 0 && faint > 0, "B's sketch in its color, A's faded: {full} and {faint}");
 
     let projection = super::projection(&app, rect);
     let key = super::sketch_scene_key(&app, &projection);
     crate::prefs::set(&mut app, &json!({"fade_other_component_sketches": false})).unwrap();
     assert_ne!(super::sketch_scene_key(&app, &projection), key, "changing the preference rebuilds the sketch scene");
     assert!(!faded(&app, sketch_a));
-    assert_eq!(counts(&app), (full + faint, 0), "off: every sketch in its own colour, as before");
+    assert_eq!(counts(&app), (full + faint, 0), "off: every sketch in its own color, as before");
     crate::prefs::set(&mut app, &json!({"fade_other_component_sketches": true})).unwrap();
 
     app.run("component.activate", json!({"component": a})).unwrap();
@@ -157,7 +157,7 @@ fn standalone_points_of_other_components_fade_while_a_component_is_active() {
     let faint = super::faded_colour(super::c4(full));
     let colour = |app: &SolveApp, sketch: u64| super::standalone_point_colour(app, sketch);
     assert_eq!(colour(&app, sketch_a), faint, "A's point fades");
-    assert_eq!(colour(&app, sketch_b), super::c4(full), "B's point keeps the sketch colour");
+    assert_eq!(colour(&app, sketch_b), super::c4(full), "B's point keeps the sketch color");
 
     crate::prefs::set(&mut app, &json!({"fade_other_component_sketches": false})).unwrap();
     assert_eq!(colour(&app, sketch_a), super::c4(full), "off: as before");
@@ -468,8 +468,8 @@ fn a_colour_edit_reuses_every_block_vertex() {
     app.run("appearance.assign", json!({"bodies": [name], "color": "#336699"})).unwrap();
     let second = build_scene(&app);
     let block = second.blocks.iter().find(|b| b.key == key).expect("the block comes back");
-    assert!(std::sync::Arc::ptr_eq(&vertices, &block.bytes.vertices), "a colour edit must not rebuild a vertex");
-    assert_eq!(first_vertex(&second, &block.bytes.vertices).1, Some([51, 102, 153, 255]), "the palette carries the new colour");
+    assert!(std::sync::Arc::ptr_eq(&vertices, &block.bytes.vertices), "a color edit must not rebuild a vertex");
+    assert_eq!(first_vertex(&second, &block.bytes.vertices).1, Some([51, 102, 153, 255]), "the palette carries the new color");
 }
 
 #[test]
@@ -488,11 +488,11 @@ fn a_material_colour_edit_its_undo_and_redo_reach_the_viewport() {
     };
     assert_eq!(colour(&app), Some([0xc8, 0xa5, 0x73, 255]));
     app.run("material.edit", json!({"material": "Wood dark", "color": "#ccb799"})).unwrap();
-    assert_eq!(colour(&app), Some([0xcc, 0xb7, 0x99, 255]), "the edited material colour is drawn");
+    assert_eq!(colour(&app), Some([0xcc, 0xb7, 0x99, 255]), "the edited material color is drawn");
     app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(colour(&app), Some([0xc8, 0xa5, 0x73, 255]), "undo draws the old colour again");
+    assert_eq!(colour(&app), Some([0xc8, 0xa5, 0x73, 255]), "undo draws the old color again");
     app.run("edit.redo", json!({})).unwrap();
-    assert_eq!(colour(&app), Some([0xcc, 0xb7, 0x99, 255]), "redo draws the edited colour again");
+    assert_eq!(colour(&app), Some([0xcc, 0xb7, 0x99, 255]), "redo draws the edited color again");
 }
 
 #[test]
@@ -557,14 +557,14 @@ fn appearance_edits_upload_palette_rows_only() {
     assert!(cold.geometry > 0 && cold.palette > 0, "the first scene uploads its geometry and palette: {cold:?}");
     app.run("appearance.assign", json!({"bodies": [&name], "color": "#336699"})).unwrap();
     let colour = draw(&app);
-    assert_eq!(colour.geometry, 0, "a colour edit uploads no geometry: {colour:?}");
+    assert_eq!(colour.geometry, 0, "a color edit uploads no geometry: {colour:?}");
     assert!(colour.palette > 0, "it writes the palette: {colour:?}");
     app.run("appearance.assign", json!({"bodies": [&name], "color": "#336699", "opacity": 0.5})).unwrap();
     let class = draw(&app);
     assert!(class.geometry <= 12 * 3 * crate::gpu::TRI_SIZE as u64, "a class change uploads at most the sorted glass stream: {class:?}");
     app.run("appearance.assign", json!({"bodies": [&name], "color": "#993366", "opacity": 0.5})).unwrap();
     let glass = draw(&app);
-    assert_eq!(glass.geometry, 0, "a see-through body's colour edit uploads no geometry: {glass:?}");
+    assert_eq!(glass.geometry, 0, "a see-through body's color edit uploads no geometry: {glass:?}");
     assert!(glass.palette > 0, "it writes the palette: {glass:?}");
 }
 
@@ -730,11 +730,11 @@ fn theme_switches_refresh_cached_viewport_colours_without_remeshing() {
             assert_ne!(keys.2, old.2, "{theme}: highlight cache");
         }
         previous = Some(keys);
-        let scene = h.app.viewport.slot.lock().unwrap().take().expect("new model colours uploaded").merged();
+        let scene = h.app.viewport.slot.lock().unwrap().take().expect("new model colors uploaded").merged();
         let (vertices, remainder) = scene.tris.as_chunks::<{ crate::gpu::TRI_SIZE }>();
         assert!(remainder.is_empty() && !vertices.is_empty());
         let colour = super::c4(solidcraft_theme::Tokens::get().body);
-        assert!(vertices.iter().all(|v| vertex_color(&scene, v) == colour), "{theme}: stale body colour");
+        assert!(vertices.iter().all(|v| vertex_color(&scene, v) == colour), "{theme}: stale body color");
         assert_eq!(h.app.session.revision, revision, "theme changes must not edit the design");
         assert!(std::sync::Arc::ptr_eq(&mesh, &crate::open_meshing::session_world(&h.app.session).bodies[0].cached_mesh().unwrap()));
         camera_rested(&mut h.app);
@@ -884,11 +884,11 @@ fn projected_and_lost_point_colours_require_the_project_option() {
                 let expected = if lost { missing } else { projected };
                 assert!(points_in(&h.shapes, expected) >= 4, "lost={lost}: projected corners show their reference status");
             } else {
-                assert_eq!(points_in(&h.shapes, projected), 0, "projected point colours are opt-in");
-                assert_eq!(points_in(&h.shapes, missing), 0, "lost point colours are opt-in");
+                assert_eq!(points_in(&h.shapes, projected), 0, "projected point colors are opt-in");
+                assert_eq!(points_in(&h.shapes, missing), 0, "lost point colors are opt-in");
                 let determined = egui::Color32::from_rgb(0xab, 0x34, 0x12);
                 let free = egui::Color32::from_rgb(0x34, 0x12, 0xab);
-                assert!(points_in(&h.shapes, determined) + points_in(&h.shapes, free) >= 4, "lost={lost}: main's point colours remain visible");
+                assert!(points_in(&h.shapes, determined) + points_in(&h.shapes, free) >= 4, "lost={lost}: main's point colors remain visible");
             }
         }
     }
@@ -968,10 +968,10 @@ fn conflicting_curves_points_glyphs_and_dimensions_take_the_conflict_colour_unti
         // Drawn: the held curves' lines, and the held points, the failing glyphs and dimensions.
         let (lines, shapes) = (conflict_lines(&h.app), painted_in(&h.shapes, marker));
         if conflicting && preference {
-            assert!(lines > 0, "the held curves are drawn in the conflict colour");
-            assert!(shapes > 0, "points, glyphs or dimensions in the conflict colour");
+            assert!(lines > 0, "the held curves are drawn in the conflict color");
+            assert!(shapes > 0, "points, glyphs or dimensions in the conflict color");
         } else {
-            assert_eq!((lines, shapes), (0, 0), "w = {w}, preference {preference}: nothing in the conflict colour");
+            assert_eq!((lines, shapes), (0, 0), "w = {w}, preference {preference}: nothing in the conflict color");
         }
         if conflicting && !preference {
             let error = solidcraft_theme::Tokens::get().error;
@@ -1015,7 +1015,7 @@ fn vertex_markers_follow_the_edges_display_mode() {
         assert_eq!(back.len(), if hidden { 8 } else { 0 }, "style {style}: hidden markers only with hidden edges");
         let corners: std::collections::HashSet<_> = front.iter().map(|(p, _)| *p).collect();
         assert_eq!(corners.len(), front.len(), "style {style}: each corner once");
-        assert!(front.iter().all(|(_, c)| Some(*c) == edge), "style {style}: markers in the edge colour");
+        assert!(front.iter().all(|(_, c)| Some(*c) == edge), "style {style}: markers in the edge color");
     }
 }
 

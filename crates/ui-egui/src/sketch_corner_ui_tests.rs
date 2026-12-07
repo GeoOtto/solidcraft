@@ -972,13 +972,13 @@ fn centre_arc_on_an_existing_point_is_tied_by_a_coincident() {
         _ => None,
     });
     let centre = centre.unwrap_or_else(|| panic!("an arc is drawn: {:?}", h.app.status));
-    assert_eq!(centre, corner, "the arc centre merges into the existing corner");
-    assert!(at_corner(sk.point(centre)), "the centre is on the corner");
+    assert_eq!(centre, corner, "the arc center merges into the existing corner");
+    assert!(at_corner(sk.point(centre)), "the center is on the corner");
     let tied = sk
         .constraints
         .iter()
         .any(|k| matches!(k.kind, ConstraintKind::Coincident { p, q } if (p, q) == (corner, centre) || (p, q) == (centre, corner)));
-    assert!(!tied, "merged centre needs no Coincident constraint: {:?}", sk.constraints);
+    assert!(!tied, "merged center needs no Coincident constraint: {:?}", sk.constraints);
 }
 
 /// #4691: the Point tool clicked on a line's midpoint makes a point held there (a MidPoint
@@ -1046,13 +1046,13 @@ fn centre_circle_on_an_existing_point_is_tied_by_a_coincident() {
         _ => None,
     });
     let centre = centre.unwrap_or_else(|| panic!("a circle is drawn: {:?}", h.app.status));
-    assert_eq!(centre, corner, "the circle centre merges into the existing corner");
-    assert!(at_corner(sk.point(centre)), "the centre is on the corner");
+    assert_eq!(centre, corner, "the circle center merges into the existing corner");
+    assert!(at_corner(sk.point(centre)), "the center is on the corner");
     let tied = sk
         .constraints
         .iter()
         .any(|k| matches!(k.kind, ConstraintKind::Coincident { p, q } if (p, q) == (corner, centre) || (p, q) == (centre, corner)));
-    assert!(!tied, "merged centre needs no Coincident constraint: {:?}", sk.constraints);
+    assert!(!tied, "merged center needs no Coincident constraint: {:?}", sk.constraints);
 }
 
 #[test]
@@ -1269,7 +1269,7 @@ fn a_two_point_rectangle_corner_clicked_on_a_line_stays_on_it() {
 fn a_center_rectangle_clicked_on_lines_stays_on_them() {
     let sk = rectangle_clicked_on_lines("sketch.rectangle.center", &[[20, 0, 0], [50, 12, 0]]);
     let on_base = held_on(&sk, "base");
-    assert_eq!(on_base.len(), 1, "the centre on the line: {:?}", sk.constraints);
+    assert_eq!(on_base.len(), 1, "the center on the line: {:?}", sk.constraints);
     assert!(on_base[0].dist(Vec2::new(20.0, 0.0)) < 1e-3, "{on_base:?}");
     let on_side = held_on(&sk, "side");
     assert_eq!(on_side.len(), 1, "the corner on the other line: {:?}", sk.constraints);
@@ -1414,7 +1414,7 @@ fn coincident_takes_a_point_of_another_sketch() {
     let sid = h.app.session.active_sketch.unwrap();
     let sk = h.app.session.model.state().sketch(sid).unwrap().sketch.clone();
     let centre = sk.point(sk.resolve_point("c1.center").unwrap()).unwrap();
-    assert!(centre.dist(Vec2::new(30.0, 20.0)) < 1e-6, "the centre went to the other sketch's point: {centre:?} {:?}", sk.constraints);
+    assert!(centre.dist(Vec2::new(30.0, 20.0)) < 1e-6, "the center went to the other sketch's point: {centre:?} {:?}", sk.constraints);
 }
 
 /// #25579: another sketch's point on an origin axis is picked, not the axis under it.
@@ -1436,7 +1436,7 @@ fn coincident_takes_a_point_of_another_sketch_lying_on_an_axis() {
     let sid = h.app.session.active_sketch.unwrap();
     let sk = h.app.session.model.state().sketch(sid).unwrap().sketch.clone();
     let centre = sk.point(sk.resolve_point("c1.center").unwrap()).unwrap();
-    assert!(centre.dist(Vec2::new(30.0, 0.0)) < 1e-6, "the centre went to the point, not onto the axis: {centre:?} {:?}", sk.constraints);
+    assert!(centre.dist(Vec2::new(30.0, 0.0)) < 1e-6, "the center went to the point, not onto the axis: {centre:?} {:?}", sk.constraints);
 }
 
 /// With the snap suppress modifier held (Alt by default), a rectangle corner clicked over a line
@@ -1868,7 +1868,7 @@ fn a_circle_centre_snapped_to_a_line_undone_and_redone_stays_on_it() {
     assert!(!h.app.status.as_ref().is_some_and(|s| s.2), "{:?}", h.app.status);
     assert_eq!(sk.curves.len(), 3, "{:?}", sk.curves);
     let held = held_on(&sk, "base");
-    assert!(held.iter().any(|p| p.dist(Vec2::new(20.0, 0.0)) < 0.5), "the centre is held on the line: {held:?}");
+    assert!(held.iter().any(|p| p.dist(Vec2::new(20.0, 0.0)) < 0.5), "the center is held on the line: {held:?}");
 }
 
 /// The tools that take their points one by one send a stored snap again too (#22766): after the

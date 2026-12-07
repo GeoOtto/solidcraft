@@ -624,14 +624,14 @@ pub fn matches_text(query: &str, texts: &[&str]) -> bool {
 /// Words that find a setting even though they are not written on it.
 fn keywords(text: &str) -> &'static [&'static str] {
     let sketch: &'static [&'static str] = match fold(text).as_str() {
-        "center and midpoint guides" | "centre and midpoint guides" => {
-            &["center and midpoint alignment guides", "centre and midpoint alignment guides"]
+        "center and midpoint guides" | "center and midpoint guides" => {
+            &["center and midpoint alignment guides", "center and midpoint alignment guides"]
         }
         "guides from sketch points too" => &["alignment guides from end points and corners while drawing"],
-        "snap to where two guides cross" => &["auto snap to recent centers and midpoints", "auto snap to recent centres and midpoints"],
+        "snap to where two guides cross" => &["auto snap to recent centers and midpoints", "auto snap to recent centers and midpoints"],
         "line up with other sketch points" => &["line up with other sketch points while drawing"],
-        "center-point arc follows the cursor" | "centre-point arc follows the cursor" => {
-            &["center point arc follows the cursor's direction", "centre point arc follows the cursor's direction"]
+        "center-point arc follows the cursor" | "center-point arc follows the cursor" => {
+            &["center point arc follows the cursor's direction", "center point arc follows the cursor's direction"]
         }
         "dimension new shapes fully" => &["dimension new shapes"],
         "place from the sketch origin" => &["also place them from the origin (fully constrained)"],
@@ -640,8 +640,8 @@ fn keywords(text: &str) -> &'static [&'static str] {
         "return to the view before" => &["return to the previous view"],
         "keep" => &["keep the current view"],
         "unless turned" => &["return unless rotated"],
-        "state icons" => &["sketch icons in the color of their state", "sketch icons in the colour of their state"],
-        "conflict color" | "conflict colour" => &["conflicting geometry in the conflict color", "conflicting geometry in the conflict colour"],
+        "state icons" => &["sketch icons in the color of their state", "sketch icons in the color of their state"],
+        "conflict color" | "conflict color" => &["conflicting geometry in the conflict color", "conflicting geometry in the conflict color"],
         "hide glyphs zoomed out" => &["hide constraint glyphs when zoomed out"],
         "prefer movable points where they overlap" => &["prefer movable sketch points when points overlap"],
         "select other reaches hidden geometry" => &["select hidden geometry with select other"],
@@ -660,7 +660,7 @@ fn keywords(text: &str) -> &'static [&'static str] {
         "update changed links when a tab comes back" => &["update changed linked designs when a tab comes back"],
         "double-click a component to activate it" => &["double-click a component to activate it, or to edit a linked one in place"],
         "insert design lists open designs first" => &["insert design lists the designs open in other tabs first"],
-        "snap to centers" | "snap to centres" => &["snap to face and edge centers", "snap to face and edge centres", "hole snapping"],
+        "snap to centers" | "snap to centers" => &["snap to face and edge centers", "snap to face and edge centers", "hole snapping"],
         "move by click or drag" => &["move holes by clicking or dragging"],
         "use joint motion handles for move" => &["use joint motion handles for assembly move"],
         "near-axis step" => &["near-axis rotation step (°)", "coarse rotation"],

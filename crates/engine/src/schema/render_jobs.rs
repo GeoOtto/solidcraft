@@ -167,14 +167,14 @@ impl JsonSchema for PresentationParam {
                     "type": ["object", "null"],
                     "properties": {
                         "mode": {"type": "string", "enum": ["vertical", "horizontal", "radial"]},
-                        "first_srgb": colour("The first colour, [r, g, b] from 0 to 255."),
-                        "second_srgb": colour("The second colour, [r, g, b] from 0 to 255."),
+                        "first_srgb": colour("The first color, [r, g, b] from 0 to 255."),
+                        "second_srgb": colour("The second color, [r, g, b] from 0 to 255."),
                         "center": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                         "radius": {"type": "number"},
                     },
                     "additionalProperties": false,
                 },
-                "background": colour("The background colour, [r, g, b] from 0 to 255. Default: [240, 243, 248]."),
+                "background": colour("The background color, [r, g, b] from 0 to 255. Default: [240, 243, 248]."),
                 "transparent_background": {
                     "description": "Leave the background transparent. Default: false.",
                     "type": "boolean",

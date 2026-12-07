@@ -47,7 +47,7 @@ fn fields(h: &Harness) -> Vec<(&'static str, String)> {
 fn assert_shown(h: &Harness, fields: &[(&str, String)]) {
     for (key, text) in fields {
         let label = solidcraft_ui_text::tr_by_id(crate::dialogs::primitive_label(key));
-        assert!(label.starts_with(char::is_uppercase) && !label.contains('_'), "the {key} row is labelled {label:?}");
+        assert!(label.starts_with(char::is_uppercase) && !label.contains('_'), "the {key} row is labeled {label:?}");
         let nodes = &h.output.accesskit_update.as_ref().unwrap().nodes;
         assert!(
             nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::TextInput && n.label() == Some(label) && n.value() == Some(text)),
@@ -1224,7 +1224,7 @@ fn editing_a_sphere_torus_or_cone_shows_its_placement_and_keeps_it() {
     h.frames(3);
     assert_shown(&h, &[("X", "-off".into()), ("Y", "0".into()), ("Z", "5".into())]);
     ok(&mut h);
-    assert_eq!(stored(&h, sphere_id), centre, "OK without a change keeps the centre");
+    assert_eq!(stored(&h, sphere_id), centre, "OK without a change keeps the center");
     // A changed coordinate moves it.
     h.app.edit_feature(sphere_id);
     h.frames(3);
@@ -1375,7 +1375,7 @@ fn the_body_name_row_shows_for_new_body_only_and_a_typed_name_names_the_body() {
             }
             h.app.dialog.as_mut().unwrap().extra.insert("body_name".into(), json!("Ignored"));
             h.frames(2);
-            assert!(!shows_body_name(&h), "{cmd}: operation {operation} greys Body Name out");
+            assert!(!shows_body_name(&h), "{cmd}: operation {operation} grays Body Name out");
             assert_eq!(sent_body_name(&h), None, "{cmd}: operation {operation} sends no body_name");
         }
         if let Some(Kind::Primitive { operation, .. }) = h.app.dialog.as_mut().map(|d| &mut d.kind) {
@@ -1474,7 +1474,7 @@ fn coil_dialog_sizes_by_any_two_of_height_pitch_and_revolutions() {
     h.app.dialog = Some(crate::dialogs::Dialog::for_command(&h.app, "solid.coil").unwrap());
     h.frames(3);
     choose(&mut h, "ui.coil_size_by", "ui.coil_by_height_pitch");
-    assert!(sent(&h).get("height_measure").is_none(), "the centre line is the default");
+    assert!(sent(&h).get("height_measure").is_none(), "the center line is the default");
     choose(&mut h, "ui.coil_height_measure", "ui.coil_overall");
     assert_eq!(sent(&h)["height_measure"], "overall");
     assert!(shows(&h, "ui.coil_overall_height") && !shows(&h, "ui.coil_path_height"));

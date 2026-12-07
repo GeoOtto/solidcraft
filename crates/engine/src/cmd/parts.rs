@@ -1112,7 +1112,7 @@ fn modeled_turns(family: &str, sh: &Shape) -> Option<(f64, f64)> {
 fn check_turns(family: &str, sh: &Shape, mode: ThreadMode) -> std::result::Result<(), String> {
     match modeled_turns(family, sh) {
         Some((length, pitch)) if mode == ThreadMode::Modeled && length / pitch > MAX_MODELED_TURNS => Err(format!(
-            "a modelled thread of {:.0} turns takes too long to cut (the limit is {MAX_MODELED_TURNS:.0}): use `thread: cosmetic` for this part, or a length of {} mm or less",
+            "a modeled thread of {:.0} turns takes too long to cut (the limit is {MAX_MODELED_TURNS:.0}): use `thread: cosmetic` for this part, or a length of {} mm or less",
             length / pitch,
             (MAX_MODELED_TURNS * pitch).floor()
         )),
@@ -3071,7 +3071,7 @@ mod tests {
         run(&mut s, "parts.resize", json!({"component": comp, "thread": "modeled"}));
         assert_eq!(number(&s, comp).as_deref(), Some("ISO 4014 M6x60"));
         run(&mut s, "parts.resize", json!({"component": comp, "length": 16}));
-        assert_eq!(number(&s, comp).as_deref(), Some("ISO 4017 M6x16"), "a short modelled bolt is threaded to the head");
+        assert_eq!(number(&s, comp).as_deref(), Some("ISO 4017 M6x16"), "a short modeled bolt is threaded to the head");
     }
 
     /// The thread type is saved with the part: Change Part Size keeps it when it is left out,
@@ -3084,7 +3084,7 @@ mod tests {
         assert_eq!(s.doc.parts.get(&comp).and_then(|p| p.thread.clone()).as_deref(), Some("modeled"));
         let r = run(&mut s, "parts.resize", json!({"component": comp, "size": "M8"}));
         assert_eq!(r["thread"], "modeled", "{r}");
-        assert!(s.model.state().threads.is_empty(), "a modelled thread is cut, not recorded");
+        assert!(s.model.state().threads.is_empty(), "a modeled thread is cut, not recorded");
         let r = run(&mut s, "parts.resize", json!({"component": comp, "thread": "cosmetic"}));
         assert_eq!((r["thread"].as_str(), r["size"].as_str()), (Some("cosmetic"), Some("M8")), "{r}");
         assert_eq!(s.model.state().threads.len(), 1);
@@ -3956,7 +3956,7 @@ mod tests {
         let occ = r["occurrence"].as_u64().unwrap();
         let m = solidcraft_doc::joints::occurrence_world(&s.doc, occ);
         let seat = Vec3::new(m[3][0], m[3][1], m[3][2]);
-        assert!(seat.dist(Vec3::new(10.0 * s45, 0.0, 10.0 * s45)) < 1e-5, "screw must seat at tilted rim centre: {seat:?}");
+        assert!(seat.dist(Vec3::new(10.0 * s45, 0.0, 10.0 * s45)) < 1e-5, "screw must seat at tilted rim center: {seat:?}");
 
         // Thin wall (<0.2 mm) where all cardinal step probes overshoot the plate thickness.
         let mut thin = Session::default();

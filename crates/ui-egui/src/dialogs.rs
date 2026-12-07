@@ -4763,7 +4763,7 @@ pub(crate) fn selection_label(s: &Session, names: crate::prefs::OriginPlaneNames
         Sel::Face { body, index, .. } => format!("{body} · face {index}"),
         Sel::Edge { body, .. } if axis => format!("{body} · circle axis"),
         Sel::Edge { body, index, .. } if d.edge_is_centre(inp) && edge_circle(s, body, *index).is_some() => {
-            format!("{body} · circle centre")
+            format!("{body} · circle center")
         }
         Sel::Edge { body, index, .. } => format!("{body} · edge {index}"),
         // A point of the model: a vertex, a snapped centre or middle, or the centre a round edge
@@ -9989,7 +9989,7 @@ fn feature_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, 
             match sels(d, 1).first() {
                 Some(x) => {
                     if matches!(x, Sel::Face { .. }) && crate::dialogs_assembly::snap_of(s, x).is_none() {
-                        return Err("This face has no centre to scale about: pick a flat or round face, a vertex or a point".into());
+                        return Err("This face has no center to scale about: pick a flat or round face, a vertex or a point".into());
                     }
                     p["about"] = scale_pick(s, x).ok_or("Pick a vertex, a face or a point to scale about")?;
                     // An edited Scale from before kept a fixed point: the pick replaces it.
@@ -13665,7 +13665,7 @@ mod refused_ok_tests {
             let before = serde_json::to_value(&session.doc).unwrap();
             let preview = session.preview(&commands).unwrap();
             let sources = crate::dialogs_sheet::flange_corner_sources(&preview.before, &preview.after, None);
-            assert_eq!(sources.len(), 1, "a new pair or a new flange meeting its neighbour has one corner");
+            assert_eq!(sources.len(), 1, "a new pair or a new flange meeting its neighbor has one corner");
             let built = crate::preview::compute(
                 &session,
                 &commands,

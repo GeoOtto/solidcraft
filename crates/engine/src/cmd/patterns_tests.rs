@@ -477,7 +477,7 @@ fn circular_pattern_can_skip_a_closed_cut_profile_crossed_by_an_open_line() {
 fn circular_pattern_leaves_out_one_cut_profile_at_one_angle() {
     let mut s = Session::default();
     run(&mut s, "solid.cylinder", json!({"radius":56, "height":8, "axis":"Z", "body_name":"Plate"}));
-    run(&mut s, "sketch.create", json!({"plane":"XY", "name":"Hole centres"}));
+    run(&mut s, "sketch.create", json!({"plane":"XY", "name":"Hole centers"}));
     for x in [26, 44] {
         run(&mut s, "sketch.circle.center", json!({"center":[x, 0], "radius":4}));
     }
@@ -1178,7 +1178,7 @@ fn component_pattern_follows_its_count_parameter() {
         })
         .collect();
     for x in [0.0_f64, 30.0, 60.0, 90.0] {
-        assert!(xs.iter().any(|v| (v - x).abs() < 1e-6), "want centre x={x} in {xs:?}");
+        assert!(xs.iter().any(|v| (v - x).abs() < 1e-6), "want center x={x} in {xs:?}");
     }
 
     let shrink = run(&mut s, "parameters.change", json!({"name": "n", "expression": "2"}));
@@ -5590,7 +5590,7 @@ fn single_source_pattern_copy_names_survive_quantity_shrink_and_reopen() {
         let mut reopened = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
         assert_eq!(copies(&reopened), expected[..1]);
         run(&mut reopened, "parameters.change", json!({"name":"n","expression":"4"}));
-        assert_eq!(copies(&reopened), expected, "{key}: the same names return at the same centres");
+        assert_eq!(copies(&reopened), expected, "{key}: the same names return at the same centers");
     }
 }
 
@@ -7270,7 +7270,7 @@ fn rectangular_pattern_reference_distributes_seven_holes_and_follows_the_edge() 
             .collect();
         x.sort_by(f64::total_cmp);
         x.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-        assert_eq!(x.len(), 7 - usize::from(skip.is_some()), "hole centres: {x:?}");
+        assert_eq!(x.len(), 7 - usize::from(skip.is_some()), "hole centers: {x:?}");
         for (i, x) in (0..7).filter(|i| skip != Some(i + 1)).zip(x) {
             let expected = 10.0 + i as f64 * (length - offset - 10.0) / 6.0;
             assert!((x - expected).abs() < 1e-6, "hole {i}: {x} vs {expected}");

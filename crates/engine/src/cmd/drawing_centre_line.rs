@@ -73,7 +73,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         .map_err(|e| bad(ADD, e.to_string()))?
         .into_iter()
         .next()
-        .ok_or_else(|| bad(ADD, "the centre line could not be resolved"))?;
+        .ok_or_else(|| bad(ADD, "the center line could not be resolved"))?;
     if !matches!(&result.status, Status::Ok) {
         let (status, why, _) = status_words(result.status);
         return Err(bad(ADD, why.unwrap_or_else(|| format!("the reference is {status}"))));
@@ -89,11 +89,11 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let request: EditParams = crate::schema::read(EDIT, p)?;
     let id = request.line.0;
     let record = s.drawing(EDIT)?;
-    let view = record.centre_line(id).ok_or_else(|| bad(EDIT, format!("no centre line {}", ids::encode(id))))?.view;
+    let view = record.centre_line(id).ok_or_else(|| bad(EDIT, format!("no center line {}", ids::encode(id))))?.view;
     crate::drawing_view::check_centre_source(record, view, "centre lines", EDIT)?;
     let changed = s.edit_drawing(EDIT, |d| {
-        let index = d.centre_line_index(id).ok_or_else(|| bad(EDIT, format!("no centre line {}", ids::encode(id))))?;
-        let line = d.centre_lines.get_mut(index).map(Arc::make_mut).ok_or_else(|| bad(EDIT, "centre line no longer exists"))?;
+        let index = d.centre_line_index(id).ok_or_else(|| bad(EDIT, format!("no center line {}", ids::encode(id))))?;
+        let line = d.centre_lines.get_mut(index).map(Arc::make_mut).ok_or_else(|| bad(EDIT, "center line no longer exists"))?;
         if line.overshoot_mm == request.overshoot_mm {
             return Ok(Vec::new());
         }
@@ -106,7 +106,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::schema::read::<LineParams>(REMOVE, p)?.line.0;
     s.edit_drawing(REMOVE, |d| {
-        let index = d.centre_line_index(id).ok_or_else(|| bad(REMOVE, format!("no centre line {}", ids::encode(id))))?;
+        let index = d.centre_line_index(id).ok_or_else(|| bad(REMOVE, format!("no center line {}", ids::encode(id))))?;
         d.centre_lines.remove(index);
         Ok(())
     })?;
@@ -124,7 +124,7 @@ fn change_reply(id: u64, changed: Vec<String>) -> Result<Value> {
 
 fn answer(s: &Session, cmd: &str, id: u64) -> Result<Value> {
     let d = s.drawing(cmd)?;
-    let line = d.centre_line(id).ok_or_else(|| bad(cmd, format!("no centre line {}", ids::encode(id))))?;
+    let line = d.centre_line(id).ok_or_else(|| bad(cmd, format!("no center line {}", ids::encode(id))))?;
     crate::drawing_view::check_centre_source(d, line.view, "centre lines", cmd)?;
     let r = s
         .doc
@@ -132,7 +132,7 @@ fn answer(s: &Session, cmd: &str, id: u64) -> Result<Value> {
         .map_err(|e| bad(cmd, e.to_string()))?
         .into_iter()
         .next()
-        .ok_or_else(|| bad(cmd, "the centre line could not be resolved"))?;
+        .ok_or_else(|| bad(cmd, "the center line could not be resolved"))?;
     let (status, why, candidates) = status_words(r.status);
     let reply = LineResult {
         line: ids::encode(id),

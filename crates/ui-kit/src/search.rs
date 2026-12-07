@@ -482,7 +482,7 @@ mod tests {
             })
             .expect("the cap's glyph");
         // The cap's box is centred on the given right-hand point; so must the glyph's ink be.
-        assert!((ink - 60.0).abs() <= 0.5, "the cap's ink centre {ink} is {} pt off the pill centre", ink - 60.0);
+        assert!((ink - 60.0).abs() <= 0.5, "the cap's ink center {ink} is {} pt off the pill center", ink - 60.0);
     }
 
     #[test]

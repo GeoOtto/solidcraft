@@ -108,7 +108,7 @@ fn hex_edits_apply_complete_byte_values_and_reject_invalid_or_nonopaque_pastes()
         ("#1b2C3DfF", [27, 44, 61]),
     ] {
         assert!(paste_hex(&ctx, &mut rgb, text), "{text} applies without Enter");
-        assert_eq!(rgb, expected, "{text} retains exact bytes without a colour-space round trip");
+        assert_eq!(rgb, expected, "{text} retains exact bytes without a color-space round trip");
     }
     for text in [
         "",
@@ -127,7 +127,7 @@ fn hex_edits_apply_complete_byte_values_and_reject_invalid_or_nonopaque_pastes()
         "#fedcba80",
         "#fedcba00",
     ] {
-        assert!(!paste_hex(&ctx, &mut rgb, text), "{text:?} is not an accepted colour edit");
+        assert!(!paste_hex(&ctx, &mut rgb, text), "{text:?} is not an accepted color edit");
         frame(&ctx, vec![], |ui| color_popover(ui, &mut rgb));
         assert_eq!(rgb, [27, 44, 61], "{text:?} must not apply even its RGB part");
     }
@@ -153,7 +153,7 @@ fn hex_text_and_copy_follow_picker_and_external_colour_edits() {
     rgb = [240, 128, 17];
     frame(&ctx, vec![], |ui| color_popover(ui, &mut rgb));
     assert_eq!(copy(&ctx, &mut rgb).map(|text| text.to_ascii_lowercase()), Some("#f08011".into()));
-    assert!(!paste_hex(&ctx, &mut rgb, "#f08011ff"), "changing representation alone is not a colour edit");
+    assert!(!paste_hex(&ctx, &mut rgb, "#f08011ff"), "changing representation alone is not a color edit");
     click(&ctx, "color:format:F", &mut rgb);
     click(&ctx, "color:format:U8", &mut rgb);
     click(&ctx, "color:format:Hex", &mut rgb);
@@ -478,7 +478,7 @@ fn finished_edits_join_one_recent_list_that_every_picker_offers() {
     tall_in(&ctx, pointer(slot, true), "another_picker", &mut other);
     assert!(tall_in(&ctx, pointer(slot, false), "another_picker", &mut other));
     assert_eq!(other, tuned);
-    assert_eq!(recent_colors(&ctx), vec![tuned, second], "a picked recent colour moves to the front");
+    assert_eq!(recent_colors(&ctx), vec![tuned, second], "a picked recent color moves to the front");
     // Tuning a colour taken from the list adds a new entry and keeps the one it started from.
     let up = registry::handle_at("color:spin:B:up").unwrap();
     tall_in(&ctx, pointer(up, true), "another_picker", &mut other);

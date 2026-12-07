@@ -80,7 +80,7 @@ fn slot_catalogue_uses_registered_commands_and_existing_icons() {
     crate::navigation_slots::install();
     let mut ids = std::collections::BTreeSet::new();
     for slot in CATALOGUE {
-        assert!(ids.insert(slot.id), "duplicate catalogue id {}", slot.id);
+        assert!(ids.insert(slot.id), "duplicate catalog id {}", slot.id);
         match slot.command {
             Some(command) => assert!(solidcraft_engine::find_command(command).is_some(), "{}", slot.id),
             None => assert!(["projection", "display", "sheet_zoom", "separator", "isolate"].contains(&slot.id)),

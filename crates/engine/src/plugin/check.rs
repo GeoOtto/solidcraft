@@ -319,7 +319,7 @@ fn image_problems(entries: &[Entry], files: &[safe_zip::File]) -> Vec<CheckProbl
             .iter()
             .map(|(name, role)| role.get("source").or_else(|| role.get("light")).and_then(toml_edit::Item::as_str).map(|hex| (name, hex)))
             .collect::<Option<Vec<_>>>()
-            .ok_or("the icon palette has a role without a source colour")?
+            .ok_or("the icon palette has a role without a source color")?
             .into_iter()
             .unzip();
         solidcraft_icon_svg::parse(src, &names, &hexes).map(|_| ())

@@ -70,7 +70,7 @@ fn the_block_of_lines_sits_on_its_baseline_top_middle_or_bottom() {
     // Two lines: the block runs from the first line's capital tops to the last line's baseline.
     let two = at("H\nH", TextVerticalAlign::Baseline);
     let middle = at("H\nH", TextVerticalAlign::Middle);
-    assert!(near(middle.0.y + middle.1.y, 0.0), "centred on the anchor: {middle:?}");
+    assert!(near(middle.0.y + middle.1.y, 0.0), "centered on the anchor: {middle:?}");
     assert!(near(middle.1.y - middle.0.y, two.1.y - two.0.y), "the block keeps its size: {middle:?}");
     // Bottom leaves room for the tails of g, p and y: the last line's g reaches down to the anchor
     // (the font's descender is a little deeper than its g), and its H stands well above it.

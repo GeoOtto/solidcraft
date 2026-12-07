@@ -320,7 +320,7 @@ impl Why {
                 "the undercut would cut the tooth through at its root: its two root fillets \
                  would meet"
             }
-            Self::FilletsCross => "the root fillets of neighbouring teeth would cross",
+            Self::FilletsCross => "the root fillets of neighboring teeth would cross",
             Self::NoFlankLeft => "the tip circle is at or below the start of the flank: no flank is left",
             Self::PointedBelowTip => "the teeth would come to a point below the tip circle",
             Self::SpacesAsWideAsPitch => "the spaces would be as wide as the pitch: no tooth is left",
@@ -378,9 +378,9 @@ impl Why {
             Self::MajorRoundTooLarge => "the round at the major circle is too large for the tooth",
             Self::MinorRoundTooLarge => "the round at the minor circle is too large for the tooth",
             Self::TipCornersMeet => "the corners of a tooth would meet: no tip is left on the major circle",
-            Self::TeethMeetAtRoot => "neighbouring teeth would meet at the root: no space is left between them",
+            Self::TeethMeetAtRoot => "neighboring teeth would meet at the root: no space is left between them",
             Self::HubRootRoundsMeet => "the hub's root rounds would meet: no root is left at the bottom of the space",
-            Self::HubTeethTooNarrow => "the hub's teeth would be too narrow: neighbouring spaces would meet",
+            Self::HubTeethTooNarrow => "the hub's teeth would be too narrow: neighboring spaces would meet",
             Self::NoStraightFlank => "the corners leave no straight flank between them",
             Self::HubRootRoundsTooClose => {
                 "the hub's root rounds would come closer to the shaft's tips than the smallest \

@@ -387,8 +387,8 @@ fn cycle_color_answers_the_component_and_its_colour() {
         let r = s.execute("component.cycle_color", &json!({"component": key})).unwrap_or_else(|e| panic!("{key}: {e}"));
         assert_eq!(r, json!({"component": id, "color": next}), "cycle_color changed the JSON it returned");
         matches(output_schema_for::<CycleColorResult>(), "component.cycle_color", &r);
-        assert_eq!(crate::view::component_color(&s, id), Some(next), "the design holds the colour it answered");
-        assert_ne!(Some(next), previous, "a second call gives the next colour of the palette");
+        assert_eq!(crate::view::component_color(&s, id), Some(next), "the design holds the color it answered");
+        assert_ne!(Some(next), previous, "a second call gives the next color of the palette");
         previous = Some(next);
     }
     assert!(s.colored_components.is_some(), "the Component Colors flag is on, as the window expects");
@@ -420,13 +420,13 @@ fn set_color_answers_the_colour_and_whether_it_is_the_components_own() {
         let r = s.execute("component.set_color", &json!({"component": key, "color": color})).unwrap_or_else(|e| panic!("{key}: {e}"));
         assert_eq!(r, json!({"component": id, "color": [12, 34, 56], "own": true}), "set_color changed the JSON it returned");
         matches(output_schema_for::<SetColorResult>(), "component.set_color", &r);
-        assert_eq!(s.doc.component_identification_color(id), [12, 34, 56], "the design holds the colour it answered");
+        assert_eq!(s.doc.component_identification_color(id), [12, 34, 56], "the design holds the color it answered");
     }
     assert!(s.colored_components.is_none(), "the Component Colors flag is left as the window had it");
     // No colour: the automatic one of its place in the palette, which is not the component's own.
     let r = s.execute("component.set_color", &json!({"component": id})).unwrap();
     assert_eq!(r, json!({"component": id, "color": s.doc.component_identification_color(id), "own": false}));
-    assert_ne!(r["color"], json!([12, 34, 56]), "the component no longer holds the colour it was given");
+    assert_ne!(r["color"], json!([12, 34, 56]), "the component no longer holds the color it was given");
     matches(output_schema_for::<SetColorResult>(), "component.set_color", &r);
     // The design itself has no colour, a component that isn't there is refused, and so is a
     // colour that is no colour.

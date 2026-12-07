@@ -3123,7 +3123,7 @@ fn a_grouped_modelled_thread_cuts_every_selected_shaft() {
     let after = model.state();
     assert_eq!(after.bodies.len(), 1);
     assert!(!before.bodies[0].body.same_shape(&after.bodies[0].body));
-    assert!(after.threads.is_empty(), "modelled threads are geometry, not tap markings");
+    assert!(after.threads.is_empty(), "modeled threads are geometry, not tap markings");
     let base_volume = kernel::measure(&before.bodies[0].body).unwrap().volume;
     let threaded_volume = kernel::measure(&after.bodies[0].body).unwrap().volume;
     assert!(base_volume - threaded_volume > 8.0, "all four grooves remove material");

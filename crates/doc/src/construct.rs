@@ -889,7 +889,7 @@ pub(crate) fn scale_point(ctx: &Ctx, g: &GeoRef) -> Result<Vec3> {
             let f = b.body.faces(tol).ok().and_then(|fs| fs.into_iter().find(|f| f.index == fi));
             match f {
                 Some(f) if f.plane_normal.is_some() && f.centroid.is_finite() => Ok(f.centroid),
-                _ => Err(bad("this face has no centre to scale about: pick a flat or round face, a vertex or a point")),
+                _ => Err(bad("this face has no center to scale about: pick a flat or round face, a vertex or a point")),
             }
         }
         _ => point(ctx, g),
@@ -1006,12 +1006,12 @@ pub fn coil_end_face(st: &ModelState, at: Vec3, name: &Option<String>) -> Result
         Some(c) => c.center,
         None => {
             let tol = (b.body.size() * 2e-3).max(1e-3);
-            let faces = b.body.faces(tol).map_err(|e| bad(format!("the face has no centre: {e}")))?;
+            let faces = b.body.faces(tol).map_err(|e| bad(format!("the face has no center: {e}")))?;
             faces
                 .into_iter()
                 .find(|f| f.index == fi && f.area > 0.0 && f.centroid.is_finite())
                 .map(|f| f.centroid)
-                .ok_or_else(|| bad("the face has no centre"))?
+                .ok_or_else(|| bad("the face has no center"))?
         }
     };
     Ok(Some((centre, *normal, circle.map(|c| 2.0 * c.radius))))
@@ -1579,7 +1579,7 @@ pub(crate) fn resolve_geo_plane(ctx: &Ctx, p: &PlaneRef) -> Result<Plane> {
                 Touched::Face(b, fi) => {
                     if reference.is_some() {
                         return Err(bad(
-                            "a reference lines the plane up only on a cylinder, cone, sphere or torus: this face has no axis or centre to turn the plane about; leave the reference out and pick where the plane touches",
+                            "a reference lines the plane up only on a cylinder, cone, sphere or torus: this face has no axis or center to turn the plane about; leave the reference out and pick where the plane touches",
                         ));
                     }
                     let (on, n) = face_normal_near(b, fi, *at)?;

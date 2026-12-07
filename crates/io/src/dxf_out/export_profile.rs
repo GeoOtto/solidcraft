@@ -193,7 +193,7 @@ fn color(role: DxfRole, value: &Value) -> Result<i16> {
         .as_i64()
         .filter(|index| (1..=255).contains(index))
         .and_then(|index| i16::try_from(index).ok())
-        .ok_or_else(|| refused(format!("role `{}`: `color` must be an AutoCAD colour index, a whole number from 1 to 255, not {value}", role.key())))
+        .ok_or_else(|| refused(format!("role `{}`: `color` must be an AutoCAD color index, a whole number from 1 to 255, not {value}", role.key())))
 }
 
 fn linetype(role: DxfRole, value: &Value) -> Result<DxfLinetype> {
@@ -300,7 +300,7 @@ impl DxfExportProfile {
             for (b, second) in on().skip(i + 1) {
                 if first.layer.eq_ignore_ascii_case(&second.layer) && (first.color, first.linetype) != (second.color, second.linetype) {
                     return Err(refused(format!(
-                        "roles `{}` and `{}` share layer {:?} but give it different colours or linetypes",
+                        "roles `{}` and `{}` share layer {:?} but give it different colors or linetypes",
                         a.key(),
                         b.key(),
                         first.layer

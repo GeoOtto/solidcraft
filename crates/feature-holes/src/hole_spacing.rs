@@ -153,7 +153,7 @@ pub fn spacing(items: &[([f64; 3], [f64; 3])]) -> Result<Spacing> {
         return Err(refused("the spacing takes 2 to 64 round items"));
     }
     if items.iter().any(|(c, a)| !valid(*c) || !valid(*a)) {
-        return Err(refused("a centre or an axis is not finite or is out of range"));
+        return Err(refused("a center or an axis is not finite or is out of range"));
     }
     let mut axes = Vec::new();
     for (_, a) in items {
@@ -181,7 +181,7 @@ pub fn spacing(items: &[([f64; 3], [f64; 3])]) -> Result<Spacing> {
     let tol = solidcraft_kernel::affine::zone_tolerance_for_size(size);
     let shared = points.iter().enumerate().any(|(k, a)| points.iter().skip(k + 1).any(|b| a.distance(*b) <= tol));
     if shared {
-        return Err(refused("two of the round items share one centre"));
+        return Err(refused("two of the round items share one center"));
     }
     let (Some(a), Some(b)) = (points.get(i).copied(), points.get(j).copied()) else {
         return Err(refused("the spacing takes 2 to 64 round items"));
@@ -382,7 +382,7 @@ mod tests {
         };
         // Two picks on one hole's axis, at different depths.
         let shared = [([0.0; 3], Z), ([5.0, 0.0, 0.0], Z), ([5.0, 0.0, 9.0], Z)];
-        assert_eq!(reason(&shared), "two of the round items share one centre");
+        assert_eq!(reason(&shared), "two of the round items share one center");
         let skew = [([0.0; 3], Z), ([5.0, 0.0, 0.0], Z), ([9.0, 0.0, 0.0], [1.0, 0.0, 0.0])];
         assert_eq!(reason(&skew), "the round items must share one axis direction to measure their spacing");
         // Opposite axes are parallel.

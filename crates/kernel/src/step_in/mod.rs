@@ -1635,7 +1635,7 @@ impl Reader {
                         };
                         if let Some(refused) = body.smlib_refusal() {
                             let at = refused.face.map(|f| format!(" (face {})", f + 1)).unwrap_or_default();
-                            let msg = format!("{what}: needs repair before it can be modelled: {}{at}", refused.why);
+                            let msg = format!("{what}: needs repair before it can be modeled: {}{at}", refused.why);
                             self.note(IssueKind::NeedsRepair, Some(item), usize::from(refused.face.is_some()), msg);
                         } else if self.check_parts && part.refused.is_none() && !body.is_mesh() {
                             self.check_of.insert(class, self.check_jobs.len());
@@ -1920,7 +1920,7 @@ impl Reader {
             return;
         }
         if self.bodies_cut {
-            self.warn("the volume, area and centre the file states for its parts were not checked: not all of its bodies were read");
+            self.warn("the volume, area and center the file states for its parts were not checked: not all of its bodies were read");
             return;
         }
         let mut worlds: HashMap<u64, M4> = HashMap::new();

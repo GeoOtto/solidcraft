@@ -2516,7 +2516,7 @@ mod tests {
         assert_eq!(draw(0.01, "2").0, "2", "a complete number updates immediately");
         let (text, ready, output) = draw(0.02, "m");
         assert_eq!(text, "2m", "completion and caret handling retain the draft");
-        assert!(!ready, "m may still become mm or mil; do not preview two metres");
+        assert!(!ready, "m may still become mm or mil; do not preview two meters");
         assert!(ui_kit::test_support::text_shapes(&output).any(|s| s.galley.text() == "2m"), "the draft remains visible");
         let (text, ready, _) = draw(0.03, "m");
         assert_eq!(text, "2mm");

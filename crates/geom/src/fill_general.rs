@@ -221,7 +221,7 @@ pub fn fill_general(
     }
     let mut why = format!("filling this loop with one surface: the closest fit stays {:e} off the loop (tolerance {:e})", best.deviation, spec.tol);
     if fit.iter().flatten().any(|s| s.across.is_some()) {
-        why += &format!(", turns {:.3}° from its neighbours (tolerance {:.3}°)", best.angle.to_degrees(), spec.angle_tol.to_degrees());
+        why += &format!(", turns {:.3}° from its neighbors (tolerance {:.3}°)", best.angle.to_degrees(), spec.angle_tol.to_degrees());
     }
     if !spec.points.is_empty() {
         why += &format!(", {:e} off its points", best.points);

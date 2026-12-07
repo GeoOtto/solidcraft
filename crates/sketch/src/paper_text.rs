@@ -1015,7 +1015,7 @@ fn admit(data: &FontData) -> std::result::Result<Font, String> {
     let face = ttf_parser::Face::parse(data.bytes(), data.index).map_err(|e| e.to_string())?;
     let tables = face.tables();
     if tables.glyf.is_none() && tables.cff.is_none() && tables.cff2.is_none() {
-        return Err("it has no outlines: a bitmap or colour font".into());
+        return Err("it has no outlines: a bitmap or color font".into());
     }
     let id: [u8; 32] = Sha256::new().chain_update(data.bytes()).chain_update(data.index.to_le_bytes()).finalize().into();
     let metrics = TextMetrics::new(data, &TextStyle::default()).map_err(|e| e.to_string())?;

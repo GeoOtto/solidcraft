@@ -1789,7 +1789,7 @@ fn another_edge_wakes_its_own_points_and_the_rest_sleep() {
     h.step(&json!({ "move": { "world": [49, 20, 10] } })).unwrap();
     h.step(&json!({ "move": { "world": [20, 0, 10] } })).unwrap();
     let woken: Vec<Vec3> = h.app.viewport.woken.points.iter().map(|p| p.at).collect();
-    assert!(!woken.iter().any(|p| p.dist(Vec3::new(45.0, 20.0, 10.0)) < 1e-6), "the rim's centre sleeps: {woken:?}");
+    assert!(!woken.iter().any(|p| p.dist(Vec3::new(45.0, 20.0, 10.0)) < 1e-6), "the rim's center sleeps: {woken:?}");
     let middle = Vec3::new(30.0, 0.0, 10.0);
     assert!(woken.iter().any(|p| p.dist(middle) < 1e-6), "{woken:?}");
     // 12 points below the middle: past an edge's reach, within a woken point's.
@@ -1894,10 +1894,10 @@ fn a_second_crossed_face_replaces_the_firsts_points() {
     for (face, gone) in [(top, None), (side, Some(top.centroid))] {
         h.app.viewport.hover = Some(crate::viewport::Hit::Face { body: "Body1".into(), index: face.index, point: face.centroid });
         crate::snap_wake::update(&mut h.app, &[], false, None);
-        assert!(has(&h, rim_centre), "the rim's centre stays: {:?}", h.app.viewport.woken);
-        assert!(has_centre(&h, face.centroid), "the face's centre wakes: {:?}", h.app.viewport.woken);
+        assert!(has(&h, rim_centre), "the rim's center stays: {:?}", h.app.viewport.woken);
+        assert!(has_centre(&h, face.centroid), "the face's center wakes: {:?}", h.app.viewport.woken);
         if let Some(at) = gone {
-            assert!(!has_centre(&h, at), "the first face's centre sleeps: {:?}", h.app.viewport.woken);
+            assert!(!has_centre(&h, at), "the first face's center sleeps: {:?}", h.app.viewport.woken);
         }
     }
 }
@@ -2021,7 +2021,7 @@ fn a_moved_bodys_woken_points_show_where_it_is_drawn() {
     h.app.dialog = Some(d);
     let (model, drawn) = (Vec3::new(45.0, 20.0, 10.0), Vec3::new(75.0, 20.0, 10.0));
     h.step(&json!({ "move": { "world": [79, 20, 10] } })).unwrap();
-    assert!(h.app.viewport.woken.points.iter().any(|p| p.at.dist(model) < 1e-6), "the moved rim wakes the centre: {:?}", h.app.viewport.woken);
+    assert!(h.app.viewport.woken.points.iter().any(|p| p.at.dist(model) < 1e-6), "the moved rim wakes the center: {:?}", h.app.viewport.woken);
     let proj = crate::viewport::projection(&h.app, h.app.viewport.rect.unwrap());
     let screen = |p: Vec3| proj.to_screen(p).unwrap();
     let hits = crate::snap_wake::hits(&h.app, &proj, screen(drawn));
@@ -2039,7 +2039,7 @@ fn another_bodys_vertex_nearer_than_a_woken_point_wins() {
     let mut h = holed_plate_picking_from();
     h.step(&json!({ "move": { "world": [49, 20, 10] } })).unwrap();
     let centre = Vec3::new(45.0, 20.0, 10.0);
-    assert!(woken_has(&h, centre), "the rim wakes its centre: {:?}", h.app.viewport.woken);
+    assert!(woken_has(&h, centre), "the rim wakes its center: {:?}", h.app.viewport.woken);
     // A small box in the hole, the corner of its top two pixels from the woken centre on screen.
     let proj = crate::viewport::projection(&h.app, h.app.viewport.rect.unwrap());
     let screen = |p: Vec3| proj.to_screen(p).unwrap();

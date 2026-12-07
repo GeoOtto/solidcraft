@@ -280,7 +280,7 @@ fn each_sketch_state_takes_its_palette_colour() {
         let lines = sketch_lines_in(&sk, &Plane::XY, active, &flags, by_index, &MARK);
         let mut of_curve = lines.iter().filter(|(pts, _, _)| pts.first().is_some_and(|p| p.x == i as f64)).map(|(_, c, _)| *c);
         let c = of_curve.next();
-        assert!(of_curve.all(|other| Some(other) == c), "curve {i} drawn in two colours");
+        assert!(of_curve.all(|other| Some(other) == c), "curve {i} drawn in two colors");
         c
     };
     for (i, want) in [
@@ -323,7 +323,7 @@ fn a_groups_curves_take_the_group_colour_until_they_are_determined() {
         lines.iter().find(|(pts, _, _)| pts.first().is_some_and(|p| p.x == i as f64)).map(|(_, c, dashed)| (*c, *dashed))
     };
     assert_eq!(colour(true, false, member), Some((MARK.sketch_group, false)));
-    assert_eq!(colour(true, false, axis), Some((MARK.sketch_group, true)), "the axis is dashed in the group colour");
+    assert_eq!(colour(true, false, axis), Some((MARK.sketch_group, true)), "the axis is dashed in the group color");
     assert_eq!(colour(true, false, plain), Some((MARK.sketch, false)));
     assert_eq!(colour(true, true, member), Some((MARK.sketch_fixed, false)));
     assert_eq!(colour(false, false, member), Some((MARK.sketch_done, false)));
@@ -379,16 +379,16 @@ fn every_scene_colour_comes_from_its_palette_and_appearances_stay() {
     ];
     let all_lines = || marked.grid.iter().chain(&marked.lines);
     let stray: Vec<Rgb> = all_lines().map(|l| l.color).filter(|c| !allowed.contains(c)).collect();
-    assert!(stray.is_empty(), "line colours not from the palette: {stray:?}");
+    assert!(stray.is_empty(), "line colors not from the palette: {stray:?}");
     for want in [MARK.grid, MARK.grid_major, MARK.edge, MARK.axes[0], MARK.axes[1], MARK.axes[2], MARK.sketch_done, MARK.isocurve] {
         assert!(all_lines().any(|l| l.color == want), "no line in {want:?}");
     }
     assert!(marked.grid.iter().all(|l| [MARK.grid, MARK.grid_major].contains(&l.color)), "only the grid is drawn under the model");
-    assert_eq!(mesh(&marked, "Grey").0, colors::BODY, "an appearance equal to the default grey is the design's");
+    assert_eq!(mesh(&marked, "Grey").0, colors::BODY, "an appearance equal to the default gray is the design's");
     assert_eq!(mesh(&marked, "Picked").0, MARK.body_selected);
     let (plain, faces) = mesh(&marked, "Plain");
     assert_eq!(plain, MARK.body);
-    assert!(!faces.is_empty() && faces.iter().all(|(_, c, _)| *c == Rgb(0, 255, 0)), "face colours are the design's: {faces:?}");
+    assert!(!faces.is_empty() && faces.iter().all(|(_, c, _)| *c == Rgb(0, 255, 0)), "face colors are the design's: {faces:?}");
 
     // The default palette is the scene everyone else gets, line for line.
     let default = scene_with_palette(&s, &cam, &s.section, world_curve_parts, &Palette::DEFAULT).unwrap();
@@ -428,7 +428,7 @@ fn a_see_through_appearance_reaches_the_scene() {
 
     assert_eq!(opacity("Target"), (0.3, true), "the design's opacity is the one the renderers draw");
     assert_eq!(opacity("Tool"), (1.0, false), "a body with no appearance of its own is solid");
-    assert_eq!(opacity("Picked"), (1.0, false), "a selected body is drawn solid, so the selection colour reads");
+    assert_eq!(opacity("Picked"), (1.0, false), "a selected body is drawn solid, so the selection color reads");
 
     // Clearing the appearance makes it solid again.
     s.execute("appearance.assign", &json!({"bodies": ["Target"], "color": null})).unwrap();

@@ -149,7 +149,7 @@ fn cache_bounds_a_thousand_distinct_inputs_and_evicts_oldest() {
     let mut changed_palette = Tokens::dark();
     changed_palette.on_accent = t.render_accent;
     cache.mesh(first, &changed_palette);
-    assert_eq!(cache.entries.len(), 1, "theme changes discard shaded colours");
+    assert_eq!(cache.entries.len(), 1, "theme changes discard shaded colors");
 }
 
 #[test]

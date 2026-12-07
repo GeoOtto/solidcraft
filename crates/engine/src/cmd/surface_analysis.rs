@@ -689,10 +689,10 @@ fn continuity(s: &mut Session, p: &Value) -> Result<Value> {
         None => st.bodies.iter().filter(|b| s.body_visible(&b.name)).collect(),
     };
     if candidates.is_empty() {
-        return Err(bad(cmd, "there are no visible bodies to analyse: name a `body`"));
+        return Err(bad(cmd, "there are no visible bodies to analyze: name a `body`"));
     }
     if candidates.len() > MAX_BODIES {
-        return Err(bad(cmd, format!("more than {MAX_BODIES} bodies are shown: name the `body` to analyse")));
+        return Err(bad(cmd, format!("more than {MAX_BODIES} bodies are shown: name the `body` to analyze")));
     }
     let mut targets: Vec<(&solidcraft_doc::ModelBody, Vec<usize>)> = Vec::new();
     if picks.is_empty() {
@@ -715,7 +715,7 @@ fn continuity(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
         if hits.len() > 1 {
-            return Err(bad(cmd, "`edges` matches edges of more than one body: name the `body` to analyse"));
+            return Err(bad(cmd, "`edges` matches edges of more than one body: name the `body` to analyze"));
         }
         targets.extend(hits);
     }
@@ -1485,7 +1485,7 @@ mod tests {
         let v = s.execute("inspect.continuity", &json!({})).unwrap();
         assert_eq!(edges(&v).len(), 15, "the rounded edge leaves three new edges behind: {v}");
         let seams = tangent(edges(&v));
-        assert_eq!(seams.len(), 2, "the fillet meets its two neighbours tangentially: {v}");
+        assert_eq!(seams.len(), 2, "the fillet meets its two neighbors tangentially: {v}");
         for e in seams {
             assert!(e["gap_mm"]["value"].as_f64().unwrap() < 1e-6, "{e}");
             let jump = e["curvature_jump_per_mm"]["value"].as_f64().unwrap();

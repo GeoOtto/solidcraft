@@ -328,7 +328,7 @@ pub(super) mod tests {
     #[test]
     fn objects_outside_the_sheet_are_counted_once_each() {
         let view = json!({"kind": "outside_sheet", "sheet": "s", "object": {"kind": "view", "id": "a"}, "why": "outside its drawing space"});
-        let marks = json!({"kind": "outside_sheet", "sheet": "s", "object": {"kind": "view", "id": "a"}, "why": "its centre marks"});
+        let marks = json!({"kind": "outside_sheet", "sheet": "s", "object": {"kind": "view", "id": "a"}, "why": "its center marks"});
         let dimension = json!({"kind": "outside_sheet", "sheet": "s", "object": {"kind": "dimension", "id": "b"}, "why": "off the paper"});
         let reply = json!({"path": "sheet.pdf", "outside_sheet": [view, marks, dimension]});
         assert_eq!(outside_count(&reply["outside_sheet"]), 2);

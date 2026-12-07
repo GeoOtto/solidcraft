@@ -24,7 +24,7 @@ pub(super) fn aging(_: &mut Session, p: &Value) -> Result<Value> {
             order: "bottom to top; later layers modify earlier surface results".into(),
             presets,
             target: "all eligible opaque bodies or stable definition/feature/component/occurrence identity; capture indices are resolved only for the runtime job; passive stages and glass are excluded".into(),
-            coordinate_space: "world millimetres, explicit origin; 4096-cell periodic noise with directional Scratch bands; not object-following motion".into(),
+            coordinate_space: "world millimeters, explicit origin; 4096-cell periodic noise with directional Scratch bands; not object-following motion".into(),
             preserves: ["engineering geometry", "mass and physical material cards", "pose", "source textures", "visibility"].map(String::from).into(),
             limitations: [
                 "authored optical weathering, not measured corrosion or age prediction",

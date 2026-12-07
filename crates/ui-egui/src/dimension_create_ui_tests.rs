@@ -2440,7 +2440,7 @@ fn shown_dimensions_follow_the_dimension_text_size_and_colour() {
         before.galley.size().y,
         after.galley.size().y
     );
-    assert_eq!(after.fallback_color, custom, "the shown dimension's value takes the custom colour");
+    assert_eq!(after.fallback_color, custom, "the shown dimension's value takes the custom color");
 }
 
 #[test]
@@ -2918,7 +2918,7 @@ fn shown_dimensions_in_a_conflict_take_the_conflict_colour() {
         ss.sketch.constraints.iter().find(|c| c.kind.is_dimension() && ss.report.failing.contains(&c.id)).map(|c| c.id.clone())
     }
     .expect("a failing dimension is shown");
-    assert_eq!(model_text_shape_of(&h, reach, &failing).fallback_color, conflict, "the failing shown dimension takes the conflict colour");
+    assert_eq!(model_text_shape_of(&h, reach, &failing).fallback_color, conflict, "the failing shown dimension takes the conflict color");
 
     // The Guide's satisfied dimension keeps the custom preference colour.
     let satisfied = {
@@ -2927,7 +2927,7 @@ fn shown_dimensions_in_a_conflict_take_the_conflict_colour() {
         ss.sketch.constraints.iter().find(|c| c.kind.is_dimension() && !ss.report.failing.contains(&c.id)).map(|c| c.id.clone())
     }
     .expect("a satisfied shown dimension is drawn");
-    assert_eq!(model_text_shape_of(&h, guide, &satisfied).fallback_color, custom, "a satisfied shown dimension keeps the preference colour");
+    assert_eq!(model_text_shape_of(&h, guide, &satisfied).fallback_color, custom, "a satisfied shown dimension keeps the preference color");
 
     // With the Sketch preference off, the failing dimension keeps its old error red.
     h.app.preferences.sketch_conflict_colour = false;

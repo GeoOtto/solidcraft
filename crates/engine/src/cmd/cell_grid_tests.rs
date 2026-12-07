@@ -490,7 +490,7 @@ fn keepout_clip_trims_round_a_keep_out_and_defaults_to_clip() {
     };
     let (plain, same, free) = (build(json!({})), build(json!({"keepout_clip": "snap"})), build(json!({"keepout_clip": "free"})));
     assert_eq!(plain, same);
-    assert!(free < plain - 1.0, "free cuts into the keep-out's neighbours: {free} vs {plain}");
+    assert!(free < plain - 1.0, "free cuts into the keep-out's neighbors: {free} vs {plain}");
 }
 
 #[test]

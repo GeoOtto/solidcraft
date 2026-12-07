@@ -365,12 +365,12 @@ fn an_aligned_view_lines_up_with_its_parent() {
             }
             let at = view.paper_map().apply(centre);
             let free = if across { (at.y - 60.0).abs() } else { (at.x - 300.0).abs() };
-            assert!(free < EPS, "{side:?} {projection:?}: centre at {at:?}");
+            assert!(free < EPS, "{side:?} {projection:?}: center at {at:?}");
         }
     }
     let right = front.aligned(ProjectedSide::Right, Projection::Third, Vec2::ZERO, Vec2::new(5000.001, 0.0));
     assert!(right.is_err(), "past the paper's limit");
-    assert!(front.aligned(ProjectedSide::Above, Projection::Third, Vec2::new(f64::NAN, 0.0), Vec2::ZERO).is_err(), "a centre not finite");
+    assert!(front.aligned(ProjectedSide::Above, Projection::Third, Vec2::new(f64::NAN, 0.0), Vec2::ZERO).is_err(), "a center not finite");
 }
 
 /// What a frame refuses: a basis that isn't orthonormal or finite, a centre that isn't finite, and

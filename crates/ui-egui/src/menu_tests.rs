@@ -380,7 +380,7 @@ fn face_menu_lists_only_what_acts_on_the_faces() {
     let labels = |app: &mut SolveApp, faces: Vec<serde_json::Value>| {
         app.run("select.set", json!({ "items": faces })).unwrap();
         let items = context_menu::items(app, &Target::Viewport);
-        assert!(items.iter().all(|i| i.enabled || i.id == "-"), "a greyed-out item in {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
+        assert!(items.iter().all(|i| i.enabled || i.id == "-"), "a grayed-out item in {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
         items.into_iter().map(|i| i.label).collect::<Vec<_>>()
     };
     let one = labels(&mut app, vec![face(flat[0])]);

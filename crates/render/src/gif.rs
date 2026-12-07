@@ -428,7 +428,7 @@ mod tests {
         });
         let (_, _, frames, _) = decode(&gif(w, h, std::slice::from_ref(&f), &[4]).unwrap());
         let px = |img: &[u8], x: usize, y: usize| img[(y * w + x) * 4..(y * w + x) * 4 + 3].to_vec();
-        assert_eq!(px(&frames[0], 150, 100), vec![30, 220, 40], "the line keeps its colour");
+        assert_eq!(px(&frames[0], 150, 100), vec![30, 220, 40], "the line keeps its color");
         let red = px(&frames[0], 60, 60);
         assert!(red[0] > 180 && red[1] < 60 && red[2] < 60, "the part stays red: {red:?}");
         // Elsewhere each channel is close to the original.

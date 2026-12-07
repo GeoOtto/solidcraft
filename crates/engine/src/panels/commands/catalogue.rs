@@ -18,7 +18,7 @@ impl CatalogueState {
             let original = decode_retained_record(record.bytes(), registry)?;
             let mapped = map(record.bytes(), original.clone())?;
             if mapped.layout.workspace != original.layout.workspace {
-                return Err(error(Rule::Schema, "catalogue mapper cannot change record workspace"));
+                return Err(error(Rule::Schema, "catalog mapper cannot change record workspace"));
             }
             if mapped != original {
                 *record = StoredEnvelope::new(&mapped, record.rejected(), registry)?;
@@ -88,11 +88,11 @@ impl CatalogueState {
     fn hydrate_inner(bytes: &[u8], registry: &PanelRegistry, lenient: Option<&Self>) -> PanelResult<(Self, Vec<SkippedEntry>)> {
         let mut skipped = Vec::new();
         if bytes.len() > MAX_CATALOGUE_SNAPSHOT_BYTES {
-            return Err(error(Rule::CollectionLimit, "catalogue snapshot byte cap"));
+            return Err(error(Rule::CollectionLimit, "catalog snapshot byte cap"));
         }
         let mut reader = Reader { bytes, at: 0 };
         if reader.take(HEADER.len())? != HEADER {
-            return Err(error(Rule::Version, "unsupported catalogue snapshot"));
+            return Err(error(Rule::Version, "unsupported catalog snapshot"));
         }
         let mut next = Self::default();
         for builtin in [true, false] {
@@ -102,7 +102,7 @@ impl CatalogueState {
                 let raw = reader.raw_record()?;
                 let identity = match preset_name(&name) {
                     Err(reason) => Err(reason),
-                    Ok(normalised) if normalised != name => Err(error(Rule::Schema, "stored preset name is not normalised")),
+                    Ok(normalised) if normalised != name => Err(error(Rule::Schema, "stored preset name is not normalized")),
                     Ok(_) if next.find_preset_name(&name).is_some() => Err(error(Rule::DuplicateId, "duplicate stored preset identity")),
                     Ok(_) => Ok(()),
                 };
@@ -172,7 +172,7 @@ impl CatalogueState {
             }
         }
         if reader.at != bytes.len() {
-            return Err(error(Rule::Schema, "trailing catalogue snapshot data"));
+            return Err(error(Rule::Schema, "trailing catalog snapshot data"));
         }
         if let Some(defaults) = lenient {
             for entry in &skipped {
@@ -245,11 +245,11 @@ pub fn bytes_from_plain(value: &Value, max: usize) -> PanelResult<Vec<u8>> {
 /// Framing only, as `hydrate` reads it: nothing is decoded, so a record that won't load is kept.
 pub fn snapshot_value(bytes: &[u8]) -> PanelResult<Value> {
     if bytes.len() > MAX_CATALOGUE_SNAPSHOT_BYTES {
-        return Err(error(Rule::CollectionLimit, "catalogue snapshot byte cap"));
+        return Err(error(Rule::CollectionLimit, "catalog snapshot byte cap"));
     }
     let mut reader = Reader { bytes, at: 0 };
     if reader.take(HEADER.len())? != HEADER {
-        return Err(error(Rule::Version, "unsupported catalogue snapshot"));
+        return Err(error(Rule::Version, "unsupported catalog snapshot"));
     }
     let record = |raw: (&[u8], Option<&[u8]>)| {
         let mut value = json!({ "record": plain_bytes(raw.0) });
@@ -280,7 +280,7 @@ pub fn snapshot_value(bytes: &[u8]) -> PanelResult<Value> {
         remembered.push(value);
     }
     if reader.at != bytes.len() {
-        return Err(error(Rule::Schema, "trailing catalogue snapshot data"));
+        return Err(error(Rule::Schema, "trailing catalog snapshot data"));
     }
     let [builtins, users] = presets;
     Ok(json!({ "builtins": builtins, "users": users, "workspaces": workspaces, "remembered": remembered }))
@@ -288,11 +288,11 @@ pub fn snapshot_value(bytes: &[u8]) -> PanelResult<Value> {
 
 /// The snapshot [`snapshot_value`] wrote, byte for byte, within the snapshot's own caps.
 pub fn snapshot_from_value(value: &Value) -> PanelResult<Vec<u8>> {
-    let bad = |what: &str| error(Rule::Schema, format!("invalid stored panel catalogue: {what}"));
+    let bad = |what: &str| error(Rule::Schema, format!("invalid stored panel catalog: {what}"));
     let list = |key: &str, max: usize| -> PanelResult<&Vec<Value>> {
         let list = value.get(key).and_then(Value::as_array).ok_or_else(|| bad(key))?;
         if list.len() > max {
-            return Err(error(Rule::CollectionLimit, "catalogue record/count cap"));
+            return Err(error(Rule::CollectionLimit, "catalog record/count cap"));
         }
         Ok(list)
     };
@@ -338,13 +338,13 @@ struct Writer(Vec<u8>);
 impl Writer {
     fn put(&mut self, bytes: &[u8]) -> PanelResult<()> {
         if self.0.len().saturating_add(bytes.len()) > MAX_CATALOGUE_SNAPSHOT_BYTES {
-            return Err(error(Rule::CollectionLimit, "catalogue snapshot byte cap"));
+            return Err(error(Rule::CollectionLimit, "catalog snapshot byte cap"));
         }
         self.0.extend_from_slice(bytes);
         Ok(())
     }
     fn count(&mut self, count: usize) -> PanelResult<()> {
-        let count = u32::try_from(count).map_err(|_| error(Rule::CollectionLimit, "catalogue framing cap"))?;
+        let count = u32::try_from(count).map_err(|_| error(Rule::CollectionLimit, "catalog framing cap"))?;
         self.put(&count.to_le_bytes())
     }
     fn bytes(&mut self, bytes: &[u8]) -> PanelResult<()> {
@@ -369,16 +369,16 @@ struct Reader<'a> {
 }
 impl<'a> Reader<'a> {
     fn take(&mut self, count: usize) -> PanelResult<&'a [u8]> {
-        let end = self.at.checked_add(count).ok_or_else(|| error(Rule::CollectionLimit, "catalogue framing overflow"))?;
-        let bytes = self.bytes.get(self.at..end).ok_or_else(|| error(Rule::Schema, "truncated catalogue snapshot"))?;
+        let end = self.at.checked_add(count).ok_or_else(|| error(Rule::CollectionLimit, "catalog framing overflow"))?;
+        let bytes = self.bytes.get(self.at..end).ok_or_else(|| error(Rule::Schema, "truncated catalog snapshot"))?;
         self.at = end;
         Ok(bytes)
     }
     fn count(&mut self, max: usize) -> PanelResult<usize> {
-        let raw = <[u8; 4]>::try_from(self.take(4)?).map_err(|_| error(Rule::Schema, "invalid catalogue length"))?;
-        let count = usize::try_from(u32::from_le_bytes(raw)).map_err(|_| error(Rule::CollectionLimit, "catalogue length overflow"))?;
+        let raw = <[u8; 4]>::try_from(self.take(4)?).map_err(|_| error(Rule::Schema, "invalid catalog length"))?;
+        let count = usize::try_from(u32::from_le_bytes(raw)).map_err(|_| error(Rule::CollectionLimit, "catalog length overflow"))?;
         if count > max {
-            return Err(error(Rule::CollectionLimit, "catalogue record/count cap"));
+            return Err(error(Rule::CollectionLimit, "catalog record/count cap"));
         }
         Ok(count)
     }
@@ -387,7 +387,7 @@ impl<'a> Reader<'a> {
         self.take(count)
     }
     fn text(&mut self, max: usize) -> PanelResult<String> {
-        std::str::from_utf8(self.bytes(max)?).map(str::to_owned).map_err(|_| error(Rule::Schema, "invalid catalogue UTF-8"))
+        std::str::from_utf8(self.bytes(max)?).map(str::to_owned).map_err(|_| error(Rule::Schema, "invalid catalog UTF-8"))
     }
     /// Framing only: the record's bytes and recovery bytes, undecoded.
     fn raw_record(&mut self) -> PanelResult<(&'a [u8], Option<&'a [u8]>)> {
@@ -395,7 +395,7 @@ impl<'a> Reader<'a> {
         let rejected = match self.take(1)? {
             [0] => None,
             [1] => Some(self.bytes(MAX_ENVELOPE_BYTES)?),
-            _ => return Err(error(Rule::Schema, "invalid catalogue recovery tag")),
+            _ => return Err(error(Rule::Schema, "invalid catalog recovery tag")),
         };
         Ok((bytes, rejected))
     }

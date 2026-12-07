@@ -1217,7 +1217,7 @@ fn similar_spheres_meet() {
     let a = sphere(Vec3::ZERO, 10.0).unwrap();
     for (x, meet) in [(12.0, true), (4.0, true), (20.0, true), (20.5, false)] {
         let b = sphere(Vec3::new(x, 0.0, 0.0), 10.0).unwrap();
-        assert_eq!(a.meets(&b).unwrap(), meet, "centres {x} mm apart");
+        assert_eq!(a.meets(&b).unwrap(), meet, "centers {x} mm apart");
     }
 }
 
@@ -3056,7 +3056,7 @@ fn loft_pairs_the_vertices_of_matching_non_convex_sections() {
     // Twisted ruled faces measure a little under the prismoid (17 884; a square lofted to a
     // skewed quad, one twisted face, 0.3 % under), so the bounds leave room for that.
     assert!(rel(m.volume, want) < 5e-3, "{} vs {want}", m.volume);
-    assert!(m.centroid.x.abs() < 0.05, "centre of mass x {}", m.centroid.x);
+    assert!(m.centroid.x.abs() < 0.05, "center of mass x {}", m.centroid.x);
 }
 
 /// #11849: a 25 × 15 rectangle ending in a point (two tangent arcs meeting at (37, 7.5)) lofted
@@ -3096,14 +3096,14 @@ fn loft_pairs_a_point_with_the_middle_of_a_round_end() {
     let secs = [(Plane::XY, point), (Plane::XY.offset(15.0), slot)];
     let body = loft(&secs).unwrap();
     let m = measure(&body).unwrap();
-    assert!((m.centroid.y - 7.5).abs() < 1e-6, "centre of mass y {}", m.centroid.y);
+    assert!((m.centroid.y - 7.5).abs() < 1e-6, "center of mass y {}", m.centroid.y);
     let at = |p: Vec3| body.record().vertices.iter().any(|v| Vec3::from(v.point).dist(p) < 1e-6);
     assert!(at(Vec3::new(x + 12.5, 7.5, 15.0)), "the round end splits at its middle");
     assert_eq!(body.record().vertices.len(), 10);
     // The same with the sections given the other way round.
     let back = [secs[1].clone(), secs[0].clone()];
     let m = measure(&loft(&back).unwrap()).unwrap();
-    assert!((m.centroid.y - 7.5).abs() < 1e-6, "reversed: centre of mass y {}", m.centroid.y);
+    assert!((m.centroid.y - 7.5).abs() < 1e-6, "reversed: center of mass y {}", m.centroid.y);
 }
 
 /// The loft's sections as its walls are built through them ([`crate::build::loft_numbered_loops`]):

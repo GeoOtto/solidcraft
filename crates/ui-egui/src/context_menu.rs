@@ -6148,7 +6148,7 @@ mod workspace_menu_tests {
         crate::render_workspace::enter(&mut h.app, false).unwrap();
         h.step(&json!({"start": "solid.fillet"})).unwrap();
         assert!(h.app.tool.is_some() || h.app.dialog.is_some());
-        assert!(!render_row(&h.app), "a modelling operation still locks Render");
+        assert!(!render_row(&h.app), "a modeling operation still locks Render");
         assert!(crate::render_workspace::enter(&mut h.app, true).is_err());
     }
 

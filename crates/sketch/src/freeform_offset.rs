@@ -779,7 +779,7 @@ impl Sketch {
         for (ci, node) in taken {
             let at = self.points.get(node).map(|p| p.pos).ok_or_else(|| bad("offset output point vanished"))?;
             let own = self.add_point(at, None)?;
-            let curve = self.curves.get_mut(ci).ok_or_else(|| bad("offset neighbour curve vanished"))?;
+            let curve = self.curves.get_mut(ci).ok_or_else(|| bad("offset neighbor curve vanished"))?;
             curve.kind.map_points(&|p| if p == node { own } else { p });
             added.push(self.add_constraint(crate::ConstraintKind::Coincident { p: node, q: own }, None)?);
         }

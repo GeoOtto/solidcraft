@@ -1273,7 +1273,7 @@ mod tests {
         let view = app.docs.views.active().id;
         let ctx = Context::default();
         ctx.set_embed_viewports(true);
-        let child = egui::ViewportId::from_hash_of("minimised window");
+        let child = egui::ViewportId::from_hash_of("minimized window");
         let frame = |app: &mut SolveApp, minimized: bool| {
             let mut raw = egui::RawInput::default();
             raw.viewports.insert(child, egui::ViewportInfo { minimized: Some(minimized), ..Default::default() });
@@ -1289,7 +1289,7 @@ mod tests {
         frame(&mut app, false);
         assert_eq!(hovered_view(&app), Some(view), "a hovered view is highlighted");
         frame(&mut app, true);
-        assert_eq!(hovered_view(&app), None, "minimising its window clears the highlight");
+        assert_eq!(hovered_view(&app), None, "minimizing its window clears the highlight");
         frame(&mut app, true);
         assert_eq!(hovered_view(&app), None, "it stays cleared until hovered again");
     }

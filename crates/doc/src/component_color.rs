@@ -57,12 +57,12 @@ impl Document {
         let mut next = self.next_component_color_index;
         for component in &self.components {
             if let Some(index) = component.identification_color_index {
-                next = next.max(index.checked_add(1).ok_or_else(|| crate::DocError::Invalid("component colour sequence exhausted".into()))?);
+                next = next.max(index.checked_add(1).ok_or_else(|| crate::DocError::Invalid("component color sequence exhausted".into()))?);
             }
         }
         for component in &mut self.components {
             if component.identification_color_index.is_none() {
-                let following = next.checked_add(1).ok_or_else(|| crate::DocError::Invalid("component colour sequence exhausted".into()))?;
+                let following = next.checked_add(1).ok_or_else(|| crate::DocError::Invalid("component color sequence exhausted".into()))?;
                 component.identification_color_index = Some(next);
                 next = following;
             }

@@ -3742,9 +3742,9 @@ fn provider_marks(
     // A retained host-model group must not survive if its view now names another design.
     for group in &mut groups {
         let why = if crate::drawing_view::centre_on_another_design(d, group.view) {
-            Some("centre annotations on a view of another design are not supported yet")
+            Some("center annotations on a view of another design are not supported yet")
         } else if d.view(group.view).and_then(crate::drawing_view::no_model_edges).is_some() {
-            Some("centre annotations on a flat pattern view are not supported yet")
+            Some("center annotations on a flat pattern view are not supported yet")
         } else {
             None
         };

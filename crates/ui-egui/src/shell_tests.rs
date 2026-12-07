@@ -417,7 +417,7 @@ fn panel_host_semantic_click(h: &mut Harness, target: crate::panel_runtime::Host
 
 fn assert_panel_host_landing(h: &Harness, shown: &crate::panel_runtime::HostLayout) {
     let committed = &h.app.universal_panel_frame().unwrap().layout;
-    assert_eq!(committed.sections, shown.sections, "paint the exact admitted slots and neighbours");
+    assert_eq!(committed.sections, shown.sections, "paint the exact admitted slots and neighbors");
     assert_eq!(committed.resolved.panels, shown.resolved.panels);
     assert_eq!(committed.extent, shown.extent);
     assert_eq!(committed.allocation_environment.scroll, shown.allocation_environment.scroll);
@@ -544,7 +544,7 @@ fn actual_tabs_preset_raw_widget_drag_retains_the_inactive_editor_identity_and_d
             let preview = h.app.universal_panel_frame().unwrap().preview.as_ref().unwrap();
             assert_eq!(preview.destination, Some(Destination::JoinTab { section: destination_id.clone(), index: 2 }));
             assert!(preview.rejection.is_none());
-            let candidate = preview.projected.clone().expect("the preview includes the exact landing and affected neighbours");
+            let candidate = preview.projected.clone().expect("the preview includes the exact landing and affected neighbors");
             assert!(preview.tab_marker.is_some());
             assert_eq!(h.app.panel_runtime().unwrap().layout().inspect(), before);
             assert_inactive_editor_has_not_rendered(h, &before_editor);
@@ -1679,7 +1679,7 @@ fn embed_editor_keeps_the_ribbon_and_leaves_files_to_the_host() {
     assert!(!h.app.home.open, "the host shows the design, never the start page");
     assert_eq!(h.app.ui.layout, LayoutMode::Docked);
     assert!(rect_of("appbar:home").is_none() && rect_of("titlebar:report").is_none(), "no application bar");
-    assert!(rect_of("button:sketch.create").is_some() && rect_of("browser:card").is_some(), "the modelling surface stays");
+    assert!(rect_of("button:sketch.create").is_some() && rect_of("browser:card").is_some(), "the modeling surface stays");
     // With no bar to hold it, command search stays in the ribbon whatever the host's header layout.
     h.app.header = crate::toolbar::HeaderLayout::COMPACT;
     h.settle();

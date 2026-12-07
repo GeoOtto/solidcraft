@@ -34,7 +34,7 @@ impl PanelLayoutStore for CatalogueLayoutStoreRef<'_> {
     }
 
     fn execute_action(&mut self, _action: LayoutAction, _sink: &mut dyn ActionSink, _registry: &PanelRegistry) -> PanelResult<LayoutReply> {
-        Err(error(Rule::Capability, "read-only catalogue layout store"))
+        Err(error(Rule::Capability, "read-only catalog layout store"))
     }
 }
 
@@ -165,7 +165,7 @@ impl AppPanelRuntime {
     ) -> PanelResult<()> {
         self.runtime.require_live()?;
         if self.preferences.is_some() || self.adapters_set {
-            return Err(error(Rule::Lifecycle, "application panel catalogue is already installed"));
+            return Err(error(Rule::Lifecycle, "application panel catalog is already installed"));
         }
         self.catalogue = Box::new(catalogue);
         self.preferences = Some(state);
@@ -446,7 +446,7 @@ impl AppPanelRuntime {
     /// remain peer work. Installation is once-only and precedes native hosts.
     pub fn set_command_adapters(&mut self, catalogue: Box<dyn commands::LayoutCatalogue>, native: Box<dyn NativeHostAdapter>) -> PanelResult<()> {
         if self.preferences.is_some() {
-            return Err(error(Rule::Lifecycle, "application panel preferences already own the catalogue"));
+            return Err(error(Rule::Lifecycle, "application panel preferences already own the catalog"));
         }
         self.set_native_adapter(native)?;
         self.catalogue = catalogue;

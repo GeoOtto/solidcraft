@@ -1462,7 +1462,7 @@ mod tests {
         let columns = PartCardSize::Medium.columns_in(panel.width() - 2.0 * Tokens::get().space_8 - SCROLL_BAR);
         assert!(columns >= 4, "{columns} columns in {panel:?}");
         let middle = (f2.x + b2.x) / 2.0;
-        assert!(middle < panel.center().x + 1.0 && middle > panel.left() + PartCardSize::Medium.width(), "centred columns {middle} in {panel:?}");
+        assert!(middle < panel.center().x + 1.0 && middle > panel.left() + PartCardSize::Medium.width(), "centered columns {middle} in {panel:?}");
         resize(&mut h, CARD_WIDTH);
         h.frames(30);
         let [f3, a3, b3] = cards();

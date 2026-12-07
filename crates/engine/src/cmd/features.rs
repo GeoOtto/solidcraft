@@ -283,7 +283,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "offset1?, offset2?: length back from the reference along the direction (default zero); ",
             "copy_at_end1?, copy_at_end2?: bool (spacing_extent: one more copy exactly at the extent's end when the spacing doesn't divide it, so only the last gap is shorter); ",
             "spacing_list1?, spacing_list2?: [expr] (count_list: the gaps between neighbours, each greater than zero, used in turn and from the start again: ",
-            "[10, 20, 30] with count 5 puts copies at 10, 30, 60 and 70; centred, out from the original on both sides); ",
+            "[10, 20, 30] with count 5 puts copies at 10, 30, 60 and 70; centered, out from the original on both sides); ",
             "alignment?, alignment2?: left|center|right (default right; counts include the original); ",
             "reversed?, reversed2?: bool (Flip); ",
             "join?: bool (join the bodies copied from and their copies where they touch or overlap; copies that touch nothing stay bodies of their own; default false); ",
@@ -4179,7 +4179,7 @@ fn named_axis_line(s: &Session, p: &Value, cmd: &str) -> Result<(Vec3, Vec3, Opt
 pub(crate) fn axis_line_object(o: &Value) -> std::result::Result<(Vec3, Vec3), &'static str> {
     let origin = match o.get("origin") {
         None => Vec3::ZERO,
-        Some(v) => vec3(v).ok_or("axis.origin must contain three finite numeric coordinates in millimetres")?,
+        Some(v) => vec3(v).ok_or("axis.origin must contain three finite numeric coordinates in millimeters")?,
     };
     let dir = o.get("dir").and_then(direction3).and_then(|d| d.normalized()).ok_or("axis needs a non-zero `dir`")?;
     Ok((origin, dir))
@@ -6252,7 +6252,7 @@ pub(super) fn hole_with(s: &mut Session, p: &Value, cmd: &'static str, hardware:
     }
     let ease_out = runout_param(s, p, cmd, "ease_out")?;
     if ease_out.is_some() && !modeled {
-        return Err(bad(cmd, "`ease_out` is cut only on a modelled thread (`modeled: true`)"));
+        return Err(bad(cmd, "`ease_out` is cut only on a modeled thread (`modeled: true`)"));
     }
     if let Some(d) = &thread_depth {
         if thread.is_none() {
@@ -7778,7 +7778,7 @@ fn thread(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(cmd, "`to_bottom` must be a boolean")),
     };
     if to_bottom && !modeled {
-        return Err(bad(cmd, "`to_bottom` is cut only on a modelled thread (`modeled: true`)"));
+        return Err(bad(cmd, "`to_bottom` is cut only on a modeled thread (`modeled: true`)"));
     }
     if to_bottom && ease_out.is_some() {
         return Err(bad(cmd, "`to_bottom` runs the groove square down to the bottom: give it or `ease_out`, not both"));

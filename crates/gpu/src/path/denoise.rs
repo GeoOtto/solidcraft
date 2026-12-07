@@ -177,8 +177,8 @@ impl Resources {
         let input = layout.filter(|layout| layout.is_paged()).map(|layout| buffer("denoise gathered film window", size * u64::from(layout.planes)));
         let accumulation = input.as_ref().unwrap_or(accumulation);
         let guides = buffer("denoise first-hit guide window", size * (GUIDE_BYTES_PER_PIXEL / 16));
-        let output = buffer("denoise filtered colour window", size);
-        let temporary = buffer("denoise intermediate colour window", size);
+        let output = buffer("denoise filtered color window", size);
+        let temporary = buffer("denoise intermediate color window", size);
         let [triangles, nodes, environment, textures, failures] = scene;
         let entries: Vec<_> = [path_uniform, triangles, nodes, &guides, environment, textures, failures]
             .into_iter()

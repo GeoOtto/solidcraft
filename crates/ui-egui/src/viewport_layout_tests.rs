@@ -93,13 +93,13 @@ fn assert_navigator_shared_zoom(app: &crate::SolveApp, camera: Camera) {
             };
             let focus = project(fitted);
             let reference_focus = project(reference);
-            assert!((focus - reference_focus).length() < 1e-3, "every navigator direction keeps one screen centre: {focus:?} vs {reference_focus:?}");
+            assert!((focus - reference_focus).length() < 1e-3, "every navigator direction keeps one screen center: {focus:?} vs {reference_focus:?}");
             assert!(
                 projection.usable.as_ref().unwrap().free.iter().any(|piece| crate::panel_runtime::egui_rect(*piece).contains(focus)),
-                "the same object centre lands in the usable picture, although its world-space target offset rotates"
+                "the same object center lands in the usable picture, although its world-space target offset rotates"
             );
         } else {
-            assert_eq!(fitted.target, centre, "an unmeasured host keeps the world-space centre");
+            assert_eq!(fitted.target, centre, "an unmeasured host keeps the world-space center");
         }
     }
 }
@@ -188,7 +188,7 @@ fn navigator_render_keeps_the_authored_lens_and_picture() {
             let picture = crate::render_workspace::host_picture_layout(&h.app, layout, &usable).unwrap();
             let painted = crate::scenario::rect_of("render:product:frame").unwrap();
             assert!(painted.width() < h.app.viewport.rect.unwrap().width());
-            assert_eq!(picture.viewport, painted, "host Fit and Centre must use the painted portrait even without guides");
+            assert_eq!(picture.viewport, painted, "host Fit and Center must use the painted portrait even without guides");
         }
     }
 }
@@ -527,12 +527,12 @@ fn host_fit_keeps_narrow_parts_centred_across_window_sizes() {
                     };
                     let centre = project(bounds.center());
                     assert!(centre.distance(middle) < 0.01, "{size:?}, panels={panels:?}, {view:?}, fov={fov}: {centre:?} vs {middle:?}");
-                    assert!(framing_centre(camera, &bounds, &layout).unwrap().distance(centre) < 0.01, "Fit and navigation use the same centre");
+                    assert!(framing_centre(camera, &bounds, &layout).unwrap().distance(centre) < 0.01, "Fit and navigation use the same center");
                     let projection = host_projection_layout(&layout, &usable, viewport).unwrap();
                     assert_eq!(
                         fit_host_bounds(camera, &bounds, &projection, projection.usable.as_ref().unwrap(), fov, 1.0).unwrap(),
                         fitted,
-                        "baking controls into the projection must retain the panel-only centre"
+                        "baking controls into the projection must retain the panel-only center"
                     );
                     let mut footprint = Rect::NOTHING;
                     for x in [bounds.min.x, bounds.max.x] {
@@ -561,7 +561,7 @@ fn host_fit_finds_other_room_when_a_control_covers_the_panel_centre() {
     let bounds = Aabb3 { min: Vec3::new(-8.5, -8.5, 0.0), max: Vec3::new(8.5, 8.5, 40.0) };
     let mut camera = Camera::default();
     camera.set_view(StandardView::Front);
-    let room = host_framing_room(camera, &bounds, &layout, &usable).expect("a covered centre still leaves fitting room elsewhere");
+    let room = host_framing_room(camera, &bounds, &layout, &usable).expect("a covered center still leaves fitting room elsewhere");
     assert!(layout.usable.as_ref().unwrap().contains_rect(logical_rect(room.expand(solidcraft_theme::Tokens::get().space_8 - 0.01))));
     assert!(!confirm.contains(room.center()));
     assert!(fit_host_bounds(camera, &bounds, &layout, &usable, 0.0, 1.0).is_some());
@@ -650,7 +650,7 @@ fn explicit_host_centring_preserves_zoom_and_only_falls_back_to_the_selected_foc
             camera.fov = fov;
             let focus = camera.target;
             let centred = centre_host_camera(camera, Some(&bounds), &layout, &usable, fov).unwrap();
-            assert_eq!(centred.distance.to_bits(), camera.distance.to_bits(), "centring must never silently zoom out an oversized selection");
+            assert_eq!(centred.distance.to_bits(), camera.distance.to_bits(), "centering must never silently zoom out an oversized selection");
             assert_eq!(centred.fov.to_bits(), camera.fov.to_bits());
             assert_eq!((centred.yaw, centred.pitch, centred.roll, centred.up), (camera.yaw, camera.pitch, camera.roll, camera.up));
             let radius = (bounds.diagonal().max(camera.half_height()).max(10.0)) * 2.0;
@@ -726,7 +726,7 @@ fn host_normal_to_keeps_distance_and_selection_while_generic_view_follow_remains
             h.app.session.camera = Some(requested);
             h.app.follow_view_request(false);
             h.frames(2);
-            assert_eq!(h.app.cam, requested, "generic apply/replay must not acquire an implicit centring offset");
+            assert_eq!(h.app.cam, requested, "generic apply/replay must not acquire an implicit centering offset");
         }
     }
 }
@@ -1451,7 +1451,7 @@ fn gizmo_orbit_keeps_tracking_after_the_cursor_hits_the_window_edge() {
     let c = outer.center();
     let home = h.ctx.viewport_rect().center();
     let edge = h.ctx.viewport_rect().max.x - 2.0;
-    assert!(c.x < edge - 20.0 && home.x < edge - 20.0, "the gizmo and the centre sit clear of the edge");
+    assert!(c.x < edge - 20.0 && home.x < edge - 20.0, "the gizmo and the center sit clear of the edge");
     let press = |pressed: bool, at: egui::Pos2| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
@@ -1466,7 +1466,7 @@ fn gizmo_orbit_keeps_tracking_after_the_cursor_hits_the_window_edge() {
     }
     h.frames(8);
     assert!(h.app.viewport.axis_drag.is_some(), "the drag is still held");
-    assert_eq!(h.app.viewport.axis_warp, Some(home), "the cursor was warped back to the window centre");
+    assert_eq!(h.app.viewport.axis_warp, Some(home), "the cursor was warped back to the window center");
     // The OS echoes the warp: the pointer reappears at the centre without moving the view.
     let before = h.app.cam;
     h.app.synthetic.push(egui::Event::PointerMoved(home));

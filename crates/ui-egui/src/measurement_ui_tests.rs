@@ -604,7 +604,7 @@ fn a_click_on_a_small_rim_measures_the_rim_not_its_woken_centre() {
     h.app.start("inspect.measure");
     // On the rim at -55 degrees: away from the two vertices the kernel splits the circle at.
     h.step(&json!({ "move": { "world": [16.72073, 17.54254, 10] } })).unwrap();
-    assert!(!h.app.viewport.woken.points.is_empty(), "the rim wakes its centre: hover {:?}, woken {:?}", h.app.viewport.hover, h.app.viewport.woken);
+    assert!(!h.app.viewport.woken.points.is_empty(), "the rim wakes its center: hover {:?}, woken {:?}", h.app.viewport.hover, h.app.viewport.woken);
     h.step(&json!({ "click": { "world": [16.72073, 17.54254, 10] } })).unwrap();
     let picked = &h.app.dialog.as_ref().unwrap().inputs[0].items;
     assert!(matches!(picked.as_slice(), [Sel::Edge { .. }]), "{picked:?}");
@@ -794,7 +794,7 @@ fn measure_spacing_option_lists_the_gaps_of_a_row_of_holes() {
     for want in ["Row of 3", "Gap 1–3  88.75 mm", "Gap 3–2  88.75 mm", "Span  177.50 mm", "Even spacing  88.75 mm", "Item 3  Ø  3.00 mm"] {
         assert!(text.iter().any(|s| s == want), "{want}: {text:?}");
     }
-    assert_eq!(text.iter().filter(|s| *s == "88.75 mm").count(), 2, "each gap is labelled in the view: {text:?}");
+    assert_eq!(text.iter().filter(|s| *s == "88.75 mm").count(), 2, "each gap is labeled in the view: {text:?}");
     for handle in ["measure:gap:1", "measure:gap:2", "measure:item:1", "measure:item:2", "measure:item:3"] {
         assert!(crate::scenario::handle_at(handle).is_some(), "{handle}");
     }

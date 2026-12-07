@@ -151,7 +151,7 @@ fn adding_a_length_dimension_keeps_a_tangent_circle_inside_the_angle() {
     sk.add_constraint(ConstraintKind::Distance { p: bottom_left, q: bottom_right, value: 60.0 }, None).unwrap();
     let rep = solve_after_edit(&mut sk, &old, None);
     eprintln!("report: {rep:?}");
-    eprintln!("centre after: {:?}", sk.points[centre].pos);
+    eprintln!("center after: {:?}", sk.points[centre].pos);
     assert!(rep.ok(), "{rep:?}");
     assert!(sk.points[centre].pos.x < 60.0, "the circle jumped outside the angle: {:?}", sk.points[centre].pos);
 }

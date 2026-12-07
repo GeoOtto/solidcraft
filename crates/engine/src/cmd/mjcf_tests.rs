@@ -288,7 +288,7 @@ fn checker_hinge_turns_b_about_its_axis() {
     let m = Model::of(&s);
     let q = [("J", 120f64.to_radians())];
     assert_near(&m.com("B", &[]), &[0.005, 0.005, 0.015], "centre");
-    assert_near(&m.com("B", &q), &[0.005, 0.005, 0.015], "centre, turned");
+    assert_near(&m.com("B", &q), &[0.005, 0.005, 0.015], "center, turned");
     let (before, after) = (m.frame("B", &[]), m.frame("B", &q));
     // B's x axis goes to where a quarter turn about z takes it.
     let (bx, ax) = ([before[0][0], before[1][0], before[2][0]], [after[0][0], after[1][0], after[2][0]]);

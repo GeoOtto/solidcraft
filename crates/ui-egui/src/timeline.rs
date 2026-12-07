@@ -3999,7 +3999,7 @@ mod tests {
         }
         h.step(&json!({"widget": "Roll Back Here"})).unwrap();
         h.settle();
-        assert_eq!(h.app.session.doc.marker, None, "a greyed-out entry does nothing");
+        assert_eq!(h.app.session.doc.marker, None, "a grayed-out entry does nothing");
         assert!(h.app.menu.rename.is_none() && h.app.dialog.is_none());
         h.step(&json!({"key": "Escape"})).unwrap();
 

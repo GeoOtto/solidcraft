@@ -882,7 +882,7 @@ impl Reader {
         }
         if self.bad_arcs > 0 {
             let n = self.bad_arcs;
-            self.warn(format!("{n} routed arc(s) had no usable centre (missing, unreachable, or tighter than the tool); they were skipped"));
+            self.warn(format!("{n} routed arc(s) had no usable center (missing, unreachable, or tighter than the tool); they were skipped"));
         }
         if self.far > 0 {
             let n = self.far;

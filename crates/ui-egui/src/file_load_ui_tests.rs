@@ -1807,7 +1807,7 @@ fn queued_importer_refusals_each_wait_for_acknowledgement() {
     assert!(h.widget("the model has no solids").is_some());
     h.step(&json!({"click":{"handle":"dialog:OK"}})).unwrap();
     h.frames(3);
-    assert!(h.widget("the model has no solids").is_some(), "the second refusal still needs acknowledgement");
+    assert!(h.widget("the model has no solids").is_some(), "the second refusal still needs acknowledgment");
     h.step(&json!({"click":{"handle":"dialog:OK"}})).unwrap();
     h.frames(3);
     assert!(h.widget("the model has no solids").is_none());

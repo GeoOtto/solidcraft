@@ -159,7 +159,7 @@ fn provenance() -> Value {
         "description": "Where a library entry comes from. Information only: the source URL is never fetched.",
         "type": "object",
         "properties": {
-            "license": text("Its licence, such as an SPDX expression", 128),
+            "license": text("Its license, such as an SPDX expression", 128),
             "author": text("Who made it", 256),
             "source_url": text("Where it was published", 2048)
         },
@@ -175,7 +175,7 @@ fn format_schema(_: &mut SchemaGenerator) -> Schema {
 /// A look as a library saves it.
 fn look() -> Value {
     json!({
-        "description": "A look: its name, colour and opacity, and a physically based response when it has one.",
+        "description": "A look: its name, color and opacity, and a physically based response when it has one.",
         "type": "object",
         "properties": {
             "name": {"type": "string"},
@@ -247,7 +247,7 @@ fn applied_schema(_: &mut SchemaGenerator) -> Schema {
                         "items": {"type": "object", "properties": {"body": {"type": "string"}, "point": {"type": "array", "items": {"type": "number"}}}}
                     },
                     "components": names("The components."),
-                    "appearance": {"description": "The look assigned: name, colour (`#rrggbb`), opacity and pbr when it has one.", "type": ["object", "null"]}
+                    "appearance": {"description": "The look assigned: name, color (`#rrggbb`), opacity and pbr when it has one.", "type": ["object", "null"]}
                 },
                 "required": ["bodies", "faces", "components", "appearance"]
             },

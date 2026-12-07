@@ -156,7 +156,7 @@ fn spline_degree(e: &Entity) -> u8 {
 }
 
 fn note_layout(e: &Entity) -> (f64, f64) {
-    let DxfShape::Text { height, angle_deg, .. } = &e.1 else { panic!("expected centred baseline note: {e:?}") };
+    let DxfShape::Text { height, angle_deg, .. } = &e.1 else { panic!("expected centered baseline note: {e:?}") };
     (*height, *angle_deg)
 }
 
@@ -983,7 +983,7 @@ fn a_dxf_profile_that_cannot_be_used_is_refused_and_writes_nothing() {
     let profile = |roles: Value| json!({"format": "solidcraft-dxf-profile", "roles": roles});
     for (given, why) in [
         (profile(json!({"bend_sideways": {"layer": "FOLD"}})), "role `bend_sideways` is not known; the roles are outline, cut,"),
-        (profile(json!({"cut": {"color": 300}})), "role `cut`: `color` must be an AutoCAD colour index, a whole number from 1 to 255, not 300"),
+        (profile(json!({"cut": {"color": 300}})), "role `cut`: `color` must be an AutoCAD color index, a whole number from 1 to 255, not 300"),
         (profile(json!({"cut": {"color": "red"}})), "role `cut`: `color` must be"),
         (profile(json!({"bend_up": {"linetype": "center"}})), "role `bend_up`: `linetype` must be continuous, dashed or hidden"),
         (profile(json!({"outline": {"layer": "CUT"}})), "roles `outline` and `cut` share layer \"CUT\" but give it different colours or linetypes"),
@@ -1952,7 +1952,7 @@ fn legacy_caller_circle_keeps_an_admitted_sub_writer_precision_arc() {
         ],
     };
     assert_eq!(super::loop_circle(&lp), Some((center, 8.0)));
-    assert!(solidcraft_kernel::affine::loop_circle(&lp).is_none(), "the generic recognizer must retain exact centre identity");
+    assert!(solidcraft_kernel::affine::loop_circle(&lp).is_none(), "the generic recognizer must retain exact center identity");
     let error = path_shapes(DxfPath::Closed(&lp), DxfPathStyle::Exact).unwrap_err();
     assert!(error.to_string().contains("arc endpoints collapse"));
 

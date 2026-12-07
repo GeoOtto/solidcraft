@@ -428,7 +428,7 @@ fn issue_3137_dimensions_from_a_circle_centre_to_the_sketch_axes() {
     run(&mut s, "sketch.dimension", json!({"entities": ["c.center", "x"], "value": 15}));
     let sk = sketch(&s);
     let o = pt(&sk, "c.center");
-    assert!((o.x - 40.0).abs() < 1e-7 && (o.y - 15.0).abs() < 1e-7, "the centre is 40 from y and 15 from x: {o:?}");
+    assert!((o.x - 40.0).abs() < 1e-7 && (o.y - 15.0).abs() < 1e-7, "the center is 40 from y and 15 from x: {o:?}");
     let axes = axis_lines(&sk);
     assert_eq!(axes.len(), 2, "{axes:?}");
     assert_axis_line(&sk, &line[0], Vec2::Y);

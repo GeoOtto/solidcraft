@@ -7215,7 +7215,7 @@ mod tests {
             Snap::FaceCenter { face: Some(name), .. } => name.clone(),
             other => panic!("expected named face on SideMate, got {other:?}"),
         };
-        assert!(mate_face.contains(":link:") && mate_face.contains("#["), "expected linked neighbour-qualified face name, got {mate_face}");
+        assert!(mate_face.contains(":link:") && mate_face.contains("#["), "expected linked neighbor-qualified face name, got {mate_face}");
 
         let list_before = run(&mut s, "joint.list", json!({}));
         assert_eq!(list_before["errors"], json!([]), "before update: {list_before}");

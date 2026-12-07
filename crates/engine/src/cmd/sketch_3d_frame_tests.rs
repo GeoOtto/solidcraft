@@ -337,7 +337,7 @@ fn arc3d_is_exact_inspectable_movable_and_reopens() {
     let w = &sk.wires[sk.wire_index(&id).unwrap()];
     let arc = w.arc.expect("an exact arc is stored");
     assert!((arc.radius - 10.0).abs() < 1e-9, "radius {}", arc.radius);
-    assert!(arc.center.dist(Vec3::ZERO) < 1e-9, "centre {:?}", arc.center);
+    assert!(arc.center.dist(Vec3::ZERO) < 1e-9, "center {:?}", arc.center);
     assert_eq!(w.fit.len(), 3);
     assert_eq!(w.pts.first(), w.fit.first());
     assert_eq!(w.pts.last(), w.fit.get(2));

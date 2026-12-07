@@ -21,7 +21,7 @@ ui_kit::text_field_tip(ui, &mut name, "Name", "Shown in the Browser");
     dos: &["Put it in a `row` so its label lines up with the form's label column.", "Give a hint that says what goes in it, not \"Enter text\"."],
     donts: &[
         "Don't use it for numbers or expressions: use `number_field`, `length_field` or `expr_row`.",
-        "Don't build a raw `egui::TextEdit`: it misses the kit's focus, context menu and colours.",
+        "Don't build a raw `egui::TextEdit`: it misses the kit's focus, context menu and colors.",
     ],
     demo: |ui, d| {
         state(ui, "Default", |ui| {
@@ -223,8 +223,8 @@ pub const PAGE_SWITCH: Page = Page {
 ui_kit::PageSwitch::new("pages", &["Named", "Dimensions"])
     .counts(&[8, 41]).show(ui, &mut selected);
 "#,
-    dos: &["Keep page labels short.", "Use a stable id and honour reduced motion."],
-    donts: &["Don't use page navigation to change a modelling option.", "Don't put counts in the page's identity."],
+    dos: &["Keep page labels short.", "Use a stable id and honor reduced motion."],
+    donts: &["Don't use page navigation to change a modeling option.", "Don't put counts in the page's identity."],
     demo: |ui, d| {
         for (title, id, labels, counts, reduced, selected) in [
             ("Counted pages · 140 ms ease-out", "counted_pages", &["Named", "Dimensions"][..], &[8, 41][..], false, &mut d.segment),
@@ -355,20 +355,20 @@ let picked: Option<String> = ui_kit::searchable_dropdown(ui, "material", current
 
 pub const COLOR: Page = Page {
     id: "color",
-    title: "Colour field and swatches",
+    title: "Color field and swatches",
     group: Group::Inputs,
     items: &["color_field", "color_field_with_opacity", "mixed_color_field", "color_swatch", "swatch_grid"],
-    what: "A colour box that opens the kit's picker, and swatches for the colours already in the design, which can be dragged onto things.",
+    what: "A color box that opens the kit's picker, and swatches for the colors already in the design, which can be dragged onto things.",
     usage: r#"
 ui_kit::color_field(ui, &mut rgb);                         // [u8; 3]
 ui_kit::swatch_grid(ui, &colours, |ui, c| {
     ui_kit::color_swatch(ui, ui.scope_id().with(c.id), c.colour, c.id == picked, &c.name, c.id);
 });
 "#,
-    dos: &["Show the design's own colours as swatches before the full picker."],
-    donts: &["Don't hard-code colours for UI: take them from `Tokens`."],
+    dos: &["Show the design's own colors as swatches before the full picker."],
+    donts: &["Don't hard-code colors for UI: take them from `Tokens`."],
     demo: |ui, d| {
-        state(ui, "Colour field (click it)", |ui| {
+        state(ui, "Color field (click it)", |ui| {
             ui_kit::row(ui, "Colour", |ui| ui_kit::color_field(ui, &mut d.rgb));
         });
         state(ui, "Swatches", |ui| {
@@ -475,7 +475,7 @@ let (changed, response) = ui_kit::checked_row(ui, "Name", &mut name, "Required",
 ui_kit::value_pair(ui, "Position", [&mut x, &mut y], ["X", "Y"], None);
 ui_kit::caption(ui, "Depth", "Measured from the sketch plane");
 "#,
-    dos: &["Use a `row` for every labelled control in a dialog.", "Put an explanation under its row with `caption`, aligned to the label."],
+    dos: &["Use a `row` for every labeled control in a dialog.", "Put an explanation under its row with `caption`, aligned to the label."],
     donts: &[
         "Don't lay out labels and fields with `ui.horizontal`.",
         "Don't add rows to an existing dialog without the owner's review and a 1280×720 screenshot.",

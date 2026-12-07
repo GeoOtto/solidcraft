@@ -181,7 +181,7 @@ fn decoded_cpu_png_rotates_only_the_two_explicit_planar_targets() {
         let (sx, sy, _) = camera.to_screen(Vec3::new(x, 0.0, 0.0), 64.0, 32.0, radius).unwrap();
         let a = first.get_pixel(sx.floor() as u32, sy.floor() as u32).0;
         let b = second.get_pixel(sx.floor() as u32, sy.floor() as u32).0;
-        assert_ne!(a, [10, 20, 30, 255], "target centre missed fixture geometry");
+        assert_ne!(a, [10, 20, 30, 255], "target center missed fixture geometry");
         if index < 2 {
             assert!(i16::from(a[0]).abs_diff(i16::from(b[0])) > 20, "selected face failed to rotate: {a:?} {b:?}");
         } else {

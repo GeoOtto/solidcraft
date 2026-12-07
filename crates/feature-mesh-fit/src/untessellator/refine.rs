@@ -173,7 +173,7 @@ pub fn give_back(mesh: &Mesh, mut groups: Vec<Group>, owner: &mut [i64], dissolv
         g.fit = Some(fit);
         g.max_deviation = max_deviation;
         g.freeform = None;
-        g.typed_by = "refined: boundary facets given to the neighbours they lie on";
+        g.typed_by = "refined: boundary facets given to the neighbors they lie on";
         hand_over(mesh, &mut groups, owner, &give);
         refined += 1;
     }
@@ -758,7 +758,7 @@ pub fn repaint_patches(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64], wat
                 let (fit, max_deviation) = fit_on(rest, mesh, &surface);
                 let g = &mut groups[gi];
                 (g.kind, g.fit, g.max_deviation, g.freeform) = (Some(surface.kind()), Some(fit), max_deviation, None);
-                g.typed_by = "painted again: what its neighbours did not take is one surface";
+                g.typed_by = "painted again: what its neighbors did not take is one surface";
             }
         }
         repainted += 1;

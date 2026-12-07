@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(bar_of(0.01, "cm").0, "0.1");
         assert_eq!(bar_of(5.0, "m").0, "0.5");
         assert_eq!(bar_of(100.0, "ft").0, "20");
-        assert_eq!(bar_of(0.5, "unknown").1, "mm", "an unknown unit falls back to millimetres");
+        assert_eq!(bar_of(0.5, "unknown").1, "mm", "an unknown unit falls back to millimeters");
     }
 
     #[test]

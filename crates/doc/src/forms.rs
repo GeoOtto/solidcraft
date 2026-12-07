@@ -1147,7 +1147,7 @@ mod tests {
                 })
                 .max_by_key(|&(_, count)| count)
                 .unwrap();
-            assert!(incident_faces >= 5, "this fixture must exercise its many-sector common centre");
+            assert!(incident_faces >= 5, "this fixture must exercise its many-sector common center");
             let point = fit.patch.record().vertices[centre_id].point;
             let centre = solidcore_record::Vec3::new(point[0], point[1], point[2]);
             let mut near_misses = 0;
@@ -1156,7 +1156,7 @@ mod tests {
                 if distance > 1e-4 {
                     assert!(
                         !curve.contains(&centre),
-                        "an off-centre guide must traverse intermediate sectors rather than detour through their common vertex"
+                        "an off-center guide must traverse intermediate sectors rather than detour through their common vertex"
                     );
                     if reference.windows(2).any(|pair| {
                         let direction = pair[1] - pair[0];
@@ -1171,8 +1171,8 @@ mod tests {
                     "sector tracing must retain every original actual-endpoint guide station"
                 );
             }
-            assert!(near_misses > 0, "the fixture must contain a guide that passes near but misses the valence-nine centre");
-            solidcraft_geom::note!("nine-corner common centre {centre:?}: {incident_faces} incident faces, {near_misses} off-centre guides");
+            assert!(near_misses > 0, "the fixture must contain a guide that passes near but misses the valence-nine center");
+            solidcraft_geom::note!("nine-corner common center {centre:?}: {incident_faces} incident faces, {near_misses} off-center guides");
             let key = |point: solidcore_record::Vec3| [point.x.to_bits(), point.y.to_bits(), point.z.to_bits()];
             let side = |a, b| {
                 let (a, b) = (key(a), key(b));

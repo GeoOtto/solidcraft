@@ -429,7 +429,7 @@ fn rows_name_points_by_their_curves() {
     let at = h.call("ui.at", json!({"sketch":[10,10]}))["result"].clone();
     h.call("ui.selectOther", json!({"x": at[0], "y": at[1]}));
     let rows = labels(&h);
-    assert!(rows.iter().any(|r| r.starts_with("Point (") && r.contains("centre")), "{rows:?}");
+    assert!(rows.iter().any(|r| r.starts_with("Point (") && r.contains("center")), "{rows:?}");
 }
 
 #[test]

@@ -393,7 +393,7 @@ let remove = ui_kit::list_row(ui, "face3", "Face 3").clicked();
 ui_kit::selection_field(ui, "2 faces", ui_kit::Selection { active: true, filled: true });
 "#,
     dos: &["Use `selection_field` for a dialog's model input, so the user sees it is waiting for a pick."],
-    donts: &["Don't draw selection with a custom fill colour: the kit's picker uses the theme's selection tokens."],
+    donts: &["Don't draw selection with a custom fill color: the kit's picker uses the theme's selection tokens."],
     demo: |ui, d| {
         state(ui, "List pickers", |ui| {
             ui.set_max_width(260.0);
