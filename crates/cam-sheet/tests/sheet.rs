@@ -375,12 +375,6 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 entry: None,
             },
         ),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 } }),
-}
-
-#[test]
-        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes() }),
-        op("contour", "Profile", "t2", Strategy::Contour2d { edges: vec!["e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside }),
         op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None }),
     ];
     let line = |z: f64| {
