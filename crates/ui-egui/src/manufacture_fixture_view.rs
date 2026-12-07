@@ -30,7 +30,22 @@ pub(crate) fn library_folder(app: &SolveApp) -> String {
     if !set.is_empty() {
         return set.to_string();
     }
-    if cfg!(windows) && Path::new(SHOP_LIBRARY).is_dir() { SHOP_LIBRARY.to_string() } else { String::new() }
+    if cfg!(windows) && shop_library_there() { SHOP_LIBRARY.to_string() } else { String::new() }
+}
+
+/// Whether the shop library folder exists, asked of the (network) drive at most every 30 s:
+/// a stat on a slow or absent K: must not run every frame.
+fn shop_library_there() -> bool {
+    static SEEN: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    match *seen {
+        Some((at, there)) if at.elapsed() < std::time::Duration::from_secs(30) => there,
+        _ => {
+            let there = Path::new(SHOP_LIBRARY).is_dir();
+            *seen = Some((std::time::Instant::now(), there));
+            there
+        }
+    }
 }
 
 /// What is drawn for one setup, by what it was worked out from.
