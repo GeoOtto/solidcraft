@@ -133,6 +133,11 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// Rest roughing starts from what the operations before it leave, but `operation` (its name)
+    /// could not be made (`why`): its cut is counted as nothing, so this toolpath assumes more
+    /// material than may be there and can cut air; it never assumes less. `at` is the
+    /// toolpath's first point.
+    RestSkipped { operation: String, why: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]

@@ -401,3 +401,128 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
 }
+
+/// A 3D adaptive roughing operation over a 30 x 30 block with a 10 x 10 boss 6 high on it.
+fn boss_rough(rest: bool) -> Value {
+    json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 2.0, "tolerance": 0.1, "rest": rest,
+           "passes": {"top": 17.0, "bottom": 11.0, "stepdown": 3.0, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+                      "axial_stock_to_leave": 0.0, "clearance_height": 30.0, "retract_height": 22.0, "ramp_angle": null, "lead_radius": 0.0}})
+}
+
+fn boss() -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 30, "width": 30, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 6, "corner": [10, 10, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    (s, setup)
+}
+
+fn cut_length(moves: &[Move]) -> f64 {
+    let mut at: Option<[f64; 3]> = None;
+    let mut n = 0.0;
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(p) = at
+            && !matches!(m.kind, MoveKind::Rapid)
+        {
+            n += ((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2) + (m.to[2] - p[2]).powi(2)).sqrt();
+        }
+        at = Some(m.to);
+    }
+    n
+}
+
+#[test]
+fn a_3d_strategy_is_made_by_the_3d_entry_and_rest_roughing_starts_from_the_stock_left() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    run(&mut s, "cam.operation.generate", json!({"operation": first}));
+    let full = cut_length(&moves_of(&mut s, &first));
+    assert!(full > 50.0, "the roughing cuts: {full}");
+    // The same roughing again, resting on what the first left: less to cut. (About half here: the
+    // conservative stock keeps a skin of under a cell on every floor the first cut, and the
+    // rest pass takes the bottom level's floor again. The 3D thread has the numbers.)
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let again = cut_length(&moves_of(&mut s, &rest));
+    assert!(again > 0.0 && again < 0.75 * full, "rest {again} vs full {full}");
+    // Only the rest operation reads the stock left.
+    let (si, oi) = s.doc.manufacture.find_operation(&rest).unwrap();
+    assert!(rest_chain(&s.doc.manufacture, si, oi).is_some());
+    let (_, fi) = s.doc.manufacture.find_operation(&first).unwrap();
+    assert!(rest_chain(&s.doc.manufacture, si, fi).is_none());
+}
+
+#[test]
+fn a_rest_toolpath_is_made_again_when_an_operation_before_it_changes() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let (rest_key, first_key) = (key_of(&s, &rest).unwrap().0, key_of(&s, &first).unwrap().0);
+    // The first operation's stepdown changed: the rest operation's key moves too; the first's
+    // own does not depend on what follows it.
+    let mut changed = boss_rough(false);
+    changed["passes"]["stepdown"] = json!(2.0);
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": changed}));
+    assert_ne!(key_of(&s, &rest).unwrap().0, rest_key);
+    assert_ne!(key_of(&s, &first).unwrap().0, first_key);
+    let after_first = key_of(&s, &first).unwrap().0;
+    let mut rest_changed = boss_rough(true);
+    rest_changed["passes"]["stepdown"] = json!(2.0);
+    run(&mut s, "cam.operation.update", json!({"operation": rest, "kind": rest_changed}));
+    assert_eq!(key_of(&s, &first).unwrap().0, after_first);
+}
+
+/// The rest operation's findings that name an operation before it as left out.
+fn rest_skipped(s: &mut Session, rest: &str) -> Vec<(String, String)> {
+    run(s, "cam.operation.generate", json!({"operation": rest}));
+    let t = run(s, "cam.toolpath", json!({"operation": rest}));
+    let t: Toolpath = serde_json::from_value(t["toolpath"].clone()).unwrap();
+    assert!(cut_length(&t.moves) > 0.0, "the rest toolpath still comes out");
+    t.findings
+        .into_iter()
+        .filter_map(|f| match f.kind {
+            FindingKind::RestSkipped { operation, why } => Some((operation, why)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_operation_before_a_rest_that_cannot_be_made_counts_as_cutting_nothing() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    // The first made unmakeable: a pocket on a face the part does not have.
+    let (si, oi) = s.doc.manufacture.find_operation(&first).unwrap();
+    let name = s.doc.manufacture.setups[si].operations[oi].name.clone();
+    let broken: solidcraft_doc::manufacture::model::OperationKind =
+        serde_json::from_value(json!({"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::no such face"], "passes": passes(17.0, 11.0)}))
+            .unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].kind = broken;
+    let skipped = rest_skipped(&mut s, &rest);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].0, name);
+}
+
+#[test]
+fn an_operation_before_a_rest_whose_tool_is_gone_counts_as_cutting_nothing() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let (si, oi) = s.doc.manufacture.find_operation(&first).unwrap();
+    let name = s.doc.manufacture.setups[si].operations[oi].name.clone();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    let skipped = rest_skipped(&mut s, &rest);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].0, name);
+    assert!(skipped[0].1.contains("T9"), "{skipped:?}");
+}

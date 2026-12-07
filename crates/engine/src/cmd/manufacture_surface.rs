@@ -39,7 +39,6 @@ const PLUNGE_FROM: f64 = 2.54;
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
 /// the boundary. `cancel` stops it at the next level or pass. An error says why, in the person's
 /// words.
-#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
 pub(crate) fn generate_3d(
     st: &ModelState,
     setup: &Setup,
@@ -228,7 +227,6 @@ fn lines(lp: &[[f64; 2]]) -> Loop2 {
     Loop2 { segs: (0..lp.len()).map(|k| Seg2::Line { a: v(lp[k]), b: v(lp[(k + 1) % lp.len()]) }).collect() }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
 fn signed_area(lp: &[[f64; 2]]) -> f64 {
     (0..lp.len())
         .map(|k| {
@@ -243,7 +241,6 @@ fn signed_area(lp: &[[f64; 2]]) -> f64 {
 /// toolpath's frame, as `cam-toolpath`'s [`Remaining`]. Give it the stock of a run with
 /// `StockModel::Conservative` (the copy for decisions: each tool shrunk before it removes
 /// anything), never the centre copy: a strategy trusts it to say where material may be.
-#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
 pub(crate) struct StockLeft<'a> {
     view: StockView<'a>,
     /// The stock's grid, mm.
@@ -253,7 +250,6 @@ pub(crate) struct StockLeft<'a> {
 impl<'a> StockLeft<'a> {
     /// `stock` (a conservative run's stock before the operation) read in the frame of an
     /// operation of `setup` with `work_plane` (3+2), or the WCS.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
     pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
         let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
         Ok(StockLeft { view: stock.view(&frame), cell: stock.dexels.cell() })
