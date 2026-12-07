@@ -2,13 +2,13 @@
 //! at every depth level, entering by a tangent lead arc or a ramp along the contour.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Side};
+use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Side, Tabs};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
-use crate::geom2::{TOL, arc_meets_seg, check_regions, restart_loop, split_full_circles};
+use crate::geom2::{TOL, arc_meets_seg, check_regions, length, restart_loop, split_full_circles};
 use crate::offset::offset_regions_until;
 use crate::{Cutter, Feeds, Stop, ToolpathError, check_passes, depth_levels};
 
@@ -70,6 +70,11 @@ pub fn contour<K: Regions>(
 /// leaves; where that shrunk area vanishes, or splits into more loops than the last pass has
 /// (a narrow neck), the pass is dropped at every depth and named by one finding at the last
 /// pass's start, at the final depth (Vera, #168). The other passes are cut.
+///
+/// With `tabs`, every pass at a depth below the tabs' top rises over each tab (see
+/// [`crate::tabs`]); the tabs sit where the last pass puts them and every other pass lifts at
+/// the point of its loop nearest each. A tab too near where a loop's pass starts is left out and
+/// named.
 #[allow(clippy::too_many_arguments)]
 pub fn contour_passes<K: Regions>(
     kernel: &K,
@@ -80,10 +85,11 @@ pub fn contour_passes<K: Regions>(
     stepovers: u32,
     finish_passes: u32,
     finish_stepover: f64,
+    tabs: Option<&Tabs>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    if stepovers == 1 && finish_passes == 0 {
+    if stepovers == 1 && finish_passes == 0 && tabs.is_none() {
         return Ok((contour(kernel, regions, cutter, side, passes, feeds, stop)?, Vec::new()));
     }
     check_passes(passes)?;
@@ -100,7 +106,7 @@ pub fn contour_passes<K: Regions>(
     if !(finish_stepover.is_finite() && finish_stepover >= 0.0) || (finish_passes > 1 && finish_stepover <= 0.0) {
         return Err(ToolpathError::Parameter { name: "finishing stepover", value: finish_stepover });
     }
-    if side == Side::On {
+    if side == Side::On && (stepovers > 1 || finish_passes > 0) {
         return Err(ToolpathError::Unsupported("several passes on a contour run on the edge (no side to step toward)"));
     }
     let stock = passes.radial_stock_to_leave;
@@ -145,6 +151,11 @@ pub fn contour_passes<K: Regions>(
         };
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
     }
+    let tab_cut = match (tabs, levels.last()) {
+        (Some(t), Some(&z)) => Some(TabCut::new(kernel, t, &edge, passes, cutter.radius, z)?),
+        _ => None,
+    };
+    let mut dropped_tabs: Vec<Vec2> = Vec::new();
     let mut path = Path::new(*feeds);
     let last = levels.len();
     let mut z_above = passes.top;
@@ -152,7 +163,8 @@ pub fn contour_passes<K: Regions>(
         let finishing = i + 1 == last && finish.is_empty();
         path.section(&format!("depth {}", i + 1), finishing);
         for paths in rough.iter().flatten() {
-            pass_round(kernel, &mut path, paths, passes, passes.lead_radius, z_above, z, false, stop)?;
+            let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
+            pass_round(kernel, &mut path, paths, passes, cutter.radius, passes.lead_radius, z_above, z, false, tabs, stop)?;
         }
         z_above = z;
     }
@@ -168,7 +180,8 @@ pub fn contour_passes<K: Regions>(
             let room = (cleared - left).max(0.0);
             let lead = passes.lead_radius.min(room);
             let lead = if lead > MIN_LEAD { lead } else { 0.0 };
-            let entered = pass_round(kernel, &mut path, paths, passes, lead, passes.top, z, true, stop)?;
+            let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
+            let entered = pass_round(kernel, &mut path, paths, passes, cutter.radius, lead, passes.top, z, true, tabs, stop)?;
             if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
                 plunged = plunged.or(entered);
             }
@@ -178,7 +191,69 @@ pub fn contour_passes<K: Regions>(
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
         }
     }
+    if let (Some(t), Some(&z)) = (&tab_cut, levels.last()) {
+        for p in dropped_tabs {
+            let text = "Tab left out: it is within {} of where the tool comes in on that loop";
+            findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[t.half + t.run]) });
+        }
+    }
     Ok((path.finish(passes.clearance_height), findings))
+}
+
+/// Where a contour's tabs are and how the tool rises over them.
+struct TabCut {
+    /// Each tab's centre, on the last pass's loop.
+    at: Vec<Vec2>,
+    /// How far either side of a tab's centre the tool centre stays up: half its width plus the
+    /// tool radius.
+    half: f64,
+    /// The tabs' top: the final depth plus their height.
+    top: f64,
+    /// The 45 degree climb outside `half` at the final depth (0 without a ramp).
+    run: f64,
+    ramp: bool,
+}
+
+impl TabCut {
+    fn new<K: Regions>(kernel: &K, tabs: &Tabs, edge: &CentreLoops, passes: &Passes, tool_radius: f64, z: f64) -> Result<TabCut, ToolpathError> {
+        let chains = edge
+            .loops
+            .iter()
+            .map(|lp| start_and_lead(kernel, lp, edge, passes.lead_radius, tool_radius).map(|(segs, _)| segs))
+            .collect::<Result<Vec<_>, _>>()?;
+        let top = z + tabs.height;
+        Ok(TabCut {
+            at: crate::tabs::places(tabs, &chains),
+            half: tabs.width / 2.0 + tool_radius,
+            top,
+            run: if tabs.ramp { tabs.height } else { 0.0 },
+            ramp: tabs.ramp,
+        })
+    }
+
+    /// The tab centres along `segs` (loop `k` of `loops`, restarted where its pass starts): those
+    /// nearest that loop, less any too near the start (pushed to `dropped` once each).
+    fn centres(&self, loops: &[cad_values::Loop2], k: usize, segs: &[Seg2], dropped: &mut Vec<Vec2>) -> Vec<f64> {
+        let lap = length(segs);
+        let mut out = Vec::new();
+        for &p in &self.at {
+            let nearest =
+                loops.iter().enumerate().map(|(i, lp)| (i, crate::tabs::along(&lp.segs, p).1)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
+            if nearest != Some(k) {
+                continue;
+            }
+            let s = crate::tabs::along(segs, p).0;
+            let reach = self.half + self.run;
+            if s - reach < TOL || s + reach > lap - TOL {
+                if !dropped.iter().any(|q| q.dist(p) <= TOL) {
+                    dropped.push(p);
+                }
+                continue;
+            }
+            out.push(s);
+        }
+        out
+    }
 }
 
 /// A finding when the stock reaches more than one `stepover` past what an outside contour's
@@ -230,20 +305,51 @@ fn pass_round<K: Regions>(
     path: &mut Path,
     paths: &CentreLoops,
     passes: &Passes,
+    tool_radius: f64,
     lead_radius: f64,
     z_above: f64,
     z: f64,
     lead_first: bool,
+    mut tabs: Option<(&TabCut, &mut Vec<Vec2>)>,
     stop: Stop,
 ) -> Result<Option<Vec2>, ToolpathError> {
     let mut first = None;
-    for lp in &paths.loops {
+    for (k, lp) in paths.loops.iter().enumerate() {
         stop.check()?;
-        let (segs, lead) = start_and_lead(kernel, lp, paths, lead_radius)?;
+        let (segs, lead) = start_and_lead(kernel, lp, paths, lead_radius, tool_radius)?;
         let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
         first.get_or_insert(p);
         // A lead arc when asked first, or when there is no ramp to come down on.
         let ramp = passes.ramp_angle.filter(|_| z_above > z && !(lead_first && lead.is_some()));
+        // Over tabs: the walk round the loop, as heights (the entry ramp's first, then the loop).
+        let lap = length(&segs);
+        let over = tabs.as_mut().and_then(|(t, dropped)| {
+            let centres = t.centres(&paths.loops, k, &segs, dropped);
+            let entry = ramp.map(|a| (z_above - z) / a.tan()).filter(|r| r.is_finite() && *r > TOL).unwrap_or(0.0);
+            let len = entry + lap;
+            let lifted = crate::tabs::profile(&centres, lap, len, t.half, z, t.top, t.ramp)?;
+            let entered = crate::tabs::Profile::through(&[(0.0, z_above), (entry, z), (len, z)]);
+            Some(if entry > 0.0 { lifted.max(&entered, len) } else { lifted })
+        });
+        if let Some(prof) = over {
+            match (ramp, lead) {
+                (None, Some((lead_in, lead_out))) => {
+                    path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
+                    path.segs_at(&[lead_in], z);
+                    crate::tabs::follow(path, &segs, &prof);
+                    path.segs_at(&[lead_out], z);
+                }
+                (Some(_), _) => {
+                    path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
+                    crate::tabs::follow(path, &segs, &prof);
+                }
+                (None, None) => {
+                    path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
+                    crate::tabs::follow(path, &segs, &prof);
+                }
+            }
+            continue;
+        }
         match (ramp, lead) {
             (Some(angle), _) => {
                 path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);

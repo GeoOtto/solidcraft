@@ -1809,19 +1809,117 @@ fn a_finish_lead_fits_in_what_the_roughing_cleared() {
     );
 }
 
+/// The cutting stretches of a toolpath as (height, xy length) runs: consecutive feed moves at
+/// one height joined, straight lifts and drops left out.
+fn runs_at_heights(tp: &solidcraft_cam_model::Toolpath) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut at = [f64::NAN; 3];
+    for m in &tp.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        let level = (m.to[2] - at[2]).abs() < 1e-9;
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && level {
+            let d = match m.kind {
+                MoveKind::Arc { center, .. } => {
+                    let r = ((at[0] - center[0]).powi(2) + (at[1] - center[1]).powi(2)).sqrt();
+                    let a0 = (at[1] - center[1]).atan2(at[0] - center[0]);
+                    let a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                    let mut sweep = (a1 - a0).abs();
+                    if sweep > PI {
+                        sweep = TAU - sweep;
+                    }
+                    r * sweep
+                }
+                _ => ((m.to[0] - at[0]).powi(2) + (m.to[1] - at[1]).powi(2)).sqrt(),
+            };
+            match out.last_mut() {
+                Some(last) if (last.0 - m.to[2]).abs() < 1e-9 => last.1 += d,
+                _ => out.push((m.to[2], d)),
+            }
+        } else if !level {
+            out.push((m.to[2], 0.0));
+        }
+        at = m.to;
+    }
+    out.retain(|r| r.1 > 1e-9);
+    out
+}
+
+fn tabbed(passes: Passes, tabs: Tabs) -> Strategy {
+    Strategy::Contour2d { edges: vec![], passes, side: Side::Outside, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: Some(tabs) }
+}
+
 #[test]
-fn a_contour_with_holding_tabs_is_refused_until_it_is_built() {
+fn a_contour_lifts_over_each_holding_tab_at_the_depths_below_its_top() {
+    // Outside a 40 square with a 10 mm tool, cut 5 deep in two steps; four 6 wide, 1 tall square
+    // tabs. The tool centre stays up over 6 + 10 = 16 at each tab, at -4, only at the -5 depth;
+    // the -2.5 depth runs round without a lift. The tabs sit in the middle of the sides (the
+    // loop starts at a corner), so each raised run is a straight 16.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
-    let s = Strategy::Contour2d {
-        edges: vec![],
-        passes: passes(0.0, -5.0, 5.0, 1.0),
-        side: Side::Outside,
-        stepovers: 1,
-        finish_passes: 0,
-        finish_stepover: 0.0,
-        tabs: Some(Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.0, ramp: true }),
-    };
-    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let tabs = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.0, height: 1.0, ramp: false };
+    let tp = generate(&K, &setup(), &op(tabbed(passes(0.0, -5.0, 2.5, 1.0), tabs)), &tool(), &geo).unwrap();
+    let runs = runs_at_heights(&tp);
+    let raised: Vec<f64> = runs.iter().filter(|r| (r.0 + 4.0).abs() < 1e-9).map(|r| r.1).collect();
+    assert_eq!(raised.len(), 4, "{runs:?}");
+    assert!(raised.iter().all(|l| (l - 16.0).abs() < 1e-6), "{raised:?}");
+    let lap = 4.0 * 40.0 + TAU * 5.0;
+    let at = |z: f64| runs.iter().filter(|r| (r.0 - z).abs() < 1e-9).map(|r| r.1).sum::<f64>();
+    assert!((at(-2.5) - lap).abs() < 1e-6, "{runs:?}");
+    assert!((at(-5.0) - (lap - 4.0 * 16.0)).abs() < 1e-6, "{runs:?}");
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    // Taller than the cut: every depth lifts.
+    let tall = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.0, height: 3.0, ramp: false };
+    let tp = generate(&K, &setup(), &op(tabbed(passes(0.0, -5.0, 2.5, 1.0), tall)), &tool(), &geo).unwrap();
+    let runs = runs_at_heights(&tp);
+    assert_eq!(runs.iter().filter(|r| (r.0 + 2.0).abs() < 1e-9).count(), 8, "{runs:?}");
+}
+
+#[test]
+fn ramped_tabs_climb_at_45_degrees_and_a_tab_at_the_way_in_is_left_out_and_named() {
+    // One depth, -5; a 1 tall ramped tab picked on the middle of the right-hand side and one
+    // picked at the loop's start (a corner): the first rises over 1 either side at 45 degrees
+    // (a climb of 1 over 1 mm), the second is left out with a note.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tool = tool();
+    let p = passes(0.0, -5.0, 5.0, 1.0);
+    let plain = generate(
+        &K,
+        &setup(),
+        &op(Strategy::Contour2d {
+            edges: vec![],
+            passes: p.clone(),
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+        }),
+        &tool,
+        &geo,
+    )
+    .unwrap();
+    let start = plain.moves.iter().find(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -4.0).map(|m| m.to).unwrap();
+    let tabs =
+        Tabs { placement: TabPlacement::At { points: vec![[45.0, 20.0, -5.0], [start[0], start[1], -5.0]] }, width: 6.0, height: 1.0, ramp: true };
+    let tp = generate(&K, &setup(), &op(tabbed(p, tabs)), &tool, &geo).unwrap();
+    let climbs: Vec<&Move> =
+        tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear) && (m.to[2] + 4.0).abs() < 1e-9 && m.to[0] > 44.9).collect();
+    assert!(!climbs.is_empty(), "{:?}", tp.moves);
+    let top: Vec<[f64; 3]> = tp.moves.iter().filter(|m| (m.to[2] + 4.0).abs() < 1e-9).map(|m| m.to).collect();
+    let ys: Vec<f64> = top.iter().map(|q| q[1]).collect();
+    let (lo, hi) = (ys.iter().cloned().fold(f64::INFINITY, f64::min), ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+    assert!((hi - lo - 16.0).abs() < 1e-6 && ((lo + hi) / 2.0 - 20.0).abs() < 1e-6, "{top:?}");
+    // The climb starts 1 before the raised stretch, from -5.
+    assert!(
+        tp.moves.iter().any(|m| (m.to[2] + 5.0).abs() < 1e-9
+            && (m.to[0] - 45.0).abs() < 1e-9
+            && ((m.to[1] - (lo - 1.0)).abs() < 1e-6 || (m.to[1] - (hi + 1.0)).abs() < 1e-6)),
+        "{:?}",
+        tp.moves
+    );
+    assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
+    assert!(matches!(&tp.findings[0].kind, FindingKind::Note { text, .. } if text.starts_with("Tab left out")), "{:?}", tp.findings);
 }
 
 #[test]

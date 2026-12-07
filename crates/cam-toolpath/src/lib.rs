@@ -41,6 +41,7 @@ pub mod pocket;
 pub mod remaining;
 pub mod resolve;
 pub mod slot;
+mod tabs;
 pub mod thread;
 pub mod trace;
 
@@ -189,10 +190,7 @@ pub fn generate_until<K: Regions>(
             };
             face::face(area, cutter, passes, &feeds)?
         }
-        Strategy::Contour2d { tabs: Some(_), .. } => {
-            return Err(ToolpathError::Unsupported("contour holding tabs (until the strategy is built)"));
-        }
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, .. } => {
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, .. } => {
             let (moves, found) = contour::contour_passes(
                 kernel,
                 &geometry.regions,
@@ -202,6 +200,7 @@ pub fn generate_until<K: Regions>(
                 *stepovers,
                 *finish_passes,
                 *finish_stepover,
+                tabs.as_ref(),
                 &feeds,
                 stop,
             )?;
