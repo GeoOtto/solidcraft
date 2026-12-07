@@ -189,7 +189,7 @@ pub struct OperationForm {
     /// the operation has them (no controls yet).
     pub contour_passes: (u32, u32, f64),
     /// A contour's holding tabs, carried as the operation has them until the form shows them.
-    pub contour_tabs: Option<solidcraft_cam_model::Tabs>,
+    pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Engrave a serial number the control counts (else the text).
