@@ -255,6 +255,7 @@ mod machinability;
 mod manufacture;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
+pub mod manufacture_part_check;
 pub mod manufacture_toolpath;
 mod manufacture_toolpath_edit;
 pub mod mass_properties;
