@@ -381,7 +381,7 @@ fn a_setup_sheet_from_a_document() {
         revision: Some("B".into()),
         op_number: None,
         sheet_folder: None,
-        machines: Vec::new(),
+        ..JobContext::default()
     };
     let program =
         Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()) };
