@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+pub mod bore;
 mod build;
 pub mod chamfer;
 pub mod contour;
@@ -37,9 +38,11 @@ mod geom2;
 mod grow;
 pub mod offset;
 pub mod pocket;
+pub mod remaining;
 pub mod resolve;
 pub mod slot;
 pub mod thread;
+pub mod trace;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -66,6 +69,10 @@ pub struct Geometry {
     pub top: Option<f64>,
     /// Holes (or bosses, for an external thread) to thread mill, with their diameters.
     pub threads: Vec<ThreadHole>,
+    /// For a 2D chamfer: areas enclosed by picked hole edges, the material OUTSIDE each (a
+    /// picked hole's loop as a filled region). The chamfer runs inside them. `regions` are the
+    /// other way round: material inside, chamfered from outside.
+    pub openings: Vec<Region2>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -197,7 +204,8 @@ pub fn generate_until<K: Regions>(
                 retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
                 clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
             };
-            let (moves, found) = chamfer::chamfer(kernel, &geometry.regions, tool, *width, *tip_offset, heights, &feeds, stop)?;
+            let (moves, found) =
+                chamfer::chamfer_with_openings(kernel, &geometry.regions, &geometry.openings, tool, *width, *tip_offset, heights, &feeds, stop)?;
             findings = found;
             moves
         }
