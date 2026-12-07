@@ -6551,6 +6551,7 @@ dependencies = [
  "solidcraft-cam-engrave",
  "solidcraft-cam-fixture",
  "solidcraft-cam-kinematics",
+ "solidcraft-cam-library",
  "solidcraft-cam-part",
  "solidcraft-cam-post",
  "solidcraft-cam-sheet",

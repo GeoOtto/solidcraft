@@ -1056,8 +1056,22 @@ pub const SECTIONS: &[Section] = &[
     Section { tab: "WELDMENTS", panel: "MODIFY", promoted: 1, ids: &["frame.rotate_member", "frame.trim"] },
     Section { tab: "WELDMENTS", panel: "CONFIGURE", promoted: 2, ids: CONFIGURE },
     // The machining program: its window (setups and operations), a new setup, the tools.
-    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 2, ids: &["cam.program", "cam.setup.create"] },
-    Section { tab: "MANUFACTURE", panel: "TOOLS", promoted: 1, ids: &["cam.tools.import"] },
+    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 3, ids: &["cam.setup.create", "cam.setup.from_template", "cam.program"] },
+    Section {
+        tab: "MANUFACTURE",
+        panel: "2D",
+        promoted: 3,
+        ids: &[
+            "cam.operation.face",
+            "cam.operation.pocket",
+            "cam.operation.contour",
+            "cam.operation.slot",
+            "cam.operation.chamfer",
+            "cam.operation.engrave",
+        ],
+    },
+    Section { tab: "MANUFACTURE", panel: "DRILLING", promoted: 1, ids: &["cam.operation.drill"] },
+    Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 1, ids: &["cam.tools.import"] },
     // The shop job the design was opened for: its Work Order page, setups named from its ops.
     Section { tab: "MANUFACTURE", panel: "JOB", promoted: 2, ids: &["cam.job.work_order", "cam.setups.name"] },
 ];
@@ -1136,6 +1150,8 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("render.camera.get", "Camera"),
     ("render.preset.resolve", "Studios"),
     ("render.settings.get", "Shots"),
+    ("cam.program", "Program"),
+    ("cam.setup.from_template", "From Template"),
     ("render.library.appearance.apply", "Materials"),
     ("render.library.surface.bind", "Surface Maps"),
     ("render.library.studio.prepare", "Light Rigs"),
@@ -2107,7 +2123,7 @@ mod tests {
         type Slots = fn(&Tokens) -> [egui::Color32; 3];
         let main: Slots = |t| [t.accent, t.selected_ink, t.accent_soft];
         let render: Slots = |t| [t.render_fill, t.render_ink, t.render_soft];
-        let tabs: [(&str, Slots, Option<&str>); 16] = [
+        let tabs: [(&str, Slots, Option<&str>); 17] = [
             ("MODEL", main, None),
             ("SKETCH", |t| [t.sketch_accent, t.sketch_ink, t.sketch_soft], Some("sketch")),
             ("SURFACE", |t| [t.surface_fill, t.surface_ink, t.surface_soft], Some("surface")),
@@ -2115,6 +2131,7 @@ mod tests {
             ("FORM", |t| [t.form_fill, t.form_tab_ink, t.form_soft], Some("form")),
             ("SHEET METAL", |t| [t.sheet_fill, t.sheet_ink, t.sheet_soft], None),
             ("WELDMENTS", main, None),
+            ("MANUFACTURE", main, None),
             ("ASSEMBLE", main, None),
             ("INSERT", main, None),
             ("INSPECT", main, None),
@@ -2497,7 +2514,7 @@ mod tests {
     fn contextual_tabs_follow_the_active_body_and_allow_other_tabs() {
         let mut h = crate::scenario::Harness::new();
         let mut fresh = TABS.to_vec();
-        fresh.extend(["SHEET METAL", "WELDMENTS"]);
+        fresh.extend(["SHEET METAL", "WELDMENTS", "MANUFACTURE"]);
         assert_eq!(visible_tabs(&h.app), fresh, "SHEET METAL and WELDMENTS are reachable before any sheet body or member exists");
         h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
         assert_eq!(h.app.ui.tab, "SKETCH");
@@ -2674,7 +2691,7 @@ mod tests {
         let rows: Vec<_> = crate::toolbar_custom::toolbar_items(&h.app).into_iter().filter(|i| i.id == "ui.toolbarTab").collect();
         assert_eq!(
             rows.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
-            ["Model", "Surface", "Assemble", "Insert", "Inspect", "Manage", "View", "Sheet Metal", "Weldments"]
+            ["Model", "Surface", "Assemble", "Insert", "Inspect", "Manage", "View", "Sheet Metal", "Weldments", "Manufacture"]
         );
         assert!(rows.iter().all(|i| i.shortcut == "current"), "all existing tabs stay on by default");
         h.step(&json!({"click":{"handle":"ribbon:add_tab"}})).unwrap();

@@ -1,6 +1,15 @@
 //! How operations saved before a field existed read.
 
-use solidcraft_cam_model::{Strategy, ThreadDirection, ThreadHand};
+use solidcraft_cam_model::{OperationKind, Passes, Strategy, ThreadDirection, ThreadHand};
+
+#[test]
+fn passes_saved_before_feed_height_read_with_none() {
+    let json = r#"{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let p: solidcraft_cam_model::Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.feed_height, None);
+    let set = solidcraft_cam_model::Passes { feed_height: Some(2.54), ..p };
+    assert_eq!(serde_json::from_value::<solidcraft_cam_model::Passes>(serde_json::to_value(&set).unwrap()).unwrap(), set);
+}
 
 #[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
@@ -103,4 +112,55 @@ fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     assert_eq!(refs.resolve(&no_face), Err(UnresolvedHeight { height: "retract", from: F::Face { face: "Part::f3".into() } }));
     let no_stock = HeightLevels { stock_top: None, face: &face, ..no_face };
     assert_eq!(refs.resolve(&no_stock), Err(UnresolvedHeight { height: "top", from: F::StockTop }));
+}
+
+#[test]
+fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
+    use solidcraft_cam_model::{CutDirection, TraceChamfer};
+    const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
+    "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
+    let b: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"bore","holes":["part::f3"],{PASSES}}}"#)).unwrap();
+    let Strategy::Bore { internal, pitch, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
+    assert_eq!((*internal, *pitch, *finishing_passes, *spring_pass, *direction), (true, None, 1, false, CutDirection::Climb));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
+    let t: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"trace","curves":["sketch1::line2"],{PASSES},"chamfer":{{"width":0.5,"tip_offset":0.2}}}}"#))
+            .unwrap();
+    let Strategy::Trace { axial_offset, chamfer, .. } = &t else { panic!("{t:?}") };
+    assert_eq!((*axial_offset, *chamfer), (0.0, Some(TraceChamfer { width: 0.5, tip_offset: 0.2 })));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+}
+
+fn passes() -> Passes {
+    Passes {
+        top: 0.0,
+        bottom: 0.0,
+        stepdown: 0.0,
+        stepover: 0.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: 10.0,
+        retract_height: 2.0,
+        ramp_angle: None,
+        lead_radius: 0.0,
+        helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
+    }
+}
+
+/// A scribe operation names its curves by imported-curve references and is tagged `scribe`,
+/// three-axis and in a tilted work plane alike.
+#[test]
+fn a_scribe_strategy_round_trips_under_its_own_tag() {
+    let scribe = Strategy::Scribe { curves: vec!["3::SCRIBE-1".into(), "3::#910".into()], depth: 0.127, passes: passes() };
+    let flat = OperationKind::ThreeAxis(scribe.clone());
+    let json = serde_json::to_value(&flat).unwrap();
+    assert_eq!((json["kind"].as_str(), json["strategy"].as_str()), (Some("three_axis"), Some("scribe")), "{json}");
+    assert_eq!(json["curves"], serde_json::json!(["3::SCRIBE-1", "3::#910"]));
+    assert_eq!(json["depth"], serde_json::json!(0.127));
+    assert_eq!(serde_json::from_value::<OperationKind>(json).unwrap(), flat);
+    let tilted = OperationKind::Positional { origin: [1.0, 2.0, 3.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.6, 0.8], strategy: scribe };
+    let json = serde_json::to_string(&tilted).unwrap();
+    assert_eq!(serde_json::from_str::<OperationKind>(&json).unwrap(), tilted);
 }
