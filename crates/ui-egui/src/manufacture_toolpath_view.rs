@@ -203,7 +203,7 @@ pub(crate) fn shop_words_with(error: &str, pick: impl Fn(&str) -> Option<(String
                     "holes" => tr!("ui.cam.picked_hole", n = &n.to_string()),
                     _ => tr!("ui.cam.picked_face", n = &n.to_string()),
                 },
-                None => tr!("ui.cam.picked_item"),
+                None => tr!("ui.cam.picked_item").to_string(),
             };
             out.push_str(&words);
         } else {
