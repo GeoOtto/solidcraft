@@ -1,0 +1,74 @@
+{
+  "en": {
+    "cmd.cam.machine.add": "Add Machine",
+    "cmd.cam.machines.shop": "Shop Machines",
+    "ui.cam.machine_none": "No machine",
+    "ui.cam.machine_pick": "Pick a machine",
+    "ui.cam.machine_pick_first": "Pick a machine for this setup.",
+    "ui.cam.machine_pick_note": "Pick the machine this setup runs on.",
+    "ui.cam.machine_tip": "The machine this setup runs on. A new setup starts on the last setup's machine; a program with no machine yet asks you to pick one. The shop's machines not in the program yet are listed too: picking one adds it on Save."
+  },
+  "ar": {
+    "cmd.cam.machine.add": "إضافة آلة",
+    "cmd.cam.machines.shop": "آلات الورشة",
+    "ui.cam.machine_none": "بلا آلة",
+    "ui.cam.machine_pick": "اختر آلة",
+    "ui.cam.machine_pick_first": "اختر آلة لهذا الإعداد.",
+    "ui.cam.machine_pick_note": "اختر الآلة التي يعمل عليها هذا الإعداد.",
+    "ui.cam.machine_tip": "الآلة التي يعمل عليها هذا الإعداد. يبدأ الإعداد الجديد على آلة الإعداد الأخير؛ وإن لم يكن في البرنامج آلة بعد فعليك اختيار واحدة. تُعرض أيضًا آلات الورشة غير الموجودة في البرنامج بعد: اختيار إحداها يضيفها عند الحفظ."
+  },
+  "de": {
+    "cmd.cam.machine.add": "Maschine hinzufügen",
+    "cmd.cam.machines.shop": "Werkstattmaschinen",
+    "ui.cam.machine_none": "Keine Maschine",
+    "ui.cam.machine_pick": "Maschine wählen",
+    "ui.cam.machine_pick_first": "Wählen Sie eine Maschine für diese Aufspannung.",
+    "ui.cam.machine_pick_note": "Wählen Sie die Maschine, auf der diese Aufspannung läuft.",
+    "ui.cam.machine_tip": "Die Maschine, auf der diese Aufspannung läuft. Eine neue Aufspannung beginnt auf der Maschine der letzten; hat das Programm noch keine Maschine, wählen Sie eine. Auch die Maschinen der Werkstatt, die noch nicht im Programm sind, stehen in der Liste: Wählen Sie eine, wird sie beim Speichern hinzugefügt."
+  },
+  "he": {
+    "cmd.cam.machine.add": "הוספת מכונה",
+    "cmd.cam.machines.shop": "מכונות הסדנה",
+    "ui.cam.machine_none": "ללא מכונה",
+    "ui.cam.machine_pick": "בחרו מכונה",
+    "ui.cam.machine_pick_first": "בחרו מכונה להצבה הזו.",
+    "ui.cam.machine_pick_note": "בחרו את המכונה שעליה רצה ההצבה.",
+    "ui.cam.machine_tip": "המכונה שעליה רצה ההצבה. הצבה חדשה מתחילה על המכונה של ההצבה האחרונה; אם אין עדיין מכונה בתוכנית, בחרו אחת. גם מכונות הסדנה שעדיין אינן בתוכנית מופיעות: בחירה באחת מוסיפה אותה בשמירה."
+  },
+  "ja": {
+    "cmd.cam.machine.add": "機械を追加",
+    "cmd.cam.machines.shop": "工場の機械",
+    "ui.cam.machine_none": "機械なし",
+    "ui.cam.machine_pick": "機械を選択",
+    "ui.cam.machine_pick_first": "この段取りの機械を選んでください。",
+    "ui.cam.machine_pick_note": "この段取りを加工する機械を選んでください。",
+    "ui.cam.machine_tip": "この段取りを加工する機械です。新しい段取りは直前の段取りの機械で始まります。プログラムにまだ機械がない場合は選んでください。まだプログラムにない工場の機械も表示され、選ぶと保存時に追加されます。"
+  },
+  "ko": {
+    "cmd.cam.machine.add": "기계 추가",
+    "cmd.cam.machines.shop": "공장 기계",
+    "ui.cam.machine_none": "기계 없음",
+    "ui.cam.machine_pick": "기계 선택",
+    "ui.cam.machine_pick_first": "이 셋업의 기계를 선택하세요.",
+    "ui.cam.machine_pick_note": "이 셋업을 가공할 기계를 선택하세요.",
+    "ui.cam.machine_tip": "이 셋업을 가공하는 기계입니다. 새 셋업은 마지막 셋업의 기계로 시작하며, 프로그램에 아직 기계가 없으면 하나를 선택해야 합니다. 아직 프로그램에 없는 작업장 기계도 표시되며, 고르면 저장할 때 추가됩니다."
+  },
+  "vi": {
+    "cmd.cam.machine.add": "Thêm máy",
+    "cmd.cam.machines.shop": "Máy của xưởng",
+    "ui.cam.machine_none": "Không có máy",
+    "ui.cam.machine_pick": "Chọn máy",
+    "ui.cam.machine_pick_first": "Chọn một máy cho lần gá này.",
+    "ui.cam.machine_pick_note": "Chọn máy mà lần gá này chạy trên đó.",
+    "ui.cam.machine_tip": "Máy mà lần gá này chạy trên đó. Lần gá mới bắt đầu trên máy của lần gá trước; khi chương trình chưa có máy nào, bạn cần chọn một máy. Các máy của xưởng chưa có trong chương trình cũng được liệt kê: chọn một máy sẽ thêm nó khi Lưu."
+  },
+  "zh": {
+    "cmd.cam.machine.add": "添加机床",
+    "cmd.cam.machines.shop": "车间机床",
+    "ui.cam.machine_none": "无机床",
+    "ui.cam.machine_pick": "选择机床",
+    "ui.cam.machine_pick_first": "请为此设置选择机床。",
+    "ui.cam.machine_pick_note": "请选择此设置所用的机床。",
+    "ui.cam.machine_tip": "此设置所用的机床。新设置沿用上一个设置的机床；程序中还没有机床时，请选择一台。尚未加入程序的车间机床也会列出：选中后在保存时加入。"
+  }
+}

@@ -258,11 +258,22 @@ fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacl
                 DexelStock::from_solid(solid, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(|e| named(e.to_string()))?;
             Ok(InProcessStock { dexels, frame })
         }
-        Stock::FromSetup { setup: earlier } => done
-            .iter()
-            .find(|s| &s.setup == earlier)
-            .map(|s| s.end().clone())
-            .ok_or_else(|| named(format!("its stock comes from setup {earlier}, which does not run before it"))),
+        Stock::FromSetup { setup: earlier, cuts } => {
+            let mut stock = done
+                .iter()
+                .find(|s| &s.setup == earlier)
+                .map(|s| s.end().clone())
+                .ok_or_else(|| named(format!("its stock comes from setup {earlier}, which does not run before it")))?;
+            // Saw cuts by hand between the setups, given in design coordinates, made in the
+            // earlier stock's own frame.
+            let back = stock.frame.inverse();
+            for c in cuts {
+                let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2]));
+                let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
+                stock.dexels.saw_cut(p, n).map_err(|e| named(e.to_string()))?;
+            }
+            Ok(stock)
+        }
     }
 }
 

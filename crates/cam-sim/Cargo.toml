@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 serde = { workspace = true }
 solidcraft-cam-model = { workspace = true }
+solidcraft-cam-par = { workspace = true }
 solidcraft-math = { workspace = true }
 thiserror = { workspace = true }
 

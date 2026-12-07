@@ -2,46 +2,58 @@
 //! for the shop's VC-Ez 16X (SmoothEz, B tilt and C rotary table, inch EIA programs only).
 //!
 //! Sources. Mazak's own "Programming Manual (Programming Data for Post Processors)", manual
-//! HA12PB0013E, written for people who write posts: its G-code and M-code lists (section 3-2),
-//! its program rules (3-1: `O` 1 to 99999999, `N` 1 to 99999, at most 248 characters a block, a
-//! comment between `(` and `)`, a program ends at `M02`/`M30`/`%`), its tool change form
-//! (`T<tool> T<next tool> M06`) and its inclined-plane hole-machining sample (4-4-2): safe start
-//! line with `G69`, home with `G91 G28`, then `G68.2 P1 X Y Z I J K`, `G53.1`, `G43 ... H`, the
-//! cycle, `G80`, a retract, `G69`. Mazak's VC-Ez X brochure for the machine's numbers. The
-//! shop's own word for what the machine runs (GeoOtto/proshop-project issue #7): EIA only, inch,
-//! B and C, inclined plane (G68.2/G53.1) in use, tool tip point control (G43.4) not confirmed.
-//! Nothing here comes from another CAM product's post or from a posted program.
+//! HA12PB0013E, written for people who write posts: its G-code and M-code lists (section 3-2:
+//! `G53` machine coordinates, `G68.2` inclined-plane machining with Eulerian angles when no `P`
+//! is given, `G53.1`, `G69`, `M08`/`M09`, `M51` spindle-through coolant), its program rules (3-1:
+//! `O` 1 to 99999999, `N` 1 to 99999, at most 248 characters a block, a comment between `(` and
+//! `)`, a program ends at `M02`/`M30`/`%`), its tool change form (`T<tool> T<next tool> M06`) and
+//! its inclined-plane hole-machining sample (4-4-2): `G49` in the safe line, `G68.2 ... X Y Z I J
+//! K`, `G53.1`, `G43 ... H`, the cycle, `G80`, a retract, `G69`. Mazak's VC-Ez X brochure for
+//! the machine's numbers. And the shop's own account, in words and counts, of what its Mazak
+//! runs today (GeoOtto/proshop-project issues #7 and #25): EIA only, inch; one `O` line and no
+//! `%`; Z home by `G53 Z0`; `G68.2` with no `P` (Eulerian angles, a turn about Z alone written
+//! in `K`), `G53.1` on the next line, `G69` after Z home; the table square before a tool change;
+//! `G43 H` after the first XY move; flood `M08`, through-spindle `M51`, `M09` off; taps as a
+//! plain `G84` whose `F` is the thread's pitch. Where the manual gives a choice, the post writes
+//! the form the machine already runs. Nothing here comes from another CAM product's post, and
+//! no posted program was read: every test value is worked by hand.
 //!
 //! What it writes, toolpath by toolpath:
-//! - 3-axis: `G91 G28 Z0.` retract, the work offset (`G54`-`G59`, `G54.1 P1`-`P48`), spindle,
+//! - 3-axis: `G00 G53 Z0.` retract, the work offset (`G54`-`G59`, `G54.1 P1`-`P48`), spindle,
 //!   `G43 H` with coolant, then the moves (`G00`/`G01`/`G02`/`G03`, arcs with incremental
 //!   `I J K` in `G17`/`G18`/`G19`) and canned cycles (`G81`/`G83`/`G73`/`G84`/`G85`, with `G98`).
-//! - 3+2: inclined-plane machining. `G68.2 P1 Q123 X Y Z I J K` names the work plane (the
-//!   "feature coordinate system"): its origin in the active work offset, and its roll `I` about
-//!   X, pitch `J` about Y and yaw `K` about Z, in degrees. `G53.1` then turns B and C so the
-//!   tool stands along the plane's Z; the control works the angles out, and a comment before it
-//!   (`(EXPECT B.. C..)`, from the machine's kinematics, which a tilted plane therefore needs)
-//!   tells the operator what the table should do. `G49` comes before `G68.2` and `G43 H` after
-//!   `G53.1`, as in Mazak's sample. Every position after it
-//!   is posted in the plane's own coordinates, exactly as the toolpath holds them, so arcs stay
-//!   arcs and cycles stay cycles. `G69` cancels it, before every Z home move and tool change.
+//!   A tap is `G84` with `F` as the pitch (inches or millimetres a turn), rigid or floating.
+//! - 3+2: inclined-plane machining. `G68.2 X Y Z I J K` names the work plane (the "feature
+//!   coordinate system"): its origin in the active work offset, and its Eulerian angles in
+//!   degrees: `I` about Z, then `J` about the turned X, then `K` about the turned Z. `G53.1`
+//!   then turns B and C so the tool stands along the plane's Z; the control works the angles
+//!   out, and a comment before it (`(EXPECT B.. C..)`, from the machine's kinematics, which a
+//!   tilted plane therefore needs) tells the operator what the table should do. `G49` comes
+//!   before `G68.2` and `G43 H` after `G53.1`, as in Mazak's sample. Every position after it is
+//!   posted in the plane's own coordinates, exactly as the toolpath holds them, so arcs stay
+//!   arcs and cycles stay cycles. After the toolpath Z goes home and `G69` cancels the plane.
+//! - Before a tool change the rotary axes go to zero, so the table is square under the changer.
+//! - The clearance move: where the machine has a `tool_change_position`, X goes there in machine
+//!   coordinates (`G00 G53 X-27.` on the shop's VC-Ez, as its programs do today) once Z is home,
+//!   before each tool change and before the table turns to or from a tilted plane. Only X moves.
+//!   `PostOptions.clearance_park` (on by default) turns it off to save the travel.
 //! - Rapids that move Z and XY go in two blocks, Z first going up and XY first going down.
 //! - Engraved text as the strokes of SolidCraft's own single-line font; a serial number is
 //!   refused (only a control's own cycle can count one).
 //!
 //! Taken on trust until proved on the machine, each named in the pull request for the shop to
-//! confirm before a first run (the manual page read here gives the form but not these details):
-//! - The roll, pitch and yaw turns are taken about the work offset's own fixed X, then Y, then
-//!   Z (`Q123` is written out so the order never rests on a parameter). Mazak's sample
-//!   (`I0 J45 K0` with B at 45) agrees for a single turn.
+//! confirm before a first run:
+//! - The Eulerian angles turn about Z, the turned X, then the turned Z (R = Rz(I) Rx(J) Rz(K)),
+//!   the usual meaning of the term; the manual page read here does not spell the axes out. The
+//!   `(EXPECT ...)` comment lets the operator catch another reading in single block.
 //! - `G49` at Z home, before `G68.2`, is taken not to move Z (the manual recommends that setting).
 //! - Additional work offsets are held to `G54.1 P1` to `P48`.
 //!
 //! Refused for now, each with its reason in the message: a toolpath whose tool axis changes
-//! (tool tip point control, `G43.4`, is not confirmed on the machine), a rigid tap (how synchronous
-//! tapping is called is not confirmed; a floating tap posts `G84`), drilling and boring with a
-//! dwell (how the control reads the `P` word is not confirmed), coolants other than flood, and
-//! the Haas-only options (`smoothing` is G187; `park_table_forward` is a Haas table move).
+//! (tool tip point control, `G43.4`, is not confirmed on the machine), drilling and boring with a
+//! dwell (the shop's programs carry none, and how the control reads the `P` word is not
+//! confirmed), coolants other than flood and through-spindle, and the Haas-only options
+//! (`smoothing` is G187; `park_table_forward` is a Haas table move).
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
@@ -105,9 +117,9 @@ enum Frame {
     /// A work plane whose Z is the spindle's already: the post moves the points itself.
     Flat { origin: Vec3, x: Vec3, y: Vec3, z: Vec3 },
     /// A tilted work plane under `G68.2`: points are posted in the plane's own coordinates.
-    /// `rpy` is its roll, pitch and yaw in degrees; `expect` the rotary angles (radians, one per
+    /// `euler` is its Eulerian angles in degrees; `expect` the rotary angles (radians, one per
     /// rotary axis) the machine's kinematics gives for it, written as a comment for the operator.
-    Tilted { origin: Vec3, rpy: [f64; 3], expect: Vec<f64> },
+    Tilted { origin: Vec3, euler: [f64; 3], expect: Vec<f64> },
 }
 
 struct Mazak<'a> {
@@ -122,6 +134,8 @@ struct Mazak<'a> {
     cycle: Option<String>,
     tool: Option<u32>,
     coolant: Coolant,
+    /// The operator has been told this program's M132 is not yet proved (once a program).
+    air_warned: bool,
     /// `G68.2` is active.
     inclined: bool,
     /// The rotary angles last worked out for a plane, to pick the next solution near them.
@@ -131,6 +145,10 @@ struct Mazak<'a> {
     rpm: f64,
     /// Z is at machine home and nothing has moved it since.
     retracted: bool,
+    /// X is at the clearance position and nothing has moved X or Y since.
+    parked: bool,
+    /// The table is known to be square (every rotary axis at zero).
+    square: bool,
     clamp_noted: bool,
     handover: Option<u32>,
     hand_loaded: Option<u32>,
@@ -158,11 +176,14 @@ impl<'a> Mazak<'a> {
             cycle: None,
             tool: None,
             coolant: Coolant::Off,
+            air_warned: false,
             inclined: false,
             angles: None,
             pos: None,
             rpm: 0.0,
             retracted: false,
+            parked: false,
+            square: false,
             clamp_noted: false,
             handover: None,
             hand_loaded: None,
@@ -240,6 +261,8 @@ impl<'a> Mazak<'a> {
                 *slot = Some(s);
                 if letter == 'Z' {
                     self.retracted = false;
+                } else {
+                    self.parked = false;
                 }
             }
         }
@@ -263,18 +286,47 @@ impl<'a> Mazak<'a> {
         }
     }
 
-    /// Z to machine home (`G91 G28 Z0.`, then `G90` again) unless it is there already. Any
-    /// inclined plane is cancelled first: the tool axis is the machine's Z then, so the move
-    /// draws the tool straight out along itself. Every later position is posted in full.
+    /// Z to machine home (`G00 G53 Z0.`) unless it is there already, then any inclined plane is
+    /// cancelled, in the order the shop's Mazak runs today. On a tilted plane the tool axis is
+    /// the machine's Z, so the move draws the tool straight out along itself. Every later
+    /// position is posted in full.
     fn retract_z(&mut self) {
-        self.cancel_inclined();
         if !self.retracted {
-            self.w.block(&["G91", "G28", "Z0."]);
-            self.w.block(&["G90"]);
+            self.w.block(&["G00", "G53", "Z0."]);
         }
+        self.cancel_inclined();
         self.retracted = true;
-        self.motion = None;
+        self.motion = Some("G00");
         self.lin = [None, None, None];
+    }
+
+    /// The clearance move: X to the machine's tool change position, in machine coordinates, so the
+    /// spindle is clear of the table before a tool change or before the table turns. Z is at home
+    /// and no inclined plane is active (`retract_z` comes first). Nothing is written when the
+    /// programmer turned `clearance_park` off, when the machine names no position, or when X is
+    /// there already.
+    fn park(&mut self) {
+        if !self.job.options.clearance_park || self.parked {
+            return;
+        }
+        if let Some(p) = self.machine().tool_change_position {
+            let x = self.len(p[0]);
+            self.w.block(&["G00".to_string(), "G53".to_string(), format!("X{x}")]);
+            self.motion = Some("G00");
+            self.lin = [None, None, None];
+            self.parked = true;
+        }
+    }
+
+    /// The rotary axes to zero, so the table is square. Z is at home.
+    fn square_table(&mut self) {
+        if !self.rotaries.is_empty() {
+            self.square = true;
+            let mut words = vec![self.force_motion("G00"), "G90".to_string()];
+            words.extend(self.rotaries.iter().map(|r| format!("{r}0.")));
+            self.w.block(&words);
+            self.angles = None;
+        }
     }
 
     // ----- program -----------------------------------------------------------------------------
@@ -303,7 +355,7 @@ impl<'a> Mazak<'a> {
             }
         }
 
-        self.w.raw("%");
+        // One O line opens the program, with no % line before it, as on the shop's machine.
         let name = comment_text(&job.comment);
         if name.is_empty() {
             self.w.raw(format!("O{:05}", job.program_number));
@@ -350,11 +402,11 @@ impl<'a> Mazak<'a> {
         self.coolant_off();
         self.w.block(&["M05"]);
         self.retract_z();
-        if !self.rotaries.is_empty() {
-            let mut words = vec!["G00".to_string(), "G90".to_string()];
-            words.extend(self.rotaries.iter().map(|r| format!("{r}0.")));
-            self.w.block(&words);
+        // A program that ends on a tilted plane turns the table back: clear of it first.
+        if !self.rotaries.is_empty() && !self.square {
+            self.park();
         }
+        self.square_table();
         if let Some(t) = self.hand_loaded {
             self.w.comment(&format!("REMOVE T{t} FROM THE SPINDLE"));
             if let Some(n) = self.handover {
@@ -362,7 +414,6 @@ impl<'a> Mazak<'a> {
             }
         }
         self.w.block(&["M30"]);
-        self.w.raw("%");
     }
 
     // ----- one toolpath ------------------------------------------------------------------------
@@ -449,8 +500,8 @@ impl<'a> Mazak<'a> {
             ));
         }
         self.angles = Some(expect.clone());
-        let rpy = roll_pitch_yaw(x, y, z).map_err(err)?;
-        Ok(Frame::Tilted { origin, rpy, expect })
+        let euler = euler_angles(x, y, z).map_err(err)?;
+        Ok(Frame::Tilted { origin, euler, expect })
     }
 
     fn map(&self, frame: &Frame, p: Vec3, is_point: bool) -> Vec3 {
@@ -482,6 +533,8 @@ impl<'a> Mazak<'a> {
         self.cancel_cycle();
         self.coolant_off();
         self.retract_z();
+        self.park();
+        self.square_table();
         if self.job.options.optional_stop && self.tool.is_some() {
             self.w.block(&["M01"]);
         }
@@ -519,17 +572,16 @@ impl<'a> Mazak<'a> {
         let mut head: Vec<String> = vec![self.force_motion("G00"), "G90".into()];
         head.extend(offset.iter().cloned());
         match frame {
-            Frame::Tilted { origin, rpy, expect } => {
+            Frame::Tilted { origin, euler, expect } => {
+                self.park();
                 self.w.block(&head);
                 head.clear();
                 // Mazak's sample cancels tool length before G68.2 and calls G43 again after G53.1.
                 // Z is at home here.
                 self.w.block(&["G49"]);
-                let [i, j, k] = rpy.map(|a| num(a, 3));
+                let [i, j, k] = euler.map(|a| num(a, 3));
                 self.w.block(&[
                     "G68.2".to_string(),
-                    "P1".into(),
-                    "Q123".into(),
                     format!("X{}", self.len(origin.x)),
                     format!("Y{}", self.len(origin.y)),
                     format!("Z{}", self.len(origin.z)),
@@ -545,13 +597,19 @@ impl<'a> Mazak<'a> {
                 // Turns B and C until the tool stands along the plane's Z. Z is at home.
                 self.w.block(&["G53.1"]);
                 self.inclined = true;
+                self.square = false;
             }
             Frame::Wcs | Frame::Flat { .. } => {
                 // Rotary axes square to the spindle for 3-axis work, before anything else moves.
                 if !self.rotaries.is_empty() {
+                    // Coming back from a tilted plane the table turns here: clear of it first.
+                    if !self.square {
+                        self.park();
+                    }
                     head.extend(self.rotaries.iter().map(|r| format!("{r}0.")));
                     self.w.block(&head);
                     head.clear();
+                    self.square = true;
                 }
                 self.angles = None;
             }
@@ -566,6 +624,14 @@ impl<'a> Mazak<'a> {
         z.extend(self.axis_words(p, [false, false, true], [false, false, true]));
         if !on.is_empty() {
             z.push(on.to_string());
+        }
+        // M132 is read off the shop's own programs, not yet proved on the machine: said where it
+        // first turns on, so the first run is single-blocked there.
+        if tp.coolant == Coolant::AirThroughTool && self.coolant != Coolant::AirThroughTool && !self.air_warned {
+            for line in AIR_NOT_PROVED {
+                self.w.comment(line);
+            }
+            self.air_warned = true;
         }
         self.w.block(&z);
         self.coolant = tp.coolant;
@@ -698,30 +764,25 @@ impl<'a> Mazak<'a> {
                     DrillCycle::Drill { .. } => ("G81", String::new(), m.feed),
                     DrillCycle::Peck { peck } => ("G83", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::ChipBreak { peck } => ("G73", self.peck_word(tp, *peck)?, m.feed),
-                    DrillCycle::Tap { rigid: true } => {
-                        return Err(err(
-                            "how rigid (synchronous) tapping is called on this control is not confirmed yet, and a plain G84 run as floating tapping \
-                             would break a tap held rigid; this post taps with a floating holder only (rigid off) until it is"
-                                .into(),
-                        ));
-                    }
-                    DrillCycle::Tap { rigid: false } => {
-                        let feed = match tool.thread_pitch {
-                            Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch * self.rpm,
-                            _ => m.feed,
+                    DrillCycle::Tap { .. } => {
+                        // The F word of G84 on this machine is the thread's pitch, the distance a
+                        // turn: the tool's own pitch, or the move's feed over the spindle speed.
+                        let pitch = match tool.thread_pitch {
+                            Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch,
+                            _ => m.feed / self.rpm,
                         };
-                        ("G84", String::new(), feed)
+                        ("G84", String::new(), pitch)
                     }
                     DrillCycle::Bore { .. } => ("G85", String::new(), m.feed),
                 };
                 if !(feed.is_finite() && feed > 0.0) {
                     return Err(err("a drilling cycle has no feed".into()));
                 }
-                // Tapping feed is pitch times speed exactly; never clamp it to the machine's top feed.
+                // A tap's F is its pitch, never a feed to clamp to the machine's top feed.
                 let f = if code == "G84" {
                     match self.units {
                         Units::Inch => num(feed / MM_PER_INCH, 4),
-                        Units::Millimetre => num(feed, 2),
+                        Units::Millimetre => num(feed, 4),
                     }
                 } else {
                     self.note_clamp(feed);
@@ -822,42 +883,54 @@ fn work_offset(offset: WorkOffset) -> Result<Vec<String>, String> {
     }
 }
 
-/// M-codes to turn a coolant on and off (HA12PB0013E: M08 flood coolant on, M09 all coolant off).
+/// The operator comments (each within the control's comment length) before the first M132 of a program, until M132 is proved at the machine
+/// or read in George's own Fusion post (GeoOtto/proshop-project#25 stays open for it).
+const AIR_NOT_PROVED: [&str; 2] = ["M132 AIR THROUGH TOOL - NOT YET PROVED", "SINGLE BLOCK THE FIRST RUN"];
+
+/// M-codes to turn a coolant on and off (HA12PB0013E: M08 flood coolant on, M51 milling
+/// spindle-through coolant on, M09 all coolant off; the shop's programs use these three).
 fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
     match c {
         Coolant::Off => Ok(("", "")),
         Coolant::Flood => Ok(("M08", "M09")),
-        other => Err(format!("the M-code for {other:?} coolant on this machine is not confirmed yet; choose flood or off")),
+        Coolant::ThroughTool => Ok(("M51", "M09")),
+        // Air through the tool: M132 on, M09 off, as the shop's own VC-Ez programs write it
+        // (GeoOtto/proshop-project#25: M132 ten times in the three newest programs, always alone,
+        // never with M08 or M51; one M09 turns all off). On trust: not in a Mazak manual cited
+        // here, and George is not sure his Fusion post writes it, so the program says so where it
+        // first turns on (AIR_NOT_PROVED).
+        Coolant::AirThroughTool => Ok(("M132", "M09")),
+        other => Err(format!("the M-code for {other:?} coolant on this machine is not confirmed yet; choose flood, through-tool or off")),
     }
 }
 
-/// The roll (about X), pitch (about Y) and yaw (about Z) of a work plane with unit axes `x`, `y`,
-/// `z`, in degrees: the plane's axes are the work offset's, turned about its fixed X by the roll,
-/// then its fixed Y by the pitch, then its fixed Z by the yaw (R = Rz(yaw) Ry(pitch) Rx(roll)).
-/// The answer is turned back into axes and compared with what was asked before it is used.
-pub(crate) fn roll_pitch_yaw(x: Vec3, y: Vec3, z: Vec3) -> Result<[f64; 3], String> {
-    let sin_pitch = -x.z;
-    let half = std::f64::consts::FRAC_PI_2;
-    let (roll, pitch, yaw) = if sin_pitch > 1.0 - 1.0e-12 {
-        // The plane's X points straight down: roll and yaw turn about the same line. Yaw is 0.
-        (y.x.atan2(y.y), half, 0.0)
-    } else if sin_pitch < -1.0 + 1.0e-12 {
-        ((-y.x).atan2(y.y), -half, 0.0)
+/// The Eulerian angles of a work plane with unit axes `x`, `y`, `z`, in degrees: the plane's
+/// axes are the work offset's, turned about Z by the first angle, then about the turned X by the
+/// second (0 to 180), then about the turned Z by the third (R = Rz(first) Rx(second) Rz(third)).
+/// A plane whose Z is the work offset's Z, up or down, has its whole turn in the third angle, as
+/// the shop's programs write a turn about Z alone. The answer is turned back into axes and
+/// compared with what was asked before it is used.
+pub(crate) fn euler_angles(x: Vec3, y: Vec3, z: Vec3) -> Result<[f64; 3], String> {
+    let cos_tilt = z.z.clamp(-1.0, 1.0);
+    let (first, second, third) = if cos_tilt > 1.0 - 1.0e-12 {
+        (0.0, 0.0, x.y.atan2(x.x))
+    } else if cos_tilt < -1.0 + 1.0e-12 {
+        (0.0, std::f64::consts::PI, (-x.y).atan2(x.x))
     } else {
-        (y.z.atan2(z.z), sin_pitch.asin(), x.y.atan2(x.x))
+        (z.x.atan2(-z.y), cos_tilt.acos(), x.z.atan2(y.z))
     };
-    let (si, ci) = roll.sin_cos();
-    let (sj, cj) = pitch.sin_cos();
-    let (sk, ck) = yaw.sin_cos();
+    let (si, ci) = first.sin_cos();
+    let (sj, cj) = second.sin_cos();
+    let (sk, ck) = third.sin_cos();
     let back = [
-        Vec3::new(ck * cj, sk * cj, -sj),
-        Vec3::new(ck * sj * si - sk * ci, sk * sj * si + ck * ci, cj * si),
-        Vec3::new(ck * sj * ci + sk * si, sk * sj * ci - ck * si, cj * ci),
+        Vec3::new(ci * ck - si * cj * sk, si * ck + ci * cj * sk, sj * sk),
+        Vec3::new(-ci * sk - si * cj * ck, -si * sk + ci * cj * ck, sj * ck),
+        Vec3::new(si * sj, -ci * sj, cj),
     ];
     for (asked, got) in [x, y, z].into_iter().zip(back) {
         if !((asked - got).len() < 1.0e-9) {
-            return Err("the work plane's axes are not square to each other, so no roll, pitch and yaw describe it".into());
+            return Err("the work plane's axes are not square to each other, so no Eulerian angles describe it".into());
         }
     }
-    Ok([roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees()])
+    Ok([first.to_degrees(), second.to_degrees(), third.to_degrees()])
 }
