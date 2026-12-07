@@ -31,6 +31,33 @@ pub struct Setup {
     /// Bodies of the design that are the part to cut.
     pub part_bodies: Vec<String>,
     pub operations: Vec<crate::Operation>,
+    /// The work material: the id of a material in the shop's materials file (`cam-library`'s
+    /// `materials`), which starting feeds and speeds are worked out for. `None`: not chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// The material as the job states it (ProShop's Part Stock Material and Grade), kept as
+    /// written for the setup sheet even when no material in the file matches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_text: Option<String>,
+    /// What a person should know about how the setup was made, for causes nothing can see again
+    /// later (a template's fixture the library did not have). Findings that placing the fixtures
+    /// works out each time (a shallow grip) are not kept here. Cleared when the cause goes away
+    /// ([`Setup::clear_settled_findings`]); the setup sheet and the simulation summary show them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::SetupFinding>,
+}
+
+impl Setup {
+    /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
+    /// holds a fixture with that id (it was added to the library and the setup placed again).
+    /// Kinds this build does not know are kept.
+    pub fn clear_settled_findings(&mut self) {
+        let workholding = &self.workholding;
+        self.findings.retain(|f| match f {
+            crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            _ => true,
+        });
+    }
 }
 
 /// A work coordinate system: an origin and orientation in the design, and its offset register.
@@ -62,8 +89,28 @@ pub enum Stock {
     Tube { center: Vec3, outer_radius: f64, inner_radius: f64, z_min: f64, z_max: f64 },
     /// A body of the design (a casting, or the previous setup's result).
     Body { body: String },
-    /// What the named earlier setup left behind, from simulation.
-    FromSetup { setup: String },
+    /// What the named earlier setup left behind, from simulation, less any saw cuts made by hand
+    /// between the two setups.
+    FromSetup {
+        setup: String,
+        /// Cuts made off the machine (a saw cut by hand) after the earlier setup and before this
+        /// one, in order. Older designs have none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cuts: Vec<SawCut>,
+    },
+}
+
+/// A cut made by hand off the machine: everything on the `normal` side of the plane through
+/// `point` is taken away (the offcut); the rest is the stock the next setup gets. Design
+/// coordinates, mm; `normal` need not be unit but must not be zero.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SawCut {
+    pub point: Vec3,
+    pub normal: Vec3,
+    /// What the machinist is told, printed with the step on the setup sheet ("band saw, leave
+    /// 0.050"). Empty: nothing extra.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// How the setup form sized a setup's stock from its part bodies, so the form reopens as it was
