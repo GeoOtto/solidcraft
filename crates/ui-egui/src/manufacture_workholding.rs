@@ -458,7 +458,6 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
 /// Draw the Fixture section.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     refresh(app, f);
-    ui_kit::text(ui, tr!("ui.cam.fix_heading"), ui_kit::Text::Heading("cam_fix_heading"));
     if f.folder.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.fix_library_none"), ui_kit::Text::Note("cam_fix_library_none"));
     } else {

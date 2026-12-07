@@ -1028,6 +1028,60 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
     f.preview = Some((params, made));
 }
 
+/// One part of the setup form under a header that folds it away. Folded, the header keeps
+/// one line saying what the part holds; egui keeps each fold as it was left, form to form.
+fn setup_part(ui: &mut egui::Ui, id: &str, title: &str, summary: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if ui_kit::section(ui, id, title, true, add).is_none() && !summary.is_empty() {
+        ui_kit::text(ui, summary, ui_kit::Text::Note(id));
+    }
+}
+
+/// The bodies being machined, as listed.
+pub(crate) fn part_summary(p: &crate::manufacture_setup::Placement) -> String {
+    p.part.join(", ")
+}
+
+/// The stock's type, then its typed sizes: "Fixed box: 4.00 x 3.00 x 1.00".
+pub(crate) fn stock_summary(s: &crate::manufacture_stock::StockFields) -> String {
+    use crate::manufacture_stock::StockType;
+    let Some((t, key)) = crate::manufacture_stock::STOCK_TYPES.get(s.kind) else { return String::new() };
+    let name = solidcraft_ui_text::tr_by_id(key).to_string();
+    let typed = |v: &[&String]| v.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    let sizes = match t {
+        StockType::FixedBox | StockType::FixedDovetail => typed(&[&s.size[0], &s.size[1], &s.size[2]]).join(" x "),
+        StockType::FixedCylinder => typed(&[&s.diameter, &s.length]).join(" x "),
+        StockType::FixedTube => typed(&[&s.diameter, &s.inner_diameter, &s.length]).join(" x "),
+        StockType::Body => s.bodies.get(s.body).cloned().unwrap_or_default(),
+        StockType::FromSetup => s.setups.get(s.from_setup).map(|(_, n)| n.clone()).unwrap_or_default(),
+        _ => typed(&[&s.side, &s.top, &s.bottom]).join(" / "),
+    };
+    if sizes.is_empty() { name } else { format!("{name}: {sizes}") }
+}
+
+/// The picked material, else what was typed.
+pub(crate) fn material_summary(m: &crate::manufacture_material::MaterialFields) -> String {
+    match m.pick.checked_sub(1).and_then(|i| m.list.get(i)) {
+        Some(e) if !e.missing => e.name.clone(),
+        _ => m.text.trim().to_string(),
+    }
+}
+
+/// The fixtures from the library, then the design's bodies that are fixtures.
+pub(crate) fn fixture_summary(w: &crate::manufacture_workholding::WorkholdingFields) -> String {
+    w.uses.iter().map(|u| u.def.name.clone()).chain(w.design.iter().cloned()).collect::<Vec<_>>().join(", ")
+}
+
+/// The tool axis and X as picked: "Z: +Z · X: +X".
+pub(crate) fn orientation_summary(p: &crate::manufacture_setup::Placement) -> String {
+    let dir =
+        |i: Option<usize>| i.and_then(|i| crate::manufacture_setup::DIRECTIONS.get(i)).map(|(k, _)| solidcraft_ui_text::tr_by_id(k).to_string());
+    match (dir(p.z), dir(p.x)) {
+        (Some(z), Some(x)) => format!("Z: {z} · X: {x}"),
+        _ if p.z_free.is_some() || p.x_free.is_some() => tr!("ui.cam.as_picked").to_string(),
+        _ => tr!("ui.cam.as_set").to_string(),
+    }
+}
+
 /// The setup form. False when it closes (Cancel, or OK sent its command).
 fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mut Option<(&'static str, Value)>, error: &mut Option<String>) -> bool {
     ui_kit::text(
@@ -1042,13 +1096,16 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
     machine_row(ui, f);
-    // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
-    crate::manufacture_setup::show_model(ui, &mut f.place);
+    // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset. Each
+    // part folds away once it is done (George 2026-12-07), and folded shows what it holds.
+    let summary = part_summary(&f.place);
+    setup_part(ui, "cam_setup_part", tr!("ui.cam.section_part"), &summary, |ui| crate::manufacture_setup::show_model(ui, &mut f.place));
     let stock_body = |s: &crate::manufacture_stock::StockFields| {
         (s.stock_type() == crate::manufacture_stock::StockType::Body).then(|| s.bodies.get(s.body).cloned()).flatten()
     };
     let stock_was = stock_body(&f.stock);
-    crate::manufacture_stock::show(app, ui, &mut f.stock);
+    let summary = stock_summary(&f.stock);
+    setup_part(ui, "cam_setup_stock", tr!("ui.cam.section_stock"), &summary, |ui| crate::manufacture_stock::show(app, ui, &mut f.stock));
     // Switching the stock to a body starts on the first body that isn't the part.
     if stock_was.is_none()
         && stock_body(&f.stock).is_some_and(|b| f.place.part.contains(&b))
@@ -1063,18 +1120,28 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     {
         f.place.part.retain(|p| *p != b);
     }
-    crate::manufacture_material::show(app, ui, &mut f.material);
+    let summary = material_summary(&f.material);
+    setup_part(ui, "cam_setup_material", tr!("ui.cam.material"), &summary, |ui| crate::manufacture_material::show(app, ui, &mut f.material));
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     take_setup_click(app, f, error);
-    crate::manufacture_workholding::show(app, ui, &mut f.workholding);
-    crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
-    crate::manufacture_setup::show_orientation(ui, &mut f.place);
-    crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some());
+    let summary = fixture_summary(&f.workholding);
+    setup_part(ui, "cam_setup_fixture", tr!("ui.cam.fix_heading"), &summary, |ui| {
+        crate::manufacture_workholding::show(app, ui, &mut f.workholding);
+        crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
+    });
+    let summary = orientation_summary(&f.place);
+    setup_part(ui, "cam_setup_orientation", tr!("ui.cam.section_orientation"), &summary, |ui| {
+        crate::manufacture_setup::show_orientation(ui, &mut f.place)
+    });
     let shown = hovered_placement(app, f);
     let st = app.session.world_state().ok();
     let words = crate::manufacture_setup::origin_words(shown.as_ref().unwrap_or(&f.place), st.as_deref());
-    crate::manufacture_setup::show_origin_words(ui, words.as_deref());
+    let editing = f.editing.is_some();
+    setup_part(ui, "cam_setup_origin", tr!("ui.cam.section_origin"), words.as_deref().unwrap_or_default(), |ui| {
+        crate::manufacture_setup::show_origin(ui, &mut f.place, editing);
+        crate::manufacture_setup::show_origin_words(ui, words.as_deref());
+    });
     refresh_preview(app, f, shown);
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     if let Some(id) = &f.editing
