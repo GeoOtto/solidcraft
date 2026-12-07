@@ -79,6 +79,10 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     let holds = [
         FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() },
         FindingKind::EditSkipped { edit: "e1".into(), why: SkipReason::PassNotFound },
+        FindingKind::LockedNotChecked,
+        FindingKind::LockedModelChanged { import: "import1".into() },
+        FindingKind::LockedMovesMissing,
+        FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         FindingKind::Other,
     ];
     for k in &holds {

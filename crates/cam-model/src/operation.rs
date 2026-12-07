@@ -207,6 +207,9 @@ pub enum Strategy {
         stepdown: f64,
     },
     Engrave(Engrave),
+    /// A toolpath brought in from another program and never regenerated ([`LockedToolpath`]).
+    /// Decided 2026-12-07 (integrator, Verify Vera; plan "Imported jobs and locked toolpaths").
+    Locked(LockedToolpath),
 }
 
 fn one() -> u32 {
@@ -308,9 +311,92 @@ pub enum EngraveContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum MultiAxisStrategy {
-    Swarf { faces: Vec<String>, passes: Passes },
-    MultiAxisContour { edges: Vec<String> },
-    Flow { faces: Vec<String>, stepover: f64 },
+    Swarf {
+        faces: Vec<String>,
+        passes: Passes,
+    },
+    MultiAxisContour {
+        edges: Vec<String>,
+    },
+    Flow {
+        faces: Vec<String>,
+        stepover: f64,
+    },
+    /// Imported moves whose tool axis changes along the path. The rotary solution (which B and C
+    /// reach each axis) is always worked out by our kinematics, never taken from the source.
+    Locked(LockedToolpath),
+}
+
+/// An imported toolpath (plan "Imported jobs and locked toolpaths (2026-12-07)"). The moves were
+/// made by another program and reach a real machine, so nothing here is trusted:
+///
+/// - The moves are never regenerated. Generate returns the stored moves with findings.
+/// - The moves are the tool **tip** (bottom centre), millimetres, in the operation's frame, like
+///   every toolpath. An importer converts a source that gives the ball's centre, and units, once.
+/// - The operation holds at Post ([`crate::FindingKind::LockedNotChecked`]) until the part check
+///   (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`.
+/// - The moves live outside the design's main JSON, as a stored item named by `moves`, checked
+///   against `moves_hash`, `move_count` and `bounds` when read; any mismatch refuses the load.
+/// - Every edit (`Operation::edits`) that changes the moves makes a new item and a new hash, so
+///   it re-holds; nothing touches another operation's item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LockedToolpath {
+    /// Key of the stored move list in the design's CAM store.
+    pub moves: String,
+    /// SHA-256 (lower-case hex) of the stored item's uncompressed bytes.
+    pub moves_hash: String,
+    /// How many moves the item holds; at most `doc::manufacture::MAX_LOCKED_MOVES`.
+    pub move_count: u32,
+    /// Lowest and highest corner of every move's `to` (mm, the operation's frame).
+    pub bounds: [Vec3; 2],
+    /// The imported model the moves were made against: the import feature and its stored file's
+    /// hash. `None` when the source gave no model (then the part check can't pass).
+    #[serde(default)]
+    pub model: Option<LockedModel>,
+    /// The side the control offsets to under `Compensation::Control`, `Wear` or `InverseWear`
+    /// (the moves are then a nominal path). Must be `Outside` or `Inside` for those, `None` for
+    /// `Computer`.
+    #[serde(default)]
+    pub comp_side: Option<Side>,
+    /// Spindle turns counter-clockwise (M04), as the source stated (left-hand tools).
+    #[serde(default)]
+    pub spindle_ccw: bool,
+    /// The key the part check last passed under; `None` = never checked. Cleared by any change
+    /// to what the key holds ([`LockedCheckKey`]).
+    #[serde(default)]
+    pub checked: Option<LockedCheckKey>,
+    /// Free text from the exporter, shown in the tree and on the setup sheet ("SurfCAM 2014
+    /// Z Rough, OP50"). Never parsed and never decides anything.
+    #[serde(default)]
+    pub source: String,
+}
+
+/// The imported model a locked toolpath belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedModel {
+    /// The import feature's id.
+    pub import: String,
+    /// SHA-256 (lower-case hex) of the import's stored file when the job was imported.
+    pub hash: String,
+}
+
+/// What a locked toolpath's part check passed under. Each field is a SHA-256 (lower-case hex) of
+/// that thing's saved JSON (or bytes), worked out by the engine the same way at check and at Post.
+/// Any field differing from the current value means not checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedCheckKey {
+    /// The moves item (equals `LockedToolpath::moves_hash`).
+    pub moves: String,
+    /// The model's stored file.
+    pub model: String,
+    /// The tool as used: geometry, holder and stick-out (the stick-out the setup sheet prints).
+    pub tool: String,
+    /// The setup's WCS and work offset.
+    pub wcs: String,
+    /// The setup's stock (and saw cuts).
+    pub stock: String,
+    /// The setup's fixtures as placed.
+    pub fixtures: String,
 }
 
 /// Depths, stock to leave and linking shared by most strategies (mm).

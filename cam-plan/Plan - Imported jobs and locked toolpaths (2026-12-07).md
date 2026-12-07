@@ -58,7 +58,7 @@ The operation stores a key, not the moves. The moves are a separate stored item 
 - `move_count` ≤ `MAX_LOCKED_MOVES` = 2,000,000 per operation, and the stored item ≤ 64 MB uncompressed; over either, the import refuses that operation by name and imports the rest.
 - `bounds` finite and inside `MAX_LENGTH`; the stored item's own count and bounds are checked against the op's when it is read (a mismatch is a refusal to load, never a guess).
 - Only `Rapid`, `Linear`, `Arc` and `Cycle` moves; `TextEngrave` and section markers are refused in a locked list. Every value finite, every `axis` unit length.
-- A missing stored item reads as an operation with no moves and a holding `Note`, never a crash.
+- A missing stored item, or one whose hash, count or bounds differ, reads as an operation with no moves and the holding `LockedMovesMissing`, never a crash or a guess.
 
 `MODEL_VERSION` stays 1: `Locked` is a new strategy tag; an older reader meets an unknown strategy as it does today (the build PR says which path that is and adds a test).
 
@@ -75,7 +75,8 @@ A folder: `job.json`, one moves file per operation (`moves/<op>.json`, the same 
   "tools": [ { "id": "t5", "number": 5, "tool": { "...": "a cam_model::Tool in the bundle's units" } } ],
   "operations": [ { "id": "o1", "name": "EM .5 Contour", "setup": "s1", "tool": "t5",
                     "spindle_rpm": 6000, "cutting_feed": 40, "plunge_feed": 10, "coolant": "flood",
-                    "work_plane": null, "moves": "moves/o1.json", "source": "Z Rough",
+                    "work_plane": null, "moves": "moves/o1.json", "point": "tip",
+                    "compensation": "computer", "comp_side": null, "spindle": "cw", "source": "Z Rough",
                     "settings": {} } ] }
 ```
 
@@ -88,6 +89,17 @@ A folder: `job.json`, one moves file per operation (`moves/<op>.json`, the same 
 ## Tests
 
 Hand-written bundles: a plate with a contour, a drilled pattern (`Cycle`), a 3+2 op and an arc-heavy path; inch and mm; bad bundles (path outside the folder, NaN, over the move limit, unknown move kind, tool disagreeing with the library). Post a locked op and compare with the moves; simulate one that gouges the part and see the gouge; edit the model and see `LockedModelChanged` hold Post.
+
+## Vera's conditions (review of #248, 2026-12-07), written into the contract
+
+1. **Tip or centre.** Each bundle op states `"point": "tip" | "centre"`, no default; missing is refused. The reader converts a centre to the tip by the tool's corner radius along the tool axis. Test: a ball end given both ways reads to the same tip moves.
+2. **Comp.** Each op states `compensation` (`computer`, `control`, `wear`, `inverse_wear`) and, under the control's comp, `comp_side` (`outside` or `inside`); `check_locked_comp` refuses anything else. Those moves are a nominal path and post only through the existing comp rules; a side or lead-in that can't be shown holds.
+3. **Check key.** `LockedToolpath.checked: Option<LockedCheckKey>` holds the hashes of the moves item, model, tool (holder and the stick-out the sheet prints), WCS and work offset, stock and fixtures. Any difference means `LockedNotChecked`. `moves_hash` is stored on the op; a mismatch on load is `LockedMovesMissing`. Only the part check writes `checked`.
+4. **Holder and stick-out.** No holder, or a library stick-out that differs from the source's, gives the holding `LockedHolderUnproved { reason }`, unless the library holder is used and named on the sheet. The stick-out checked is the one the sheet prints.
+5. **Moves.** Arcs: radius consistent at start and end, `normal` unit, G17/18/19 only on 3-axis. Cycles: R at or above the top, depth > 0, one of our cycle kinds; an unknown cycle is refused. Per-move feeds kept and converted from ipm. rpm or feeds over the machine's maxima hold at Post. Spindle direction stated per op (`"spindle": "cw" | "ccw"`, kept as `spindle_ccw`).
+6. **Whole-design cap.** `MAX_LOCKED_TOTAL_BYTES` = 512 MiB uncompressed across all locked items, beside 64 MiB per item; decompression streams and stops at the cap before any count is trusted.
+7. **No stock** (`stock: null`) leaves the setup without conservative stock, so Post holds by the existing rule; the import report says to set stock before the check.
+8. **Edits.** A `cam-edit` trim or delete on a locked op writes a new item and hash and re-holds; suppress or delete never touches another op's item.
 
 ## Not in this plan
 
