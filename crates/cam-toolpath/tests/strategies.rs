@@ -1726,7 +1726,7 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
     let square = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
     let tp = generate(&K, &setup(), &op(contour(Side::Inside, 9)), &tool(), &Geometry { regions: square.clone(), ..Default::default() }).unwrap();
     assert!(
-        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text } if text.starts_with("1 contour pass left out")) && (f.at[2] + 5.0).abs() < 1e-9),
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("1 contour pass left out")) && (f.at[2] + 5.0).abs() < 1e-9),
         "{:?}",
         tp.findings
     );
@@ -1737,7 +1737,7 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
     // outermost; a part filling the stock does not.
     let tp = generate(&K, &setup(), &op(contour(Side::Outside, 2)), &tool(), &Geometry { regions: square, ..Default::default() }).unwrap();
     assert!(
-        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text } if text.starts_with("Stock stands"))),
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Stock stands"))),
         "{:?}",
         tp.findings
     );
@@ -1773,7 +1773,7 @@ fn a_finish_lead_fits_in_what_the_roughing_cleared() {
     // No room at all (the finish pass on the roughing pass's own path): it plunges, and says so.
     let tp = contour(0.0);
     assert!(
-        tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text } if text.starts_with("Finish pass plunges"))),
+        tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Finish pass plunges"))),
         "{:?}",
         tp.findings
     );

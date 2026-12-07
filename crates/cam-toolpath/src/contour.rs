@@ -143,7 +143,7 @@ pub fn contour_passes<K: Regions>(
         } else {
             format!("{dropped} contour passes left out: no room for them inside the area")
         };
-        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::Note { text } });
+        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
     }
     let mut path = Path::new(*feeds);
     let last = levels.len();
@@ -175,7 +175,7 @@ pub fn contour_passes<K: Regions>(
         }
         if let Some(p) = plunged {
             let text = "Finish pass plunges at its start: the roughing cleared no room for its lead".to_string();
-            findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::Note { text } });
+            findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
         }
     }
     Ok((path.finish(passes.clearance_height), findings))
@@ -211,8 +211,8 @@ pub fn stock_past_outermost<K: Regions>(
     let left = kernel.region_boolean(&[outline], &reach, BoolOp::Cut, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
     // Slivers thinner than the boolean's tolerance are not stock left standing.
     let at = left.iter().filter(|r| r.area() > TOL).find_map(|r| r.outer.segs.first().map(|s| s.start()));
-    let text = format!("Stock stands more than one stepover ({stepover:.2} mm) past what the outermost contour pass cuts");
-    Ok(at.map(|p| Finding { at: [p.x, p.y, z], kind: FindingKind::Note { text } }))
+    let text = "Stock stands more than one stepover ({}) past what the outermost contour pass cuts";
+    Ok(at.map(|p| Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[stepover]) }))
 }
 
 /// Most roughing (or finishing) passes a contour takes (as `doc` caps them).
