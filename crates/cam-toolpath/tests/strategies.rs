@@ -2662,6 +2662,52 @@ fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
 }
 
 #[test]
+fn a_contour_plunging_back_in_by_a_clamp_corner_keeps_the_whole_column_clear() {
+    // A clamp (top -3) stands off the square's +X+Y corner; the path round that corner is left
+    // out. With no lead and no ramp the tool goes straight down where it comes back in, at the
+    // rounded corner of the clamp's keep-out: every move below the clamp's top plus the
+    // clearance (feeds, plunges and rapids) is the tool radius plus the clearance off it (Vera,
+    // step 3 condition 2).
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let clamp = ("clamp", [44.0, 44.0, -50.0], [60.0, 60.0, -3.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let mut p = passes(0.0, -5.0, 5.0, 1.0);
+    p.lead_radius = 0.0;
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: p,
+        side: Side::Outside,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: None,
+        entry: None,
+    };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let near = |q: [f64; 3]| q[2] < clamp.2[2] + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE - 1e-9;
+    let mut from = tp.moves[0].to;
+    let mut plunges = 0;
+    for m in &tp.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        for q in [from, m.to] {
+            if near(q) {
+                assert!(outside_box(q, clamp.1, clamp.2) >= keep - 0.01, "{:?} reaches {q:?}", m.kind);
+            }
+        }
+        if matches!(m.kind, MoveKind::Linear) && (from[0] - m.to[0]).abs() < 1e-9 && (from[1] - m.to[1]).abs() < 1e-9 && m.to[2] <= -5.0 + 1e-9 {
+            plunges += 1;
+            assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01);
+        }
+        from = m.to;
+    }
+    assert!(plunges >= 1, "{plunges}");
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "clamp")));
+}
+
+#[test]
 fn a_contour_with_a_ramp_ramps_back_in_past_a_jaw_never_plunging_to_depth() {
     // Steps of 1 mm: from -3 down the jaws are in the way; each stretch between them is entered
     // down a 10 degree ramp from the depth above, never straight down to its own depth.
