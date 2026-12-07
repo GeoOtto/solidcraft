@@ -2096,8 +2096,9 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     // A chamfer already modelled (George, 2026-12-07): a click on its face or its wall-side edge
     // picks the edges along its wall side, the sharp edge it replaced, and gives its size.
     let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
-    // A drill chamfering hole tops also takes a click on a hole's top edge.
-    let rims = into_geometry && form.strategy == StrategyChoice::Drill && form.hole_chamfer;
+    // A drilling also takes a click on a hole's round top edge, chamfering or not: the engine
+    // drills the round wall that meets it (Generate thread, 2026-12-07).
+    let rims = into_geometry && form.strategy == StrategyChoice::Drill;
     let mut modelled: Option<ChamferFace> = None;
     let picked = {
         let plane = form.plane();
