@@ -666,6 +666,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::EngraveCharsLeftOut { cut, left_out } => {
+            ("engrave_chars_left_out", format!("{} {place}", solidcraft_cam_model::engrave_left_out_text(cut, left_out)))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

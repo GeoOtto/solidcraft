@@ -91,6 +91,13 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// An engraving's text had characters the engraving cycle can't cut (a pasted `\`, a `(`,
+    /// a `°`): they were left out and the rest is cut, so the part will read `cut`, not what was
+    /// typed. `left_out` names each character and its place in the typed text; `at` is the point
+    /// on the face where the first would have been. A changed mark is a wrong part, so Post holds
+    /// the program (George's card, 2026-12-07: "Hold at Post"). Read it with
+    /// [`engrave_left_out_text`].
+    EngraveCharsLeftOut { cut: String, left_out: Vec<LeftOutChar> },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -117,7 +124,7 @@ impl FindingKind {
     #[must_use]
     pub fn holds_post(&self) -> bool {
         match self {
-            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::Other => true,
+            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::EngraveCharsLeftOut { .. } | Self::Other => true,
             Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
@@ -128,6 +135,39 @@ impl FindingKind {
             | Self::FixtureBlocked { .. } => false,
         }
     }
+}
+
+/// One character an engraving left out: `character`, at `place` in the text as typed (counted
+/// from 1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOutChar {
+    pub place: usize,
+    pub character: char,
+}
+
+/// Most left-out characters [`engrave_left_out_text`] names one by one; the rest are counted.
+pub const LISTED_LEFT_OUT: usize = 10;
+
+/// A character as a person reads it in a message: itself, or quoted and escaped when it is a
+/// space other than ` ` (a tab, a line end) or a control character.
+fn shown_char(c: char) -> String {
+    if (c.is_whitespace() && c != ' ') || c.is_control() { format!("{c:?}") } else { c.to_string() }
+}
+
+/// The words for a [`FindingKind::EngraveCharsLeftOut`]: the text exactly as it will be cut (so
+/// the operator reads what the machine writes), then each character left out and its place in
+/// the typed text, up to [`LISTED_LEFT_OUT`] of them, the rest counted. One sentence, read the
+/// same on the setup sheet, in the toolpath view and at Post.
+#[must_use]
+pub fn engrave_left_out_text(cut: &str, left_out: &[LeftOutChar]) -> String {
+    let quoted: String = cut.chars().map(shown_char).collect();
+    let mut named: Vec<String> =
+        left_out.iter().take(LISTED_LEFT_OUT).map(|l| format!("{} (character {})", shown_char(l.character), l.place)).collect();
+    if left_out.len() > LISTED_LEFT_OUT {
+        named.push(format!("and {} more", left_out.len() - LISTED_LEFT_OUT));
+    }
+    let them = if left_out.len() == 1 { "it" } else { "them" };
+    format!("Engraving \"{quoted}\" (left out: {}; the engraving cycle can't cut {them}).", named.join(", "))
 }
 
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which

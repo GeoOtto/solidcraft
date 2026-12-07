@@ -40,7 +40,7 @@ pub use operation::{
 pub use post::{ControlSmoothing, PostOptions, Units};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
-pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath, note_text};
+pub use toolpath::{Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, Toolpath, engrave_left_out_text, note_text};
 
 /// The model's version, written into every saved CAM document. Bump it on any breaking change.
 pub const MODEL_VERSION: u32 = 1;

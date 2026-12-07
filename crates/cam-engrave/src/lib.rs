@@ -29,7 +29,7 @@
 
 pub mod font;
 
-use solidcraft_cam_model::{Engrave, EngraveContent, Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Strategy, Toolpath};
+use solidcraft_cam_model::{Engrave, EngraveContent, Finding, FindingKind, LeftOutChar, Move, MoveKind, Operation, OperationKind, Strategy, Toolpath};
 
 /// The punctuation a Haas G47 line engraves from its comment, besides letters and digits. Left
 /// out though G47 takes them: `,` `;` `%` `\` `(` `)` `"` `'`, which end, split or escape a
@@ -89,9 +89,6 @@ pub fn allowed(c: char) -> bool {
     c.is_ascii_alphanumeric() || NATIVE_PUNCTUATION.contains(c)
 }
 
-/// Most left-out characters a toolpath's finding lists one by one; the rest are counted.
-const LISTED_LEFT_OUT: usize = 10;
-
 /// What an engraving can cut of `content`, and what it leaves out. A text keeps, in order, each
 /// character the cycle and the font take; every other one is listed with its place in the text
 /// (counted from 1). A serial number is kept whole.
@@ -112,28 +109,6 @@ pub fn cuttable(content: &EngraveContent) -> (EngraveContent, Vec<(usize, char)>
         }
         EngraveContent::SerialNumber { .. } => (content.clone(), Vec::new()),
     }
-}
-
-/// A character as a person reads it in a message: itself, or quoted and escaped when it is a
-/// space other than ` ` (a tab, a line end) or a control character.
-fn shown_char(c: char) -> String {
-    if (c.is_whitespace() && c != ' ') || c.is_control() { format!("{c:?}") } else { c.to_string() }
-}
-
-/// The warning for characters left out of an engraving: the text exactly as it will be cut (a
-/// changed mark is a wrong part, so the operator reads what the machine writes), then which
-/// characters were left out and where (each with its place in the original text).
-///
-/// A finding's note turns each `{}` into a length, so a `{}` in the kept text is written with an
-/// invisible word joiner between its braces: it reads the same and stays as typed.
-fn left_out_note(kept: &str, left_out: &[(usize, char)]) -> String {
-    let quoted: String = kept.chars().map(shown_char).collect::<String>().replace("{}", "{\u{2060}}");
-    let mut named: Vec<String> = left_out.iter().take(LISTED_LEFT_OUT).map(|(at, c)| format!("{} (character {at})", shown_char(*c))).collect();
-    if left_out.len() > LISTED_LEFT_OUT {
-        named.push(format!("and {} more", left_out.len() - LISTED_LEFT_OUT));
-    }
-    let them = if left_out.len() == 1 { "it" } else { "them" };
-    format!("Engraving \"{quoted}\" (left out: {}; the engraving cycle can't cut {them}).", named.join(", "))
 }
 
 /// Check `content` as a G47 line would.
@@ -261,9 +236,11 @@ pub fn engrave(e: &Engrave, feed: f64, plunge_feed: f64) -> Result<Vec<Move>, En
 /// A 3+2 operation's moves are in its work plane, as for every strategy.
 ///
 /// Characters the cycle can't cut (a pasted `\`, a `(`) are left out and the rest is cut, with a
-/// finding naming each one and its place in the text, at the point on the face where the first
-/// would have been (George's rule: toolpaths default to a toolpath). The text is refused only
-/// when nothing cuttable is left.
+/// [`FindingKind::EngraveCharsLeftOut`] quoting the text as cut and naming each one and its place
+/// in the text, at the point on the face where the first would have been (George's rule:
+/// toolpaths default to a toolpath). The finding holds the program at Post, since a changed mark
+/// is a wrong part (George's card, 2026-12-07). The text is refused only when nothing cuttable
+/// is left.
 pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
     let (e, work_plane) = match &op.kind {
         OperationKind::ThreeAxis(Strategy::Engrave(e)) => (e, None),
@@ -283,7 +260,8 @@ pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
         let before: String = text.chars().take(first - 1).collect();
         let along = if before.is_empty() { 0.0 } else { text_length(&before, e.height) };
         let p = place([along, 0.0], e.start, e.angle);
-        findings.push(Finding { at: [p[0], p[1], e.top], kind: FindingKind::note(left_out_note(text, &left_out), &[]) });
+        let left_out = left_out.iter().map(|&(place, character)| LeftOutChar { place, character }).collect();
+        findings.push(Finding { at: [p[0], p[1], e.top], kind: FindingKind::EngraveCharsLeftOut { cut: text.clone(), left_out } });
         kept_engrave = Engrave { content, ..e.clone() };
         &kept_engrave
     } else {
