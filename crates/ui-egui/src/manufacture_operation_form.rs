@@ -25,8 +25,8 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, OperationKind, Passes, Probe, ProbeKind, Setup, Side, Stock,
-    Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, OperationKind, Passes, Probe, ProbeKind, Setup,
+    Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -381,9 +381,11 @@ pub struct OperationForm {
     pub rough_passes: String,
     pub finish_passes: String,
     pub finish_stepover: String,
-    /// A drill op's hole chamfer, kept as it was saved until the form shows it (the forms thread
-    /// adds its fields), so an edit never drops it.
-    pub drill_chamfer: Option<solidcraft_engine::doc::manufacture::model::HoleChamfer>,
+    /// Drill: chamfer each hole's top edge with a pointed tool (George, 2026-12-07), sized by
+    /// its width (0) or its diameter at the top face (1).
+    pub hole_chamfer: bool,
+    pub hole_chamfer_by: usize,
+    pub hole_chamfer_size: String,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
@@ -584,7 +586,9 @@ impl OperationForm {
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
-            drill_chamfer: None,
+            hole_chamfer: false,
+            hole_chamfer_by: 0,
+            hole_chamfer_size: len(0.5),
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -784,7 +788,12 @@ impl OperationForm {
             }
             Strategy::Drill { holes, cycle, chamfer } => {
                 self.geometry = holes.clone();
-                self.drill_chamfer = *chamfer;
+                self.hole_chamfer = chamfer.is_some();
+                match *chamfer {
+                    Some(HoleChamfer::Width { width }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (0, len(width)),
+                    Some(HoleChamfer::TopDiameter { diameter }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (1, len(diameter)),
+                    None => {}
+                }
                 let (index, peck, dwell, rigid) = match *cycle {
                     DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
                     DrillCycle::Peck { peck } => (1, Some(peck), None, None),
@@ -1208,7 +1217,21 @@ impl OperationForm {
                     "bore" => DrillCycle::Bore { dwell_s: dwell()? },
                     _ => DrillCycle::Drill { dwell_s: dwell()? },
                 };
-                Strategy::Drill { holes: geometry, cycle, chamfer: self.drill_chamfer }
+                let chamfer = if self.hole_chamfer {
+                    // A tap can't chamfer; the form hides it while the box is ticked.
+                    if matches!(cycle, DrillCycle::Tap { .. }) {
+                        return Err(tr!("ui.cam_op_hole_chamfer_no_tap").to_string());
+                    }
+                    let label = if self.hole_chamfer_by == 1 { tr!("ui.cam_op_hole_chamfer_diameter") } else { tr!("ui.cam_op_hole_chamfer_width") };
+                    let size = len(&self.hole_chamfer_size, label.to_string())?;
+                    if size <= 0.0 {
+                        return Err(tr!("ui.cam_op_bad_value", field = label, reason = self.hole_chamfer_size.trim()).to_string());
+                    }
+                    Some(if self.hole_chamfer_by == 1 { HoleChamfer::TopDiameter { diameter: size } } else { HoleChamfer::Width { width: size } })
+                } else {
+                    None
+                };
+                Strategy::Drill { holes: geometry, cycle, chamfer }
             }
         };
         let kind = match (self.orientation, self.work_plane) {
@@ -1550,6 +1573,33 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
             Some(r) if !out.refs.contains(&r) => out.refs.push(r),
             Some(_) => {}
             None => out.skipped += 1,
+        }
+    }
+    out
+}
+
+/// The selected edges that are a hole's rim: level to the tool orientation and along a round
+/// wall that runs with the tool axis, by their edge names (a drill's top-edge chamfer, George
+/// 2026-12-07).
+pub(crate) fn hole_rims(at: &Level, selection: &[Sel]) -> Vec<String> {
+    use solidcraft_engine::doc::naming;
+    let st = at.state;
+    let mut out = Vec::new();
+    for item in selection {
+        let Sel::Edge { body, index, .. } = item else { continue };
+        let Some(b) = st.body(body) else { continue };
+        if !edge_is_level(st, at.session, at.setup, at.plane, body, *index) {
+            continue;
+        }
+        let all = b.body.edge_faces_and_points();
+        let on_wall = all
+            .get(*index)
+            .is_some_and(|(faces, _)| faces.iter().any(|f| face_level(st, at.session, at.setup, at.plane, body, *f as usize) == FaceLevel::Along));
+        if let Some(n) = naming::edge_names(b).get(*index).filter(|_| on_wall) {
+            let r = format_geometry_ref(body, n);
+            if !out.contains(&r) {
+                out.push(r);
+            }
         }
     }
     out
@@ -1982,6 +2032,8 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     // A chamfer already modelled (George, 2026-12-07): a click on its face or its wall-side edge
     // picks the edges along its wall side, the sharp edge it replaced, and gives its size.
     let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
+    // A drill chamfering hole tops also takes a click on a hole's top edge.
+    let rims = into_geometry && form.strategy == StrategyChoice::Drill && form.hole_chamfer;
     let mut modelled: Option<ChamferFace> = None;
     let picked = {
         let plane = form.plane();
@@ -2012,7 +2064,17 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
             items.retain(|i| !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)));
         }
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane };
-        refs_from_selection(&at, &items, want)
+        let mut picked = refs_from_selection(&at, &items, want);
+        if rims {
+            let tops = hole_rims(&at, &items);
+            picked.skipped = picked.skipped.saturating_sub(tops.len());
+            for r in tops {
+                if !picked.refs.contains(&r) {
+                    picked.refs.push(r);
+                }
+            }
+        }
+        picked
     };
     let before = form.geometry.len();
     take_picked(app, form, picked, want);
@@ -2040,8 +2102,7 @@ pub(crate) fn chamfer_angle_off(doc: &Document, form: &OperationForm) -> Option<
     let angle = form.modelled_chamfer_angle?;
     let flank = doc.manufacture.tool(&form.tool)?.tip_angle? / 2.0;
     let deg = |r: f64| format!("{}°", trim_number((r.to_degrees() * 100.0).round() / 100.0));
-    ((flank - angle).abs() > CHAMFER_ANGLE_OFF)
-        .then(|| tr!("ui.cam_op_chamfer_angle_off", angle = &deg(angle), tool = &deg(flank)).to_string())
+    ((flank - angle).abs() > CHAMFER_ANGLE_OFF).then(|| tr!("ui.cam_op_chamfer_angle_off", angle = &deg(angle), tool = &deg(flank)).to_string())
 }
 
 /// Every face of `colour` on the setup's part bodies into the list being picked, or out of it
@@ -2134,8 +2195,11 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
     use solidcraft_engine::doc::naming;
     let doc = &app.session.doc;
     let bodies: Vec<String> = doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
-    let mut names: Vec<(String, Vec<String>)> = Vec::new();
-    let resolved: Vec<Option<(String, usize)>> = form
+    let holes = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes;
+    // Each body's names: its faces' (or edges') and, for holes, its edges' too (a drill's
+    // chamfered hole picked by its top edge).
+    let mut names: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    let resolved: Vec<Option<(String, usize, bool)>> = form
         .geometry
         .iter()
         .map(|r| {
@@ -2145,26 +2209,38 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 None => bodies.iter().map(String::as_str).collect(),
             };
             candidates.into_iter().find_map(|b| {
-                if !names.iter().any(|(n, _)| n == b) {
-                    let list =
-                        st.body(b).map(|body| if edges { naming::edge_names(body) } else { naming::face_names(body).to_vec() }).unwrap_or_default();
-                    names.push((b.to_string(), list));
+                if !names.iter().any(|(n, _, _)| n == b) {
+                    let (main, rims) = st
+                        .body(b)
+                        .map(|body| {
+                            if edges {
+                                (naming::edge_names(body), Vec::new())
+                            } else if holes {
+                                (naming::face_names(body).to_vec(), naming::edge_names(body))
+                            } else {
+                                (naming::face_names(body).to_vec(), Vec::new())
+                            }
+                        })
+                        .unwrap_or_default();
+                    names.push((b.to_string(), main, rims));
                 }
-                let list = &names.iter().find(|(n, _)| n == b)?.1;
-                list.iter().position(|n| n == name).map(|i| (b.to_string(), i))
+                let (_, main, rims) = names.iter().find(|(n, _, _)| n == b)?;
+                match main.iter().position(|n| n == name) {
+                    Some(i) => Some((b.to_string(), i, edges)),
+                    None => rims.iter().position(|n| n == name).map(|i| (b.to_string(), i, true)),
+                }
             })
         })
         .collect();
     let several = {
-        let mut seen: Vec<&str> = resolved.iter().flatten().map(|(b, _)| b.as_str()).collect();
+        let mut seen: Vec<&str> = resolved.iter().flatten().map(|(b, _, _)| b.as_str()).collect();
         seen.sort_unstable();
         seen.dedup();
         seen.len() > 1
     };
-    let holes = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes;
-    let sel = |b: &str, i: usize| {
+    let sel = |b: &str, i: usize, edge: bool| {
         let point = solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0);
-        if edges { Sel::Edge { body: b.to_string(), index: i, point } } else { Sel::Face { body: b.to_string(), index: i, point } }
+        if edge { Sel::Edge { body: b.to_string(), index: i, point } } else { Sel::Face { body: b.to_string(), index: i, point } }
     };
     let mut used = vec![false; resolved.len()];
     let mut rows = Vec::new();
@@ -2174,7 +2250,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             continue;
         }
         used[i] = true;
-        let Some((body, index)) = &resolved[i] else {
+        let Some((body, index, is_edge)) = &resolved[i] else {
             let name = parse_geometry_ref(&form.geometry[i]).1;
             rows.push(PickRow { label: tr!("ui.cam_op_row_missing", name = name).to_string(), refs: vec![i], sels: Vec::new() });
             continue;
@@ -2182,7 +2258,8 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         let mut members = vec![i];
         if edges {
             let lp = edge_loop(st, &app.session, &form.setup, form.plane(), body, *index);
-            let found: Vec<usize> = (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e)| b == body && lp.contains(e))).collect();
+            let found: Vec<usize> =
+                (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e, _)| b == body && lp.contains(e))).collect();
             if lp.len() > 1 && found.len() == lp.len() {
                 members = found;
             }
@@ -2197,6 +2274,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             singles += 1;
             let n = singles.to_string();
             match form.diameters.iter().find(|(r, _)| *r == form.geometry[i]) {
+                _ if holes && *is_edge => tr!("ui.cam_op_row_hole_top", n = &n).to_string(),
                 Some((_, d)) if holes => tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(),
                 _ if holes => tr!("ui.cam_op_row_hole", n = &n).to_string(),
                 _ if edges => tr!("ui.cam_op_row_edge", n = &n).to_string(),
@@ -2204,7 +2282,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             }
         };
         let label = if several { format!("{body}: {label}") } else { label };
-        let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e)| sel(b, *e))).collect();
+        let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect();
         rows.push(PickRow { label, refs: members, sels });
     }
     rows
@@ -2310,6 +2388,16 @@ const DRILL_FITS: f64 = 0.01;
 /// picked by hand are never replaced.
 pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     if form.strategy != StrategyChoice::Drill || form.editing.is_some() || form.kept_kind.is_some() || form.tool.is_empty() {
+        return;
+    }
+    // A chamfering tool's size says nothing of the holes': holes picked by the drill's size go.
+    if form.hole_chamfer {
+        if form.auto_holes {
+            form.geometry.clear();
+            form.auto_holes = false;
+            form.note = None;
+        }
+        form.auto_holes_for = None;
         return;
     }
     if form.auto_holes_for.as_deref() == Some(form.tool.as_str()) {
@@ -2762,7 +2850,25 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 tr!("ui.cam_op_cycle_tap"),
                 tr!("ui.cam_op_cycle_bore"),
             ];
-            tip(ui, tr!("ui.cam_op_tip_cycle"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_cycle"), "cam_op_cycle", &mut form.cycle, &cycles));
+            // Chamfer each hole's top edge (George, 2026-12-07): a pointed tool plunged to the
+            // depth that makes the chamfer the size asked; a tap can't, so it is not offered.
+            tip(ui, tr!("ui.cam_op_tip_hole_chamfer"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_hole_chamfer"), &mut form.hole_chamfer));
+            if form.hole_chamfer {
+                let by = [tr!("ui.cam_op_hole_chamfer_by_width"), tr!("ui.cam_op_hole_chamfer_by_diameter")];
+                tip(ui, tr!("ui.cam_op_tip_hole_chamfer_by"), |ui| {
+                    ui_kit::choice_row(ui, tr!("ui.cam_op_hole_chamfer_by"), "cam_op_hole_chamfer_by", &mut form.hole_chamfer_by, &by)
+                });
+                let label = if form.hole_chamfer_by == 1 { tr!("ui.cam_op_hole_chamfer_diameter") } else { tr!("ui.cam_op_hole_chamfer_width") };
+                tip(ui, tr!("ui.cam_op_tip_hole_chamfer_size"), |ui| ui_kit::expr_row_positive(ui, label, &mut form.hole_chamfer_size));
+                if CYCLES.get(form.cycle) == Some(&"tap") {
+                    form.cycle = 0;
+                }
+            }
+            let shown: Vec<usize> = (0..cycles.len()).filter(|i| !(form.hole_chamfer && CYCLES.get(*i) == Some(&"tap"))).collect();
+            let labels: Vec<&str> = shown.iter().filter_map(|i| cycles.get(*i).map(|c| c.as_ref())).collect();
+            let mut at = shown.iter().position(|i| *i == form.cycle).unwrap_or(0);
+            tip(ui, tr!("ui.cam_op_tip_cycle"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_cycle"), "cam_op_cycle", &mut at, &labels));
+            form.cycle = shown.get(at).copied().unwrap_or(0);
             match CYCLES.get(form.cycle).copied() {
                 Some("peck" | "chip_break") => {
                     tip(ui, tr!("ui.cam_op_tip_peck"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck));

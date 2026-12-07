@@ -408,6 +408,66 @@ fn a_new_drilling_picks_every_hole_its_drill_fits() {
     assert_eq!(form.geometry.len(), 1);
 }
 
+/// A drilling can chamfer its holes' top edges (George, 2026-12-07; contract #236): sized by
+/// width or top diameter, a hole's top edge picked by a click, no tap while it chamfers, and a
+/// chamfering tool's size never picks holes. It saves and reads back.
+#[test]
+fn a_drilling_chamfers_its_holes_top_edges() {
+    let (mut app, setup) = job();
+    let mut spot = end_mill();
+    spot["id"] = json!("sp90");
+    spot["number"] = json!(12);
+    spot["kind"] = json!("spot_drill");
+    spot["diameter"] = json!(8.0);
+    spot["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut app, "cam.tools.add", json!({"tools": [spot]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.hole_chamfer = true;
+    form.tool = "sp90".into();
+    holes_for_tool(&mut app, &mut form);
+    assert!(form.geometry.is_empty(), "an 8 mm spot drill picks no 8 mm holes while it chamfers");
+
+    // A click on the hole's top edge picks it, shown as a hole's top edge.
+    let top = |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6;
+    click_edge(&mut app, top);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
+    assert!(form.geometry[0].starts_with("Part::") && form.geometry[0].contains('|'), "an edge name: {}", form.geometry[0]);
+    refresh_shown(&app, &mut form);
+    assert_eq!(form.shown.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec![tr!("ui.cam_op_row_hole_top", n = "1").as_str()]);
+    // Unticked, a click on an edge picks nothing for a drilling.
+    form.hole_chamfer = false;
+    let before = form.geometry.clone();
+    click_edge(&mut app, top);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry, before);
+    form.hole_chamfer = true;
+
+    // No tap while chamfering.
+    form.cycle = 3;
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_hole_chamfer_no_tap"));
+    form.cycle = 0;
+    form.hole_chamfer_size = "0".into();
+    assert!(form.command(&app.session.doc).unwrap_err().starts_with(tr!("ui.cam_op_hole_chamfer_width")));
+    form.hole_chamfer_size = "0.5 mm".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["chamfer"], json!({"by": "width", "width": 0.5}));
+    form.hole_chamfer_by = 1;
+    form.hole_chamfer_size = "9 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["chamfer"], json!({"by": "top_diameter", "diameter": 9.0}));
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p2 = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    assert_eq!((back.hole_chamfer, back.hole_chamfer_by, back.hole_chamfer_size.as_str()), (true, 1, "9 mm"));
+    assert_eq!(back.geometry, form.geometry);
+    // Unticked, a drilling saves no chamfer at all.
+    form.hole_chamfer = false;
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert!(params["kind"].get("chamfer").is_none_or(Value::is_null), "{}", params["kind"]);
+}
+
 #[test]
 fn a_bad_value_is_refused_with_its_field() {
     let (mut app, setup) = job();
