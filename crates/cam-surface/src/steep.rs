@@ -926,9 +926,19 @@ fn shallow_passes(
                 continue;
             }
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).hypot(m[1] - c[1]) > 2.0 * s.stepover) {
-                missed.push(c);
                 let d = search::drop(part, stack, c[0], c[1], s.tolerance, stop)?;
-                out.findings.push(Finding { at: [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))], kind: FindingKind::Unreached });
+                let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
+                // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
+                // passes leave it on purpose: not a gap.
+                let rolls = match roll {
+                    Some(r) if d.z.is_some() => r.rolls(part, stack, tip, stop)?,
+                    _ => false,
+                };
+                if rolls {
+                    continue;
+                }
+                missed.push(c);
+                out.findings.push(Finding { at: tip, kind: FindingKind::Unreached });
             }
         }
     }
@@ -1105,9 +1115,23 @@ fn touching_pieces(
             }
         }
     }
-    // A move is cut unless it is steep or the tool only rolls at both its ends: a move with one
-    // rolling end keeps that point beside the kept stretch, so the edge itself is touched.
-    let keep: Vec<bool> = (0..n.saturating_sub(1)).map(|k| !steep[k] && !(rolling[k] && rolling[k + 1])).collect();
+    // A move is cut unless it is steep or the tool only rolls along it: a move with one rolling
+    // end keeps that point beside the kept stretch, so the edge itself is touched. Both ends
+    // rolling is asked once more at the middle: a long move across a boss's flat top runs rim to
+    // rim, each end on the edge, and cuts the whole top between.
+    let mut keep = Vec::with_capacity(n.saturating_sub(1));
+    for k in 0..n.saturating_sub(1) {
+        let mut cut = !steep[k];
+        if cut && rolling[k] && rolling[k + 1] {
+            let (a, b) = (pts[k], pts[k + 1]);
+            let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+            cut = match roll {
+                Some(r) => !r.rolls(part, stack, mid, stop)?,
+                None => false,
+            };
+        }
+        keep.push(cut);
+    }
     let mut out = Vec::new();
     let mut run: Vec<[f64; 3]> = Vec::new();
     let mut first = true;

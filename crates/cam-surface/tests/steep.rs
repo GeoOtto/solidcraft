@@ -473,7 +473,8 @@ fn band_pictures() {
             let plan = steep_shallow(&part, &ball(10.0), &region, &set, Stop::NEVER).unwrap();
             let moves: Vec<serde_json::Value> = plan.moves.iter().map(|m| serde_json::json!({"kind": format!("{:?}", m.kind), "to": m.to})).collect();
             let gaps = plan.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
-            let out = serde_json::json!({"part": name, "share": share, "moves": moves, "unreached": gaps});
+            let spots: Vec<[f64; 3]> = plan.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).map(|f| f.at).collect();
+            let out = serde_json::json!({"part": name, "share": share, "moves": moves, "unreached": gaps, "spots": spots});
             std::fs::write(format!("{dir}/{name}-{}.json", (share * 100.0) as u32), out.to_string()).unwrap();
         }
     }
