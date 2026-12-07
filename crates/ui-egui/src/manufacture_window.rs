@@ -496,7 +496,14 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
-    in_shop_unit(app, |app| form_content_in_unit(app, ui))
+    side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
+}
+
+/// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
+/// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
+fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let side = solidcraft_theme::Tokens::get().space_8 as i8;
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
 }
 
 fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -546,7 +553,7 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
-    in_shop_unit(app, |app| panel_content_in_unit(app, ui))
+    side_room(ui, |ui| in_shop_unit(app, |app| panel_content_in_unit(app, ui)));
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {

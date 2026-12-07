@@ -518,10 +518,62 @@ fn program_of(program: &Value) -> Manufacture {
 /// A feed (mm/min) as the number typed in its box: per minute in the design's unit, which the
 /// row's label names, so the box holds no unit of its own (a length unit there read as a length).
 /// A unit typed into the box still counts (`15 in` is 381 mm/min).
+/// Shown to one decimal the way the shop reads a feed (George, 2026-12-07: "the rpms and
+/// feedrates can be rounded"); a box left as shown still saves the exact value (see [`exact`]).
 fn mm_per_min(doc: &Document, v: f64) -> String {
-    let shown = length_input::shown(doc, v);
     let unit = length_input::unit(doc);
-    shown.strip_suffix(unit).map(str::trim_end).unwrap_or(&shown).to_string()
+    let scale = if unit == "in" { 25.4 } else { 1.0 };
+    let text = trim_number((v / scale * 10.0).round() / 10.0);
+    remember(unit, &text, v)
+}
+
+/// A spindle speed shown whole, the way the shop reads it; saved exact when left as shown.
+fn shown_rpm(v: f64) -> String {
+    remember("rpm", &trim_number(v.round()), v)
+}
+
+/// Exact values behind rounded speeds and feeds: (what, shown text, exact value). A box whose
+/// text is still what was shown saves the exact value, so rounding is display only; a text shown
+/// for two different values is dropped, and the box then saves what it says.
+type ExactValues = Vec<(String, String, Option<f64>)>;
+thread_local! {
+    static EXACT: std::cell::RefCell<ExactValues> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// How many rounded values [`EXACT`] keeps.
+const EXACT_KEPT: usize = 256;
+
+fn remember(what: &str, text: &str, exact: f64) -> String {
+    EXACT.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.iter_mut().find(|(w, t, _)| w == what && t == text) {
+            Some((_, _, e)) => {
+                if e.is_some_and(|e| (e - exact).abs() > 1e-9 * exact.abs().max(1.0)) {
+                    *e = None;
+                }
+            }
+            None => {
+                if m.len() >= EXACT_KEPT {
+                    m.remove(0);
+                }
+                m.push((what.to_string(), text.to_string(), Some(exact)));
+            }
+        }
+    });
+    text.to_string()
+}
+
+/// The exact value behind `text` when it is still a rounded value as shown.
+fn exact(what: &str, text: &str) -> Option<f64> {
+    let text = text.trim();
+    EXACT.with(|m| m.borrow().iter().find(|(w, t, _)| w == what && t == text).and_then(|(_, _, e)| *e))
+}
+
+/// A feed box read back: the exact feed when it still shows the rounded one, else as typed.
+fn eval_feed(doc: &Document, text: &str) -> solidcraft_engine::doc::Result<f64> {
+    match exact(length_input::unit(doc), text) {
+        Some(v) => Ok(v),
+        None => length_input::eval(doc, text, ValueKind::Length),
+    }
 }
 
 impl OperationForm {
@@ -673,7 +725,7 @@ impl OperationForm {
         form.filled = Filled::default();
         form.name = o.name.clone();
         form.tool = o.tool.clone();
-        form.spindle_rpm = trim_number(o.spindle_rpm);
+        form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
         form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
@@ -924,7 +976,7 @@ impl OperationForm {
         self.tool = tool.id.clone();
         let preset = tool.presets.first();
         if let Some(p) = preset {
-            self.spindle_rpm = trim_number(p.spindle_rpm);
+            self.spindle_rpm = shown_rpm(p.spindle_rpm);
             self.cutting_feed = mm_per_min(doc, p.cutting_feed);
             self.plunge_feed = mm_per_min(doc, p.plunge_feed);
         }
@@ -1256,7 +1308,8 @@ impl OperationForm {
             probe: PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ),
             target: if self.from_stock { Vec::new() } else { target },
             overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
-            feed: len(&self.probe_feed, tr!("ui.cam_op_probe_feed"))?,
+            feed: eval_feed(doc, &self.probe_feed)
+                .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
             from_stock: self.from_stock,
         })
@@ -1453,11 +1506,10 @@ impl OperationForm {
         {
             return Err(warning);
         }
-        let rpm = length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless)
+        let rpm = exact("rpm", &self.spindle_rpm)
+            .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
             .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
-        let feed = |text: &str, label: String| {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
-        };
+        let feed = |text: &str, label: String| eval_feed(doc, text).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()));
         let mut cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
         let mut plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
         let mut coolant = COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off);
@@ -1729,16 +1781,30 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
     }
 }
 
-/// A length as a tool code writes it: the design's unit left off, and no leading zero in inches
-/// (`.5`, `.375`; `12` in millimetres).
-fn code_length(doc: &Document, mm: f64) -> String {
-    let shown = length_input::shown(doc, mm);
-    let unit = length_input::unit(doc);
-    let bare = shown.strip_suffix(unit).map(str::trim_end).unwrap_or(&shown);
-    match bare.strip_prefix("0.") {
-        Some(rest) if unit == "in" => format!(".{rest}"),
-        _ => bare.to_string(),
+/// A tool size as a tool code writes it, in the tool's own wording (George, 2026-12-07): a
+/// metric tool in an inch design is `16mm` (radius `R1.5`), an inch size to four places with no
+/// leading zero (`.5`, `.6299`); in millimetres, to three places (`12`, `12.7`).
+fn code_length(doc: &Document, mm: f64, metric_tool: bool) -> String {
+    let trim = |v: f64, places: usize| {
+        let text = format!("{v:.places$}");
+        let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+        if text == "-0" || text.is_empty() { "0".to_string() } else { text }
+    };
+    if length_input::unit(doc) != "in" || metric_tool {
+        return trim(mm, 3);
     }
+    let text = trim(mm / 25.4, 4);
+    match text.strip_prefix("0.") {
+        Some(rest) => format!(".{rest}"),
+        None => text,
+    }
+}
+
+/// Whether a diameter is a metric size: a whole tenth of a millimetre that is not also a whole
+/// thousandth of an inch (12.7 is .500, so inch).
+fn metric_size(mm: f64) -> bool {
+    let whole = |v: f64| (v - v.round()).abs() < 1e-6;
+    mm > 0.0 && whole(mm * 10.0) && !whole(mm / 25.4 * 1000.0)
 }
 
 /// The shop's short code for `tool`: what its description holds before a `(`
@@ -1772,10 +1838,12 @@ fn tool_code(doc: &Document, tool: &Tool) -> String {
         ToolKind::Probe => "PR",
         ToolKind::Other => "T",
     };
-    let mut code = format!("{letters} {}", code_length(doc, tool.diameter));
+    let metric = length_input::unit(doc) == "in" && metric_size(tool.diameter);
+    let mm = if metric { "mm" } else { "" };
+    let mut code = format!("{letters} {}{mm}", code_length(doc, tool.diameter, metric));
     let radius = tool.corner_radius;
     if radius > 0.0 && !matches!(tool.kind, ToolKind::BallEndMill) && radius < tool.diameter / 2.0 {
-        code.push_str(&format!(" R{}", code_length(doc, radius)));
+        code.push_str(&format!(" R{}", code_length(doc, radius, metric)));
     }
     code
 }

@@ -188,7 +188,7 @@ fn feeds_and_lengths_are_typed_in_the_design_unit() {
     run(&mut app, "document.units", json!({"units": "in"}));
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
-    assert_eq!(form.cutting_feed, "78.740157", "2000 mm/min in in/min");
+    assert_eq!(form.cutting_feed, "78.7", "2000 mm/min in in/min, to one place");
     form.cutting_feed = "20".into();
     form.plunge_feed = "5".into();
     form.top = "0.8".into();
@@ -1134,6 +1134,8 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
             tool("bull", "bull_nose_end_mill", "1/2 bull nose", 12.7, 0.762),
             tool("ball", "ball_end_mill", "", 6.35, 3.175),
             tool("spot", "spot_drill", "SP .5 (90 deg carbide)", 12.7, 0.0),
+            tool("m16", "bull_nose_end_mill", "", 16.0, 1.5),
+            tool("odd", "flat_end_mill", "", 16.0001, 0.0),
         ]}),
     );
     let mut p = program(&mut app);
@@ -1160,6 +1162,13 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Drill);
     form.name_by_default(&app.session.doc, &p);
     assert_eq!(form.name, "SP .5 Drill", "the description's code before the bracket");
+    form.tool = "m16".into();
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM 16mm R1.5 Pocket", "a metric tool in its own wording");
+    form.tool = "odd".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Pocket", "an odd size to four places in inches");
 
     // A typed name is the person's: a new tool leaves it.
     form.name = "SPOT ALL HOLES".into();
@@ -1456,4 +1465,34 @@ fn holes_of_the_same_diameter_or_in_a_range_come_in_one_press() {
     assert_eq!(form.geometry.len(), 3);
     refresh_shown(&app, &mut form);
     assert!(form.shown.rows.iter().any(|r| r.label.contains('5')), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
+}
+
+#[test]
+fn speeds_and_feeds_show_rounded_and_save_exact() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let mut t = end_mill();
+    t["id"] = json!("odd");
+    t["number"] = json!(4);
+    t["presets"][0]["spindle_rpm"] = json!(3819.718634);
+    t["presets"][0]["cutting_feed"] = json!(45.836624 * 25.4);
+    t["presets"][0]["plunge_feed"] = json!(13.333333 * 25.4);
+    run(&mut app, "cam.tools.add", json!({"tools": [t.clone()]}));
+    let p = program(&mut app);
+    let tool: Tool = serde_json::from_value(t).unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.take_tool(&app.session.doc, &tool);
+    assert_eq!((form.spindle_rpm.as_str(), form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("3820", "45.8", "13.3"));
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let got = |k: &str| params[k].as_f64().unwrap();
+    assert_eq!(
+        (got("spindle_rpm"), got("cutting_feed"), got("plunge_feed")),
+        (3819.718634, 45.836624 * 25.4, 13.333333 * 25.4),
+        "left as shown: saved exact"
+    );
+
+    form.cutting_feed = "40".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert!((params["cutting_feed"].as_f64().unwrap() - 1016.0).abs() < 1e-9, "a typed feed is what was typed");
+    assert_eq!(params["spindle_rpm"].as_f64(), Some(3819.718634));
 }
