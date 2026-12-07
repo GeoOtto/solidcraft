@@ -93,7 +93,18 @@ impl Placement {
         let part: Vec<String> = setup["part_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
         let z = direction(&setup["wcs"]["z_axis"]);
         let x = direction(&setup["wcs"]["x_axis"]);
-        Self { bodies, part: part.clone(), part_was: Some(part), z, x, axes_were: Some((z, x)), z_free: None, x_free: None, origin: Origin::AsSet, pick: None }
+        Self {
+            bodies,
+            part: part.clone(),
+            part_was: Some(part),
+            z,
+            x,
+            axes_were: Some((z, x)),
+            z_free: None,
+            x_free: None,
+            origin: Origin::AsSet,
+            pick: None,
+        }
     }
 
     /// The command fields these choices set: `part_bodies`, and `wcs`'s axes and `origin_at`.
@@ -212,8 +223,12 @@ impl Placement {
             PickFor::Part => {}
             PickFor::Origin => {
                 let (body, name) = match item {
-                    Sel::Face { body, index, .. } => (body, solidcraft_engine::doc::naming::face_names(st.body(body).ok_or("no body")?).get(*index).cloned()),
-                    Sel::Edge { body, index, .. } => (body, solidcraft_engine::doc::naming::edge_names(st.body(body).ok_or("no body")?).get(*index).cloned()),
+                    Sel::Face { body, index, .. } => {
+                        (body, solidcraft_engine::doc::naming::face_names(st.body(body).ok_or("no body")?).get(*index).cloned())
+                    }
+                    Sel::Edge { body, index, .. } => {
+                        (body, solidcraft_engine::doc::naming::edge_names(st.body(body).ok_or("no body")?).get(*index).cloned())
+                    }
                     _ => return Ok(()),
                 };
                 let name = name.ok_or_else(|| tr!("ui.cam.pick_face_or_edge").to_string())?;
@@ -589,5 +604,4 @@ mod tests {
         assert_eq!((f.x, f.pick), (Some(2), Some(PickFor::X)));
         assert!(f.take_click(&st, &Sel::Body { name: "Part".into() }).is_err());
     }
-
 }

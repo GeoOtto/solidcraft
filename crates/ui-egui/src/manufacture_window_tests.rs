@@ -124,7 +124,10 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     // A setup's menu edits it, starts an operation in it, saves it as a template, or deletes it.
     let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let menu = setup_menu(&s);
-    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]);
+    assert_eq!(
+        menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(),
+        ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]
+    );
     assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
     assert_eq!(menu[3].1, RowAction::SaveTemplate(s.clone()));
     assert_eq!(menu[4].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
