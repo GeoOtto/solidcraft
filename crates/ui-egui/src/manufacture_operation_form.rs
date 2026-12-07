@@ -381,6 +381,9 @@ pub struct OperationForm {
     pub rough_passes: String,
     pub finish_passes: String,
     pub finish_stepover: String,
+    /// A drill op's hole chamfer, kept as it was saved until the form shows it (the forms thread
+    /// adds its fields), so an edit never drops it.
+    pub drill_chamfer: Option<solidcraft_engine::doc::manufacture::model::HoleChamfer>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
@@ -581,6 +584,7 @@ impl OperationForm {
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
+            drill_chamfer: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -778,8 +782,9 @@ impl OperationForm {
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle } => {
+            Strategy::Drill { holes, cycle, chamfer } => {
                 self.geometry = holes.clone();
+                self.drill_chamfer = *chamfer;
                 let (index, peck, dwell, rigid) = match *cycle {
                     DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
                     DrillCycle::Peck { peck } => (1, Some(peck), None, None),
@@ -1203,7 +1208,7 @@ impl OperationForm {
                     "bore" => DrillCycle::Bore { dwell_s: dwell()? },
                     _ => DrillCycle::Drill { dwell_s: dwell()? },
                 };
-                Strategy::Drill { holes: geometry, cycle }
+                Strategy::Drill { holes: geometry, cycle, chamfer: self.drill_chamfer }
             }
         };
         let kind = match (self.orientation, self.work_plane) {

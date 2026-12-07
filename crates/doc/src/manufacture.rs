@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy,
+    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy,
     SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
@@ -87,6 +87,11 @@ fn length(name: &str, v: f64) -> Result<(), Refusal> {
 fn non_negative_length(name: &str, v: f64) -> Result<(), Refusal> {
     length(name, v)?;
     if v < 0.0 { Err(format!("`{name}` must not be negative")) } else { Ok(()) }
+}
+
+fn positive_length(name: &str, v: f64) -> Result<(), Refusal> {
+    length(name, v)?;
+    if v > 0.0 { Ok(()) } else { Err(format!("`{name}` must be above 0")) }
 }
 
 fn rate(name: &str, v: f64) -> Result<(), Refusal> {
@@ -480,8 +485,13 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("width", *width)?;
             non_negative_length("tip_offset", *tip_offset)
         }
-        Strategy::Drill { holes, cycle } => {
+        Strategy::Drill { holes, cycle, chamfer } => {
             refs("holes", holes)?;
+            match chamfer {
+                Some(HoleChamfer::Width { width }) => positive_length("chamfer width", *width)?,
+                Some(HoleChamfer::TopDiameter { diameter }) => positive_length("chamfer top diameter", *diameter)?,
+                None => {}
+            }
             check_cycle(cycle)
         }
         Strategy::ThreadMill { holes, pitch, thread, starts, major_diameter, thread_depth, top, bottom, teeth_per_step, radial_passes, .. } => {
