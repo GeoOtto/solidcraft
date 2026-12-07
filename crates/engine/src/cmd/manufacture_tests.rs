@@ -159,7 +159,7 @@ fn an_operation_moves_to_another_setup() {
     assert!(ids(&mut s, 1).is_empty());
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(ids(&mut s, 0), ops);
-    assert_eq!(ids(&mut s, 1), [op.clone()]);
+    assert_eq!(ids(&mut s, 1), std::slice::from_ref(&op));
     for (params, says) in [
         (json!({"operation": ops[0], "also": [ops[1]], "before": ops[1]}), "before itself"),
         (json!({"operation": ops[0], "also": ["nope"]}), "nope"),
