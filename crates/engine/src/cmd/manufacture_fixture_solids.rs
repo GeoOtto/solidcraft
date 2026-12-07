@@ -256,60 +256,64 @@ fn solids_of(
     Ok(out)
 }
 
-/// The most points [`shown_fixtures`] gives, so a detailed vise model can't stall a frame.
-pub const MAX_SHOWN_POINTS: usize = 200_000;
+/// The most triangles [`shown_fixtures`] gives, so a detailed vise model can't stall the view.
+pub const MAX_SHOWN_TRIANGLES: usize = 1_500_000;
 
-/// A setup's workholding to draw: each fixture's edges and its parallels' box edges as polylines
-/// in design coordinates, with the fixture's id. Display only: nothing decides geometry from it.
+/// A setup's workholding to draw, in design coordinates, each piece with its fixture's id: the
+/// fixtures' bodies as display meshes (their triangles shaded, their own edges drawn) and the
+/// parallels as boxes. Display only: nothing decides geometry from it.
 #[derive(Clone, Debug, Default)]
 pub struct ShownFixtures {
-    pub lines: Vec<(String, Vec<[f64; 3]>)>,
+    pub meshes: Vec<(String, solidcraft_geom::Mesh)>,
+    /// The parallels' boxes in the WCS, by their low and high corners: placed with `to_design`.
+    pub boxes: Vec<(String, [f64; 3], [f64; 3])>,
+    /// The WCS-to-design matrix (by columns) the boxes are placed with.
+    pub to_design: [[f64; 4]; 4],
     /// Fixtures with nothing to draw (no library folder, a missing or changed model), and why.
     pub unchecked: Vec<Unchecked>,
-    /// Only part of the workholding is in `lines`: the models had more than [`MAX_SHOWN_POINTS`]
-    /// points, or the work was cancelled. The view says so, so a part drawing never reads as all.
+    /// Only part of the workholding is in `meshes`: the models had more than
+    /// [`MAX_SHOWN_TRIANGLES`] triangles, a body would not mesh, or the work was cancelled. The
+    /// view says so, so a part drawing never reads as all.
     pub cut_short: bool,
 }
 
-/// The setup's workholding placed and read as in [`fixture_solids`], its edges taken back from the
-/// WCS into design coordinates for drawing over the model. Slow the first time a model is read
+/// The matrix (by columns) taking WCS coordinates back into the design's.
+pub fn wcs_to_design(w: &Wcs) -> [[f64; 4]; 4] {
+    let (x, z) = (w.x_axis, w.z_axis);
+    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    [[x[0], x[1], x[2], 0.0], [y[0], y[1], y[2], 0.0], [z[0], z[1], z[2], 0.0], [w.origin[0], w.origin[1], w.origin[2], 1.0]]
+}
+
+/// The setup's workholding placed and read as in [`fixture_solids`], meshed for display and taken
+/// back from the WCS into design coordinates. Slow the first time a model is read
 /// (a STEP import): call it off the window thread.
 ///
 /// # Errors
 /// The placement's refusal, in words.
 pub fn shown_fixtures(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, cancel: &dyn Fn() -> bool) -> Result<ShownFixtures, String> {
     let solids = solids_of(setup, folder, stock_box, cancel, true)?;
-    let w = &setup.wcs;
-    let (x, z) = (w.x_axis, w.z_axis);
-    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
-    let back = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| w.origin[k] + x[k] * p[0] + y[k] * p[1] + z[k] * p[2]) };
-    let mut out = ShownFixtures { lines: Vec::new(), unchecked: solids.unchecked.clone(), cut_short: false };
-    let mut points = 0;
-    'bodies: for s in &solids.solids {
-        for face in 0..s.solid.face_count() {
-            if cancel() {
-                out.cut_short = true;
-                break 'bodies;
-            }
-            for line in s.solid.face_edge_polylines(face) {
-                points += line.len();
-                if points > MAX_SHOWN_POINTS {
-                    out.cut_short = true;
-                    break 'bodies;
-                }
-                out.lines.push((s.fixture.clone(), line.iter().map(|p| back([p.x, p.y, p.z])).collect()));
-            }
+    let to_design = wcs_to_design(&setup.wcs);
+    let mut out = ShownFixtures { meshes: Vec::new(), boxes: Vec::new(), to_design, unchecked: solids.unchecked.clone(), cut_short: false };
+    let mut triangles = 0;
+    for s in &solids.solids {
+        if cancel() {
+            out.cut_short = true;
+            break;
         }
-    }
-    for p in &solids.parallels {
-        let (lo, hi) = (p.min, p.max);
-        let c = |i: usize| -> [f64; 3] {
-            [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]
+        // Fine enough to read as the vise, coarse enough for a big casting: a thousandth of it.
+        let chord = (s.solid.size() * 1e-3).max(0.05);
+        let Some(mesh) = s.solid.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).ok().and_then(|m| solidcraft_kernel::body::placed_mesh(&m, &to_design)) else {
+            out.cut_short = true;
+            continue;
         };
-        for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
-            out.lines.push((p.fixture.clone(), vec![back(c(a)), back(c(b))]));
+        triangles += mesh.triangles.len();
+        if triangles > MAX_SHOWN_TRIANGLES {
+            out.cut_short = true;
+            break;
         }
+        out.meshes.push((s.fixture.clone(), mesh));
     }
+    out.boxes = solids.parallels.iter().map(|p| (p.fixture.clone(), p.min, p.max)).collect();
     Ok(out)
 }
 

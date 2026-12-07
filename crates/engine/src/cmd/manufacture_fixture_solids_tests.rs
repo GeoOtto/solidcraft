@@ -285,7 +285,7 @@ fn kept_models_are_capped_by_count_and_by_size() {
 }
 
 #[test]
-fn shown_fixtures_are_the_placed_edges_back_in_design_coordinates() {
+fn shown_fixtures_are_the_placed_meshes_back_in_design_coordinates() {
     let dir = folder();
     let hash = write_vise(dir.path());
     let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
@@ -294,8 +294,14 @@ fn shown_fixtures_are_the_placed_edges_back_in_design_coordinates() {
     let shown = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
     assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
     assert!(!shown.cut_short, "the whole vise is drawn");
-    assert!(!shown.lines.is_empty() && shown.lines.iter().all(|(id, l)| id == "vise" && l.len() > 1));
-    // Cancelled at the last face: some edges, and it says it is a part drawing.
+    assert!(!shown.meshes.is_empty() && shown.meshes.iter().all(|(id, m)| id == "vise" && !m.triangles.is_empty() && !m.edges.is_empty()));
+    let (lo, hi) = shown.meshes.iter().flat_map(|(_, m)| m.positions.iter()).fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
+        ([lo[0].min(p.x), lo[1].min(p.y), lo[2].min(p.z)], [hi[0].max(p.x), hi[1].max(p.y), hi[2].max(p.z)])
+    });
+    assert!(near(Vec3::new(lo[0], lo[1], lo[2]), [-30.0, -40.0, -60.0]), "{lo:?}");
+    assert!(near(Vec3::new(hi[0], hi[1], hi[2]), [90.0, 90.0, 30.0]), "{hi:?}");
+    assert!(shown.boxes.is_empty(), "no parallels");
+    // Cancelled before the last body: some meshes, and it says it is a part drawing.
     let calls = std::cell::Cell::new(0_usize);
     let _ = shown_fixtures(&st, Some(dir.path()), None, &|| {
         calls.set(calls.get() + 1);
@@ -308,27 +314,20 @@ fn shown_fixtures_are_the_placed_edges_back_in_design_coordinates() {
         calls.get() >= all
     })
     .unwrap();
-    assert!(part.cut_short && part.lines.len() < shown.lines.len(), "{} of {}", part.lines.len(), shown.lines.len());
-    let (lo, hi) = shown
-        .lines
-        .iter()
-        .flat_map(|(_, l)| l.iter())
-        .fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))));
-    assert!(near(Vec3::new(lo[0], lo[1], lo[2]), [-30.0, -40.0, -60.0]), "{lo:?}");
-    assert!(near(Vec3::new(hi[0], hi[1], hi[2]), [90.0, 90.0, 30.0]), "{hi:?}");
-    // Parallels come as their box's 12 edges.
+    assert!(part.cut_short && part.meshes.len() < shown.meshes.len(), "{} of {}", part.meshes.len(), shown.meshes.len());
+    // Parallels come as their boxes.
     let mut c = plain();
     c.parallels = Some(Parallels { height: 20.0, fixed_thickness: 5.0, moving_thickness: 5.0, length: None });
     let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), c);
     let with = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
-    assert_eq!(with.lines.iter().filter(|(_, l)| l.len() == 2).count() - shown.lines.iter().filter(|(_, l)| l.len() == 2).count(), 24);
+    assert_eq!(with.boxes.len(), 2);
     // No folder: nothing drawn, the vise named as unchecked.
     let none = shown_fixtures(&st, None, None, &|| false).unwrap();
-    assert!(none.lines.iter().all(|(_, l)| l.len() == 2), "only the parallels' boxes");
+    assert!(none.meshes.is_empty() && none.boxes.len() == 2, "only the parallels");
     assert_eq!(none.unchecked.len(), 1);
     // Drawn again with the file unchanged, the kept model is used; once the file changes (its
     // size and time), it is read again and found changed, never drawn from the old copy.
-    assert!(!shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap().lines.is_empty());
+    assert!(!shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap().meshes.is_empty());
     let file = dir.path().join("vise.step");
     let mut text = std::fs::read(&file).unwrap();
     text.extend_from_slice(b"\n");

@@ -73,7 +73,18 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     let shown = got.expect("the thread answers");
     let shown = shown.as_ref().as_ref().unwrap();
     assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
-    assert!(!shown.lines.is_empty());
+    assert!(!shown.meshes.is_empty());
+    // The model scene takes the vise as shaded triangles once it is in, and none while hidden.
+    let mut sc = GpuScene::default();
+    add_to_scene(&h.app, &mut sc);
+    assert!(!sc.tris.is_empty(), "the vise is shaded in the scene");
+    let shown_key = scene_key(&h.app);
+    HIDDEN.store(true, Ordering::Release);
+    let mut hidden = GpuScene::default();
+    add_to_scene(&h.app, &mut hidden);
+    assert!(hidden.tris.is_empty(), "the eye hides it");
+    assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
+    HIDDEN.store(false, Ordering::Release);
     // Asked again for the same setup, the kept answer comes straight back.
     assert!(answer(&ctx, setup, library_folder(&h.app, false)).is_some());
     let _ = std::fs::remove_dir_all(&root);
@@ -84,9 +95,9 @@ fn what_is_not_drawn_is_said_in_words() {
     use solidcraft_engine::cmd::manufacture_fixture_solids::Unchecked;
     assert!(notes(&ShownFixtures::default()).is_empty(), "all drawn: nothing to say");
     let shown = ShownFixtures {
-        lines: Vec::new(),
         unchecked: vec![Unchecked { fixture: "kurt-dx6".into(), reason: "its model is missing".into() }],
         cut_short: true,
+        ..ShownFixtures::default()
     };
     let said = notes(&shown);
     assert_eq!(said.len(), 2, "{said:?}");

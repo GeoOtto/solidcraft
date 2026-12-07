@@ -1,7 +1,9 @@
-//! A setup's workholding drawn over the model, in the viewport's overlay pass: the vises, risers,
-//! plates and parallels of the setup being edited (with the fixtures as picked in its form), else
-//! of the setup or operation picked in the Manufacture tree. The engine places them and gives their
-//! edges in design coordinates (`shown_fixtures`); nothing here measures or decides geometry.
+//! A setup's workholding drawn with the model: the vises, risers, plates and parallels of the
+//! setup being edited (with the fixtures as picked in its form), else of the setup or operation
+//! picked in the Manufacture tree, shaded in a muted grey and depth-tested, so the part reads in
+//! front (George, 2026-12-07: see-through edges were disorienting). An eye in the view's corner
+//! hides them. The engine places and meshes them in design coordinates (`shown_fixtures`);
+//! nothing here measures or decides geometry.
 //!
 //! Reading a fixture's model is slow the first time (a STEP import), so it runs on a thread of its
 //! own and the view draws once it is in; the last setup's answer is kept until something about it
@@ -14,14 +16,13 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use egui::{Pos2, Stroke};
 use solidcraft_engine::cmd::manufacture_fixture_solids::{ShownFixtures, shown_fixtures};
 use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
+use crate::gpu::GpuScene;
 use crate::manufacture_window::{Form, Pick};
-use crate::viewport::Proj;
 
 /// The shop's fixture library when Preferences names none: the shop's own build only
 /// (`shop-build`; George's shop keeps it there, 2026-12-07), used only when the folder is there.
@@ -171,34 +172,120 @@ fn answer(ctx: &egui::Context, setup: Setup, folder: String) -> Option<Arc<Resul
     }
 }
 
-/// Draw the shown setup's workholding, and say in words what is not drawn: a fixture whose model
-/// couldn't be read, a part drawing, or a placement that failed. An empty drawing never reads as
+/// Whether the fixtures are drawn: the eye in the view's corner. On at the start.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// The answer drawn now, without starting any work: for the shown setup when it is in, else the
+/// last one while that is worked out; `None` with no setup or no workholding shown.
+fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
+    let setup = shown_setup(app).filter(|s| !s.workholding.is_empty())?;
+    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &library_folder(app, false))).ok()?;
+    if let Some((k, Answer::Done(r))) = LAST.lock().ok()?.as_ref()
+        && *k == key
+    {
+        return Some(r.clone());
+    }
+    SHOWN.lock().ok().and_then(|s| s.clone())
+}
+
+/// What the model scene's fixtures depend on, for its cache key.
+pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize) {
+    let hidden = HIDDEN.load(Ordering::Acquire);
+    (hidden, if hidden { 0 } else { current(app).map_or(0, |a| Arc::as_ptr(&a) as usize) })
+}
+
+/// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their
+/// own edges, and the parallels as boxes; all depth-tested, so the part hides what is behind it.
+pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
+    if HIDDEN.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(answer) = current(app) else { return };
+    let Ok(shown) = answer.as_ref() else { return };
+    let tk = Tokens::get();
+    // The body colour darkened: a muted grey of the model's own hue that reads behind the part.
+    let dim = |c: u8| (f32::from(c) * 0.55) as u8;
+    let fill = sc.color([dim(tk.body.r()), dim(tk.body.g()), dim(tk.body.b()), 255]);
+    let edge = sc.color([tk.body_edge.r(), tk.body_edge.g(), tk.body_edge.b(), 255]);
+    let shaded = app.ui.visual_style != 2;
+    for (_, m) in &shown.meshes {
+        if shaded {
+            for t in &m.triangles {
+                for k in t {
+                    let i = *k as usize;
+                    if let (Some(p), Some(n)) = (m.positions.get(i), m.normals.get(i)) {
+                        sc.tri(p.to_f32(), n.to_f32(), fill);
+                    }
+                }
+            }
+        }
+        for (ei, e) in m.edges.iter().enumerate() {
+            if m.shaded_edge_visible(ei) {
+                for w in e.windows(2) {
+                    sc.line(w[0].to_f32(), w[1].to_f32(), edge, 1.3, false);
+                }
+            }
+        }
+    }
+    let to = &shown.to_design;
+    let place = |p: [f64; 3]| -> [f32; 3] { std::array::from_fn(|r| (to[0][r] * p[0] + to[1][r] * p[1] + to[2][r] * p[2] + to[3][r]) as f32) };
+    let turn = |v: [f64; 3]| -> [f32; 3] { std::array::from_fn(|r| (to[0][r] * v[0] + to[1][r] * v[1] + to[2][r] * v[2]) as f32) };
+    for (_, lo, hi) in &shown.boxes {
+        let corner =
+            |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
+        if shaded {
+            // Each face: its outward normal and its corners, counter-clockwise from outside.
+            for (n, q) in [
+                ([-1.0, 0.0, 0.0], [0, 4, 6, 2]),
+                ([1.0, 0.0, 0.0], [1, 3, 7, 5]),
+                ([0.0, -1.0, 0.0], [0, 1, 5, 4]),
+                ([0.0, 1.0, 0.0], [2, 6, 7, 3]),
+                ([0.0, 0.0, -1.0], [0, 2, 3, 1]),
+                ([0.0, 0.0, 1.0], [4, 5, 7, 6]),
+            ] {
+                let n = turn(n);
+                for k in [q[0], q[1], q[2], q[0], q[2], q[3]] {
+                    sc.tri(place(corner(k)), n, fill);
+                }
+            }
+        }
+        for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            sc.line(place(corner(a)), place(corner(b)), edge, 1.3, false);
+        }
+    }
+}
+
+/// Keep the shown setup's fixtures worked out (on a thread), and draw in the view's corner the eye
+/// that shows or hides them and, in words, what of them is not drawn: a fixture whose model
+/// couldn't be read, a part drawing, or a placement that failed. An empty view never reads as
 /// "no vise".
-pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
+pub(crate) fn show(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
     let Some(setup) = shown_setup(app) else { return };
     if setup.workholding.is_empty() {
         return;
     }
-    let Some(shown) = answer(painter.ctx(), setup, library_folder(app, false)) else { return };
+    let shown = answer(painter.ctx(), setup, library_folder(app, false));
     let tokens = Tokens::get();
-    let notes = match shown.as_ref() {
-        Ok(shown) => {
-            let stroke = Stroke::new(1.25, tokens.text_dim);
-            for (_, line) in &shown.lines {
-                let pts: Vec<Pos2> = line.iter().filter_map(|p| proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2]))).collect();
-                if pts.len() == line.len() && pts.len() > 1 {
-                    painter.add(egui::Shape::line(pts, stroke));
-                }
-            }
-            notes(shown)
-        }
-        Err(e) => vec![format!("{} {e}", tr!("ui.cam.fix_view_failed"))],
+    let area = painter.clip_rect();
+    let hidden = HIDDEN.load(Ordering::Acquire);
+    let eye = egui::Rect::from_min_size(area.left_bottom() + egui::vec2(8.0, -32.0), egui::vec2(24.0, 24.0));
+    let label = if hidden { tr!("ui.cam.fix_view_show") } else { tr!("ui.cam.fix_view_hide") };
+    let ink = hidden.then_some(tokens.text_dim);
+    if crate::ui_kit::icon_button_colored(ui, eye, "eye", label, ink).clicked() {
+        HIDDEN.store(!hidden, Ordering::Release);
+        ui.ctx().request_repaint();
+    }
+    let notes = match shown.as_deref() {
+        _ if hidden => Vec::new(),
+        Some(Ok(shown)) => notes(shown),
+        Some(Err(e)) => vec![format!("{} {e}", tr!("ui.cam.fix_view_failed"))],
+        None => Vec::new(),
     };
     if notes.is_empty() {
         return;
     }
     let font = egui::TextStyle::Small.resolve(&painter.ctx().global_style());
-    painter.text(painter.clip_rect().left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
+    painter.text(eye.right_bottom() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
 }
 
 /// The lines that say what of `shown` is missing from the drawing, in words.
