@@ -118,3 +118,40 @@ fn a_tools_centre_cutting_reads_as_unknown_when_left_out_and_survives_a_round_tr
     let back: solidcraft_cam_model::Tool = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
     assert_eq!(back.centre_cutting, Some(false));
 }
+
+#[test]
+fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() {
+    use solidcraft_cam_model::Passes;
+    let json = r#"{"top":0.0,"bottom":-3.0,"stepdown":1.0,"stepover":2.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,
+                   "clearance_height":10.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":0.0}"#;
+    let p: Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.height_refs, None);
+    assert!(!serde_json::to_string(&p).unwrap().contains("height_refs"));
+}
+
+#[test]
+fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
+    use solidcraft_cam_model::{HeightFrom as F, HeightLevels, HeightRef, HeightRefs, ResolvedHeights, UnresolvedHeight};
+    let r = |from: F, offset: f64| HeightRef { from, offset };
+    let refs = HeightRefs {
+        top: r(F::StockTop, -0.5),
+        bottom: r(F::Top, -6.0),
+        clearance: r(F::Absolute, 50.0),
+        retract: r(F::Face { face: "Part::f3".into() }, 2.0),
+    };
+    let json = serde_json::to_value(&refs).unwrap();
+    assert_eq!(json["top"], serde_json::json!({"from": {"kind": "stock_top"}, "offset": -0.5}));
+    assert_eq!(json["retract"]["from"], serde_json::json!({"kind": "face", "face": "Part::f3"}));
+    assert_eq!(serde_json::from_value::<HeightRefs>(json).unwrap(), refs);
+
+    let face = |f: &str| (f == "Part::f3").then_some(12.0);
+    let levels = HeightLevels { model_top: Some(20.0), model_bottom: Some(0.0), stock_top: Some(21.0), stock_bottom: Some(-1.0), face: &face };
+    assert_eq!(refs.resolve(&levels), Ok(ResolvedHeights { top: 20.5, bottom: 14.5, clearance: 50.0, retract: 14.0 }));
+
+    // A face that is gone, or a level that isn't known, names the height it stops.
+    let gone = |_: &str| None;
+    let no_face = HeightLevels { face: &gone, ..levels };
+    assert_eq!(refs.resolve(&no_face), Err(UnresolvedHeight { height: "retract", from: F::Face { face: "Part::f3".into() } }));
+    let no_stock = HeightLevels { stock_top: None, face: &face, ..no_face };
+    assert_eq!(refs.resolve(&no_stock), Err(UnresolvedHeight { height: "top", from: F::StockTop }));
+}
