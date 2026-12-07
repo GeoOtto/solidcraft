@@ -426,6 +426,7 @@ fn holes_clear_of<K: Regions, H: Clone>(
     findings: &mut Vec<Finding>,
     stop: Stop,
 ) -> Result<Vec<H>, ToolpathError> {
+    use solidcraft_math::prelude::*;
     let mut kept = Vec::with_capacity(holes.len());
     for h in holes {
         stop.check()?;
