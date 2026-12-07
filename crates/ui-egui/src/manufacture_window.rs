@@ -35,6 +35,9 @@ pub struct SetupForm {
     pub refit: bool,
     /// The work material: picked from the shop's materials file, or typed.
     pub material: crate::manufacture_material::MaterialFields,
+    /// What the view draws for the form now: the parameters it was made from, and the setup they
+    /// make (`None` when the engine refuses them).
+    pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -671,6 +674,63 @@ fn program_view(
     });
 }
 
+/// A click in the view while the setup form waits for one (tool axis, X, zero): taken by the
+/// form, and the selection cleared so the click does nothing else.
+fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<String>) {
+    // Only a face or an edge is taken: a body picked in the browser stays selected.
+    let model = |item: &solidcraft_engine::Sel| matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. });
+    if f.place.pick.is_none() || !app.session.selection.first().is_some_and(model) {
+        return;
+    }
+    // A selected edge records its middle; the pointer still on it says where it was clicked,
+    // which picks the corner and which way X runs.
+    let item = app.session.selection.first().cloned().map(|item| match (&item, app.viewport.hover.as_ref()) {
+        (solidcraft_engine::Sel::Edge { body, index, .. }, Some(crate::viewport::Hit::Edge { body: b, index: i, point, .. })) if body == b && index == i => {
+            solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point }
+        }
+        _ => item,
+    });
+    if let (Ok(st), Some(item)) = (app.session.world_state(), item)
+        && let Err(e) = f.place.take_click(&st, &item)
+    {
+        *error = Some(e);
+    }
+    let _ = app.run("select.set", json!({"items": []}));
+}
+
+/// The form's placement as it would be if the face or edge under the pointer were clicked now,
+/// so the view and the words follow the pointer before the click.
+fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture_setup::Placement> {
+    f.place.pick?;
+    let item = match app.viewport.hover.as_ref()? {
+        crate::viewport::Hit::Face { body, index, point, .. } => solidcraft_engine::Sel::Face { body: body.clone(), index: *index, point: *point },
+        crate::viewport::Hit::Edge { body, index, point, .. } => solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point },
+        _ => return None,
+    };
+    let st = app.session.world_state().ok()?;
+    let mut place = f.place.clone();
+    place.take_click(&st, &item).ok()?;
+    Some(place)
+}
+
+/// Works the drawn setup out again when the form's parameters changed.
+fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
+    let mut probe = f.clone();
+    if let Some(place) = shown {
+        probe.place = place;
+    }
+    probe.preview = None;
+    let Ok(params) = setup_params(&app.session.doc, &probe) else {
+        f.preview = None;
+        return;
+    };
+    if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
+        return;
+    }
+    let made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params).ok();
+    f.preview = Some((params, made));
+}
+
 /// The setup form. False when it closes (Cancel, or OK sent its command).
 fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mut Option<(&'static str, Value)>, error: &mut Option<String>) -> bool {
     ui_kit::text(
@@ -686,16 +746,14 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     crate::manufacture_material::show(app, ui, &mut f.material);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
+    take_setup_click(app, f, error);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
-    if crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some())
-        && let Ok(st) = app.session.world_state()
-    {
-        let pick = crate::manufacture_setup::picked_edge(&st, &app.session.selection);
-        if pick.is_none() {
-            *error = Some(tr!("ui.cam.origin_pick_first").to_string());
-        }
-        f.place.origin = crate::manufacture_setup::Origin::Picked(pick);
-    }
+    crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some());
+    let shown = hovered_placement(app, f);
+    let st = app.session.world_state().ok();
+    let words = crate::manufacture_setup::origin_words(shown.as_ref().unwrap_or(&f.place), st.as_deref());
+    crate::manufacture_setup::show_origin_words(ui, words.as_deref());
+    refresh_preview(app, f, shown);
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     if let Some(id) = &f.editing
         && f.refit

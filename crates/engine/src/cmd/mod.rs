@@ -259,6 +259,7 @@ pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
 mod manufacture_materials;
 pub mod manufacture_part_check;
+pub mod manufacture_pick;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
 mod material_properties;

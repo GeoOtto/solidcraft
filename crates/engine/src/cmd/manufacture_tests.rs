@@ -528,8 +528,28 @@ fn a_setup_origin_goes_where_it_is_asked_and_the_stock_stays_put() {
     run(&mut s, "cam.setup.create", json!({"wcs": {"origin_at": {"at": "point", "geometry": geometry}}}));
     assert!(close(origin(&mut s, 4), at), "{:?}", origin(&mut s, 4));
 
-    // Edited back to the design origin.
+    // A picked flat face square to the tool axis puts zero on its height and leaves X and Y; a
+    // side face is refused.
+    let (top, side) = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let normal = |i: usize| match solidcraft_kernel::face_surface(&b.body, i) {
+            Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) => [normal.vec().x, normal.vec().y, normal.vec().z],
+            _ => [0.0; 3],
+        };
+        let top = (0..names.len()).find(|i| close(normal(*i), [0.0, 0.0, 1.0])).unwrap();
+        let side = (0..names.len()).find(|i| close(normal(*i), [1.0, 0.0, 0.0])).unwrap();
+        (format!("Part::{}", names[top]), format!("Part::{}", names[side]))
+    };
     let id = program(&mut s)["setups"][4]["id"].clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "design"}}}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "point", "geometry": top}}}));
+    assert!(close(origin(&mut s, 4), [0.0, 0.0, part_max[2]]), "{:?}", origin(&mut s, 4));
+    let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"origin_at": {"at": "point", "geometry": side}}})).unwrap_err();
+    assert!(e.to_string().contains("square to the tool axis"), "{e}");
+
+    // Edited back to the design origin.
     run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "design"}}}));
     assert!(close(origin(&mut s, 4), [0.0; 3]));
 }
@@ -541,7 +561,7 @@ fn a_setup_origin_that_cannot_be_found_is_refused_with_its_reason() {
         (json!({"origin": [0, 0, 0], "origin_at": {"at": "design"}}), "one of"),
         (json!({"origin_at": {"at": "point", "geometry": "Part"}}), "<body>::"),
         (json!({"origin_at": {"at": "point", "geometry": "Nope::x"}}), "no body"),
-        (json!({"origin_at": {"at": "point", "geometry": "Part::not a name"}}), "no vertex or edge"),
+        (json!({"origin_at": {"at": "point", "geometry": "Part::not a name"}}), "no vertex, edge or face"),
         // Read by the schema: refused, in its words.
         (json!({"origin_at": {"at": "stock", "x": "min"}}), ""),
         (json!({"origin_at": {"at": "stock", "x": "left", "y": "min", "z": "max"}}), ""),
