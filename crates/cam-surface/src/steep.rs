@@ -610,6 +610,24 @@ fn steep_passes(
                 proved.push(cur);
             }
         }
+        // A contact boundary (George, 2026-12-06): a contour's ends where the tool only rolls
+        // over an edge (a sharp top rim) cut nothing; a contour that only rolls is left out.
+        if let Some(r) = Roll::of(stack, s.tolerance) {
+            let trimmed = solidcraft_cam_par::try_map(proved.len(), |i| {
+                let stop = Stop::quiet(flag);
+                let Some(piece) = proved.get(i) else { return Ok(Vec::new()) };
+                let mut piece = piece.clone();
+                let closed = piece.len() > 2 && piece.first() == piece.last();
+                if closed {
+                    // A closed contour keeps its rolls (they link its faces) unless it only rolls.
+                    let all = piece.iter().try_fold(true, |acc, &p| -> Result<bool, SurfaceError> { Ok(acc && r.rolls(part, stack, p, stop)?) })?;
+                    return Ok(if all { Vec::new() } else { piece });
+                }
+                r.without_rolling_ends(part, stack, &mut piece, stop)?;
+                Ok(piece)
+            })?;
+            proved = trimmed.into_iter().filter(|p| p.len() >= 2).collect();
+        }
         // Holder or shank held a piece off the wall: named once per piece (read before the
         // pieces are turned for the cut direction, while the part is on their right).
         let held = solidcraft_cam_par::try_map(proved.len(), |i| match proved.get(i) {
@@ -745,6 +763,16 @@ fn shallow_passes(
         _ => None,
     };
     let along = back([1.0, 0.0]);
+    // A shallow pass that runs onto a wall climbs it: a vertical wall has no width seen from
+    // above, so the overlap into the steep part takes in the whole climb (George's picture,
+    // 2026-12-06: short blue passes hanging on the boss's side, each a staircase of tiny steps).
+    // The steep contours cut walls, so a pass's steep ends are left off.
+    // George (2026-12-06): judge each pass by where the tool touches, like a contact-point
+    // boundary: for a ball the tip path's slope is the slope where it touches, so a pass is left
+    // off where that is past the steep slope by more than the overlap angle.
+    let cut_tan = (s.slope + CONTACT_OVERLAP).min(89f64.to_radians()).tan();
+    let trim_span = (0.25 * s.stepover).min(0.5 * sp.cell).max(s.tolerance);
+    let roll = Roll::of(stack, s.tolerance);
     // The mask is read every quarter cell along a line: its runs end within that of the grown
     // shallow part's edge, well inside the overlap of at least two cells.
     let sample = 0.25 * sp.cell;
@@ -827,14 +855,17 @@ fn shallow_passes(
                     all.held.extend(f.held);
                 }
                 let held = parallel::held(part, &flutes, &all.held, &ps, stop)?;
-                Ok(Some((all, held)))
+                Ok(Some((touching_pieces(part, stack, all, roll, cut_tan, trim_span, stop)?, held)))
             },
             &mut |started| stop.report(0.6 + 0.1 * started as f64 / total),
         )?;
         let from = out.moves.len();
-        for (f, held) in followed.into_iter().flatten() {
-            stop.check()?;
-            cut_followed(part, stack, region, s, link_z, &f, held, out, at, stop)?;
+        for (pieces, held) in followed.into_iter().flatten() {
+            let mut held = held;
+            for f in pieces {
+                stop.check()?;
+                cut_followed(part, stack, region, s, link_z, &f, held.take(), out, at, stop)?;
+            }
         }
         named(out, from, "Blend passes");
     }
@@ -850,14 +881,20 @@ fn shallow_passes(
             let Some(&(a, b)) = lines.get(i) else { return Ok(None) };
             let f = follow(part, stack, a, b, s.floor, s.tolerance, stop)?;
             let held = parallel::held(part, &flutes, &f.held, &ps, stop)?;
-            Ok(Some((f, held)))
+            Ok(Some((touching_pieces(part, stack, f, roll, cut_tan, trim_span, stop)?, held)))
         },
         &mut |started| stop.report(0.7 + 0.2 * started as f64 / total),
     )?;
     let from = out.moves.len();
-    for (f, held) in followed.into_iter().flatten() {
-        stop.check()?;
-        cut_followed(part, stack, region, s, link_z, &f, held, out, at, stop)?;
+    // What the passes cover, seen from above, after their steep ends were left off.
+    let mut kept: Vec<Vec<[f64; 2]>> = Vec::new();
+    for (pieces, held) in followed.into_iter().flatten() {
+        let mut held = held;
+        for f in pieces {
+            stop.check()?;
+            kept.push(f.points.iter().filter(|p| p[2] > s.floor).map(|p| [p[0], p[1]]).collect());
+            cut_followed(part, stack, region, s, link_z, &f, held.take(), out, at, stop)?;
+        }
     }
     named(out, from, "Parallel passes");
     // The safety net: every shallow cell's middle within half a stepover of a pass (a run or a
@@ -867,8 +904,10 @@ fn shallow_passes(
         for run in &b.runs {
             all.add(run, 0);
         }
-        for &(a, b2) in &lines {
-            all.add(&[a, b2], 0);
+        for path in &kept {
+            if path.len() >= 2 {
+                all.add(path, 0);
+            }
         }
         let reach = 0.5 * s.stepover + s.tolerance + 0.25 * sp.cell;
         let mut missed: Vec<[f64; 2]> = Vec::new();
@@ -916,6 +955,185 @@ fn named(out: &mut Planned, from: usize, name: &str) {
 /// A followed pass cut where it touches: the stretches where the tip is above the floor (on the
 /// floor, or with nothing under the tool, it touches nothing), each linked and kept.
 #[allow(clippy::too_many_arguments)]
+/// The tool's end, for telling a touch on a face from a roll over an edge: the flutes' corner
+/// radius and flat (`None` for a flat end, which does not roll).
+#[derive(Clone, Copy)]
+struct Roll {
+    corner: f64,
+    flat: f64,
+    tolerance: f64,
+    touch_tol: f64,
+    cos: f64,
+}
+
+impl Roll {
+    fn of(stack: &Stack, tolerance: f64) -> Option<Roll> {
+        let p = stack.pieces.iter().find(|p| p.part == Part::Flutes)?;
+        if !(p.corner > 0.0 && p.corner.is_finite()) {
+            return None;
+        }
+        // The touch is read with the drop settled to `touch_tol`: within that of the height the
+        // touch may stand up to sqrt(2 corner touch_tol) along a face, which turns the tool's
+        // normal by about sqrt(2 touch_tol / corner). On a face the two normals agree to that;
+        // an edge the tool rolls over turns them apart by up to 90°.
+        let touch_tol = tolerance / 16.0;
+        let angle = ROLL_ANGLE + 2.0 * (2.0 * touch_tol / p.corner).sqrt();
+        Some(Roll { corner: p.corner, flat: p.flat, tolerance, touch_tol, cos: angle.cos() })
+    }
+
+    /// Whether the tool with its tip at `tip` touches the part only on an edge it rolls over: the
+    /// face's normal where it touches is not the tool's own there. Unsure answers say no (the
+    /// point is kept).
+    fn rolls(&self, part: &Part3d, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
+        // The tool lowered at the point: where it comes to rest, and on what. A tip below where
+        // the tool rests touches with the tool's side (a contour on a wall): not a roll.
+        let t = search::drop_touching(part, stack, tip[0], tip[1], self.touch_tol, stop)?;
+        let (Some(z), Some(q), Some(nf)) = (t.drop.z, t.at, t.normal) else { return Ok(false) };
+        // A tip above where the tool comes to rest is a bridge over a stretch `follow` could not
+        // prove: it is judged where the tool would rest.
+        if !t.drop.settled || t.drop.by != Part::Flutes || z - tip[2] > 2.0 * self.tolerance {
+            return Ok(false);
+        }
+        let (dx, dy) = (q[0] - tip[0], q[1] - tip[1]);
+        let h = dx.hypot(dy);
+        let c = if h > self.flat && h > 0.0 { [tip[0] + self.flat * dx / h, tip[1] + self.flat * dy / h] } else { [tip[0], tip[1]] };
+        let v = [q[0] - c[0], q[1] - c[1], q[2] - (z + self.corner)];
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if !(len > 0.0) {
+            return Ok(false);
+        }
+        let dot = (v[0] * nf[0] + v[1] * nf[1] + v[2] * nf[2]).abs() / len;
+        Ok(dot < self.cos)
+    }
+
+    /// `points` without their ends where the tool only rolls over an edge (George, 2026-12-06:
+    /// a contact-point boundary). A roll inside a pass stays: it links the faces either side.
+    /// Empty when every point rolls.
+    fn without_rolling_ends(&self, part: &Part3d, stack: &Stack, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
+        let mut last = points.len();
+        while last > 0 && self.rolls(part, stack, points[last - 1], stop)? {
+            last -= 1;
+        }
+        if last == 0 {
+            points.clear();
+            return Ok(());
+        }
+        let mut first = 0;
+        while first + 1 < last && self.rolls(part, stack, points[first], stop)? {
+            first += 1;
+        }
+        // Keep one rolling point each side: there the tool still touches its own face's edge.
+        let last = (last + 1).min(points.len());
+        let first = first.saturating_sub(1);
+        points.truncate(last);
+        points.drain(..first);
+        Ok(())
+    }
+}
+
+/// How far a face's normal may stand from the tool's own where it touches before the touch is
+/// called a roll over an edge (plus what the touch's reach allows).
+const ROLL_ANGLE: f64 = 3.0 * std::f64::consts::PI / 180.0;
+
+/// How far past the steep slope a shallow pass still cuts (the two meet with this overlap).
+const CONTACT_OVERLAP: f64 = 10.0 * std::f64::consts::PI / 180.0;
+
+/// Which points of a followed path lie on a stretch steeper than `cut_tan`, read over stretches
+/// at least `span` long seen from above (a climb up a wall is a staircase of tiny steps, each flat
+/// or upright, so single moves do not tell).
+fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
+    // One mark per MOVE (points[k] -> points[k + 1]). From each point the window runs as far as
+    // `span` allows (or one move, when that move is longer); a window that rises or falls more
+    // than `cut_tan` marks its moves. Moves, not points: the point at a wall's foot also ends the
+    // flat move after it, which stays (judged by points, one long flat move beside a wall was
+    // lost, and a long move never dilutes the wall).
+    let n = points.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut marks = vec![false; n - 1];
+    let mut along = vec![0.0; n];
+    for k in 1..n {
+        along[k] = along[k - 1] + (points[k][0] - points[k - 1][0]).hypot(points[k][1] - points[k - 1][1]);
+    }
+    let mut j = 0;
+    for i in 0..n {
+        // The longest window from i within `span`, or the one move from i when that is longer:
+        // a long flat move after a wall never dilutes the wall.
+        j = j.max(i + 1).min(n - 1);
+        while j + 1 < n && along[j + 1] - along[i] <= span {
+            j += 1;
+        }
+        if j > i && (points[j][2] - points[i][2]).abs() > cut_tan * (along[j] - along[i]) {
+            for m in marks.iter_mut().take(j).skip(i) {
+                *m = true;
+            }
+        }
+    }
+    marks
+}
+
+/// A followed pass cut where the tool touches its own ground (George, 2026-12-06: a
+/// contact-point boundary). Left out: stretches steeper than `cut_tan` (a climb up a wall; the
+/// steep contours cut walls), and points where the tool only rolls over a sharp edge (it cuts
+/// nothing there), keeping one rolling point beside each kept stretch so the edge itself is
+/// touched. The pieces left keep the followed points as they were, so every move in them stays
+/// proved; they are linked like any two passes.
+#[allow(clippy::too_many_arguments)]
+fn touching_pieces(
+    part: &Part3d,
+    stack: &Stack,
+    f: crate::path::Followed,
+    roll: Option<Roll>,
+    cut_tan: f64,
+    span: f64,
+    stop: Stop,
+) -> Result<Vec<crate::path::Followed>, SurfaceError> {
+    let pts = &f.points;
+    let n = pts.len();
+    let steep = steep_marks(pts, cut_tan, span);
+    let mut rolling = vec![false; n];
+    if let Some(r) = roll {
+        // A roll turns the tool off upright, so the path slopes there: only points ending a move
+        // that slopes more than the roll angle (and is not steep) are asked (a pass running level
+        // along a rim keeps its points; they cut nothing, but nothing is lost).
+        let gentle = steep_marks(pts, (r.cos.acos()).tan(), span);
+        for k in 0..n {
+            let asked = |m: usize| gentle[m] && !steep[m];
+            if (k > 0 && asked(k - 1)) || (k + 1 < n && asked(k)) {
+                rolling[k] = r.rolls(part, stack, pts[k], stop)?;
+            }
+        }
+    }
+    // A move is cut unless it is steep or the tool only rolls at both its ends: a move with one
+    // rolling end keeps that point beside the kept stretch, so the edge itself is touched.
+    let keep: Vec<bool> = (0..n.saturating_sub(1)).map(|k| !steep[k] && !(rolling[k] && rolling[k + 1])).collect();
+    let mut out = Vec::new();
+    let mut run: Vec<[f64; 3]> = Vec::new();
+    let mut first = true;
+    let mut flush = |run: &mut Vec<[f64; 3]>, out: &mut Vec<crate::path::Followed>| {
+        if run.len() >= 2 {
+            let unsettled = if first { f.unsettled.clone() } else { Vec::new() };
+            first = false;
+            out.push(crate::path::Followed { points: std::mem::take(run), unsettled, held: Vec::new() });
+        } else {
+            run.clear();
+        }
+    };
+    for (k, &kept) in keep.iter().enumerate() {
+        if kept {
+            if run.is_empty() {
+                run.push(pts[k]);
+            }
+            run.push(pts[k + 1]);
+        } else {
+            flush(&mut run, &mut out);
+        }
+    }
+    flush(&mut run, &mut out);
+    Ok(out)
+}
+
 fn cut_followed(
     part: &Part3d,
     stack: &Stack,
@@ -1015,4 +1233,39 @@ fn without_micro_moves(
         }
     }
     lines.into_iter().zip(gone).filter(|(_, g)| !g).map(|(l, _)| l).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pass_that_climbs_a_wall_in_tiny_steps_is_marked_steep_on_the_climb_only() {
+        // Flat to x = 5, then up a wall in steps of 0.005 across and 0.06 up (a staircase,
+        // each move flat or upright), to z = 7, then flat again on top.
+        let mut points: Vec<[f64; 3]> = (0..=50).map(|i| [0.1 * i as f64, 0.0, 0.0]).collect();
+        let mut z = 0.0;
+        let mut x = 5.0;
+        while z < 7.0 {
+            z += 0.06;
+            points.push([x, 0.0, z]);
+            x += 0.005;
+            points.push([x, 0.0, z]);
+        }
+        let top = points.len();
+        points.extend((1..=30).map(|i| [x + 0.1 * i as f64, 0.0, z]));
+        let tan = 60f64.to_radians().tan();
+        let marks = steep_marks(&points, tan, 0.1);
+        // The flat start and the flat top stay (but for the span's reach at the wall).
+        assert!(marks[..48].iter().all(|m| !m));
+        assert!(marks[top + 2..].iter().all(|m| !m));
+        // The climb is marked.
+        assert!(marks[60..top - 2].iter().all(|&m| m));
+        // A wall's foot followed by one long flat move: the flat move stays.
+        let foot = vec![[0.0, 0.0, 7.0], [0.005, 0.0, 3.0], [0.01, 0.0, 0.0], [20.0, 0.0, 0.0]];
+        assert_eq!(steep_marks(&foot, tan, 0.1), vec![true, true, false]);
+        // A gentle slope is not.
+        let ramp: Vec<[f64; 3]> = (0..=50).map(|i| [0.1 * i as f64, 0.0, 0.05 * i as f64]).collect();
+        assert!(steep_marks(&ramp, tan, 0.1).iter().all(|m| !m));
+    }
 }

@@ -464,6 +464,10 @@ fn band_pictures() {
         let out = serde_json::json!({"points": pts, "triangles": mesh.triangles});
         std::fs::write(format!("{dir}/{name}-mesh.json"), out.to_string()).unwrap();
         for share in [0.0, 0.15, 0.3, 0.5] {
+            // BAND_ONLY=boss-0 and the like: one picture.
+            if std::env::var("BAND_ONLY").is_ok_and(|o| o != format!("{name}-{}", (share * 100.0) as u32)) {
+                continue;
+            }
             let mut set = band_settings(share);
             set.floor = -30.0;
             let plan = steep_shallow(&part, &ball(10.0), &region, &set, Stop::NEVER).unwrap();
