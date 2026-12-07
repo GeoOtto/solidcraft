@@ -898,6 +898,7 @@ mod tests {
             lead_radius: 0.0,
             helix_diameter: None,
             feed_height: None,
+            height_refs: None,
         };
         assert!(check_passes(&p).is_ok());
         for ok in [0.0, 5.08, 50.0] {
