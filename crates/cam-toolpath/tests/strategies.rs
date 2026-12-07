@@ -1741,6 +1741,49 @@ fn generate_traces_picked_curves() {
 }
 
 #[test]
+fn a_chamfer_picked_at_two_heights_cuts_each_at_its_own() {
+    // George (2026-12-07): a plate's top edge and a hole in it at Z 0, and a boss's top edge at
+    // Z 10, in one 2D chamfer. Each loop is chamfered at its own height, the boss first, and
+    // the move between the levels goes over the boss.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
+    let boss = region(circle(v(0.0, 0.0), 5.0), vec![]);
+    let hole = region(circle(v(12.0, 12.0), 3.0), vec![]);
+    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.5 };
+    let one = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
+    let flat = generate(&K, &setup(), &op(s.clone()), &t, &one).unwrap();
+    let depth =
+        -flat.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!(depth > 0.0 && depth < 2.0, "{depth}");
+    let geo = Geometry {
+        regions: vec![plate, boss],
+        region_tops: vec![0.0, 10.0],
+        openings: vec![hole],
+        opening_tops: vec![0.0],
+        top: Some(0.0),
+        ..Default::default()
+    };
+    let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let at = |z: f64| cuts.iter().filter(|m| (m.to[2] - z).abs() < 1e-9).count();
+    assert!(at(10.0 - depth) > 0, "the boss is chamfered at its own top");
+    assert!(at(-depth) > 0, "the plate and the hole at theirs");
+    // Every cut is at one of the two levels (or going down to one), and the boss comes first.
+    let first = cuts.iter().find(|m| (m.to[2] - (10.0 - depth)).abs() < 1e-9 || (m.to[2] + depth).abs() < 1e-9).unwrap();
+    assert!((first.to[2] - (10.0 - depth)).abs() < 1e-9, "{:?}", first.to);
+    // The plate's loop round the boss: its tool centre stays at the plate's radius, never on the boss.
+    let on_boss_at_plate = cuts.iter().any(|m| (m.to[2] + depth).abs() < 1e-9 && m.to[0].hypot(m.to[1]) < 6.0);
+    assert!(!on_boss_at_plate, "the boss loop cut at the plate's height");
+    // Every rapid above the boss's top.
+    for m in tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)) {
+        assert!(m.to[2] > 10.0, "{:?}", m.to);
+    }
+}
+
+#[test]
 fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     // The Generate thread's plate: a 6 mm hole picked as an opening, chamfered 0.5 wide with a
     // 90° chamfer mill and tip offset 0. The tool centre runs on the rim itself (radius 3), the
