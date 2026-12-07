@@ -265,8 +265,9 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// outline, read from a section of the part at the edge's height, and the height is the chamfer
 /// face's top.
 struct EdgeLoops {
-    /// The loops' regions, each with whether it is a hole's loop (turned round).
-    loops: Vec<(Region2, bool)>,
+    /// The loops' regions, each with whether it is a hole's loop (turned round) and its height
+    /// (the flat face's, or the top of the modelled chamfer the edge is under).
+    loops: Vec<(Region2, bool, f64)>,
     /// The bodies they came from.
     used: Vec<String>,
     /// The height of the first edge, or of the top of the first modelled chamfer.
@@ -329,11 +330,11 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
         // The loops to look in: the flat face's own outline, or for an edge under a modelled
         // chamfer, the part's section at the edge's height (the wall's outline there), then a
         // hair below it should the section through the edge itself not be read.
-        let (face, regions): (Option<usize>, Vec<Region2>) = match level {
+        let (face, regions, loop_top): (Option<usize>, Vec<Region2>, f64) = match level {
             Some(face) => {
                 let plane = frame.plane_at(z)?;
                 let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
-                (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect())
+                (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z)
             }
             None => {
                 let Some((chamfer, angle)) = modelled_chamfer(b, frame, faces) else {
@@ -357,7 +358,7 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
                 found.top.get_or_insert(top);
                 let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
                 found.chamfers.push(([first[0], first[1], top], angle));
-                (None, regions)
+                (None, regions, top)
             }
         };
         found.top.get_or_insert(z);
@@ -385,7 +386,7 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
                     continue;
                 }
                 picked.push(key);
-                found.loops.push((alone, li > 0));
+                found.loops.push((alone, li > 0, loop_top));
             }
         }
         if !hit {
@@ -512,14 +513,21 @@ fn geometry(
             let found = edge_loops(st, bodies, frame, edges)?;
             // A chamfer cuts a picked hole's loop from inside (an opening: material outside
             // it); a contour follows every loop as an area, its side chosen by the operation.
-            for (region, hole) in found.loops {
+            // Each loop keeps its own height: a chamfer cuts every pick at the height of the face
+            // its edges are on (a modelled chamfer's top), so picks at several heights are each
+            // cut at theirs (George, 2026-12-07).
+            for (region, hole, z) in found.loops {
                 match strategy {
-                    Strategy::Chamfer2d { .. } if hole => g.openings.push(region),
-                    _ => g.regions.push(region),
+                    Strategy::Chamfer2d { .. } if hole => {
+                        g.openings.push(region);
+                        g.opening_tops.push(z);
+                    }
+                    _ => {
+                        g.regions.push(region);
+                        g.region_tops.push(z);
+                    }
                 }
             }
-            // A chamfer is cut at the height of the face its edges are on (a modelled chamfer's
-            // top).
             g.top = found.top;
             used.extend(found.used);
             findings.extend(found.findings);
