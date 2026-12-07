@@ -145,6 +145,12 @@ Only when there is no program name does the sheet fall back to `<OPn> <part> <WO
 plain name, used for any op with no entry of its own); the name is ProShop's resource or work
 center as the Work Order shows it.
 
+`--op-name OP40=DT Dovetail` gives an op's description from the Work Order (once per op, at most
+128 characters); Name Setups gives a dovetail op its setup. `--job-link https://...` is the Work
+Order's own page for the Open Work Order command: only `http`/`https`, no spaces, at most 2048
+characters, opened only when the person presses the command, and never written into the sheet
+or the design.
+
 Each option is optional and also accepted as `--name=value`. Values are checked: no control
 characters, at most 64 characters in a Work Order, part number or revision (1024 for
 the folder). A bad value stops the start with a message naming the option.

@@ -17,6 +17,7 @@
 pub mod filing;
 pub mod job;
 pub mod motion;
+pub mod open;
 pub mod pictures;
 
 use std::collections::BTreeMap;
@@ -27,7 +28,7 @@ use solidcraft_cam_model::{
     Vec3, WorkOffset,
 };
 
-pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, PlannedOp, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
