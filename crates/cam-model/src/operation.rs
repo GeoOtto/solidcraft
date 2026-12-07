@@ -337,6 +337,13 @@ pub struct Passes {
     /// 2026-12-05 (integrator, with Verify Vera).
     #[serde(default)]
     pub helix_diameter: Option<f64>,
+    /// Feed height (mm above `top`): the tool rapids down to it, then goes on down at the plunge
+    /// feed (plunge, ramp or helix). The rapid stops at the higher of this height and the highest
+    /// material under the move plus clearance, read from the stock top or the in-process stock.
+    /// `None` is 5.08 mm (0.2 in, what CAM programmers expect when nothing is set). Must be
+    /// finite and not negative. Decided 2026-12-06 (integrator, Toolpath Theo).
+    #[serde(default)]
+    pub feed_height: Option<f64>,
     /// Where each height comes from, when the person chose a reference (George, 2026-12-06:
     /// "selected surface, model top, model bottom, stock top, stock bottom", each with an offset).
     /// `None` (older files, or heights only typed): the absolute values above are the heights.
