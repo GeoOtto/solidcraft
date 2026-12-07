@@ -6,11 +6,11 @@ use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, Move, MoveKind, Operation, OperationKind, Passes,
-    Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
-    build, file_name, setup_finding, from_json, motion, op_number_in, take_job_args, to_json,
+    build, file_name, from_json, motion, op_number_in, setup_finding, take_job_args, to_json,
 };
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -40,6 +40,8 @@ fn passes() -> Passes {
         ramp_angle: None,
         lead_radius: 1.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
     }
 }
 
@@ -905,4 +907,68 @@ fn findings_are_listed_in_shop_words() {
 
     let text = to_json(&sheet).unwrap_or_default();
     assert_eq!(from_json(&text), Ok(sheet.clone()));
+}
+
+/// Saw cuts made by hand between two setups print on the later setup's sheet as steps before
+/// loading, in the earlier setup's WCS and the sheet's units, with the programmer's note.
+#[test]
+fn saw_cuts_print_as_steps_before_loading() {
+    let (setups, tools, paths, machines) = sample();
+    let mut first = setups[0].clone();
+    first.id = "op10".into();
+    first.op_number = Some(10);
+    // OP10's G54 sits at design (10, 0, 0).
+    first.wcs.origin = [10.0, 0.0, 0.0];
+    let mut second = setup("OP20", Vec::new());
+    second.id = "op20".into();
+    second.stock = Stock::FromSetup {
+        setup: "op10".into(),
+        cuts: vec![
+            // Square to X at design x 80.85 = OP10 X 70.85 mm = 2.7894"; the +X side goes.
+            SawCut { point: [80.85, 3.0, 4.0], normal: [1.0, 0.0, 0.0], note: "band saw, leave 0.050".into() },
+            // Slanted: read as a plane.
+            SawCut { point: [10.0, 0.0, 0.0], normal: [1.0, 0.0, 1.0], note: String::new() },
+        ],
+    };
+    let job = JobContext::default();
+    let (extras, pictures) = (BTreeMap::new(), BTreeMap::new());
+    let all = [first, second];
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Inches,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &all,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &extras,
+        tool_pictures: &pictures,
+    });
+    assert!(sheet.setups[0].before_loading.is_empty());
+    let steps = &sheet.setups[1].before_loading;
+    assert_eq!(steps[0], "Saw off at X 2.7894\" (OP10 G54); keep the −X side. band saw, leave 0.050");
+    assert!(steps[1].starts_with("Saw off along the plane through X 0.0000\" Y 0.0000\" Z 0.0000\" (OP10 G54)"), "{}", steps[1]);
+    assert!(steps[1].contains("(0.707, 0.000, 0.707)"), "{}", steps[1]);
+    assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
+    // Without the earlier setup on the sheet, the step is in design coordinates.
+    let alone = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Inches,
+        job: &job,
+        design: None,
+        program: None,
+        setups: &all[1..],
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &extras,
+        tool_pictures: &pictures,
+    });
+    assert!(alone.setups[0].before_loading[0].contains("(design coordinates)"), "{:?}", alone.setups[0].before_loading);
 }
