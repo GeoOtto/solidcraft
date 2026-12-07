@@ -107,6 +107,11 @@ known) and `text`, ready to print in the display units, such as
 `Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)` or
 `Warning at X0.000 Y4.000 Z13.000`. Print every one under its operation; never drop one.
 
+`tabs` (left out when there are none): a 2D contour's holding tabs, ready to print in the display
+units, such as `4 tabs on each loop, 0.2500" wide, 0.0400" tall, ramped over at 45°` or
+`2 tabs at picked spots, 6.350 mm wide, 1.016 mm tall, square (straight up and down)`. Print it
+under the operation: the operator needs to know the part is still held after the cut.
+
 ## How the numbers are worked out
 
 - Lines by length, arcs and helices by their true length (`hypot(r × sweep, rise)`), never by
