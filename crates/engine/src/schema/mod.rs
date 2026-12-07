@@ -129,6 +129,7 @@ pub mod machinability;
 pub mod manufacture;
 pub mod manufacture_fixtures;
 pub mod manufacture_output;
+pub mod manufacture_materials;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
 pub mod material_properties;

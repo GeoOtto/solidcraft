@@ -7,7 +7,32 @@ use solidcraft_engine::doc::{
 };
 
 pub(crate) fn unit(doc: &Document) -> &str {
+    if let Some(u) = UNIT.with(std::cell::Cell::get) {
+        return u;
+    }
     solidcraft_engine::doc::expr::length_unit_or_mm(&doc.units)
+}
+
+thread_local! {
+    /// A unit that stands in for the design's while [`with_unit`] runs.
+    static UNIT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// The length units a field can stand in with: the expression table's own names, kept for the
+/// program's life so a borrowed unit outlives the call.
+fn static_unit(unit: &str) -> Option<&'static str> {
+    const UNITS: [&str; 9] = ["mm", "cm", "m", "in", "ft", "um", "µm", "yd", "thou"];
+    UNITS.iter().copied().find(|u| *u == unit.trim()).filter(|u| unit_info(u).is_some_and(|(k, _)| k == Kind::Length))
+}
+
+/// Run `f` with bare lengths read and shown in `unit` instead of the design's unit: the
+/// Manufacture workspace works in the shop's unit whatever unit the model was drawn in (a metric
+/// customer model is still programmed in inches). A unit typed with a value still counts.
+pub(crate) fn with_unit<R>(unit: &str, f: impl FnOnce() -> R) -> R {
+    let previous = UNIT.with(|u| u.replace(static_unit(unit)));
+    let out = f();
+    UNIT.with(|u| u.set(previous));
+    out
 }
 
 /// A new field follows the same numeric-default policy as the primitive and sketch dialogs.
@@ -37,6 +62,12 @@ pub(crate) fn expression(doc: &Document, text: &str, kind: Kind) -> String {
         && !rhs.is_empty()
     {
         return format!("{name} = {}", expression(doc, rhs, kind));
+    }
+    if let Some(u) = UNIT.with(std::cell::Cell::get)
+        && kind == Kind::Length
+        && solidcraft_engine::doc::expr::is_bare_number(text)
+    {
+        return format!("{text} {u}");
     }
     let normalized = doc.with_design_unit(text, kind);
     if kind == Kind::Length && unit(doc) != "mm" && normalized == text && doc.eval(text, Kind::Unitless).is_ok() {
