@@ -237,8 +237,14 @@ fn millimetres(v: f64) -> String {
     format!("{v:.2}")
 }
 
-/// One finding in words.
+/// One finding in words, lengths in a note in mm.
+#[cfg_attr(not(test), expect(dead_code, reason = "only the tests call it until the findings list (#137) does; remove this then"))]
 pub(crate) fn finding_text(kind: &FindingKind) -> String {
+    finding_text_with(kind, &|mm| format!("{} mm", millimetres(mm)))
+}
+
+/// One finding in words, a note's lengths written by `length` (mm in, the design's units out).
+pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
         FindingKind::EngagementOverLimit { angle, limit, length } => {
@@ -251,7 +257,11 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
         FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
         // The strategy's own sentence (cam-model `FindingKind::Note`).
-        FindingKind::Note { text } => text.clone(),
+        FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
+        FindingKind::FixtureBlocked { fixture, length } => {
+            tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
+        }
+        FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }
@@ -295,8 +305,10 @@ pub(crate) fn findings_list(app: &SolveApp, ui: &mut egui::Ui, operation: &str) 
         return;
     }
     crate::ui_kit::text(ui, &tr!("ui.cam.findings_heading", count = &findings.len().to_string()), crate::ui_kit::Text::Heading("cam_findings"));
+    let units = crate::length_input::unit(&app.session.doc);
+    let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, units, 3);
     for (i, f) in findings.iter().enumerate() {
-        crate::ui_kit::text(ui, &finding_text(&f.kind), crate::ui_kit::Text::Report(&format!("cam_finding_{i}"), false));
+        crate::ui_kit::text(ui, &finding_text_with(&f.kind, &length), crate::ui_kit::Text::Report(&format!("cam_finding_{i}"), false));
     }
 }
 
