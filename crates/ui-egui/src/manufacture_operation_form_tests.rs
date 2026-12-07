@@ -962,3 +962,25 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     h.frames(2);
     assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 1, "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
 }
+
+#[test]
+fn an_engraving_names_a_character_it_cannot_cut_and_takes_the_part_number_in_one_press() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Engrave);
+    // Dashes are fine on the cycle; a backslash is not, and Save says so in shop words.
+    form.text = "103611-4772-0059".into();
+    assert_eq!(cannot_engrave(&form.text), None);
+    form.text = "103611\\4772".into();
+    assert_eq!(cannot_engrave(&form.text).as_deref(), Some("\\"));
+    let err = form.command(&app.session.doc).unwrap_err();
+    assert!(err.contains('\\') && !err.contains("cam."), "{err}");
+    form.text.retain(solidcraft_cam_engrave::allowed);
+    assert_eq!(form.text, "1036114772");
+
+    // The part number: the design's property first, else the file's name.
+    app.session.path = Some("/jobs/103611-4772-0059.scd".into());
+    assert_eq!(part_number(&app).as_deref(), Some("103611-4772-0059"));
+    run(&mut app, "document.metadata.set", json!({"key": "part_number", "value": "P-4141A"}));
+    assert_eq!(part_number(&app).as_deref(), Some("P-4141A"));
+}

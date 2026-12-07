@@ -1165,6 +1165,9 @@ impl OperationForm {
             if self.text.trim().is_empty() {
                 return Err(tr!("ui.cam_op_need_text").to_string());
             }
+            if let Some(bad) = cannot_engrave(&self.text) {
+                return Err(tr!("ui.cam_op_engrave_bad_chars", chars = &bad).to_string());
+            }
             EngraveContent::Text { text: self.text.trim().to_string() }
         };
         let angle = length_input::eval(doc, &self.angle, ValueKind::Angle)
@@ -2507,6 +2510,22 @@ fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, auto));
 }
 
+/// The characters in `text` the engraving cycle has no letter for, spaced, or `None`.
+pub(crate) fn cannot_engrave(text: &str) -> Option<String> {
+    let mut bad: Vec<char> = text.chars().filter(|c| !solidcraft_cam_engrave::allowed(*c)).collect();
+    bad.sort_unstable();
+    bad.dedup();
+    (!bad.is_empty()).then(|| bad.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "))
+}
+
+/// The design's part number: its Part number property, else the file's name, else the design's.
+pub(crate) fn part_number(app: &SolveApp) -> Option<String> {
+    let doc = &app.session.doc;
+    let file = app.session.path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).and_then(|s| s.to_str());
+    let name = doc.metadata.part_number().or(file).or(Some(doc.name.as_str()).filter(|n| !n.trim().is_empty()))?;
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 /// The engraving's rows: what to cut, where, and how big and deep.
 fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     let what = [tr!("ui.cam_op_engrave_text"), tr!("ui.cam_op_engrave_serial")];
@@ -2519,6 +2538,21 @@ fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         tip(ui, tr!("ui.cam_op_tip_engrave_text"), |ui| {
             ui_kit::text_row(ui, tr!("ui.cam_op_engrave_text"), &mut form.text, tr!("ui.cam_op_engrave_text_hint"))
         });
+        // What the shop engraves most (George, 2026-12-07).
+        let number = part_number(app);
+        if let Some(number) = &number
+            && form.text.trim() != number
+            && tip(ui, tr!("ui.cam_op_tip_part_number"), |ui| ui_kit::action_row(ui, "cam_op_part_number", tr!("ui.cam_op_part_number")))
+        {
+            form.text = number.clone();
+        }
+        // Said as it is typed, not only at Save: the cycle has no letter for these.
+        if let Some(bad) = cannot_engrave(&form.text) {
+            ui_kit::status_line(ui, &tr!("ui.cam_op_engrave_bad_chars", chars = &bad), ui_kit::StatusTone::Error);
+            if ui_kit::action_row(ui, "cam_op_engrave_drop_chars", tr!("ui.cam_op_engrave_drop_chars")) {
+                form.text.retain(solidcraft_cam_engrave::allowed);
+            }
+        }
     }
     tip(ui, tr!("ui.cam_op_tip_start"), |ui| {
         ui_kit::expr_row(ui, tr!("ui.cam_op_start_x"), &mut form.start_x);
