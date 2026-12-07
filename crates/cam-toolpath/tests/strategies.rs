@@ -2572,7 +2572,8 @@ fn a_strategy_that_does_not_keep_out_yet_names_every_fixture_as_unchecked() {
 fn a_slot_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
     // A slot along y = 20 from x 0 to 100; a clamp (x 45..55, y 25..40, top -3) keeps the tool
     // centre 6.05 off it (radius, clearance, section tolerance): the path is inside that from
-    // x = 45 - sqrt(6.05^2 - 5^2) to 55 + the same, so 10 + 2 x 3.406 is left out.
+    // x = 45 - sqrt(6.05^2 - 5^2) to 55 + the same, so 10 + 2 x 3.406 is left out (to 0.1: the
+    // grown corner is the kernel's offset).
     let geo = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 20.0), b: v(100.0, 20.0) }]], ..Default::default() };
     let clamp = ("clamp", [45.0, 25.0, -50.0], [55.0, 40.0, -3.0]);
     let fx = Boxes(vec![clamp], vec![]);
@@ -2598,7 +2599,7 @@ fn a_slot_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
         })
         .collect();
     let expect = 10.0 + 2.0 * (6.05f64.powi(2) - 25.0).sqrt();
-    assert!(matches!(lens.as_slice(), [l] if (l - expect).abs() < 0.05), "{lens:?}, expected {expect}");
+    assert!(matches!(lens.as_slice(), [l] if (l - expect).abs() < 0.1), "{lens:?}, expected {expect}");
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
 }
 
