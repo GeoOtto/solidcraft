@@ -52,6 +52,11 @@ pub const RENAMED: bool = SHOP_BUILD;
 pub(crate) const BASED_ON: &str = "MMT's Millmold, based on SolidCraft, open-source parametric 3D CAD (github.com/tangency-labs/solidcraft), licensed MIT OR Apache-2.0. \
      Changed for Millennium Mold & Tool; not made or endorsed by the SolidCraft maintainers.";
 
+/// Said in Report a bug in the shop's build, where reports go to the shop's own bug-report box
+/// (`issue_report::shop_box`) instead of SolidCraft's GitHub or ticket server.
+pub(crate) const REPORT_GOES_TO: &str = "Send report puts this in the shop's bug-report box on this PC (the same box as the flag in ProShop). \
+     No account is needed, and it stays inside the shop.";
+
 /// "About <name>", translated where the name is SolidCraft's own.
 pub(crate) fn about_label() -> String {
     if RENAMED { format!("About {APP_NAME}") } else { solidcraft_ui_text::tr_label("About SolidCraft").to_owned() }
