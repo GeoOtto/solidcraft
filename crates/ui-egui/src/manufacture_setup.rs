@@ -51,6 +51,9 @@ pub enum PickFor {
     X,
     /// A corner (an edge clicked near its end), a round edge's centre, or a flat face's height.
     Origin,
+    /// A body clicked anywhere is added to the part to machine, or taken out when it is in
+    /// (George, 2026-12-07: picked for him, but his to change). Stays armed for the next body.
+    Part,
 }
 
 /// The form's model, orientation and origin choices.
@@ -136,6 +139,18 @@ impl Placement {
 }
 
 impl Placement {
+    /// Ticks `body` as part of the part to machine, or unticks it when it is; the list keeps the
+    /// design's body order.
+    pub fn toggle_part(&mut self, body: &str) {
+        if self.part.iter().any(|b| b == body) {
+            self.part.retain(|b| b != body);
+        } else if self.bodies.iter().any(|b| b == body) {
+            self.part.push(body.to_owned());
+            let bodies = &self.bodies;
+            self.part.sort_by_key(|b| bodies.iter().position(|x| x == b));
+        }
+    }
+
     /// The tool axis as a direction, when known.
     pub fn z_dir(&self) -> Option<[f64; 3]> {
         self.z_free.or(self.z.map(|z| DIRECTIONS[z].1))
@@ -176,6 +191,14 @@ impl Placement {
     pub fn take_click(&mut self, st: &solidcraft_engine::doc::ModelState, item: &Sel) -> Result<(), String> {
         use solidcraft_engine::cmd::manufacture_pick::{Clicked, direction, x_for, x_square_to};
         let Some(want) = self.pick else { return Ok(()) };
+        if want == PickFor::Part {
+            let body = match item {
+                Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Vertex { body, .. } | Sel::Body { name: body } => body,
+                _ => return Err(tr!("ui.cam.pick_part_body").to_string()),
+            };
+            self.toggle_part(body);
+            return Ok(());
+        }
         let clicked = match item {
             Sel::Face { body, index, .. } => Clicked::Face { body, index: *index },
             Sel::Edge { body, index, point } => Clicked::Edge { body, index: *index, near: [point.x, point.y, point.z] },
@@ -197,6 +220,7 @@ impl Placement {
                 self.set_x(x);
                 self.pick = Some(PickFor::Origin);
             }
+            PickFor::Part => {}
             PickFor::Origin => {
                 let (body, name) = match item {
                     Sel::Face { body, index, .. } => {
@@ -241,26 +265,24 @@ pub fn x_choices(z: usize) -> Vec<usize> {
     (0..DIRECTIONS.len()).filter(|i| i / 2 != z / 2).collect()
 }
 
-/// The Model section: one tick per body.
+/// The Part to machine section: the bodies picked for the setup (a new setup starts with every
+/// body showing), one tick each, and Click in view to add or take out a body by clicking it.
 pub fn show_model(ui: &mut egui::Ui, f: &mut Placement) {
-    heading(ui, "ui.cam.section_model", "cam_setup_model");
+    ui_kit::text(ui, tr!("ui.cam.part_note"), ui_kit::Text::Note("cam_setup_part_note"));
     let bodies = f.bodies.clone();
     for body in &bodies {
         let mut on = f.part.contains(body);
-        if ui_kit::checkbox(ui, body, &mut on).changed() {
-            if on {
-                f.part.push(body.clone());
-                f.part.sort_by_key(|b| bodies.iter().position(|x| x == b));
-            } else {
-                f.part.retain(|b| b != body);
+        ui.push_id(("cam_setup_part", body.as_str()), |ui| {
+            if ui_kit::checkbox(ui, body, &mut on).changed() {
+                f.toggle_part(body);
             }
-        }
+        });
     }
+    pick_row(ui, f, PickFor::Part);
 }
 
 /// The Orientation section: the tool axis, then X among the directions square to it.
 pub fn show_orientation(ui: &mut egui::Ui, f: &mut Placement) {
-    heading(ui, "ui.cam.section_orientation", "cam_setup_orientation");
     let labels: Vec<String> = DIRECTIONS.iter().map(|(key, _)| solidcraft_ui_text::tr_by_id(key).to_string()).collect();
     let as_set = tr!("ui.cam.as_set").to_string();
     // A setup whose axes are not one of the six shows "As set" first until one is picked.
@@ -310,6 +332,7 @@ fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
         PickFor::ToolAxis => (tr!("ui.cam.pick_tool_axis"), tr!("ui.cam.pick_tool_axis_tip")),
         PickFor::X => (tr!("ui.cam.pick_x"), tr!("ui.cam.pick_x_tip")),
         PickFor::Origin => (tr!("ui.cam.pick_origin"), tr!("ui.cam.pick_origin_tip")),
+        PickFor::Part => (tr!("ui.cam.pick_part"), tr!("ui.cam.pick_part_tip")),
     };
     let armed = f.pick == Some(what);
     ui.horizontal(|ui| {
@@ -320,7 +343,7 @@ fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
         let flip = match what {
             PickFor::ToolAxis => f.z_dir().is_some(),
             PickFor::X => f.x_dir().is_some(),
-            PickFor::Origin => false,
+            PickFor::Origin | PickFor::Part => false,
         };
         if flip && ui_kit::button(ui, tr!("ui.cam.flip"), ui_kit::Button::Small).on_hover_text(tr!("ui.cam.flip_tip")).clicked() {
             if what == PickFor::ToolAxis { f.flip_z() } else { f.flip_x() }
@@ -333,7 +356,6 @@ fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
 
 /// The Origin section.
 pub fn show_origin(ui: &mut egui::Ui, f: &mut Placement, editing: bool) {
-    heading(ui, "ui.cam.section_origin", "cam_setup_origin");
     ui_kit::text(ui, tr!("ui.cam.origin_fixed_note"), ui_kit::Text::Note("cam_origin_fixed_note"));
     let kinds = ["ui.cam.as_set", "ui.cam.origin_stock", "ui.cam.origin_model", "ui.cam.origin_picked", "ui.cam.origin_design"];
     let first = usize::from(!editing);
@@ -458,11 +480,6 @@ pub(crate) fn paint(app: &crate::SolveApp, painter: &egui::Painter, proj: &crate
 /// Length of the zero triad's arrows on screen, points.
 const TRIAD: f32 = 48.0;
 
-fn heading(ui: &mut egui::Ui, key: &str, id: &str) {
-    ui.add_space(4.0);
-    ui_kit::text(ui, solidcraft_ui_text::tr_by_id(key), ui_kit::Text::Heading(id));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,6 +494,22 @@ mod tests {
                 assert_eq!(dot, 0.0, "{z} {x}");
             }
         }
+    }
+
+    #[test]
+    fn a_clicked_body_joins_the_part_in_design_order_and_a_second_click_takes_it_out() {
+        let mut f = Placement::new(vec!["Part".into(), "Insert".into(), "Vise".into()], |b| b == "Vise");
+        assert_eq!(f.part, ["Vise"], "a new setup starts with the bodies showing");
+        f.toggle_part("Insert");
+        f.toggle_part("Part");
+        assert_eq!(f.part, ["Part", "Insert", "Vise"]);
+        f.toggle_part("Vise");
+        assert_eq!(f.part, ["Part", "Insert"]);
+        f.toggle_part("Gone");
+        assert_eq!(f.part, ["Part", "Insert"], "a name the design doesn't have is never added");
+        let (mut wcs, mut p) = (Map::new(), Map::new());
+        f.params(&mut wcs, &mut p).unwrap();
+        assert_eq!(p["part_bodies"], json!(["Part", "Insert"]));
     }
 
     #[test]

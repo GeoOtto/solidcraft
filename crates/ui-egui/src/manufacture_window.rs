@@ -115,13 +115,19 @@ pub fn open(app: &mut SolveApp) {
     });
 }
 
-/// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
-/// Tools asks for the file.
+/// A ribbon button: Program shows or hides the setups and operations panel, New Setup opens it on
+/// a new setup's form, Import Tools asks for the file.
 pub fn start(app: &mut SolveApp, id: &str) {
     in_shop_unit(app, |app| start_in_unit(app, id))
 }
 
 fn start_in_unit(app: &mut SolveApp, id: &str) {
+    // Program shows and hides the setups and operations panel, as the Browser's button does: with
+    // the panel already open it used to do nothing (George, 2026-12-07).
+    if id == "cam.program" && panel_available(app) {
+        set_panel_visible(app, false);
+        return;
+    }
     open(app);
     match id {
         "cam.setup.create" | "cam.setup.from_template" => {
@@ -1071,8 +1077,14 @@ fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &m
 /// A click in the view while the setup form waits for one (tool axis, X, zero): taken by the
 /// form, and the selection cleared so the click does nothing else.
 fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<String>) {
-    // Only a face or an edge is taken: a body picked in the browser stays selected.
-    let model = |item: &solidcraft_engine::Sel| matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. });
+    // Only a face or an edge is taken for the axes and zero: a body picked in the browser stays
+    // selected.
+    // Picking the part takes a body picked anywhere, the browser too.
+    let part = f.place.pick == Some(crate::manufacture_setup::PickFor::Part);
+    let model = |item: &solidcraft_engine::Sel| {
+        matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. })
+            || (part && matches!(item, solidcraft_engine::Sel::Body { .. } | solidcraft_engine::Sel::Vertex { .. }))
+    };
     if f.place.pick.is_none() || !app.session.selection.first().is_some_and(model) {
         return;
     }
@@ -1097,7 +1109,10 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
 /// The form's placement as it would be if the face or edge under the pointer were clicked now,
 /// so the view and the words follow the pointer before the click.
 fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture_setup::Placement> {
-    f.place.pick?;
+    // Hovering a body while picking the part changes nothing until it is clicked.
+    if f.place.pick? == crate::manufacture_setup::PickFor::Part {
+        return None;
+    }
     let item = match app.viewport.hover.as_ref()? {
         crate::viewport::Hit::Face { body, index, point, .. } => solidcraft_engine::Sel::Face { body: body.clone(), index: *index, point: *point },
         crate::viewport::Hit::Edge { body, index, point, .. } => solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point },
@@ -1131,6 +1146,60 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
     f.preview = Some((params, made));
 }
 
+/// One part of the setup form under a header that folds it away. Folded, the header keeps
+/// one line saying what the part holds; egui keeps each fold as it was left, form to form.
+fn setup_part(ui: &mut egui::Ui, id: &str, title: &str, summary: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if ui_kit::section(ui, id, title, true, add).is_none() && !summary.is_empty() {
+        ui_kit::text(ui, summary, ui_kit::Text::Note(id));
+    }
+}
+
+/// The bodies being machined, as listed.
+pub(crate) fn part_summary(p: &crate::manufacture_setup::Placement) -> String {
+    p.part.join(", ")
+}
+
+/// The stock's type, then its typed sizes: "Fixed box: 4.00 x 3.00 x 1.00".
+pub(crate) fn stock_summary(s: &crate::manufacture_stock::StockFields) -> String {
+    use crate::manufacture_stock::StockType;
+    let Some((t, key)) = crate::manufacture_stock::STOCK_TYPES.get(s.kind) else { return String::new() };
+    let name = solidcraft_ui_text::tr_by_id(key).to_string();
+    let typed = |v: &[&String]| v.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    let sizes = match t {
+        StockType::FixedBox | StockType::FixedDovetail => typed(&[&s.size[0], &s.size[1], &s.size[2]]).join(" x "),
+        StockType::FixedCylinder => typed(&[&s.diameter, &s.length]).join(" x "),
+        StockType::FixedTube => typed(&[&s.diameter, &s.inner_diameter, &s.length]).join(" x "),
+        StockType::Body => s.bodies.get(s.body).cloned().unwrap_or_default(),
+        StockType::FromSetup => s.setups.get(s.from_setup).map(|(_, n)| n.clone()).unwrap_or_default(),
+        _ => typed(&[&s.side, &s.top, &s.bottom]).join(" / "),
+    };
+    if sizes.is_empty() { name } else { format!("{name}: {sizes}") }
+}
+
+/// The picked material, else what was typed.
+pub(crate) fn material_summary(m: &crate::manufacture_material::MaterialFields) -> String {
+    match m.pick.checked_sub(1).and_then(|i| m.list.get(i)) {
+        Some(e) if !e.missing => e.name.clone(),
+        _ => m.text.trim().to_string(),
+    }
+}
+
+/// The fixtures from the library, then the design's bodies that are fixtures.
+pub(crate) fn fixture_summary(w: &crate::manufacture_workholding::WorkholdingFields) -> String {
+    w.uses.iter().map(|u| u.def.name.clone()).chain(w.design.iter().cloned()).collect::<Vec<_>>().join(", ")
+}
+
+/// The tool axis and X as picked: "Z: +Z · X: +X".
+pub(crate) fn orientation_summary(p: &crate::manufacture_setup::Placement) -> String {
+    let dir =
+        |i: Option<usize>| i.and_then(|i| crate::manufacture_setup::DIRECTIONS.get(i)).map(|(k, _)| solidcraft_ui_text::tr_by_id(k).to_string());
+    match (dir(p.z), dir(p.x)) {
+        (Some(z), Some(x)) => format!("Z: {z} · X: {x}"),
+        _ if p.z_free.is_some() || p.x_free.is_some() => tr!("ui.cam.as_picked").to_string(),
+        _ => tr!("ui.cam.as_set").to_string(),
+    }
+}
+
 /// The setup form. False when it closes (Cancel, or OK sent its command).
 fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mut Option<(&'static str, Value)>, error: &mut Option<String>) -> bool {
     ui_kit::text(
@@ -1145,21 +1214,52 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
     machine_row(ui, f);
-    // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
-    crate::manufacture_setup::show_model(ui, &mut f.place);
-    crate::manufacture_stock::show(app, ui, &mut f.stock);
-    crate::manufacture_material::show(app, ui, &mut f.material);
+    // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset. Each
+    // part folds away once it is done (George 2026-12-07), and folded shows what it holds.
+    let summary = part_summary(&f.place);
+    setup_part(ui, "cam_setup_part", tr!("ui.cam.section_part"), &summary, |ui| crate::manufacture_setup::show_model(ui, &mut f.place));
+    let stock_body = |s: &crate::manufacture_stock::StockFields| {
+        (s.stock_type() == crate::manufacture_stock::StockType::Body).then(|| s.bodies.get(s.body).cloned()).flatten()
+    };
+    let stock_was = stock_body(&f.stock);
+    let summary = stock_summary(&f.stock);
+    setup_part(ui, "cam_setup_stock", tr!("ui.cam.section_stock"), &summary, |ui| crate::manufacture_stock::show(app, ui, &mut f.stock));
+    // Switching the stock to a body starts on the first body that isn't the part.
+    if stock_was.is_none()
+        && stock_body(&f.stock).is_some_and(|b| f.place.part.contains(&b))
+        && let Some(i) = f.stock.bodies.iter().position(|b| !f.place.part.contains(b))
+    {
+        f.stock.body = i;
+    }
+    // A body picked as the stock is not part of the part to machine (it would cut itself), unless
+    // it is the only one ticked.
+    if let Some(b) = stock_body(&f.stock).filter(|b| stock_was.as_ref() != Some(b))
+        && f.place.part.iter().any(|p| *p != b)
+    {
+        f.place.part.retain(|p| *p != b);
+    }
+    let summary = material_summary(&f.material);
+    setup_part(ui, "cam_setup_material", tr!("ui.cam.material"), &summary, |ui| crate::manufacture_material::show(app, ui, &mut f.material));
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     take_setup_click(app, f, error);
-    crate::manufacture_workholding::show(app, ui, &mut f.workholding);
-    crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
-    crate::manufacture_setup::show_orientation(ui, &mut f.place);
-    crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some());
+    let summary = fixture_summary(&f.workholding);
+    setup_part(ui, "cam_setup_fixture", tr!("ui.cam.fix_heading"), &summary, |ui| {
+        crate::manufacture_workholding::show(app, ui, &mut f.workholding);
+        crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
+    });
+    let summary = orientation_summary(&f.place);
+    setup_part(ui, "cam_setup_orientation", tr!("ui.cam.section_orientation"), &summary, |ui| {
+        crate::manufacture_setup::show_orientation(ui, &mut f.place)
+    });
     let shown = hovered_placement(app, f);
     let st = app.session.world_state().ok();
     let words = crate::manufacture_setup::origin_words(shown.as_ref().unwrap_or(&f.place), st.as_deref());
-    crate::manufacture_setup::show_origin_words(ui, words.as_deref());
+    let editing = f.editing.is_some();
+    setup_part(ui, "cam_setup_origin", tr!("ui.cam.section_origin"), words.as_deref().unwrap_or_default(), |ui| {
+        crate::manufacture_setup::show_origin(ui, &mut f.place, editing);
+        crate::manufacture_setup::show_origin_words(ui, words.as_deref());
+    });
     refresh_preview(app, f, shown);
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     if let Some(id) = &f.editing
@@ -1241,3 +1341,64 @@ pub(crate) fn form_buttons(
 #[cfg(test)]
 #[path = "manufacture_window_tests.rs"]
 mod tests;
+
+/// The operation types the right-click menu offers: the ribbon's own buttons on the MANUFACTURE
+/// tab that open an operation form, in the ribbon's order, so a type added to the ribbon is in the
+/// menu too (Bench Ben on #240).
+pub(crate) fn menu_operations() -> Vec<&'static str> {
+    crate::workspace::SECTIONS.iter().filter(|s| s.tab == TAB).flat_map(|s| s.ids.iter().copied()).filter(|id| operation_type(id).is_some()).collect()
+}
+
+/// A command's item under its own (translated) label.
+fn command_item(app: &SolveApp, id: &str) -> crate::ui_kit::Item {
+    let label = solidcraft_engine::find_command(id).map(|c| c.info(&app.session).label).unwrap_or_default();
+    crate::context_menu::cmd(app, id, label)
+}
+
+/// The right-click menu's list on the MANUFACTURE tab (George, 2026-12-07: "the right-click menu
+/// should show all of the setup, all the toolpaths you can use, not the modeling stuff"): new
+/// setups, every operation type, the picked operation's Generate, the tools, then Undo and Redo.
+/// `None` off the tab.
+pub(crate) fn menu_items(app: &SolveApp) -> Option<Vec<crate::ui_kit::Item>> {
+    if app.ui.tab != TAB || app.session.active_sketch.is_some() {
+        return None;
+    }
+    let mut v = vec![command_item(app, "cam.setup.create"), command_item(app, "cam.setup.from_template"), crate::ui_kit::Item::sep()];
+    v.extend(menu_operations().into_iter().map(|id| command_item(app, id)));
+    // Generate: the picked operation's toolpath, or every toolpath of the picked setup.
+    let picked = app.manufacture.as_ref().and_then(|w| match &w.pick {
+        Some(Pick::Operation(id)) => Some(json!({ "operation": id })),
+        Some(Pick::Setup(id)) => Some(json!({ "setup": id })),
+        None => None,
+    });
+    if let Some(params) = picked {
+        v.push(crate::ui_kit::Item::sep());
+        v.push(command_item(app, crate::manufacture_toolpath_view::GENERATE_COMMAND).with(params));
+    }
+    v.push(crate::ui_kit::Item::sep());
+    v.push(command_item(app, "cam.tools.import"));
+    v.push(crate::ui_kit::Item::sep());
+    v.push(command_item(app, "edit.undo").on(!app.session.undo.is_empty()));
+    v.push(command_item(app, "edit.redo").on(!app.session.redo.is_empty()));
+    Some(v)
+}
+
+/// The right-click ring's eight on the MANUFACTURE tab, clockwise from the top: Repeat where it is
+/// everywhere, then a new setup and the operations used most. No Delete: there it would delete the
+/// face or body picked in the view, which reads as "delete this operation" (Bench Ben on #240);
+/// an operation or setup is deleted from its own row's menu, which asks first.
+pub(crate) fn radial_items(app: &SolveApp, repeat: crate::ui_kit::Item) -> Option<Vec<crate::ui_kit::Item>> {
+    if app.ui.tab != TAB || app.session.active_sketch.is_some() {
+        return None;
+    }
+    Some(vec![
+        repeat,
+        command_item(app, "edit.redo").on(!app.session.redo.is_empty()),
+        command_item(app, "cam.operation.face"),
+        command_item(app, "cam.operation.contour"),
+        command_item(app, "cam.setup.create"),
+        command_item(app, "cam.operation.pocket"),
+        command_item(app, "edit.undo").on(!app.session.undo.is_empty()),
+        command_item(app, "cam.operation.drill"),
+    ])
+}
