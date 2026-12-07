@@ -939,8 +939,14 @@ fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &m
 /// A click in the view while the setup form waits for one (tool axis, X, zero): taken by the
 /// form, and the selection cleared so the click does nothing else.
 fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<String>) {
-    // Only a face or an edge is taken: a body picked in the browser stays selected.
-    let model = |item: &solidcraft_engine::Sel| matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. });
+    // Only a face or an edge is taken for the axes and zero: a body picked in the browser stays
+    // selected.
+    // Picking the part takes a body picked anywhere, the browser too.
+    let part = f.place.pick == Some(crate::manufacture_setup::PickFor::Part);
+    let model = |item: &solidcraft_engine::Sel| {
+        matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. })
+            || (part && matches!(item, solidcraft_engine::Sel::Body { .. } | solidcraft_engine::Sel::Vertex { .. }))
+    };
     if f.place.pick.is_none() || !app.session.selection.first().is_some_and(model) {
         return;
     }
@@ -963,7 +969,10 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
 /// The form's placement as it would be if the face or edge under the pointer were clicked now,
 /// so the view and the words follow the pointer before the click.
 fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture_setup::Placement> {
-    f.place.pick?;
+    // Hovering a body while picking the part changes nothing until it is clicked.
+    if f.place.pick? == crate::manufacture_setup::PickFor::Part {
+        return None;
+    }
     let item = match app.viewport.hover.as_ref()? {
         crate::viewport::Hit::Face { body, index, point, .. } => solidcraft_engine::Sel::Face { body: body.clone(), index: *index, point: *point },
         crate::viewport::Hit::Edge { body, index, point, .. } => solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point },
@@ -1013,7 +1022,25 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     machine_row(ui, f);
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
+    let stock_body = |s: &crate::manufacture_stock::StockFields| {
+        (s.stock_type() == crate::manufacture_stock::StockType::Body).then(|| s.bodies.get(s.body).cloned()).flatten()
+    };
+    let stock_was = stock_body(&f.stock);
     crate::manufacture_stock::show(app, ui, &mut f.stock);
+    // Switching the stock to a body starts on the first body that isn't the part.
+    if stock_was.is_none()
+        && stock_body(&f.stock).is_some_and(|b| f.place.part.contains(&b))
+        && let Some(i) = f.stock.bodies.iter().position(|b| !f.place.part.contains(b))
+    {
+        f.stock.body = i;
+    }
+    // A body picked as the stock is not part of the part to machine (it would cut itself), unless
+    // it is the only one ticked.
+    if let Some(b) = stock_body(&f.stock).filter(|b| stock_was.as_ref() != Some(b))
+        && f.place.part.iter().any(|p| *p != b)
+    {
+        f.place.part.retain(|p| *p != b);
+    }
     crate::manufacture_material::show(app, ui, &mut f.material);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
