@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -1672,9 +1672,25 @@ fn a_contour_with_several_roughing_or_finishing_passes_is_refused_until_it_is_bu
             stepovers,
             finish_passes,
             finish_stepover: 0.1,
+            tabs: None,
         };
         assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
     }
+}
+
+#[test]
+fn a_contour_with_holding_tabs_is_refused_until_it_is_built() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 5.0, 1.0),
+        side: Side::Outside,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: Some(Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.0, ramp: true }),
+    };
+    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }
 
 #[test]

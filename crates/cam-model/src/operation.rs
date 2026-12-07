@@ -81,6 +81,10 @@ pub enum Strategy {
         finish_passes: u32,
         #[serde(default)]
         finish_stepover: f64,
+        /// Holding tabs left standing on each closed loop, `None` for none. Decided 2026-12-06
+        /// (George: every tab setting is the programmer's choice per job; integrator).
+        #[serde(default)]
+        tabs: Option<Tabs>,
     },
     Pocket2d {
         faces: Vec<String>,
@@ -453,6 +457,45 @@ impl HeightRefs {
         })
     }
 }
+
+/// Holding tabs on a 2D contour: short stretches of each closed loop where the passes below
+/// `height` above the operation's bottom step up and over, so the part stays joined to the stock.
+/// Open chains get no tabs (a strategy names that with a note).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tabs {
+    #[serde(default)]
+    pub placement: TabPlacement,
+    /// The tab's width along the path (mm), measured at the tool's edge: the uncut tab is
+    /// exactly this wide. Above 0.
+    pub width: f64,
+    /// How tall the tab stands above the operation's bottom (mm). Above 0.
+    pub height: f64,
+    /// Ramp up and over each tab at 45° (at feed, up and back down) instead of a straight lift
+    /// and drop; a straight drop needs a centre-cutting tool.
+    #[serde(default = "yes")]
+    pub ramp: bool,
+}
+
+/// Where the tabs go on each closed loop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TabPlacement {
+    /// `count` tabs spaced evenly along each closed loop (1 to `MAX_TABS`).
+    Even { count: u32 },
+    /// One tab at the point of each loop nearest each picked point (design coordinates, mm: a
+    /// picked spot stays on the part when the WCS or a 3+2 plane moves; the caller maps them
+    /// into the operation's frame).
+    At { points: Vec<[f64; 3]> },
+}
+
+impl Default for TabPlacement {
+    fn default() -> Self {
+        TabPlacement::Even { count: 4 }
+    }
+}
+
+/// Most tabs on one loop.
+pub const MAX_TABS: u32 = 100;
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path
