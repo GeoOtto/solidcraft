@@ -532,6 +532,8 @@ fn geometry(
             used.extend(found.used);
             findings.extend(found.findings);
             // A chamfer mill on a modelled chamfer of another angle cuts a different chamfer.
+            // On a tilted (3+2) work plane "vertical" is not the tool's way (Vera).
+            let upright = Frame::of_wcs(&setup.wcs).is_ok_and(|w| dot(w.z, frame.z) > 1.0 - 1e-9);
             if let (Strategy::Chamfer2d { .. }, Some(tool_half)) = (strategy, tool.tip_angle.map(|a| a / 2.0)) {
                 for (at, angle) in found.chamfers {
                     if (angle - tool_half).abs() > 0.5_f64.to_radians() {
@@ -539,8 +541,9 @@ fn geometry(
                             at,
                             kind: FindingKind::note(
                                 format!(
-                                    "The chamfer in the model is {:.1}° from vertical; this {}° chamfer mill cuts {:.1}°, so the chamfer won't match the model, and it may cut into the face beside it. Check it in Simulate.",
+                                    "The chamfer in the model is {:.1}° from {}; this {}° chamfer mill cuts {:.1}°, so the chamfer won't match the model, and it may cut into the face beside it. Check it in Simulate.",
                                     angle.to_degrees(),
+                                    if upright { "vertical" } else { "the tool" },
                                     included_degrees(2.0 * tool_half),
                                     tool_half.to_degrees()
                                 ),
