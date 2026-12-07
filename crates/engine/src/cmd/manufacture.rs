@@ -204,8 +204,10 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     match &stock {
         Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
-        Stock::FromSetup { setup } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
-        Stock::FromSetup { setup } if s.doc.manufacture.setup(setup).is_none() => return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}"))),
+        Stock::FromSetup { setup, .. } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
+        Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => {
+            return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}")));
+        }
         _ => {}
     }
     Ok(stock)
@@ -278,9 +280,13 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         stock_rule: None,
         fixture_bodies,
         workholding,
+        findings: Vec::new(),
         part_bodies,
         operations: Vec::new(),
+        material: r.material,
+        material_text: r.material_text,
     };
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }
@@ -309,6 +315,13 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
             setup.machine = Some(m.clone());
         }
     }
+    if let Some(m) = r.material {
+        setup.material = (!m.is_empty()).then_some(m);
+    }
+    if let Some(t) = r.material_text {
+        setup.material_text = (!t.is_empty()).then_some(t);
+    }
+    mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
     setup.wcs = wcs_from(CMD, r.wcs.as_ref(), setup.wcs)?;
     let known = body_names(s)?;
     if let Some(b) = r.part_bodies {
@@ -330,6 +343,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         // A new stock is checked against the workholding the setup has.
         None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(CMD, e))?,
     }
+    setup.clear_settled_findings();
     if setup == before {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
@@ -342,7 +356,7 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.delete";
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
-    if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup } if *setup == r.setup)) {
+    if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if *setup == r.setup)) {
         return Err(bad(CMD, format!("setup {:?} takes its stock from this one: change its stock first", user.name)));
     }
     let gone = manufacture(s).setups.remove(i);
@@ -354,7 +368,7 @@ fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
 }
 
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
-    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool or air"))
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
 
 /// A short name for what an operation does, for default operation names.
@@ -375,6 +389,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Chamfer2d { .. } => "2D Chamfer",
         S::Drill { .. } => "Drill",
         S::ThreadMill { .. } => "Thread Mill",
+        S::Bore { .. } => "Bore",
+        S::Trace { .. } => "Trace",
         S::Adaptive3d { .. } => "Adaptive Clearing",
         S::Parallel3d { .. } => "Parallel",
         S::Scallop3d { .. } => "Scallop",
@@ -440,6 +456,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         kind,
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
