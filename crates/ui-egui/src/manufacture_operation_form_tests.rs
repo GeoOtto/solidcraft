@@ -939,3 +939,26 @@ fn faces_of_a_colour_are_picked_in_one_click_and_a_colour_filter_keeps_clicks_to
     assert!(!after.iter().any(|(c, _)| *c == [0, 0, 255]), "{after:?}");
     assert_eq!(after.iter().find(|(c, _)| *c == [255, 0, 0]).map(|(_, f)| f.len()), Some(3));
 }
+
+#[test]
+fn enter_saves_the_form_with_the_value_being_typed() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let form = OperationForm::new(&h.app.session.doc, &p, &setup, StrategyChoice::Face);
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    h.frames(2);
+    assert!(h.app.session.doc.manufacture.setups[0].operations.is_empty());
+    h.app.synthetic.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.frames(2);
+    assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 1, "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
+}

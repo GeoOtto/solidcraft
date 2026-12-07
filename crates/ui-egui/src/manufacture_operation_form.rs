@@ -1545,6 +1545,19 @@ fn tool_label(doc: &Document, tool: &Tool) -> String {
     )
 }
 
+/// A fresh press of Enter alone this frame, taken so nothing else acts on it too.
+fn enter_pressed(ui: &mut egui::Ui) -> bool {
+    ui.input_mut(|i| {
+        let fresh = i.raw.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if *modifiers == egui::Modifiers::NONE)
+        });
+        if fresh {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        }
+        fresh
+    })
+}
+
 /// Draw the form for `form` and act on its buttons. `program` is `cam.program`'s answer. OK puts
 /// the command in `run` (`cam.operation.create` or `cam.operation.update` and its parameters) for
 /// the window to run after drawing; a value that can't be used is written to `error` instead.
@@ -1570,10 +1583,19 @@ pub(crate) fn show(
     live_pick(app, form, alone);
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_op_form"));
+    // Enter saves, as Save does (George, 2026-12-07). A text box hands its value over as Enter
+    // leaves it, so the typed value is saved too. Never while a list is open (Enter picks there).
     let press = draw(app, ui, program, form);
+    let enter = !egui::Popup::is_any_open(ui.ctx()) && enter_pressed(ui);
     let open = {
         let doc = &app.session.doc;
         let f = &*form;
+        if enter {
+            match f.command(doc) {
+                Ok(call) => *run = Some(call),
+                Err(e) => *error = Some(e),
+            }
+        }
         let open = crate::manufacture_window::form_buttons(ui, || f.command(doc), run, error);
         // A deep or tall engraving: the same Save again keeps it.
         let warning = f.engrave_warning(doc);
@@ -2211,15 +2233,19 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock));
     }
 
-    // Everything else: feeds, heights, entry. Closed until opened.
+    // Speeds and feeds change on nearly every operation, so they stay out of the fold (George,
+    // 2026-12-07).
+    if form.strategy != StrategyChoice::Probe {
+        draw_feeds(app, ui, form);
+    }
+
+    // Everything else: heights, entry. Closed until opened.
     ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
         ui_kit::status_line(ui, tr!("ui.cam_op_tip_more"), ui_kit::StatusTone::Dim);
         if form.strategy == StrategyChoice::Probe {
             tip(ui, tr!("ui.cam_op_tip_probe_clearance"), |ui| {
                 ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_clearance"), &mut form.probe_clearance)
             });
-        } else {
-            draw_feeds(app, ui, form);
         }
         if form.strategy.has_passes() {
             ui_kit::status_line(ui, tr!("ui.cam_op_heights_note"), ui_kit::StatusTone::Dim);
