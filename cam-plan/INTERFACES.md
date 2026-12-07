@@ -41,6 +41,11 @@ below it, `retract` the absolute Z of the R plane. Each reader:
 - Simulation (E) and the workspace preview (G) use `strokes`: SolidCraft's single-line font,
   close to a control's own font, not the same.
 - The strategy and the font are `crates/cam-engrave` (stream H).
+- 2026-12-07: characters G47 can't cut (a pasted `\`, `(`, `°`, a tab) are left out of the
+  toolpath's text and the rest is cut, with a `FindingKind::Note` quoting the text as cut, then naming each and its place in the
+  text, at the point on the face where the first would have been (George's toolpath-default rule;
+  `cam_engrave::cuttable`). Refused only when nothing cuttable is left. The post's own G47 check
+  is unchanged and sees only the kept text.
 
 ## Crate boundaries (AGENTS.md layers rule)
 - Strategy maths: `crates/cam-toolpath` (stream C). Uses `crates/math`; reaches B-rep faces and
