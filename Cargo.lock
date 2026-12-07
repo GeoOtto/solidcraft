@@ -7106,6 +7106,7 @@ dependencies = [
  "solidcraft-bookmarks",
  "solidcraft-cam-engrave",
  "solidcraft-cam-library",
+ "solidcraft-cam-sheet",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-control-egui",
