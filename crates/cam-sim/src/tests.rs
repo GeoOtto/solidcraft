@@ -184,6 +184,29 @@ fn arcs_follow_their_direction_and_cycles_go_down_and_back() {
     assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true, true]);
 }
 
+/// A toolpath that begins with cycles starts at the first one's R plane, as the posts write it
+/// (`G43 Z<R>`): G98 then returns there, so the tool crosses from hole A to hole B at R, never
+/// at where the last operation ended, and the time counts no rise (Vera, #208). With no start,
+/// hole A is still drilled, from its R plane.
+#[test]
+fn a_toolpath_that_starts_with_cycles_crosses_between_holes_at_the_r_plane() {
+    let cycle = || MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 2.0 };
+    let drill = path(vec![mv(cycle(), [0.0, 0.0, 0.0], 100.0), mv(cycle(), [20.0, 0.0, 0.0], 100.0)]);
+    let s = motion::spans(&drill, Some([0.0, 0.0, 50.0]), 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    // From Z50 down to R at Z2, feed to -10, back to Z2; across to B at Z2; down and back.
+    assert_eq!(ends, vec![[0.0, 0.0, 2.0], [0.0, 0.0, -10.0], [0.0, 0.0, 2.0], [20.0, 0.0, 2.0], [20.0, 0.0, -10.0], [20.0, 0.0, 2.0]]);
+    let t = cycle_time(&drill, 6000.0, Some([0.0, 0.0, 50.0])).unwrap();
+    // Rapids: 48 down, 12 up, 20 across, 12 up (no rise back to 50); feeds 12 + 12 at 100.
+    assert!(near(t.rapid_length, 48.0 + 12.0 + 20.0 + 12.0, 1e-12), "{t:?}");
+    assert!(near(t.feed_length, 24.0, 1e-12), "{t:?}");
+
+    let s = motion::spans(&drill, None, 0.01).unwrap();
+    assert!(s.iter().any(|s| !s.rapid && near(s.from.x, 0.0, 1e-12) && near(s.to.z, -10.0, 1e-12)), "hole A is drilled: {s:?}");
+    let t = cycle_time(&drill, 6000.0, None).unwrap();
+    assert!(near(t.feed_length, 24.0, 1e-12), "{t:?}");
+}
+
 /// Engraved text runs as its strokes: from Z 10 over (1, 0) at R 2, down 2.5 at 100, along 6 at
 /// 400, up, then on to (5, 6, 2). At a 6000 mm/min rapid rate the rapids take their longest axis:
 /// 8 + 2.5 + 4 = 14.5 mm, 0.145 s; the feeds 2.5 / 100 + 6 / 400 minutes, 2.4 s.

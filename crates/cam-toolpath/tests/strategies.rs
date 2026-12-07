@@ -246,15 +246,26 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
 }
 
 #[test]
-fn an_inside_contour_starts_at_a_corner_of_the_pocket() {
-    // A 60 x 40 pocket wall with the 10 mm tool and no lead: the path starts in a corner of the
-    // tool centre's rectangle (5..55 x 5..35), not in the middle of a side.
+fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
+    // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts in a corner of
+    // the tool centre's rectangle (5..55 x 5..35); with no lead it plunges in the middle of a long
+    // side, never against two walls at once (Bench Ben, #208).
     let r = [region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
-    let p = passes(0.0, -5.0, 5.0, 4.0);
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    let first = |p: &Passes| {
+        let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, p, &feeds(), Stop::NEVER).unwrap();
+        moves.iter().find(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to
+    };
+    let plunge = first(&p);
+    assert!((plunge[0] - 30.0).abs() < 1e-6 && ((plunge[1] - 5.0).abs() < 1e-6 || (plunge[1] - 35.0).abs() < 1e-6), "starts at {plunge:?}");
+    p.lead_radius = 2.0;
     let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
-    let first = moves.iter().find(|m| (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
+    // The lead-in ends on the loop at its start: the first cutting move at depth after it.
+    let leads: Vec<[f64; 3]> =
+        moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).map(|m| m.to).collect();
     let corner = |a: f64, lo: f64, hi: f64| (a - lo).abs() < 1e-6 || (a - hi).abs() < 1e-6;
-    assert!(corner(first[0], 5.0, 55.0) && corner(first[1], 5.0, 35.0), "starts at {first:?}");
+    let start = leads.first().copied().unwrap();
+    assert!(corner(start[0], 5.0, 55.0) && corner(start[1], 5.0, 35.0), "lead ends at {start:?}");
 }
 
 #[test]
@@ -1779,6 +1790,7 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
 #[test]
 fn a_finish_lead_fits_in_what_the_roughing_cleared() {
     // Outside a 40 square, one roughing pass and one finish pass 0.5 in from it, lead radius 5:
+    // The loop starts at a corner (#208), where a quarter lead strays farthest from the path.
     // the roughing cleared only 0.5 past the finish path, so the finish lead is cut down to fit
     // and no finish move strays farther than r + 0.5 from the square (Ben, #168).
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };

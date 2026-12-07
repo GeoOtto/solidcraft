@@ -294,6 +294,8 @@ pub fn stock_past_outermost<K: Regions>(
 pub const MAX_PASSES: u32 = 50;
 
 /// Shortest lead arc a finish pass takes (mm); a shorter room gives no lead.
+const MIN_LEAD: f64 = 0.05;
+
 /// The largest lead arc that stays within `room` past a path `d` from the part when the pass
 /// starts at a corner: the quarter-circle lead's far end is `radius` back along the path and
 /// `radius` out from it, so on the corner's arc (radius `d` about the part's corner) it lies
@@ -307,7 +309,6 @@ fn lead_in_room(room: f64, d: f64) -> f64 {
     }
     ((d * d + 2.0 * reach).sqrt() - d) / 2.0
 }
-const MIN_LEAD: f64 = 0.05;
 
 /// One pass round every loop of `paths` at `z`, entered from `z_above` by a ramp along the
 /// loop, or a lead arc of at most `lead_radius` (first, when `lead_first`), or straight down.
@@ -465,8 +466,9 @@ fn starts(lp: &Loop2, tool_radius: f64) -> Vec<(usize, f64)> {
 pub const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_6;
 
 /// `lp` restarted at its first start ([`starts`]) where a lead of at most `radius` fits on the
-/// free side, with the lead-in and lead-out arcs there; with no lead wanted, or none fitting
-/// anywhere, restarted at its first start with no lead.
+/// free side, with the lead-in and lead-out arcs there. With no lead wanted, or none fitting
+/// anywhere, it starts in the middle of its longest side with no lead: a plunge or ramp at a
+/// corner would go in against two walls at once (Bench Ben, #208).
 fn start_and_lead<K: Regions>(
     kernel: &K,
     lp: &Loop2,
@@ -476,12 +478,12 @@ fn start_and_lead<K: Regions>(
 ) -> Result<(Vec<Seg2>, Option<(Seg2, Seg2)>), ToolpathError> {
     let candidates = starts(lp, tool_radius);
     let restart = |(i, t): (usize, f64)| split_full_circles(restart_loop(lp, i, t));
-    let first = candidates.first().copied().unwrap_or((0, 0.5));
-    if restart(first).is_empty() {
+    let plain = candidates.last().copied().unwrap_or((0, 0.5));
+    if restart(plain).is_empty() {
         return Err(ToolpathError::NoGeometry);
     }
     let (Some((keep, place)), true) = (&paths.keep, radius > TOL) else {
-        return Ok((restart(first), None));
+        return Ok((restart(plain), None));
     };
     for &c in &candidates {
         let segs = restart(c);
@@ -489,7 +491,7 @@ fn start_and_lead<K: Regions>(
             return Ok((segs, Some(lead)));
         }
     }
-    Ok((restart(first), None))
+    Ok((restart(plain), None))
 }
 
 /// The lead-in and lead-out arcs (at most `radius`, halved up to three times to fit) at the start
