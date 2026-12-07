@@ -136,21 +136,16 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     if toolpaths.is_empty() {
         return PartIssues::default();
     }
-    // The part check asks `cancel` once before each toolpath, in order: each ask is the next
-    // operation starting, which is said as progress (the check of one operation can be long).
-    let next = std::cell::Cell::new(0usize);
-    let asked = || {
-        let k = next.get();
+    // Each operation's check said as it starts (the check of one operation can be long).
+    let started = |k: usize| {
         if let Some((op, _)) = toolpaths.get(k) {
             let m = &s.doc.manufacture;
             let named = m.find_operation(op).and_then(|(si, oi)| m.setups.get(si).and_then(|x| x.operations.get(oi)));
             let operation = named.map_or_else(|| op.clone(), |o| o.name.clone());
             (w.progress)(OutputStep::Part { done: k, of: toolpaths.len(), operation });
         }
-        next.set(k.saturating_add(1));
-        (w.cancel)()
     };
-    let check = match super::manufacture_part_check::part_gouges(s, &setup.id, toolpaths, &asked) {
+    let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started) {
         Ok(c) => c,
         Err(e) => {
             return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], ..PartIssues::default() };
