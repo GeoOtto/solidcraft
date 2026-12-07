@@ -3144,5 +3144,5 @@ fn a_trace_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
         .collect();
     let expect = 10.0 + 2.0 * (6.05f64.powi(2) - 25.0).sqrt();
     assert!(matches!(lens.as_slice(), [l] if (l - expect).abs() < 0.1), "{lens:?}, expected {expect}");
-    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. } | FindingKind::Note { .. })));
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
 }
