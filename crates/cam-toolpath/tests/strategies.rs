@@ -3075,4 +3075,17 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     assert_eq!((cycles(&small), notes(&small)), (0, 1));
     // A tapping cycle can't make a chamfer.
     assert!(run(vec![hole(Some(6.0))], HoleChamfer::Width { width: 0.5 }, DrillCycle::Tap { rigid: true }).is_err());
+    // A top no wider than the tool's flat: left out, named.
+    let mut flat = t.clone();
+    flat.tip_diameter = Some(8.0);
+    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 7.0 }) };
+    let tp = generate(&K, &setup(), &op(s), &flat, &Geometry { holes: vec![hole(Some(6.0))], ..Default::default() }).unwrap();
+    assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
+    // A tool with no point (an end mill): every hole left out with one finding, never plunged.
+    let mut mill = t.clone();
+    mill.kind = ToolKind::FlatEndMill;
+    mill.tip_angle = None;
+    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::Width { width: 0.5 }) };
+    let tp = generate(&K, &setup(), &op(s), &mill, &Geometry { holes: vec![hole(Some(6.0)), hole(Some(8.0))], ..Default::default() }).unwrap();
+    assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
 }

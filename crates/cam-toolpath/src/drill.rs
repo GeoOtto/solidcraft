@@ -74,8 +74,12 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
 /// hole is named (it faces the top round the hole). Errs only for a tool with no usable tip
 /// angle or a chamfer size that is not a positive length.
 pub fn chamfer_holes(holes: &[Hole], tool: &Tool, chamfer: HoleChamfer) -> Result<(Vec<Hole>, Vec<Finding>), ToolpathError> {
+    // A tool with no point (an end mill) can't size a chamfer by depth: every hole is left
+    // out, named once, never plunged to a guessed depth (Vera, #236).
     let Some(angle) = tool.tip_angle else {
-        return Err(ToolpathError::Parameter { name: "tool tip angle (none)", value: f64::NAN });
+        let at = holes.first().map_or([0.0; 3], |h| [h.at.x, h.at.y, h.top]);
+        let text = "Holes not chamfered: the tool has no point angle, so the chamfer's depth can't be worked out (pick a spot drill, chamfer mill or countersink)";
+        return Ok((Vec::new(), vec![Finding { at, kind: FindingKind::note(text, &[]) }]));
     };
     if !(angle.is_finite() && angle > 0.0 && angle < std::f64::consts::PI) {
         return Err(ToolpathError::Parameter { name: "tool tip angle", value: angle });
@@ -119,8 +123,8 @@ pub fn chamfer_holes(holes: &[Hole], tool: &Tool, chamfer: HoleChamfer) -> Resul
         }
         let across = if wanted > tool.diameter + TOL {
             if !named_wide {
-                let text = "Chamfer cut {} across, as wide as the tool goes ({} asked)";
-                findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[tool.diameter, wanted]) });
+                let text = "Chamfer {} across asked, the tool makes {} at most: cut at {}";
+                findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[wanted, tool.diameter, tool.diameter]) });
                 named_wide = true;
             }
             tool.diameter
