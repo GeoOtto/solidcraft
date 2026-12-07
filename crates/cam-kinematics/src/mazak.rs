@@ -5,12 +5,14 @@
 //!   (410 mm), Z 16.14 in (410 mm); tilt -110 to +40 degrees; C 360 degrees; table 15.75 in
 //!   (400 mm); 12,000 rpm spindle (15,000 and 20,000 optional; the shop's not confirmed);
 //!   rapids 1,260 ipm in X, Y and Z; MAZATROL SmoothEz 5 control.
-//! - NOT from a source: the cutting feed limit (taken as the rapid until read off the machine),
-//!   the pivot, and which way B and C turn. The directions here copy the UMCs' (B about -Y, C
-//!   about -Z) as placeholders until George checks at the machine (proshop-project #25, item 11).
-//!   Whether tool tip point control is installed is not known either, so `tcpc` and
-//!   `dynamic_work_offset` are false: the Mazak post solves no rotary moves and checks only that
-//!   a tilted plane's angles are within B's travel.
+//! - Mazak's operating manual (CD55SG0011E) spec table: B -110 to +40 degrees, C 360 degrees.
+//! - Rotary directions: the shop's own machine (George, 2026-12-07, proshop-project #25): with B
+//!   at +90 the table faces the machine's left, and C+ turns the table clockwise seen from above,
+//!   the same as the UMCs, so B is about -Y and C about -Z.
+//! - NOT from a source: the cutting feed limit (taken as the rapid until read off the machine)
+//!   and the pivot. Tool tip control (G43.4) is installed (#25), but `tcpc` and
+//!   `dynamic_work_offset` stay false until the Mazak post posts under it: the post solves no
+//!   rotary moves and checks only that a tilted plane's angles are within B's travel.
 //!
 //! The machine is a C-frame vertical with the trunnion on the table. Like the UMCs it is
 //! modelled by relative motion: three linear head axes and the B/C table, which gives the same
@@ -39,8 +41,8 @@ fn rotary(address: char, direction: [f64; 3], pivot: [f64; 3], limits: RotaryLim
 }
 
 /// The Mazak VC-Ez 16X: 705 x 410 x 410 mm travel, B -110 to +40 degrees, C continuous, 400 mm
-/// table, 12,000 rpm, 1,260 ipm rapids, posted by `mazak-smooth`. Rotary directions and the
-/// pivot are placeholders (see the module notes).
+/// table, 12,000 rpm, 1,260 ipm rapids, posted by `mazak-smooth`. Rotary directions from the
+/// shop's machine; the pivot is a placeholder (see the module notes).
 #[must_use]
 pub fn mazak_vc_ez_16x() -> Machine {
     let (x, y, z) = (705.0, 410.0, 410.0);
