@@ -210,7 +210,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let shaded = app.ui.visual_style != 2;
     for (_, m) in &shown.meshes {
         if shaded {
-            for t in &m.triangles {
+            for t in m.triangle_indices() {
                 for k in t {
                     let i = *k as usize;
                     if let (Some(p), Some(n)) = (m.positions.get(i), m.normals.get(i)) {
