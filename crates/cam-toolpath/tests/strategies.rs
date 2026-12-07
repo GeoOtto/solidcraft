@@ -397,7 +397,7 @@ fn a_pocket_wall_ring_arcs_off_the_wall_and_on_only_where_it_cuts_no_harder() {
     // The arc off ends inside the wall ring, a lead's radius in from it at most.
     let last = moves.iter().rev().find(|m| (m.to[2] + 6.0).abs() < 1e-9).unwrap().to;
     let d = last[0].hypot(last[1]);
-    assert!(d < 15.0 - 1e-6 && d >= 15.0 - 2.0 * 2.0 - 1e-6, "{last:?}");
+    assert!((15.0 - 2.0 * 2.0 - 1e-6..15.0 - 1e-6).contains(&d), "{last:?}");
     // No leads asked: the pocket as before.
     p.leads = None;
     let plain = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
@@ -1018,7 +1018,7 @@ fn a_chamfer_with_leads_arcs_on_and_off_round_the_outside_and_in_the_hole() {
     };
     for q in &pts {
         let hole = q.dist(v(20.0, 20.0));
-        assert!(hole < 10.0 && hole <= 4.5 + 1e-6 || hole >= 10.0 && off_block(q) >= 0.5 - 1e-6, "{q:?}");
+        assert!(hole <= 4.5 + 1e-6 || hole >= 10.0 && off_block(q) >= 0.5 - 1e-6, "{q:?}");
     }
     // No leads: exactly the chamfer as before.
     let plain = chamfer::chamfer(&K, &r, &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER).unwrap();
