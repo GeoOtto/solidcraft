@@ -64,7 +64,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder; path: the model in the folder; jaw: {body, face}: the fixed jaw's clamping face; floor: {body, face} → seat, slide_axis"),
+        .params("folder; path: the model in the folder; jaw: {body, face}: the fixed jaw's clamping face; floor: {body, face}; moving?: {body, face}: the moving jaw's clamping face → seat, slide_axis, model_opening?"),
     CommandSpec::new("cam.fixtures.station_from_holes", "Fixture Station From Holes", crate::checked!("cam.fixtures.station_from_holes", station_from_holes))
         .contract(&STATION)
         .output(output_schema_for::<FixtureStationFound>)
@@ -227,7 +227,11 @@ fn seat_from_faces(_s: &mut Session, p: &Value) -> Result<Value> {
     let jaw = flat_face(&imported, &r.jaw, "jaw face").map_err(|e| bad(CMD, e))?;
     let floor = flat_face(&imported, &r.floor, "floor").map_err(|e| bad(CMD, e))?;
     let found = edit::seat_from_faces(&jaw, &floor).map_err(|e| bad(CMD, e))?;
-    Ok(json!({"seat": found.seat, "slide_axis": found.slide_axis}))
+    let model_opening = match &r.moving {
+        Some(m) => Some(edit::model_opening(&jaw, &flat_face(&imported, m, "moving jaw's face").map_err(|e| bad(CMD, e))?).map_err(|e| bad(CMD, e))?),
+        None => None,
+    };
+    Ok(json!({"seat": found.seat, "slide_axis": found.slide_axis, "model_opening": model_opening}))
 }
 
 fn station_from_holes(_s: &mut Session, p: &Value) -> Result<Value> {

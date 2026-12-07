@@ -148,12 +148,48 @@ pub fn seat_from_faces(jaw: &FlatFace, floor: &FlatFace) -> Result<SeatFound, St
 }
 
 /// The seat turned half round about its Z: the fixed jaw on the other side of the stock, as seen
-/// from the front of the machine. The slide axis goes with it.
+/// from the front of the machine (a Kurt's fixed jaw is at the back, a Chick's toward the
+/// operator). The slide axis is the model's own and stays: the moving jaw still opens away from
+/// the fixed jaw, now along the seat's -Y.
 #[must_use]
 pub fn seat_turned(s: SeatFound) -> SeatFound {
     let f = s.seat.frame;
-    let neg = |a: [f64; 3]| [-a[0], -a[1], -a[2]];
-    SeatFound { seat: Seat { frame: Frame { x_axis: neg(f.x_axis), ..f }, ..s.seat }, slide_axis: neg(s.slide_axis) }
+    let x = f.x_axis;
+    SeatFound { seat: Seat { frame: Frame { x_axis: [-x[0] + 0.0, -x[1] + 0.0, -x[2] + 0.0], ..f }, ..s.seat }, slide_axis: s.slide_axis }
+}
+
+/// Whether a vise's fixed jaw is at the back of the machine (away from the operator, +Y) when it
+/// is set on the table unturned: its moving jaw then opens toward the operator, along the
+/// seat's -Y (a Kurt). `false`: the fixed jaw is toward the operator (a Chick). `None` without a
+/// seat and a slide, or with a seat or slide that is not a frame and a direction.
+#[must_use]
+pub fn fixed_jaw_at_back(def: &solidcraft_cam_model::FixtureDef) -> Option<bool> {
+    let seat = def.seat.as_ref()?;
+    let slide = def.slide.as_ref()?;
+    let r = crate::place::rigid(&seat.frame, "seat").ok()?;
+    let along = r.y.dot(unit(slide.axis, "the slide axis").ok()?);
+    (along.abs() > 0.5).then_some(along < 0.0)
+}
+
+/// The opening a vise's model is drawn at: the gap from the fixed jaw's clamping face to the
+/// moving jaw's, which must face it.
+///
+/// # Errors
+/// When the two faces do not face each other within [`SQUARE_TOL_DEG`], or the moving jaw's face
+/// is behind the fixed jaw's.
+pub fn model_opening(jaw: &FlatFace, moving: &FlatFace) -> Result<f64, String> {
+    let nj = unit(jaw.normal, "the jaw face's normal")?;
+    let nm = unit(moving.normal, "the moving jaw face's normal")?;
+    let pj = point(jaw.point, "the jaw face")?;
+    let pm = point(moving.point, "the moving jaw's face")?;
+    if nj.dot(nm) > -SQUARE_TOL_DEG.to_radians().cos() {
+        return Err(format!("the moving jaw's face must face the fixed jaw's face (within {SQUARE_TOL_DEG}°)"));
+    }
+    let gap = (pm - pj).dot(nj);
+    if gap < -1e-6 {
+        return Err("the moving jaw's face is behind the fixed jaw's: pick the two faces that close on the stock".into());
+    }
+    Ok(gap.max(0.0))
 }
 
 /// A station from the top face and the holes (or studs) of one spot: 1 hole gives its centre, 2

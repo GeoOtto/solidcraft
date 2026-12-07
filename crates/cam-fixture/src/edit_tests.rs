@@ -41,10 +41,21 @@ fn a_seat_sits_on_the_floor_at_the_jaw_face_middle() {
 fn turning_a_seat_puts_the_fixed_jaw_on_the_other_side() {
     let s = seat_turned(seat_from_faces(&jaw(), &floor()).expect("seat"));
     assert!(near(s.seat.frame.x_axis, [-1.0, 0.0, 0.0]));
-    assert!(near(s.slide_axis, [0.0, -1.0, 0.0]));
+    // The jaw still opens the way the model's does: now along the seat's -Y.
+    assert!(near(s.slide_axis, [0.0, 1.0, 0.0]));
     let r = crate::place::rigid(&s.seat.frame, "seat").expect("a frame");
     assert!(r.y.dist(Vec3::new(0.0, -1.0, 0.0)) < 1e-12, "Y turns with X");
     assert!(near(seat_turned(s).seat.frame.x_axis, [1.0, 0.0, 0.0]));
+}
+
+#[test]
+fn a_vises_drawn_opening_is_the_gap_between_its_jaw_faces() {
+    let moving = FlatFace { point: [0.0, 50.0, 30.0], normal: [0.0, -1.0, 0.0], corners: vec![[-20.0, 50.0, 10.0], [20.0, 50.0, 60.0]] };
+    assert!((model_opening(&jaw(), &moving).expect("opening") - 50.0).abs() < 1e-9);
+    // Closed jaws; a face that looks the same way as the fixed jaw's; one behind it.
+    assert_eq!(model_opening(&jaw(), &FlatFace { point: [0.0, 0.0, 30.0], ..moving.clone() }), Ok(0.0));
+    assert!(model_opening(&jaw(), &FlatFace { normal: [0.0, 1.0, 0.0], ..moving.clone() }).expect_err("same way").contains("face the fixed"));
+    assert!(model_opening(&jaw(), &FlatFace { point: [0.0, -30.0, 30.0], ..moving }).expect_err("behind").contains("behind"));
 }
 
 #[test]
@@ -122,4 +133,17 @@ fn proshop_links_are_https_and_short() {
         assert!(!proshop_link_is_valid(bad), "{bad:?}");
     }
     assert!(!proshop_link_is_valid(&format!("https://a/{}", "x".repeat(MAX_LINK_CHARS))));
+}
+
+#[test]
+fn a_turned_vise_has_its_fixed_jaw_at_the_back() {
+    let found = seat_from_faces(&jaw(), &floor()).expect("seat");
+    let vise = |f: SeatFound| solidcraft_cam_model::FixtureDef {
+        seat: Some(f.seat),
+        slide: Some(solidcraft_cam_model::Slide { axis: f.slide_axis, model_opening: 0.0, open_max: 100.0 }),
+        ..crate::tests::plate()
+    };
+    assert_eq!(fixed_jaw_at_back(&vise(found)), Some(false), "as measured: the jaw opens along the seat's +Y");
+    assert_eq!(fixed_jaw_at_back(&vise(seat_turned(found))), Some(true));
+    assert_eq!(fixed_jaw_at_back(&crate::tests::plate()), None);
 }

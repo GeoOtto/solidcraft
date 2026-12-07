@@ -183,9 +183,10 @@ fn library(_s: &mut Session, p: &Value) -> Result<Value> {
     let fixtures = read.imported.library.fixtures.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
     let problems = read.imported.problems.iter().map(|p| json!({"index": p.index, "id": p.id, "message": p.message})).collect::<Vec<_>>();
     let hashes = read.imported.library.fixtures.iter().map(super::manufacture_fixture_edit::entry_hash).collect::<Vec<_>>();
+    let back = read.imported.library.fixtures.iter().map(fixture::edit::fixed_jaw_at_back).collect::<Vec<_>>();
     let default = read.imported.library.default_fixture.as_ref().filter(|d| read.imported.library.fixtures.iter().any(|f| &f.id == *d));
     Ok(
-        json!({"name": read.imported.library.name, "fixtures": fixtures, "problems": problems, "newer": read.imported.newer.is_some(), "default_fixture": default, "hashes": hashes}),
+        json!({"name": read.imported.library.name, "fixtures": fixtures, "problems": problems, "newer": read.imported.newer.is_some(), "default_fixture": default, "hashes": hashes, "fixed_jaw_back": back}),
     )
 }
 

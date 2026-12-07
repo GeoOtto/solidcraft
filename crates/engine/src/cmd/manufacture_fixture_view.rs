@@ -101,7 +101,7 @@ pub fn model_meshes(folder: &Path, path: &str, cancel: &dyn Fn() -> bool) -> Res
             out.cut_short = true;
             continue;
         };
-        triangles += mesh.triangles.len();
+        triangles += mesh.triangle_count();
         if triangles > MAX_SHOWN_TRIANGLES {
             out.cut_short = true;
             break;

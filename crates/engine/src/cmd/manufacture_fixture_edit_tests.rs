@@ -94,6 +94,12 @@ fn a_vise_seat_is_measured_from_its_jaw_face_and_floor() {
     assert!(near(&found["slide_axis"], [0.0, 1.0, 0.0]));
     assert!((seat["jaw_height"].as_f64().unwrap() - 40.0).abs() < 1e-6);
     assert!((seat["jaw_width"].as_f64().unwrap() - 120.0).abs() < 1e-6);
+    assert_eq!(found["model_opening"], Value::Null);
+    // With the moving jaw's face, the opening the model is drawn at.
+    let moving = plane_face(&m, "Moving", [0.0, -1.0, 0.0], [0.0, 50.0, 70.0]);
+    let mut with = at(jaw, floor);
+    with["moving"] = json!({"body": "Moving", "face": moving});
+    assert!((run(&mut s, "cam.fixtures.seat_from_faces", with)["model_opening"].as_f64().unwrap() - 50.0).abs() < 1e-6);
     // The back of the fixed jaw faces away from the stock.
     assert!(refused(&mut s, "cam.fixtures.seat_from_faces", at(back, floor)).contains("jaw face"));
     // A face that is not there, a body that is not there.
@@ -191,6 +197,7 @@ fn a_save_changes_only_its_own_fixture_and_refuses_a_stale_edit() {
     assert_eq!(saved["replaced"], false);
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
     assert_eq!(listed["hashes"][0], saved["entry"]);
+    assert_eq!(listed["fixed_jaw_back"], json!([false]));
     assert_eq!(listed["fixtures"][0]["proshop"], "https://millmold.adionsystems.com/procnc/fixtures/FX-1");
     // A new fixture with an id the library has is refused: it would replace someone's fixture.
     assert!(refused(&mut s, "cam.fixtures.save", save_params(&dir, &vise_def(), None)).contains("already has"));

@@ -98,6 +98,10 @@ pub struct FixtureLibraryListing {
     pub default_fixture: Option<String>,
     /// Each fixture's entry hash, in the order of `fixtures`: the `was` of a save or removal.
     pub hashes: Vec<String>,
+    /// For each fixture, in the order of `fixtures`: true when a vise's fixed jaw is at the back
+    /// of the machine set down unturned, false when it is toward the operator, null for a
+    /// fixture with no jaws.
+    pub fixed_jaw_back: Vec<Option<bool>>,
 }
 
 /// A fixture added to a library.
@@ -211,6 +215,10 @@ pub struct FixtureSeatFromFacesParams {
     pub jaw: FaceRef,
     /// The floor the stock sits on (the jaw floor or the parallel rest).
     pub floor: FaceRef,
+    /// A vise's moving jaw's clamping face: when given, the opening the model is drawn at is
+    /// measured too.
+    #[serde(default)]
+    pub moving: Option<FaceRef>,
 }
 
 /// Work out a station (where another fixture is fastened) from a top face and the holes or
@@ -268,6 +276,8 @@ pub struct FixtureSeatFound {
     pub seat: Value,
     /// The way the moving jaw opens: the seat's +Y.
     pub slide_axis: [f64; 3],
+    /// With `moving`: the gap between the jaw faces as the model is drawn, mm.
+    pub model_opening: Option<f64>,
 }
 
 /// A station worked out from holes.
