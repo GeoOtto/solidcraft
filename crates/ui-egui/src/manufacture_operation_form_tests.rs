@@ -371,6 +371,43 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     assert_eq!(pocket.stepdown, "5 mm");
 }
 
+/// A new drilling picks every hole its drill fits, in one operation (George, 2026-12-07); a
+/// hole picked by hand stops the next tool replacing the list.
+#[test]
+fn a_new_drilling_picks_every_hole_its_drill_fits() {
+    let (mut app, setup) = job();
+    let mut drill = end_mill();
+    drill["id"] = json!("dr8");
+    drill["number"] = json!(8);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(8.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    let mut small = drill.clone();
+    small["id"] = json!("dr5");
+    small["number"] = json!(5);
+    small["diameter"] = json!(5.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [drill, small]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1, "the 8 mm hole: {:?}", form.geometry);
+    assert!(form.auto_holes);
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_holes_for_tool", count = "1", size = "8 mm").as_ref()));
+    // Another drill: no hole its size, so the list follows it to empty; back again, back in.
+    form.tool = "dr5".into();
+    holes_for_tool(&mut app, &mut form);
+    assert!(form.geometry.is_empty());
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1);
+    // Picked by hand from here: a tool change leaves the list alone.
+    form.auto_holes = false;
+    form.tool = "dr5".into();
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1);
+}
+
 #[test]
 fn a_bad_value_is_refused_with_its_field() {
     let (mut app, setup) = job();

@@ -336,6 +336,10 @@ pub struct OperationForm {
     /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
     pub(crate) area: Option<egui::Rect>,
     pub(crate) hole_boxes: Option<egui::Rect>,
+    /// A new drilling's holes picked for its tool (George, 2026-12-07): the tool they were picked
+    /// for, and whether the list is still that pick (a hand pick stops the next tool replacing it).
+    pub(crate) auto_holes_for: Option<String>,
+    pub(crate) auto_holes: bool,
     /// The widget that had the keyboard as the last frame ended: a box drawn before the form
     /// gives the keyboard up as it takes Enter, so this frame's focus can't tell.
     pub(crate) focus: Option<egui::Id>,
@@ -536,6 +540,8 @@ impl OperationForm {
             hover_row: None,
             area: None,
             hole_boxes: None,
+            auto_holes_for: None,
+            auto_holes: false,
             focus: None,
             diameters: Vec::new(),
             strategy,
@@ -1780,6 +1786,7 @@ pub(crate) fn show(
         pick_plane(app, form, PlaneChange::Check);
     }
     form.name_by_default(&app.session.doc, program);
+    holes_for_tool(app, form);
     refresh_shown(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
@@ -1819,10 +1826,12 @@ pub(crate) fn show(
     match press {
         Press::None => {}
         Press::SameDiameter => {
+            form.auto_holes = false;
             let sizes: Vec<f64> = form.diameters.iter().map(|(_, d)| *d).collect();
             add_holes(app, form, |d| sizes.iter().any(|s| (s - d).abs() <= HOLE_SIZE_TOL));
         }
         Press::DiameterRange => {
+            form.auto_holes = false;
             let doc = &app.session.doc;
             let mm = |t: &str| length_input::eval(doc, t, ValueKind::Length).ok();
             match (mm(&form.hole_from), mm(&form.hole_to)) {
@@ -1834,10 +1843,12 @@ pub(crate) fn show(
             }
         }
         Press::Clear => {
+            form.auto_holes = false;
             form.geometry.clear();
             form.note = None;
         }
         Press::Remove(row) => {
+            form.auto_holes = false;
             let mut gone = form.shown.rows.get(row).map(|r| r.refs.clone()).unwrap_or_default();
             gone.sort_unstable();
             for i in gone.into_iter().rev() {
@@ -1970,6 +1981,7 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     };
     let before = form.geometry.len();
     take_picked(app, form, picked, want);
+    form.auto_holes = false;
     if let Some(size) = modelled.filter(|_| form.geometry.len() > before) {
         take_chamfer_size(app, form, size);
     }
@@ -2002,6 +2014,7 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
         refs_from_selection(&at, &faces, want)
     };
     take_picked(app, form, picked, want);
+    form.auto_holes = false;
 }
 
 /// Whether two picks are the same face.
@@ -2245,6 +2258,31 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
             form.take_heights(&app.session.doc, &answer);
         }
     }
+}
+
+/// How close a hole must be to a drill's diameter for the drill to be picked for it, mm.
+const DRILL_FITS: f64 = 0.01;
+
+/// A new drilling picks every hole of its tool's size (George, 2026-12-07: the holes for the
+/// tool, in one operation), once per tool, while its holes are empty or still that pick; holes
+/// picked by hand are never replaced.
+pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
+    if form.strategy != StrategyChoice::Drill || form.editing.is_some() || form.kept_kind.is_some() || form.tool.is_empty() {
+        return;
+    }
+    if form.auto_holes_for.as_deref() == Some(form.tool.as_str()) {
+        return;
+    }
+    form.auto_holes_for = Some(form.tool.clone());
+    if !(form.geometry.is_empty() || form.auto_holes) {
+        return;
+    }
+    let Some(d) = app.session.doc.manufacture.tool(&form.tool).map(|t| t.diameter).filter(|d| *d > 0.0) else { return };
+    form.geometry.clear();
+    add_holes(app, form, |h| (h - d).abs() <= DRILL_FITS);
+    form.auto_holes = !form.geometry.is_empty();
+    let size = length_input::shown(&app.session.doc, d);
+    form.note = Some(tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string());
 }
 
 /// How close two hole diameters must be to count as the same size, mm.
