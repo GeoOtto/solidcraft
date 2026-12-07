@@ -909,8 +909,19 @@ fn program_view(
     if let Some(op) = &picked_operation {
         crate::manufacture_toolpath_view::findings_list(app, ui, op);
     }
+    // The stock is shown after the picked operation; with a setup picked, after its last
+    // operation; with nothing picked, after the last operation of the program. So the stock
+    // shows as soon as there is an operation, without a pick (George, 2026-12-07).
+    let last_live = |s: &Value| {
+        s["operations"].as_array().into_iter().flatten().rev().find(|o| o["suppressed"] != true).and_then(|o| o["id"].as_str()).map(str::to_string)
+    };
+    let stock_after = match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        Some(Pick::Setup(id)) => setups.iter().find(|s| s["id"].as_str() == Some(id.as_str())).and_then(last_live),
+        _ => setups.iter().rev().find_map(last_live),
+    };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
-    crate::manufacture_stock_view::tick(app, ui.ctx());
+    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }

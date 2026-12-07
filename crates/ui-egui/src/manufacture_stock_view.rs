@@ -73,6 +73,16 @@ fn state_id() -> egui::Id {
     egui::Id::unique("manufacture_stock_view.state")
 }
 
+fn target_id() -> egui::Id {
+    egui::Id::unique("manufacture_stock_view.target")
+}
+
+/// The operation the stock is shown after: the picked one, else the last of the picked setup,
+/// else the last of the program, so the stock shows without a pick.
+fn target(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|d| d.get_temp::<Option<String>>(target_id())).flatten()
+}
+
 fn hidden_id() -> egui::Id {
     egui::Id::unique("manufacture_stock_view.hidden")
 }
@@ -98,10 +108,11 @@ fn stop(r: &Running) {
 
 /// Keeps the stock in step with the pick and the design: called each frame the Manufacture window
 /// is drawn, after it has set the picked operation.
-pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context) {
+pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>) {
+    ctx.data_mut(|d| d.insert_temp(target_id(), after));
     let shared = state(ctx);
     let Ok(mut st) = shared.lock() else { return };
-    let wanted = crate::manufacture_toolpath_view::picked(ctx).filter(|_| shown(ctx)).map(|op| (app.session.uid, app.session.doc_revision(), op));
+    let wanted = target(ctx).filter(|_| shown(ctx)).map(|op| (app.session.uid, app.session.doc_revision(), op));
     let Some(key) = wanted else {
         if let Some(r) = st.running.take() {
             stop(&r);
@@ -184,7 +195,7 @@ pub(crate) fn status(ctx: &egui::Context) -> Option<String> {
     }
     let shared = state(ctx);
     let st = shared.lock().ok()?;
-    let picked = crate::manufacture_toolpath_view::picked(ctx)?;
+    let picked = target(ctx)?;
     if st.running.as_ref().is_some_and(|r| r.key.2 == picked) || st.settling.as_ref().is_some_and(|(k, _)| k.2 == picked) {
         return Some(tr!("ui.cam.stock_working").to_string());
     }
@@ -200,7 +211,7 @@ fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     if !shown(ctx) {
         return None;
     }
-    let picked = crate::manufacture_toolpath_view::picked(ctx)?;
+    let picked = target(ctx)?;
     let shared = state(ctx);
     let st = shared.lock().ok()?;
     match &st.done {

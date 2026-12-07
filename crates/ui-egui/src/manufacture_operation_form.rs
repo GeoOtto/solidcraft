@@ -1262,7 +1262,19 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
-                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction, cusp: None, overlap: None, shallow_angle: None, edge_band: 0.15 }
+                Strategy::SteepShallow3d {
+                    faces: geometry,
+                    passes: passes()?,
+                    slope,
+                    tolerance,
+                    boundary,
+                    surfaces,
+                    direction,
+                    cusp: None,
+                    overlap: None,
+                    shallow_angle: None,
+                    edge_band: 0.15,
+                }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
