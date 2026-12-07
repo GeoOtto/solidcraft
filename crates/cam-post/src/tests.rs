@@ -42,6 +42,7 @@ fn vf2() -> Machine {
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -100,7 +101,9 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         manual_tool_change: false,
         neck_diameter: None,
         taper_angle: None,
@@ -140,8 +143,11 @@ fn setup(offset: u32) -> Setup {
         stock_rule: None,
         fixture_bodies: vec![],
         workholding: vec![],
+        findings: vec![],
         part_bodies: vec![],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
@@ -263,6 +269,17 @@ M30
 %
 ";
     assert_eq!(text, expected);
+}
+
+#[test]
+fn air_through_the_tool_turns_on_and_off_where_flood_does() {
+    // George, 2026-12-06: through-tool air blast is M73 on, M74 off on the shop's Haas mills.
+    let mut blast = path("Blast", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    blast.coolant = Coolant::AirThroughTool;
+    let text = run(&vf2(), &[blast]);
+    assert_block(&text, &["G00 G90 G54 X0. Y0. S5000 M03", "G43 H1 Z1. M73"]);
+    assert_block(&text, &["M74", "M05"]);
+    assert!(!text.contains("M08") && !text.contains("M09"), "{text}");
 }
 
 #[test]
@@ -715,6 +732,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
@@ -952,3 +970,5 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     assert_eq!(ok.check(), Ok(()));
     assert_eq!(PostOptions::default().check(), Ok(()));
 }
+
+mod mazak;

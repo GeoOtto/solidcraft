@@ -251,6 +251,12 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
         FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
         FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
+        // The strategy's own sentence (cam-model `FindingKind::Note`).
+        FindingKind::Note { text } => text.clone(),
+        FindingKind::FixtureBlocked { fixture, length } => {
+            tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
+        }
+        FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }
