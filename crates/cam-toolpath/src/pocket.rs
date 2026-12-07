@@ -3,13 +3,15 @@
 //! it starts in the middle and works out to the wall. Islands are holes of the region and are
 //! cleared round the same way.
 
-use cad_values::{Loop2, Region2, Vec2};
-use solidcraft_cam_model::{Move, Passes};
+use cad_values::{Loop2, Region2, Seg2, Vec2};
+use solidcraft_cam_model::{Leads, Move, Passes};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
+use crate::contour::{LeadPair, lead_at, wants_lead};
+use crate::engagement::{engagement, side_cut_angle};
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
 use crate::link;
 use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
@@ -44,6 +46,7 @@ pub fn pocket<K: Regions>(
     };
     let order = cutting_order(kernel, &plan.rings)?;
     let levels = depth_levels(passes)?;
+    let wall = wall_leads(kernel, &plan, cutter, passes, stop)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
@@ -66,6 +69,36 @@ pub fn pocket<K: Regions>(
                 // deeper than one stepover; the whole tool-centre region would let a link slot
                 // through rings not cut yet (Bench Ben on #145).
                 let bounded = plan.rings.get(*ring).map(|r| r.1.as_slice()).unwrap_or(&[]);
+                // The wall ring, reached staying down, comes on and off the wall on its leads
+                // where one fits and cuts no harder than the ring itself ([`wall_lead`]).
+                let lead = match (&wall, *ring, n > 0, at) {
+                    (Some(w), 0, true, Some(zq)) if (zq - z).abs() <= TOL => wall_lead(kernel, w, lp, start, cutter.radius)?,
+                    _ => None,
+                };
+                if let Some((segs, pair)) = &lead {
+                    let to = pair.ins.first().or(segs.first()).map(|s| s.start()).unwrap_or(p);
+                    let linked = match here {
+                        Some(h) => link_inside(kernel, bounded, h, to)?,
+                        None => false,
+                    };
+                    let there = if linked {
+                        path.line(v3(to, z), feeds.cutting);
+                        true
+                    } else {
+                        match plan.rings.get(ring + 1) {
+                            Some((_, swept)) if plan.stepover_used <= cutter.radius => {
+                                stay_down(kernel, &mut path, swept, Some(bounded), to, z, passes, feeds)?
+                            }
+                            _ => false,
+                        }
+                    };
+                    if there {
+                        path.segs_at(&pair.ins, z);
+                        path.segs_at(segs, z);
+                        path.segs_at(&pair.outs, z);
+                        continue;
+                    }
+                }
                 if n > 0
                     && let (Some(h), Some(zq)) = (here, at)
                     && (zq - z).abs() <= TOL
@@ -115,6 +148,95 @@ pub fn pocket<K: Regions>(
         z_above = z;
     }
     Ok(path.finish(passes.clearance_height))
+}
+
+/// What the wall ring's leads need: their shape, the material the wall ring cuts (the floor the
+/// tool reaches less what the inner rings swept), and the most engagement a lead may take.
+pub(crate) struct WallLeads {
+    pub leads: Leads,
+    /// The wall ring's tool-centre region: every lead stays inside it.
+    pub wall: Vec<Region2>,
+    pub band: Vec<Region2>,
+    pub limit: f64,
+}
+
+/// How much more than the ring's straight side cut (radians) a lead's engagement may measure:
+/// rounding, not geometry.
+const LEAD_ENGAGE_SLACK: f64 = 1e-3;
+
+/// The wall ring's leads for a pocket with `passes.leads` (George, 2026-12-07: arc on and arc
+/// off), or `None`: no leads asked, no inner ring, or a stepover above the tool radius (then the
+/// inner rings' sweep is not surely everything inside the wall ring's band). With `None` the
+/// pocket is exactly as before.
+///
+/// Vera's condition (arc plan, 2026-12-07): the tool along the whole lead stays inside what the
+/// inner rings swept, plus what the wall ring cuts, and takes no more engagement than the
+/// ring's straight side cut. The lead's centre stays inside the wall ring's tool-centre region,
+/// so it removes nothing the pocket wouldn't; its engagement is measured exactly against the
+/// band left for the wall ring, every eighth of the tool radius along it.
+pub(crate) fn wall_leads<K: Regions>(
+    kernel: &K,
+    plan: &Rings,
+    cutter: Cutter,
+    passes: &Passes,
+    stop: Stop,
+) -> Result<Option<WallLeads>, ToolpathError> {
+    let Some(leads) = passes.leads.filter(wants_lead) else { return Ok(None) };
+    let (Some(wall), Some(inner)) = (plan.rings.first(), plan.rings.get(1)) else { return Ok(None) };
+    if plan.stepover_used > cutter.radius {
+        return Ok(None);
+    }
+    let reach = offset_regions_until(kernel, &wall.1, cutter.radius, stop)?;
+    let swept = offset_regions_until(kernel, &inner.1, cutter.radius, stop)?;
+    let band = kernel.region_boolean(&reach, &swept, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let limit = side_cut_angle(plan.stepover_used.min(cutter.radius), cutter.radius) + LEAD_ENGAGE_SLACK;
+    Ok(Some(WallLeads { leads, band, limit, wall: wall.1.clone() }))
+}
+
+/// The wall ring loop `lp` restarted where its lead goes and the lead, or `None` when no lead
+/// fits: tried at the ring's start `start` (nearest where the tool is), the middle of that
+/// segment, and the middle of the ring's longest segment, each with the lead shrunk as a
+/// contour shrinks it; a lead whose engagement measures over the limit anywhere is not taken.
+///
+/// An arc on, coming tangent into the band the wall ring cuts, turns its front toward the wall
+/// while it is still going in, so it measures over the ring's straight side cut wherever the
+/// band is a full stepover; then only the arc off is taken (at the ring's start): it leaves
+/// into what the ring has just cut and takes no engagement.
+pub(crate) fn wall_lead<K: Regions>(
+    kernel: &K,
+    w: &WallLeads,
+    lp: &Loop2,
+    start: usize,
+    radius: f64,
+) -> Result<Option<(Vec<Seg2>, LeadPair)>, ToolpathError> {
+    let longest = lp.segs.iter().enumerate().max_by(|a, b| a.1.length().total_cmp(&b.1.length())).map(|(i, _)| i).unwrap_or(0);
+    let mut off_only = None;
+    for (i, t) in [(start, 0.0), (start, 0.5), (longest, 0.5)] {
+        let segs = split_full_circles(restart_loop(lp, i, t));
+        let Some(pair) = lead_at(kernel, &segs, &w.wall, RegionPlace::Inside, w.leads)? else { continue };
+        if lead_engagement_within(kernel, &w.band, &pair.ins, radius, w.limit)? {
+            return Ok(Some((segs, pair)));
+        }
+        if off_only.is_none() && i == start && t == 0.0 && !pair.outs.is_empty() {
+            off_only = Some((segs, LeadPair { ins: Vec::new(), outs: pair.outs }));
+        }
+    }
+    Ok(off_only)
+}
+
+/// Whether the tool's engagement along `ins`, against `material`, stays within `limit`.
+fn lead_engagement_within<K: Regions>(kernel: &K, material: &[Region2], ins: &[Seg2], radius: f64, limit: f64) -> Result<bool, ToolpathError> {
+    let step = radius / 8.0;
+    for seg in ins {
+        let n = ((seg.length() / step).ceil() as usize).clamp(2, 4096);
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            if engagement(kernel, material, seg.point_at(t), radius, Some(seg.derivative(t)))? > limit {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The clearing rings of a pocket and the stepover they are spaced at.

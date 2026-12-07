@@ -381,6 +381,30 @@ fn a_round_pocket_clears_in_rings_one_stepover_apart() {
 }
 
 #[test]
+fn a_pocket_wall_ring_arcs_off_the_wall_and_on_only_where_it_cuts_no_harder() {
+    // The round pocket above with arc on and arc off asked (George, 2026-12-07). Coming onto the
+    // wall ring's full 4 mm band on an arc would turn the tool's front into the wall while it is
+    // still going in, a heavier bite than the ring's own (Vera's condition): so no arc on, and
+    // the tool comes to the ring as before; the arc off (a quarter turn of radius 2) leaves into
+    // what the ring just cut.
+    let r = [region(circle(v(0.0, 0.0), 20.0), vec![])];
+    let mut p = passes(0.0, -6.0, 6.0, 4.0);
+    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 0.0, lead_out: true });
+    let moves = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
+    let rings = TAU * (15.0 + 11.0 + 7.0 + 3.0);
+    let len = cut_length_at(&moves, -6.0);
+    assert!((len - (rings + 3.0 * 4.0 + PI)).abs() < 1e-6, "{len}");
+    // The arc off ends inside the wall ring, a lead's radius in from it at most.
+    let last = moves.iter().rev().find(|m| (m.to[2] + 6.0).abs() < 1e-9).unwrap().to;
+    let d = last[0].hypot(last[1]);
+    assert!(d < 15.0 - 1e-6 && d >= 15.0 - 2.0 * 2.0 - 1e-6, "{last:?}");
+    // No leads asked: the pocket as before.
+    p.leads = None;
+    let plain = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
+    assert!((cut_length_at(&plain, -6.0) - (rings + 12.0)).abs() < 1e-6);
+}
+
+#[test]
 fn a_pocket_with_an_island_never_comes_closer_than_the_tool_radius() {
     let r = [region(rect(0.0, 0.0, 80.0, 50.0), vec![circle(v(40.0, 25.0), 8.0)])];
     let mut p = passes(0.0, -10.0, 5.0, 3.0);

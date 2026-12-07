@@ -916,7 +916,13 @@ fn lead_shape(segs: &[Seg2], l: &Leads) -> Option<LeadPair> {
 /// touches the contour, with its middle on the free side. Where the whole lead doesn't fit,
 /// the arc is halved up to three times, then the same without the straight run (Vera's plan
 /// conditions, 2026-12-07); `None` when nothing fits.
-fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: RegionPlace, l: Leads) -> Result<Option<LeadPair>, ToolpathError> {
+pub(crate) fn lead_at<K: Regions>(
+    kernel: &K,
+    segs: &[Seg2],
+    keep: &[Region2],
+    place: RegionPlace,
+    l: Leads,
+) -> Result<Option<LeadPair>, ToolpathError> {
     let Some(p) = segs.first().map(|s| s.start()) else {
         return Ok(None);
     };
