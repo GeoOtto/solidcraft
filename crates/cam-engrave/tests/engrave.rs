@@ -295,7 +295,7 @@ fn a_character_the_cycle_cannot_cut_is_left_out_and_the_rest_is_cut() {
     assert_eq!(strokes, clean_strokes);
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
     let FindingKind::Note { text: note, lengths } = &tp.findings[0].kind else { panic!("{:?}", tp.findings[0].kind) };
-    assert_eq!(note, "This character was left out of the engraving: \\ (character 2). The engraving cycle can't cut it; the rest of the text is cut.");
+    assert_eq!(note, "Engraving \"AB\" (left out: \\ (character 2); the engraving cycle can't cut it).");
     assert!(lengths.is_empty());
     // At the face, where the backslash would have started: after "A" along the baseline.
     let after_a = engrave::text_length("A", 6.0);
@@ -310,14 +310,24 @@ fn a_character_the_cycle_cannot_cut_is_left_out_and_the_rest_is_cut() {
     let FindingKind::Note { text: note, .. } = &tp.findings[0].kind else { panic!() };
     assert_eq!(
         note,
-        "These characters were left out of the engraving: ( (character 1), '\\t' (character 3), ) (character 5), , (character 6). The engraving cycle can't cut them; the rest of the text is cut."
+        "Engraving \"AB\" (left out: ( (character 1), '\\t' (character 3), ) (character 5), , (character 6); the engraving cycle can't cut them)."
     );
     assert!(close(tp.findings[0].at, [10.0, 20.0, 5.0]));
 
     // A long run is counted past ten.
     let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text(&format!("A{}", "°".repeat(12)))))))).unwrap_or_else(|e| panic!("{e}"));
     let FindingKind::Note { text: note, .. } = &tp.findings[0].kind else { panic!() };
-    assert!(note.contains("° (character 11), and 2 more."), "{note}");
+    assert!(note.contains("° (character 11), and 2 more;"), "{note}");
+
+    // A serial-style mark: the note says exactly what the part will read.
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text("A-12\\3")))))).unwrap_or_else(|e| panic!("{e}"));
+    let FindingKind::Note { text: note, lengths } = &tp.findings[0].kind else { panic!() };
+    assert_eq!(note, "Engraving \"A-123\" (left out: \\ (character 5); the engraving cycle can't cut it).");
+    // A `{}` in the kept text survives the note's length filling, read as typed.
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text("{}\\")))))).unwrap_or_else(|e| panic!("{e}"));
+    let FindingKind::Note { text: braces, lengths: none } = &tp.findings[0].kind else { panic!() };
+    assert_eq!(solidcraft_cam_model::note_text(braces, none, |mm| format!("{mm} mm")).replace('\u{2060}', ""), "Engraving \"{}\" (left out: \\ (character 3); the engraving cycle can't cut it).");
+    assert!(lengths.is_empty());
 
     // Clean text has no finding.
     let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text("MMT")))))).unwrap_or_else(|e| panic!("{e}"));

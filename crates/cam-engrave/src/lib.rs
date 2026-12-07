@@ -120,15 +120,20 @@ fn shown_char(c: char) -> String {
     if (c.is_whitespace() && c != ' ') || c.is_control() { format!("{c:?}") } else { c.to_string() }
 }
 
-/// The warning for characters left out of an engraving (each with its place in the text): which
-/// ones, where, and that the rest is cut.
-fn left_out_note(left_out: &[(usize, char)]) -> String {
+/// The warning for characters left out of an engraving: the text exactly as it will be cut (a
+/// changed mark is a wrong part, so the operator reads what the machine writes), then which
+/// characters were left out and where (each with its place in the original text).
+///
+/// A finding's note turns each `{}` into a length, so a `{}` in the kept text is written with an
+/// invisible word joiner between its braces: it reads the same and stays as typed.
+fn left_out_note(kept: &str, left_out: &[(usize, char)]) -> String {
+    let quoted: String = kept.chars().map(shown_char).collect::<String>().replace("{}", "{\u{2060}}");
     let mut named: Vec<String> = left_out.iter().take(LISTED_LEFT_OUT).map(|(at, c)| format!("{} (character {at})", shown_char(*c))).collect();
     if left_out.len() > LISTED_LEFT_OUT {
         named.push(format!("and {} more", left_out.len() - LISTED_LEFT_OUT));
     }
-    let (them, these) = if left_out.len() == 1 { ("it", "This character was") } else { ("them", "These characters were") };
-    format!("{these} left out of the engraving: {}. The engraving cycle can't cut {them}; the rest of the text is cut.", named.join(", "))
+    let them = if left_out.len() == 1 { "it" } else { "them" };
+    format!("Engraving \"{quoted}\" (left out: {}; the engraving cycle can't cut {them}).", named.join(", "))
 }
 
 /// Check `content` as a G47 line would.
@@ -278,7 +283,7 @@ pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
         let before: String = text.chars().take(first - 1).collect();
         let along = if before.is_empty() { 0.0 } else { text_length(&before, e.height) };
         let p = place([along, 0.0], e.start, e.angle);
-        findings.push(Finding { at: [p[0], p[1], e.top], kind: FindingKind::note(left_out_note(&left_out), &[]) });
+        findings.push(Finding { at: [p[0], p[1], e.top], kind: FindingKind::note(left_out_note(text, &left_out), &[]) });
         kept_engrave = Engrave { content, ..e.clone() };
         &kept_engrave
     } else {
