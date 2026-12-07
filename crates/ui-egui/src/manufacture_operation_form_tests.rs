@@ -295,6 +295,12 @@ fn a_bore_and_a_trace_save_and_read_back() {
     assert_eq!((kind["strategy"].as_str(), kind["internal"].as_bool(), kind["direction"].as_str()), (Some("bore"), Some(true), Some("climb")));
     assert!(kind["pitch"].is_null());
     assert_eq!(kind["finishing_passes"], 1);
+    // No stepdown row on a bore, so a blank one (from a new contour) never stops Save; and it
+    // takes at least one finishing turn, naming the field (Bench Ben).
+    bore.stepdown.clear();
+    assert!(bore.command(&app.session.doc).is_ok());
+    bore.bore_finish = "0".into();
+    assert!(bore.command(&app.session.doc).unwrap_err().starts_with(tr!("ui.cam_op_bore_finish")));
     bore.internal = false;
     bore.bore_pitch = "1.5 mm".into();
     bore.bore_finish = "2".into();

@@ -1067,6 +1067,8 @@ impl OperationForm {
                     s if s <= 0.0 => (top - bottom).max(0.0),
                     s => s,
                 },
+                // A bore drops by its pitch and shows no stepdown: keep what was saved (Bench Ben).
+                StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
             };
             Ok(Passes {
@@ -1116,7 +1118,9 @@ impl OperationForm {
                     .bore_finish
                     .trim()
                     .parse::<u32>()
-                    .map_err(|_| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_finish"), reason = self.bore_finish.trim()))?;
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_finish"), reason = self.bore_finish.trim()))?;
                 let pitch =
                     if self.bore_pitch.trim().is_empty() { None } else { Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?) };
                 Strategy::Bore {
