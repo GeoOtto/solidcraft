@@ -2217,6 +2217,6 @@ fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
     p.feed_height = Some(2.54);
-    let s = Strategy::Pocket2d { faces: vec![], passes: p };
+    let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
     assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }
