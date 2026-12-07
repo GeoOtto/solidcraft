@@ -185,6 +185,9 @@ pub struct OperationForm {
     pub peck: String,
     pub dwell: String,
     pub rigid: bool,
+    /// A contour's picked start (design coordinates, mm), carried as the operation has it until
+    /// the form has its pick button.
+    pub contour_entry: Option<[f64; 3]>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Engrave a serial number the control counts (else the text).
@@ -275,6 +278,7 @@ impl OperationForm {
             peck: len(1.0),
             dwell: "0".into(),
             rigid: true,
+            contour_entry: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -339,7 +343,8 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, .. } => {
+            Strategy::Contour2d { edges, passes, side, entry } => {
+                self.contour_entry = *entry;
                 self.geometry = edges.clone();
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
@@ -518,9 +523,12 @@ impl OperationForm {
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
             StrategyChoice::Face => Strategy::Face { passes: passes()? },
-            StrategyChoice::Contour => {
-                Strategy::Contour2d { edges: geometry, passes: passes()?, side: SIDES.get(self.side).copied().unwrap_or(Side::Outside), entry: None }
-            }
+            StrategyChoice::Contour => Strategy::Contour2d {
+                edges: geometry,
+                passes: passes()?,
+                side: SIDES.get(self.side).copied().unwrap_or(Side::Outside),
+                entry: self.contour_entry,
+            },
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
