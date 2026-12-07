@@ -188,9 +188,11 @@ mod look_at_tests;
 mod manage_dialogs_tests;
 mod manufacture_engrave_view;
 mod manufacture_fixture_view;
+pub mod manufacture_material;
 pub mod manufacture_operation_form;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
+pub mod manufacture_templates;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
 pub mod manufacture_window;
@@ -3664,7 +3666,7 @@ impl SolveApp {
             key_tips::toggle();
             return;
         }
-        if matches!(id, "cam.program" | "cam.setup.create" | "cam.operation.create" | "cam.tools.import")
+        if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import")
             || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);

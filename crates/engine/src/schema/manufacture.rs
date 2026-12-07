@@ -140,7 +140,9 @@ pub struct SetupCreateParams {
     /// The shop's op number for this setup (the `n` of `OP<n>`), so setup sheets and ProShop line up.
     #[serde(default)]
     pub op_number: Option<u32>,
-    /// The id of a machine in the program's machine list.
+    /// The id of a machine in the program's machine list, or of one of the shop's (copied into the
+    /// program). Left out: the last setup's machine, else the program's first, else the shop's
+    /// first. An empty string: no machine.
     #[serde(default)]
     pub machine: Option<String>,
     /// The work material: the id of a material in the shop's materials file.

@@ -215,6 +215,23 @@ pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     f
 }
 
+/// Fields for a NEW setup holding `uses` (a setup template's fixtures). The library is read on the
+/// first frame as for any form; nothing is taken as already sent.
+pub fn template_fields(doc: &Document, uses: &[FixtureUse]) -> WorkholdingFields {
+    let uses = uses
+        .iter()
+        .map(|u| {
+            let mut config = u.config.clone();
+            // Placing refuses a grip with parallels.
+            if config.parallels.is_some() {
+                config.grip = None;
+            }
+            use_fields(doc, u.def.clone(), &config, u.at)
+        })
+        .collect();
+    WorkholdingFields { uses, ..WorkholdingFields::default() }
+}
+
 /// The `fixture_bodies` parameter the ticks make: `None` when an edit leaves them as they were,
 /// or a new setup has none.
 pub fn design_param(f: &WorkholdingFields) -> Option<Value> {

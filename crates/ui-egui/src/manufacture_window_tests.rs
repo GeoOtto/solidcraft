@@ -21,6 +21,8 @@ fn a_setup_form_sends_its_stock_growth_in_millimetres() {
         workholding: Default::default(),
         refit: false,
         editing: None,
+        material: Default::default(),
+        ..Default::default()
     };
     let p = setup_params(&inch_doc(), &f).unwrap();
     assert_eq!(p["name"], "Vise");
@@ -51,10 +53,26 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.frames(2);
     let w = h.app.manufacture.as_ref().expect("New Setup opens the window");
     let Some(Form::Setup(f)) = w.form.clone() else { panic!("on a new setup's form") };
+    // A new program's first setup asks for a machine (no silent default); the shop's are listed,
+    // the UMC-750 first.
+    assert_eq!(f.machine, None);
+    assert!(f.machines.len() >= 2 && f.machines[0].1 == "Haas UMC-750", "{:?}", f.machines);
+    assert!(setup_params(&h.app.session.doc, &f).is_err(), "Save refuses until a machine is picked");
+    let f = SetupForm { machine: Some("haas-umc-750".into()), ..*f };
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
+    assert_eq!(h.app.session.doc.manufacture.setups[0].machine.as_deref(), Some("haas-umc-750"));
+    // The next new setup starts on that machine.
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(next)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a second setup form") };
+    assert_eq!(next.machine.as_deref(), Some("haas-umc-750"));
+    h.app.manufacture.as_mut().unwrap().form = None;
+    // Its tree row names the machine.
+    let prog = program(&mut h.app);
+    assert!(setup_line(&prog, &prog["setups"][0]).ends_with(" · Haas UMC-750"), "{}", setup_line(&prog, &prog["setups"][0]));
     // A new setup's zero is on top of the stock at its front-left corner: the stock box runs
     // from 0 up in X and Y and down from 0 in Z.
     let setup = &h.app.session.doc.manufacture.setups[0];
@@ -78,17 +96,38 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     h.app.ui.tab = TAB.into();
     h.frames(2);
     assert!(panel_available(&h.app), "entering the tab docks the Manufacture panel");
+    assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
+    // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
+    let registry = h.app.panel_runtime().unwrap().layout().registry();
+    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
+        let spec = registry.get(&solidcraft_panel_layout::PanelKind::new(kind).unwrap()).unwrap();
+        assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_panel_layout::Zone::Window), "{kind}");
+    }
+    // A form opens in its own docked panel, and closing that panel cancels it.
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    assert!(form_open(&h.app));
+    assert_eq!(form_title(&h.app), tr!("cmd.cam.setup.create"));
+    close_form(&mut h.app);
+    assert!(!form_open(&h.app));
+    // Back on the design tabs the Browser is back.
+    h.app.ui.tab = "MODEL".into();
+    h.frames(1);
+    assert!(!replaces_browser(&h.app));
+    h.app.ui.tab = TAB.into();
+    h.frames(1);
     // Without a setup or a tool, New Operation says why instead of opening a form.
     h.app.start("cam.operation.create");
     h.frames(1);
     let w = h.app.manufacture.as_ref().unwrap();
     assert!(w.form.is_none() && w.error.as_deref() == Some(tr!("ui.cam.no_setup")), "{:?}", w.error);
-    // A setup's menu edits it, starts an operation in it, or deletes it.
+    // A setup's menu edits it, starts an operation in it, saves it as a template, or deletes it.
     let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let menu = setup_menu(&s);
-    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:delete"]);
+    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]);
     assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
-    assert_eq!(menu[3].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu[3].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[4].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // An operation's menu moves it only where it can go.
     let first = operation_menu("op-1", false, &["op-1", "op-2"]);
     let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();

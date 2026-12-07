@@ -36,6 +36,7 @@ enum Product {
     Timeline2d,
     PartsLibrary,
     Manufacture,
+    ManufactureForm,
 }
 impl Product {
     const ALL: &[Self] = &[
@@ -53,6 +54,7 @@ impl Product {
         Self::Timeline2d,
         Self::PartsLibrary,
         Self::Manufacture,
+        Self::ManufactureForm,
     ];
     const NEW_RENDER: [Self; 3] = [Self::RenderLibrary, Self::RenderInspector, Self::RenderShots];
 
@@ -77,6 +79,7 @@ impl Product {
             Self::Timeline2d => 11,
             Self::PartsLibrary => 12,
             Self::Manufacture => 13,
+            Self::ManufactureForm => 14,
         }
     }
     fn visible(self, app: &crate::SolveApp) -> bool {
@@ -95,6 +98,7 @@ impl Product {
             Self::DrawingInspector => crate::drawing_workspace::inspector_visible(app),
             Self::PartsLibrary => app.preferences.library_open,
             Self::Manufacture => crate::manufacture_window::panel_available(app),
+            Self::ManufactureForm => crate::manufacture_window::form_open(app),
         }
     }
     fn set_visible(self, app: &mut crate::SolveApp, open: bool) {
@@ -115,6 +119,8 @@ impl Product {
             Self::Bom if !open => app.bom = None,
             Self::PartsLibrary => app.preferences.library_open = open,
             Self::Manufacture => crate::manufacture_window::set_panel_visible(app, open),
+            Self::ManufactureForm if !open => crate::manufacture_window::close_form(app),
+            Self::ManufactureForm => {}
             Self::Bom | Self::SketchOptions => {}
         }
     }
@@ -135,6 +141,7 @@ impl Product {
             Self::Timeline2d => "timeline-2d",
             Self::PartsLibrary => "parts-library",
             Self::Manufacture => "manufacture",
+            Self::ManufactureForm => "manufacture-form",
         }
     }
     fn kind(self) -> &'static str {
@@ -153,6 +160,7 @@ impl Product {
             Self::Timeline2d => "solidcraft.timeline_2d",
             Self::PartsLibrary => "solidcraft.parts_library",
             Self::Manufacture => "solidcraft.manufacture",
+            Self::ManufactureForm => "solidcraft.manufacture_form",
         }
     }
     fn title_key(self) -> &'static str {
@@ -170,6 +178,7 @@ impl Product {
             Self::DrawingInspector => "ui.drawing_sheets.settings",
             Self::PartsLibrary => "parts_library.title",
             Self::Manufacture => "ui.cam.window_title",
+            Self::ManufactureForm => "ui.cam.form_panel_title",
         }
     }
     fn icon(self) -> &'static str {
@@ -177,7 +186,7 @@ impl Product {
             Self::SketchOptions => "sketch",
             Self::Bom => "bom",
             Self::DrawingSheets => "ws_drawing",
-            Self::DrawingInspector => "settings",
+            Self::DrawingInspector | Self::ManufactureForm => "settings",
             Self::PartsLibrary => "folder",
             _ => "list",
         }
@@ -192,7 +201,8 @@ impl Product {
         }
         let render = crate::render_workspace::active(app);
         match self {
-            Self::Browser => !render && !crate::render_ui::focused(app),
+            // On the MANUFACTURE tab the program tree stands in the Browser's place.
+            Self::Browser => !render && !crate::render_ui::focused(app) && !crate::manufacture_window::replaces_browser(app),
             Self::History => !render && !crate::drawing_workspace::active(app) && !app.preferences.history_in_browser,
             Self::Timeline2d => false,
             Self::Assistant => crate::agent_chat::shown(app) && !app.preferences.agent_chat_popped,
@@ -207,6 +217,7 @@ impl Product {
             Self::DrawingInspector => crate::drawing_workspace::inspector_visible(app),
             Self::PartsLibrary => !render && !crate::render_ui::focused(app),
             Self::Manufacture => !render && crate::manufacture_window::panel_available(app),
+            Self::ManufactureForm => !render && crate::manufacture_window::form_open(app),
         }
     }
     fn default_zone(self, placement: &crate::prefs::Prefs) -> Zone {
@@ -216,7 +227,7 @@ impl Product {
             Self::RenderBrowser | Self::RenderLibrary if placement.render_browser_side == "right" => Zone::Right,
             Self::RenderShots | Self::Timeline2d => Zone::Bottom,
             Self::RenderInspector if placement.render_inspector_side != "left" => Zone::Right,
-            Self::SketchOptions | Self::Bom => Zone::Right,
+            Self::SketchOptions | Self::Bom | Self::ManufactureForm => Zone::Right,
             Self::DrawingInspector if placement.drawing_panel_side != "left" => Zone::Right,
             _ => Zone::Left,
         }
@@ -225,7 +236,7 @@ impl Product {
     fn column_owner(self, stack_history: bool) -> Self {
         match self {
             Self::History if stack_history => Self::Browser,
-            Self::DrawingSheets => Self::Browser,
+            Self::DrawingSheets | Self::Manufacture => Self::Browser,
             Self::RenderLibrary => Self::RenderBrowser,
             _ => self,
         }
@@ -274,7 +285,7 @@ impl Product {
                 ("choose-folder", "parts_library.choose_another", "folder"),
                 ("design-folder", "parts_library.design_folder", "open"),
             ],
-            Self::RenderShots | Self::SketchOptions | Self::Bom | Self::DrawingInspector | Self::Manufacture => Vec::new(),
+            Self::RenderShots | Self::SketchOptions | Self::Bom | Self::DrawingInspector | Self::Manufacture | Self::ManufactureForm => Vec::new(),
         };
         entries.into_iter().map(|(id, key, icon)| HeaderActionSpec { id: ControlId(id.into()), label_key: key.into(), icon: icon.into() }).collect()
     }
@@ -292,6 +303,9 @@ impl Product {
         }
         if self == Self::DrawingInspector {
             presentation.title = crate::drawing_workspace::inspector_title(app).into();
+        }
+        if self == Self::ManufactureForm {
+            presentation.title = crate::manufacture_window::form_title(app);
         }
         if self == Self::Browser && crate::drawing_workspace::active(app) && app.session.drawing("drawing.inspect").is_ok() {
             presentation.status = Some(tr!(app, "ui.drawing_browser_one_drawing").into());
@@ -445,7 +459,7 @@ impl Product {
                     })
                     .collect()
             }
-            Self::RenderShots | Self::SketchOptions | Self::Bom | Self::DrawingInspector | Self::Manufacture => Vec::new(),
+            Self::RenderShots | Self::SketchOptions | Self::Bom | Self::DrawingInspector | Self::Manufacture | Self::ManufactureForm => Vec::new(),
         };
         presentation
     }
@@ -762,7 +776,12 @@ pub(crate) fn drain_production_actions(app: &mut crate::SolveApp) -> PanelResult
             }
             Product::Browser => crate::browser::menu_action(app, &action.action.0).map_err(|reason| error(Rule::Availability, reason))?,
             Product::PartsLibrary => crate::parts_library::header_action(app, &action.action.0),
-            Product::RenderShots | Product::SketchOptions | Product::Bom | Product::DrawingInspector | Product::Manufacture => {}
+            Product::RenderShots
+            | Product::SketchOptions
+            | Product::Bom
+            | Product::DrawingInspector
+            | Product::Manufacture
+            | Product::ManufactureForm => {}
         }
     }
     Ok(())
@@ -1018,7 +1037,12 @@ pub(crate) fn sync_production_visibility(app: &mut crate::SolveApp) -> PanelResu
             && (Product::NEW_RENDER.contains(&product)
                 || matches!(
                     product,
-                    Product::DrawingSheets | Product::DrawingInspector | Product::Timeline2d | Product::PartsLibrary | Product::Manufacture
+                    Product::DrawingSheets
+                        | Product::DrawingInspector
+                        | Product::Timeline2d
+                        | Product::PartsLibrary
+                        | Product::Manufacture
+                        | Product::ManufactureForm
                 ))
             && visible
             && product.available(app)
@@ -1383,7 +1407,12 @@ fn registry() -> PanelResult<PanelRegistry> {
             // Its grid is a bottom strip of rows; a side column is too narrow for it.
             allowed_zones.retain(|zone| !zone.side());
         }
-        allowed_zones.insert(Zone::Window);
+        // The Manufacture tree and form live with the design's MANUFACTURE tab: a pop-out window
+        // lost them (George, 2026-12-07), so they dock only, like the tab's own column.
+        let manufacture = matches!(product, Product::Manufacture | Product::ManufactureForm);
+        if !manufacture {
+            allowed_zones.insert(Zone::Window);
+        }
         registry.register(PanelSpec {
             kind: PanelKind::new(product.kind())?,
             title_key: product.title_key().into(),
@@ -1391,7 +1420,9 @@ fn registry() -> PanelResult<PanelRegistry> {
             allowed_zones,
             default_zone: match product {
                 Product::History | Product::RenderShots | Product::Timeline2d => Zone::Bottom,
-                Product::RenderInspector | Product::SketchOptions | Product::Bom | Product::DrawingInspector => Zone::Right,
+                Product::RenderInspector | Product::SketchOptions | Product::Bom | Product::DrawingInspector | Product::ManufactureForm => {
+                    Zone::Right
+                }
                 _ => Zone::Left,
             },
             min_size: Size {
@@ -1423,8 +1454,8 @@ fn registry() -> PanelResult<PanelRegistry> {
             surface: PanelSurface::Translucent,
             // The 2D Timeline needs the full width and its own height; a tab beside the Browser cramps it.
             features: PanelFeatures {
-                popout: !library,
-                hot_closable: assistant || bom || library || product == Product::DrawingInspector,
+                popout: !library && !manufacture,
+                hot_closable: assistant || bom || library || matches!(product, Product::DrawingInspector | Product::ManufactureForm),
                 closable: !sketch,
                 tabbable: !two_d,
                 collapse_keeps_bottom: two_d,
@@ -1976,6 +2007,7 @@ impl FramePanelContent for ProductionFrame<'_> {
             Product::Bom => crate::bom_panel::shared_content(self.app, ui),
             Product::PartsLibrary => crate::parts_library::shared_content(self.app, ui),
             Product::Manufacture => crate::manufacture_window::panel_content(self.app, ui),
+            Product::ManufactureForm => crate::manufacture_window::form_content(self.app, ui),
             Product::RenderLibrary => crate::render_workspace::library::shared_library(self.app, ui),
             Product::RenderInspector => crate::render_workspace::inspector_panel::shared_body(self.app, ui),
             Product::RenderShots => crate::render_workspace::shots::shared_shots(self.app, ui, context.flow, slot == ContentSlot::Inline),

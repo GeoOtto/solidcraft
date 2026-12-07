@@ -35,7 +35,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("box")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
-        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
+        .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupId>)
@@ -87,7 +87,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("→ program: {model_version, tools, machines, setups} in the CAM model's form"),
 ];
 
-fn manufacture(s: &mut Session) -> &mut Manufacture {
+pub(super) fn manufacture(s: &mut Session) -> &mut Manufacture {
     Arc::make_mut(&mut s.doc_mut().manufacture)
 }
 
@@ -499,15 +499,16 @@ fn read_workholding(cmd: &str, values: Vec<Value>, stock: &Stock) -> Result<Vec<
     Ok(out)
 }
 
+/// A machine of the program, or of the shop's (added to the program when the command succeeds).
 fn check_machine(cmd: &str, s: &Session, machine: &str) -> Result<()> {
-    if s.doc.manufacture.machines.iter().any(|m| m.id == machine) {
+    if super::manufacture_machines::known(s, machine) {
         Ok(())
     } else {
-        Err(bad(cmd, format!("`machine`: no machine {machine:?} in the program")))
+        Err(bad(cmd, format!("`machine`: no machine {machine:?} in the program or the shop's machines")))
     }
 }
 
-fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
+pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.create";
     let r: SetupCreateParams = crate::schema::read(CMD, p)?;
     if s.doc.manufacture.setups.len() >= mfg::MAX_SETUPS {
@@ -519,7 +520,14 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(op)) => format!("OP{op}"),
         (None, None) => format!("Setup {n}"),
     };
-    if let Some(m) = &r.machine {
+    // Unless told none (""), a new setup runs on the last setup's machine, else the program's first;
+    // a program with no machine leaves it unset (the setup form asks for one).
+    let machine = match r.machine.as_deref() {
+        Some("") => None,
+        Some(m) => Some(m.to_string()),
+        None => super::manufacture_machines::default_for_new_setup(s),
+    };
+    if let Some(m) = &machine {
         check_machine(CMD, s, m)?;
     }
     let mut wcs = wcs_from(CMD, r.wcs.as_ref(), default_wcs())?;
@@ -547,7 +555,7 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         id: id.clone(),
         name,
         op_number: r.op_number,
-        machine: r.machine,
+        machine: machine.clone(),
         wcs,
         stock,
         stock_rule,
@@ -560,6 +568,9 @@ fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         material_text: r.material_text,
     };
     mfg::check_setup_material(&setup).map_err(|e| bad(CMD, e))?;
+    if let Some(m) = &machine {
+        super::manufacture_machines::ensure(CMD, s, m)?;
+    }
     manufacture(s).setups.push(setup);
     Ok(json!({ "setup": id }))
 }
@@ -629,6 +640,9 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     setup.clear_settled_findings();
     if setup == before {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+    }
+    if let Some(m) = &setup.machine {
+        super::manufacture_machines::ensure(CMD, s, m)?;
     }
     let id = setup.id.clone();
     manufacture(s).setups[i] = setup;
