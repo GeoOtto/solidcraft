@@ -187,7 +187,7 @@ pub struct OperationForm {
     pub rigid: bool,
     /// A drill op's hole chamfer, kept as it was saved until the form shows it (the forms thread
     /// adds its fields), so an edit never drops it.
-    pub drill_chamfer: Option<solidcraft_cam_model::HoleChamfer>,
+    pub drill_chamfer: Option<solidcraft_engine::doc::manufacture::model::HoleChamfer>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Engrave a serial number the control counts (else the text).
