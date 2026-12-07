@@ -634,12 +634,15 @@ pub(crate) fn drop_before(ops: &[&str], slot: usize, moving: &[String]) -> Optio
     ops.iter().skip(slot).find(|o| !moving.iter().any(|m| m == *o)).map(|o| (*o).to_string())
 }
 
-/// The setup and slot a drag lands in, from the rows drawn this frame: (rect, setup, slot above,
-/// slot below) and the pointer's height.
-pub(crate) fn drop_slot(rows: &[(egui::Rect, usize, usize, usize)], y: f32) -> Option<(usize, usize, f32)> {
-    let (rect, setup, above, below) =
-        rows.iter().find(|r| r.0.top() <= y && y < r.0.bottom()).or_else(|| rows.last().filter(|r| y >= r.0.bottom()))?;
-    if y < rect.center().y { Some((*setup, *above, rect.top())) } else { Some((*setup, *below, rect.bottom())) }
+/// One row of the tree for a drop: its rect, and the (setup, slot) a drop lands in above it and
+/// below it, so the line drawn and the landing place always agree.
+pub(crate) type DropRow = (egui::Rect, (usize, usize), (usize, usize));
+
+/// The setup and slot a drag lands in, and the height of the line that shows it, from the rows
+/// drawn this frame and the pointer's height.
+pub(crate) fn drop_slot(rows: &[DropRow], y: f32) -> Option<(usize, usize, f32)> {
+    let (rect, above, below) = rows.iter().find(|r| r.0.top() <= y && y < r.0.bottom()).or_else(|| rows.last().filter(|r| y >= r.0.bottom()))?;
+    if y < rect.center().y { Some((above.0, above.1, rect.top())) } else { Some((below.0, below.1, rect.bottom())) }
 }
 
 /// What a row's menu or double-click asks for.
@@ -767,7 +770,11 @@ fn program_view(
     }
     let mut asked = None;
     // Every row's place for a drop: (rect, setup, slot above it, slot below it).
-    let mut drops: Vec<(egui::Rect, usize, usize, usize)> = Vec::new();
+    let mut drops: Vec<DropRow> = Vec::new();
+    let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
+    // Picks of operations that are gone (deleted, undone) are let go.
+    w.also.retain(|o| order.contains(&o.as_str()));
+    let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
@@ -780,6 +787,7 @@ fn program_view(
         }
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
+            w.also.clear();
         }
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
@@ -787,8 +795,12 @@ fn program_view(
         if let Some(a) = row_menu(&row, setup_menu(&id)) {
             asked = Some(a);
         }
-        // A drop on a setup's row puts the operations at its end.
-        drops.push((row.rect, si, ops.len(), 0));
+        // Above a setup's row is the end of the setup before it; below it, this setup's start.
+        let above = match si.checked_sub(1) {
+            Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
+            None => (si, 0),
+        };
+        drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
@@ -799,16 +811,20 @@ fn program_view(
             if eye != was {
                 crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &[oid.as_str()], eye);
             }
-            drops.push((row.rect, si, oi, oi + 1));
+            drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
-                let more = ui.input(|i| i.modifiers.command || i.modifiers.shift) && row.clicked();
-                pick_operation(w, &oid, more);
+                // A right-click acts on the row it is on, alone, and shows that by picking it.
+                let how = match ui.input(|i| (i.modifiers.command, i.modifiers.shift)) {
+                    _ if row.secondary_clicked() => PickHow::One,
+                    (_, true) => PickHow::Range,
+                    (true, false) => PickHow::Toggle,
+                    _ => PickHow::One,
+                };
+                pick_operation(w, &oid, how, &order);
             }
             if row.drag_started() {
                 let picked = picked_operations(w);
                 let mut moving = if picked.contains(&oid) { picked } else { vec![oid.clone()] };
-                let order: Vec<&str> =
-                    setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
                 moving.sort_by_key(|id| order.iter().position(|o| o == id));
                 w.drag = Some(moving);
             }
@@ -864,9 +880,35 @@ fn program_view(
     });
 }
 
-/// A plain click picks one operation; Ctrl+click or Shift+click adds it to the picked ones, or
-/// takes it out.
-fn pick_operation(w: &mut ManufactureWindow, id: &str, more: bool) {
+/// How a click on an operation picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickHow {
+    /// A plain click: this one alone.
+    One,
+    /// Ctrl+click: add it, or take it out.
+    Toggle,
+    /// Shift+click: every operation from the picked one to this, in the program's `order`.
+    Range,
+}
+
+/// Picks operation `id` as `how` says; `order` is every operation in the program's order.
+fn pick_operation(w: &mut ManufactureWindow, id: &str, how: PickHow, order: &[&str]) {
+    let anchor = match &w.pick {
+        Some(Pick::Operation(a)) => order.iter().position(|o| o == a),
+        _ => None,
+    };
+    let more = match how {
+        PickHow::One => false,
+        PickHow::Toggle => true,
+        PickHow::Range => {
+            if let (Some(a), Some(b)) = (anchor, order.iter().position(|o| *o == id)) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                w.also = order[lo..=hi].iter().filter(|o| Some(a) != order.iter().position(|x| x == *o)).map(|o| (*o).to_string()).collect();
+                return;
+            }
+            false
+        }
+    };
     if !more {
         w.pick = Some(Pick::Operation(id.to_string()));
         w.also.clear();
@@ -894,13 +936,7 @@ fn picked_operations(w: &ManufactureWindow) -> Vec<String> {
 
 /// While operations are dragged: a line where they would land; on release, one
 /// `cam.operation.move` for all of them (one undo step). Esc cancels.
-fn drag_operations(
-    ui: &mut egui::Ui,
-    setups: &[Value],
-    drops: &[(egui::Rect, usize, usize, usize)],
-    w: &mut ManufactureWindow,
-    run: &mut Option<(&'static str, Value)>,
-) {
+fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &mut ManufactureWindow, run: &mut Option<(&'static str, Value)>) {
     let Some(moving) = w.drag.clone() else { return };
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         w.drag = None;
@@ -1049,8 +1085,6 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     )
 }
 
-/// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
-/// an unusable value stays in the form with its reason.
 /// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
 fn footer_id() -> egui::Id {
     egui::Id::unique("cam_form_footer")
@@ -1071,6 +1105,8 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnc
     ui.allocate_rect(footer, egui::Sense::hover());
 }
 
+/// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
+/// an unusable value stays in the form with its reason.
 pub(crate) fn form_buttons(
     ui: &mut egui::Ui,
     params: impl FnOnce() -> Result<(&'static str, Value), String>,

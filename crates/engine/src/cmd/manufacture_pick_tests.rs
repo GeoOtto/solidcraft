@@ -44,6 +44,16 @@ fn x_is_laid_square_to_the_tool_axis_and_refused_along_it() {
     assert_eq!(x_for([1.0, 0.0, 0.0], Some([1.0, 0.0, 0.0])), Some([0.0, 1.0, 0.0]));
     assert_eq!(x_for([0.0, 0.0, -1.0], Some([0.0, -1.0, 0.0])), Some([0.0, -1.0, 0.0]));
     assert_eq!(x_for([f64::NAN, 0.0, 1.0], None), None);
+    // Zero's height: a flat face square to the tool axis, either way up.
+    let s = part();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let faces: Vec<[f64; 3]> = (0..b.body.face_count()).map(|i| direction(&st, Clicked::Face { body: "Part", index: i }).unwrap()).collect();
+    let top = faces.iter().position(|n| *n == [0.0, 0.0, 1.0]).unwrap();
+    let side = faces.iter().position(|n| *n == [1.0, 0.0, 0.0]).unwrap();
+    assert!(zero_face(&st, "Part", top, [0.0, 0.0, 1.0]).is_ok());
+    assert!(zero_face(&st, "Part", top, [0.0, 0.0, -1.0]).is_ok());
+    assert!(zero_face(&st, "Part", side, [0.0, 0.0, 1.0]).unwrap_err().contains("not square"));
 }
 
 #[test]

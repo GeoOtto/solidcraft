@@ -100,6 +100,14 @@ pub fn x_for(z: [f64; 3], old_x: Option<[f64; 3]>) -> Option<[f64; 3]> {
     old_x.and_then(|x| x_square_to(z, x)).or_else(|| x_square_to(z, [1.0, 0.0, 0.0])).or_else(|| x_square_to(z, [0.0, 1.0, 0.0]))
 }
 
+/// Whether a clicked face can take zero's height for tool axis `z`: a flat face square to it.
+/// The reason when not, for the form to say at the click.
+pub fn zero_face(st: &ModelState, body: &str, index: usize, z: [f64; 3]) -> Result<(), String> {
+    let n = direction(st, Clicked::Face { body, index }).map_err(|_| "pick a flat face to put zero on its height".to_string())?;
+    let z = unit(z).ok_or_else(|| "set the tool axis first".to_string())?;
+    if dot(n, z).abs() > 1.0 - 1e-9 { Ok(()) } else { Err("that face is not square to the tool axis: pick one that is to put zero on its height".into()) }
+}
+
 /// What a picked zero point is, for the form to say in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zero {

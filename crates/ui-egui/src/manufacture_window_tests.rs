@@ -364,22 +364,31 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     assert_eq!(drop_before(&ops, 1, &moving(&["b", "c"])), Some("d".into()), "a moved row is skipped");
     assert_eq!(drop_before(&ops, 4, &moving(&["a"])), None, "at the end");
     let row = |top: f32| egui::Rect::from_min_size(egui::pos2(0.0, top), egui::vec2(100.0, 20.0));
-    // A setup row, then its two operations.
-    let rows = [(row(0.0), 0, 2, 0), (row(20.0), 0, 0, 1), (row(40.0), 0, 1, 2)];
-    assert_eq!(drop_slot(&rows, 5.0).map(|(s, k, _)| (s, k)), Some((0, 2)), "on the setup's row: its end");
-    assert_eq!(drop_slot(&rows, 25.0).map(|(s, k, _)| (s, k)), Some((0, 0)), "upper half: before the row");
-    assert_eq!(drop_slot(&rows, 35.0).map(|(s, k, _)| (s, k)), Some((0, 1)), "lower half: after it");
-    assert_eq!(drop_slot(&rows, 90.0).map(|(s, k, _)| (s, k)), Some((0, 2)), "below the tree: after the last row");
+    // Setup 0 with two operations, then setup 1 with none.
+    let rows = [(row(0.0), (0, 0), (0, 0)), (row(20.0), (0, 0), (0, 1)), (row(40.0), (0, 1), (0, 2)), (row(60.0), (0, 2), (1, 0))];
+    let at = |y: f32| drop_slot(&rows, y).map(|(s, k, _)| (s, k));
+    assert_eq!(at(5.0), Some((0, 0)), "above the first setup's row: its start");
+    assert_eq!(at(25.0), Some((0, 0)), "upper half: before the row");
+    assert_eq!(at(35.0), Some((0, 1)), "lower half: after it");
+    assert_eq!(at(65.0), Some((0, 2)), "above the next setup's row: the end of the setup before");
+    assert_eq!(at(75.0), Some((1, 0)), "below a setup's row: its start");
+    assert_eq!(at(200.0), Some((1, 0)), "below the tree: after the last row");
+    assert_eq!(drop_slot(&rows, 65.0).map(|(_, _, y)| y), Some(60.0), "the line is drawn where it lands");
     assert_eq!(drop_slot(&[], 5.0), None);
     let mut w = ManufactureWindow { document: String::new(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None };
-    pick_operation(&mut w, "a", false);
-    pick_operation(&mut w, "c", true);
-    pick_operation(&mut w, "b", true);
+    let order = ["a", "b", "c", "d", "e"];
+    pick_operation(&mut w, "a", PickHow::One, &order);
+    pick_operation(&mut w, "c", PickHow::Toggle, &order);
+    pick_operation(&mut w, "b", PickHow::Toggle, &order);
     assert_eq!(picked_operations(&w), ["a", "c", "b"]);
-    pick_operation(&mut w, "c", true);
+    pick_operation(&mut w, "c", PickHow::Toggle, &order);
     assert_eq!(picked_operations(&w), ["a", "b"], "Ctrl+click again takes it out");
-    pick_operation(&mut w, "a", true);
+    pick_operation(&mut w, "a", PickHow::Toggle, &order);
     assert_eq!(picked_operations(&w), ["b"]);
-    pick_operation(&mut w, "d", false);
+    pick_operation(&mut w, "d", PickHow::Range, &order);
+    assert_eq!(picked_operations(&w), ["b", "c", "d"], "Shift+click picks the run between");
+    pick_operation(&mut w, "a", PickHow::Range, &order);
+    assert_eq!(picked_operations(&w), ["b", "a"], "a range the other way, from the same first pick");
+    pick_operation(&mut w, "d", PickHow::One, &order);
     assert_eq!(picked_operations(&w), ["d"], "a plain click picks one");
 }
