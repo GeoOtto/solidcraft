@@ -3,6 +3,15 @@
 use solidcraft_cam_model::{Strategy, ThreadDirection, ThreadHand};
 
 #[test]
+fn passes_saved_before_feed_height_read_with_none() {
+    let json = r#"{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let p: solidcraft_cam_model::Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.feed_height, None);
+    let set = solidcraft_cam_model::Passes { feed_height: Some(2.54), ..p };
+    assert_eq!(serde_json::from_value::<solidcraft_cam_model::Passes>(serde_json::to_value(&set).unwrap()).unwrap(), set);
+}
+
+#[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
     let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
     let s: Strategy = serde_json::from_str(json).unwrap();
@@ -103,4 +112,21 @@ fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     assert_eq!(refs.resolve(&no_face), Err(UnresolvedHeight { height: "retract", from: F::Face { face: "Part::f3".into() } }));
     let no_stock = HeightLevels { stock_top: None, face: &face, ..no_face };
     assert_eq!(refs.resolve(&no_stock), Err(UnresolvedHeight { height: "top", from: F::StockTop }));
+}
+
+#[test]
+fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
+    use solidcraft_cam_model::{CutDirection, TraceChamfer};
+    const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
+    "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
+    let b: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"bore","holes":["part::f3"],{PASSES}}}"#)).unwrap();
+    let Strategy::Bore { internal, pitch, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
+    assert_eq!((*internal, *pitch, *finishing_passes, *spring_pass, *direction), (true, None, 1, false, CutDirection::Climb));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
+    let t: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"trace","curves":["sketch1::line2"],{PASSES},"chamfer":{{"width":0.5,"tip_offset":0.2}}}}"#))
+            .unwrap();
+    let Strategy::Trace { axial_offset, chamfer, .. } = &t else { panic!("{t:?}") };
+    assert_eq!((*axial_offset, *chamfer), (0.0, Some(TraceChamfer { width: 0.5, tip_offset: 0.2 })));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
 }
