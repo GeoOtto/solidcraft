@@ -1034,6 +1034,30 @@ fn edge_where(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
     format_geometry_ref("Part", &names[i])
 }
 
+/// George (2026-12-07): chamfer picks at several heights were all cut at the first pick's. The
+/// hole's top edge (Z 20) and an edge of the pocket floor (Z 15) in one chamfer: each loop
+/// reaches the strategy with its own height.
+#[test]
+fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
+    let (s, _) = plate();
+    let rim =
+        edge_where(&s, |p: &Vec3| (((p.x - 45.0).det_powi(2) + (p.y - 20.0).det_powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    let floor = edge_where(&s, |p: &Vec3| (p.z - 15.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9);
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let strategy: Strategy =
+        serde_json::from_value(json!({"strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5})).unwrap();
+    let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(g.regions.len(), 2, "{:?}", g.regions);
+    assert_eq!(g.region_tops.len(), 2);
+    let mut tops: Vec<f64> = g.region_tops.iter().map(|z| (z * 1e9).round() / 1e9).collect();
+    tops.sort_by(f64::total_cmp);
+    // The two picks 5 apart, as on the part (the heights are in the setup's frame).
+    assert!((tops[1] - tops[0] - 5.0).abs() < 1e-9, "{tops:?}");
+}
+
 /// Each hole a drill operation on `holes` reads: (top, depth).
 fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<Vec<(f64, f64)>, String> {
     use solidcraft_doc::manufacture::model::{DrillCycle, HoleChamfer};

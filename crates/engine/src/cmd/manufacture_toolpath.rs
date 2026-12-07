@@ -293,13 +293,15 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
 /// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
 /// holding the edge is kept, a hole's loop turned round so it encloses the hole.
-/// The loops' regions, the bodies they came from and the height of the first edge.
-type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
+/// The loops' regions, the bodies they came from, the height of the first edge and each loop's
+/// own height (the level of the edges that picked it), index for index with the regions.
+type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>, Vec<f64>);
 
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
     let mut level_z = None;
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut out = Vec::new();
+    let mut tops = Vec::new();
     let mut used = Vec::new();
     for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
@@ -349,6 +351,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                     if !picked.contains(&key) {
                         picked.push(key);
                         out.push(alone);
+                        tops.push((lo + hi) / 2.0);
                     }
                 }
             }
@@ -358,7 +361,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         }
         used.push(b.name.clone());
     }
-    Ok((out, used, level_z))
+    Ok((out, used, level_z, tops))
 }
 
 /// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
@@ -677,10 +680,14 @@ fn geometry(
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if !edges.is_empty() {
-                let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
+                let (regions, from, z, tops) = edge_loops(st, bodies, frame, edges)?;
                 g.regions = regions;
-                // A chamfer is cut at the height of the face its edges are on.
+                // A chamfer is cut at the height of the face its edges are on; picks at several
+                // heights are each cut at theirs (George, 2026-12-07).
                 g.top = z;
+                if matches!(strategy, Strategy::Chamfer2d { .. }) {
+                    g.region_tops = tops;
+                }
                 used.extend(from);
             }
         }
