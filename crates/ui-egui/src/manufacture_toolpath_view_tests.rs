@@ -171,3 +171,17 @@ fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     let empty = ShownToolpath { paths: std::sync::Arc::new(vec![path(true, 0.0)]), ..tp };
     assert!(feed_range([&empty]).is_none(), "no move at feed, no key");
 }
+
+#[test]
+fn a_generate_error_on_an_operations_row_is_said_without_command_names_or_stored_face_names() {
+    let pick = |r: &str| (r == "102936-6120-0039::F3:face:12|F3:face:34").then(|| ("edges".to_string(), 2));
+    let raw = "invalid parameters for `cam.operation.generate`: operation \"EM .5 Chamfer\": `102936-6120-0039::F3:face:12|F3:face:34` borders no flat face at right angles to the tool axis";
+    assert_eq!(shop_words_with(raw, pick), format!("{} borders no flat face at right angles to the tool axis", tr!("ui.cam.picked_edge", n = "2")));
+    // A stored name no pick holds, and a hint naming a command.
+    assert_eq!(
+        shop_words_with("`Part::F1:face:9` has no current toolpath: generate it first (cam.operation.generate)", pick),
+        format!("{} has no current toolpath: generate it first", tr!("ui.cam.picked_item"))
+    );
+    // Plain words pass through.
+    assert_eq!(shop_words_with("pick the holes", pick), "pick the holes");
+}

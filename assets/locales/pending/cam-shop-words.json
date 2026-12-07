@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam.picked_edge": "picked edge {n}",
+    "ui.cam.picked_face": "picked face {n}",
+    "ui.cam.picked_hole": "picked hole {n}",
+    "ui.cam.picked_item": "a picked face or edge"
+  },
+  "ar": {
+    "ui.cam.picked_edge": "الحافة المختارة {n}",
+    "ui.cam.picked_face": "الوجه المختار {n}",
+    "ui.cam.picked_hole": "الثقب المختار {n}",
+    "ui.cam.picked_item": "وجه أو حافة مختارة"
+  },
+  "de": {
+    "ui.cam.picked_edge": "gewählte Kante {n}",
+    "ui.cam.picked_face": "gewählte Fläche {n}",
+    "ui.cam.picked_hole": "gewählte Bohrung {n}",
+    "ui.cam.picked_item": "eine gewählte Fläche oder Kante"
+  },
+  "he": {
+    "ui.cam.picked_edge": "קצה נבחר {n}",
+    "ui.cam.picked_face": "פאה נבחרת {n}",
+    "ui.cam.picked_hole": "חור נבחר {n}",
+    "ui.cam.picked_item": "פאה או קצה נבחרים"
+  },
+  "ja": {
+    "ui.cam.picked_edge": "選択したエッジ {n}",
+    "ui.cam.picked_face": "選択した面 {n}",
+    "ui.cam.picked_hole": "選択した穴 {n}",
+    "ui.cam.picked_item": "選択した面またはエッジ"
+  },
+  "ko": {
+    "ui.cam.picked_edge": "선택한 모서리 {n}",
+    "ui.cam.picked_face": "선택한 면 {n}",
+    "ui.cam.picked_hole": "선택한 구멍 {n}",
+    "ui.cam.picked_item": "선택한 면 또는 모서리"
+  },
+  "vi": {
+    "ui.cam.picked_edge": "cạnh đã chọn {n}",
+    "ui.cam.picked_face": "mặt đã chọn {n}",
+    "ui.cam.picked_hole": "lỗ đã chọn {n}",
+    "ui.cam.picked_item": "một mặt hoặc cạnh đã chọn"
+  },
+  "zh": {
+    "ui.cam.picked_edge": "所选边 {n}",
+    "ui.cam.picked_face": "所选面 {n}",
+    "ui.cam.picked_hole": "所选孔 {n}",
+    "ui.cam.picked_item": "所选的面或边"
+  }
+}
