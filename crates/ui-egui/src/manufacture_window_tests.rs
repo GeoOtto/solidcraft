@@ -284,3 +284,34 @@ fn a_later_setup_starts_from_what_the_last_one_left() {
     assert_eq!(p["wcs"]["origin_at"]["at"], "model");
     h.app.run("cam.setup.create", p).unwrap();
 }
+
+/// Dragging operations in the tree: where they land, and Ctrl+click picking several (George,
+/// 2026-12-07: "moving an operation up in the setup should just be dragging").
+#[test]
+fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
+    use crate::manufacture_window::{drop_before, drop_slot};
+    let ops = ["a", "b", "c", "d"];
+    let moving = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(drop_before(&ops, 1, &moving(&["c"])), Some("b".into()));
+    assert_eq!(drop_before(&ops, 1, &moving(&["b", "c"])), Some("d".into()), "a moved row is skipped");
+    assert_eq!(drop_before(&ops, 4, &moving(&["a"])), None, "at the end");
+    let row = |top: f32| egui::Rect::from_min_size(egui::pos2(0.0, top), egui::vec2(100.0, 20.0));
+    // A setup row, then its two operations.
+    let rows = [(row(0.0), 0, 2, 0), (row(20.0), 0, 0, 1), (row(40.0), 0, 1, 2)];
+    assert_eq!(drop_slot(&rows, 5.0).map(|(s, k, _)| (s, k)), Some((0, 2)), "on the setup's row: its end");
+    assert_eq!(drop_slot(&rows, 25.0).map(|(s, k, _)| (s, k)), Some((0, 0)), "upper half: before the row");
+    assert_eq!(drop_slot(&rows, 35.0).map(|(s, k, _)| (s, k)), Some((0, 1)), "lower half: after it");
+    assert_eq!(drop_slot(&rows, 90.0).map(|(s, k, _)| (s, k)), Some((0, 2)), "below the tree: after the last row");
+    assert_eq!(drop_slot(&[], 5.0), None);
+    let mut w = ManufactureWindow { document: String::new(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None };
+    pick_operation(&mut w, "a", false);
+    pick_operation(&mut w, "c", true);
+    pick_operation(&mut w, "b", true);
+    assert_eq!(picked_operations(&w), ["a", "c", "b"]);
+    pick_operation(&mut w, "c", true);
+    assert_eq!(picked_operations(&w), ["a", "b"], "Ctrl+click again takes it out");
+    pick_operation(&mut w, "a", true);
+    assert_eq!(picked_operations(&w), ["b"]);
+    pick_operation(&mut w, "d", false);
+    assert_eq!(picked_operations(&w), ["d"], "a plain click picks one");
+}

@@ -147,6 +147,26 @@ fn an_operation_moves_to_another_setup() {
     let p = program(&mut s);
     assert!(p["setups"][0]["operations"].as_array().unwrap().is_empty());
     assert_eq!(p["setups"][1]["operations"][0]["id"], json!(op));
+    // Several at once, from both setups, land together in the program's order: one undo step.
+    let ops: Vec<String> = (0..3)
+        .map(|_| run(&mut s, "cam.operation.create", json!({"setup": one, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string())
+        .collect();
+    let ids = |s: &mut Session, k: usize| -> Vec<String> {
+        program(s)["setups"][k]["operations"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap().to_string()).collect()
+    };
+    run(&mut s, "cam.operation.move", json!({"operation": ops[2], "also": [op, ops[0]], "setup": one, "before": ops[1]}));
+    assert_eq!(ids(&mut s, 0), [ops[0].clone(), ops[2].clone(), op.clone(), ops[1].clone()]);
+    assert!(ids(&mut s, 1).is_empty());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(ids(&mut s, 0), ops);
+    assert_eq!(ids(&mut s, 1), [op.clone()]);
+    for (params, says) in [
+        (json!({"operation": ops[0], "also": [ops[1]], "before": ops[1]}), "before itself"),
+        (json!({"operation": ops[0], "also": ["nope"]}), "nope"),
+    ] {
+        let e = s.execute("cam.operation.move", &params).unwrap_err().to_string();
+        assert!(e.contains(says), "{params}: {e}");
+    }
 }
 
 #[test]

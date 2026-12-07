@@ -54,6 +54,11 @@ pub struct ManufactureWindow {
     pub error: Option<String>,
     /// Toolpaths drawn coloured by feed (off until ticked).
     pub feed_colours: bool,
+    /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
+    pub also: Vec<String>,
+    /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
+    /// "moving an operation up in the setup should just be dragging").
+    pub drag: Option<Vec<String>>,
 }
 
 impl ManufactureWindow {
@@ -82,7 +87,7 @@ pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {
         return;
     }
-    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false });
+    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None });
 }
 
 /// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
@@ -482,7 +487,20 @@ fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, 
     });
     let rect = response.response.rect.with_max_x(ui.max_rect().right());
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), rect.center());
-    ui.interact(rect, ui.scope_id().with(key), egui::Sense::click())
+    ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag())
+}
+
+/// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
+/// list `ops` that is not itself being moved, else at the end of the setup.
+pub(crate) fn drop_before(ops: &[&str], slot: usize, moving: &[String]) -> Option<String> {
+    ops.iter().skip(slot).find(|o| !moving.iter().any(|m| m == *o)).map(|o| (*o).to_string())
+}
+
+/// The setup and slot a drag lands in, from the rows drawn this frame: (rect, setup, slot above,
+/// slot below) and the pointer's height.
+pub(crate) fn drop_slot(rows: &[(egui::Rect, usize, usize, usize)], y: f32) -> Option<(usize, usize, f32)> {
+    let (rect, setup, above, below) = rows.iter().find(|r| r.0.top() <= y && y < r.0.bottom()).or_else(|| rows.last().filter(|r| y >= r.0.bottom()))?;
+    if y < rect.center().y { Some((*setup, *above, rect.top())) } else { Some((*setup, *below, rect.bottom())) }
 }
 
 /// What a row's menu or double-click asks for.
@@ -597,7 +615,9 @@ fn program_view(
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
     let mut asked = None;
-    for s in &setups {
+    // Every row's place for a drop: (rect, setup, slot above it, slot below it).
+    let mut drops: Vec<(egui::Rect, usize, usize, usize)> = Vec::new();
+    for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
         let row = tree_row(ui, &id, &setup_line(s), picked, false, 0.0);
@@ -611,13 +631,24 @@ fn program_view(
             asked = Some(a);
         }
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
-        for op in s["operations"].as_array().into_iter().flatten() {
+        // A drop on a setup's row puts the operations at its end.
+        drops.push((row.rect, si, ops.len(), 0));
+        for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
-            let picked = w.pick == Some(Pick::Operation(oid.clone()));
+            let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent);
+            drops.push((row.rect, si, oi, oi + 1));
             if row.clicked() || row.secondary_clicked() {
-                w.pick = Some(Pick::Operation(oid.clone()));
+                let more = ui.input(|i| i.modifiers.command || i.modifiers.shift) && row.clicked();
+                pick_operation(w, &oid, more);
+            }
+            if row.drag_started() {
+                let picked = picked_operations(w);
+                let mut moving = if picked.contains(&oid) { picked } else { vec![oid.clone()] };
+                let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
+                moving.sort_by_key(|id| order.iter().position(|o| o == id));
+                w.drag = Some(moving);
             }
             if row.double_clicked() {
                 asked = Some(RowAction::EditOperation(oid.clone()));
@@ -636,6 +667,7 @@ fn program_view(
             }
         }
     }
+    drag_operations(ui, &setups, &drops, w, run);
     let picked_operation = match &w.pick {
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
@@ -672,6 +704,73 @@ fn program_view(
             }
         });
     });
+}
+
+/// A plain click picks one operation; Ctrl+click or Shift+click adds it to the picked ones, or
+/// takes it out.
+fn pick_operation(w: &mut ManufactureWindow, id: &str, more: bool) {
+    if !more {
+        w.pick = Some(Pick::Operation(id.to_string()));
+        w.also.clear();
+        return;
+    }
+    if w.pick == Some(Pick::Operation(id.to_string())) {
+        w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
+    } else if let Some(i) = w.also.iter().position(|o| o == id) {
+        w.also.remove(i);
+    } else if matches!(w.pick, Some(Pick::Operation(_))) {
+        w.also.push(id.to_string());
+    } else {
+        w.pick = Some(Pick::Operation(id.to_string()));
+    }
+}
+
+/// The picked operations: `pick` first, then the others.
+fn picked_operations(w: &ManufactureWindow) -> Vec<String> {
+    let first = match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        _ => None,
+    };
+    first.into_iter().chain(w.also.iter().cloned()).collect()
+}
+
+/// While operations are dragged: a line where they would land; on release, one
+/// `cam.operation.move` for all of them (one undo step). Esc cancels.
+fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[(egui::Rect, usize, usize, usize)], w: &mut ManufactureWindow, run: &mut Option<(&'static str, Value)>) {
+    let Some(moving) = w.drag.clone() else { return };
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        w.drag = None;
+        return;
+    }
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let target = pointer.and_then(|p| drop_slot(drops, p.y));
+    if let Some((_, _, y)) = target {
+        let x = drops.first().map_or(ui.max_rect().left(), |r| r.0.left());
+        let line = egui::Stroke::new(2.0, solidcraft_theme::Tokens::get().accent);
+        ui.painter().hline(x..=ui.max_rect().right(), y, line);
+    }
+    if !ui.input(|i| i.pointer.any_released()) {
+        ui.ctx().request_repaint();
+        return;
+    }
+    w.drag = None;
+    let (Some((si, slot, _)), Some(first)) = (target, moving.first()) else { return };
+    let Some(setup) = setups.get(si) else { return };
+    let ops: Vec<&str> = setup["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
+    let before = drop_before(&ops, slot, &moving);
+    // Dropped where they already are: nothing to do.
+    let staying = moving.iter().all(|m| ops.contains(&m.as_str()));
+    let place = ops.iter().position(|o| o == first);
+    let after = place.map(|p| ops[p..].iter().find(|o| !moving.iter().any(|m| m == *o)).map(|o| (*o).to_string()));
+    let together = place.is_some_and(|p| ops.get(p..p + moving.len()).is_some_and(|run| run.iter().zip(&moving).all(|(a, b)| a == b)));
+    if staying && together && after == Some(before.clone()) {
+        return;
+    }
+    let mut params = json!({"operation": first, "also": moving[1..], "setup": text(&setup["id"])});
+    if let Some(b) = before {
+        params["before"] = json!(b);
+    }
+    *run = Some(("cam.operation.move", params));
 }
 
 /// A click in the view while the setup form waits for one (tool axis, X, zero): taken by the

@@ -943,29 +943,51 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
 fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.move";
     let r: OperationMoveParams = crate::schema::read(CMD, p)?;
-    let (si, oi) = find_operation(CMD, s, &r.operation)?;
+    let (si, _) = find_operation(CMD, s, &r.operation)?;
     let to = match &r.setup {
         Some(id) => setup_index(CMD, s, id)?,
         None => si,
     };
-    if r.before.as_deref() == Some(r.operation.as_str()) {
-        return Err(bad(CMD, "an operation can't move before itself"));
+    if r.also.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(CMD, "`also`: too many operations"));
     }
-    if to != si && s.doc.manufacture.setups[to].operations.len() >= mfg::MAX_OPERATIONS {
+    let mut moving: Vec<&str> = std::iter::once(r.operation.as_str()).chain(r.also.iter().map(String::as_str)).collect();
+    for id in &moving {
+        find_operation(CMD, s, id)?;
+    }
+    // In the program's order, each once.
+    let order: Vec<&str> = s.doc.manufacture.setups.iter().flat_map(|x| x.operations.iter().map(|o| o.id.as_str())).collect();
+    moving.sort_by_key(|id| order.iter().position(|o| o == id));
+    moving.dedup();
+    if let Some(b) = &r.before {
+        if moving.contains(&b.as_str()) {
+            return Err(bad(CMD, "an operation can't move before itself"));
+        }
+        if !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == *b) {
+            return Err(bad(CMD, format!("`before`: no operation {b:?} in that setup")));
+        }
+    }
+    let arriving = moving.iter().filter(|id| !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == **id)).count();
+    if s.doc.manufacture.setups[to].operations.len() + arriving > mfg::MAX_OPERATIONS {
         return Err(bad(CMD, "too many operations in that setup"));
     }
-    if let Some(b) = &r.before
-        && !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == *b)
-    {
-        return Err(bad(CMD, format!("`before`: no operation {b:?} in that setup")));
-    }
+    let moving: Vec<String> = moving.into_iter().map(str::to_owned).collect();
     let m = manufacture(s);
-    let op = m.setups[si].operations.remove(oi);
+    let mut taken = Vec::with_capacity(moving.len());
+    for id in &moving {
+        for setup in m.setups.iter_mut() {
+            if let Some(i) = setup.operations.iter().position(|o| o.id == *id) {
+                taken.push(setup.operations.remove(i));
+                break;
+            }
+        }
+    }
     let ops = &mut m.setups[to].operations;
     let at = r.before.as_ref().and_then(|b| ops.iter().position(|o| o.id == *b)).unwrap_or(ops.len());
-    let id = op.id.clone();
-    ops.insert(at, op);
-    Ok(json!({ "operation": id }))
+    for (k, op) in taken.into_iter().enumerate() {
+        ops.insert(at + k, op);
+    }
+    Ok(json!({ "operation": r.operation }))
 }
 
 /// Largest tool library file read, bytes.
