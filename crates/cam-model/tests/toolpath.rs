@@ -172,6 +172,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
             feature: "Body1::Face3".into(),
             why: solidcraft_cam_model::ProbeLeftOut::Collision,
         },
+        FindingKind::HeightUnresolved { height: "top".into(), why: "the picked face is gone".into() },
         FindingKind::Other,
     ];
     for k in &holds {

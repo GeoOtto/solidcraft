@@ -265,6 +265,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         }
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
         FindingKind::RestSkipped { operation, .. } => tr!("ui.cam.finding.rest_skipped", operation = operation).to_string(),
+        FindingKind::HeightUnresolved { height, why } => tr!("ui.cam.finding.height_unresolved", height = height, why = why).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }

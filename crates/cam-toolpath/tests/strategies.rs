@@ -2932,6 +2932,42 @@ fn a_picked_start_takes_its_lead_there_or_says_there_is_no_room() {
 }
 
 #[test]
+fn generate_bores_a_picked_hole_and_refuses_cutting_both_ways() {
+    // A 20 mm hole at (30, 20), 10 deep, from solid, with the 10 mm mill: the tool centre never
+    // goes past radius 5 from the hole's centre, and it reaches it at the bottom.
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let geo = Geometry {
+        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        ..Default::default()
+    };
+    let bore = |direction| Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction,
+    };
+    let tp = generate(&K, &setup(), &op(bore(CutDirection::Climb)), &tool(), &geo).unwrap();
+    let reach = |m: &Move| (m.to[0] - 30.0).hypot(m.to[1] - 20.0);
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    assert!(!cuts.is_empty());
+    assert!(cuts.iter().all(|m| reach(m) <= 5.0 + 1e-6), "a move past the wall");
+    assert!(cuts.iter().any(|m| (reach(m) - 5.0).abs() < 1e-6 && (m.to[2] + 10.0).abs() < 1e-6), "the wall not reached at the bottom");
+    assert!(matches!(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+}
+
+#[test]
+fn generate_traces_picked_curves() {
+    let geo = Geometry { paths: vec![vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(30.0, 0.0) }]], ..Default::default() };
+    let s = Strategy::Trace { curves: vec![], passes: passes(0.0, -1.0, 1.0, 1.0), axial_offset: 0.0, chamfer: None };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear) && (m.to[0] - 30.0).abs() < 1e-6 && (m.to[2] + 1.0).abs() < 1e-6));
+}
+
+#[test]
 fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
