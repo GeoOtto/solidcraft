@@ -1,0 +1,204 @@
+//! Setup templates in the Manufacture workspace: the shop's saved way of starting a setup on a
+//! machine (like a CAM template per machine, "UMC-500 A: vise on riser"). A new setup's form has a
+//! Template row at the top: picking one fills the form (stock, fixtures, which way the part sits,
+//! work offset, machine) and nothing is made until Save, so a template never hides a choice. A new
+//! setup on a machine that has templates starts from that machine's first one (George's card,
+//! 2026-12-06). A setup's right-click menu saves its choices as a template.
+//!
+//! Templates are files in the fixture library folder (Preferences); the engine reads and writes
+//! them (`cam.setup.templates`, `cam.setup.template_params`, `cam.setup.save_template`).
+
+use serde_json::{Value, json};
+
+use crate::SolveApp;
+use crate::manufacture_window::SetupForm;
+use crate::ui_kit;
+
+/// What a new setup starts from once the templates are read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Start {
+    /// Nothing picked.
+    #[default]
+    Blank,
+    /// The first template of the setup's machine (a plain New Setup), when it has any.
+    MachineFirst,
+    /// The first template in the list (New Setup from Template), its machine's default first.
+    First,
+}
+
+/// The Template row of a new setup's form.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TemplateChoice {
+    /// The folder the list was read from; `None` before the first read.
+    pub read: Option<String>,
+    /// `(id, label, machine)`, in the engine's order.
+    pub list: Vec<(String, String, Option<String>)>,
+    /// 0: none; `i`: `list[i - 1]`.
+    pub pick: usize,
+    /// The pick the form was last filled from.
+    pub applied: usize,
+    pub start: Start,
+    /// What the picked template named that is not there, or why the list could not be read.
+    pub notes: Vec<String>,
+}
+
+impl TemplateChoice {
+    pub fn starting(start: Start) -> Self {
+        Self { start, ..Self::default() }
+    }
+}
+
+fn read_list(app: &mut SolveApp, folder: &str) -> Result<Vec<(String, String, Option<String>)>, String> {
+    let answer = app.session.execute("cam.setup.templates", &json!({ "folder": folder })).map_err(|e| e.to_string())?;
+    Ok(answer["templates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let id = t["id"].as_str()?.to_string();
+            let name = t["name"].as_str().unwrap_or(&id).to_string();
+            let machine = t["machine"].as_str().map(str::to_string);
+            let label = match &machine {
+                Some(m) => format!("{m}: {name}"),
+                None => name,
+            };
+            Some((id, label, machine))
+        })
+        .collect())
+}
+
+/// Fill a new setup's form from template `id`: its stock, fixtures, axes, work offset and machine.
+/// The part bodies and the origin stay the form's own.
+pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<String>, String> {
+    let folder = app.preferences.cam_fixture_library.clone();
+    let answer = app.session.execute("cam.setup.template_params", &json!({ "folder": folder, "template": id })).map_err(|e| e.to_string())?;
+    let preview = &answer["preview"];
+    let doc = &app.session.doc;
+    if preview["stock"].is_object() {
+        let mut stock = crate::manufacture_stock::edit_fields(doc, preview, f.stock.bodies.clone(), f.stock.setups.clone());
+        stock.loaded = None;
+        f.stock = stock;
+    }
+    let axes = &preview["wcs"];
+    if axes["z_axis"].is_array() {
+        let placed = crate::manufacture_setup::Placement::edit(f.place.bodies.clone(), &json!({ "wcs": axes }));
+        f.place.z = placed.z;
+        f.place.x = placed.x;
+    }
+    if axes["offset"].is_object() {
+        f.offset = crate::manufacture_window::offset_text(&axes["offset"]);
+    }
+    let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> =
+        serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
+    f.workholding = crate::manufacture_workholding::template_fields(doc, &uses);
+    // A template with no machine keeps the one the form shows.
+    if let Some(m) = preview["machine"].as_str() {
+        f.machine = Some(m.to_string());
+    }
+    Ok(answer["findings"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
+}
+
+fn apply(app: &mut SolveApp, f: &mut SetupForm) {
+    let pick = f.template.pick;
+    f.template.applied = pick;
+    f.template.notes.clear();
+    let Some((id, _, _)) = pick.checked_sub(1).and_then(|i| f.template.list.get(i)).cloned() else { return };
+    match fill(app, f, &id) {
+        Ok(notes) => f.template.notes = notes,
+        Err(e) => f.template.notes = vec![e],
+    }
+}
+
+/// Read the list when the folder is first known or changes, and start the form as asked.
+pub fn refresh(app: &mut SolveApp, f: &mut SetupForm) {
+    let folder = app.preferences.cam_fixture_library.clone();
+    if f.template.read.as_deref() == Some(folder.as_str()) {
+        return;
+    }
+    f.template.read = Some(folder.clone());
+    f.template.list.clear();
+    f.template.notes.clear();
+    f.template.pick = 0;
+    f.template.applied = 0;
+    if folder.trim().is_empty() {
+        if f.template.start == Start::First {
+            f.template.notes.push(tr!("ui.cam.template_no_folder").to_string());
+        }
+        return;
+    }
+    match read_list(app, &folder) {
+        Ok(list) => f.template.list = list,
+        Err(e) => {
+            f.template.notes.push(e);
+            return;
+        }
+    }
+    let first = match std::mem::take(&mut f.template.start) {
+        Start::Blank => None,
+        Start::First => (!f.template.list.is_empty()).then_some(0),
+        Start::MachineFirst => f.machine.as_ref().and_then(|m| f.template.list.iter().position(|(_, _, tm)| tm.as_ref() == Some(m))),
+    };
+    if let Some(i) = first {
+        f.template.pick = i + 1;
+        apply(app, f);
+    }
+}
+
+/// The Template row at the top of a new setup's form.
+pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
+    refresh(app, f);
+    if !f.template.list.is_empty() {
+        let mut names = vec![tr!("ui.cam.template_none").to_string()];
+        names.extend(f.template.list.iter().map(|(_, label, _)| label.clone()));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.template_tip"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam.template"), "cam_setup_template", &mut f.template.pick, &names);
+        });
+        if f.template.pick != f.template.applied {
+            apply(app, f);
+        }
+    }
+    for note in &f.template.notes {
+        ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
+    }
+}
+
+/// The Save as Template form, from a setup's right-click menu.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SaveTemplateForm {
+    pub setup: String,
+    pub name: String,
+    pub default: bool,
+    pub replace: bool,
+}
+
+/// The parameters Save as Template sends, or why it can't.
+pub fn save_params(app: &SolveApp, f: &SaveTemplateForm) -> Result<Value, String> {
+    let folder = app.preferences.cam_fixture_library.trim().to_string();
+    if folder.is_empty() {
+        return Err(tr!("ui.cam.template_no_folder").to_string());
+    }
+    if f.name.trim().is_empty() {
+        return Err(tr!("ui.cam.template_name_first").to_string());
+    }
+    Ok(json!({ "folder": folder, "setup": f.setup, "name": f.name.trim(), "default": f.default, "replace": f.replace }))
+}
+
+/// The Save as Template form. False when it closes.
+pub fn save_form(
+    app: &SolveApp,
+    ui: &mut egui::Ui,
+    f: &mut SaveTemplateForm,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> bool {
+    ui_kit::text(ui, tr!("cmd.cam.setup.save_template"), ui_kit::Text::Heading("cam_save_template"));
+    ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.template_name_hint"));
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.template_default_tip"), |ui| ui_kit::checkbox(ui, tr!("ui.cam.template_default"), &mut f.default));
+    ui_kit::checkbox(ui, tr!("ui.cam.template_replace"), &mut f.replace);
+    crate::manufacture_window::form_buttons(ui, || save_params(app, f).map(|p| ("cam.setup.save_template", p)), run, error)
+}
+
+#[cfg(test)]
+#[path = "manufacture_templates_tests.rs"]
+mod tests;
