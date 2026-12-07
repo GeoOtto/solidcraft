@@ -177,6 +177,16 @@ pub fn generate_until<K: Regions>(
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return Err(ToolpathError::Unsupported("simultaneous multi-axis strategies")),
     };
+    // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
+    if let Strategy::Face { passes }
+    | Strategy::Contour2d { passes, .. }
+    | Strategy::Slot { passes, .. }
+    | Strategy::Pocket2d { passes, .. }
+    | Strategy::Adaptive2d { passes, .. } = strategy
+        && passes.feed_height.is_some()
+    {
+        return Err(ToolpathError::Unsupported("a set feed height (until the strategies are built for it)"));
+    }
     let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
@@ -270,6 +280,8 @@ pub fn generate_until<K: Regions>(
             findings = found;
             moves
         }
+        Strategy::Bore { .. } => return Err(ToolpathError::Unsupported("helical boring")),
+        Strategy::Trace { .. } => return Err(ToolpathError::Unsupported("trace")),
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
         // control's engraving cycle), not here.
         Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),
