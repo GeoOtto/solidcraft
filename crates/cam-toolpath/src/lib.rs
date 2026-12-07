@@ -456,8 +456,13 @@ fn face_around<K: Regions>(
         // Too thin to face in rings round a fixture: the rows when clear of every fixture, else
         // nothing, with the fixture in the way named (Verify Vera, #209).
         for &z in &levels {
-            if let Some(fixture) = keep.blocking(kernel, &sweep, z)? {
-                return Ok((Vec::new(), vec![Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } }]));
+            for (fixture, k) in keep.at(kernel, z)? {
+                let taken = kernel
+                    .region_boolean(&sweep, &k, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
+                    .map_err(ToolpathError::kernel)?;
+                if !taken.is_empty() {
+                    return Ok((Vec::new(), vec![Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } }]));
+                }
             }
         }
         return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
