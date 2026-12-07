@@ -186,6 +186,9 @@ fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
             let skipped = answer["problems"].as_array().map_or(0, Vec::len);
             if skipped > 0 {
                 f.library_note = Some(format!("{} {skipped}", tr!("ui.cam.fix_library_skipped")));
+            } else if f.library.is_empty() {
+                // Model files alone are not a library: each fixture is added to its list first.
+                f.library_note = Some(tr!("ui.cam.fix_library_empty").to_string());
             }
         }
         Err(e) => f.library_note = Some(e.to_string()),
