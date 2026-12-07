@@ -177,3 +177,18 @@ fn fixtures_in_the_design_are_sent_as_fixture_bodies_and_never_stay_part_of_the_
     assert_eq!(part, bodies, "the part's ticks are left alone");
     assert_eq!(design_param(&edit), Some(json!([])));
 }
+
+#[test]
+fn a_folder_of_models_with_no_library_list_says_so() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-workholding-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::write(root.join("models").join("vise.step"), "ISO-10303-21;").unwrap();
+    let mut h = Harness::new();
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    let mut f = new_fields();
+    refresh(&mut h.app, &mut f);
+    assert!(f.library.is_empty() && f.uses.is_empty());
+    assert_eq!(f.library_note.as_deref(), Some(tr!("ui.cam.fix_library_empty").as_ref()));
+    let _ = std::fs::remove_dir_all(&root);
+}
