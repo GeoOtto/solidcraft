@@ -27,11 +27,15 @@
 //! [`ToolpathError::FreeForm`].
 
 use cad_values::{Seg2, Vec2};
-use solidcraft_cam_model::{Finding, Move, Passes, Tool};
+use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Tool};
+use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
 use crate::chamfer::chamfer_geometry;
+use crate::clip;
+use crate::fixtures::KeepOut;
+use crate::geom2::split_full_circles;
 use crate::slot::{along_chain, check_chain};
 use crate::{Feeds, Stop, ToolpathError, check_passes, depth_levels};
 
@@ -144,6 +148,75 @@ pub fn trace(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let (chains, at, levels) = prepare(curves, spec, passes, tool)?;
+    let mut path = Path::new(*feeds);
+    for chain in &chains {
+        stop.check()?;
+        along_chain(&mut path, &chain.segs, chain.closed, &levels, &at, feeds, true, stop)?;
+    }
+    Ok((path.finish(passes.clearance_height), Vec::new()))
+}
+
+/// [`trace`] among fixtures (cam-plan "Plan - Fixture keep-out", path following, as
+/// [`crate::slot::slot_around`] does it): with `passes` lifted over the fixtures by the caller,
+/// each chain is cut at each depth where it stays out of `keep`'s `K(z)`; a stretch that would
+/// enter one is left out, the tool lifting at the keep-out's edge and coming back down past it,
+/// and named by one [`FindingKind::FixtureBlocked`] with its length at the last depth. A trace
+/// clear of every fixture is exactly [`trace`].
+#[allow(clippy::too_many_arguments)]
+pub fn trace_around<K: Regions>(
+    kernel: &K,
+    curves: &[Vec<Seg2>],
+    spec: &TraceSpec,
+    passes: &Passes,
+    tool: &Tool,
+    keep: &KeepOut,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let (chains, at, levels) = prepare(curves, spec, passes, tool)?;
+    let fences = levels.iter().map(|&z| keep.at(kernel, z)).collect::<Result<Vec<_>, _>>()?;
+    let mut clear = true;
+    for chain in &chains {
+        for fence in fences.iter().filter(|f| !f.is_empty()) {
+            clear &= clip::clear_of(kernel, &chain.segs, fence)?;
+        }
+    }
+    if clear {
+        return trace(curves, spec, passes, tool, feeds, stop);
+    }
+    let mut path = Path::new(*feeds);
+    let mut findings = Vec::new();
+    for chain in &chains {
+        let segs = split_full_circles(chain.segs.clone());
+        let mut z_above = at.top;
+        for (i, (&z, fence)) in levels.iter().zip(&fences).enumerate() {
+            stop.check()?;
+            path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
+            for r in clip::runs(kernel, &segs, chain.closed, fence)? {
+                match &r.dropped {
+                    Some(fixture) => {
+                        if i + 1 == levels.len()
+                            && let Some(p) = r.segs.first().map(|s| s.start())
+                        {
+                            let kind = FindingKind::FixtureBlocked { fixture: fixture.clone(), length: r.len() };
+                            findings.push(Finding { at: [p.x, p.y, z], kind });
+                        }
+                    }
+                    None => {
+                        let from_above = Passes { top: z_above, ..at.clone() };
+                        along_chain(&mut path, &r.segs, false, &[z], &from_above, feeds, false, stop)?;
+                    }
+                }
+            }
+            z_above = z;
+        }
+    }
+    Ok((path.finish(passes.clearance_height), findings))
+}
+
+/// The chains of `curves`, the passes with the trace's own bottom, and its depth levels.
+fn prepare(curves: &[Vec<Seg2>], spec: &TraceSpec, passes: &Passes, tool: &Tool) -> Result<(Vec<Chain>, Passes, Vec<f64>), ToolpathError> {
     check_passes(passes)?;
     let chains = join_chains(curves);
     if chains.is_empty() {
@@ -172,10 +245,5 @@ pub fn trace(
     } - spec.axial_offset;
     let at = Passes { bottom, ..passes.clone() };
     let levels = depth_levels(&at)?;
-    let mut path = Path::new(*feeds);
-    for chain in &chains {
-        stop.check()?;
-        along_chain(&mut path, &chain.segs, chain.closed, &levels, &at, feeds, true, stop)?;
-    }
-    Ok((path.finish(passes.clearance_height), Vec::new()))
+    Ok((chains, at, levels))
 }
