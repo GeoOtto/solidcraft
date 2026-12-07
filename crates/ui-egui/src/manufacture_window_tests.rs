@@ -58,7 +58,7 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     assert_eq!(f.machine, None);
     assert!(f.machines.len() >= 2 && f.machines[0].1 == "Haas UMC-750", "{:?}", f.machines);
     assert!(setup_params(&h.app.session.doc, &f).is_err(), "Save refuses until a machine is picked");
-    let f = SetupForm { machine: Some("haas-umc-750".into()), ..f };
+    let f = SetupForm { machine: Some("haas-umc-750".into()), ..*f };
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
