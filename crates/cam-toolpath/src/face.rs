@@ -32,6 +32,25 @@ pub fn stock_outline(stock: &Stock, plane: Option<&WorkPlane>) -> Result<Rect, T
     }
 }
 
+/// The outline (bounding rectangle) of what `remaining` holds from `bottom` up to its top, read
+/// with [`crate::rest::SECTION_TOL`]: the area a face of stock carried from another setup covers.
+/// `None` when it holds nothing there (nothing to face).
+///
+/// # Errors
+/// A section `remaining` refuses ([`ToolpathError::Remaining`]).
+pub fn carried_outline(remaining: &dyn crate::remaining::Remaining, bottom: f64) -> Result<Option<Rect>, ToolpathError> {
+    let Some(top) = remaining.top() else { return Ok(None) };
+    // Stock whose top is at or below the face's bottom holds nothing to face (Ben, #158).
+    if top <= bottom {
+        return Ok(None);
+    }
+    let section = crate::remaining::section_of(remaining, bottom, top, crate::rest::SECTION_TOL)?;
+    if section.is_empty() {
+        return Ok(None);
+    }
+    regions_bounds(&section).map(Some)
+}
+
 /// The Z of the stock's top in the toolpath's frame: the WCS, or `plane` for a 3+2 operation
 /// (the stock's highest point along the plane's Z).
 pub fn stock_top(stock: &Stock, plane: Option<&WorkPlane>) -> Result<f64, ToolpathError> {

@@ -12,7 +12,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 const K: Solidcore = Solidcore;
-const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None };
 const R: f64 = 5.0;
 
 fn v(x: f64, y: f64) -> Vec2 {
@@ -40,8 +40,8 @@ fn passes() -> Passes {
         ramp_angle: Some(3f64.to_radians()),
         lead_radius: 0.0,
         helix_diameter: None,
-        height_refs: None,
         feed_height: None,
+        height_refs: None,
     }
 }
 

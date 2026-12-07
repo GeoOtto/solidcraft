@@ -146,6 +146,13 @@ impl Path {
                 self.rapid([p.x, p.y, retract]);
             }
         }
+        // Rapid on down to the feed plane when it lies between the retract height and `z`.
+        if let Some(fp) = self.feeds.feed_plane
+            && fp < retract
+            && fp > z
+        {
+            self.rapid([p.x, p.y, fp]);
+        }
         let f = self.feeds.plunge;
         self.line([p.x, p.y, z], f);
     }

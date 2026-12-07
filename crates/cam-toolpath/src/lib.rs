@@ -59,7 +59,7 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath, CutDirection,
+    Coolant, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath, CutDirection, Stock,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -97,18 +97,46 @@ pub struct Feeds {
     /// Feed for ramps (helical or along the profile).
     pub ramp: f64,
     pub coolant: Coolant,
+    /// Where a descent stops rapiding and goes on at the plunge feed (Z, the operation's frame):
+    /// [`feed_plane`]. `None`, or at or above the retract height, feeds down from the retract
+    /// height.
+    pub feed_plane: Option<f64>,
+}
+
+/// The feed height when an operation sets none (mm above the top): 0.2 in.
+pub const DEFAULT_FEED_HEIGHT: f64 = 5.08;
+
+/// The Z a descent rapids down to before it feeds (INTERFACES, `Passes.feed_height`): the feed
+/// height above the higher of the operation's top and the highest material, `material_top`.
+/// `None` when the material's top is not known (stock given as a body with no in-process stock):
+/// the descent then feeds from the retract height, as before.
+pub fn feed_plane(passes: &Passes, material_top: Option<f64>) -> Option<f64> {
+    let top = passes.top.max(material_top?);
+    Some(top + passes.feed_height.unwrap_or(DEFAULT_FEED_HEIGHT))
 }
 
 impl Feeds {
     /// The operation's feeds, or the tool preset it names.
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
         let feeds = match op.preset {
-            None => {
-                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant }
-            }
+            None => Feeds {
+                spindle_rpm: op.spindle_rpm,
+                cutting: op.cutting_feed,
+                plunge: op.plunge_feed,
+                ramp: op.plunge_feed,
+                coolant: op.coolant,
+                feed_plane: None,
+            },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
-                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant }
+                Feeds {
+                    spindle_rpm: p.spindle_rpm,
+                    cutting: p.cutting_feed,
+                    plunge: p.plunge_feed,
+                    ramp: p.ramp_feed,
+                    coolant: p.coolant,
+                    feed_plane: None,
+                }
             }
         };
         for (name, v) in
@@ -169,6 +197,17 @@ impl<'a> Stop<'a> {
     }
 }
 
+/// The Z of the stock's top in the toolpath's frame: from the stock's own shape, or, for stock
+/// carried from another setup (or given as a body), from the in-process stock `remaining`.
+fn stock_top_of(stock: &Stock, plane: Option<&face::WorkPlane>, remaining: Option<&dyn remaining::Remaining>) -> Result<f64, ToolpathError> {
+    match (stock, remaining) {
+        (Stock::FromSetup { .. } | Stock::Body { .. }, Some(rem)) => {
+            rem.top().ok_or(ToolpathError::Unsupported("heights from stock that holds no material"))
+        }
+        _ => face::stock_top(stock, plane),
+    }
+}
+
 /// [`generate_until`] that never stops early.
 pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
     generate_until(kernel, setup, op, tool, geometry, Stop::NEVER)
@@ -208,17 +247,23 @@ pub fn generate_with<K: Regions>(
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return Err(ToolpathError::Unsupported("simultaneous multi-axis strategies")),
     };
-    // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
+    let mut feeds = Feeds::of(op, tool)?;
+    // The feed height: descents rapid to it, then feed (INTERFACES, `Passes.feed_height`).
     if let Strategy::Face { passes }
     | Strategy::Contour2d { passes, .. }
     | Strategy::Slot { passes, .. }
     | Strategy::Pocket2d { passes, .. }
     | Strategy::Adaptive2d { passes, .. } = strategy
-        && passes.feed_height.is_some()
     {
-        return Err(ToolpathError::Unsupported("a set feed height (until the strategies are built for it)"));
+        if let Some(h) = passes.feed_height
+            && !(h.is_finite() && h >= 0.0)
+        {
+            return Err(ToolpathError::Parameter { name: "feed height", value: h });
+        }
+        // Carried stock (Vera, #184): the Conservative stock's highest point, which is at or
+        // above its top under the tool anywhere; a stock with nothing known feeds from retract.
+        feeds.feed_plane = feed_plane(passes, stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok());
     }
-    let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
     // The setup's fixtures (cam-plan "Plan - Fixture keep-out"): unchecked ones are named on
@@ -237,18 +282,35 @@ pub fn generate_with<K: Regions>(
     );
     let moves = match strategy {
         Strategy::Face { passes } => {
-            let area = if geometry.regions.is_empty() {
-                face::stock_outline(&setup.stock, work_plane.as_ref())?
+            let area = if !geometry.regions.is_empty() {
+                Some(face::regions_bounds(&geometry.regions)?)
             } else {
-                face::regions_bounds(&geometry.regions)?
+                match (&setup.stock, remaining) {
+                    // Stock carried from another setup (or a body): face what it holds between the
+                    // face's bottom and the stock's top, read from the in-process stock.
+                    (Stock::FromSetup { .. } | Stock::Body { .. }, Some(rem)) => face::carried_outline(rem, passes.bottom)?,
+                    _ => Some(face::stock_outline(&setup.stock, work_plane.as_ref())?),
+                }
             };
-            match fixtures {
-                Some(fx) => {
+            match (area, fixtures) {
+                (Some(area), Some(fx)) => {
                     let (moves, found) = face_around(kernel, area, cutter, passes, &feeds, fx, tool, stop)?;
                     findings = found;
                     moves
                 }
-                None => face::face(area, cutter, passes, &feeds)?,
+                (Some(area), None) => face::face(area, cutter, passes, &feeds)?,
+                // Carried stock holding nothing between the face's bottom and its top: nothing to
+                // face. Said as a finding at the face's bottom, never a silent empty toolpath (Ben, #158).
+                (None, _) => {
+                    findings.push(Finding {
+                        at: [0.0, 0.0, passes.bottom],
+                        kind: FindingKind::note(
+                            "Nothing to face: the stock carried from the setup before stands no higher than the face's bottom",
+                            &[],
+                        ),
+                    });
+                    Vec::new()
+                }
             }
         }
         Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
@@ -321,7 +383,7 @@ pub fn generate_with<K: Regions>(
         }
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
-            let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
+            let top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
             let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge);
             match fixtures {
@@ -344,7 +406,7 @@ pub fn generate_with<K: Regions>(
             None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         },
         Strategy::Chamfer2d { width, tip_offset, .. } => {
-            let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
+            let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let mut heights = chamfer::ChamferHeights {
                 top: geometry.top.unwrap_or(stock_top),
                 retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
@@ -433,7 +495,7 @@ pub fn generate_with<K: Regions>(
                 spring_pass: *spring_pass,
                 direction: *direction,
             };
-            let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
+            let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let clearance = stock_top + drill::DEFAULT_CLEARANCE_ABOVE;
             let clearance = fixtures.map_or(clearance, |fx| fixtures::KeepOut::clearance_over(fx, clearance));
             let heights = thread::ThreadHeights { retract_above: drill::DEFAULT_RETRACT_ABOVE, clearance };
