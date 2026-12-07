@@ -130,7 +130,8 @@ impl FindingKind {
             | Self::TooNarrow { .. }
             | Self::EditLeftUncut { .. }
             | Self::Note { .. }
-            | Self::FixtureBlocked { .. } => false,
+            | Self::FixtureBlocked { .. }
+            | Self::HolderLimited { .. } => false,
         }
     }
 }
