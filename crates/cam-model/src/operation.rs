@@ -469,10 +469,6 @@ pub struct Tabs {
     pub ramp: bool,
 }
 
-fn yes() -> bool {
-    true
-}
-
 /// Where the tabs go on each closed loop.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
