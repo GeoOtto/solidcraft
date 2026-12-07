@@ -505,7 +505,9 @@ fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
             let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
             r / half.tan()
         }
-        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill | ToolKind::BallEndMill => tool.corner_radius.max(0.0),
+        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
+        // A ball is round to its whole radius, whatever corner radius it was saved with.
+        ToolKind::BallEndMill => tool.corner_radius.max(r),
         _ => return None,
     };
     Some(depth - short).filter(|d| d.is_finite() && *d > 0.0)

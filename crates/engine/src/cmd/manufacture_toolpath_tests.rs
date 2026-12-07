@@ -579,3 +579,24 @@ fn a_trace_follows_picked_straight_and_round_edges() {
     let sloped = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "trace", "curves": [up], "passes": passes(20.0, 19.0)}));
     assert!(geometry_of(&s, &sloped).is_err());
 }
+
+#[test]
+fn a_pilot_hole_counts_only_as_deep_as_its_tool_cuts_its_whole_diameter() {
+    let tool = |kind: &str, corner: f64, tip: Option<f64>| -> Tool {
+        let mut t = tool_of("T", 1, kind, 4.0);
+        t["corner_radius"] = json!(corner);
+        t["tip_angle"] = json!(tip);
+        serde_json::from_value(t).unwrap()
+    };
+    let at = |t: &Tool| full_diameter_depth(t, 10.0);
+    // A ball saved with no corner radius is still round to its whole radius.
+    assert_eq!(at(&tool("ball_end_mill", 0.0, None)), Some(8.0));
+    assert_eq!(at(&tool("ball_end_mill", 2.0, None)), Some(8.0));
+    assert_eq!(at(&tool("flat_end_mill", 0.0, None)), Some(10.0));
+    assert_eq!(at(&tool("bull_nose_end_mill", 0.5, None)), Some(9.5));
+    // A drill's point: 118 degrees given, 90 assumed when none is.
+    assert!(at(&tool("drill", 0.0, Some(118.0_f64.to_radians()))).is_some_and(|d| (d - (10.0 - 2.0 / 59.0_f64.to_radians().tan())).abs() < 1e-12));
+    assert!(at(&tool("drill", 0.0, None)).is_some_and(|d| (d - 8.0).abs() < 1e-12));
+    assert_eq!(at(&tool("spot_drill", 0.0, Some(std::f64::consts::FRAC_PI_2))), None);
+    assert_eq!(at(&tool("counter_sink", 0.0, None)), None);
+}
