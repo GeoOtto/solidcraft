@@ -59,10 +59,7 @@ impl Setup {
         let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-9);
         if !same(old.x_axis, self.wcs.x_axis) || !same(old.z_axis, self.wcs.z_axis) {
             return match self.operations.first() {
-                Some(op) => Err(format!(
-                    "this setup has operations ({:?} first): make a new setup to change its orientation",
-                    op.name
-                )),
+                Some(op) => Err(format!("this setup has operations ({:?} first): make a new setup to change its orientation", op.name)),
                 None => Ok(()),
             };
         }
@@ -96,10 +93,7 @@ impl Setup {
                     *origin = [origin[0] - d[0], origin[1] - d[1], origin[2] - d[2]];
                 }
                 crate::OperationKind::MultiAxis(_) => {
-                    return Err(format!(
-                        "operation {:?} is multi-axis, which can't follow a new zero yet: make a new setup",
-                        op.name
-                    ));
+                    return Err(format!("operation {:?} is multi-axis, which can't follow a new zero yet: make a new setup", op.name));
                 }
             }
         }
@@ -304,6 +298,15 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         p.bottom -= d[2];
         p.clearance_height -= d[2];
         p.retract_height -= d[2];
+        // A height measured from the WCS itself is a WCS height and moves with the others; every
+        // other reference is a level on the part or stock, which the engine measures again.
+        if let Some(refs) = &mut p.height_refs {
+            for r in [&mut refs.top, &mut refs.bottom, &mut refs.clearance, &mut refs.retract] {
+                if r.from == crate::HeightFrom::Absolute {
+                    r.offset -= d[2];
+                }
+            }
+        }
     };
     match strategy {
         S::Face { passes: p }
