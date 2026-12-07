@@ -1142,6 +1142,7 @@ fn op(strategy: Strategy) -> Operation {
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
@@ -1159,6 +1160,8 @@ fn setup() -> Setup {
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
