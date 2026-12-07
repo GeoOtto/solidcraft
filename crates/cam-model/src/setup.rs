@@ -359,6 +359,14 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
             e.top -= d[2];
         }
         // Heights and places come from the picked geometry each time the toolpath is made.
-        S::Chamfer2d { .. } | S::Drill { .. } | S::Parallel3d { .. } | S::Scallop3d { .. } | S::Pencil3d { .. } | S::Contour3d { .. } => {}
+        S::Chamfer2d { .. }
+        | S::Drill { .. }
+        | S::Parallel3d { .. }
+        | S::Scallop3d { .. }
+        | S::Pencil3d { .. }
+        | S::Contour3d { .. }
+        | S::SteepShallow3d { .. }
+        | S::Probe(_)
+        | S::Scribe { .. } => {}
     }
 }

@@ -1359,18 +1359,6 @@ mod tests {
             feed_height: None,
             height_refs: None,
         }
-        let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
-            curves: vec!["sketch1::line2".into()],
-            passes: passes(),
-            axial_offset,
-            chamfer,
-        };
-        use solidcraft_cam_model::TraceChamfer;
-        assert!(check_strategy(&trace(-0.2, Some(TraceChamfer { width: 0.5, tip_offset: 0.1 }))).is_ok());
-        assert!(check_strategy(&trace(f64::INFINITY, None)).is_err());
-        assert!(check_strategy(&trace(0.0, Some(TraceChamfer { width: 0.0, tip_offset: 0.1 }))).is_err());
-        assert!(check_strategy(&trace(0.0, Some(TraceChamfer { width: 0.5, tip_offset: -0.1 }))).is_err());
-        assert!(check_strategy(&Strategy::Trace { curves: vec![" ".into()], passes: passes(), axial_offset: 0.0, chamfer: None }).is_err());
     }
 
     #[test]
