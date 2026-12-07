@@ -266,7 +266,7 @@ pub fn generate_with<K: Regions>(
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
                     let kept = holes_clear_of(kernel, &geometry.holes, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
-                    if kept.is_empty() { Vec::new() } else { drill(&kept, clearance)? }
+                    if kept.is_empty() && !geometry.holes.is_empty() { Vec::new() } else { drill(&kept, clearance)? }
                 }
                 None => drill(&geometry.holes, clearance)?,
             }
@@ -358,7 +358,9 @@ pub fn generate_with<K: Regions>(
                 }
                 None => geometry.threads.clone(),
             };
-            if kept.is_empty() {
+            // Every hole skipped for a fixture: the operation is still made, with no moves. No
+            // holes at all stays an error, as without fixtures.
+            if kept.is_empty() && !geometry.threads.is_empty() {
                 Vec::new()
             } else {
                 let (moves, found) = mill(&kept)?;
