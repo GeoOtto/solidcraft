@@ -126,6 +126,7 @@ pub(crate) fn generate_3d(
         work_plane,
         moves,
         findings,
+        control_profile: None,
     };
     Ok(Some((toolpath, used)))
 }

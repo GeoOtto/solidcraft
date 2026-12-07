@@ -521,7 +521,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     }
     let mut chain = vec![si];
     let mut k = si;
-    while let Some(Stock::FromSetup { setup: earlier }) = mfg.setups.get(k).map(|su| &su.stock) {
+    while let Some(Stock::FromSetup { setup: earlier, .. }) = mfg.setups.get(k).map(|su| &su.stock) {
         // Only a setup that runs earlier, each once: a loop of setups is a broken design.
         match mfg.setups.iter().position(|su| su.id == *earlier) {
             Some(j) if j < k && !chain.contains(&j) => {
