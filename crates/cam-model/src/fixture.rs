@@ -300,7 +300,8 @@ pub enum StockAxis {
 pub enum SetupFinding {
     /// The stock sits `grip` mm in the jaws, less than the fixture's `min`.
     GripTooShallow { fixture: String, grip: f64, min: f64 },
-    /// The opening needed is outside what the jaws open to; they are drawn at their limit.
+    /// The opening needed is more than the jaws' listed most opening: a warning only, the jaws are
+    /// still drawn and checked open to what the stock needs.
     OpeningOutOfRange { fixture: String, needed: f64, max: f64 },
     /// The stock's tenon does not match the dovetail fixture: its width, height, angle, or the
     /// axis it runs along against the jaws.
@@ -311,6 +312,9 @@ pub enum SetupFinding {
     ModelChanged { fixture: String, path: String },
     /// A part body reaches into the jaws' grip or the tenon: `volume` mm³ in common.
     PartInWorkholding { fixture: String, body: String, volume: f64 },
+    /// A fixture the setup's template names is not in the fixture library: the setup was made
+    /// without it, so nothing checks the stock against it.
+    FixtureMissing { fixture: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,

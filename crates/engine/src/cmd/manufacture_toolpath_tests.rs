@@ -9,7 +9,7 @@ use solidcraft_kernel::FaceSurface;
 use super::*;
 use crate::Session;
 
-fn run(s: &mut Session, id: &str, params: Value) -> Value {
+pub(crate) fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
@@ -21,7 +21,7 @@ fn refused(s: &mut Session, id: &str, params: Value) -> String {
 }
 
 /// A 10 mm flat end mill, in the CAM model's JSON.
-fn end_mill(id: &str) -> Value {
+pub(crate) fn end_mill(id: &str) -> Value {
     json!({
         "id": id, "number": 1, "length_offset": 1, "diameter_offset": 1,
         "kind": "flat_end_mill", "description": "10 mm 3 flute", "vendor": null, "product_id": null,
@@ -32,14 +32,14 @@ fn end_mill(id: &str) -> Value {
     })
 }
 
-fn passes(top: f64, bottom: f64) -> Value {
+pub(crate) fn passes(top: f64, bottom: f64) -> Value {
     json!({"top": top, "bottom": bottom, "stepdown": 2.5, "stepover": 4.0, "radial_stock_to_leave": 0.0,
            "axial_stock_to_leave": 0.0, "clearance_height": top + 15.0, "retract_height": top + 5.0, "ramp_angle": null, "lead_radius": 0.0})
 }
 
 /// A 60 x 40 x 20 plate from the origin up, with a 20 x 20 pocket 5 deep at (10..30, 10..30) and
 /// a 6 mm hole 10 deep at (45, 20). One setup with stock 1 mm above it, and one end mill.
-fn plate() -> (Session, String) {
+pub(crate) fn plate() -> (Session, String) {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 5, "corner": [10, 10, 15], "operation": "cut", "targets": ["Part"]}));
@@ -59,7 +59,7 @@ fn plate() -> (Session, String) {
 }
 
 /// The name of the face of Part that `pick` chooses by its exact surface.
-fn face_named(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> String {
+pub(crate) fn face_named(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> String {
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let names = solidcraft_doc::naming::face_names(b);
@@ -67,7 +67,7 @@ fn face_named(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> String {
     format_geometry_ref("Part", &names[i])
 }
 
-fn floor_face(s: &Session) -> String {
+pub(crate) fn floor_face(s: &Session) -> String {
     face_named(s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 15.0).abs() < 1e-9))
 }
 
@@ -85,7 +85,7 @@ fn front_bottom_edge(s: &Session) -> String {
     format_geometry_ref("Part", &names[i])
 }
 
-fn add_op(s: &mut Session, setup: &str, kind: Value) -> String {
+pub(crate) fn add_op(s: &mut Session, setup: &str, kind: Value) -> String {
     run(
         s,
         "cam.operation.create",
@@ -236,7 +236,7 @@ fn failures_name_the_operation_and_a_setup_reports_each() {
     assert!(shown[0].paths.iter().any(|p| p.rapid) && shown[0].paths.iter().any(|p| !p.rapid));
 }
 
-fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
+pub(crate) fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
     Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
 }
 
@@ -399,4 +399,28 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     let contour =
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
+}
+
+/// A toolpath made in one setup is not shown once its operation is dragged to a setup with
+/// another zero (Verify Vera, on #220): the setup is part of what the toolpath was made from.
+#[test]
+fn a_toolpath_goes_stale_when_its_operation_moves_to_another_setup() {
+    let (mut s, setup) = plate();
+    let engrave = json!({"kind": "three_axis", "strategy": "engrave", "content": {"content": "text", "text": "I"}, "start": [5.0, 5.0], "top": 20.0,
+        "face": null, "height": 4.0, "depth": 0.2, "angle": 0.0, "clearance": 2.0, "sharp_corners": false});
+    let op = add_op(&mut s, &setup, engrave);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op));
+    let lower = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 20, "part_bodies": ["Part"], "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "min"}}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&mut s, "cam.operation.move", json!({"operation": op, "setup": lower}));
+    assert!(!shown_toolpaths(&s).iter().any(|t| t.operation == op), "the old toolpath is not shown for the moved operation");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.setup == lower), "made again, it is shown in its new setup");
 }

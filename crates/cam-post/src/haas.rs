@@ -23,6 +23,13 @@
 //!   Haas: do not program rapid moves while TCPC is active (tool-tip position is not held in
 //!   rapid rotary moves), so every rapid in it is a straight `G01` at the machine's top feed.
 //!   `G49` cancels it.
+//! - A continuous rotary (C on the UMCs) keeps counting through a wrapped or spiral cut, past
+//!   360 degrees, and is rewound once with `G91 G28 C0.` before the next rotary move or the end of
+//!   the program, when it stands more than half a turn from zero. With Setting 108 (Quick Rotary
+//!   G28) on, G28 returns a rotary to zero the shortest way (Haas, "Taking the Most Direct
+//!   Route", <https://www.haas.co.uk/?p=1290>: from 10 degrees it turns -10 instead of 350); the
+//!   shop runs its UMCs that way (George, 2026-12-07). A plain `C0.` would turn back through
+//!   every turn wound.
 //! - Rapids outside TCPC that move Z and XY go in two blocks, Z first going up and XY first
 //!   going down, safe whether G00 runs as a straight line or a dog-leg (Haas Setting 335).
 //! - A drilling cycle's R plane must be at or above the hole's top: the cycle reaches R at rapid.
@@ -56,7 +63,7 @@ struct Engraving<'m> {
     sharp_corners: bool,
 }
 
-const MM_PER_INCH: f64 = 25.4;
+pub(crate) const MM_PER_INCH: f64 = 25.4;
 /// How far a unit vector may be from another and still count as the same direction.
 const AXIS_TOLERANCE: f64 = 1.0e-7;
 
@@ -81,6 +88,16 @@ pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
 /// program runs, so a hand-loaded program says at its start which tool to put away and at its
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
+    post_programs_with(job, post_one)
+}
+
+/// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
+/// and holds the changer tool the control believes is in the spindle, if any.
+pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>) -> Result<String, PostError>;
+
+/// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
+/// each in its control's words.
+pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Program>, PostError> {
     let runs = runs(job)?;
     if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
@@ -178,14 +195,14 @@ fn program_name(comment: &str, hand: Option<u32>) -> String {
 }
 
 /// Toolpaths that go in one program: (setup index, first toolpath, one past the last).
-struct Run {
-    hand_loaded: Option<u32>,
-    ranges: Vec<(usize, usize, usize)>,
+pub(crate) struct Run {
+    pub(crate) hand_loaded: Option<u32>,
+    pub(crate) ranges: Vec<(usize, usize, usize)>,
 }
 
 /// The job's toolpaths in order, cut wherever the tool switches between the changer and a
 /// hand-loaded tool, or between two hand-loaded tools.
-fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
+pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     // Every entry point (post, post_programs, plan_programs) comes through here first.
     job.options.check().map_err(PostError::Options)?;
     let mut runs: Vec<Run> = Vec::new();
@@ -246,6 +263,8 @@ struct Haas<'a> {
     w: Writer,
     units: Units,
     rotaries: Vec<char>,
+    /// Per rotary (in `rotaries` order): it has no travel limits, so it winds past 360 degrees.
+    continuous: Vec<bool>,
     motion: Option<&'static str>,
     plane_code: &'static str,
     lin: [Option<String>; 3],
@@ -277,20 +296,17 @@ struct Haas<'a> {
 
 impl<'a> Haas<'a> {
     fn new(job: &'a PostJob<'a>) -> Self {
-        let rotaries: Vec<char> = job
-            .machine
-            .head_axes
-            .iter()
-            .chain(job.machine.table_axes.iter())
-            .filter(|a| a.kind == AxisKind::Rotary)
-            .map(|a| a.address.to_ascii_uppercase())
-            .collect();
+        let rotary_axes: Vec<&solidcraft_cam_model::Axis> =
+            job.machine.head_axes.iter().chain(job.machine.table_axes.iter()).filter(|a| a.kind == AxisKind::Rotary).collect();
+        let rotaries: Vec<char> = rotary_axes.iter().map(|a| a.address.to_ascii_uppercase()).collect();
+        let continuous: Vec<bool> = rotary_axes.iter().map(|a| a.limits.min.is_none() && a.limits.max.is_none()).collect();
         let n = rotaries.len();
         Self {
             job,
             w: Writer::new(job.options.sequence_numbers),
             units: job.options.units,
             rotaries,
+            continuous,
             motion: None,
             plane_code: "G17",
             lin: [None, None, None],
@@ -421,6 +437,43 @@ impl<'a> Haas<'a> {
         self.lin = [None, None, None];
     }
 
+    /// Rewinds each continuous rotary standing more than half a turn from zero with `G91 G28` (Haas
+    /// Setting 108, Quick Rotary G28: back to zero the shortest way), so the next rotary move
+    /// does not turn back through every turn a wrapped cut wound. Z must be retracted first. The
+    /// rotary's next word is then written in full.
+    fn unwind(&mut self) {
+        let Some(angles) = self.angles.clone() else { return };
+        let mut words = Vec::new();
+        for (i, a) in angles.iter().enumerate() {
+            let (Some(letter), Some(true)) = (self.rotaries.get(i), self.continuous.get(i).copied()) else { continue };
+            if a.abs() > std::f64::consts::PI + 1.0e-9 {
+                words.push(format!("{letter}0."));
+                if let Some(slot) = self.rot.get_mut(i) {
+                    *slot = None;
+                }
+            }
+        }
+        if words.is_empty() {
+            return;
+        }
+        self.w.comment("UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON");
+        // G91: G28's axis word is then an intermediate point "where it is now", so the only motion
+        // is the Setting 108 return. Under G90 it would first be an ordinary absolute move to
+        // work C0, the long wind-back itself (and work C0 is not machine C0 under a C offset).
+        // The block after it always restates G90.
+        let mut b = vec!["G91".to_string(), "G28".to_string()];
+        b.extend(words);
+        self.w.block(&b);
+        self.motion = None;
+        self.angles = Some(
+            angles
+                .iter()
+                .enumerate()
+                .map(|(i, a)| if self.continuous.get(i).copied() == Some(true) && a.abs() > std::f64::consts::PI + 1.0e-9 { 0.0 } else { *a })
+                .collect(),
+        );
+    }
+
     fn zeros(&self) -> Vec<f64> {
         vec![0.0; self.rotaries.len()]
     }
@@ -508,6 +561,7 @@ impl<'a> Haas<'a> {
         }
         self.retract_z();
         if !self.rotaries.is_empty() {
+            self.unwind();
             let zeros = self.zeros();
             let mut words = vec!["G00".to_string(), "G90".to_string()];
             words.extend(self.rot_words(&zeros, true));
@@ -754,6 +808,10 @@ impl<'a> Haas<'a> {
         let spindle = [format!("S{}", int(tp.spindle_rpm)), "M03".to_string()];
         let h = format!("H{}", tool.length_offset);
 
+        // A rotary a wrapped cut wound past half a turn goes back the short way first.
+        if !self.rotaries.is_empty() {
+            self.unwind();
+        }
         // Rotaries (to zero, or to the 3+2 angles) together with the work offset.
         let approach_angles = match frame {
             Frame::Plane { dwo: Some(a), .. } => a.clone(),
@@ -1223,7 +1281,7 @@ impl<'a> Haas<'a> {
 
 // ----- helpers -------------------------------------------------------------------------------------
 
-fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
+pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
 }
 
@@ -1245,16 +1303,19 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
         Coolant::Flood => Ok(("M08", "M09")),
         Coolant::ThroughTool => Ok(("M88", "M89")),
         Coolant::Air => Ok(("M83", "M84")),
+        // Through-Tool Air Blast: M73 on, M74 off (George, 2026-12-06: "Haas one is correct",
+        // for the shop's Haas mills; GeoOtto/proshop-project#28). Off wherever flood goes off.
+        Coolant::AirThroughTool => Ok(("M73", "M74")),
         Coolant::Mist => Err("Haas mills have no mist coolant code; choose flood, through-tool or air".into()),
     }
 }
 
-fn same_dir(a: Vec3, b: Vec3) -> bool {
+pub(crate) fn same_dir(a: Vec3, b: Vec3) -> bool {
     (a - b).len() < AXIS_TOLERANCE.sqrt()
 }
 
 /// The plane a normal is square to, and which way it points: (`G17`/`G18`/`G19`, +1 or -1).
-fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
+pub(crate) fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
     let n = n.normalized()?;
     let tol = 1.0e-9;
     if n.x.abs() < tol && n.y.abs() < tol {
@@ -1269,7 +1330,7 @@ fn principal_plane(n: Vec3) -> Option<(&'static str, f64)> {
 }
 
 /// A work plane's origin and unit X, Y, Z from the toolpath's origin, X and Z.
-fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec3, Vec3), String> {
+pub(crate) fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec3, Vec3), String> {
     let o = Vec3::from(o);
     let z = Vec3::from(z).normalized().ok_or_else(|| "the work plane's Z axis has no direction".to_string())?;
     let x = Vec3::from(x);
@@ -1282,7 +1343,7 @@ fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3, Vec3, Vec
 }
 
 /// Every number a toolpath carries is finite and every feed move has a feed.
-fn validate(tp: &Toolpath) -> Result<(), String> {
+pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
     if let Some((o, x, z)) = &tp.work_plane
         && !(finite(o) && finite(x) && finite(z))

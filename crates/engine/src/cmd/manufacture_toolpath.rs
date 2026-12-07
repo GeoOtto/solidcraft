@@ -637,7 +637,7 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
 /// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
-fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
+pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
     match t.work_plane {
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z)).unwrap_or(*wcs),
         None => *wcs,
@@ -833,4 +833,4 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 #[path = "manufacture_toolpath_tests.rs"]
-mod tests;
+pub(crate) mod tests;
