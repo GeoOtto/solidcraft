@@ -315,6 +315,8 @@
     "ui.cam_op_tolerance": "Tolerance",
     "ui.cam_op_tool": "Tool",
     "ui.cam_op_tool_choice": "T{number} {description} ⌀{diameter}",
+    "ui.cam_op_tools_other": "Other tools",
+    "ui.cam_op_tools_suited": "Suited to this operation",
     "ui.cam_op_top": "Top height"
   },
   "ar": {
@@ -633,6 +635,8 @@
     "ui.cam_op_tolerance": "السماحية",
     "ui.cam_op_tool": "الأداة",
     "ui.cam_op_tool_choice": "T{number} {description} ⌀{diameter}",
+    "ui.cam_op_tools_other": "أدوات أخرى",
+    "ui.cam_op_tools_suited": "مناسبة لهذه العملية",
     "ui.cam_op_top": "الارتفاع العلوي"
   },
   "de": {
@@ -951,6 +955,8 @@
     "ui.cam_op_tolerance": "Toleranz",
     "ui.cam_op_tool": "Werkzeug",
     "ui.cam_op_tool_choice": "T{number} {description} ⌀{diameter}",
+    "ui.cam_op_tools_other": "Andere Werkzeuge",
+    "ui.cam_op_tools_suited": "Passend für diese Bearbeitung",
     "ui.cam_op_top": "Obere Höhe"
   },
   "he": {
@@ -1269,6 +1275,8 @@
     "ui.cam_op_tolerance": "סבולת",
     "ui.cam_op_tool": "כלי",
     "ui.cam_op_tool_choice": "T{number} {description} ⌀{diameter}",
+    "ui.cam_op_tools_other": "כלים אחרים",
+    "ui.cam_op_tools_suited": "מתאימים לפעולה הזו",
     "ui.cam_op_top": "גובה עליון"
   },
   "ja": {
@@ -1587,6 +1595,8 @@
     "ui.cam_op_tolerance": "公差",
     "ui.cam_op_tool": "工具",
     "ui.cam_op_tool_choice": "T{number} {description} ⌀{diameter}",
+    "ui.cam_op_tools_other": "その他の工具",
+    "ui.cam_op_tools_suited": "この加工に向く工具",
     "ui.cam_op_top": "上端の高さ"
   },
   "ko": {
@@ -1905,6 +1915,8 @@
     "ui.cam_op_tolerance": "공차",
     "ui.cam_op_tool": "공구",
     "ui.cam_op_tool_choice": "T{number} {description} ⌀{diameter}",
+    "ui.cam_op_tools_other": "다른 공구",
+    "ui.cam_op_tools_suited": "이 가공에 맞는 공구",
     "ui.cam_op_top": "위 높이"
   },
   "vi": {
@@ -2223,6 +2235,8 @@
     "ui.cam_op_tolerance": "Dung sai",
     "ui.cam_op_tool": "Dao",
     "ui.cam_op_tool_choice": "T{number} {description} ⌀{diameter}",
+    "ui.cam_op_tools_other": "Dao khác",
+    "ui.cam_op_tools_suited": "Hợp với nguyên công này",
     "ui.cam_op_top": "Chiều cao đỉnh"
   },
   "zh": {
@@ -2541,6 +2555,8 @@
     "ui.cam_op_tolerance": "公差",
     "ui.cam_op_tool": "刀具",
     "ui.cam_op_tool_choice": "T{number} {description} ⌀{diameter}",
+    "ui.cam_op_tools_other": "其他刀具",
+    "ui.cam_op_tools_suited": "适合此工序",
     "ui.cam_op_top": "顶部高度"
   }
 }

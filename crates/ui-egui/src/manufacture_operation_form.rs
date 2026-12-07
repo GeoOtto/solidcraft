@@ -120,6 +120,26 @@ impl StrategyChoice {
         (self == StrategyChoice::Probe) == (tool.kind == ToolKind::Probe)
     }
 
+    /// Whether `tool` is the kind of tool this strategy is usually run with (George, 2026-12-07:
+    /// those come first in the tool list; any tool can still be picked).
+    pub(crate) fn suits(self, tool: &Tool) -> bool {
+        use ToolKind as K;
+        let kinds: &[ToolKind] = match self {
+            StrategyChoice::Probe => &[K::Probe],
+            StrategyChoice::Face => &[K::FaceMill, K::FlatEndMill, K::BullNoseEndMill],
+            StrategyChoice::Contour | StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
+                &[K::FlatEndMill, K::BullNoseEndMill]
+            }
+            StrategyChoice::Slot => &[K::SlotMill, K::FlatEndMill, K::BullNoseEndMill],
+            StrategyChoice::Chamfer => &[K::ChamferMill, K::CounterSink, K::SpotDrill],
+            StrategyChoice::Drill => &[K::Drill, K::SpotDrill, K::CenterDrill, K::Tap, K::Reamer, K::CounterBore, K::CounterSink, K::BoringBar],
+            StrategyChoice::ThreadMill => &[K::ThreadMill],
+            StrategyChoice::Engrave => &[K::SpotDrill, K::ChamferMill, K::BallEndMill],
+            StrategyChoice::Parallel | StrategyChoice::SteepShallow => &[K::BallEndMill, K::BullNoseEndMill],
+        };
+        kinds.contains(&tool.kind)
+    }
+
     /// Whether the strategy follows the part's 3D faces (tolerance, boundary, surface groups).
     pub(crate) fn is_3d(self) -> bool {
         matches!(self, StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow)
@@ -567,7 +587,8 @@ impl OperationForm {
             retract: Some(form.retract.clone()),
             engrave_top: Some(form.engrave_top.clone()),
         };
-        if let Some(tool) = p.tools.iter().find(|t| strategy.takes_tool(t)) {
+        let (suited, others) = tools_for(&p, strategy);
+        if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
         form
@@ -1548,6 +1569,12 @@ fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, tak
 }
 
 /// The tool list's label for `tool`: its number, description and diameter.
+/// The program's tools a strategy may use, split into those suited to it and the rest, each in
+/// the program's order.
+fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool>, Vec<&Tool>) {
+    p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t))
+}
+
 fn tool_label(doc: &Document, tool: &Tool) -> String {
     tr!(
         "ui.cam_op_tool_choice",
@@ -1844,7 +1871,8 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             };
             candidates.into_iter().find_map(|b| {
                 if !names.iter().any(|(n, _)| n == b) {
-                    let list = st.body(b).map(|body| if edges { naming::edge_names(body) } else { naming::face_names(body).to_vec() }).unwrap_or_default();
+                    let list =
+                        st.body(b).map(|body| if edges { naming::edge_names(body) } else { naming::face_names(body).to_vec() }).unwrap_or_default();
                     names.push((b.to_string(), list));
                 }
                 let list = &names.iter().find(|(n, _)| n == b)?.1;
@@ -2179,23 +2207,43 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     // Tool: probes for probing, anything else for cutting.
     let strategy = if form.kept_kind.is_some() { StrategyChoice::Face } else { form.strategy };
-    let tools: Vec<&Tool> = p.tools.iter().filter(|t| strategy.takes_tool(t)).collect();
-    let labels: Vec<String> = tools.iter().map(|t| tool_label(doc, t)).collect();
-    if labels.is_empty() {
+    // The ones suited to the strategy first, under their own heading; the rest below.
+    let (suited, others) = tools_for(&p, strategy);
+    if suited.is_empty() && others.is_empty() {
         let none = if strategy == StrategyChoice::Probe { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
         ui_kit::status_line(ui, none, ui_kit::StatusTone::Warning);
     } else {
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let mut index = tools.iter().position(|t| t.id == form.tool).unwrap_or(usize::MAX);
-        let before = index;
-        if index == usize::MAX {
-            index = 0;
-        }
-        tip(ui, tr!("ui.cam_op_tip_tool"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_tool"), "cam_op_tool", &mut index, &refs));
-        if (index != before || form.tool.is_empty())
-            && let Some(t) = tools.get(index)
-        {
-            press = Press::Tool(t.id.clone());
+        let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
+        let shown = current.map(|t| tool_label(doc, t)).unwrap_or_default();
+        let mut picked = None;
+        tip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
+            ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
+                ui_kit::dropdown_menu(ui, "cam_op_tool", &shown, |ui| {
+                    for (heading, group) in [(tr!("ui.cam_op_tools_suited"), &suited), (tr!("ui.cam_op_tools_other"), &others)] {
+                        if group.is_empty() {
+                            continue;
+                        }
+                        if !suited.is_empty() && !others.is_empty() {
+                            ui.label(egui::RichText::new(heading).small().weak());
+                        }
+                        for t in group.iter() {
+                            if ui.selectable_label(t.id == form.tool, tool_label(doc, t)).clicked() {
+                                picked = Some(t.id.clone());
+                            }
+                        }
+                    }
+                })
+            })
+        });
+        let first = suited.first().or(others.first());
+        match picked {
+            Some(id) if id != form.tool => press = Press::Tool(id),
+            _ if current.is_none() => {
+                if let Some(t) = first {
+                    press = Press::Tool(t.id.clone());
+                }
+            }
+            _ => {}
         }
     }
 

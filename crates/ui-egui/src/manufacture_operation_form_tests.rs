@@ -1020,3 +1020,24 @@ fn a_picked_loop_is_one_row_in_shop_words_and_its_picks_are_lit_on_the_model() {
     }
     assert_eq!(keep.len(), 1);
 }
+
+#[test]
+fn tools_suited_to_the_operation_come_first_and_a_new_operation_starts_on_one() {
+    let (mut app, setup) = job();
+    let mut drill = end_mill();
+    drill["id"] = json!("dr6");
+    drill["number"] = json!(4);
+    drill["kind"] = json!("drill");
+    drill["tip_angle"] = json!(2.0);
+    drill["description"] = json!("6 mm drill");
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let p = program(&mut app);
+    let m = program_of(&p);
+    let (suited, others) = tools_for(&m, StrategyChoice::Drill);
+    assert_eq!((suited.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), others.len()), (vec!["dr6"], 1));
+    let (suited, _) = tools_for(&m, StrategyChoice::Contour);
+    assert_eq!(suited.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["em10"]);
+    // The drill, though listed second in the program, is what a new drilling op starts on.
+    assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill).tool, "dr6");
+    assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket).tool, "em10");
+}
