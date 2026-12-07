@@ -41,6 +41,7 @@ fn passes() -> Passes {
         lead_radius: 1.0,
         helix_diameter: None,
         feed_height: None,
+        height_refs: None,
     }
 }
 

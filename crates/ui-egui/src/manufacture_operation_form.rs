@@ -674,6 +674,7 @@ fn blank_passes() -> Passes {
         lead_radius: 0.0,
         helix_diameter: None,
         feed_height: None,
+        height_refs: None,
     }
 }
 
