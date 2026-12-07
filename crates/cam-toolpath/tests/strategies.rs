@@ -853,9 +853,13 @@ fn adaptive_finish_ring_arcs_off_the_wall_with_leads_and_is_unchanged_without() 
     let (plain, _) = adaptive::adaptive(&K, &floor, Cutter { radius: 5.0 }, &p, 1.0, &feeds(), Stop::NEVER).unwrap();
     p.leads = Some(Leads { radius: 1.0, sweep: PI / 2.0, straight: 0.0, lead_out: true });
     let (led, _) = adaptive::adaptive(&K, &floor, Cutter { radius: 5.0 }, &p, 1.0, &feeds(), Stop::NEVER).unwrap();
-    let (a, b) = (cut_length_at(&plain, -3.0), cut_length_at(&led, -3.0));
-    // At least the arc off (a quarter turn of radius 1), at most an arc on as well.
-    assert!(b >= a + PI / 2.0 - 1e-6 && b <= a + PI + 1e-6, "{a} {b}");
+    // The ring no longer ends on the wall offset: its arc off (a quarter turn of radius 1)
+    // ends a radius in from it. (Whether the arc on is taken moves the link before the ring,
+    // so the total length is not compared.)
+    let end = |m: &[Move]| m.iter().rev().find(|m| (m.to[2] + 3.0).abs() < 1e-9).unwrap().to;
+    let off = |q: [f64; 3]| (q[0] - 5.0).min(35.0 - q[0]).min(q[1] - 5.0).min(35.0 - q[1]);
+    assert!(off(end(&plain)).abs() < 1e-6, "{:?}", end(&plain));
+    assert!((off(end(&led)) - 1.0).abs() < 1e-6, "{:?}", end(&led));
     // Every lead point stays inside the tool-centre square (5..35): nothing new is cut.
     assert!(cut_points_at(&led, -3.0, 0.25).iter().all(|q| q.x >= 5.0 - 1e-6 && q.x <= 35.0 + 1e-6 && q.y >= 5.0 - 1e-6 && q.y <= 35.0 + 1e-6));
 }
