@@ -51,7 +51,7 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -220,10 +220,6 @@ pub fn generate_until<K: Regions>(
             moves
         }
         Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, .. } => {
-            // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
-            if *from_outside {
-                return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
-            }
             // INTERFACES: the helix diameter is read only with a ramp angle (without one the
             // entry plunges), so only then is it checked.
             if let Some(d) = passes.helix_diameter
@@ -240,6 +236,21 @@ pub fn generate_until<K: Regions>(
             };
             let (moves, found) = adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?;
             findings = found;
+            // From outside needs the setup's fixture sections to prove the side clear (plan "2D
+            // adaptive from outside the stock"; Vera: never beside the stock unchecked). Until the
+            // engine passes them, it cuts as the helix entry does and says so (George's rule:
+            // a toolpath, never a refusal).
+            if *from_outside {
+                let at =
+                    moves.iter().find(|m| !matches!(m.kind, solidcraft_cam_model::MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
+                findings.push(Finding {
+                    at,
+                    kind: FindingKind::note(
+                        "Entered by helix, not from outside the stock: entering from outside needs the setup's fixtures checked first",
+                        &[],
+                    ),
+                });
+            }
             moves
         }
         Strategy::ThreadMill {

@@ -1240,11 +1240,18 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 }
 
 #[test]
-fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
+fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default() };
-    assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    // From outside cuts what the helix entry cuts, with one note saying why (until the fixture
+    // sections arrive).
+    let inside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
+    let a = generate(&K, &setup(), &op(outside), &tool(), &geo).unwrap();
+    let b = generate(&K, &setup(), &op(inside), &tool(), &geo).unwrap();
+    assert_eq!(a.moves, b.moves);
+    assert_eq!(a.findings.len(), b.findings.len() + 1);
+    assert!(matches!(&a.findings.last().unwrap().kind, FindingKind::Note { text, .. } if text.starts_with("Entered by helix")));
     // Not above the tool diameter (10), or above twice it (a core left uncut): refused.
     for bad in [f64::NAN, 10.0, 4.0, 20.5] {
         let mut q = p.clone();
