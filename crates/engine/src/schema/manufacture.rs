@@ -140,7 +140,9 @@ pub struct SetupCreateParams {
     /// The shop's op number for this setup (the `n` of `OP<n>`), so setup sheets and ProShop line up.
     #[serde(default)]
     pub op_number: Option<u32>,
-    /// The id of a machine in the program's machine list.
+    /// The id of a machine in the program's machine list, or of one of the shop's (copied into the
+    /// program). Left out: the last setup's machine, else the program's first, else the shop's
+    /// first. An empty string: no machine.
     #[serde(default)]
     pub machine: Option<String>,
     /// The work material: the id of a material in the shop's materials file.
@@ -318,6 +320,10 @@ pub struct OperationMoveParams {
     /// Put it before this operation; at the end of the setup when left out.
     #[serde(default)]
     pub before: Option<String>,
+    /// More operations moved with it in the same step (one undo), from any setup. All of them
+    /// land together, in the program's order.
+    #[serde(default)]
+    pub also: Vec<String>,
 }
 
 /// Add tools to the program, or replace tools with the same id.
@@ -384,3 +390,55 @@ pub struct Program {
     #[schemars(with = "Value")]
     pub program: Value,
 }
+
+/// `cam.thread_calc`: a thread by its designation, with the shop's checks on it. Lengths in mm.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ThreadCalcParams {
+    /// As the shop writes it: `1/4-20 UNC-2A`, `M8x1.25-6g`.
+    pub designation: String,
+    /// The class, when the designation doesn't name one (or to ask another).
+    #[serde(default)]
+    pub class: Option<String>,
+    /// A drill (mm): the percent of thread it leaves, and the thread mill's radial depth from it.
+    #[serde(default)]
+    pub drill: Option<f64>,
+    /// A percent of thread: the drill for it.
+    #[serde(default)]
+    pub percent: Option<f64>,
+    /// A reading over the best wires (mm): the pitch diameter it means.
+    #[serde(default)]
+    pub over_wires: Option<f64>,
+}
+
+/// The result of `cam.thread_calc`. Lengths in the standard's `unit` (`in` or `mm`); `_mm` ones in mm.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ThreadCalc {
+    #[schemars(with = "Value")]
+    pub thread: Value,
+}
+
+/// `cam.fit_lookup`: ISO 286 limits for a size and a fit (`H7/g6`) or one class (`H7`, `g6`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FitLookupParams {
+    /// The basic size, mm.
+    pub size: f64,
+    pub fit: String,
+}
+
+/// The result of `cam.fit_lookup`: deviations in µm, sizes in mm.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FitLookup {
+    #[schemars(with = "Value")]
+    pub fit: Value,
+}
+
+/// `cam.calculators`: open the Calculators window in the app. No parameters.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct CalculatorsParams {}
+
+/// Headless sessions refuse it and produce no result.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Calculators {}

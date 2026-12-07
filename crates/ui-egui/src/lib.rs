@@ -186,13 +186,18 @@ pub mod log_file;
 mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
+pub mod manufacture_calc;
 mod manufacture_engrave_view;
+pub mod manufacture_material;
 pub mod manufacture_operation_form;
+mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
+pub mod manufacture_templates;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
 pub mod manufacture_window;
+pub mod manufacture_workholding;
 mod material_card_review;
 mod material_editor;
 
@@ -978,6 +983,7 @@ pub struct SolveApp {
     /// The Inspect Design window, when it is open (#20662).
     pub design_report: Option<design_report::DesignReport>,
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
+    pub manufacture_calc: Option<manufacture_calc::Calculators>,
     /// The CAM Tools window, when open.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
@@ -1464,6 +1470,7 @@ impl SolveApp {
             sketch_report: None,
             design_report: None,
             manufacture: None,
+            manufacture_calc: None,
             manufacture_tools: None,
             bom: None,
             material_card_review: None,
@@ -3662,7 +3669,11 @@ impl SolveApp {
             key_tips::toggle();
             return;
         }
-        if matches!(id, "cam.program" | "cam.setup.create" | "cam.operation.create" | "cam.tools.import")
+        if id == "cam.calculators" {
+            manufacture_calc::open(self);
+            return;
+        }
+                if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import")
             || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);
@@ -5932,6 +5943,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_calc::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());

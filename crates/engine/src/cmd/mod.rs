@@ -255,9 +255,15 @@ mod machinability;
 mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
+pub mod manufacture_calc;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
+mod manufacture_machines;
+mod manufacture_materials;
 pub mod manufacture_part_check;
+pub mod manufacture_pick;
+pub mod manufacture_saw_cut;
+mod manufacture_templates;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
 mod material_properties;
@@ -836,7 +842,12 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(notes::COMMANDS.iter());
     v.extend(manufacture::COMMANDS.iter());
     v.extend(manufacture::TYPED_OPERATIONS.iter());
+    v.extend(manufacture_calc::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
+    v.extend(manufacture_machines::COMMANDS.iter());
+    v.extend(manufacture_materials::COMMANDS.iter());
+    v.extend(manufacture_saw_cut::COMMANDS.iter());
+    v.extend(manufacture_templates::COMMANDS.iter());
     v.extend(manufacture_toolpath::COMMANDS.iter());
     v.extend(delete::COMMANDS.iter());
     v.extend(edit::COMMANDS.iter());
