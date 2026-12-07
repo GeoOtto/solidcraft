@@ -40,6 +40,7 @@ fn passes() -> Passes {
         ramp_angle: Some(3f64.to_radians()),
         lead_radius: 0.0,
         helix_diameter: None,
+        height_refs: None,
     }
 }
 
