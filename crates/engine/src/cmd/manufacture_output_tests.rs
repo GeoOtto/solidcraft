@@ -767,3 +767,32 @@ fn a_toolpath_made_without_an_unchecked_fixture_holds_the_post() {
     fine.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::TooNarrow { needs: 3.0 } }];
     assert!(finding_holds(&su, &[(op, Arc::new(fine))]).is_empty());
 }
+
+#[test]
+fn a_height_that_could_not_be_worked_out_holds_the_post_end_to_end() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, passes, plate};
+    let (mut s, setup) = plate();
+    // A face from the top of a face that is not in the design: the toolpath is made from its typed
+    // heights and carries a HeightUnresolved finding.
+    let from = |kind: &str, offset: f64| json!({"from": {"kind": kind}, "offset": offset});
+    let refs = json!({"top": {"from": {"kind": "face", "face": "Gone::Top"}, "offset": 0.0}, "bottom": from("top", -1.0), "clearance": from("top", 10.0), "retract": from("top", 3.0)});
+    let mut p = passes(21.0, 20.0);
+    p["height_refs"] = refs;
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": p}));
+    // Only the held finding is looked at: the part check is left out (it is slow on the plate).
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let Some(su) = m.setups.iter_mut().find(|x| x.id == setup) {
+        su.part_bodies.clear();
+    }
+    with_machine(&mut s, &setup);
+    let gcode = scratch("height-unresolved");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    let held = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert_eq!(held["held"], json!(true), "{held}");
+    let says = |v: &Value| v["unchecked"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("height could not be worked out"));
+    assert!(says(&held), "{held}");
+    assert!(!gcode.join("OP20").exists() && !gcode.join("OP10").exists(), "nothing written");
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(says(&sim), "{sim}");
+    let _ = std::fs::remove_dir_all(&gcode);
+}
