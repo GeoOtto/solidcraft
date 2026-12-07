@@ -674,6 +674,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 format!("Probe cycle not posted: {} at {feature} {place} ({why}). The work offset is not checked there.", probe_name(*cycle)),
             )
         }
+        FindingKind::Note { text } => ("note", format!("Warning {place}: {text}")),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

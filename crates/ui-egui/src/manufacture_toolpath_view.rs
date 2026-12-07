@@ -252,6 +252,8 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
         FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
         FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
+        // The strategy's own sentence (cam-model `FindingKind::Note`).
+        FindingKind::Note { text } => text.clone(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }
