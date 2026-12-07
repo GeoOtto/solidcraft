@@ -56,6 +56,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
         height_refs: None,
     }
 }
@@ -1730,4 +1731,13 @@ fn generate_traces_picked_curves() {
     let s = Strategy::Trace { curves: vec![], passes: passes(0.0, -1.0, 1.0, 1.0), axial_offset: 0.0, chamfer: None };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear) && (m.to[0] - 30.0).abs() < 1e-6 && (m.to[2] + 1.0).abs() < 1e-6));
+}
+
+#[test]
+fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.feed_height = Some(2.54);
+    let s = Strategy::Pocket2d { faces: vec![], passes: p };
+    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }
