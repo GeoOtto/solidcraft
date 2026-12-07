@@ -333,7 +333,7 @@ pub fn generate_with<K: Regions>(
             }
             None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         },
-        Strategy::Chamfer2d { width, tip_offset, .. } => {
+        Strategy::Chamfer2d { width, tip_offset, leads, .. } => {
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let mut heights = chamfer::ChamferHeights {
                 top: geometry.top.unwrap_or(stock_top),
@@ -355,6 +355,7 @@ pub fn generate_with<K: Regions>(
                 *tip_offset,
                 heights,
                 keep.as_ref(),
+                *leads,
                 &feeds,
                 stop,
             )?;

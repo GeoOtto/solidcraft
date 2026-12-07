@@ -948,6 +948,38 @@ fn chamfer_depth_and_offset_follow_the_tool_angle() {
 }
 
 #[test]
+fn a_chamfer_with_leads_arcs_on_and_off_round_the_outside_and_in_the_hole() {
+    // George (2026-12-07): arc on and arc off on the chamfer too. The same block as below, each
+    // loop entered on a 0.5 mm straight and a 1 mm quarter arc off the part and left the same way.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let r = [region(rect(0.0, 0.0, 40.0, 40.0), vec![circle(v(20.0, 20.0), 5.0)])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let leads = Leads { radius: 1.0, sweep: PI / 2.0, straight: 0.5, lead_out: true };
+    let (moves, found) = chamfer::chamfer_around(&K, &r, &[], &t, 1.0, 0.5, heights, None, Some(leads), &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let len = cut_length_at(&moves, -1.5);
+    let leads_len = 2.0 * 2.0 * (PI / 2.0 + 0.5);
+    assert!((len - (160.0 + PI + TAU * 4.5 + leads_len)).abs() < 1e-6, "{len}");
+    // Every lead stays off the part: no point at depth is closer to the block than the path.
+    let pts = cut_points_at(&moves, -1.5, 0.25);
+    let off_block = |q: &Vec2| {
+        let dx = (-q.x).max(q.x - 40.0).max(0.0);
+        let dy = (-q.y).max(q.y - 40.0).max(0.0);
+        dx.hypot(dy)
+    };
+    for q in &pts {
+        let hole = q.dist(v(20.0, 20.0));
+        assert!(hole < 10.0 && hole <= 4.5 + 1e-6 || hole >= 10.0 && off_block(q) >= 0.5 - 1e-6, "{q:?}");
+    }
+    // No leads: exactly the chamfer as before.
+    let plain = chamfer::chamfer(&K, &r, &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER).unwrap();
+    let none = chamfer::chamfer_around(&K, &r, &[], &t, 1.0, 0.5, heights, None, None, &feeds(), Stop::NEVER).unwrap();
+    assert_eq!(plain, none);
+}
+
+#[test]
 fn a_chamfer_runs_round_the_outside_and_inside_every_hole() {
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;

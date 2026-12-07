@@ -797,7 +797,7 @@ pub const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_6;
 /// free side (at a sharp inside corner, two lead radii along the side after it), with the lead-in and lead-out arcs there. With no lead wanted, or none fitting
 /// anywhere, it starts in the middle of its longest side with no lead: a plunge or ramp at a
 /// corner would go in against two walls at once (Bench Ben, #208).
-fn start_and_lead<K: Regions>(
+pub(crate) fn start_and_lead<K: Regions>(
     kernel: &K,
     lp: &Loop2,
     paths: &CentreLoops,
