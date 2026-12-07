@@ -57,7 +57,7 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
   `drill`, `spot_drill`, `center_drill`, `counter_sink`, `counter_bore`, `reamer`, `boring_bar`,
   `tap`, `probe`, `other`.
 - `coolant` (on the tool and on each preset) is one of `off`, `flood`, `mist`, `through_tool`,
-  `air`.
+  `air`, `air_through_tool` (air blown out through the tool).
 - `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
   angle of a point. A chamfer mill's, countersink's, spot drill's, centre drill's or drill's
   angle is its `tip_angle` (a 90 degree chamfer mill is `tip_angle` π/2), never `taper_angle`.
