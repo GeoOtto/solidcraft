@@ -319,6 +319,13 @@ pub struct OperationForm {
     pub(crate) shown: Shown,
     /// The pick list row the pointer is on: only its picks are lit then.
     pub(crate) hover_row: Option<usize>,
+    /// Where the form and the hole size boxes were last drawn: Enter acts only on the form's own
+    /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
+    pub(crate) area: Option<egui::Rect>,
+    pub(crate) hole_boxes: Option<egui::Rect>,
+    /// The widget that had the keyboard as the last frame ended: a box drawn before the form
+    /// gives the keyboard up as it takes Enter, so this frame's focus can't tell.
+    pub(crate) focus: Option<egui::Id>,
     /// Each picked hole's diameter, mm, as `cam.geometry.measure` last answered.
     pub(crate) diameters: Vec<(String, f64)>,
     pub strategy: StrategyChoice,
@@ -505,6 +512,9 @@ impl OperationForm {
             colour_cache: ColourCache::default(),
             shown: Shown::default(),
             hover_row: None,
+            area: None,
+            hole_boxes: None,
+            focus: None,
             diameters: Vec::new(),
             strategy,
             name: String::new(),
@@ -1602,6 +1612,36 @@ fn enter_pressed(ui: &mut egui::Ui) -> bool {
     })
 }
 
+/// What a fresh Enter does to the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EnterDoes {
+    /// Enter belongs to something else: a Browser rename, the command search, a list.
+    Nothing,
+    Save,
+    /// Enter in a hole size box: Pick holes in range.
+    HoleRange,
+}
+
+/// Enter saves only from the form's own fields, or with nothing focused and the pointer over
+/// the form (Bench Ben, 2026-12-07); `focus` is the widget that had the keyboard as the last
+/// frame ended (a text box gives it up as it takes Enter). Never while a list is open.
+fn enter_does(ui: &egui::Ui, form: &OperationForm, focus: Option<egui::Id>) -> EnterDoes {
+    let Some(area) = form.area else { return EnterDoes::Nothing };
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return EnterDoes::Nothing;
+    }
+    match focus {
+        Some(id) => match ui.ctx().read_response(id) {
+            Some(r) if r.layer_id == ui.layer_id() && area.contains(r.rect.center()) => {
+                if form.hole_boxes.is_some_and(|b| b.contains(r.rect.center())) { EnterDoes::HoleRange } else { EnterDoes::Save }
+            }
+            _ => EnterDoes::Nothing,
+        },
+        None if ui.rect_contains_pointer(area) => EnterDoes::Save,
+        None => EnterDoes::Nothing,
+    }
+}
+
 /// Draw the form for `form` and act on its buttons. `program` is `cam.program`'s answer. OK puts
 /// the command in `run` (`cam.operation.create` or `cam.operation.update` and its parameters) for
 /// the window to run after drawing; a value that can't be used is written to `error` instead.
@@ -1629,13 +1669,21 @@ pub(crate) fn show(
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_op_form"));
     // Enter saves, as Save does (George, 2026-12-07). A text box hands its value over as Enter
-    // leaves it, so the typed value is saved too. Never while a list is open (Enter picks there).
-    let press = draw(app, ui, program, form);
-    let enter = !egui::Popup::is_any_open(ui.ctx()) && enter_pressed(ui);
+    // leaves it, so the typed value is saved too. Only Enter meant for the form counts.
+    let focus = form.focus;
+    let top = ui.next_widget_position();
+    form.hole_boxes = None;
+    let mut press = draw(app, ui, program, form);
+    let does = enter_does(ui, form, focus);
+    let enter = does != EnterDoes::Nothing && enter_pressed(ui);
+    if enter && does == EnterDoes::HoleRange && matches!(press, Press::None) {
+        press = Press::DiameterRange;
+    }
+    let save = enter && does == EnterDoes::Save;
     let open = {
         let doc = &app.session.doc;
         let f = &*form;
-        if enter {
+        if save {
             match f.command(doc) {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),
@@ -1649,6 +1697,8 @@ pub(crate) fn show(
         }
         open
     };
+    form.area = Some(egui::Rect::from_min_max(top, ui.min_rect().max));
+    form.focus = ui.memory(|m| m.focused());
     match press {
         Press::None => {}
         Press::SameDiameter => {
@@ -2292,12 +2342,16 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         tip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
             ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
                 ui_kit::dropdown_menu(ui, "cam_op_tool", &shown, |ui| {
-                    for (heading, group) in [(tr!("ui.cam_op_tools_suited"), &suited), (tr!("ui.cam_op_tools_other"), &others)] {
+                    let groups = [
+                        (tr!("ui.cam_op_tools_suited"), "cam_op_tools_suited", &suited),
+                        (tr!("ui.cam_op_tools_other"), "cam_op_tools_other", &others),
+                    ];
+                    for (heading, id, group) in groups {
                         if group.is_empty() {
                             continue;
                         }
                         if !suited.is_empty() && !others.is_empty() {
-                            ui.label(egui::RichText::new(heading).small().weak());
+                            ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         }
                         for t in group.iter() {
                             if ui.selectable_label(t.id == form.tool, tool_label(doc, t)).clicked() {
@@ -2432,10 +2486,15 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             {
                 press = Press::SameDiameter;
             }
-            tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
-                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from);
-                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_to"), &mut form.hole_to);
+            let boxes = tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
+                ui.scope(|ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from);
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_to"), &mut form.hole_to);
+                })
+                .response
+                .rect
             });
+            form.hole_boxes = Some(boxes);
             if ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range")) {
                 press = Press::DiameterRange;
             }

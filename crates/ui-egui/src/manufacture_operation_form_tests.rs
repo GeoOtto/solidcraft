@@ -952,6 +952,13 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
     h.frames(2);
     assert!(h.app.session.doc.manufacture.setups[0].operations.is_empty());
+    // Nothing has the keyboard: Enter counts with the pointer over the form.
+    let area = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(crate::manufacture_window::Form::Operation(f)) => f.area.expect("drawn"),
+        _ => panic!("the form is open"),
+    };
+    h.app.synthetic.push(egui::Event::PointerMoved(area.center()));
+    h.frames(1);
     h.app.synthetic.push(egui::Event::Key {
         key: egui::Key::Enter,
         physical_key: None,
@@ -961,6 +968,64 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     });
     h.frames(2);
     assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 1, "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
+}
+
+/// Enter in a box elsewhere in the window (a Browser rename, the command search) is not the form's:
+/// it stays open and saves nothing. Enter in a hole size box picks the holes (Bench Ben).
+#[test]
+fn enter_outside_the_form_leaves_it_open_and_enter_in_a_hole_size_box_picks_holes() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let outside = egui::Id::unique("a box outside the form");
+    let mut typed = String::from("Bracket");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+    // Each Enter is a press and a release, so the next one is fresh rather than a held key.
+    let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let enter = [key(true), key(false)];
+    let mut frame = |app: &mut SolveApp, form: &mut OperationForm, events: Vec<egui::Event>| {
+        let (mut run, mut error, mut open) = (None, None, true);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut typed).id(outside).desired_width(200.0));
+                ui.vertical(|ui| open = show(app, ui, &p, form, &mut run, &mut error));
+            });
+        });
+        out.textures_delta.clear();
+        (run, open)
+    };
+
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    frame(&mut app, &mut form, Vec::new());
+    ctx.memory_mut(|m| m.request_focus(outside));
+    frame(&mut app, &mut form, Vec::new());
+    assert_eq!(ctx.memory(|m| m.focused()), Some(outside));
+    let over_form = egui::Event::PointerMoved(form.area.expect("drawn").center());
+    let (run, open) = frame(&mut app, &mut form, [vec![over_form.clone()], enter.to_vec()].concat());
+    assert!(run.is_none() && open, "Enter in another box neither saves nor closes the form");
+
+    // The same Enter with the form under the pointer and nothing focused saves.
+    ctx.memory_mut(|m| m.surrender_focus(outside));
+    frame(&mut app, &mut form, vec![over_form.clone()]);
+    let (run, _) = frame(&mut app, &mut form, enter.to_vec());
+    assert!(run.is_some(), "Enter over the form saves it");
+
+    // A drill: Enter in the hole size boxes picks the holes in the range instead of saving.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    frame(&mut app, &mut form, Vec::new());
+    frame(&mut app, &mut form, Vec::new());
+    let boxes = form.hole_boxes.expect("the hole size boxes are drawn");
+    let at = egui::pos2(boxes.right() - 8.0, boxes.top() + 6.0);
+    let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    let release = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, &mut form, vec![egui::Event::PointerMoved(at), press, release]);
+    assert!(ctx.memory(|m| m.focused()).is_some_and(|id| id != outside), "a hole size box has the keyboard");
+    form.hole_from = "1".into();
+    form.hole_to = "2".into();
+    form.note = None;
+    let (run, open) = frame(&mut app, &mut form, enter.to_vec());
+    assert!(run.is_none() && open, "Enter in a hole size box does not save");
+    assert!(form.note.is_some(), "it ran Pick holes in range");
 }
 
 #[test]
