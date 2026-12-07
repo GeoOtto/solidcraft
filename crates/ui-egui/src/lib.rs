@@ -4496,6 +4496,7 @@ impl SolveApp {
         v.extend(agent_chat::model_changes_targets(self));
         v.extend(sketch_text::highlighted(self));
         v.extend(sketch_text_move::highlighted(self));
+        v.extend(manufacture_operation_form::highlighted(self));
         v
     }
 
