@@ -340,6 +340,10 @@ pub struct OperationForm {
     /// for, and whether the list is still that pick (a hand pick stops the next tool replacing it).
     pub(crate) auto_holes_for: Option<String>,
     pub(crate) auto_holes: bool,
+    /// The slope from the tool axis (radians) of the modelled chamfer last picked, so the form
+    /// can warn, apart from its other notes, while the chosen chamfer mill's side is at another
+    /// angle (Ben, #237).
+    pub(crate) modelled_chamfer_angle: Option<f64>,
     /// The widget that had the keyboard as the last frame ended: a box drawn before the form
     /// gives the keyboard up as it takes Enter, so this frame's focus can't tell.
     pub(crate) focus: Option<egui::Id>,
@@ -542,6 +546,7 @@ impl OperationForm {
             hole_boxes: None,
             auto_holes_for: None,
             auto_holes: false,
+            modelled_chamfer_angle: None,
             focus: None,
             diameters: Vec::new(),
             strategy,
@@ -1868,6 +1873,7 @@ pub(crate) fn show(
         }
         Press::Clear => {
             form.auto_holes = false;
+            form.modelled_chamfer_angle = None;
             form.geometry.clear();
             form.note = None;
         }
@@ -2011,19 +2017,26 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     }
 }
 
-/// A modelled chamfer's size into the form: its width, and a warning when the chamfer mill's
-/// flank is not at the chamfer's angle (it would not cut the face as modelled).
+/// A modelled chamfer's size into the form: its width (with a note saying so) and its angle,
+/// which [`chamfer_angle_off`] checks against the chosen tool.
 fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
-    let doc = &app.session.doc;
-    form.chamfer_width = length_input::shown(doc, size.width);
-    let flank = doc.manufacture.tool(&form.tool).and_then(|t| t.tip_angle).map(|a| a / 2.0);
+    form.chamfer_width = length_input::shown(&app.session.doc, size.width);
+    form.modelled_chamfer_angle = Some(size.angle);
+    form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.chamfer_width).to_string());
+}
+
+/// Chamfer mill sides this far (radians) from the modelled chamfer's slope don't cut it as modelled.
+const CHAMFER_ANGLE_OFF: f64 = 0.5 * std::f64::consts::PI / 180.0;
+
+/// The warning, kept apart from the form's other notes, when the chosen tool's side is not at
+/// the picked modelled chamfer's slope (it would not cut the face as modelled); `None` for a
+/// tool with no tip angle or no modelled chamfer picked.
+pub(crate) fn chamfer_angle_off(doc: &Document, form: &OperationForm) -> Option<String> {
+    let angle = form.modelled_chamfer_angle?;
+    let flank = doc.manufacture.tool(&form.tool)?.tip_angle? / 2.0;
     let deg = |r: f64| format!("{}°", trim_number((r.to_degrees() * 100.0).round() / 100.0));
-    form.note = Some(match flank {
-        Some(f) if (f - size.angle).abs() > 0.5_f64.to_radians() => {
-            tr!("ui.cam_op_chamfer_angle_off", angle = &deg(size.angle), tool = &deg(f)).to_string()
-        }
-        _ => tr!("ui.cam_op_chamfer_from_model", width = &form.chamfer_width).to_string(),
-    });
+    ((flank - angle).abs() > CHAMFER_ANGLE_OFF)
+        .then(|| tr!("ui.cam_op_chamfer_angle_off", angle = &deg(angle), tool = &deg(flank)).to_string())
 }
 
 /// Every face of `colour` on the setup's part bodies into the list being picked, or out of it
@@ -2731,6 +2744,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         StrategyChoice::Chamfer => {
             tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width));
+            if let Some(off) = chamfer_angle_off(&app.session.doc, form) {
+                ui_kit::status_line(ui, &off, ui_kit::StatusTone::Warning);
+            }
             tip(ui, tr!("ui.cam_op_tip_tip_offset"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset));
         }
         StrategyChoice::Drill => {
@@ -3117,8 +3133,8 @@ pub(crate) fn part_number(app: &SolveApp) -> Option<String> {
     Some(shop_part_number(name.trim()).to_string()).filter(|n| !n.is_empty())
 }
 
-/// The part number at the front of a model file named the way ProShop names models it files on
-/// K:, `<part>_<n>_<more>._3D_Model_Rev_<rev>` (`6884-207_1_6884207._3D_Model_Rev_A`): George
+/// The part number at the front of a model file named the way the shop's ERP files models,
+/// `<part>_<n>_<more>._3D_Model_Rev_<rev>` (`1234-567_1_1234567._3D_Model_Rev_A`): George
 /// wants the part number alone (2026-12-07). Any other name is kept whole.
 pub(crate) fn shop_part_number(name: &str) -> &str {
     const MARKER: &str = "_3D_Model_Rev_";

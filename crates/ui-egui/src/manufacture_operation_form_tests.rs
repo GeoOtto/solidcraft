@@ -760,7 +760,12 @@ fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
     form.tool = "sp60".into();
     app.session.selection = vec![sloped[1].clone()];
     live_pick(&mut app, &mut form, false);
-    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_angle_off", angle = "45°", tool = "30°").as_ref()));
+    // The width note stays; the angle warning shows apart from it, and goes with a 90° mill.
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_from_model", width = "2 mm").as_ref()));
+    let off = crate::manufacture_operation_form::chamfer_angle_off(&app.session.doc, &form);
+    assert_eq!(off.as_deref(), Some(tr!("ui.cam_op_chamfer_angle_off", angle = "45°", tool = "30°").as_ref()));
+    form.tool = "cm90".into();
+    assert_eq!(crate::manufacture_operation_form::chamfer_angle_off(&app.session.doc, &form), None);
 }
 
 #[test]
@@ -1244,32 +1249,32 @@ fn an_engraving_names_a_character_it_cannot_cut_and_takes_the_part_number_in_one
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Engrave);
     // Dashes are fine on the cycle; a backslash is not, and Save says so in shop words.
-    form.text = "103611-4772-0059".into();
+    form.text = "10000-1000-0001".into();
     assert_eq!(cannot_engrave(&form.text), None);
-    form.text = "103611\\4772".into();
+    form.text = "10000\\1000".into();
     assert_eq!(cannot_engrave(&form.text).as_deref(), Some("\\"));
     let err = form.command(&app.session.doc).unwrap_err();
     assert!(err.contains('\\') && !err.contains("cam."), "{err}");
     form.text.retain(solidcraft_cam_engrave::allowed);
-    assert_eq!(form.text, "1036114772");
+    assert_eq!(form.text, "100001000");
 
     // The part number: the design's property first, else the file's name.
-    app.session.path = Some("/jobs/103611-4772-0059.scd".into());
-    assert_eq!(part_number(&app).as_deref(), Some("103611-4772-0059"));
-    // A model filed by ProShop: its part number alone, never the words after it (George).
-    app.session.path = Some("/jobs/102936-6120-0039_1_1029366120._3D_Model_Rev_A.scd".into());
-    assert_eq!(part_number(&app).as_deref(), Some("102936-6120-0039"));
+    app.session.path = Some("/jobs/10000-1000-0001.scd".into());
+    assert_eq!(part_number(&app).as_deref(), Some("10000-1000-0001"));
+    // A model filed by the shop's ERP: its part number alone, never the words after it (George).
+    app.session.path = Some("/jobs/20000-2000-0002_1_2000020000._3D_Model_Rev_A.scd".into());
+    assert_eq!(part_number(&app).as_deref(), Some("20000-2000-0002"));
     for (name, part) in [
-        ("64126-02-901-801D003_1_D003._3D_Model_Rev_01A", "64126-02-901-801D003"),
-        ("ME082979S_1_ME082979S Angle Bracket._3D_Model_Rev_1", "ME082979S"),
-        ("6884-207_1_6884207._3D_Model_Rev_A", "6884-207"),
+        ("30000-03-300-300X003_1_X003._3D_Model_Rev_01A", "30000-03-300-300X003"),
+        ("AB000001S_1_AB000001S Angle Bracket._3D_Model_Rev_1", "AB000001S"),
+        ("1234-567_1_1234567._3D_Model_Rev_A", "1234-567"),
         ("Bracket_3D_Model_Rev_B", "Bracket"),
         ("Plain name_2", "Plain name_2"),
     ] {
         assert_eq!(shop_part_number(name), part, "{name}");
     }
-    run(&mut app, "document.metadata.set", json!({"key": "part_number", "value": "P-4141A"}));
-    assert_eq!(part_number(&app).as_deref(), Some("P-4141A"));
+    run(&mut app, "document.metadata.set", json!({"key": "part_number", "value": "PN-0001"}));
+    assert_eq!(part_number(&app).as_deref(), Some("PN-0001"));
 }
 
 #[test]
