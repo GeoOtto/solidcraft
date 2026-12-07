@@ -1044,20 +1044,31 @@ fn c_winds_past_360_through_the_cut_and_g28_rewinds_it_the_short_way_at_the_end(
             // Haas Setting 108 (Quick Rotary G28): from C-450 (-90 on the dial) back +90 to zero,
             // not five quarter turns back; B is limited and never wound, so not named.
             "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)",
-            "G28 C0.",
+            "G91 G28 C0.",
             "G00 G90 B0. C0.",
             "M30",
         ],
     );
+    no_absolute_g28(&text);
+}
+
+/// Every G28 the post writes is incremental (`G91 G28`): under G90 its axis word is an
+/// intermediate point in work coordinates, an ordinary long wind-back move before the return.
+#[track_caller]
+fn no_absolute_g28(text: &str) {
+    for l in text.lines().filter(|l| l.contains("G28") && !l.starts_with('(')) {
+        assert!(l.starts_with("G91 G28 ") && !l.contains("G90"), "{l}\n{text}");
+    }
 }
 
 #[test]
 fn a_wound_c_is_rewound_before_the_next_toolpath_turns_the_table() {
     let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
     let text = run_winding(&[path("Wrap", "em", 8000.0, spiral(4)), face]);
-    assert_block(&text, &["(FACE)", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G28 C0.", "G00 G90 G54 B0. C0."]);
+    assert_block(&text, &["(FACE)", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 G54 B0. C0."]);
     // Once only: the end of the program finds C at zero.
-    assert_eq!(text.lines().filter(|l| l.starts_with("G28")).count(), 1, "{text}");
+    assert_eq!(text.lines().filter(|l| l.contains("G28") && !l.starts_with('(')).count(), 1, "{text}");
+    no_absolute_g28(&text);
 }
 
 #[test]

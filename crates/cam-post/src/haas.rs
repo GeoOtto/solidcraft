@@ -24,7 +24,7 @@
 //!   rapid rotary moves), so every rapid in it is a straight `G01` at the machine's top feed.
 //!   `G49` cancels it.
 //! - A continuous rotary (C on the UMCs) keeps counting through a wrapped or spiral cut, past
-//!   360 degrees, and is rewound once with `G28 C0.` before the next rotary move or the end of
+//!   360 degrees, and is rewound once with `G91 G28 C0.` before the next rotary move or the end of
 //!   the program, when it stands more than half a turn from zero. With Setting 108 (Quick Rotary
 //!   G28) on, G28 returns a rotary to zero the shortest way (Haas, "Taking the Most Direct
 //!   Route", <https://www.haas.co.uk/?p=1290>: from 10 degrees it turns -10 instead of 350); the
@@ -437,7 +437,7 @@ impl<'a> Haas<'a> {
         self.lin = [None, None, None];
     }
 
-    /// Rewinds each continuous rotary standing more than half a turn from zero with `G28` (Haas
+    /// Rewinds each continuous rotary standing more than half a turn from zero with `G91 G28` (Haas
     /// Setting 108, Quick Rotary G28: back to zero the shortest way), so the next rotary move
     /// does not turn back through every turn a wrapped cut wound. Z must be retracted first. The
     /// rotary's next word is then written in full.
@@ -457,7 +457,11 @@ impl<'a> Haas<'a> {
             return;
         }
         self.w.comment("UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON");
-        let mut b = vec!["G28".to_string()];
+        // G91: G28's axis word is then an intermediate point "where it is now", so the only motion
+        // is the Setting 108 return. Under G90 it would first be an ordinary absolute move to
+        // work C0, the long wind-back itself (and work C0 is not machine C0 under a C offset).
+        // The block after it always restates G90.
+        let mut b = vec!["G91".to_string(), "G28".to_string()];
         b.extend(words);
         self.w.block(&b);
         self.motion = None;
