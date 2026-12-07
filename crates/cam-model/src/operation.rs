@@ -410,8 +410,32 @@ pub enum SurfaceRole {
     Ride { offset: f64 },
 }
 
-/// Which way a 3D finishing pass cuts. Decided 2026-12-05 (integrator); the 2.5D strategies and
-/// `Engrave` do not read it.
+fn one() -> u32 {
+    1
+}
+
+/// A thread's hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadHand {
+    #[default]
+    Right,
+    Left,
+}
+
+/// Which way a thread mill cuts. Climb on an internal thread orbits counter-clockwise (G03)
+/// with M03; conventional reverses the orbit and the Z direction, so the groove keeps its hand.
+/// Kept apart from the 3D strategies' cut direction, which has a both-ways choice a thread has not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadDirection {
+    #[default]
+    Climb,
+    Conventional,
+}
+
+/// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
+/// Climb or Conventional, the 3D finishing passes all three.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CutDirection {
@@ -436,30 +460,6 @@ fn yes() -> bool {
 
 fn one_pass() -> u32 {
     1
-}
-
-fn one() -> u32 {
-    1
-}
-
-/// A thread's hand.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadHand {
-    #[default]
-    Right,
-    Left,
-}
-
-/// Which way a thread mill cuts. Climb on an internal thread orbits counter-clockwise (G03)
-/// with M03; conventional reverses the orbit and the Z direction, so the groove keeps its hand.
-/// Kept apart from the 3D strategies' cut direction, which has a both-ways choice a thread has not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadDirection {
-    #[default]
-    Climb,
-    Conventional,
 }
 
 /// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its

@@ -578,6 +578,39 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
+        Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
+            refs("holes", holes)?;
+            check_passes(passes)?;
+            if passes.bottom >= passes.top {
+                return Err("`passes.bottom` must be below `passes.top`: a bore needs depth".into());
+            }
+            if let Some(p) = pitch {
+                length("pitch", *p)?;
+                if *p <= 0.0 {
+                    return Err("`pitch` must be above 0: a bore goes down on a helix".into());
+                }
+            }
+            if !(1..=MAX_BORE_PASSES).contains(finishing_passes) {
+                return Err(format!("`finishing_passes` must be 1 to {MAX_BORE_PASSES}"));
+            }
+            if *direction == CutDirection::Both {
+                return Err("`direction` of a bore must be climb or conventional".into());
+            }
+            Ok(())
+        }
+        Strategy::Trace { curves, passes, axial_offset, chamfer } => {
+            refs("curves", curves)?;
+            check_passes(passes)?;
+            length("axial_offset", *axial_offset)?;
+            if let Some(c) = chamfer {
+                non_negative_length("chamfer.width", c.width)?;
+                if c.width <= 0.0 {
+                    return Err("`chamfer.width` must be above 0".into());
+                }
+                non_negative_length("chamfer.tip_offset", c.tip_offset)?;
+            }
+            Ok(())
+        }
         Strategy::Engrave(e) => check_engrave(e),
         Strategy::Probe(p) => {
             refs("target", &p.target)?;
@@ -673,6 +706,8 @@ pub const MAX_THREAD_STARTS: u32 = 12;
 pub const MAX_RADIAL_PASSES: u32 = 100;
 /// Most rows of teeth a thread mill has (and so the most a step can use).
 pub const MAX_THREAD_TEETH: u32 = 200;
+/// Most finishing turns a bore may have.
+pub const MAX_BORE_PASSES: u32 = 100;
 
 /// Longest engraved text, characters.
 pub const MAX_ENGRAVE_CHARS: usize = 200;
