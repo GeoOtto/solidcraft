@@ -8,6 +8,7 @@
 //! warning rather than a failure wherever the rest of the file is still usable.
 
 mod checks;
+mod curves;
 pub mod p21;
 mod parallel;
 pub mod records;
@@ -88,6 +89,44 @@ pub struct ImportedBody {
     /// its name; `None` when it is on none.
     pub layer: Option<String>,
 }
+
+/// A curve the file gives on its own, outside any solid (a scribe line, a marking or layout
+/// curve): an element of a `GEOMETRIC_CURVE_SET`, or a bounded curve a representation lists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportedCurve {
+    /// The STEP curve it was read from.
+    pub source_item: u64,
+    /// The chain it is a piece of: its `COMPOSITE_CURVE`, else `source_item`. Pieces of one
+    /// chain follow one another in [`StepImport::curves`], in the chain's order.
+    pub chain: u64,
+    /// The set that holds it (`None`: the representation lists the curve itself).
+    pub set: Option<u64>,
+    /// The curve's name in the file, else its composite curve's, else its set's (empty: none).
+    pub name: String,
+    /// The curve where the file defines it, in millimetres; `transform` places it.
+    pub curve: solidcore_record::brep::Curve,
+    /// The part of `curve` it covers, min < max.
+    pub interval: [f64; 2],
+    /// The file runs it from the interval's min to its max (false: from max to min).
+    pub forward: bool,
+    /// Its placement in the import (column-major 4×4, millimetres), as a body's.
+    pub transform: [[f64; 4]; 4],
+    /// Where it starts and ends as the file runs it, placed (one point: a closed curve).
+    pub ends: [[f64; 3]; 2],
+    /// The colour the file styles it in (the curve's own, else its chain's, else its set's).
+    pub color: Option<[f32; 3]>,
+    /// Product names from the root to the part that holds it, as [`ImportedBody::path`].
+    pub path: Vec<String>,
+    /// The assembly occurrence that holds it, as [`ImportedBody::instance`].
+    pub instance: Option<String>,
+    /// The file marks it invisible.
+    pub hidden: bool,
+    /// The presentation layer the file puts it on, by name.
+    pub layer: Option<String>,
+}
+
+/// Most curves on their own in one import.
+pub const MAX_CURVES: usize = 100_000;
 
 /// Most free properties a product keeps, and the longest text and name, matching
 /// `solidcraft_doc::metadata`'s limits (the kernel cannot depend on the design crate).
@@ -180,6 +219,8 @@ pub struct LeftOut {
 #[derive(Clone, Debug)]
 pub struct StepImport {
     pub bodies: Vec<ImportedBody>,
+    /// Curves the file gives on their own, in file order ([`ImportedCurve`]).
+    pub curves: Vec<ImportedCurve>,
     /// Root products (an assembly tree; a plain part is a single root).
     pub tree: Vec<StepNode>,
     /// What could not be read (unsupported entities, faces left out…).
@@ -370,6 +411,50 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
     *cache.entry(id).or_insert_with(|| solidcore_step::units::context(ex, id))
 }
 
+/// The colour a `COLOUR_RGB` or a `DRAUGHTING_PRE_DEFINED_COLOUR` is, with its name in the file
+/// when it has one (`None`: another entity, or an RGB with a channel missing).
+fn colour_value(e: &Entity) -> Option<([f32; 3], Option<String>)> {
+    match e.name() {
+        "COLOUR_RGB" => {
+            let p = e.params();
+            let c = |i: usize| p.get(i).and_then(Param::as_f64).map(|x| x.clamp(0.0, 1.0) as f32);
+            let name = p.first().and_then(Param::as_str).and_then(crate::body::colour_name);
+            Some(([c(1)?, c(2)?, c(3)?], name))
+        }
+        "DRAUGHTING_PRE_DEFINED_COLOUR" => {
+            let named = e.params().first().and_then(Param::as_str).unwrap_or("");
+            let name = crate::body::colour_name(named);
+            Some((
+                match named {
+                    "red" => [1.0, 0.0, 0.0],
+                    "green" => [0.0, 1.0, 0.0],
+                    "blue" => [0.0, 0.0, 1.0],
+                    "yellow" => [1.0, 1.0, 0.0],
+                    "magenta" => [1.0, 0.0, 1.0],
+                    "cyan" => [0.0, 1.0, 1.0],
+                    "black" => [0.0, 0.0, 0.0],
+                    _ => [1.0, 1.0, 1.0],
+                },
+                name,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a representation's curves on their own are read: a shape representation's are
+/// (the part's wireframe beside its solids, or a wireframe model); a constructive geometry
+/// representation's axes and a draughting model's annotation curves are not model curves.
+fn curve_representation(e: &Entity) -> bool {
+    e.records.iter().any(|r| r.name.ends_with("SHAPE_REPRESENTATION"))
+}
+
+/// Whether `e` is an item read as curves on their own: a curve set, or a bounded curve.
+fn curve_item(e: &Entity) -> bool {
+    use solidcore_step::topology::wire;
+    wire::is_curve_set(e.name()) || wire::is_bounded_curve(e)
+}
+
 /// Items and context of a representation entity.
 fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
     let p = if e.is_complex() {
@@ -528,6 +613,8 @@ struct Reader {
     /// Styled item → its colour's name in the file (`COLOUR_RGB`'s name, or a pre-defined
     /// colour's), when the file names it.
     color_names: HashMap<u64, String>,
+    /// Styled item → the colour of its curve style, for a curve on its own.
+    curve_colors: HashMap<u64, [f32; 3]>,
     /// Opacity of styled items with a transparency (1 = opaque).
     opacity: HashMap<u64, f32>,
     /// Styled item → the item it styles.
@@ -581,6 +668,10 @@ struct Reader {
     /// steps (no worker threads: [`StepReading::step`]).
     check_outcomes: Vec<checks::Outcome>,
     bodies: Vec<ImportedBody>,
+    /// Curves on their own read so far, and each set or curve item with the placement it was
+    /// read at (one item mapped twice at one place is read once).
+    curves: Vec<ImportedCurve>,
+    curve_placed: HashSet<(u64, [u64; 16])>,
     /// Each of `bodies`: its item and placement (where a healed part goes: [`checks::Heals`]).
     instances: Vec<(u64, M4)>,
     /// Solids the walk found, in file order, to be converted into bodies afterwards (so the
@@ -624,6 +715,7 @@ impl Reader {
             placements: HashMap::new(),
             colors: HashMap::new(),
             color_names: HashMap::new(),
+            curve_colors: HashMap::new(),
             opacity: HashMap::new(),
             styled_items: HashMap::new(),
             invisible_targets: HashSet::new(),
@@ -647,6 +739,8 @@ impl Reader {
             check_of: HashMap::new(),
             check_outcomes: Vec::new(),
             bodies: Vec::new(),
+            curves: Vec::new(),
+            curve_placed: HashSet::new(),
             instances: Vec::new(),
             plan: Vec::new(),
             batches: Vec::new(),
@@ -772,6 +866,9 @@ impl Reader {
                 "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" => {
                     if let Some(item) = rf(2) {
                         self.styled_items.insert(id, item);
+                        if let Some(c) = self.find_curve_colour(p.get(1)) {
+                            self.curve_colors.entry(item).or_insert(c);
+                        }
                     }
                     if let Some(item) = rf(2)
                         && let Some((c, name)) = self.find_colour(p.get(1))
@@ -960,6 +1057,34 @@ impl Reader {
         None
     }
 
+    /// The colour a style list gives a curve: its first `CURVE_STYLE`'s (`None`: it has none,
+    /// or one that names no colour this reader knows).
+    fn find_curve_colour(&self, styles: Option<&Param>) -> Option<[f32; 3]> {
+        let mut queue: Vec<u64> = styles?.as_list()?.iter().filter_map(Param::as_ref_id).collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = queue.pop() {
+            if seen.len() > 64 || !seen.insert(id) {
+                continue;
+            }
+            let Some(e) = self.ex.get(id) else { continue };
+            match e.name() {
+                "CURVE_STYLE" => {
+                    let colour = e.params().get(3).and_then(Param::as_ref_id).and_then(|c| self.ex.get(c)).and_then(colour_value);
+                    return colour.map(|(c, _)| c);
+                }
+                // A style assignment lists its styles; nothing else is followed (a surface
+                // style's boundary lines are no curve's own style).
+                "PRESENTATION_STYLE_ASSIGNMENT" | "PRESENTATION_STYLE_BY_CONTEXT" => {
+                    if let Some(styles) = e.params().first().and_then(Param::as_list) {
+                        queue.extend(styles.iter().filter_map(Param::as_ref_id));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// The surface colour a style list gives, with its name in the file when it has one.
     fn find_colour(&self, styles: Option<&Param>) -> Option<([f32; 3], Option<String>)> {
         let mut queue: Vec<u64> = styles?.as_list()?.iter().filter_map(Param::as_ref_id).collect();
@@ -988,28 +1113,8 @@ impl Reader {
             ) {
                 continue;
             }
-            if e.name() == "COLOUR_RGB" {
-                let p = e.params();
-                let c = |i: usize| p.get(i).and_then(Param::as_f64).map(|x| x.clamp(0.0, 1.0) as f32);
-                let name = p.first().and_then(Param::as_str).and_then(crate::body::colour_name);
-                return Some(([c(1)?, c(2)?, c(3)?], name));
-            }
-            if e.name() == "DRAUGHTING_PRE_DEFINED_COLOUR" {
-                let named = e.params().first().and_then(Param::as_str).unwrap_or("");
-                let name = crate::body::colour_name(named);
-                return Some((
-                    match named {
-                        "red" => [1.0, 0.0, 0.0],
-                        "green" => [0.0, 1.0, 0.0],
-                        "blue" => [0.0, 0.0, 1.0],
-                        "yellow" => [1.0, 1.0, 0.0],
-                        "magenta" => [1.0, 0.0, 1.0],
-                        "cyan" => [0.0, 1.0, 1.0],
-                        "black" => [0.0, 0.0, 0.0],
-                        _ => [1.0, 1.0, 1.0],
-                    },
-                    name,
-                ));
+            if matches!(e.name(), "COLOUR_RGB" | "DRAUGHTING_PRE_DEFINED_COLOUR") {
+                return colour_value(e);
             }
             fn walk(p: &Param, out: &mut Vec<u64>, depth: usize) {
                 match p {
@@ -1302,8 +1407,63 @@ impl Reader {
                         Err(e) => self.warn(format!("mapped item #{item}: {e}")),
                     }
                 }
-                _ => {}
+                _ => {
+                    let ex = self.ex.clone();
+                    if ex.get(item).is_some_and(curve_item) && (rep == UNLISTED || ex.get(rep).is_some_and(curve_representation)) {
+                        self.rep_curves(item, u, m, path, instance);
+                    }
+                }
             }
+        }
+    }
+
+    /// The curves on their own of `item` (a curve set, or a bounded curve a representation
+    /// lists), placed by `m`. One that cannot be read is a warning that names it.
+    fn rep_curves(&mut self, item: u64, u: Units, m: &M4, path: &[String], instance: Option<&str>) {
+        use solidcore_step::topology::wire;
+        let mut key = [0u64; 16];
+        for (k, x) in key.iter_mut().zip(m.iter().flatten()) {
+            *k = (*x + 0.0).to_bits();
+        }
+        if !self.curve_placed.insert((item, key)) {
+            return;
+        }
+        self.used_items.insert(item);
+        let ex = self.ex.clone();
+        let (wires, failures) = wire::read_wires(&ex, item, u);
+        for f in failures {
+            self.warn(format!("{}: left out", f.message));
+        }
+        let is_set = ex.get(item).is_some_and(|e| wire::is_curve_set(e.name()));
+        let set_name = if is_set { self.part_name(item) } else { String::new() };
+        let place = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|row| (0..3).map(|k| m[k][row] * p[k]).sum::<f64>() + m[3][row]) };
+        for w in wires {
+            if self.curves.len() >= MAX_CURVES {
+                self.warn(format!("more than {MAX_CURVES} curves: the rest are left out"));
+                return;
+            }
+            let ends = w.ends.map(place);
+            if !ends.iter().flatten().all(|x| x.is_finite()) {
+                self.warn(format!("curve #{}: its placement is not finite: left out", w.item));
+                continue;
+            }
+            let from = [w.item, w.chain, item];
+            self.curves.push(ImportedCurve {
+                source_item: w.item,
+                chain: w.chain,
+                set: is_set.then_some(item),
+                name: if w.name.is_empty() { set_name.clone() } else { w.name },
+                curve: w.curve,
+                interval: w.interval,
+                forward: w.forward,
+                transform: *m,
+                ends,
+                color: from.iter().find_map(|id| self.curve_colors.get(id).copied()),
+                path: path.to_vec(),
+                instance: instance.map(str::to_string),
+                hidden: from.iter().any(|id| self.invisible.contains(id)),
+                layer: from.iter().find_map(|id| self.layers.get(id).cloned()),
+            });
         }
     }
 
@@ -2366,7 +2526,13 @@ impl StepReading {
             .iter()
             .flat_map(|(r, (items, _))| items.iter().map(move |i| (*r, *i)))
             .filter(|(_, i)| !rd.used_items.contains(i))
-            .filter(|(_, i)| ex.get(*i).is_some_and(|e| solidcore_step::topology::is_solid_item(e.name()) || tessellated::is_item(e)))
+            .filter(|(r, i)| {
+                ex.get(*i).is_some_and(|e| {
+                    solidcore_step::topology::is_solid_item(e.name())
+                        || tessellated::is_item(e)
+                        || (curve_item(e) && ex.get(*r).is_some_and(curve_representation))
+                })
+            })
             .map(|(r, _)| r)
             .collect();
         loose.sort();
@@ -2545,7 +2711,7 @@ impl StepReading {
         } else {
             checks::ImportChecks::start(jobs, heals, rd.workers, over)
         };
-        if rd.bodies.is_empty() {
+        if rd.bodies.is_empty() && rd.curves.is_empty() {
             let why = warnings.first().cloned().unwrap_or_else(|| "the file has no solids".into());
             return Err(KernelError::Failed(match self.body_index {
                 Some(index) => format!("STEP body_index {index} could not be imported ({why})"),
@@ -2553,8 +2719,10 @@ impl StepReading {
             }));
         }
         let bodies = std::mem::take(&mut rd.bodies);
+        let curves = std::mem::take(&mut rd.curves);
         Ok(StepImport {
             bodies,
+            curves,
             tree,
             warnings,
             report,

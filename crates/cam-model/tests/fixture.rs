@@ -15,9 +15,12 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         stock,
         fixture_bodies: vec![],
         workholding,
+        findings: vec![],
         stock_rule: None,
         part_bodies: vec!["Part".into()],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
@@ -136,4 +139,32 @@ fn a_setup_finding_of_an_unknown_kind_is_kept_as_other() {
     assert_eq!(f, SetupFinding::Other);
     let g = SetupFinding::GripTooShallow { fixture: "vise-6".into(), grip: 2.0, min: 3.0 };
     assert_eq!(serde_json::from_str::<SetupFinding>(&serde_json::to_string(&g).unwrap()).unwrap(), g);
+}
+
+#[test]
+fn a_missing_fixture_finding_is_written_by_kind_and_left_out_when_there_is_none() {
+    let mut s = setup(Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None }, vec![]);
+    assert!(!serde_json::to_string(&s).unwrap().contains("findings"));
+    s.findings = vec![SetupFinding::FixtureMissing { fixture: "vise-6".into() }];
+    let out = serde_json::to_string(&s).unwrap();
+    assert!(out.contains(r#""findings":[{"kind":"fixture_missing","fixture":"vise-6"}]"#), "{out}");
+    assert_eq!(serde_json::from_str::<Setup>(&out).unwrap(), s);
+}
+
+#[test]
+fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
+    let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
+    let mut s = setup(stock.clone(), vec![]);
+    s.findings = vec![
+        SetupFinding::FixtureMissing { fixture: "vise-6".into() },
+        SetupFinding::FixtureMissing { fixture: "riser".into() },
+        SetupFinding::Other,
+    ];
+    s.clear_settled_findings();
+    assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
+    let def = vise();
+    let config = def.configs[0].clone();
+    s.workholding = vec![FixtureUse { def, config, at: None }];
+    s.clear_settled_findings();
+    assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }

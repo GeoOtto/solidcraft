@@ -206,6 +206,9 @@ pub struct OperationForm {
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
     pub saved_passes: Option<Passes>,
+    /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
+    /// Y from the start).
+    pub drag_grab: Option<[f64; 2]>,
     /// The warning Save gave last; a second Save with the same values keeps them.
     pub ask_again: Option<String>,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
@@ -286,6 +289,7 @@ impl OperationForm {
             engrave_clearance: len(ENGRAVE_CLEARANCE),
             sharp_corners: true,
             saved_passes: None,
+            drag_grab: None,
             ask_again: None,
             measured: false,
             note: None,
@@ -550,7 +554,7 @@ impl OperationForm {
 
     /// The engraving the form describes. Text and digits are checked by the program as the
     /// control's cycle would; here only that the values read.
-    fn engrave(&self, doc: &Document) -> Result<Engrave, String> {
+    pub(crate) fn engrave(&self, doc: &Document) -> Result<Engrave, String> {
         let len = |text: &str, label: &str| -> Result<f64, String> {
             length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
@@ -665,6 +669,8 @@ fn blank_passes() -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
     }
 }
 

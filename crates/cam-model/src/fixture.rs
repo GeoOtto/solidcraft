@@ -311,6 +311,9 @@ pub enum SetupFinding {
     ModelChanged { fixture: String, path: String },
     /// A part body reaches into the jaws' grip or the tenon: `volume` mm³ in common.
     PartInWorkholding { fixture: String, body: String, volume: f64 },
+    /// A fixture the setup's template names is not in the fixture library: the setup was made
+    /// without it, so nothing checks the stock against it.
+    FixtureMissing { fixture: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,

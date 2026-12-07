@@ -92,7 +92,7 @@ fn a_vises_bodies_are_read_and_moved_round_the_stock() {
     // 60 x 50 x 30 stock from z -30 to 0; the jaws close on its 50 mm (opening 50, as drawn) and
     // grip all 40 mm: the jaw floor at the stock's bottom, the vise frame at (30, 0, -80).
     let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
-    let solids = fixture_solids(&st, Some(dir.path()), None).unwrap();
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
     assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
     assert_eq!(solids.solids.len(), 3);
     let bounds = |name: &str| solids.solids.iter().find(|s| s.body == name).unwrap().solid.exact_bounds().unwrap();
@@ -119,7 +119,7 @@ fn parallels_are_box_obstacles() {
     let hash = write_vise(dir.path());
     let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
     let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), config);
-    let solids = fixture_solids(&st, Some(dir.path()), None).unwrap();
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
     let obstacles = fixture_obstacles(&solids).unwrap();
     assert_eq!(obstacles.len(), 3);
     // The fixed-jaw parallel: y 0 to 3, z -55 to -30.
@@ -134,7 +134,7 @@ fn a_fixture_whose_model_cant_be_read_is_unchecked_never_absent() {
     let hash = write_vise(dir.path());
     let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
     let unchecked = |def: FixtureDef, folder: Option<&std::path::Path>| {
-        let s = fixture_solids(&setup(stock.clone(), def, plain()), folder, None).unwrap();
+        let s = fixture_solids(&setup(stock.clone(), def, plain()), folder, None, &|| false).unwrap();
         assert!(s.solids.is_empty());
         assert_eq!(s.unchecked.len(), 1);
         (s.unchecked[0].reason.clone(), s.findings)
@@ -172,13 +172,13 @@ fn a_part_reaching_into_the_grip_is_found_by_its_common_volume() {
     // grip, from -5 to 10, so the part's bottom 10 mm is held: 40 x 30 x 10 = 12000 mm³.
     let stock = Stock::Box { min: [-10.0, -10.0, -5.0], max: [50.0, 40.0, 20.0], tenon: None };
     let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 3.0, length: None }), ..plain() };
-    let found = part_in_workholding(&setup(stock, vise(&hash), config.clone()), &part, None).unwrap();
+    let found = part_in_workholding(&setup(stock, vise(&hash), config.clone()), &part, None, &|| false).unwrap();
     let [SetupFinding::PartInWorkholding { fixture, body, volume }] = found.as_slice() else { panic!("{found:?}") };
     assert_eq!((fixture.as_str(), body.as_str()), ("vise", "Part"));
     assert!((volume - 12000.0).abs() < 1e-3, "{volume}");
     // The stock 15 mm lower: the grip ends at -5, just under the part; nothing in common.
     let stock = Stock::Box { min: [-10.0, -10.0, -20.0], max: [50.0, 40.0, 20.0], tenon: None };
-    assert_eq!(part_in_workholding(&setup(stock, vise(&hash), config), &part, None).unwrap(), vec![]);
+    assert_eq!(part_in_workholding(&setup(stock, vise(&hash), config), &part, None, &|| false).unwrap(), vec![]);
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn a_fixture_with_no_body_placed_is_unchecked_never_absent() {
     let mut bare = vise(&hash);
     bare.parts.clear();
     let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
-    let s = fixture_solids(&setup(stock, bare, plain()), Some(dir.path()), None).unwrap();
+    let s = fixture_solids(&setup(stock, bare, plain()), Some(dir.path()), None, &|| false).unwrap();
     assert!(s.solids.is_empty());
     let [Unchecked { fixture, reason }] = s.unchecked.as_slice() else { panic!("{:?}", s.unchecked) };
     assert_eq!(fixture, "vise");
@@ -238,5 +238,77 @@ fn a_round_stock_is_held_by_its_outline_and_a_box_less_one_is_not_passed() {
     let why = held_zones(&setup(body.clone(), vise(&hash), plain()), None).unwrap_err();
     assert!(why.contains("box"), "{why}");
     let part = vec![("Part".to_owned(), box_stock_solid(&Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None }).unwrap().unwrap())];
-    assert!(part_in_workholding(&setup(body, vise(&hash), plain()), &part, None).is_err());
+    assert!(part_in_workholding(&setup(body, vise(&hash), plain()), &part, None, &|| false).is_err());
+}
+
+#[test]
+fn a_cancelled_check_leaves_every_fixture_unchecked_and_a_model_is_read_once() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    let st = setup(stock, vise(&hash), plain());
+    let s = fixture_solids(&st, Some(dir.path()), None, &|| true).unwrap();
+    assert!(s.solids.is_empty());
+    assert_eq!(s.unchecked, vec![Unchecked { fixture: "vise".into(), reason: CANCELLED.into() }]);
+    let part = vec![("Part".to_owned(), box_stock_solid(&Stock::Box { min: [10.0; 3], max: [20.0; 3], tenon: None }).unwrap().unwrap())];
+    let held = FixtureConfig { grip: Some(10.0), ..plain() };
+    let why = part_in_workholding(
+        &setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), held),
+        &part,
+        None,
+        &|| true,
+    );
+    assert_eq!(why, Err(CANCELLED.to_string()));
+    // The model is kept by path and hash: a second read is the same import.
+    let file = dir.path().join("vise.step");
+    let bytes = std::fs::read(&file).unwrap();
+    let first = import_model(&file, &hash, &bytes).unwrap();
+    let again = import_model(&file, &hash, &bytes).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+}
+
+#[test]
+fn kept_models_are_capped_by_count_and_by_size() {
+    let kept =
+        |sizes: &[usize]| -> Vec<Kept<()>> { sizes.iter().enumerate().map(|(i, n)| (format!("m{i}.step").into(), String::new(), *n, ())).collect() };
+    let names = |k: &[Kept<()>]| k.iter().map(|m| m.0.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let mut many = kept(&[1; 10]);
+    trim_kept(&mut many);
+    assert_eq!(names(&many), (2..10).map(|i| format!("m{i}.step")).collect::<Vec<_>>(), "the oldest go first");
+    let big = MODELS_KEPT_BYTES / 2 + 1;
+    let mut heavy = kept(&[big, 10, big]);
+    trim_kept(&mut heavy);
+    assert_eq!(names(&heavy), ["m1.step", "m2.step"], "two halves and more don't fit");
+    let mut huge = kept(&[MODELS_KEPT_BYTES + 1]);
+    trim_kept(&mut huge);
+    assert!(huge.is_empty(), "a model past the cap is not kept");
+}
+
+#[test]
+fn shown_fixtures_are_the_placed_edges_back_in_design_coordinates() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    // Zero 20 mm above the design's origin: the WCS's -80 is the design's -60.
+    st.wcs.origin = [0.0, 0.0, 20.0];
+    let shown = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
+    assert!(!shown.lines.is_empty() && shown.lines.iter().all(|(id, l)| id == "vise" && l.len() > 1));
+    let (lo, hi) = shown
+        .lines
+        .iter()
+        .flat_map(|(_, l)| l.iter())
+        .fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))));
+    assert!(near(Vec3::new(lo[0], lo[1], lo[2]), [-30.0, -40.0, -60.0]), "{lo:?}");
+    assert!(near(Vec3::new(hi[0], hi[1], hi[2]), [90.0, 90.0, 30.0]), "{hi:?}");
+    // Parallels come as their box's 12 edges.
+    let mut c = plain();
+    c.parallels = Some(Parallels { height: 20.0, fixed_thickness: 5.0, moving_thickness: 5.0, length: None });
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), c);
+    let with = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(with.lines.iter().filter(|(_, l)| l.len() == 2).count() - shown.lines.iter().filter(|(_, l)| l.len() == 2).count(), 24);
+    // No folder: nothing drawn, the vise named as unchecked.
+    let none = shown_fixtures(&st, None, None, &|| false).unwrap();
+    assert!(none.lines.iter().all(|(_, l)| l.len() == 2), "only the parallels' boxes");
+    assert_eq!(none.unchecked.len(), 1);
 }

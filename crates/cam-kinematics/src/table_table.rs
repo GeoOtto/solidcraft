@@ -373,6 +373,82 @@ impl TableTable {
         Ok(TiltedPlane { angles, rotation, origin })
     }
 
+    /// The tool axis in the WCS (unit, tip to shank) when the rotaries are at `angles`
+    /// (`table_axes` order, radians): the spindle direction carried back through the table's
+    /// turn. The axis only; [`TableTable::forward`] gives the tip too.
+    pub fn tool_axis_at(&self, angles: &[f64]) -> Result<Vec3, KinematicsError> {
+        let angles = rotary_angles(angles)?;
+        Ok(self.wcs_pose(&angles).inverse().vector(self.spindle))
+    }
+
+    /// The 3+2 plane for rotaries set at `angles` (`table_axes` order, radians), [`TableTable::tilted_plane`]
+    /// run backwards: its Z is the WCS direction the table turns onto the spindle there
+    /// ([`TableTable::tool_axis_at`]), its X `plane_x` made square to that Z, its origin `origin`
+    /// (WCS). The 4th-axis indexed operation runs one of these per C position.
+    ///
+    /// # Errors
+    /// [`KinematicsError::OutOfLimits`] for an angle outside its rotary's travel;
+    /// [`KinematicsError::InvalidInput`] for a value that is not finite, or a `plane_x` along the
+    /// plane's Z (it projects to nothing, so the plane has no X).
+    pub fn index_plane(&self, angles: &[f64], origin: Vec3, plane_x: Vec3) -> Result<TiltedPlane, KinematicsError> {
+        let z = self.tool_axis_at(angles)?;
+        let angles = rotary_angles(angles)?.to_vec();
+        if !frame::is_finite(origin) {
+            return Err(KinematicsError::InvalidInput("plane origin is not finite".into()));
+        }
+        if !self.rotary.iter().zip(&angles).all(|(r, a)| within(r.limits, *a)) {
+            return Err(KinematicsError::OutOfLimits { axis: z, solutions: vec![angles] });
+        }
+        let (x, z) = orthonormal_xz(plane_x, z)?;
+        let y = cross(z, x);
+        let rotation = from_columns(self.table_rotate(&angles, x), self.table_rotate(&angles, y), self.table_rotate(&angles, z));
+        let origin = self.table_rotate(&angles, origin);
+        Ok(TiltedPlane { angles, rotation, origin })
+    }
+
+    /// The rotary angles for a tool axis given in the WCS with one rotary held: `lock` is
+    /// (index in `table_axes`, angle in radians), so `(0, b)` holds B at `b` on a UMC, as the
+    /// 4th-axis operations do. The held rotary comes back exactly at its angle; the other is the
+    /// one angle that turns the axis onto the spindle (Paden-Kahan subproblem 1), unwound towards
+    /// `previous` like [`TableTable::solve`]. Where the free rotary has no say (the axis along it,
+    /// within `singular_tolerance`), it keeps `previous`, or 0.
+    ///
+    /// # Errors
+    /// [`KinematicsError::Unreachable`] when the axis is not on the cone the free rotary sweeps
+    /// with the held one at its angle (their angles to the free rotary's axis differ by more than
+    /// `singular_tolerance`): no turn of the free rotary alone reaches it.
+    /// [`KinematicsError::OutOfLimits`] when an angle is outside its travel.
+    /// [`KinematicsError::InvalidInput`] for a lock index other than 0 or 1, or a value that is
+    /// not finite.
+    pub fn solve_locked(&self, tool_axis_wcs: Vec3, lock: (usize, f64), previous: Option<&[f64]>) -> Result<Vec<f64>, KinematicsError> {
+        let (held, angle) = lock;
+        if held > 1 {
+            return Err(KinematicsError::InvalidInput(format!("lock names rotary {held}; a table-table machine has rotaries 0 and 1")));
+        }
+        if !angle.is_finite() {
+            return Err(KinematicsError::InvalidInput(format!("the held angle {angle} is not finite")));
+        }
+        let prev = rotary_previous(previous)?;
+        let a = unit(tool_axis_wcs, MIN_DIR).ok_or_else(|| KinematicsError::InvalidInput(format!("tool axis {tool_axis_wcs:?} has no direction")))?;
+        let u = mat_vec(&self.work.rotation, a);
+        let q = self.spindle;
+        let (w1, w2) = (self.rotary[0].direction, self.rotary[1].direction);
+        // R1(t1) R2(t2) u = q with one of t1, t2 known: the free rotary turns `from` onto `to`.
+        let (free, w, from, to) =
+            if held == 0 { (1, w2, u, mat_vec(&frame::rotation(w1, -angle), q)) } else { (0, w1, mat_vec(&frame::rotation(w2, angle), u), q) };
+        let cone = |v: Vec3| dot(w, v).clamp(-1.0, 1.0).acos();
+        if (cone(from) - cone(to)).abs() > self.singular_tolerance {
+            return Err(KinematicsError::Unreachable { axis: tool_axis_wcs });
+        }
+        let min_len = self.singular_tolerance.sin().max(1e-15);
+        let t = self.place(free, angle_about(w, from, to, min_len), prev.map(|p| p[free]));
+        let angles = if held == 0 { vec![angle, t] } else { vec![t, angle] };
+        if !self.rotary.iter().zip(&angles).all(|(r, v)| within(r.limits, *v)) {
+            return Err(KinematicsError::OutOfLimits { axis: tool_axis_wcs, solutions: vec![angles] });
+        }
+        Ok(angles)
+    }
+
     /// Full joints (head axes then table axes) that put the tool tip at `tip` (WCS, mm) with the
     /// tool axis `axis` (WCS, tip to shank). Linear joints are the control point (tip, plus the
     /// tool length up the spindle) in machine coordinates and may be outside travel: check them
@@ -508,6 +584,14 @@ fn tie(s: &RotarySolution) -> f64 {
 
 fn angle_at(angles: &[f64], i: usize) -> f64 {
     angles.get(i).copied().filter(|a| a.is_finite()).unwrap_or(0.0)
+}
+
+/// Two finite rotary angles, or an error naming what is wrong.
+fn rotary_angles(angles: &[f64]) -> Result<[f64; 2], KinematicsError> {
+    match angles {
+        [a, b] if a.is_finite() && b.is_finite() => Ok([*a, *b]),
+        other => Err(KinematicsError::InvalidInput(format!("rotary angles must be 2 finite values, got {other:?}"))),
+    }
 }
 
 fn rotary_previous(previous: Option<&[f64]>) -> Result<Option<[f64; 2]>, KinematicsError> {

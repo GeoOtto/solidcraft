@@ -1,0 +1,132 @@
+//! How operations saved before a field existed read.
+
+use solidcraft_cam_model::{Strategy, ThreadDirection, ThreadHand};
+
+#[test]
+fn passes_saved_before_feed_height_read_with_none() {
+    let json = r#"{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let p: solidcraft_cam_model::Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.feed_height, None);
+    let set = solidcraft_cam_model::Passes { feed_height: Some(2.54), ..p };
+    assert_eq!(serde_json::from_value::<solidcraft_cam_model::Passes>(serde_json::to_value(&set).unwrap()).unwrap(), set);
+}
+
+#[test]
+fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
+    let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
+    let s: Strategy = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        s,
+        Strategy::ThreadMill {
+            holes: vec!["h1".into()],
+            internal: true,
+            pitch: 1.5,
+            thread: None,
+            hand: ThreadHand::Right,
+            starts: 1,
+            major_diameter: None,
+            thread_depth: None,
+            top: None,
+            bottom: None,
+            teeth_per_step: None,
+            radial_passes: 1,
+            spring_pass: false,
+            direction: ThreadDirection::Climb,
+        }
+    );
+}
+
+#[test]
+fn thread_mill_fields_round_trip() {
+    let s = Strategy::ThreadMill {
+        holes: vec!["h1".into()],
+        internal: false,
+        pitch: 1.0,
+        thread: Some("M16xPh3P1.5-LH".into()),
+        hand: ThreadHand::Left,
+        starts: 2,
+        major_diameter: Some(16.0),
+        thread_depth: Some(0.92),
+        top: Some(0.0),
+        bottom: Some(-20.0),
+        teeth_per_step: Some(3),
+        radial_passes: 2,
+        spring_pass: true,
+        direction: ThreadDirection::Conventional,
+    };
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(json.contains(r#""hand":"left""#) && json.contains(r#""direction":"conventional""#), "{json}");
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
+}
+
+#[test]
+fn a_tools_centre_cutting_reads_as_unknown_when_left_out_and_survives_a_round_trip() {
+    let mut v = serde_json::json!({
+        "id": "t1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill",
+        "description": "1/2 EM", "vendor": null, "product_id": null, "diameter": 12.7,
+        "corner_radius": 0.0, "tip_angle": null, "flute_length": 25.0, "shoulder_length": 25.0,
+        "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 12.7, "flutes": 3,
+        "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+    });
+    let t: solidcraft_cam_model::Tool = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(t.centre_cutting, None);
+    v["centre_cutting"] = serde_json::json!(false);
+    let t: solidcraft_cam_model::Tool = serde_json::from_value(v).unwrap();
+    assert_eq!(t.centre_cutting, Some(false));
+    let back: solidcraft_cam_model::Tool = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+    assert_eq!(back.centre_cutting, Some(false));
+}
+
+#[test]
+fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() {
+    use solidcraft_cam_model::Passes;
+    let json = r#"{"top":0.0,"bottom":-3.0,"stepdown":1.0,"stepover":2.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,
+                   "clearance_height":10.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":0.0}"#;
+    let p: Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.height_refs, None);
+    assert!(!serde_json::to_string(&p).unwrap().contains("height_refs"));
+}
+
+#[test]
+fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
+    use solidcraft_cam_model::{HeightFrom as F, HeightLevels, HeightRef, HeightRefs, ResolvedHeights, UnresolvedHeight};
+    let r = |from: F, offset: f64| HeightRef { from, offset };
+    let refs = HeightRefs {
+        top: r(F::StockTop, -0.5),
+        bottom: r(F::Top, -6.0),
+        clearance: r(F::Absolute, 50.0),
+        retract: r(F::Face { face: "Part::f3".into() }, 2.0),
+    };
+    let json = serde_json::to_value(&refs).unwrap();
+    assert_eq!(json["top"], serde_json::json!({"from": {"kind": "stock_top"}, "offset": -0.5}));
+    assert_eq!(json["retract"]["from"], serde_json::json!({"kind": "face", "face": "Part::f3"}));
+    assert_eq!(serde_json::from_value::<HeightRefs>(json).unwrap(), refs);
+
+    let face = |f: &str| (f == "Part::f3").then_some(12.0);
+    let levels = HeightLevels { model_top: Some(20.0), model_bottom: Some(0.0), stock_top: Some(21.0), stock_bottom: Some(-1.0), face: &face };
+    assert_eq!(refs.resolve(&levels), Ok(ResolvedHeights { top: 20.5, bottom: 14.5, clearance: 50.0, retract: 14.0 }));
+
+    // A face that is gone, or a level that isn't known, names the height it stops.
+    let gone = |_: &str| None;
+    let no_face = HeightLevels { face: &gone, ..levels };
+    assert_eq!(refs.resolve(&no_face), Err(UnresolvedHeight { height: "retract", from: F::Face { face: "Part::f3".into() } }));
+    let no_stock = HeightLevels { stock_top: None, face: &face, ..no_face };
+    assert_eq!(refs.resolve(&no_stock), Err(UnresolvedHeight { height: "top", from: F::StockTop }));
+}
+
+#[test]
+fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
+    use solidcraft_cam_model::{CutDirection, TraceChamfer};
+    const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
+    "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
+    let b: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"bore","holes":["part::f3"],{PASSES}}}"#)).unwrap();
+    let Strategy::Bore { internal, pitch, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
+    assert_eq!((*internal, *pitch, *finishing_passes, *spring_pass, *direction), (true, None, 1, false, CutDirection::Climb));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
+    let t: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"trace","curves":["sketch1::line2"],{PASSES},"chamfer":{{"width":0.5,"tip_offset":0.2}}}}"#))
+            .unwrap();
+    let Strategy::Trace { axial_offset, chamfer, .. } = &t else { panic!("{t:?}") };
+    assert_eq!((*axial_offset, *chamfer), (0.0, Some(TraceChamfer { width: 0.5, tip_offset: 0.2 })));
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+}

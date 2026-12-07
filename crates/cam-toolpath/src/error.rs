@@ -37,6 +37,17 @@ pub enum ToolpathError {
     /// uncut, so the toolpath is refused rather than made.
     #[error("the clearing fronts stopped short of the wall near ({x:.3}, {y:.3}); floor there would be left uncut")]
     Unreached { x: f64, y: f64 },
+    /// Thread milling with a tool that is not a thread mill.
+    #[error("tool {number} ({tool}) is not a thread mill")]
+    NotAThreadMill { tool: String, number: u32 },
+    /// A multi-tooth thread mill whose tooth spacing is not the thread's pitch (0 when the tool
+    /// gives none): it would cut a wrong thread.
+    #[error("tool {number} ({tool}) has teeth {tooth_pitch} mm apart; the thread's pitch is {pitch} mm")]
+    ToothPitch { tool: String, number: u32, tooth_pitch: f64, pitch: f64 },
+    /// A thread mill whose profile angle is not 60° when the thread depth is left to the 60°
+    /// default: it would cut a wrong thread. Give the depth to use it anyway.
+    #[error("tool {number} ({tool}) has a {degrees}° profile; the default thread depth is for 60°: give the depth")]
+    ProfileAngle { tool: String, number: u32, degrees: f64 },
     /// More depth levels, rings or rows than [`crate::MAX_LEVELS`].
     #[error("the operation would make too many passes")]
     TooManyPasses,
@@ -46,6 +57,9 @@ pub enum ToolpathError {
     /// The kernel refused a region operation.
     #[error("the kernel refused a region operation: {0}")]
     Kernel(String),
+    /// The material left by the operations before could not be read ([`crate::remaining`]).
+    #[error("the material left by the operations before could not be read: {0}")]
+    Remaining(String),
 }
 
 impl ToolpathError {

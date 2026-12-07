@@ -625,12 +625,19 @@ fn program_view(
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));
         }
-        for t in &tools {
-            ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
-        }
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
-            *import = true;
-        }
+        egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
+            for t in &tools {
+                ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_open"), "list", true, false).clicked() {
+                crate::manufacture_tools::open(app);
+            }
+            if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
+                *import = true;
+            }
+        });
     });
 }
 

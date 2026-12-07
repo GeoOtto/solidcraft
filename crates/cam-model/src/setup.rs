@@ -31,6 +31,33 @@ pub struct Setup {
     /// Bodies of the design that are the part to cut.
     pub part_bodies: Vec<String>,
     pub operations: Vec<crate::Operation>,
+    /// The work material: the id of a material in the shop's materials file (`cam-library`'s
+    /// `materials`), which starting feeds and speeds are worked out for. `None`: not chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// The material as the job states it (ProShop's Part Stock Material and Grade), kept as
+    /// written for the setup sheet even when no material in the file matches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_text: Option<String>,
+    /// What a person should know about how the setup was made, for causes nothing can see again
+    /// later (a template's fixture the library did not have). Findings that placing the fixtures
+    /// works out each time (a shallow grip) are not kept here. Cleared when the cause goes away
+    /// ([`Setup::clear_settled_findings`]); the setup sheet and the simulation summary show them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::SetupFinding>,
+}
+
+impl Setup {
+    /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
+    /// holds a fixture with that id (it was added to the library and the setup placed again).
+    /// Kinds this build does not know are kept.
+    pub fn clear_settled_findings(&mut self) {
+        let workholding = &self.workholding;
+        self.findings.retain(|f| match f {
+            crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            _ => true,
+        });
+    }
 }
 
 /// A work coordinate system: an origin and orientation in the design, and its offset register.
@@ -62,8 +89,28 @@ pub enum Stock {
     Tube { center: Vec3, outer_radius: f64, inner_radius: f64, z_min: f64, z_max: f64 },
     /// A body of the design (a casting, or the previous setup's result).
     Body { body: String },
-    /// What the named earlier setup left behind, from simulation.
-    FromSetup { setup: String },
+    /// What the named earlier setup left behind, from simulation, less any saw cuts made by hand
+    /// between the two setups.
+    FromSetup {
+        setup: String,
+        /// Cuts made off the machine (a saw cut by hand) after the earlier setup and before this
+        /// one, in order. Older designs have none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cuts: Vec<SawCut>,
+    },
+}
+
+/// A cut made by hand off the machine: everything on the `normal` side of the plane through
+/// `point` is taken away (the offcut); the rest is the stock the next setup gets. Design
+/// coordinates, mm; `normal` need not be unit but must not be zero.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SawCut {
+    pub point: Vec3,
+    pub normal: Vec3,
+    /// What the machinist is told, printed with the step on the setup sheet ("band saw, leave
+    /// 0.050"). Empty: nothing extra.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// How the setup form sized a setup's stock from its part bodies, so the form reopens as it was
@@ -91,6 +138,68 @@ pub enum StockRule {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         round_to: Option<f64>,
     },
+}
+
+impl StockRule {
+    /// The stock this rule makes around `bounds` (`[min, max]` of the part bodies in the WCS,
+    /// mm): centred on them in X and Y, its top `top` above theirs, any rounding added evenly on
+    /// the sides and below. A cylinder's radius is half the bounds' XY diagonal plus `side`.
+    /// `inner` is a tube's inner radius (a cylinder without one; a box ignores it), `tenon` a
+    /// dovetail blank's tenon (a box only). Plain maths on values; bad input is refused with
+    /// the reason, never a panic.
+    pub fn stock_around(&self, bounds: ([f64; 3], [f64; 3]), inner: Option<f64>, tenon: Option<crate::Tenon>) -> Result<Stock, String> {
+        let (min, max) = bounds;
+        if min.iter().chain(&max).any(|v| !v.is_finite()) || (0..3).any(|i| min[i] > max[i]) {
+            return Err("the part's bounds are not a box: each min must be finite and at most its max".into());
+        }
+        let (side, top, bottom, round_to) = match *self {
+            StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to } => {
+                (side, top, bottom, round_to)
+            }
+        };
+        if [side, top, bottom].iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err("side, top and bottom must be finite and at least 0".into());
+        }
+        if round_to.is_some_and(|r| !r.is_finite() || r <= 0.0) {
+            return Err("round_to must be a finite number above 0".into());
+        }
+        let (cx, cy) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0);
+        let z_max = max[2] + top;
+        let z_min = z_max - round_up(z_max - (min[2] - bottom), round_to);
+        match self {
+            StockRule::RelativeBox { .. } => {
+                let w = round_up(max[0] - min[0] + 2.0 * side, round_to);
+                let d = round_up(max[1] - min[1] + 2.0 * side, round_to);
+                Ok(Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_min], max: [cx + w / 2.0, cy + d / 2.0, z_max], tenon })
+            }
+            StockRule::RelativeCylinder { .. } => {
+                if tenon.is_some() {
+                    return Err("a tenon is only for a box".into());
+                }
+                let (hx, hy) = ((max[0] - min[0]) / 2.0, (max[1] - min[1]) / 2.0);
+                let reach = (hx * hx + hy * hy).sqrt();
+                let radius = round_up(2.0 * (reach + side), round_to) / 2.0;
+                let center = [cx, cy, 0.0];
+                match inner {
+                    Some(inner_radius) if inner_radius.is_finite() && inner_radius > 0.0 && inner_radius < radius => {
+                        Ok(Stock::Tube { center, outer_radius: radius, inner_radius, z_min, z_max })
+                    }
+                    Some(_) => Err("a tube's inner radius must be above 0 and less than its outer radius".into()),
+                    None if radius > 0.0 => Ok(Stock::Cylinder { center, radius, z_min, z_max }),
+                    None => Err("the part's bounds make a cylinder with no radius".into()),
+                }
+            }
+        }
+    }
+}
+
+/// `size` rounded up to a whole number of `step` (unchanged without one). A size already a whole
+/// number of steps, within a micron, stays as it is.
+fn round_up(size: f64, step: Option<f64>) -> f64 {
+    match step {
+        Some(step) if step > 0.0 => (((size - 1e-3) / step).ceil() * step).max(step),
+        _ => size,
+    }
 }
 
 /// A work offset register. Decided 2026-12-05 (integrator): an enum, not an encoded number.

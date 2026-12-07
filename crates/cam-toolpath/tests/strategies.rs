@@ -56,6 +56,8 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
     }
 }
 
@@ -1115,6 +1117,10 @@ fn tool() -> Tool {
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
+        thread_teeth: None,
+        centre_cutting: None,
+        profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -1138,6 +1144,7 @@ fn op(strategy: Strategy) -> Operation {
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
@@ -1152,8 +1159,11 @@ fn setup() -> Setup {
         stock_rule: None,
         fixture_bodies: vec![],
         workholding: vec![],
+        findings: vec![],
         part_bodies: vec![],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
@@ -1178,8 +1188,31 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     )
     .unwrap();
     assert_eq!(tp.moves[0].kind, MoveKind::Rapid);
-    let e = generate(&K, &setup(), &op(Strategy::ThreadMill { holes: vec![], internal: true, pitch: 1.5 }), &tool(), &geo).unwrap_err();
-    assert_eq!(e, ToolpathError::Unsupported("thread milling"));
+    let e = generate(
+        &K,
+        &setup(),
+        &op(Strategy::ThreadMill {
+            holes: vec![],
+            internal: true,
+            pitch: 1.5,
+            thread: None,
+            hand: Default::default(),
+            starts: 1,
+            major_diameter: None,
+            thread_depth: None,
+            top: None,
+            bottom: None,
+            teeth_per_step: None,
+            radial_passes: 1,
+            spring_pass: false,
+            direction: Default::default(),
+        }),
+        &tool(),
+        &geo,
+    )
+    .unwrap_err();
+    // Thread milling is built: with no holes to thread there is nothing to cut.
+    assert_eq!(e, ToolpathError::NoGeometry);
     let engrave = Engrave {
         content: EngraveContent::Text { text: "A".into() },
         start: [0.0, 0.0],
@@ -1579,4 +1612,96 @@ fn adaptive_clear_level_is_one_level_of_adaptive_from_a_floor_or_a_tool_centre_r
         adaptive::clear_level(&K, adaptive::Area::Floor(&floor), None, cutter, -3.0, ae, &feeds(), &high, style, Stop::NEVER),
         Err(ToolpathError::Parameter { .. })
     ));
+}
+
+/// Material left as fixed sections, for the rest-machining tests.
+struct Left(Vec<Region2>);
+
+impl solidcraft_cam_toolpath::remaining::Remaining for Left {
+    fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(self.0.clone())
+    }
+    fn top(&self) -> Option<f64> {
+        (!self.0.is_empty()).then_some(0.0)
+    }
+}
+
+#[test]
+fn rest_clears_only_where_the_cutter_could_touch_material_left() {
+    use solidcraft_cam_toolpath::remaining::{Nothing, Remaining, section_of, to_clear};
+    // Tool-centre area 0..60 x 0..40; material left only in the corner 0..10 x 0..10. A cutter of
+    // radius 5 standing anywhere within 5 of that corner could touch it: the area to clear is the
+    // corner grown by 5 (a rounded square), cut by the area.
+    let centres = vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
+    let left = Left(vec![region(rect(0.0, 0.0, 10.0, 10.0), vec![])]);
+    let got = to_clear(&K, &centres, &section_of(&left, 0.0, 1.0, 0.01).unwrap(), 5.0).unwrap();
+    // (10 + 5)² less the outer rounded corner's missing quarter (5² - pi 5²/4) on the far corner;
+    // the near sides are cut off by the area.
+    let want = 15.0 * 15.0 - (25.0 - PI * 25.0 / 4.0);
+    assert!((area(&got) - want).abs() < 1e-6, "area {} want {want}", area(&got));
+    // No material: nothing to clear. Bad values are refused by name.
+    assert!(to_clear(&K, &centres, &section_of(&Nothing, 0.0, 1.0, 0.01).unwrap(), 5.0).unwrap().is_empty());
+    assert!(Nothing.top().is_none() && left.top() == Some(0.0));
+    for (low, high, tol) in [(f64::NAN, 1.0, 0.01), (0.0, f64::INFINITY, 0.01), (2.0, 1.0, 0.01), (0.0, 1.0, 0.0), (0.0, 1.0, f64::INFINITY)] {
+        assert!(matches!(section_of(&left, low, high, tol), Err(ToolpathError::Parameter { .. })), "{low} {high} {tol}");
+    }
+    for r in [-1.0, f64::INFINITY, f64::NAN] {
+        assert!(matches!(to_clear(&K, &centres, &left.0, r), Err(ToolpathError::Parameter { .. })), "{r}");
+    }
+    // A section that can't be read is an error naming it, never "nothing left".
+    struct Broken;
+    impl Remaining for Broken {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Err("no stock".into())
+        }
+        fn top(&self) -> Option<f64> {
+            None
+        }
+    }
+    assert!(matches!(section_of(&Broken, 0.0, 1.0, 0.01), Err(ToolpathError::Remaining(_))));
+}
+
+#[test]
+fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
+    // MD995101S: the plate's outline and its 19 mm hole picked as separate edges, with the shop's
+    // .25 90° chamfer mill (width 0.254, tip offset 1.016, so d = 1.016). The hole comes as an
+    // opening (material outside): the tool runs inside it on the circle of radius 9.5 - 1.016,
+    // counter-clockwise (climb), and the outline is still chamfered from outside. A hole
+    // narrower than 2d across is a finding and the outline is still cut.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = [region(rect(-47.0, -25.5, 47.0, 25.5), vec![])];
+    let hole = [region(circle(v(-27.0, 0.0), 9.5), vec![])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &hole, &t, 0.254, 1.016, heights, &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let z = -(0.254 + 1.016);
+    let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] - z).abs() < 1e-9).collect();
+    let on_hole: Vec<&&Move> = low.iter().filter(|m| (v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) - (9.5 - 1.016)).abs() < 1e-6).collect();
+    assert!(!on_hole.is_empty(), "no pass inside the hole");
+    assert!(on_hole.iter().all(|m| match m.kind {
+        MoveKind::Arc { ccw, .. } => ccw,
+        _ => true,
+    }));
+    assert!(low.iter().any(|m| (m.to[0] - (47.0 + 1.016)).abs() < 1e-6 || (m.to[1] - (25.5 + 1.016)).abs() < 1e-6), "outline not cut");
+    let tiny = [region(circle(v(-27.0, 0.0), 0.8), vec![])];
+    let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &tiny, &t, 0.254, 1.016, heights, &feeds(), Stop::NEVER).unwrap();
+    assert!(matches!(found.as_slice(), [f] if matches!(f.kind, FindingKind::TooNarrow { .. })), "{found:?}");
+    assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) > 5.0 || m.to[2] > z + 1e-9));
+    // Through generate: the opening rides in Geometry.openings.
+    let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
+    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
+    let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+#[test]
+fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.feed_height = Some(2.54);
+    let s = Strategy::Pocket2d { faces: vec![], passes: p };
+    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }

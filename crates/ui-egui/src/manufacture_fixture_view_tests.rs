@@ -1,0 +1,80 @@
+//! The workholding view: which setup it draws, the library folder it reads, and the answer that
+//! comes back from its thread with the vise's edges.
+
+use serde_json::json;
+
+use super::*;
+use crate::scenario::Harness;
+
+/// A vise of three boxes exported to STEP in `dir` and added to the library there; its id.
+fn library_with_a_vise(dir: &Path) -> serde_json::Value {
+    let mut s = solidcraft_engine::Session::default();
+    for (name, corner, size) in
+        [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
+    {
+        let p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+        s.execute("solid.box", &p).unwrap();
+    }
+    s.execute("file.export", &json!({"path": dir.join("vise.step").to_string_lossy()})).unwrap();
+    let def = json!({
+        "id": "vise", "name": "Test vise", "kind": "vise", "source": "test",
+        "model": {"path": "vise.step", "sha256": ""},
+        "parts": [
+            {"name": "base", "bodies": ["Body"], "role": "base"},
+            {"name": "fixed", "bodies": ["Fixed"], "role": "fixed_jaw"},
+            {"name": "moving", "bodies": ["Moving"], "role": "moving_jaw"}
+        ],
+        "slide": {"axis": [0.0, 1.0, 0.0], "model_opening": 50.0, "open_max": 200.0},
+        "jaw_sets": [],
+        "seat": {"frame": {"origin": [0.0, 0.0, 50.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}, "jaw_height": 40.0},
+        "mounts": [], "stations": [], "configs": []
+    });
+    s.execute("cam.fixtures.add", &json!({"folder": dir.to_string_lossy(), "fixture": def})).unwrap();
+    let listed = s.execute("cam.fixtures.library", &json!({"folder": dir.to_string_lossy()})).unwrap();
+    listed["fixtures"][0].clone()
+}
+
+#[test]
+fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-fixture-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let def = library_with_a_vise(&root);
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    assert_eq!(library_folder(&h.app), root.to_string_lossy());
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let made = h
+        .app
+        .run(
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]}, "workholding": [{"def": def, "config": {}}]}),
+        )
+        .unwrap();
+    let id = made["setup"].as_str().unwrap().to_string();
+    // Nothing picked: nothing drawn.
+    assert!(shown_setup(&h.app).is_none());
+    crate::manufacture_window::open(&mut h.app);
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.pick = Some(Pick::Setup(id.clone()));
+    }
+    let setup = shown_setup(&h.app).unwrap();
+    assert_eq!(setup.id, id);
+    let ctx = egui::Context::default();
+    let mut got = None;
+    for _ in 0..600 {
+        got = answer(&ctx, setup.clone(), library_folder(&h.app));
+        if got.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let shown = got.expect("the thread answers");
+    let shown = shown.as_ref().as_ref().unwrap();
+    assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
+    assert!(!shown.lines.is_empty());
+    // Asked again for the same setup, the kept answer comes straight back.
+    assert!(answer(&ctx, setup, library_folder(&h.app)).is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
