@@ -17,10 +17,10 @@
     "ui.cam.pick_x": "Click a straight edge for X (it runs away from the end you click near), or a flat face (X points out of it).",
     "ui.cam.pick_x_along_z": "That runs along the tool axis: pick something that crosses it for X.",
     "ui.cam.pick_x_tip": "The next click on the model sets X, laid square to the tool axis.",
-    "ui.cam.zero_corner": "Corner at {at}",
-    "ui.cam.zero_face_height": "Height of face {at} (X and Y stay)",
+    "ui.cam.zero_corner": "A corner of the part (the picked edge's end nearer the click)",
+    "ui.cam.zero_face_height": "The height of the picked face (X and Y stay)",
     "ui.cam.zero_is_at": "Zero is at",
-    "ui.cam.zero_round_centre": "Centre of round edge {at}"
+    "ui.cam.zero_round_centre": "The centre of the picked round edge"
   },
   "de": {
     "ui.cam.as_picked": "Wie gewählt",
@@ -40,10 +40,10 @@
     "ui.cam.pick_x": "Klicken Sie eine gerade Kante für X (vom angeklickten Ende weg) oder eine ebene Fläche (X zeigt aus ihr heraus).",
     "ui.cam.pick_x_along_z": "Das verläuft entlang der Werkzeugachse: Wählen Sie für X etwas, das sie kreuzt.",
     "ui.cam.pick_x_tip": "Der nächste Klick auf das Modell setzt X, senkrecht zur Werkzeugachse gelegt.",
-    "ui.cam.zero_corner": "Ecke bei {at}",
-    "ui.cam.zero_face_height": "Höhe der Fläche {at} (X und Y bleiben)",
+    "ui.cam.zero_corner": "Eine Ecke des Teils (das dem Klick nähere Ende der gewählten Kante)",
+    "ui.cam.zero_face_height": "Die Höhe der gewählten Fläche (X und Y bleiben)",
     "ui.cam.zero_is_at": "Nullpunkt",
-    "ui.cam.zero_round_centre": "Mitte der runden Kante {at}"
+    "ui.cam.zero_round_centre": "Die Mitte der gewählten runden Kante"
   },
   "ja": {
     "ui.cam.as_picked": "選択どおり",
@@ -63,10 +63,10 @@
     "ui.cam.pick_x": "X を直線エッジ（クリックした端から離れる向き）か平面（面の外向き）でクリックしてください。",
     "ui.cam.pick_x_along_z": "それは工具軸に沿っています。X には工具軸と交差するものを選んでください。",
     "ui.cam.pick_x_tip": "次にモデルをクリックすると、工具軸に直交する X が決まります。",
-    "ui.cam.zero_corner": "{at} の角",
-    "ui.cam.zero_face_height": "面 {at} の高さ（X と Y はそのまま）",
+    "ui.cam.zero_corner": "部品の角（選んだエッジのクリックに近い端）",
+    "ui.cam.zero_face_height": "選んだ面の高さ（X と Y はそのまま）",
     "ui.cam.zero_is_at": "ゼロの位置",
-    "ui.cam.zero_round_centre": "円形エッジ {at} の中心"
+    "ui.cam.zero_round_centre": "選んだ円形エッジの中心"
   },
   "zh": {
     "ui.cam.as_picked": "按所选",
@@ -86,10 +86,10 @@
     "ui.cam.pick_x": "单击直边设定 X（从靠近单击处的端点指向另一端），或单击平面（X 指向面外）。",
     "ui.cam.pick_x_along_z": "它沿刀具轴方向：请为 X 选择与刀具轴相交的对象。",
     "ui.cam.pick_x_tip": "下一次单击模型将设定 X，并使其垂直于刀具轴。",
-    "ui.cam.zero_corner": "{at} 处的角",
-    "ui.cam.zero_face_height": "面 {at} 的高度（X 和 Y 不变）",
+    "ui.cam.zero_corner": "零件的一个角（所选边靠近单击处的端点）",
+    "ui.cam.zero_face_height": "所选面的高度（X 和 Y 不变）",
     "ui.cam.zero_is_at": "零点位置",
-    "ui.cam.zero_round_centre": "圆边 {at} 的圆心"
+    "ui.cam.zero_round_centre": "所选圆边的圆心"
   },
   "ko": {
     "ui.cam.as_picked": "선택한 대로",
@@ -109,10 +109,10 @@
     "ui.cam.pick_x": "X는 직선 모서리(클릭한 끝에서 멀어지는 방향)나 평면(면 바깥 방향)을 클릭하세요.",
     "ui.cam.pick_x_along_z": "그것은 공구 축을 따라갑니다. X에는 공구 축과 교차하는 것을 고르세요.",
     "ui.cam.pick_x_tip": "다음에 모델을 클릭하면 공구 축에 수직인 X가 정해집니다.",
-    "ui.cam.zero_corner": "{at}의 꼭짓점",
-    "ui.cam.zero_face_height": "면 {at}의 높이 (X, Y는 그대로)",
+    "ui.cam.zero_corner": "부품의 꼭짓점 (선택한 모서리의 클릭에 가까운 끝)",
+    "ui.cam.zero_face_height": "선택한 면의 높이 (X, Y는 그대로)",
     "ui.cam.zero_is_at": "원점 위치",
-    "ui.cam.zero_round_centre": "둥근 모서리 {at}의 중심"
+    "ui.cam.zero_round_centre": "선택한 둥근 모서리의 중심"
   },
   "vi": {
     "ui.cam.as_picked": "Theo lựa chọn",
@@ -132,10 +132,10 @@
     "ui.cam.pick_x": "Nhấp một cạnh thẳng cho X (hướng ra xa đầu mút gần chỗ nhấp), hoặc một mặt phẳng (X hướng ra khỏi mặt).",
     "ui.cam.pick_x_along_z": "Cái đó chạy dọc trục dao: hãy chọn thứ cắt ngang trục dao cho X.",
     "ui.cam.pick_x_tip": "Lần nhấp tiếp theo trên mô hình đặt X, vuông góc với trục dao.",
-    "ui.cam.zero_corner": "Góc tại {at}",
-    "ui.cam.zero_face_height": "Độ cao của mặt {at} (X và Y giữ nguyên)",
+    "ui.cam.zero_corner": "Một góc của chi tiết (đầu mút của cạnh đã chọn gần chỗ nhấp)",
+    "ui.cam.zero_face_height": "Độ cao của mặt đã chọn (X và Y giữ nguyên)",
     "ui.cam.zero_is_at": "Điểm 0 ở",
-    "ui.cam.zero_round_centre": "Tâm của cạnh tròn {at}"
+    "ui.cam.zero_round_centre": "Tâm của cạnh tròn đã chọn"
   },
   "ar": {
     "ui.cam.as_picked": "كما اختير",
@@ -155,10 +155,10 @@
     "ui.cam.pick_x": "انقر حافة مستقيمة لـ X (تتجه بعيدًا عن الطرف الذي نقرت قربه)، أو وجهًا مستويًا (يشير X إلى خارجه).",
     "ui.cam.pick_x_along_z": "هذا يمتد على طول محور الأداة: اختر لـ X شيئًا يقطعه.",
     "ui.cam.pick_x_tip": "النقرة التالية على النموذج تحدد X عموديًا على محور الأداة.",
-    "ui.cam.zero_corner": "الزاوية عند {at}",
-    "ui.cam.zero_face_height": "ارتفاع الوجه {at} (يبقى X وY)",
+    "ui.cam.zero_corner": "زاوية من القطعة (طرف الحافة المختارة الأقرب إلى النقرة)",
+    "ui.cam.zero_face_height": "ارتفاع الوجه المختار (يبقى X وY)",
     "ui.cam.zero_is_at": "الصفر عند",
-    "ui.cam.zero_round_centre": "مركز الحافة الدائرية {at}"
+    "ui.cam.zero_round_centre": "مركز الحافة الدائرية المختارة"
   },
   "he": {
     "ui.cam.as_picked": "כפי שנבחר",
@@ -178,9 +178,9 @@
     "ui.cam.pick_x": "לחץ על קצה ישר עבור X (הוא מתרחק מהקצה שלחצת לידו), או על פאה שטוחה (X פונה החוצה ממנה).",
     "ui.cam.pick_x_along_z": "זה לאורך ציר הכלי: בחר עבור X משהו שחוצה אותו.",
     "ui.cam.pick_x_tip": "הלחיצה הבאה על הדגם קובעת את X, בניצב לציר הכלי.",
-    "ui.cam.zero_corner": "פינה ב-{at}",
-    "ui.cam.zero_face_height": "גובה הפאה {at} (X ו-Y נשארים)",
+    "ui.cam.zero_corner": "פינה של החלק (קצה הקצה שנבחר הקרוב ללחיצה)",
+    "ui.cam.zero_face_height": "גובה הפאה שנבחרה (X ו-Y נשארים)",
     "ui.cam.zero_is_at": "האפס נמצא ב",
-    "ui.cam.zero_round_centre": "מרכז הקצה העגול {at}"
+    "ui.cam.zero_round_centre": "מרכז הקצה העגול שנבחר"
   }
 }
