@@ -24,6 +24,30 @@ fn every_end_paints_with_every_dimension_hot_or_not_in_any_size() {
         ToolDim::StickOut,
         ToolDim::ShankDiameter,
     ];
+    let sizes = [
+        ToolSize::default(),
+        // A 1/2 inch 2 inch reach bull nose, as typed.
+        ToolSize {
+            diameter: 12.7,
+            corner_radius: 0.762,
+            tip_angle: std::f64::consts::FRAC_PI_2,
+            tip_diameter: 0.5,
+            flute_length: 25.4,
+            stick_out: 50.8,
+            shank_diameter: 12.7,
+        },
+        // Odd and hostile sizes: a radius past the diameter, a flute longer than the reach, a flat angle.
+        ToolSize { diameter: 1.0, corner_radius: 9.0, tip_angle: 3.2, tip_diameter: 5.0, flute_length: 900.0, stick_out: 0.1, shank_diameter: 40.0 },
+        ToolSize {
+            diameter: f64::NAN,
+            corner_radius: -1.0,
+            tip_angle: f64::INFINITY,
+            tip_diameter: -2.0,
+            flute_length: f64::NAN,
+            stick_out: -5.0,
+            shank_diameter: 0.0,
+        },
+    ];
     let ends = [
         End::Square { corners: false },
         End::Square { corners: true },
@@ -43,8 +67,10 @@ fn every_end_paints_with_every_dimension_hot_or_not_in_any_size() {
                         .enumerate()
                         .map(|(i, d)| (*d, Rect::from_min_size(pos2(200.0, 20.0 * i as f32), vec2(80.0, 18.0)), hot == Some(i)))
                         .collect();
-                    paint(ui.painter(), pic, end, &slots);
-                    paint(ui.painter(), pic, end, &[]);
+                    for size in sizes {
+                        paint(ui.painter(), pic, end, &size, &slots);
+                    }
+                    paint(ui.painter(), pic, end, &ToolSize::default(), &[]);
                 }
             }
         }

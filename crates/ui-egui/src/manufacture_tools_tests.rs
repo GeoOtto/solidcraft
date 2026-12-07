@@ -235,6 +235,10 @@ fn an_edited_tool_keeps_its_overall_length_and_a_pointed_kind_drops_a_side_taper
     let t = params(&f, &program);
     assert!(close(&t["body_length"], 38.1) && close(&t["overall_length"], 75.0), "{t}");
     assert_eq!(t["taper_angle"], tool["taper_angle"], "{t}");
+    // A stick-out past the stored overall length clears it to 0, not known.
+    f.stick_out = "3.5".into();
+    assert_eq!(params(&f, &program)["overall_length"], json!(0.0));
+    f.stick_out = "1.5".into();
     f.kind = KINDS.iter().position(|k| *k == ToolKind::ChamferMill).unwrap();
     f.tip_angle = "90 deg".into();
     let t = params(&f, &program);

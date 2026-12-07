@@ -44,7 +44,7 @@ fn typing_any_box_fixes_the_others() {
     // Type the feed: the loads follow, rpm stays.
     t.feed = "30".into();
     sync(&doc, &mut t, &mut seen, tool(12.7, 3));
-    assert_eq!((t.rpm.as_str(), t.feed.as_str(), t.feed_per_tooth.as_str()), ("3820", "30", "0.0026"));
+    assert_eq!((t.rpm.as_str(), t.feed.as_str(), t.feed_per_tooth.as_str()), ("3820", "30", "0.00262"));
 }
 
 #[test]
@@ -151,4 +151,32 @@ fn a_taps_feed_is_its_pitch_times_the_rpm_whatever_is_typed() {
         sync(&doc, &mut t, &mut seen, tap);
         assert_eq!((t.feed.as_str(), t.feed_per_rev.as_str()), ("30", "0.05"), "{field}");
     }
+}
+
+#[test]
+fn a_small_chip_load_keeps_its_digits_through_two_speed_changes() {
+    let doc = inch_doc();
+    // A 1/32 two flute end mill at .00015 IPT and 20000 rpm feeds 6 IPM.
+    let mut t = texts("20000", "6");
+    let mut seen = Seen::default();
+    sync(&doc, &mut t, &mut seen, tool(0.79375, 2));
+    assert_eq!(t.feed_per_tooth, "0.00015");
+    t.rpm = "24000".into();
+    sync(&doc, &mut t, &mut seen, tool(0.79375, 2));
+    assert_eq!(t.feed, "7.2");
+    t.rpm = "30000".into();
+    sync(&doc, &mut t, &mut seen, tool(0.79375, 2));
+    assert_eq!((t.feed.as_str(), t.feed_per_tooth.as_str()), ("9", "0.00015"));
+}
+
+#[test]
+fn opening_a_tool_or_changing_its_size_leaves_rpm_and_feed_as_stored() {
+    let doc = inch_doc();
+    let mut t = texts("3055.8", "27.5");
+    let mut seen = Seen::default();
+    sync(&doc, &mut t, &mut seen, tool(12.7, 3));
+    assert_eq!((t.rpm.as_str(), t.feed.as_str()), ("3055.8", "27.5"));
+    sync(&doc, &mut t, &mut seen, tool(12.7, 4));
+    sync(&doc, &mut t, &mut seen, tool(10.0, 4));
+    assert_eq!((t.rpm.as_str(), t.feed.as_str()), ("3055.8", "27.5"));
 }

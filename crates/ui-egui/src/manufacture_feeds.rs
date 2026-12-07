@@ -34,6 +34,9 @@ pub struct FeedTool {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     texts: FeedTexts,
+    /// The linked numbers at full precision (SI). Every box but the one being typed in is
+    /// linked from these, never read back from its rounded text.
+    values: Linked,
     tool: FeedTool,
     started: bool,
 }
@@ -63,38 +66,44 @@ fn show(v: Option<f64>, places: usize) -> String {
 }
 
 /// Link the boxes after a frame: the box that changed leads, the others are written from it.
-/// The first call, or a new diameter, flute count or tap pitch, works the others out from rpm and
-/// feed. Only the box just typed in drives the others. The saved boxes (rpm and feed) are never
-/// blanked by a value that can't be worked out (no diameter, no flutes): they keep what they
-/// held. A tap's feed per rev is its pitch, and its feed is rpm x pitch, whatever is typed.
+/// The others are linked from the numbers worked out last time, at full precision, not from
+/// their rounded text. The first call, or a new diameter, flute count or tap pitch, works the
+/// worked-out boxes out again and leaves rpm and feed as they are. The saved boxes (rpm and feed)
+/// are never blanked by a value that can't be worked out (no diameter, no flutes). A tap's feed
+/// per rev is its pitch, and its feed is rpm x pitch, whatever is typed.
 pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, tool: FeedTool) {
     let (len, surf) = scales(doc);
     let FeedTool { diameter, flutes, tap_pitch } = tool;
     let changed = |a: &str, b: &str| a.trim() != b.trim();
-    let edited = if !seen.started || seen.tool != tool {
+    let pitch = tap_pitch.filter(|p| p.is_finite() && *p > 0.0);
+    let fresh = !seen.started || seen.tool != tool;
+    // The numbers to link from: last time's, with any saved box the person changed read afresh.
+    let mut values = if seen.started { seen.values } else { Linked::default() };
+    if !seen.started || changed(&texts.rpm, &seen.texts.rpm) {
+        values.rpm = parse(&texts.rpm);
+    }
+    if !seen.started || changed(&texts.feed, &seen.texts.feed) {
+        values.feed = parse(&texts.feed).map(|v| v * len);
+    }
+    let edited = if fresh {
         Some(Edited::Feed)
     } else if changed(&texts.rpm, &seen.texts.rpm) {
         Some(Edited::Rpm)
     } else if changed(&texts.surface_speed, &seen.texts.surface_speed) {
+        values.surface_speed = parse(&texts.surface_speed).map(|v| v * surf);
         Some(Edited::SurfaceSpeed)
     } else if changed(&texts.feed, &seen.texts.feed) {
         Some(Edited::Feed)
     } else if changed(&texts.feed_per_tooth, &seen.texts.feed_per_tooth) {
+        values.feed_per_tooth = parse(&texts.feed_per_tooth).map(|v| v * len);
         Some(Edited::FeedPerTooth)
     } else if changed(&texts.feed_per_rev, &seen.texts.feed_per_rev) {
+        values.feed_per_rev = parse(&texts.feed_per_rev).map(|v| v * len);
         Some(Edited::FeedPerRev)
     } else {
         None
     };
-    let pitch = tap_pitch.filter(|p| p.is_finite() && *p > 0.0);
     if let Some(mut edited) = edited {
-        let mut values = Linked {
-            rpm: parse(&texts.rpm),
-            surface_speed: parse(&texts.surface_speed).map(|v| v * surf),
-            feed: parse(&texts.feed).map(|v| v * len),
-            feed_per_tooth: parse(&texts.feed_per_tooth).map(|v| v * len),
-            feed_per_rev: parse(&texts.feed_per_rev).map(|v| v * len),
-        };
         if let Some(p) = pitch {
             // A tap: only the speed is free; the feed follows rpm x pitch.
             values.feed_per_rev = Some(p);
@@ -102,8 +111,6 @@ pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, tool: FeedTo
                 edited = Edited::FeedPerRev;
             }
         }
-        let v = relink(values, edited, diameter, flutes);
-        let load_places = if len > 1.0 { 4 } else { 3 };
         // The box being typed in is left as typed; a blank or unreadable one leaves the others.
         let lead_ok = match edited {
             Edited::Rpm => values.rpm.is_some(),
@@ -113,18 +120,18 @@ pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, tool: FeedTo
             Edited::FeedPerRev => values.feed_per_rev.is_some(),
         };
         if lead_ok {
-            // Saved boxes: written only with a value.
-            if edited != Edited::Rpm
-                && let Some(n) = v.rpm
-            {
-                texts.rpm = show(Some(n), 0);
+            let mut v = relink(values, edited, diameter, flutes);
+            // Saved values are never lost to one that can't be worked out.
+            v.rpm = v.rpm.or(values.rpm);
+            v.feed = v.feed.or(values.feed);
+            let load_places = if len > 1.0 { 5 } else { 4 };
+            // rpm and feed keep the text they were opened or typed with when the tool changes.
+            if !fresh && edited != Edited::Rpm && v.rpm != values.rpm {
+                texts.rpm = show(v.rpm, 0);
             }
-            if (edited != Edited::Feed || pitch.is_some())
-                && let Some(f) = v.feed
-            {
-                texts.feed = show(Some(f / len), 2);
+            if (!fresh || pitch.is_some()) && (edited != Edited::Feed || pitch.is_some()) && v.feed != values.feed {
+                texts.feed = show(v.feed.map(|f| f / len), 2);
             }
-            // Worked-out boxes: blank when they can't be worked out.
             if edited != Edited::SurfaceSpeed {
                 texts.surface_speed = show(v.surface_speed.map(|s| s / surf), 1);
             }
@@ -134,9 +141,10 @@ pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, tool: FeedTo
             if edited != Edited::FeedPerRev || pitch.is_some() {
                 texts.feed_per_rev = show(v.feed_per_rev.map(|f| f / len), load_places);
             }
+            values = v;
         }
     }
-    *seen = Seen { texts: texts.clone(), tool, started: true };
+    *seen = Seen { texts: texts.clone(), values, tool, started: true };
 }
 
 /// Draw the linked rows, then link them. `per_rev` shows feed per revolution in place of feed per

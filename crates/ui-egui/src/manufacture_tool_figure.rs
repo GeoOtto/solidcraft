@@ -20,6 +20,18 @@ pub enum ToolDim {
     ShankDiameter,
 }
 
+/// The tool's sizes as typed so far (mm, radians); 0 or not finite is not known yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ToolSize {
+    pub diameter: f64,
+    pub corner_radius: f64,
+    pub tip_angle: f64,
+    pub tip_diameter: f64,
+    pub flute_length: f64,
+    pub stick_out: f64,
+    pub shank_diameter: f64,
+}
+
 /// How the cutting end is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -73,7 +85,7 @@ fn dimension(p: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) -> Pos2 {
 }
 
 /// Draw the tool into `pic`; `slots` are the form's fields (which size, where, whether hot).
-pub fn paint(p: &egui::Painter, pic: Rect, end: End, slots: &[(ToolDim, Rect, bool)]) {
+pub fn paint(p: &egui::Painter, pic: Rect, end: End, size: &ToolSize, slots: &[(ToolDim, Rect, bool)]) {
     let t = Tokens::get();
     let field = |d: ToolDim| slots.iter().find(|x| x.0 == d).map(|x| (x.1, x.2));
     let ink = |d: ToolDim| {
@@ -97,24 +109,44 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, slots: &[(ToolDim, Rect, bo
     };
 
     // Across: the axis and the half widths. Down: the holder face, the end of the flutes, the
-    // start of the point, the tip.
+    // start of the point, the tip. Drawn to the tool's own sizes where they are known, scaled to
+    // fit; a size not known takes a usual proportion.
     let w = pic.width();
     let cx = pic.left() + w * 0.40;
-    let rd = w * 0.17;
-    let rs = w * 0.13;
     let face = pic.top() + pic.height() * 0.16;
-    let tip = pic.bottom() - 16.0;
+    let room = (pic.bottom() - 16.0 - face).max(1.0);
+    let known = |v: f64| (v.is_finite() && v > 0.0).then_some(v);
+    let dia = known(size.diameter).unwrap_or(12.7);
+    let shank = known(size.shank_diameter).unwrap_or(dia);
+    let length = known(size.stick_out).unwrap_or(dia * 3.0).max(dia * 0.5);
+    let flutes = known(size.flute_length).unwrap_or(length * 0.6).min(length);
+    let widest = dia.max(shank) / 2.0;
+    let scale = ((room as f64) / length).min((w as f64 * 0.20) / widest) as f32;
+    let px = |mm: f64| (mm as f32 * scale).max(0.0);
+    let rd = px(dia / 2.0).max(2.0);
+    let rs = px(shank / 2.0).max(1.0);
+    let tip = face + px(length);
     let reach = tip - face;
-    let flute_top = face + reach * 0.40;
-    let point_h = match end {
-        End::Cone { .. } => rd * 0.95,
-        End::DrillPoint => rd * 0.62,
-        End::Ball => rd,
+    let flute_top = tip - px(flutes).max(4.0).min(reach);
+    let half_angle = |default: f64| (known(size.tip_angle).unwrap_or(default.to_radians()) / 2.0).clamp(0.05, 1.52) as f32;
+    let tip_r = match end {
+        End::Cone { flat: true } => px(known(size.tip_diameter).unwrap_or(0.0) / 2.0).min(rd * 0.9),
         _ => 0.0,
     };
+    let point_h = match end {
+        End::Cone { .. } => (rd - tip_r) / half_angle(90.0).tan(),
+        End::DrillPoint => rd / half_angle(118.0).tan(),
+        End::Ball => rd,
+        _ => 0.0,
+    }
+    .min(tip - flute_top);
     let body_end = tip - point_h;
-    let tip_r = match end {
-        End::Cone { flat: true } => rd * 0.28,
+    let rc = match end {
+        End::Square { corners } => match known(size.corner_radius) {
+            Some(r) => px(r).min(rd),
+            None if corners => rd * 0.35,
+            None => 0.0,
+        },
         _ => 0.0,
     };
 
@@ -128,8 +160,7 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, slots: &[(ToolDim, Rect, bo
     let edge = Stroke::new(1.4, t.form_ink);
     let mut half: Vec<Pos2> = vec![pos2(rs, face), pos2(rs, flute_top - 4.0), pos2(rd, flute_top)];
     match end {
-        End::Square { corners } => {
-            let rc = if corners { rd * 0.35 } else { 0.0 };
+        End::Square { .. } => {
             half.push(pos2(rd, tip - rc));
             for k in 1..=6 {
                 let a = std::f32::consts::FRAC_PI_2 * k as f32 / 6.0;
@@ -189,7 +220,8 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, slots: &[(ToolDim, Rect, bo
     // Dimensions. Across: the shank near the holder, the diameter under the tip. Down: the
     // flute length left of the tool, the stick-out right of it.
     dim(ToolDim::ShankDiameter, pos2(cx - rs, face + reach * 0.18), pos2(cx + rs, face + reach * 0.18));
-    let dia_y = pic.bottom() - 4.0;
+    // Just under the tip (under the tip diameter's line when there is one), never off the picture.
+    let dia_y = (tip + if tip_r > 0.0 { 16.0 } else { 10.0 }).min(pic.bottom() - 4.0);
     if field(ToolDim::Diameter).is_some() {
         for x in [cx - rd, cx + rd] {
             p.line_segment([pos2(x, flute_top + 2.0), pos2(x, dia_y + 2.0)], Stroke::new(0.6, t.form_dim.gamma_multiply(0.6)));
@@ -209,10 +241,7 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, slots: &[(ToolDim, Rect, bo
         let st = ink(ToolDim::CornerRadius);
         let (c, r) = match end {
             End::Ball => (pos2(cx, body_end), rd),
-            _ => {
-                let rc = rd * 0.35;
-                (pos2(cx + rd - rc, tip - rc), rc)
-            }
+            _ => (pos2(cx + rd - rc, tip - rc), rc.max(2.0)),
         };
         let at = |a: f32| c + vec2(a.cos(), a.sin()) * r;
         let arc: Vec<Pos2> = (0..=8).map(|k| at(std::f32::consts::FRAC_PI_2 * k as f32 / 8.0)).collect();
@@ -229,8 +258,8 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, slots: &[(ToolDim, Rect, bo
             End::Cone { flat: true } => pos2(cx, tip + tip_r * point_h / (rd - tip_r).max(1.0)),
             _ => pos2(cx, tip),
         };
-        let r = point_h * 0.9;
-        let flank = (rd / point_h).atan();
+        let r = (point_h * 0.9).max(8.0);
+        let flank = ((rd - tip_r) / point_h.max(0.5)).atan();
         let down = std::f32::consts::FRAC_PI_2;
         let a0 = down + std::f32::consts::PI - flank;
         let a1 = down + std::f32::consts::PI + flank;

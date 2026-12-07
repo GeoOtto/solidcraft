@@ -311,7 +311,8 @@ impl ToolForm {
             Some(id) => id.clone(),
             None => new_id(program, number),
         };
-        let has_overall = t.get("overall_length").is_some_and(Value::is_number);
+        // An overall length shorter than the new stick-out can't be right: it becomes 0, not known.
+        let keep_overall = t.get("overall_length").and_then(Value::as_f64).is_some_and(|o| o == 0.0 || o + 1e-9 >= stick_out);
         let mut set = |k: &str, v: Value| {
             t.insert(k.into(), v);
         };
@@ -335,9 +336,9 @@ impl ToolForm {
         }
         set("flute_length", json!(flute_length));
         set("body_length", json!(stick_out));
-        // The form asks only for the stick-out: an edited tool keeps its overall length, and a
-        // new one's is 0, not known.
-        if !has_overall {
+        // The form asks only for the stick-out: an edited tool keeps its overall length unless the
+        // stick-out is now longer, and a new one's is 0, not known.
+        if !keep_overall {
             set("overall_length", json!(0.0));
         }
         // A side taper the form doesn't show is kept while the kind stays; a change to a pointed
@@ -601,6 +602,18 @@ pub fn show(
     // up on the picture and its explanation shows under it.
     {
         let ToolForm { diameter, corner_radius, tip_angle, tip_diameter, thread_pitch, flute_length, stick_out, shank_diameter, .. } = f;
+        // The picture is drawn to the sizes as typed so far, so it changes as they are typed.
+        let doc = &app.session.doc;
+        let mm = |text: &String| length_input::eval(doc, text, ValueKind::Length).unwrap_or(0.0);
+        let size = crate::manufacture_tool_figure::ToolSize {
+            diameter: mm(diameter),
+            corner_radius: mm(corner_radius),
+            tip_angle: length_input::eval(doc, tip_angle, ValueKind::Angle).unwrap_or(0.0),
+            tip_diameter: mm(tip_diameter),
+            flute_length: mm(flute_length),
+            stick_out: mm(stick_out),
+            shank_diameter: mm(shank_diameter),
+        };
         let mut by_dim: Vec<(ToolDim, &str, &mut String)> = vec![
             (ToolDim::Diameter, tr!("ui.cam_tool_diameter"), diameter),
             (ToolDim::CornerRadius, tr!("ui.cam_tool_corner_radius"), corner_radius),
@@ -619,7 +632,7 @@ pub fn show(
         ui_kit::figure_rows(ui, "cam tool", &mut fields, |painter, pic, slots| {
             let slots: Vec<_> = keys.iter().zip(slots).map(|(d, s)| (*d, s.rect, s.hot)).collect();
             hot = slots.iter().find(|s| s.2).map(|s| s.0);
-            crate::manufacture_tool_figure::paint(painter, pic, end, &slots);
+            crate::manufacture_tool_figure::paint(painter, pic, end, &size, &slots);
         });
         ui_kit::status_line(ui, dim_help(hot), ui_kit::StatusTone::Dim);
     }
