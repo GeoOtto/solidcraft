@@ -177,10 +177,11 @@ fn arcs_follow_their_direction_and_cycles_go_down_and_back() {
         mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 2.0 }, [5.0, 0.0, 0.0], 100.0),
     ]);
     let s = motion::spans(&drill, None, 0.01).unwrap();
-    // Across at Z50, down to the R plane at Z2, feed to −10, back to Z2.
+    // Across at Z50, down to the R plane at Z2, feed to −10, back to Z2, then (G98, as the posts
+    // write it) straight up to Z50 where it came in.
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
-    assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0]]);
-    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true]);
+    assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0], [5.0, 0.0, 50.0]]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true, true]);
 }
 
 /// Engraved text runs as its strokes: from Z 10 over (1, 0) at R 2, down 2.5 at 100, along 6 at
@@ -830,19 +831,20 @@ fn a_drill_cycle_in_a_tilted_work_plane_runs_along_its_axis() {
     p.work_plane = side_plane();
     let s = motion::spans(&p, None, 0.01).unwrap();
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
-    // From plane Z 20 (WCS x 70) down to 5, −10 and back to 5: WCS x 55, 40, 55, at y 15, z 10.
-    let want = [[55.0, 15.0, 10.0], [40.0, 15.0, 10.0], [55.0, 15.0, 10.0]];
-    assert_eq!(ends.len(), 3, "{ends:?}");
+    // From plane Z 20 (WCS x 70) down to 5, −10, back to 5 and (G98) up to 20: WCS x 55, 40, 55,
+    // 70, at y 15, z 10.
+    let want = [[55.0, 15.0, 10.0], [40.0, 15.0, 10.0], [55.0, 15.0, 10.0], [70.0, 15.0, 10.0]];
+    assert_eq!(ends.len(), 4, "{ends:?}");
     for (got, want) in ends.iter().zip(want) {
         assert!(got.iter().zip(want).all(|(a, b)| near(*a, b, 1e-12)), "{ends:?}");
     }
     assert!(near(s[0].from.x, 70.0, 1e-12), "{:?}", s[0].from);
-    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, true]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, true, true]);
     assert!(s.iter().all(|s| near(s.axis_to.x, 1.0, 1e-12) && near(s.axis_from.x, 1.0, 1e-12)));
     // Timed in the plane: fed 15 from the R plane to the bottom at 100 mm/min, 9 s; rapids 15
-    // down to the R plane and 15 back up.
+    // down to the R plane, 15 back up to it and 15 on up to where it came in (G98).
     let t = cycle_time(&p, 6000.0, None).unwrap();
-    assert!(near(t.feed_s, 9.0, 1e-12) && near(t.rapid_length, 30.0, 1e-12), "{t:?}");
+    assert!(near(t.feed_s, 9.0, 1e-12) && near(t.rapid_length, 45.0, 1e-12), "{t:?}");
     // A flat 6 mm drilled 10 into the face: its tip's centre, 10 in from the face and 10 from the
     // top and bottom, is the deepest point.
     let opts = PartCheckOptions::default();

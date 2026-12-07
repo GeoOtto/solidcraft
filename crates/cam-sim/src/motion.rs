@@ -226,7 +226,17 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
                 push(&mut out, span(across, r_plane, axis, axis, true))?;
                 push(&mut out, span(r_plane, bottom, axis, axis, false))?;
                 push(&mut out, span(bottom, r_plane, axis, axis, true))?;
-                at = Some((r_plane, axis));
+                // The posts write cycles with G98: the tool goes back up to the height it came in
+                // at, then across to the next hole (never a diagonal from the R plane).
+                let rise = (from - r_plane).dot(axis);
+                let back = if rise > 0.0 {
+                    let up = r_plane + axis * rise;
+                    push(&mut out, span(r_plane, up, axis, axis, true))?;
+                    up
+                } else {
+                    r_plane
+                };
+                at = Some((back, axis));
                 continue;
             }
         }
