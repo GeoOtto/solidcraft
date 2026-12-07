@@ -69,9 +69,10 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
 /// (George, 2026-12-07): the cone is `(D - flat) / 2 / tan(half angle)` deep where it is `D`
 /// across, `D` the chamfer's top diameter (the hole's diameter plus twice a width). Findings,
 /// never refusals, for what the tool can't make (George's rule): a chamfer wider than the tool
-/// is cut as wide as the tool goes; a hole with no diameter to measure a width from, or a top
-/// diameter no bigger than the hole or than the tool's flat, is left out; a flat wider than the
-/// hole is named (it faces the top round the hole). Errs only for a tool with no usable tip
+/// is cut as wide as the tool goes (one note counting every hole cut so); a hole with no
+/// diameter to measure a width from, a top diameter no bigger than the hole or than the tool's
+/// flat, or a hole narrower than the tool's flat (the flat would cut a ledge into the top face
+/// round it, Vera on #238) is left out and named. Errs only for a tip angle that is not a usable
 /// angle or a chamfer size that is not a positive length.
 pub fn chamfer_holes(holes: &[Hole], tool: &Tool, chamfer: HoleChamfer) -> Result<(Vec<Hole>, Vec<Finding>), ToolpathError> {
     // A tool with no point (an end mill) can't size a chamfer by depth: every hole is left
@@ -95,8 +96,8 @@ pub fn chamfer_holes(holes: &[Hole], tool: &Tool, chamfer: HoleChamfer) -> Resul
     let slope = (angle / 2.0).tan();
     let mut kept = Vec::with_capacity(holes.len());
     let mut findings = Vec::new();
-    let mut named_wide = false;
-    let mut named_flat = false;
+    // Holes cut narrower than asked: where their note goes, how many, the widest asked.
+    let mut wide: Option<(usize, [f64; 3], usize, f64)> = None;
     for h in holes {
         let at = |z: f64| [h.at.x, h.at.y, z];
         let bore = h.diameter.filter(|d| d.is_finite() && *d > 0.0);
@@ -121,29 +122,36 @@ pub fn chamfer_holes(holes: &[Hole], tool: &Tool, chamfer: HoleChamfer) -> Resul
             findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[wanted, flat]) });
             continue;
         }
+        // A flat wider than the hole sits below the top face all round it at any chamfer
+        // depth: it would cut a ledge the model keeps, so the hole is left out.
+        if let Some(d) = bore
+            && flat > d + TOL
+        {
+            let text = "The tool's flat {} is wider than the hole {}: hole left out, pick a pointed tool";
+            findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[flat, d]) });
+            continue;
+        }
         let across = if wanted > tool.diameter + TOL {
-            if !named_wide {
-                let text = "Chamfer {} across asked, the tool makes {} at most: cut at {}";
-                findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[wanted, tool.diameter, tool.diameter]) });
-                named_wide = true;
-            }
+            let w = wide.get_or_insert((findings.len(), at(h.top), 0, wanted));
+            w.2 += 1;
+            w.3 = w.3.max(wanted);
             tool.diameter
         } else {
             wanted
         };
-        if let Some(d) = bore
-            && flat > d + TOL
-            && !named_flat
-        {
-            let text = "The tool's flat ({}) is wider than the hole ({}): it faces the top round the hole";
-            findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[flat, d]) });
-            named_flat = true;
-        }
         let depth = (across - flat) / 2.0 / slope;
         if !(depth.is_finite() && depth > 0.0) {
             continue;
         }
         kept.push(Hole { depth, ..*h });
+    }
+    if let Some((i, at, n, asked)) = wide {
+        let text = match n {
+            1 => "Chamfer {} across asked, the tool makes {} at most: cut at {}".to_string(),
+            n => format!("Chamfers up to {{}} across asked, the tool makes {{}} at most: {n} holes cut at {{}}"),
+        };
+        let note = Finding { at, kind: FindingKind::note(text, &[asked, tool.diameter, tool.diameter]) };
+        findings.insert(i.min(findings.len()), note);
     }
     Ok((kept, findings))
 }

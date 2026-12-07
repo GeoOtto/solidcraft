@@ -3139,6 +3139,11 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     let wide = run(vec![hole(Some(6.0))], HoleChamfer::TopDiameter { diameter: 12.0 }, dwell).unwrap();
     assert!(wide.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { depth, .. } if (depth - 5.0).abs() < 1e-9)));
     assert_eq!(notes(&wide), 1);
+    // Two holes too wide for it: one note counting both.
+    let two = run(vec![hole(Some(6.0)), Hole { at: v(40.0, 20.0), ..hole(Some(6.0)) }], HoleChamfer::TopDiameter { diameter: 12.0 }, dwell).unwrap();
+    assert_eq!((cycles(&two), notes(&two)), (2, 1));
+    let counted = two.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("2 holes")));
+    assert!(counted, "{:?}", two.findings);
     // No diameter to measure a width from, and a top no bigger than the hole: left out, named.
     let none = run(vec![hole(None), hole(Some(6.0))], HoleChamfer::Width { width: 0.5 }, dwell).unwrap();
     assert_eq!((cycles(&none), notes(&none)), (1, 1));
@@ -3152,6 +3157,13 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 7.0 }) };
     let tp = generate(&K, &setup(), &op(s), &flat, &Geometry { holes: vec![hole(Some(6.0))], ..Default::default() }).unwrap();
     assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
+    // A flat wider than the hole (8 over a 6 mm hole) would cut a ledge in the top face round
+    // it at any depth: that hole is left out and named, a wider hole beside it chamfered.
+    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 9.5 }) };
+    let holes = vec![hole(Some(6.0)), Hole { at: v(40.0, 20.0), ..hole(Some(9.0)) }];
+    let tp = generate(&K, &setup(), &op(s), &flat, &Geometry { holes, ..Default::default() }).unwrap();
+    assert_eq!((cycles(&tp), notes(&tp)), (1, 1));
+    assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. } if (m.to[0] - 40.0).abs() < 1e-9)));
     // A tool with no point (an end mill): every hole left out with one finding, never plunged.
     let mut mill = t.clone();
     mill.kind = ToolKind::FlatEndMill;
