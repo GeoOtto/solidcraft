@@ -7,7 +7,9 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{FeedsSource, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{
+    FeedsSource, HeightFrom, HeightRefs, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs,
+};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -352,7 +354,26 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
             return Err("`passes.helix_diameter` must be above 0".into());
         }
     }
-    non_negative_length("passes.lead_radius", p.lead_radius)
+    non_negative_length("passes.lead_radius", p.lead_radius)?;
+    if let Some(h) = &p.height_refs {
+        check_height_refs(h)?;
+    }
+    Ok(())
+}
+
+/// Height references: finite offsets, a picked face named like any other reference, and the
+/// top never measured from itself.
+fn check_height_refs(h: &HeightRefs) -> Result<(), Refusal> {
+    if h.top.from == HeightFrom::Top {
+        return Err("`passes.height_refs.top` can't be measured from the top itself".into());
+    }
+    for (name, r) in [("top", &h.top), ("bottom", &h.bottom), ("clearance", &h.clearance), ("retract", &h.retract)] {
+        length(&format!("passes.height_refs.{name}.offset"), r.offset)?;
+        if let HeightFrom::Face { face } = &r.from {
+            refs(&format!("passes.height_refs.{name}.face"), std::slice::from_ref(face))?;
+        }
+    }
+    Ok(())
 }
 
 /// The passes an operation cuts with, when its strategy has them.
@@ -903,6 +924,23 @@ mod tests {
             t.tip_diameter = Some(bad);
             assert!(check_tool(&t).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
+        use solidcraft_cam_model::{HeightFrom as F, HeightRef};
+        let r = |from: F, offset: f64| HeightRef { from, offset };
+        let good = HeightRefs {
+            top: r(F::ModelTop, 0.0),
+            bottom: r(F::Face { face: "Part::f3".into() }, -0.5),
+            clearance: r(F::Top, 10.0),
+            retract: r(F::StockTop, 2.5),
+        };
+        assert_eq!(check_height_refs(&good), Ok(()));
+        assert!(check_height_refs(&HeightRefs { top: r(F::Top, 1.0), ..good.clone() }).is_err(), "top from itself");
+        assert!(check_height_refs(&HeightRefs { bottom: r(F::ModelBottom, f64::NAN), ..good.clone() }).is_err());
+        assert!(check_height_refs(&HeightRefs { retract: r(F::Absolute, f64::INFINITY), ..good.clone() }).is_err());
+        assert!(check_height_refs(&HeightRefs { bottom: r(F::Face { face: " ".into() }, 0.0), ..good.clone() }).is_err());
     }
 
     #[test]
