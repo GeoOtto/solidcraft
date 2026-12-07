@@ -362,7 +362,10 @@ pub struct LockedToolpath {
     #[serde(default)]
     pub spindle_ccw: bool,
     /// The key the part check last passed under; `None` = never checked. Cleared by any change
-    /// to what the key holds ([`LockedCheckKey`]).
+    /// to what the key holds ([`LockedCheckKey`]). It only drives the "not checked" display:
+    /// a saved file can carry a forged key, so Post runs the part check on every locked operation
+    /// every time and never skips it for this. Only the engine writes it, after a pass in the same
+    /// session; an importer never writes one and refuses or clears any it meets.
     #[serde(default)]
     pub checked: Option<LockedCheckKey>,
     /// Free text from the exporter, shown in the tree and on the setup sheet ("SurfCAM 2014
