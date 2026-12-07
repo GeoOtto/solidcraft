@@ -255,6 +255,7 @@ mod machinability;
 mod manufacture;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
+mod manufacture_output;
 pub mod manufacture_part_check;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
@@ -833,6 +834,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(remove_history::COMMANDS.iter());
     v.extend(notes::COMMANDS.iter());
     v.extend(manufacture::COMMANDS.iter());
+    v.extend(manufacture_output::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
     v.extend(manufacture_toolpath::COMMANDS.iter());
     v.extend(delete::COMMANDS.iter());

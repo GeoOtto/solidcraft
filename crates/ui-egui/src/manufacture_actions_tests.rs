@@ -1,0 +1,190 @@
+//! The Simulate and Post answers in words, and the clock a cycle time is read in.
+
+use serde_json::json;
+
+use super::*;
+
+#[test]
+fn a_cycle_time_reads_like_the_machines_clock() {
+    assert_eq!(clock(0.0), "0:00");
+    assert_eq!(clock(4.4), "0:04");
+    assert_eq!(clock(754.0), "12:34");
+    assert_eq!(clock(3_725.0), "1:02:05");
+    assert_eq!(clock(f64::NAN), "–");
+    assert_eq!(clock(-1.0), "–");
+}
+
+#[test]
+fn a_checked_simulation_with_nothing_found_is_done() {
+    crate::i18n::install();
+    let o = simulated("setup-1", &json!({"cycle_time": 754.0, "checked": true, "issues": [], "warnings": []}));
+    assert_eq!(o.tone, Tone::Done);
+    assert!(o.text.contains("12:34"), "{}", o.text);
+}
+
+#[test]
+fn an_unchecked_simulation_says_why_and_is_not_called_done() {
+    crate::i18n::install();
+    let o = simulated(
+        "setup-1",
+        &json!({"cycle_time": null, "feed_time": 4.0, "checked": false, "issues": [], "warnings": ["only times were worked out"]}),
+    );
+    assert_eq!(o.tone, Tone::Warning);
+    assert!(o.text.contains("0:04") && o.text.contains("only times were worked out"), "{}", o.text);
+}
+
+#[test]
+fn problems_found_make_an_error_line_with_their_count() {
+    crate::i18n::install();
+    let o = simulated("setup-1", &json!({"cycle_time": 60.0, "checked": true, "issues": [{}, {}], "warnings": []}));
+    assert_eq!(o.tone, Tone::Error);
+    assert!(o.text.contains('2'), "{}", o.text);
+}
+
+#[test]
+fn a_post_names_its_files_and_a_sheet_alone_is_a_warning() {
+    crate::i18n::install();
+    let o = posted("setup-1", &json!({"program": "K:/p/G-Code/OP20/OP20 A.nc", "sheet": "K:/p/G-Code/OP20/OP20 A.sheet.json", "warnings": []}));
+    assert_eq!(o.tone, Tone::Done);
+    assert!(o.text.contains("OP20 A.nc") && o.text.contains("OP20 A.sheet.json"), "{}", o.text);
+    let o = posted("setup-1", &json!({"program": null, "sheet": "x.sheet.json", "warnings": ["no program yet"]}));
+    assert_eq!(o.tone, Tone::Warning);
+    assert!(o.text.contains("x.sheet.json"), "{}", o.text);
+    assert_eq!(o.notes, vec!["no program yet".to_string()]);
+}
+
+#[test]
+fn hostile_answers_never_panic() {
+    crate::i18n::install();
+    for v in [json!(null), json!([]), json!({"issues": "x", "cycle_time": "y", "warnings": [1]}), json!({"program": 3})] {
+        let _ = simulated("s", &v);
+        let _ = posted("s", &v);
+    }
+}
+
+#[test]
+fn a_refused_post_shows_the_refusal_itself_as_an_error() {
+    let why = "Haas VF-2SS has no rotary axes, so it cannot tilt the tool for Face 1 (3+2 or 5-axis): post this setup for a 5-axis machine";
+    let o = failed("setup-1", why.to_string());
+    assert_eq!((o.text.as_str(), o.tone), (why, Tone::Error));
+}
+
+fn gouge(depth: f64, at: [f64; 3], design_at: [f64; 3]) -> serde_json::Value {
+    json!({
+        "operation": "op-1",
+        "kind": "gouge",
+        "message": format!("Pocket 1, move 12: the tool cuts into the part, {depth:.3} mm deep"),
+        "at": at,
+        "depth": depth,
+        "design_at": design_at,
+    })
+}
+
+#[test]
+fn a_held_post_is_an_error_listing_where_the_tool_meets_the_part() {
+    crate::i18n::install();
+    let v = json!({
+        "held": true, "program": null, "sheet": "", "warnings": [],
+        "part_hits": [gouge(2.54, [1.0, 2.0, -2.54], [11.0, 12.0, 3.0]), {"kind": "fixture", "message": "Contour 2, move 3: the holder hits a fixture", "operation": "op-2"}],
+    });
+    let o = posted("setup-1", &v);
+    assert!(o.held);
+    assert_eq!(o.tone, Tone::Error);
+    assert!(o.text.contains('2'), "{}", o.text);
+    assert_eq!(o.hits.len(), 2);
+    assert_eq!(o.hits[0].what, "Pocket 1, move 12: the tool cuts into the part");
+    assert_eq!((o.hits[0].depth, o.hits[0].design_at), (Some(2.54), Some([11.0, 12.0, 3.0])));
+    assert_eq!(o.hits[1].what, "Contour 2, move 3: the holder hits a fixture");
+    assert_eq!((o.hits[1].depth, o.hits[1].design_at), (None, None));
+}
+
+#[test]
+fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
+    crate::i18n::install();
+    let o = posted("s", &json!({"held": true, "part_hits": [gouge(2.54, [25.4, -12.7, 0.0], [0.0, 0.0, 0.0])]}));
+    let line = hit_line(&o.hits[0], "in");
+    assert!(line.contains("Pocket 1, move 12"), "{line}");
+    assert!(line.contains("0.1000 in"), "{line}");
+    assert!(line.contains("X1.0000 in") && line.contains("Y-0.5000 in"), "{line}");
+    let mm = hit_line(&o.hits[0], "mm");
+    assert!(mm.contains("2.5400 mm"), "{mm}");
+}
+
+#[test]
+fn a_post_made_anyway_stays_red_and_a_clean_one_has_no_hits() {
+    crate::i18n::install();
+    let o = posted(
+        "s",
+        &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "warnings": ["posted anyway: ..."], "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])]}),
+    );
+    assert!(!o.held);
+    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 1));
+    let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "warnings": []}));
+    assert!(o.hits.is_empty() && !o.held);
+}
+
+#[test]
+fn simulate_lists_only_the_part_and_fixture_hits() {
+    crate::i18n::install();
+    let v = json!({"cycle_time": 60.0, "checked": true, "warnings": [], "issues": [
+        {"kind": "travel", "message": "axis Z goes past its travel"},
+        gouge(0.5, [0.0; 3], [1.0, 2.0, 3.0]),
+    ]});
+    let o = simulated("s", &v);
+    assert_eq!(o.hits.len(), 1);
+    assert!(!o.held);
+}
+
+#[test]
+fn a_hit_is_framed_in_a_box_around_it() {
+    let b = hit_view([10.0, 20.0, 30.0]);
+    assert_eq!((b.min.x, b.max.x, b.min.z, b.max.z), (-5.0, 25.0, 15.0, 45.0));
+}
+
+#[test]
+fn hostile_hits_never_panic() {
+    crate::i18n::install();
+    for hits in
+        [json!("x"), json!([1, null, {"kind": "gouge"}, {"kind": "gouge", "at": [1, "y", 3], "design_at": [1.0], "depth": "deep", "message": 4}])]
+    {
+        let o = posted("s", &json!({"held": true, "part_hits": hits}));
+        for h in &o.hits {
+            let _ = hit_line(h, "in");
+        }
+    }
+}
+
+#[test]
+fn a_written_program_lists_its_warnings_under_the_posted_line() {
+    crate::i18n::install();
+    let warnings = ["feed clamped to the machine's maximum", "spindle at 12000", "a", "b", "c"];
+    let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "warnings": warnings}));
+    assert_eq!(o.tone, Tone::Warning);
+    assert!(o.text.contains("a.nc"), "{}", o.text);
+    assert_eq!(o.notes.len(), 5, "every warning kept; the window shows {SHOWN_NOTES} and counts the rest");
+    assert_eq!(o.notes[0], warnings[0]);
+}
+
+#[test]
+fn a_post_held_because_the_part_was_not_checked_says_why_and_offers_post_anyway() {
+    crate::i18n::install();
+    let o = posted(
+        "s",
+        &json!({"held": true, "part_hits": [], "warnings": ["w"], "unchecked": ["Face 1 is not checked against the part: no part body to check against"]}),
+    );
+    assert!(o.held && o.hits.is_empty());
+    assert_eq!(o.tone, Tone::Error);
+    assert!(o.text.contains("no part body"), "{}", o.text);
+    assert_eq!(o.notes.first().map(String::as_str), Some("Face 1 is not checked against the part: no part body to check against"));
+    assert_eq!(o.notes.last().map(String::as_str), Some("w"));
+}
+
+#[test]
+fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
+    crate::i18n::install();
+    let why = "Face 1 is not checked against the part: no part body to check against";
+    let o = simulated("s", &json!({"cycle_time": 60.0, "checked": true, "issues": [], "warnings": [], "unchecked": [why]}));
+    assert_ne!(o.tone, Tone::Done);
+    assert_eq!(o.tone, Tone::Warning);
+    assert_eq!(o.notes, vec![why.to_string()]);
+}
