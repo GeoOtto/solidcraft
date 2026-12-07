@@ -741,3 +741,21 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     assert!(!gcode.join("OP20").exists(), "nothing written");
     let _ = std::fs::remove_dir_all(&gcode);
 }
+
+#[test]
+fn a_toolpath_made_without_an_unchecked_fixture_holds_the_post() {
+    use solidcraft_doc::manufacture::model::{Finding, FindingKind};
+    let (s, setup, op) = session_with_setup("OP20");
+    let su = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let mut t = hand_path(&op);
+    let missing = Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: "clamp-1".into(), reason: "its model is missing".into() } };
+    // Two findings for the same fixture read as one line.
+    t.findings = vec![missing.clone(), missing];
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(t))]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("clamp-1") && found[0].contains("its model is missing"), "{found:?}");
+    // Other findings never hold.
+    let mut fine = hand_path(&op);
+    fine.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::TooNarrow { needs: 3.0 } }];
+    assert!(finding_holds(&su, &[(op, Arc::new(fine))]).is_empty());
+}
