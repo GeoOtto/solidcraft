@@ -392,3 +392,29 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     pick_operation(&mut w, "d", PickHow::One, &order);
     assert_eq!(picked_operations(&w), ["d"], "a plain click picks one");
 }
+
+#[test]
+fn a_long_setup_line_is_cut_short_before_its_eye() {
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 200.0));
+    let label = "OP10 · G54 · 0 operations · a machine with a very long name indeed";
+    let mut row = None;
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        let mut shown = true;
+        row = Some(tree_row(ui, "s1", label, false, false, 0.0, Some(&mut shown)).rect);
+    });
+    out.textures_delta.clear();
+    let Some(row) = row else { panic!("the row was not drawn") };
+    let texts: Vec<egui::Rect> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text.starts_with("OP10") => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+        .collect();
+    assert!(!texts.is_empty(), "the setup line was painted");
+    for t in texts {
+        assert!(t.right() <= row.right() + 0.5, "the label {t:?} runs under the eye past {row:?}");
+    }
+}
