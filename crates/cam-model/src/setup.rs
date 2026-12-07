@@ -140,6 +140,68 @@ pub enum StockRule {
     },
 }
 
+impl StockRule {
+    /// The stock this rule makes around `bounds` (`[min, max]` of the part bodies in the WCS,
+    /// mm): centred on them in X and Y, its top `top` above theirs, any rounding added evenly on
+    /// the sides and below. A cylinder's radius is half the bounds' XY diagonal plus `side`.
+    /// `inner` is a tube's inner radius (a cylinder without one; a box ignores it), `tenon` a
+    /// dovetail blank's tenon (a box only). Plain maths on values; bad input is refused with
+    /// the reason, never a panic.
+    pub fn stock_around(&self, bounds: ([f64; 3], [f64; 3]), inner: Option<f64>, tenon: Option<crate::Tenon>) -> Result<Stock, String> {
+        let (min, max) = bounds;
+        if min.iter().chain(&max).any(|v| !v.is_finite()) || (0..3).any(|i| min[i] > max[i]) {
+            return Err("the part's bounds are not a box: each min must be finite and at most its max".into());
+        }
+        let (side, top, bottom, round_to) = match *self {
+            StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to } => {
+                (side, top, bottom, round_to)
+            }
+        };
+        if [side, top, bottom].iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err("side, top and bottom must be finite and at least 0".into());
+        }
+        if round_to.is_some_and(|r| !r.is_finite() || r <= 0.0) {
+            return Err("round_to must be a finite number above 0".into());
+        }
+        let (cx, cy) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0);
+        let z_max = max[2] + top;
+        let z_min = z_max - round_up(z_max - (min[2] - bottom), round_to);
+        match self {
+            StockRule::RelativeBox { .. } => {
+                let w = round_up(max[0] - min[0] + 2.0 * side, round_to);
+                let d = round_up(max[1] - min[1] + 2.0 * side, round_to);
+                Ok(Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_min], max: [cx + w / 2.0, cy + d / 2.0, z_max], tenon })
+            }
+            StockRule::RelativeCylinder { .. } => {
+                if tenon.is_some() {
+                    return Err("a tenon is only for a box".into());
+                }
+                let (hx, hy) = ((max[0] - min[0]) / 2.0, (max[1] - min[1]) / 2.0);
+                let reach = (hx * hx + hy * hy).sqrt();
+                let radius = round_up(2.0 * (reach + side), round_to) / 2.0;
+                let center = [cx, cy, 0.0];
+                match inner {
+                    Some(inner_radius) if inner_radius.is_finite() && inner_radius > 0.0 && inner_radius < radius => {
+                        Ok(Stock::Tube { center, outer_radius: radius, inner_radius, z_min, z_max })
+                    }
+                    Some(_) => Err("a tube's inner radius must be above 0 and less than its outer radius".into()),
+                    None if radius > 0.0 => Ok(Stock::Cylinder { center, radius, z_min, z_max }),
+                    None => Err("the part's bounds make a cylinder with no radius".into()),
+                }
+            }
+        }
+    }
+}
+
+/// `size` rounded up to a whole number of `step` (unchanged without one). A size already a whole
+/// number of steps, within a micron, stays as it is.
+fn round_up(size: f64, step: Option<f64>) -> f64 {
+    match step {
+        Some(step) if step > 0.0 => (((size - 1e-3) / step).ceil() * step).max(step),
+        _ => size,
+    }
+}
+
 /// A work offset register. Decided 2026-12-05 (integrator): an enum, not an encoded number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

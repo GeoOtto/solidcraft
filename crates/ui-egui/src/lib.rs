@@ -187,6 +187,7 @@ mod look_at_tests;
 mod manage_dialogs_tests;
 mod manufacture_engrave_view;
 pub mod manufacture_operation_form;
+pub mod manufacture_stock;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
 pub mod manufacture_window;

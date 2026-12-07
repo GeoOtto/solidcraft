@@ -6,7 +6,6 @@
 //! Lengths are typed and shown in the design's unit; feeds in that unit per minute.
 
 use serde_json::{Value, json};
-use solidcraft_engine::doc::expr::Kind;
 
 use crate::SolveApp;
 use crate::length_input;
@@ -30,9 +29,9 @@ pub struct SetupForm {
     pub name: String,
     pub op_number: String,
     pub offset: String,
-    pub side: String,
-    pub top: String,
-    pub bottom: String,
+    pub stock: crate::manufacture_stock::StockFields,
+    /// The setup's stock was sized around the part, so Update Stock can size it again.
+    pub refit: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -73,7 +72,8 @@ pub fn start(app: &mut SolveApp, id: &str) {
     match id {
         "cam.setup.create" => {
             let n = app.session.doc.manufacture.setups.len();
-            let form = new_setup_form(app, n);
+            let p = program(app);
+            let form = new_setup_form(app, &p, n);
             if let Some(w) = &mut app.manufacture {
                 w.form = Some(Form::Setup(form));
             }
@@ -149,29 +149,42 @@ fn operations(program: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     program["setups"].as_array().into_iter().flatten().flat_map(|s| s["operations"].as_array().into_iter().flatten().map(move |o| (s, o)))
 }
 
-fn new_setup_form(app: &SolveApp, n: usize) -> SetupForm {
-    let doc = &app.session.doc;
+/// The design's body names, and the program's setups other than `except` as `(id, name)`, for
+/// the stock pickers.
+fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<String>, Vec<(String, String)>) {
+    let bodies = app.session.world_state().map(|st| st.bodies.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+    let setups = program["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| Some(text(&s["id"])) != except)
+        .map(|s| (text(&s["id"]).to_string(), text(&s["name"]).to_string()))
+        .collect();
+    (bodies, setups)
+}
+
+fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
+    let (bodies, setups) = stock_choices(app, program, None);
     SetupForm {
         editing: None,
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
-        side: length_input::shown(doc, 0.0),
-        top: length_input::shown(doc, 0.0),
-        bottom: length_input::shown(doc, 0.0),
+        stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups),
+        refit: false,
     }
 }
 
-/// Stock growth fields start blank, which keeps the setup's stock as it is.
-fn edit_setup_form(s: &Value) -> SetupForm {
+/// The stock shows as it was made, and is sent only when it is changed.
+fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
+    let (bodies, setups) = stock_choices(app, program, Some(text(&s["id"])));
     SetupForm {
         editing: Some(text(&s["id"]).to_string()),
         name: text(&s["name"]).to_string(),
         op_number: s["op_number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
         offset: offset_text(&s["wcs"]["offset"]),
-        side: String::new(),
-        top: String::new(),
-        bottom: String::new(),
+        stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
+        refit: s["stock_rule"].is_object(),
     }
 }
 
@@ -191,10 +204,8 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     }
     let offset = parse_offset(&f.offset).ok_or_else(|| tr!("ui.cam.bad_offset").to_string())?;
     p.insert("wcs".into(), json!({ "offset": offset }));
-    let growth = [&f.side, &f.top, &f.bottom];
-    if growth.iter().any(|v| !v.trim().is_empty()) {
-        let mm = |v: &String| if v.trim().is_empty() { Ok(0.0) } else { length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string()) };
-        p.insert("stock_around".into(), json!({ "side": mm(&f.side)?, "top": mm(&f.top)?, "bottom": mm(&f.bottom)? }));
+    if let Some((key, stock)) = crate::manufacture_stock::stock_param(doc, &f.stock)? {
+        p.insert(key, stock);
     }
     Ok(Value::Object(p))
 }
@@ -333,7 +344,7 @@ fn program_view(
     };
     ui.horizontal_wrapped(|ui| {
         if ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.create"), "new", true, false).clicked() {
-            w.form = Some(Form::Setup(new_setup_form(app, setups.len())));
+            w.form = Some(Form::Setup(new_setup_form(app, program, setups.len())));
         }
         let can_add = target.is_some() && !tools.is_empty();
         let add = ui_kit::icon_label_button(ui, tr!("cmd.cam.operation.create"), "new", can_add, false);
@@ -359,7 +370,7 @@ fn program_view(
                 if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", true, false).clicked()
                     && let Some(s) = setups.iter().find(|s| s["id"] == id.as_str())
                 {
-                    w.form = Some(Form::Setup(edit_setup_form(s)));
+                    w.form = Some(Form::Setup(edit_setup_form(app, program, s)));
                 }
                 if ui_kit::icon_label_button(ui, tr!("ui.cam.delete"), "delete", true, true).clicked() {
                     *run = Some(("cam.setup.delete", json!({ "setup": id })));
@@ -444,10 +455,14 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
-    ui_kit::text(ui, tr!("ui.cam.stock_note"), ui_kit::Text::Note("cam_stock_note"));
-    ui_kit::expr_row(ui, tr!("ui.cam.stock_side"), &mut f.side);
-    ui_kit::expr_row(ui, tr!("ui.cam.stock_top"), &mut f.top);
-    ui_kit::expr_row(ui, tr!("ui.cam.stock_bottom"), &mut f.bottom);
+    crate::manufacture_stock::show(ui, &mut f.stock);
+    if let Some(id) = &f.editing
+        && f.refit
+        && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "", true, false).clicked()
+    {
+        // Sizes the stock again around the part as it is now.
+        *run = Some(("cam.setup.refit_stock", json!({ "setup": id })));
+    }
     form_buttons(
         ui,
         || {
