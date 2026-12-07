@@ -273,9 +273,10 @@ pub fn generate_with<K: Regions>(
                 None => {
                     findings.push(Finding {
                         at: [0.0, 0.0, passes.bottom],
-                        kind: FindingKind::Note {
-                            text: "Nothing to face: the stock carried from the setup before stands no higher than the face's bottom".into(),
-                        },
+                        kind: FindingKind::note(
+                            "Nothing to face: the stock carried from the setup before stands no higher than the face's bottom",
+                            &[],
+                        ),
                     });
                     Vec::new()
                 }
