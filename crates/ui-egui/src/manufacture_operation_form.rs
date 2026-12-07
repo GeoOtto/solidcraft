@@ -651,11 +651,11 @@ impl OperationForm {
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
             }
-            Strategy::Pocket2d { faces, passes } => {
+            Strategy::Pocket2d { faces, passes, .. } => {
                 self.geometry = faces.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite } => {
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, .. } => {
                 self.geometry = faces.clone();
                 self.read_passes(doc, passes);
                 self.optimal_load = len(*optimal_load);
@@ -706,7 +706,7 @@ impl OperationForm {
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle } => {
+            Strategy::Drill { holes, cycle, .. } => {
                 self.geometry = holes.clone();
                 let (index, peck, dwell, rigid) = match *cycle {
                     DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
@@ -726,7 +726,7 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, .. } => {
                 self.optimal_load = len(*optimal_load);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
@@ -734,7 +734,7 @@ impl OperationForm {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
@@ -1014,13 +1014,14 @@ impl OperationForm {
                     finish_stepover,
                 }
             }
-            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
+            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: false },
             StrategyChoice::Adaptive => Strategy::Adaptive2d {
                 faces: geometry,
                 passes: passes()?,
                 optimal_load: len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?,
                 from_outside: self.from_outside,
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
+                rest: false,
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
             StrategyChoice::Probe => Strategy::Probe(self.probe(doc, geometry)?),
@@ -1029,7 +1030,7 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 // Each level is cleared at `passes.stepover` radial width: the load.
                 let passes = Passes { stepover: optimal_load, ..passes()? };
-                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces }
+                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces, rest: true }
             }
             StrategyChoice::Parallel => {
                 let angle = length_input::eval(doc, &self.parallel_angle, ValueKind::Angle)
@@ -1046,7 +1047,7 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
-                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
+                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction, cusp: None, overlap: None, shallow_angle: None, edge_band: 0.15 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
@@ -1068,7 +1069,7 @@ impl OperationForm {
                     "bore" => DrillCycle::Bore { dwell_s: dwell()? },
                     _ => DrillCycle::Drill { dwell_s: dwell()? },
                 };
-                Strategy::Drill { holes: geometry, cycle }
+                Strategy::Drill { holes: geometry, cycle, tip_through: false, break_through: 0.0 }
             }
         };
         let kind = match (self.orientation, self.work_plane) {

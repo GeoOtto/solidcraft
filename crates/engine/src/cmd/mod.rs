@@ -262,6 +262,7 @@ mod manufacture_materials;
 pub mod manufacture_part_check;
 mod manufacture_stock_check;
 pub(crate) mod manufacture_surface;
+pub mod manufacture_plane;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
 mod material_properties;
@@ -843,6 +844,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture::TYPED_OPERATIONS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
     v.extend(manufacture_materials::COMMANDS.iter());
+    v.extend(manufacture_plane::COMMANDS.iter());
     v.extend(manufacture_toolpath::COMMANDS.iter());
     v.extend(delete::COMMANDS.iter());
     v.extend(edit::COMMANDS.iter());

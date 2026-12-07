@@ -88,7 +88,6 @@ solidcraft-cam-sheet = { workspace = true }
 solidcraft-cam-toolpath = { workspace = true }
 solidcraft-cam-surface = { workspace = true }
 solidcraft-cam-engrave = { workspace = true }
-solidcraft-cam-kinematics = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-cam-fixture = { workspace = true }
 # the shop's materials file the setup form's Material row lists (cam.materials)
