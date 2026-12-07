@@ -278,6 +278,11 @@ pub struct SheetOperation {
     /// Each place the toolpath could not hold a limit or left uncut, in the strategy's order.
     #[serde(default)]
     pub findings: Vec<SheetFinding>,
+    /// A 2D contour's holding tabs in plain shop words, in the sheet's display units, ready to
+    /// print (Vera, #213: the operator must know the part stays held): `4 tabs on each loop,
+    /// 0.2500" wide, 0.0400" tall, ramped over at 45°`. Left out with no tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<String>,
 }
 
 /// One problem spot a strategy reported about its toolpath, for the person at the machine.
@@ -417,6 +422,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             generated: path.is_some(),
             finding_count: path.map_or(0, |t| u32::try_from(t.findings.len()).unwrap_or(u32::MAX)),
             findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.display_units)).collect()).unwrap_or_default(),
+            tabs: tabs_words(op, input.display_units),
         });
     }
     let rapid_time = total.rapid_time(rapid);
@@ -759,6 +765,24 @@ fn orientation_words(op: &Operation) -> &'static str {
         OperationKind::Positional { .. } => "3+2",
         OperationKind::MultiAxis(_) => "simultaneous",
     }
+}
+
+/// A contour's tabs in shop words, `None` without tabs.
+fn tabs_words(op: &Operation, units: DisplayUnits) -> Option<String> {
+    use solidcraft_cam_model::TabPlacement;
+    let (OperationKind::ThreeAxis(Strategy::Contour2d { tabs: Some(t), .. })
+    | OperationKind::Positional { strategy: Strategy::Contour2d { tabs: Some(t), .. }, .. }) = &op.kind
+    else {
+        return None;
+    };
+    let where_ = match &t.placement {
+        TabPlacement::Even { count: 1 } => "1 tab on each loop".to_string(),
+        TabPlacement::Even { count } => format!("{count} tabs on each loop"),
+        TabPlacement::At { points } if points.len() == 1 => "1 tab at a picked spot".to_string(),
+        TabPlacement::At { points } => format!("{} tabs at picked spots", points.len()),
+    };
+    let over = if t.ramp { "ramped over at 45°" } else { "square (straight up and down)" };
+    Some(format!("{where_}, {} wide, {} tall, {over}", length(t.width, units, true), length(t.height, units, true)))
 }
 
 fn strategy_words(op: &Operation) -> String {

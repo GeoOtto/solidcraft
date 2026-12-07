@@ -461,6 +461,49 @@ fn a_setup_sheet_from_a_document() {
 }
 
 #[test]
+fn a_contours_tabs_are_named_on_the_sheet_in_its_units() {
+    use solidcraft_cam_model::{TabPlacement, Tabs};
+    let (mut setups, tools, paths, _) = sample();
+    let tabs = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.016, ramp: true };
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { tabs: t, .. }) = &mut setups[0].operations[2].kind {
+        *t = Some(tabs.clone());
+    }
+    let job = JobContext::default();
+    let sheet = |setups: &[Setup], units| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: units,
+            job: &job,
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let inch = sheet(&setups, DisplayUnits::Inches);
+    let ops = &inch.setups[0].operations;
+    assert_eq!(ops[2].tabs.as_deref(), Some("4 tabs on each loop, 0.2500\" wide, 0.0400\" tall, ramped over at 45°"));
+    assert_eq!(ops[1].tabs, None, "a pocket has no tabs");
+    let text = to_json(&inch).unwrap_or_default();
+    assert_eq!(text.matches("\"tabs\"").count(), 1, "left out where there are none");
+    assert_eq!(from_json(&text), Ok(inch.clone()));
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { tabs: t, .. }) = &mut setups[0].operations[2].kind {
+        *t = Some(Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0], [3.0, 4.0, 0.0]] }, ramp: false, ..tabs });
+    }
+    let mm = sheet(&setups, DisplayUnits::Millimetres);
+    assert_eq!(
+        mm.setups[0].operations[2].tabs.as_deref(),
+        Some("2 tabs at picked spots, 6.350 mm wide, 1.016 mm tall, square (straight up and down)")
+    );
+}
+
+#[test]
 fn an_engraving_is_named_on_the_sheet() {
     let (mut setups, tools, paths, _) = sample();
     setups[0].operations.push(op(
