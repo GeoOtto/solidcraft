@@ -142,6 +142,14 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
         tr!("ui.cam.finding.edit_left_uncut", length = "12.50").to_string()
     );
+    assert_eq!(
+        finding_text(&FindingKind::FixtureBlocked { fixture: "vise".into(), length: 12.5 }),
+        tr!("ui.cam.finding.fixture_blocked", fixture = "vise", length = "12.50").to_string()
+    );
+    assert_eq!(
+        finding_text(&FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() }),
+        tr!("ui.cam.finding.fixture_unchecked", fixture = "clamp", reason = "its model is missing").to_string()
+    );
 }
 
 #[test]

@@ -46,6 +46,7 @@ solidcraft-cam-part = { path = "crates/cam-part" }
 solidcraft-cam-sim = { path = "crates/cam-sim" }
 solidcraft-cam-surface = { path = "crates/cam-surface" }
 solidcraft-cam-calc = { path = "crates/cam-calc" }
+solidcraft-cam-par = { path = "crates/cam-par" }
 solidcraft-cam-smooth = { path = "crates/cam-smooth" }
 solidcraft-cam-kinematics = { path = "crates/cam-kinematics" }
 solidcraft-cam-multiaxis = { path = "crates/cam-multiaxis" }

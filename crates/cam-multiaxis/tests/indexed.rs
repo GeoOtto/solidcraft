@@ -42,6 +42,8 @@ fn face() -> Strategy {
             ramp_angle: None,
             lead_radius: 0.0,
             helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
         },
     }
 }
@@ -61,6 +63,7 @@ fn op(b: f64, c: Vec<f64>, plane_x: [f64; 3]) -> Operation {
         kind: OperationKind::RotaryIndexed { b, c_positions: c, plane_x, strategy: face() },
         suppressed: false,
         edits: vec![],
+        feeds_source: Default::default(),
     }
 }
 

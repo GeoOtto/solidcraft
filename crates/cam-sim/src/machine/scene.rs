@@ -475,6 +475,7 @@ mod tests {
             pivot_measured: true,
             post_defaults: solidcraft_cam_model::PostOptions::default(),
             proshop_resources: Vec::new(),
+            tool_library: None,
         }
     }
 
