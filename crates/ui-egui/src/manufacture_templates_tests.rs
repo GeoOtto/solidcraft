@@ -51,8 +51,11 @@ fn from_template_opens_the_setup_form_filled_in() {
     assert_eq!(f.template.list.iter().map(|(id, _, _)| id.as_str()).collect::<Vec<_>>(), ["umc-500-a", "vf-2ss-b"]);
     assert_eq!(f.template.pick, 1, "the first template is picked");
     assert_eq!(f.offset, "G55");
-    // Neither the program nor the shop has a "umc-500": said, and the form keeps its machine.
+    // Neither the program nor the shop has a "umc-500": said, and the form still asks for a machine.
     assert!(f.template.notes.iter().any(|n| n.contains("umc-500")), "{:?}", f.template.notes);
+    assert_eq!(f.machine, None);
+    assert!(setup_params(&h.app.session.doc, &f).is_err(), "no machine guessed");
+    let f = crate::manufacture_window::SetupForm { machine: Some("haas-umc-750".into()), ..f };
     let p = setup_params(&h.app.session.doc, &f).unwrap();
     assert_eq!(p["stock_around"]["side"], 5.0, "{p}");
     assert_eq!(p["wcs"]["z_axis"], json!([0.0, -1.0, 0.0]), "{p}");

@@ -25,6 +25,14 @@ fn machine_ids(s: &Session) -> Vec<String> {
 #[test]
 fn the_shop_list_has_every_machine_once_and_the_program_first() {
     let shop = shop_machines();
+    // The UMC-750 first, the verticals (VF-2SS first) after the UMCs, the Mazak last.
+    assert_eq!(shop[0].id, solidcraft_cam_kinematics::umc_750().id);
+    assert_eq!(shop[2].id, solidcraft_cam_kinematics::haas_verticals()[0].id);
+    assert_eq!(shop.last().map(|m| m.id.clone()), Some(solidcraft_cam_kinematics::mazak_vc_ez_16x().id));
+    let mut ids: Vec<&str> = shop.iter().map(|m| m.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), shop.len(), "no machine listed twice");
     assert!(!shop.is_empty());
     let mut ids: Vec<&str> = shop.iter().map(|m| m.id.as_str()).collect();
     ids.dedup();
@@ -43,22 +51,26 @@ fn the_shop_list_has_every_machine_once_and_the_program_first() {
 }
 
 #[test]
-fn a_new_program_gets_the_shops_first_machine_and_later_setups_the_last_ones() {
+fn a_new_program_gets_no_machine_by_itself_and_later_setups_the_last_ones() {
     let shop = shop_machines();
     let mut s = with_part();
+    // Never a silent default: with none in the program, a setup named no machine has none.
     run(&mut s, "cam.setup.create", json!({}));
-    assert_eq!(s.doc.manufacture.setups[0].machine.as_deref(), Some(shop[0].id.as_str()));
+    assert_eq!(s.doc.manufacture.setups[0].machine, None);
+    assert!(s.doc.manufacture.machines.is_empty());
+    run(&mut s, "cam.setup.create", json!({"machine": shop[0].id}));
+    assert_eq!(s.doc.manufacture.setups[1].machine.as_deref(), Some(shop[0].id.as_str()));
     assert_eq!(machine_ids(&s), vec![shop[0].id.clone()]);
     // Another machine named: copied in once.
     run(&mut s, "cam.setup.create", json!({"machine": shop[1].id}));
     run(&mut s, "cam.setup.create", json!({}));
-    assert_eq!(s.doc.manufacture.setups[2].machine.as_deref(), Some(shop[1].id.as_str()));
+    assert_eq!(s.doc.manufacture.setups[3].machine.as_deref(), Some(shop[1].id.as_str()));
     assert_eq!(machine_ids(&s), vec![shop[0].id.clone(), shop[1].id.clone()]);
     // "" makes a setup with no machine; the next plain one still takes the last machine used.
     run(&mut s, "cam.setup.create", json!({"machine": ""}));
-    assert_eq!(s.doc.manufacture.setups[3].machine, None);
+    assert_eq!(s.doc.manufacture.setups[4].machine, None);
     run(&mut s, "cam.setup.create", json!({}));
-    assert_eq!(s.doc.manufacture.setups[4].machine.as_deref(), Some(shop[1].id.as_str()));
+    assert_eq!(s.doc.manufacture.setups[5].machine.as_deref(), Some(shop[1].id.as_str()));
     // Moving a setup to a shop machine adds it too.
     let id = s.doc.manufacture.setups[0].id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "machine": shop[2].id}));

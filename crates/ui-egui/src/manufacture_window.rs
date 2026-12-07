@@ -234,8 +234,9 @@ fn machine_name(program: &Value, id: &Value) -> Option<String> {
     Some(named.unwrap_or(id).to_string())
 }
 
-/// The Machine row's choices, read once; a new setup with no machine yet gets the first (the
-/// program's first machine, else the shop's), the one the engine would give it.
+/// The Machine row's choices, read once. A new setup with no machine yet starts on the one the
+/// engine would give it: the last setup's, else the program's first. A program with no machine
+/// leaves it unset, and Save asks for a pick (never a silent default: the integrator, 2026-12-06).
 fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
     if !f.machines.is_empty() {
         return;
@@ -251,31 +252,43 @@ fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
             })
             .collect();
     }
-    if f.machine.is_none() {
-        f.machine = f.machines.first().map(|(id, _)| id.clone());
+    if f.machine.is_none() && f.editing.is_none() {
+        let m = &app.session.doc.manufacture;
+        f.machine = m.setups.iter().rev().find_map(|x| x.machine.clone()).or_else(|| m.machines.first().map(|x| x.id.clone()));
     }
 }
 
 /// The Machine row: the program's machines, then the shop's (picking one of those adds it to the
-/// program on Save), then No machine. A new setup shows the machine it will get.
+/// program on Save), then No machine. A new setup shows the machine it will get, or "Pick a
+/// machine" when there is none to start from.
 fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
     if f.machines.is_empty() {
         return;
     }
-    let mut names: Vec<String> = f.machines.iter().map(|(_, name)| name.clone()).collect();
     // A machine the list lacks (a file from elsewhere) still shows.
     let current = f.machine.clone().unwrap_or_default();
     if !current.is_empty() && !f.machines.iter().any(|(id, _)| *id == current) {
         f.machines.push((current.clone(), current.clone()));
-        names.push(current.clone());
     }
+    let asking = f.machine.is_none();
+    let mut names: Vec<String> = Vec::new();
+    if asking {
+        names.push(tr!("ui.cam.machine_pick").to_string());
+    }
+    names.extend(f.machines.iter().map(|(_, name)| name.clone()));
     names.push(tr!("ui.cam.machine_none").to_string());
-    let mut pick = f.machines.iter().position(|(id, _)| *id == current).unwrap_or(f.machines.len());
+    let skip = usize::from(asking);
+    let mut pick = if asking { 0 } else { skip + f.machines.iter().position(|(id, _)| *id == current).unwrap_or(f.machines.len()) };
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.machine_tip"), |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.machine"), "cam_setup_machine", &mut pick, &names);
     });
-    f.machine = Some(f.machines.get(pick).map(|(id, _)| id.clone()).unwrap_or_default());
+    if asking {
+        ui_kit::text(ui, tr!("ui.cam.machine_pick_note"), ui_kit::Text::Note("cam_machine_pick_note"));
+    }
+    if !(asking && pick == 0) {
+        f.machine = Some(f.machines.get(pick.saturating_sub(skip)).map(|(id, _)| id.clone()).unwrap_or_default());
+    }
 }
 
 fn operation_line(program: &Value, op: &Value) -> String {
@@ -366,9 +379,13 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if !f.name.trim().is_empty() {
         p.insert("name".into(), json!(f.name.trim()));
     }
-    // "" is no machine; left out, a new setup gets the default one.
-    if let Some(m) = &f.machine {
-        p.insert("machine".into(), json!(m));
+    // "" is no machine. A new setup whose Machine row still asks is refused: no silent default.
+    match &f.machine {
+        Some(m) => {
+            p.insert("machine".into(), json!(m));
+        }
+        None if f.editing.is_none() && !f.machines.is_empty() => return Err(tr!("ui.cam.machine_pick_first").to_string()),
+        None => {}
     }
     if !f.op_number.trim().is_empty() || f.editing.is_some() {
         let op: u32 =

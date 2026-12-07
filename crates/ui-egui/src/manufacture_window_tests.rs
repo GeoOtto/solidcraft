@@ -53,14 +53,23 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.frames(2);
     let w = h.app.manufacture.as_ref().expect("New Setup opens the window");
     let Some(Form::Setup(f)) = w.form.clone() else { panic!("on a new setup's form") };
-    // A new program's first setup shows the machine it runs on: the shop's first, then the rest.
-    assert_eq!(f.machine.as_deref(), Some("haas-umc-750"));
+    // A new program's first setup asks for a machine (no silent default); the shop's are listed,
+    // the UMC-750 first.
+    assert_eq!(f.machine, None);
     assert!(f.machines.len() >= 2 && f.machines[0].1 == "Haas UMC-750", "{:?}", f.machines);
+    assert!(setup_params(&h.app.session.doc, &f).is_err(), "Save refuses until a machine is picked");
+    let f = SetupForm { machine: Some("haas-umc-750".into()), ..f };
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
     assert_eq!(h.app.session.doc.manufacture.setups[0].machine.as_deref(), Some("haas-umc-750"));
+    // The next new setup starts on that machine.
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(next)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a second setup form") };
+    assert_eq!(next.machine.as_deref(), Some("haas-umc-750"));
+    h.app.manufacture.as_mut().unwrap().form = None;
     // Its tree row names the machine.
     let prog = program(&mut h.app);
     assert!(setup_line(&prog, &prog["setups"][0]).ends_with(" · Haas UMC-750"), "{}", setup_line(&prog, &prog["setups"][0]));

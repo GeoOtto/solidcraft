@@ -1,6 +1,5 @@
 //! The shop's machines (`cam.machines.shop`, `cam.machine.add`): the machines SolidCraft knows for
-//! the shop (from the kinematics crate's definitions), and copying one into a program, so a new
-//! program is never without a machine. A new setup with no machine named runs on the last setup's
+//! the shop (from the kinematics crate's definitions), and copying one into a is never without a machine. A new setup with no machine named runs on the last setup's
 //! machine, else the program's first, else the shop's first, which is then added to the program.
 
 use serde_json::{Value, json};
@@ -23,7 +22,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("→ machines: [{id, name, in_program}] (the program's first, then the shop's not in it; a new setup with none named gets the first)"),
+        .params("→ machines: [{id, name, in_program}] (the program's first, then the shop's not in it)"),
     CommandSpec::new("cam.machine.add", "Add Machine", crate::checked!("cam.machine.add", add))
         .icon("import")
         .contract(&ADD)
@@ -31,10 +30,13 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("machine: a shop machine's id → machine, added (false when the program had it)"),
 ];
 
-/// The shop's machines, first the one a new program starts on. The Haas UMC-750 first: most of the
-/// shop's work is 5-axis (George, 2026-12-05).
+/// The shop's machines in list order: the Haas UMC-750 first (most of the shop's work is 5-axis,
+/// George 2026-12-05), the UMC-500, the Haas verticals (VF-2SS first), then the Mazak.
 pub fn shop_machines() -> Vec<Machine> {
-    vec![solidcraft_cam_kinematics::umc_750(), solidcraft_cam_kinematics::umc_500(), solidcraft_cam_kinematics::mazak_vc_ez_16x()]
+    let mut machines = vec![solidcraft_cam_kinematics::umc_750(), solidcraft_cam_kinematics::umc_500()];
+    machines.extend(solidcraft_cam_kinematics::haas_verticals());
+    machines.push(solidcraft_cam_kinematics::mazak_vc_ez_16x());
+    machines
 }
 
 /// Whether `id` names a machine of the program or of the shop.
@@ -58,16 +60,11 @@ pub(super) fn ensure(cmd: &str, s: &mut Session, id: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// The machine a new setup runs on when none is named: the last setup's, else the program's first,
-/// else the shop's first.
+/// The machine a new setup runs on when none is named: the last setup's, else the program's first;
+/// `None` when the program has no machine (never the shop's first: the person picks).
 pub(super) fn default_for_new_setup(s: &Session) -> Option<String> {
     let m = &s.doc.manufacture;
-    m.setups
-        .iter()
-        .rev()
-        .find_map(|x| x.machine.clone())
-        .or_else(|| m.machines.first().map(|x| x.id.clone()))
-        .or_else(|| shop_machines().first().map(|x| x.id.clone()))
+    m.setups.iter().rev().find_map(|x| x.machine.clone()).or_else(|| m.machines.first().map(|x| x.id.clone()))
 }
 
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
