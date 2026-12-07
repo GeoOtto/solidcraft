@@ -191,7 +191,7 @@ pub(crate) fn item_lines_with_units(app: &SolveApp, it: &Value, dual: bool) -> V
     }
     let round = it.get("diameter").is_some();
     match it["type"].as_str() {
-        Some("edge" | "sketch_curve") if !round => lines.push(format!("{}  {}", tr!("Length"), mm(&it["length_mm"]))),
+        Some("edge" | "sketch_curve" | "toolpath_move") if !round => lines.push(format!("{}  {}", tr!("Length"), mm(&it["length_mm"]))),
         Some("face" | "profile") => {
             lines.push(format!("{}  {}", tr_by_id("Area"), crate::prefs::show_measure(app, it["area_mm2"].as_f64().unwrap_or(0.0), 2, dual)));
             for (id, key) in [
@@ -204,7 +204,7 @@ pub(crate) fn item_lines_with_units(app: &SolveApp, it: &Value, dual: bool) -> V
                 }
             }
         }
-        Some("vertex" | "sketch_point" | "point") => {
+        Some("vertex" | "sketch_point" | "point" | "toolpath_point") => {
             let p = &it["position"];
             lines.push(format!("{}  {}, {}, {}", tr!("measure.at"), mm(&p[0]), mm(&p[1]), mm(&p[2])));
         }

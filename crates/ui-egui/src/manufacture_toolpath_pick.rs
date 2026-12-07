@@ -111,6 +111,64 @@ pub(crate) fn hit(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) -> Option<(
     best.map(|(_, op, m, at)| (op, m, at))
 }
 
+/// What a click at `p` picks for measuring (the Measure tool open): the end of a drawn move
+/// within [`PICK_RADIUS`] of it, else the drawn move under the pointer, as a selection the
+/// Measure tool takes. The geometry is the drawn toolpath's, in design coordinates.
+pub(crate) fn measure_pick(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) -> Option<solidcraft_engine::Sel> {
+    use solidcraft_engine::Sel;
+    // A move's end near the pointer wins over the line through it: the nearest one.
+    let mut end: Option<(f32, Sel)> = None;
+    for tp in toolpaths {
+        for path in tp.paths.iter() {
+            let n = path.points.len().min(path.moves.len());
+            for i in 1..n {
+                let last_of_move = i + 1 == n || path.moves[i + 1] != path.moves[i];
+                let Some(at) = proj.to_screen(path.points[i]).filter(|_| last_of_move) else { continue };
+                let d = (at - p).length();
+                if d <= PICK_RADIUS && end.as_ref().is_none_or(|x| d < x.0) {
+                    end = Some((d, Sel::ToolpathPoint { operation: tp.operation.clone(), index: path.moves[i], point: path.points[i] }));
+                }
+            }
+        }
+    }
+    if let Some((_, sel)) = end {
+        return Some(sel);
+    }
+    let (operation, index, _) = hit(toolpaths, proj, p)?;
+    let points = toolpaths.iter().filter(|t| t.operation == operation).flat_map(|t| t.paths.iter()).find_map(|path| move_points(path, index))?;
+    Some(Sel::ToolpathMove { operation, index, points })
+}
+
+/// The drawn points of move `index` in `path`, from where it starts: none when the path doesn't
+/// draw it.
+fn move_points(path: &solidcraft_engine::cmd::manufacture_toolpath::DisplayPath, index: usize) -> Option<Vec<Vec3>> {
+    let n = path.points.len().min(path.moves.len());
+    let first = (0..n).find(|&i| path.moves[i] == index)?;
+    let last = (first..n).take_while(|&i| path.moves[i] == index).last()?;
+    // A point carries the move drawing the piece that ends there, so the move starts at the point
+    // before its first (the path's first point starts the first piece itself).
+    Some(path.points[first.saturating_sub(1)..=last].to_vec())
+}
+
+/// How a toolpath point or move reads in the Measure tool's list: the operation's name and the
+/// move's number.
+pub(crate) fn item_label(s: &solidcraft_engine::Session, sel: &solidcraft_engine::Sel) -> String {
+    use solidcraft_engine::Sel;
+    let name = |id: &str| {
+        let m = &s.doc.manufacture;
+        m.find_operation(id).and_then(|(si, oi)| m.setups.get(si)?.operations.get(oi)).map_or_else(|| id.to_string(), |o| o.name.clone())
+    };
+    match sel {
+        Sel::ToolpathPoint { operation, index, .. } => {
+            tr!("ui.cam.pick.measure_point", operation = &name(operation), number = &(index + 1).to_string()).to_string()
+        }
+        Sel::ToolpathMove { operation, index, .. } => {
+            tr!("ui.cam.pick.measure_move", operation = &name(operation), number = &(index + 1).to_string()).to_string()
+        }
+        _ => String::new(),
+    }
+}
+
 /// Distance from `p` to the segment `a`-`b` on screen, and where along it (0 at `a`, 1 at `b`).
 fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
     let ab = b - a;
@@ -140,6 +198,19 @@ pub(crate) fn picked_moves(info: &Value, index: usize, double: bool) -> (Range<u
 pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egui::Response) -> egui::Response {
     let primary = resp.clicked_by(egui::PointerButton::Primary);
     let secondary = resp.clicked_by(egui::PointerButton::Secondary);
+    // With the Measure tool open, a click on a toolpath picks its point or move to measure.
+    if primary
+        && app.tool.is_none()
+        && app.dialog.as_ref().is_some_and(|d| matches!(d.kind, crate::dialogs::Kind::Measure { .. }))
+        && crate::manufacture_toolpath_view::shown(&resp.ctx)
+        && let Some(sel) = measure_pick(&shown_toolpaths(&app.session), proj, p)
+    {
+        if let Some(d) = app.dialog.as_mut() {
+            d.pick(&app.session, sel);
+        }
+        resp.flags.remove(egui::response::Flags::CLICKED);
+        return resp;
+    }
     if !(primary || secondary) || app.tool.is_some() || app.dialog.is_some() || !crate::manufacture_toolpath_view::shown(&resp.ctx) {
         return resp;
     }

@@ -121,3 +121,31 @@ fn the_picked_passes_are_the_passes_edits_name() {
         assert!(near(&p["end"], moves[r.end - 1].to), "{p} vs {:?}", moves[r.end - 1]);
     }
 }
+
+#[test]
+fn a_toolpath_point_or_move_measures_against_the_part() {
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "Block"}));
+    let top = json!({"type": "face", "body": "Block", "point": [20, 15, 10]});
+    let measure = |s: &mut crate::Session, items: serde_json::Value| run(s, "inspect.measure", json!({ "items": items }));
+    let distance = |r: &serde_json::Value| r["distance_mm"].as_f64().unwrap_or_else(|| panic!("{r}"));
+    // A move's end 2 over the top face.
+    let point = json!({"type": "toolpath_point", "operation": "op1", "index": 4, "point": [5, 5, 12]});
+    let r = measure(&mut s, json!([point.clone(), top.clone()]));
+    assert!((distance(&r) - 2.0).abs() < 1e-6, "{r}");
+    assert_eq!(r["items"][0]["type"], "toolpath_point");
+    assert_eq!(r["items"][0]["move"], 4);
+    // A straight move sloping from 13 down to 11 over x -10..50: nearest the face's edge at
+    // x = 40, z = 10, square to the move: (3 - 50 / 30) / sqrt(1 + 1 / 900), exactly.
+    let slope = json!({"type": "toolpath_move", "operation": "op1", "index": 5, "points": [[-10, 15, 13], [50, 15, 11]]});
+    let r = measure(&mut s, json!([slope.clone(), top]));
+    assert!((distance(&r) - (3.0 - 50.0 / 30.0) / (1.0f64 + 1.0 / 900.0).sqrt()).abs() < 1e-6, "{r}");
+    assert!((r["items"][0]["length_mm"].as_f64().unwrap() - (60.0f64 * 60.0 + 4.0).sqrt()).abs() < 1e-9, "{r}");
+    // Toolpath to toolpath: a move's end and the move.
+    let r = measure(&mut s, json!([point, slope]));
+    assert!(distance(&r) > 0.0, "{r}");
+    // An arc drawn as points: its length along them.
+    let arc = json!({"type": "toolpath_move", "operation": "op1", "index": 6, "points": [[0, 0, 20], [3, 4, 20], [3, 9, 20]]});
+    let r = measure(&mut s, json!([arc]));
+    assert!((r["items"][0]["length_mm"].as_f64().unwrap() - 10.0).abs() < 1e-9, "{r}");
+}

@@ -7532,6 +7532,8 @@ pub(crate) fn sel_hit(app: &SolveApp, sel: &Sel) -> Option<Hit> {
             let cloud_name = app.session.doc.point_clouds.iter().find(|c| c.id == *cloud).map(|c| c.name.clone()).unwrap_or_default();
             Hit::PointCloudPoint { cloud: *cloud, cloud_name, index: *index, point: *point }
         }
+        // A toolpath is drawn and picked by the toolpath view, not as a model hit.
+        Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } => return None,
         Sel::SketchCurve { id, sketch } => curve((*sketch).or(active)?, id)?,
         Sel::ExternalSketchCurve { sketch, id } => curve(*sketch, id)?,
         Sel::ExternalSketchPoint { sketch, id } => Hit::SketchPoint { sketch: *sketch, id: id.clone(), at: point(*sketch, id)? },
@@ -8355,6 +8357,18 @@ fn hash_sel(sel: &Sel, h: &mut impl Hasher) {
             cloud.hash(h);
             index.hash(h);
             hash_vec3(*point, h);
+        }
+        Sel::ToolpathPoint { operation, index, point } => {
+            19u8.hash(h);
+            operation.hash(h);
+            index.hash(h);
+            hash_vec3(*point, h);
+        }
+        Sel::ToolpathMove { operation, index, points } => {
+            20u8.hash(h);
+            operation.hash(h);
+            index.hash(h);
+            points.iter().for_each(|p| hash_vec3(*p, h));
         }
     }
 }

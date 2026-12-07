@@ -391,6 +391,32 @@ fn describe(s: &Session, st: &solidcraft_doc::ModelState, sel: &Sel) -> Option<I
             slot: None,
             exact: Some(Exact::Point(*point)),
         }),
+        // A toolpath's point and move are measured as drawn: a point exactly, a straight move as
+        // its segment (exact against faces), an arc along its drawn points.
+        Sel::ToolpathPoint { operation, index, point } => Some(Item {
+            geo: Geo::Points(vec![*point]),
+            dir: None,
+            json: json!({"type": "toolpath_point", "operation": operation, "move": index, "position": point}),
+            shape: Shape::Point(*point),
+            slot: None,
+            exact: Some(Exact::Point(*point)),
+        }),
+        Sel::ToolpathMove { operation, index, points } => {
+            let json = json!({"type": "toolpath_move", "operation": operation, "move": index, "length_mm": polyline_len(points)});
+            match points.as_slice() {
+                [] => None,
+                [p] => Some(Item { geo: Geo::Points(vec![*p]), dir: None, json, shape: Shape::Point(*p), slot: None, exact: Some(Exact::Point(*p)) }),
+                [a, b] => Some(Item {
+                    geo: Geo::Points(densify(&[*a, *b])),
+                    dir: (*b - *a).normalized(),
+                    json,
+                    shape: Shape::Line { a: *a, b: *b },
+                    slot: None,
+                    exact: Some(Exact::Segment { start: *a, end: *b }),
+                }),
+                pts => Some(Item { geo: Geo::Points(densify(pts)), dir: None, json, shape: Shape::Other, slot: None, exact: None }),
+            }
+        }
         Sel::Edge { body, index, point } => {
             let b = st.body(body)?;
             let m = b.mesh();

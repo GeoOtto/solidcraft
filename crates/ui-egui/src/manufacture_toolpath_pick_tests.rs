@@ -118,3 +118,36 @@ fn a_link_picks_only_itself() {
     let info = json!({"moves": 12, "pass": 1, "pass_moves": [5, 9]});
     assert_eq!(picked_moves(&info, 6, false), (5..9, Some(1)));
 }
+
+#[test]
+fn with_measure_open_a_toolpath_gives_its_move_or_the_end_of_one_to_measure() {
+    use solidcraft_engine::Sel;
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    let proj = proj();
+    let (p, index) = on_a_cut(&h, &proj);
+    let tps = shown_toolpaths(&h.app.session);
+    // Mid-way along a cut: that move, from its start to its end as drawn.
+    let Some(Sel::ToolpathMove { operation, index: m, points }) = measure_pick(&tps, &proj, p) else { panic!("a move") };
+    assert_eq!((operation.as_str(), m), (op.as_str(), index));
+    let path = tps[0].paths.iter().find(|q| q.moves.contains(&index)).expect("drawn");
+    let last = path.moves.iter().rposition(|&x| x == index).expect("its points");
+    assert!(points.len() >= 2);
+    assert_eq!(points.last(), Some(&path.points[last]));
+    // On the move's end: that point.
+    let end = proj.to_screen(path.points[last]).expect("on screen");
+    let Some(Sel::ToolpathPoint { index: e, point, .. }) = measure_pick(&tps, &proj, end) else { panic!("a point") };
+    assert_eq!(point, path.points[last]);
+    assert_eq!(path.points[last], path.points[path.moves.iter().rposition(|&x| x == e).expect("its end")]);
+    // The Measure tool takes it, and lists it by the operation's name and the move's number.
+    h.app.dialog = crate::dialogs::Dialog::for_command(&h.app, "inspect.measure");
+    let sel = Sel::ToolpathPoint { operation: op.clone(), index: e, point };
+    let d = h.app.dialog.as_mut().expect("Measure open");
+    d.pick(&h.app.session, sel.clone());
+    assert_eq!(d.inputs[0].items, vec![sel.clone()]);
+    let label = item_label(&h.app.session, &sel);
+    let m = &h.app.session.doc.manufacture;
+    let (si, oi) = m.find_operation(&op).expect("the operation");
+    let name = m.setups[si].operations[oi].name.clone();
+    assert_eq!(label, tr!("ui.cam.pick.measure_point", operation = &name, number = &(e + 1).to_string()).to_string());
+}
