@@ -222,6 +222,8 @@ pub fn generate_with<K: Regions>(
         strategy,
         Strategy::Face { .. }
             | Strategy::Contour2d { .. }
+            | Strategy::Slot { .. }
+            | Strategy::Chamfer2d { .. }
             | Strategy::Pocket2d { .. }
             | Strategy::Adaptive2d { .. }
             | Strategy::Drill { .. }
@@ -322,16 +324,40 @@ pub fn generate_with<K: Regions>(
                 None => drill(&geometry.holes, clearance)?,
             }
         }
-        Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
+        Strategy::Slot { passes, .. } => match fixtures {
+            Some(fx) => {
+                let keep = fixtures::KeepOut::new(fx, tool, passes);
+                let (moves, found) = slot::slot_around(kernel, &geometry.paths, &fixtures::KeepOut::lift(fx, passes), &keep, &feeds, stop)?;
+                findings = found;
+                moves
+            }
+            None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
+        },
         Strategy::Chamfer2d { width, tip_offset, .. } => {
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
-            let heights = chamfer::ChamferHeights {
+            let mut heights = chamfer::ChamferHeights {
                 top: geometry.top.unwrap_or(stock_top),
                 retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
                 clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
             };
-            let (moves, found) =
-                chamfer::chamfer_with_openings(kernel, &geometry.regions, &geometry.openings, tool, *width, *tip_offset, heights, &feeds, stop)?;
+            // Among fixtures: the heights raised over them, each loop cut where it would enter one.
+            let keep = fixtures.map(|fx| {
+                heights.retract = fixtures::KeepOut::clearance_over(fx, heights.retract);
+                heights.clearance = heights.clearance.max(heights.retract);
+                fixtures::KeepOut::for_holes(fx, tool, heights.retract)
+            });
+            let (moves, found) = chamfer::chamfer_around(
+                kernel,
+                &geometry.regions,
+                &geometry.openings,
+                tool,
+                *width,
+                *tip_offset,
+                heights,
+                keep.as_ref(),
+                &feeds,
+                stop,
+            )?;
             findings = found;
             moves
         }

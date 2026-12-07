@@ -2560,15 +2560,75 @@ fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
 
 #[test]
 fn a_strategy_that_does_not_keep_out_yet_names_every_fixture_as_unchecked() {
-    let geo = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 20.0), b: v(40.0, 20.0) }]], ..Default::default() };
+    // Every 2.5D strategy built here keeps out now; the words a later one would carry.
     let fx = Boxes(vec![("vise", [-20.0, -10.0, -50.0], [80.0, -2.0, -3.0])], vec![]);
-    let s = Strategy::Slot { edges: vec![], passes: passes(0.0, -5.0, 5.0, 1.0) };
-    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let found = solidcraft_cam_toolpath::fixtures::not_checked_by(&fx, "bore", [0.0; 3]);
     assert!(
-        tp.findings
-            .iter()
-            .any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "vise" && reason.contains("slot")))
+        found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "vise" && reason.contains("bore")))
     );
+}
+
+#[test]
+fn a_slot_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
+    // A slot along y = 20 from x 0 to 100; a clamp (x 45..55, y 25..40, top -3) keeps the tool
+    // centre 6.05 off it (radius, clearance, section tolerance): the path is inside that from
+    // x = 45 - sqrt(6.05^2 - 5^2) to 55 + the same, so 10 + 2 x 3.406 is left out.
+    let geo = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 20.0), b: v(100.0, 20.0) }]], ..Default::default() };
+    let clamp = ("clamp", [45.0, 25.0, -50.0], [55.0, 40.0, -3.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let mut p = passes(0.0, -5.0, 2.5, 1.0);
+    p.ramp_angle = Some(5f64.to_radians());
+    let s = Strategy::Slot { edges: vec![], passes: p };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -2.0).collect();
+    assert!(!cuts.is_empty());
+    for m in &cuts {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01, "a cut at {:?}", m.to);
+    }
+    // Both sides are cut to full depth.
+    assert!(tp.moves.iter().any(|m| m.to[2] <= -5.0 + 1e-9 && m.to[0] < 40.0));
+    assert!(tp.moves.iter().any(|m| m.to[2] <= -5.0 + 1e-9 && m.to[0] > 60.0));
+    let lens: Vec<f64> = tp
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, length } if fixture == "clamp" => Some(*length),
+            _ => None,
+        })
+        .collect();
+    let expect = 10.0 + 2.0 * (6.05f64.powi(2) - 25.0).sqrt();
+    assert!(matches!(lens.as_slice(), [l] if (l - expect).abs() < 0.05), "{lens:?}, expected {expect}");
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
+}
+
+#[test]
+fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
+    // A 40 mm square plate (top 0) with a clamp standing past its +Y edge (y 44..60, top 0.5):
+    // the chamfer along that edge is left out and named; every cut keeps clear of the clamp, and
+    // every move over the clamp is above its top plus the clearance.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
+    let clamp = ("clamp", [-20.0, 44.0, -50.0], [60.0, 60.0, 0.5]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0 };
+    let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 0.0).collect();
+    assert!(!cuts.is_empty());
+    for m in &cuts {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= clear - 0.01, "a cut at {:?}", m.to);
+        assert!(m.to[1] < 40.0 + 5.0, "a cut along the clamped edge at {:?}", m.to);
+    }
+    for m in &tp.moves {
+        if outside_box(m.to, clamp.1, clamp.2) < 1e-9 {
+            assert!(m.to[2] >= clamp.2[2] + clear - 1e-9, "over the clamp at {:?}", m.to);
+        }
+    }
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, length } if fixture == "clamp" && *length > 40.0)));
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
 }
 
 /// A 40 mm square held in a vise whose jaws (top -3) stand 2 mm off its -Y and +Y sides.

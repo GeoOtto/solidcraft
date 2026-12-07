@@ -8,7 +8,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
-use crate::clip::{self, Run};
+use crate::clip::{self, Fence, Run};
 use crate::fixtures::KeepOut;
 use crate::geom2::{TOL, arc_meets_seg, check_regions, length, restart_loop, split_full_circles};
 use crate::offset::offset_regions_until;
@@ -445,9 +445,6 @@ fn lead_in_room(room: f64, d: f64) -> f64 {
     }
     ((d * d + 2.0 * reach).sqrt() - d) / 2.0
 }
-
-/// The keep-out of every fixture at one depth: where the tool centre must not go.
-type Fence = [(String, Vec<Region2>)];
 
 /// What the passes among fixtures left out and where they went straight down.
 #[derive(Default)]

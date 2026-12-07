@@ -10,6 +10,10 @@ use crate::ToolpathError;
 use crate::adaptive::split_at_points;
 use crate::geom2::{TOL, length, seg_meets_seg};
 
+/// The keep-out of every fixture at one depth (`K(z)` per fixture): where the tool centre must
+/// not go.
+pub(crate) type Fence = [(String, Vec<Region2>)];
+
 /// A stretch of a chain: kept (`dropped` is `None`) or inside the keep-out of the named fixture.
 #[derive(Clone, Debug)]
 pub(crate) struct Run {
@@ -124,4 +128,31 @@ pub(crate) fn from_distance(segs: &[Seg2], d: f64) -> Vec<Seg2> {
         done += len;
     }
     out
+}
+
+/// Cuts the closed loop `segs` at `z` outside `fence`: each kept run entered straight down from
+/// `retract` (the tool lifts straight up at its end, on the keep-out's edge), each dropped run
+/// pushed to `blocked` as (fixture, length, start).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cut_loop_outside<K: Regions>(
+    kernel: &K,
+    path: &mut crate::build::Path,
+    segs: &[Seg2],
+    z: f64,
+    retract: f64,
+    clearance: f64,
+    fence: &Fence,
+    blocked: &mut Vec<(String, f64, Vec2)>,
+) -> Result<(), ToolpathError> {
+    for r in runs(kernel, segs, true, fence)? {
+        let Some(p) = r.segs.first().map(|s| s.start()) else { continue };
+        match &r.dropped {
+            Some(name) => blocked.push((name.clone(), r.len(), p)),
+            None => {
+                path.retract_and_enter(p, z, retract, clearance);
+                path.segs_at(&r.segs, z);
+            }
+        }
+    }
+    Ok(())
 }
