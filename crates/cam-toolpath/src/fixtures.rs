@@ -27,6 +27,8 @@ use solidcraft_cam_model::{Finding, FindingKind, Passes, Tool};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
+use solidcraft_math::prelude::*;
+
 use crate::ToolpathError;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 
