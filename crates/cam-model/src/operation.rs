@@ -328,18 +328,6 @@ pub enum SurfaceRole {
     Ride { offset: f64 },
 }
 
-/// Which way a 3D finishing pass cuts. Decided 2026-12-05 (integrator); the 2.5D strategies and
-/// `Engrave` do not read it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CutDirection {
-    #[default]
-    Climb,
-    Conventional,
-    /// Both ways, the tool staying down between passes where it can.
-    Both,
-}
-
 fn one() -> u32 {
     1
 }
