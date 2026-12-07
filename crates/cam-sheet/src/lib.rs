@@ -789,6 +789,8 @@ fn strategy_words(op: &Operation) -> String {
             DrillCycle::Bore { .. } => "Bore",
         },
         Strategy::ThreadMill { .. } => "Thread mill",
+        Strategy::Bore { .. } => "Helical bore",
+        Strategy::Trace { .. } => "Trace",
         Strategy::Adaptive3d { .. } => "3D adaptive",
         Strategy::Parallel3d { .. } => "Parallel",
         Strategy::Scallop3d { .. } => "Scallop",
