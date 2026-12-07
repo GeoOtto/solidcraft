@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
+use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part, check_part_cancellable};
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -89,55 +89,93 @@ impl Obstacle for Framed<'_> {
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
 fn stock_to_leave(op: &Operation) -> (f64, f64) {
-    fn strategy_passes(st: &Strategy) -> Option<&Passes> {
+    fn strategy_passes(st: &Strategy) -> Option<(&Passes, &[SurfaceGroup])> {
         match st {
             Strategy::Face { passes }
             | Strategy::Contour2d { passes, .. }
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }
             | Strategy::Slot { passes, .. }
-            | Strategy::Adaptive3d { passes, .. }
             | Strategy::Bore { passes, .. }
-            | Strategy::Trace { passes, .. } => Some(passes),
-            Strategy::Chamfer2d { .. }
-            | Strategy::Drill { .. }
-            | Strategy::ThreadMill { .. }
-            | Strategy::Parallel3d { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
-            | Strategy::SteepShallow3d { .. }
+            | Strategy::Trace { passes, .. } => Some((passes, &[])),
+            Strategy::Adaptive3d { passes, surfaces, .. }
+            | Strategy::Parallel3d { passes, surfaces, .. }
+            | Strategy::Scallop3d { passes, surfaces, .. }
+            | Strategy::Pencil3d { passes, surfaces, .. }
+            | Strategy::Contour3d { passes, surfaces, .. }
+            | Strategy::SteepShallow3d { passes, surfaces, .. } => Some((passes, surfaces)),
+            Strategy::Chamfer2d { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Engrave(_)
             | Strategy::Probe(_)
-            | Strategy::Engrave(_) => None,
+            | Strategy::Scribe { .. } => None,
         }
     }
-    let passes = match &op.kind {
+    let found = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
-        OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
+        OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some((passes, &[][..])),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
-    passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
+    let Some((p, groups)) = found else { return (0.0, 0.0) };
+    let (op_r, op_a) = (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave));
+    // A `Cut` surface group may leave less stock on its own faces than the operation does. The
+    // check reads one stock for every face, so it takes the least, but a group never takes it
+    // below min(operation's, 0): a group cut under size would otherwise hide a gouge that deep
+    // on every other face (Vera on #48). Per-face stock is a follow-up.
+    let relax = |op: f64, group: f64| op.min(finite(group).max(op.min(0.0)));
+    groups.iter().fold((op_r, op_a), |(r, a), g| match g.role {
+        SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
+            (r.min(relax(op_r, radial_stock_to_leave)), a.min(relax(op_a, axial_stock_to_leave)))
+        }
+        SurfaceRole::Avoid { .. } | SurfaceRole::Ride { .. } => (r, a),
+    })
 }
 
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
 /// them) against the setup's part bodies and fixture bodies. `cancel` is asked before each
-/// operation; once it says true the rest are left unchecked and `cancelled` is set.
+/// operation and often while one is checked; once it says true the operation it stopped in and
+/// the rest are left unchecked and `cancelled` is set.
 ///
 /// # Errors
 /// Only for an unknown setup or a design that cannot be read; anything about one operation is
 /// in the answer.
 pub fn part_gouges(s: &Session, setup: &str, toolpaths: &[(String, Arc<Toolpath>)], cancel: &dyn Fn() -> bool) -> Result<PartCheck> {
-    check_with(s, setup, toolpaths, cancel, &PartCheckOptions::default())
+    part_gouges_watched(s, setup, toolpaths, cancel, &|_| {})
+}
+
+/// [`part_gouges`], telling `started` the index (into `toolpaths`) of each operation as its
+/// check starts: once per toolpath, in order, for a progress line.
+///
+/// # Errors
+/// As [`part_gouges`].
+pub fn part_gouges_watched(
+    s: &Session,
+    setup: &str,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    cancel: &dyn Fn() -> bool,
+    started: &dyn Fn(usize),
+) -> Result<PartCheck> {
+    check_inner(s, setup, toolpaths, cancel, started, &PartCheckOptions::default())
 }
 
 /// [`part_gouges`] with the search's fineness given (`base`; each operation's stock to leave is
 /// put in it).
+#[cfg(test)]
 pub(crate) fn check_with(
     s: &Session,
     setup: &str,
     toolpaths: &[(String, Arc<Toolpath>)],
     cancel: &dyn Fn() -> bool,
+    base: &PartCheckOptions,
+) -> Result<PartCheck> {
+    check_inner(s, setup, toolpaths, cancel, &|_| {}, base)
+}
+
+fn check_inner(
+    s: &Session,
+    setup: &str,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    cancel: &dyn Fn() -> bool,
+    started: &dyn Fn(usize),
     base: &PartCheckOptions,
 ) -> Result<PartCheck> {
     const CMD: &str = "cam.post";
@@ -187,7 +225,8 @@ pub(crate) fn check_with(
             return Ok(out);
         }
     };
-    for (op_id, t) in toolpaths {
+    for (k, (op_id, t)) in toolpaths.iter().enumerate() {
+        started(k);
         if cancel() {
             out.cancelled = true;
             break;
@@ -207,7 +246,14 @@ pub(crate) fn check_with(
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
-        match check_part(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options) {
+        match check_part_cancellable(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options, cancel) {
+            Ok(report) if report.cancelled => {
+                // Stopped inside this operation: what it found so far is not the whole answer,
+                // so the operation reads as not checked (a post holds on it).
+                out.unchecked.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                out.cancelled = true;
+                break;
+            }
             Ok(report) => {
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {

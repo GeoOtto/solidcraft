@@ -113,6 +113,7 @@ fn wall_pass(y: f64) -> Toolpath {
         coolant: Coolant::Flood,
         work_plane: None,
         findings: Vec::new(),
+        control_profile: None,
         moves: vec![
             m(MoveKind::Rapid, [20.0, y, 30.0], 0.0),
             m(MoveKind::Rapid, [20.0, y, 10.0], 0.0),

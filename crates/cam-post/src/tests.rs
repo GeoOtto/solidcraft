@@ -172,7 +172,16 @@ fn section(name: &str, finishing: bool) -> Move {
     Move { kind: MoveKind::Section { name: name.into(), finishing }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 }
 }
 fn path(op: &str, tool: &str, rpm: f64, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: rpm, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: op.into(),
+        tool: tool.into(),
+        spindle_rpm: rpm,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn run_with(
@@ -878,6 +887,26 @@ fn an_extended_work_offset_posts_g154_p() {
         run_with(&vf2(), 1540 + 42, &[path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0))])], PostOptions::default(), None).unwrap_or_default();
     assert_block(&text, &["G00 G90 G154 P42 X0. Y0. S5000 M03"]);
     assert!(matches!(run_with(&vf2(), 1540 + 100, &[], PostOptions::default(), None), Err(PostError::WorkOffset(_))));
+}
+
+#[test]
+fn compensation_markers_are_refused_until_the_post_writes_g41() {
+    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let moves = vec![
+        rapid(p(-0.5, 0.0, 0.1)),
+        line(p(-0.5, 0.0, -0.1), 10.0),
+        mk(Some(solidcraft_cam_model::CompSide::Left)),
+        line(p(0.0, 0.0, -0.1), 10.0),
+        line(p(1.0, 0.0, -0.1), 10.0),
+        mk(None),
+        line(p(1.0, -0.5, -0.1), 10.0),
+    ];
+    let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, moves)], PostOptions::default(), None);
+    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("G41/G42")), "{e:?}");
+    // A marker out of place is refused for that, before anything is written.
+    let lone = vec![rapid(p(0.0, 0.0, 0.1)), mk(None), line(p(1.0, 0.0, 0.1), 10.0)];
+    let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, lone)], PostOptions::default(), None);
+    assert!(matches!(&e, Err(PostError::Toolpath(_, why)) if why.contains("not on")), "{e:?}");
 }
 
 #[test]

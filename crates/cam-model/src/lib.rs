@@ -35,14 +35,14 @@ pub use fixture::{
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef,
-    HeightRefs, HoleChamfer, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
-    ThreadHand, TraceChamfer, UnresolvedHeight,
+    HeightRefs, HoleChamfer, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup,
+    SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
 pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
-pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath, note_text};
+pub use toolpath::{CompSide, CompSpan, Coolant, Finding, FindingKind, Move, MoveKind, Toolpath, check_control_profile, compensation_spans, note_text};
 
 /// The model's version, written into every saved CAM document. Bump it on any breaking change.
 pub const MODEL_VERSION: u32 = 1;

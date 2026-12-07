@@ -19,7 +19,7 @@
 //! no posted program was read: every test value is worked by hand.
 //!
 //! What it writes, toolpath by toolpath:
-//! - 3-axis: `G00 G53 Z0.` retract, the work offset (`G54`-`G59`, `G54.1 P1`-`P48`), spindle,
+//! - 3-axis: `G00 G53 Z0.` retract, the work offset (`G54`-`G59`, `G54.1 P`), spindle,
 //!   `G43 H` with coolant, then the moves (`G00`/`G01`/`G02`/`G03`, arcs with incremental
 //!   `I J K` in `G17`/`G18`/`G19`) and canned cycles (`G81`/`G83`/`G73`/`G84`/`G85`, with `G98`).
 //!   A tap is `G84` with `F` as the pitch (inches or millimetres a turn), rigid or floating.
@@ -41,19 +41,27 @@
 //! - Engraved text as the strokes of SolidCraft's own single-line font; a serial number is
 //!   refused (only a control's own cycle can count one).
 //!
-//! Taken on trust until proved on the machine, each named in the pull request for the shop to
-//! confirm before a first run:
-//! - The Eulerian angles turn about Z, the turned X, then the turned Z (R = Rz(I) Rx(J) Rz(K)),
-//!   the usual meaning of the term; the manual page read here does not spell the axes out. The
-//!   `(EXPECT ...)` comment lets the operator catch another reading in single block.
-//! - `G49` at Z home, before `G68.2`, is taken not to move Z (the manual recommends that setting).
-//! - Additional work offsets are held to `G54.1 P1` to `P48`.
+//! Settled since from Mazak's manuals for this machine, as the shop's ProShop project reported
+//! them with section numbers (GeoOtto/proshop-project #25, 2026-12-07; SmoothEz5 EIA/ISO
+//! programming manual HT14PB0100E and VC-Ez 16X/20X operating manual CD55SG0011E):
+//! - `G68.2` with no `P` takes Eulerian angles about Z, the turned X, then the turned Z, each
+//!   positive counter-clockwise seen from the axis's positive end (24-1, 2-1): R = Rz(I) Rx(J)
+//!   Rz(K), as this post writes them. The `(EXPECT ...)` comment stays as the operator's check.
+//! - A dwell's `P` is whole thousandths of a second with no decimal point (G04, 8-1; G82,
+//!   13-2-13), so a drilling dwell posts `G82 ... P<ms>`.
+//! - Coolant codes from the operating manual's M-code list: `M132` through-spindle air on,
+//!   `M50` air blast, `M07` mist; `M09` turns all off. Each is an option that works while its
+//!   AUTO item on the coolant menu is on.
+//! - B and C clamp by themselves after each move (5-7), so 3+2 needs no clamp codes.
+//! - Additional work offsets run `G54.1 P1` to `P300` (14-10); the setup's own limit is lower.
+//!
+//! Taken on trust: `G49` at Z home, before `G68.2`, is taken not to move Z (the manual
+//! recommends that setting).
 //!
 //! Refused for now, each with its reason in the message: a toolpath whose tool axis changes
-//! (tool tip point control, `G43.4`, is not confirmed on the machine), drilling and boring with a
-//! dwell (the shop's programs carry none, and how the control reads the `P` word is not
-//! confirmed), coolants other than flood and through-spindle, and the Haas-only options
-//! (`smoothing` is G187; `park_table_forward` is a Haas table move).
+//! (tool tip point control, `G43.4`: installed on the shop's machine, not built here yet), boring
+//! with a dwell (`G89` is not confirmed), and the Haas-only options (`smoothing` is G187;
+//! `park_table_forward` is a Haas table move).
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
@@ -65,8 +73,10 @@ use crate::haas::{MM_PER_INCH, find_tool, orthonormal, principal_plane, runs, sa
 use crate::writer::Writer;
 use crate::{PostError, PostJob, Units};
 
-/// The most additional work offsets (`G54.1 P`) this post writes.
-const MAX_ADDITIONAL_OFFSET: u8 = 48;
+/// The most additional work offsets (`G54.1 P`) the control has (HT14PB0100E 14-10).
+const MAX_ADDITIONAL_OFFSET: u16 = 300;
+/// The longest dwell word: `P` is 1 to 99999999 thousandths of a second (HT14PB0100E 8-1).
+const MAX_DWELL_MS: f64 = 99_999_999.0;
 /// The largest block the control reads, characters (HA12PB0013E 3-1).
 const MAX_BLOCK: usize = 248;
 
@@ -134,8 +144,6 @@ struct Mazak<'a> {
     cycle: Option<String>,
     tool: Option<u32>,
     coolant: Coolant,
-    /// The operator has been told this program's M132 is not yet proved (once a program).
-    air_warned: bool,
     /// `G68.2` is active.
     inclined: bool,
     /// The rotary angles last worked out for a plane, to pick the next solution near them.
@@ -176,7 +184,6 @@ impl<'a> Mazak<'a> {
             cycle: None,
             tool: None,
             coolant: Coolant::Off,
-            air_warned: false,
             inclined: false,
             angles: None,
             pos: None,
@@ -625,14 +632,6 @@ impl<'a> Mazak<'a> {
         if !on.is_empty() {
             z.push(on.to_string());
         }
-        // M132 is read off the shop's own programs, not yet proved on the machine: said where it
-        // first turns on, so the first run is single-blocked there.
-        if tp.coolant == Coolant::AirThroughTool && self.coolant != Coolant::AirThroughTool && !self.air_warned {
-            for line in AIR_NOT_PROVED {
-                self.w.comment(line);
-            }
-            self.air_warned = true;
-        }
         self.w.block(&z);
         self.coolant = tp.coolant;
         self.pos = Some(start);
@@ -657,6 +656,10 @@ impl<'a> Mazak<'a> {
             // Refused by `validate` before any line is written: the Mazak post does not write probing.
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));
+            }
+            // Control-side compensation is refused per operation above; a marker never posts here.
+            MoveKind::Compensation { .. } => {
+                return Err(err("this post does not write control-side cutter compensation (G41/G42)".into()));
             }
             MoveKind::TextEngrave { content, strokes, .. } => {
                 self.cancel_cycle();
@@ -762,9 +765,19 @@ impl<'a> Mazak<'a> {
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
                 let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));
-                let no_dwell = "how this control reads a cycle's dwell word (P) is not confirmed yet; set the dwell to 0";
                 let (code, extra, feed) = match cycle {
-                    DrillCycle::Drill { dwell_s } | DrillCycle::Bore { dwell_s } if *dwell_s > 0.0 => return Err(err(no_dwell.into())),
+                    DrillCycle::Bore { dwell_s } if *dwell_s > 0.0 => {
+                        return Err(err("boring with a dwell (G89) is not confirmed on this control yet; set the dwell to 0".into()));
+                    }
+                    // G82: the dwell at the bottom in whole thousandths of a second, no decimal
+                    // point (a decimal point alarms). A dwell under half a thousandth is none.
+                    DrillCycle::Drill { dwell_s } if *dwell_s > 0.0 => {
+                        let ms = (*dwell_s * 1000.0).round();
+                        if !(ms.is_finite() && ms <= MAX_DWELL_MS) {
+                            return Err(err(format!("a dwell of {dwell_s} s is longer than the control's dwell word holds")));
+                        }
+                        if ms < 1.0 { ("G81", String::new(), m.feed) } else { ("G82", format!("P{ms:.0}"), m.feed) }
+                    }
                     DrillCycle::Drill { .. } => ("G81", String::new(), m.feed),
                     DrillCycle::Peck { peck } => ("G83", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::ChipBreak { peck } => ("G73", self.peck_word(tp, *peck)?, m.feed),
@@ -873,38 +886,32 @@ impl<'a> Mazak<'a> {
 
 // ----- helpers -------------------------------------------------------------------------------------
 
-/// The words that select a work offset: `G54`-`G59`, or `G54.1 P1`-`P48` for the additional ones.
+/// The words that select a work offset: `G54`-`G59`, or `G54.1 P` for the additional ones.
 fn work_offset(offset: WorkOffset) -> Result<Vec<String>, String> {
     if !offset.is_valid() {
         return Err(format!("work offset {offset:?} does not exist on the control"));
     }
     match offset {
         WorkOffset::Standard { number } => Ok(vec![format!("G{number}")]),
-        WorkOffset::Extended { p } if p <= MAX_ADDITIONAL_OFFSET => Ok(vec!["G54.1".into(), format!("P{p}")]),
+        WorkOffset::Extended { p } if u16::from(p) <= MAX_ADDITIONAL_OFFSET => Ok(vec!["G54.1".into(), format!("P{p}")]),
         WorkOffset::Extended { p } => Err(format!(
             "additional work offset P{p} is past the P1 to P{MAX_ADDITIONAL_OFFSET} (G54.1) this post writes for a Mazak; use G54 to G59 or a lower P"
         )),
     }
 }
 
-/// The operator comments (each within the control's comment length) before the first M132 of a program, until M132 is proved at the machine
-/// or read in George's own Fusion post (GeoOtto/proshop-project#25 stays open for it).
-const AIR_NOT_PROVED: [&str; 2] = ["M132 AIR THROUGH TOOL - NOT YET PROVED", "SINGLE BLOCK THE FIRST RUN"];
-
-/// M-codes to turn a coolant on and off (HA12PB0013E: M08 flood coolant on, M51 milling
-/// spindle-through coolant on, M09 all coolant off; the shop's programs use these three).
+/// M-codes to turn a coolant on and off, from the operating manual's M-code list (CD55SG0011E,
+/// as reported in GeoOtto/proshop-project #25): M08 flood, M51 through-spindle coolant, M132
+/// through-spindle air, M50 air blast, M07 mist; M09 turns all off. The shop's programs use M08,
+/// M51 and M132. Each beyond flood is an option, on while its AUTO menu item is on.
 fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
     match c {
         Coolant::Off => Ok(("", "")),
         Coolant::Flood => Ok(("M08", "M09")),
         Coolant::ThroughTool => Ok(("M51", "M09")),
-        // Air through the tool: M132 on, M09 off, as the shop's own VC-Ez programs write it
-        // (GeoOtto/proshop-project#25: M132 ten times in the three newest programs, always alone,
-        // never with M08 or M51; one M09 turns all off). On trust: not in a Mazak manual cited
-        // here, and George is not sure his Fusion post writes it, so the program says so where it
-        // first turns on (AIR_NOT_PROVED).
         Coolant::AirThroughTool => Ok(("M132", "M09")),
-        other => Err(format!("the M-code for {other:?} coolant on this machine is not confirmed yet; choose flood, through-tool or off")),
+        Coolant::Air => Ok(("M50", "M09")),
+        Coolant::Mist => Ok(("M07", "M09")),
     }
 }
 

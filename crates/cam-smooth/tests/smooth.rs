@@ -320,3 +320,38 @@ fn smoothing_stops_when_cancelled() {
     let r = smooth(&lines(&pts), Some(pts[0]), 0.01, &Yes, &apart_never, &|| true);
     assert_eq!(r, Err(SmoothError::Cancelled));
 }
+
+#[test]
+fn moves_inside_a_compensation_span_are_kept_and_a_control_profile_stops_smoothing() {
+    use solidcraft_cam_model::{CompSide, Coolant, Toolpath};
+    use solidcraft_cam_smooth::may_smooth;
+    // The same straight line as above, but its middle third inside a G41 span: the lines
+    // before the marker fit to one line, the span's lines stay as they were (the control offsets
+    // them and the lead-in must stay straight), and the lines after the G40 marker fit again.
+    let pts: Vec<P> = (0..=90).map(|k| [k as f64 * 0.3, 0.0, -2.0]).collect();
+    let mut moves = lines(&pts[1..=30]);
+    let marker = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    moves.push(marker(Some(CompSide::Left)));
+    moves.extend(lines(&pts[31..=60]));
+    moves.push(marker(None));
+    moves.extend(lines(&pts[61..=90]));
+    let s = smooth(&moves, Some(pts[0]), 0.005, &Yes, &apart_never, &never).unwrap();
+    let mut want = vec![feed(pts[30]), marker(Some(CompSide::Left))];
+    want.extend(lines(&pts[31..=60]));
+    want.push(marker(None));
+    want.push(feed(pts[90]));
+    assert_eq!(s.moves, want);
+    let mut t = Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    };
+    assert!(may_smooth(&t));
+    t.control_profile = Some(t.moves.clone());
+    assert!(!may_smooth(&t));
+}

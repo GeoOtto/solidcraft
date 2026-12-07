@@ -19,34 +19,77 @@
 pub mod bezier;
 mod boxes;
 mod error;
+pub mod parallel;
 pub mod part;
 pub mod path;
+pub mod plane;
+pub mod region;
 pub mod search;
+pub mod smooth;
 pub mod stack;
+pub mod steep;
 pub mod trim;
+pub mod verify;
+pub mod waterline;
 
 pub use boxes::{Box3, sweep_reach};
 pub use error::SurfaceError;
 pub use part::{Frame, Part3d};
-pub use stack::{Part, Piece, Stack};
+pub use stack::{Offset, Part, Piece, Stack};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A request to stop a long generation, set from another thread (the workspace's Cancel).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Stop<'a>(Option<&'a AtomicBool>);
+/// A request to stop a long generation, set from another thread (the workspace's Cancel), and
+/// where to say how far it has got (a fraction from 0 to 1, for a progress bar).
+#[derive(Clone, Copy, Default)]
+pub struct Stop<'a> {
+    flag: Option<&'a AtomicBool>,
+    progress: Option<&'a dyn Fn(f64)>,
+}
+
+impl std::fmt::Debug for Stop<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stop").field("flag", &self.flag).field("progress", &self.progress.is_some()).finish()
+    }
+}
 
 impl<'a> Stop<'a> {
     /// Never stops.
-    pub const NEVER: Stop<'static> = Stop(None);
+    pub const NEVER: Stop<'static> = Stop { flag: None, progress: None };
 
     /// Stops once `flag` is set.
     pub fn on(flag: &'a AtomicBool) -> Stop<'a> {
-        Stop(Some(flag))
+        Stop { flag: Some(flag), progress: None }
+    }
+
+    /// The same, also telling `report` the fraction done as a strategy goes.
+    pub fn with_progress(self, report: &'a dyn Fn(f64)) -> Stop<'a> {
+        Stop { progress: Some(report), ..self }
+    }
+
+    /// The stop flag, for a caller handing it on to work that takes only a flag.
+    pub fn flag(&self) -> Option<&'a AtomicBool> {
+        self.flag
+    }
+
+    /// Says how far a strategy has got (clamped to 0..=1).
+    pub fn report(&self, done: f64) {
+        if let Some(f) = self.progress
+            && done.is_finite()
+        {
+            f(done.clamp(0.0, 1.0));
+        }
+    }
+
+    /// A `Stop` on `flag` that reports no progress: what a piece of work handed to another core
+    /// is given ([`Stop::flag`] is taken along; the progress report stays on the calling thread,
+    /// so it need not be shareable between threads).
+    pub(crate) fn quiet(flag: Option<&'a AtomicBool>) -> Stop<'a> {
+        Stop { flag, progress: None }
     }
 
     pub(crate) fn check(&self) -> Result<(), SurfaceError> {
-        match self.0 {
+        match self.flag {
             Some(f) if f.load(Ordering::Relaxed) => Err(SurfaceError::Cancelled),
             _ => Ok(()),
         }

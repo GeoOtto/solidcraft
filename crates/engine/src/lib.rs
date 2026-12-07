@@ -1114,6 +1114,10 @@ pub struct Session {
     /// make construction geometry rather than normal geometry (off by default; #13142). A
     /// preference, kept like `auto_project` when another design is opened or started.
     pub project_construction: bool,
+    /// The shop job the design is being programmed for (Work Order, part, revision, op, sheet
+    /// folder), from the command line or `cam.job.set`; names and files `cam.post`'s output. Not
+    /// saved; kept when another design is opened in the same window.
+    pub cam_job: solidcraft_cam_sheet::JobContext,
     /// Host preferences; never saved in a design.
     pub disabled_plugins: std::collections::BTreeSet<String>,
     /// User resource ceilings; never loaded from or saved in a design.
@@ -1870,6 +1874,7 @@ impl Session {
             followed: None,
             auto_project: true,
             project_construction: false,
+            cam_job: Default::default(),
             disabled_plugins: Default::default(),
             plugin_limits: plugin::default_host_limits(),
             plugin_state: plugin::AppState::for_process(),
@@ -1977,6 +1982,7 @@ impl Session {
         }
         let auto_project = self.auto_project;
         let project_construction = self.project_construction;
+        let cam_job = std::mem::take(&mut self.cam_job);
         let validation = self.validation();
         let single_surface_analysis = self.single_surface_analysis;
         let disabled_plugins = self.disabled_plugins.clone();
@@ -2019,6 +2025,7 @@ impl Session {
         self.command_check = command_check;
         self.auto_project = auto_project;
         self.project_construction = project_construction;
+        self.cam_job = cam_job;
         // The user's, like `auto_project`: the commands that open a design evaluate it under it
         // already (`Session::opened_validating`).
         self.set_validation(validation);
@@ -4870,6 +4877,7 @@ impl Session {
             followed: self.followed.clone(),
             auto_project: self.auto_project,
             project_construction: self.project_construction,
+            cam_job: self.cam_job.clone(),
             disabled_plugins: self.disabled_plugins.clone(),
             plugin_limits: self.plugin_limits,
             plugin_state: {

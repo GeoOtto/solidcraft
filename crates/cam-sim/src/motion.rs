@@ -90,7 +90,8 @@ pub(crate) fn r_point(index: usize, to: Vec3, axis: Vec3, r_plane: f64) -> Resul
 
 /// The toolpath as straight spans in its setup's WCS. `start` is where the tool is before the first
 /// move (a pose with axis +Z), in the toolpath's own frame; without one the first move's end is
-/// taken as the start and that move sweeps nothing.
+/// taken as the start and that move sweeps nothing, except a first cycle, which is drilled from
+/// its R plane as the posts begin it.
 ///
 /// A 3+2 toolpath (`work_plane` set) is followed in its work plane, where its moves and its
 /// cycles' R plane are given, and every span is then placed in the WCS by the plane's frame
@@ -123,6 +124,13 @@ pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Re
 /// [`spans`] in the toolpath's own frame (its work plane for a 3+2 toolpath).
 fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<Vec<Span>, SimError> {
     let chord_tol = crate::positive("chord_tol", chord_tol)?;
+    // `moves` is always the tool-centre path, a Control toolpath's too (its posted profile rides
+    // in `control_profile`, which only the post reads); markers must still sit where the post
+    // would accept them, so a hand-edited toolpath is refused here as well.
+    solidcraft_cam_model::compensation_spans(&toolpath.moves).map_err(|why| SimError::Move { index: 0, why })?;
+    if let Some(profile) = &toolpath.control_profile {
+        solidcraft_cam_model::check_control_profile(&toolpath.moves, profile).map_err(|why| SimError::Move { index: 0, why })?;
+    }
     let mut out: Vec<Span> = Vec::new();
     let mut at: Option<(Vec3, Vec3)> = match start {
         Some(s) => Some((point(0, s)?, Vec3::Z)),
@@ -137,8 +145,9 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
         }
         Ok(())
     };
+    let first_move = toolpath.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. }));
     for (index, m) in toolpath.moves.iter().enumerate() {
-        if matches!(m.kind, MoveKind::Section { .. }) {
+        if m.kind.is_marker() {
             continue;
         }
         // A probe cycle runs as its expanded path (cam-model `Move::probe_path`): every move the
@@ -181,7 +190,15 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
         }
         let to = point(index, m.to)?;
         let axis = unit(index, m.axis)?;
-        let Some((from, axis_from)) = at else {
+        // A toolpath that begins with a cycle: the posts write `G43 Z<R>` there, so the cycle's
+        // initial level (where G98 returns) is its R plane. With no start, the cycle is still
+        // drilled, from that plane.
+        let first_cycle = first_move == Some(index) && matches!(m.kind, MoveKind::Cycle { .. });
+        let at_now = match (at, &m.kind) {
+            (None, MoveKind::Cycle { retract, .. }) if retract.is_finite() => Some((r_point(index, to, axis, *retract)?, axis)),
+            _ => at,
+        };
+        let Some((from, axis_from)) = at_now else {
             at = Some((to, axis));
             continue;
         };
@@ -196,7 +213,7 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
             feed: if rapid { 0.0 } else { feed },
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
             MoveKind::Rapid => push(&mut out, span(from, to, axis_from, axis, true))?,
             // A protected probe move is a feed move the control stops on a touch.
             MoveKind::Linear | MoveKind::ProbeMove => push(&mut out, span(from, to, axis_from, axis, false))?,
@@ -246,7 +263,20 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
                 push(&mut out, span(across, r_plane, axis, axis, true))?;
                 push(&mut out, span(r_plane, bottom, axis, axis, false))?;
                 push(&mut out, span(bottom, r_plane, axis, axis, true))?;
-                at = Some((r_plane, axis));
+                // The posts write cycles with G98: the tool goes back up to the height it came in
+                // at, then across to the next hole (never a diagonal from the R plane). This
+                // mirrors the posts' start of a toolpath (`G43 Z<R>` when the first move is a
+                // cycle, so that cycle's level is its R plane): whoever changes one changes the
+                // other (Vera, #208).
+                let rise = if first_cycle { 0.0 } else { (from - r_plane).dot(axis) };
+                let back = if rise > 0.0 {
+                    let up = r_plane + axis * rise;
+                    push(&mut out, span(r_plane, up, axis, axis, true))?;
+                    up
+                } else {
+                    r_plane
+                };
+                at = Some((back, axis));
                 continue;
             }
         }

@@ -127,7 +127,7 @@ pub fn figures(t: &Toolpath) -> Figures {
         let time = |l: f64| if m.feed.is_finite() && m.feed > 0.0 { l / m.feed * 60.0 } else { 0.0 };
         match &m.kind {
             // A probe cycle is already its expanded lines (`followed`).
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
             MoveKind::Rapid => {
                 if let Some(p) = at {
                     f.rapid_length += len(sub(m.to, p));
@@ -164,7 +164,13 @@ pub fn figures(t: &Toolpath) -> Figures {
                 f.holes += 1;
                 reach(&mut f, bottom[2]);
                 reach(&mut f, *retract);
-                at = Some(r_plane);
+                // G98: back up to the height the tool came in at.
+                let back = match at {
+                    Some(p) if p[2] > *retract => [r_plane[0], r_plane[1], p[2]],
+                    _ => r_plane,
+                };
+                f.rapid_length += back[2] - r_plane[2];
+                at = Some(back);
                 continue;
             }
         }
@@ -216,7 +222,7 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
     let mut at: Option<P> = None;
     for m in followed(&t.moves) {
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
             MoveKind::Rapid | MoveKind::Linear | MoveKind::ProbeMove => {
                 if let Some(p) = at {
                     push(&mut out, matches!(m.kind, MoveKind::Rapid), m.feed, vec![p, m.to]);
@@ -253,7 +259,15 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
                     push(&mut out, true, 0.0, vec![p, r_plane]);
                 }
                 push(&mut out, false, m.feed, vec![r_plane, sub(m.to, scale(axis, *depth))]);
-                at = Some(r_plane);
+                // G98: the tool goes back up to the height it came in at, then across.
+                let back = match at {
+                    Some(p) if p[2] > *retract => [r_plane[0], r_plane[1], p[2]],
+                    _ => r_plane,
+                };
+                if back != r_plane {
+                    push(&mut out, true, 0.0, vec![r_plane, back]);
+                }
+                at = Some(back);
                 continue;
             }
         }

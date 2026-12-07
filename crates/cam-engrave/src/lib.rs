@@ -297,5 +297,6 @@ pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
         work_plane,
         moves: engrave(e, op.cutting_feed, op.plunge_feed)?,
         findings,
+        control_profile: None,
     })
 }

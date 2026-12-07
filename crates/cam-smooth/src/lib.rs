@@ -12,7 +12,7 @@
 //! Arcs lie only in the toolpath frame's XY, XZ or YZ planes, which the post writes as G17, G18
 //! and G19. Their ends are original points and their centres are the same distance from both.
 
-use solidcraft_cam_model::{Move, MoveKind};
+use solidcraft_cam_model::{Move, MoveKind, Toolpath};
 
 /// A point in the toolpath's frame (mm).
 pub type P = [f64; 3];
@@ -85,7 +85,8 @@ impl Arc {
         let (Some((u, v, _, _)), Some(sweep)) = (self.axes(), self.sweep(from)) else {
             return vec![self.to];
         };
-        let r = self.radius(from);
+        // The radius in the plane: a helix's centre may stand at another height than its start.
+        let r = (from[u] - self.center[u]).hypot(from[v] - self.center[v]);
         let sag = max_sag.max(1.0e-9);
         // A chord over angle phi sags r (1 - cos(phi / 2)).
         let phi = if sag >= r { std::f64::consts::PI } else { 2.0 * (1.0 - sag / r).acos() };
@@ -389,15 +390,27 @@ fn end_of(m: &Move, from: Option<P>) -> Option<P> {
     match m.kind {
         // A probe cycle ends back where it starts (cam-model `ProbeCycle::expanded`).
         MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => Some(m.to),
-        MoveKind::Section { .. } => from,
+        MoveKind::Section { .. } | MoveKind::Compensation { .. } => from,
         MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => None,
     }
+}
+
+/// Whether a toolpath may be smoothed: not when it carries a `control_profile` (Control
+/// compensation posts that profile, so its centre path must stay as checked).
+pub fn may_smooth(t: &Toolpath) -> bool {
+    t.control_profile.is_none()
 }
 
 /// Smooths a strategy's moves. `start` is where the tool is before the first move (`None` when
 /// unknown, so a run can start only after a move that ends at a known point). `keep_apart(k)`
 /// says a run may not join move `k - 1` to move `k` (the strategy's passes, levels, leads and
 /// links). A run is consecutive feed lines with one feed and one tool axis, none along the axis.
+///
+/// Moves inside a cutter compensation span (from a `Compensation { side: Some(..) }` marker to
+/// the next `Compensation { side: None }`) are kept as they are: the control offsets them, and the
+/// lead-in and lead-out must stay the straight lines the contract asks for. A toolpath with a
+/// `control_profile` is not smoothed at all ([`may_smooth`]); its moves are only the checked
+/// centre path, and smoothing them would part them from the profile that is posted.
 pub fn smooth(
     moves: &[Move],
     start: Option<P>,
@@ -407,14 +420,55 @@ pub fn smooth(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Smoothed, SmoothError> {
     check_tolerance(tolerance)?;
-    let mut out = Vec::with_capacity(moves.len());
-    let (mut replaced, mut fitted) = (0, 0);
+    let runs = runs_of(moves, start, keep_apart);
+    let fits = runs.iter().map(|r| fit_run(&r.pts, tolerance, guard, cancelled)).collect::<Result<Vec<_>, _>>()?;
+    Ok(put_together(moves, &runs, fits))
+}
+
+/// [`smooth`] with the runs fitted on every core at once (`solidcraft_cam_par`): a run's fit
+/// depends on nothing but the run, so the result is the same, move for move. For a guard and a
+/// cancel that may be asked from several threads.
+///
+/// # Errors
+/// As [`smooth`].
+pub fn smooth_spread(
+    moves: &[Move],
+    start: Option<P>,
+    tolerance: f64,
+    guard: &(dyn Guard + Sync),
+    keep_apart: &dyn Fn(usize) -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Smoothed, SmoothError> {
+    check_tolerance(tolerance)?;
+    let runs = runs_of(moves, start, keep_apart);
+    let fits = solidcraft_cam_par::try_map(runs.len(), |k| match runs.get(k) {
+        Some(r) => fit_run(&r.pts, tolerance, guard, cancelled),
+        None => Ok(Vec::new()),
+    })?;
+    Ok(put_together(moves, &runs, fits))
+}
+
+/// A run of moves to fit: moves `first..end`, and the points they pass (the start, then each
+/// move's end).
+struct Run {
+    first: usize,
+    end: usize,
+    pts: Vec<P>,
+}
+
+/// The runs of `moves`, in order (what [`smooth`] says a run is). Where a run ends does not depend
+/// on how it is fitted.
+fn runs_of(moves: &[Move], start: Option<P>, keep_apart: &dyn Fn(usize) -> bool) -> Vec<Run> {
+    let mut runs = Vec::new();
     let mut pos = start;
     let mut i = 0;
+    let mut in_comp = false;
     while i < moves.len() {
         let m = &moves[i];
-        let Some(from) = pos.filter(|p| finite(*p) && fits_in_run(m, *p)) else {
-            out.push(m.clone());
+        if let MoveKind::Compensation { side } = &m.kind {
+            in_comp = side.is_some();
+        }
+        let Some(from) = pos.filter(|p| !in_comp && finite(*p) && fits_in_run(m, *p)) else {
             pos = end_of(m, pos);
             i += 1;
             continue;
@@ -423,19 +477,38 @@ pub fn smooth(
         let mut pts = vec![from, m.to];
         while j < moves.len() && j - i < MAX_FIT_POINTS * 16 {
             let n = &moves[j];
-            if keep_apart(j) || n.feed != m.feed || n.axis != m.axis || !fits_in_run(n, moves[j - 1].to) {
+            if keep_apart(j)
+                || matches!(n.kind, MoveKind::Compensation { .. })
+                || n.feed != m.feed
+                || n.axis != m.axis
+                || !fits_in_run(n, moves[j - 1].to)
+            {
                 break;
             }
             pts.push(n.to);
             j += 1;
         }
-        let run = j - i;
+        runs.push(Run { first: i, end: j, pts });
+        pos = Some(moves[j - 1].to);
+        i = j;
+    }
+    runs
+}
+
+/// The moves with each run replaced by its fit.
+fn put_together(moves: &[Move], runs: &[Run], fits: Vec<Vec<Fitted>>) -> Smoothed {
+    let mut out = Vec::with_capacity(moves.len());
+    let (mut replaced, mut fitted) = (0, 0);
+    let mut i = 0;
+    for (r, fit) in runs.iter().zip(fits) {
+        out.extend(moves[i..r.first].iter().cloned());
+        let m = &moves[r.first];
         let mut kept = 0;
-        for f in fit_run(&pts, tolerance, guard, cancelled)? {
+        for f in fit {
             match f {
                 Fitted::Kept(k) => {
                     kept += 1;
-                    out.push(moves[i + k - 1].clone());
+                    out.push(moves[r.first + k - 1].clone());
                 }
                 Fitted::Line(to) => {
                     fitted += 1;
@@ -447,9 +520,9 @@ pub fn smooth(
                 }
             }
         }
-        replaced += run - kept;
-        pos = Some(moves[j - 1].to);
-        i = j;
+        replaced += (r.end - r.first) - kept;
+        i = r.end;
     }
-    Ok(Smoothed { moves: out, replaced, fitted })
+    out.extend(moves[i..].iter().cloned());
+    Smoothed { moves: out, replaced, fitted }
 }

@@ -366,6 +366,7 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Scallop3d { .. }
         | S::Pencil3d { .. }
         | S::Contour3d { .. }
-        | S::Probe(_) => {}
+        | S::Probe(_)
+        | S::Scribe { .. } => {}
     }
 }

@@ -6216,6 +6216,7 @@ dependencies = [
  "smed-client",
  "solidcraft-3dx-client",
  "solidcraft-bookmarks",
+ "solidcraft-cam-sheet",
  "solidcraft-cli",
  "solidcraft-control",
  "solidcraft-engine",
@@ -6386,6 +6387,7 @@ name = "solidcraft-cam-smooth"
 version = "0.56.0"
 dependencies = [
  "solidcraft-cam-model",
+ "solidcraft-cam-par",
 ]
 
 [[package]]
@@ -6393,6 +6395,8 @@ name = "solidcraft-cam-surface"
 version = "0.56.0"
 dependencies = [
  "solidcraft-cam-model",
+ "solidcraft-cam-par",
+ "solidcraft-cam-smooth",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
  "thiserror 2.0.21",
@@ -6404,6 +6408,7 @@ version = "0.56.0"
 dependencies = [
  "cad-values",
  "solidcraft-cam-model",
+ "solidcraft-cam-surface",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
  "solidcraft-math",
@@ -6552,7 +6557,10 @@ dependencies = [
  "solidcraft-cam-kinematics",
  "solidcraft-cam-library",
  "solidcraft-cam-part",
+ "solidcraft-cam-post",
+ "solidcraft-cam-sheet",
  "solidcraft-cam-sim",
+ "solidcraft-cam-surface",
  "solidcraft-cam-toolpath",
  "solidcraft-color",
  "solidcraft-control",

@@ -38,6 +38,7 @@ fn through_the_plate(op: &str, dx: f64) -> Arc<Toolpath> {
             mv(MoveKind::Linear, [70.0 - dx, 20.0, 10.0]),
         ],
         findings: Vec::new(),
+        control_profile: None,
     })
 }
 
@@ -203,4 +204,54 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": finish}));
     let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
     assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (-0.04, -0.0762));
+}
+
+/// A 3D operation whose `Cut` group (on faces the cut below never touches) leaves `group` mm
+/// where the operation leaves `op_stock`.
+fn with_a_cut_group(s: &mut crate::Session, setup: &str, op_stock: f64, group: f64) -> String {
+    let mut p = passes(20.0, 15.0);
+    p["radial_stock_to_leave"] = json!(op_stock);
+    p["axial_stock_to_leave"] = json!(op_stock);
+    let op = add_op(
+        s,
+        setup,
+        json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": p, "angle": 0.0,
+            "surfaces": [{"faces": ["Part::elsewhere"], "role": {"role": "cut", "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0}}]}),
+    );
+    // The doc refuses a negative group stock, so set it here, as a newer file could.
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let solidcraft_doc::manufacture::model::OperationKind::ThreeAxis(solidcraft_doc::manufacture::model::Strategy::Parallel3d {
+        surfaces, ..
+    }) = &mut m.setups[si].operations[oi].kind
+    {
+        surfaces[0].role = solidcraft_doc::manufacture::model::SurfaceRole::Cut { radial_stock_to_leave: group, axial_stock_to_leave: group };
+    }
+    op
+}
+
+#[test]
+fn a_cut_group_lowers_the_stock_but_never_below_zero_or_the_operations() {
+    let (mut s, setup) = plate();
+    let read = |s: &crate::Session, op: &str| {
+        let (si, oi) = s.doc.manufacture.find_operation(op).unwrap();
+        super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi])
+    };
+    let lower = with_a_cut_group(&mut s, &setup, 1.0, 0.2);
+    assert_eq!(read(&s, &lower), (0.2, 0.2));
+    let under = with_a_cut_group(&mut s, &setup, 0.0, -0.05);
+    assert_eq!(read(&s, &under), (0.0, 0.0), "a group under size must not hide a gouge elsewhere");
+    let both_under = with_a_cut_group(&mut s, &setup, -0.04, -0.5);
+    assert_eq!(read(&s, &both_under), (-0.04, -0.04), "the operation's own negative stock is kept");
+}
+
+#[test]
+fn a_gouge_beside_a_group_cut_under_size_is_still_found() {
+    let (mut s, setup) = plate();
+    // The 0.04 mm case scaled up for a debug build's search (a depth past tolerance + resolution
+    // is always found): op 0, group -1.0, the cut 0.5 mm into the plate's front wall.
+    let op = with_a_cut_group(&mut s, &setup, 0.0, -1.0);
+    let fine = PartCheckOptions { resolution: 0.1, tolerance: 0.05, pose_step: 2.0, ..PartCheckOptions::default() };
+    let check = check_with(&s, &setup, &[(op.clone(), into_the_wall(&op))], &never, &fine).unwrap();
+    assert!(check.hits.iter().any(|h| h.operation == op && h.kind == EventKind::Gouge && h.move_index == 3), "{check:?}");
 }

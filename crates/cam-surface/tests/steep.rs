@@ -1,0 +1,312 @@
+//! Steep and shallow finishing on exact faces (plan `cam-plan/Plan - 3D steep and shallow
+//! (2026-12-06).md`).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, Tool, ToolKind};
+use solidcraft_cam_surface::steep::{SteepShallow, steep_shallow};
+use solidcraft_cam_surface::verify::verify;
+use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, SurfaceError};
+use solidcraft_kernel_api::record::Vec3;
+
+const TOL: f64 = 0.01;
+/// The finest resolution steep passes are proved at (the tool widened by half the tolerance,
+/// standing that times sin 45° off a 45° contact): the last check is asked at it.
+fn fine() -> f64 {
+    2.0 * 0.5 * TOL * 45f64.to_radians().sin()
+}
+
+fn tool(kind: ToolKind, d: f64, corner: f64) -> Tool {
+    Tool {
+        id: "t".into(),
+        number: 1,
+        length_offset: 1,
+        diameter_offset: 1,
+        kind,
+        description: String::new(),
+        vendor: None,
+        product_id: None,
+        diameter: d,
+        corner_radius: corner,
+        tip_angle: None,
+        flute_length: 30.0,
+        shoulder_length: 35.0,
+        body_length: 50.0,
+        overall_length: 85.0,
+        shaft_diameter: d,
+        neck_diameter: None,
+        taper_angle: None,
+        flutes: 2,
+        thread_pitch: None,
+        material: None,
+        coolant: Coolant::Flood,
+        manual_tool_change: false,
+        holder: None,
+        presets: vec![],
+        extra: Default::default(),
+    }
+}
+
+fn ball(d: f64) -> Stack {
+    Stack::of(&tool(ToolKind::BallEndMill, d, d / 2.0), 0.0).unwrap()
+}
+
+fn ok<T>(r: solidcraft_kernel::Result<T>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn settings() -> SteepShallow {
+    SteepShallow {
+        slope: 45f64.to_radians(),
+        stepdown: 1.0,
+        stepover: 1.0,
+        overlap: 0.5,
+        shallow_angle: 45f64.to_radians(),
+        top: 40.0,
+        floor: 0.0,
+        tolerance: TOL,
+        link_z: 30.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Climb,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+    }
+}
+
+fn square(h: f64) -> Vec<Vec<[f64; 2]>> {
+    vec![vec![[-h, -h], [h, -h], [h, h], [-h, h]]]
+}
+
+/// Points along every move, a fine step apart.
+fn densely(moves: &[Move]) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(p) = at {
+            let q = m.to;
+            let n = ((q[0] - p[0]).hypot(q[1] - p[1]).max((q[2] - p[2]).abs()) / 0.005).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let t = i as f64 / n as f64;
+                out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]);
+            }
+        }
+        at = Some(m.to);
+    }
+    out
+}
+
+/// The feed moves along one height (both ends level, not a plunge).
+fn level_moves(moves: &[Move]) -> Vec<([f64; 3], [f64; 3])> {
+    let mut out = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    for m in moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Linear
+            && (m.to[2] - p[2]).abs() < 1e-12
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 0.0
+        {
+            out.push((p, m.to));
+        }
+        at = Some(m.to);
+    }
+    out
+}
+
+#[test]
+fn a_ball_round_a_sphere_gets_contours_on_the_steep_sides_and_passes_on_the_cap_never_below_it() {
+    let (s, r) = (20.0, 3.0);
+    let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, s)).record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(2.0 * r);
+    let region = square(26.0);
+    let set = settings();
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    let truth = |x: f64, y: f64| {
+        let rho = x.hypot(y);
+        if rho < s + r { (((s + r).powi(2) - rho * rho).sqrt() - r).max(0.0) } else { 0.0 }
+    };
+    for p in densely(&plan.moves) {
+        assert!(p[2] >= truth(p[0], p[1]) - 1e-9, "below the sphere at {p:?}: {}", truth(p[0], p[1]));
+    }
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", plan.findings);
+
+    // Contours: level moves on the steep part (below where the tip-height slope passes 45°, at
+    // z + r = (s + r) cos 45°), each end at the exact contour's distance from the axis, never
+    // inside it and within the tolerance.
+    let steep_top = (s + r) * 45f64.to_radians().cos() - r;
+    let mut contour = 0;
+    let mut shallow = 0;
+    for (a, b) in level_moves(&plan.moves) {
+        if a[2] < steep_top - 1e-6 && a[2] > 1e-9 {
+            contour += 1;
+            for p in [a, b] {
+                let want = ((s + r).powi(2) - (p[2] + r).powi(2)).sqrt();
+                let rho = p[0].hypot(p[1]);
+                assert!(rho >= want - 1e-9 && rho <= want + TOL, "contour point {p:?} is {rho} from the axis, want {want}");
+            }
+        }
+    }
+    // Passes on the cap: feed moves climbing or falling over it, above the steep part.
+    let mut at: Option<[f64; 3]> = None;
+    for m in &plan.moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Linear
+            && p[2] > steep_top
+            && m.to[2] > steep_top
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 0.0
+        {
+            shallow += 1;
+        }
+        at = Some(m.to);
+    }
+    assert!(contour > 100, "only {contour} contour moves");
+    assert!(shallow > 100, "only {shallow} pass moves on the cap");
+    // Contact only: a level move on the floor is a contour touching the sphere's side, never a
+    // pass out in the air round it.
+    for (a, b) in level_moves(&plan.moves) {
+        if a[2] <= 1e-9 {
+            for p in [a, b] {
+                let gap = (p[0].hypot(p[1]).powi(2) + (p[2] + r).powi(2)).sqrt() - (s + r);
+                assert!(gap <= TOL, "{p:?} on the floor touches nothing (gap {gap})");
+            }
+        }
+    }
+}
+
+#[test]
+fn contours_round_an_upright_boss_stand_a_radius_off_its_wall() {
+    // A cylinder of radius 10 from 0 to 15 on a plate: its wall is all steep, its top all shallow.
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(20.0);
+    let mut set = settings();
+    set.stepdown = 4.0;
+    set.stepover = 2.0;
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    let mut on_wall = 0;
+    for (a, b) in level_moves(&plan.moves) {
+        // Beside the wall, above the plate's fillet zone and below the top's rounding.
+        if a[2] > 3.0 && a[2] < 12.0 {
+            for p in [a, b] {
+                let rho = p[0].hypot(p[1]);
+                assert!((13.0 - 1e-9..=13.0 + TOL).contains(&rho), "{p:?} is {rho} from the axis, want 13");
+            }
+            on_wall += 1;
+        }
+    }
+    assert!(on_wall > 50, "only {on_wall} wall moves");
+    // Climb: the boss (the part) on the right of travel, so the contours go clockwise round it.
+    let (mut cw, mut ccw) = (0, 0);
+    for (a, b) in level_moves(&plan.moves) {
+        if a[2] > 3.0 && a[2] < 12.0 {
+            if a[0] * b[1] - a[1] * b[0] < 0.0 {
+                cw += 1;
+            } else {
+                ccw += 1;
+            }
+        }
+    }
+    assert!(cw > 10 * ccw.max(1), "climb contours ran {cw} clockwise, {ccw} counter-clockwise");
+}
+
+/// In a work plane tilted 30° (a 3+2 setup): a ball on a plate seen along a tilted tool axis,
+/// so the plate is a 30° slope (shallow) and the ball's steep band runs round it at a slant. The
+/// passes never come into the ball or the plate, the last check passes, nothing is left unreached,
+/// and both kinds of pass are made.
+#[test]
+fn in_a_work_plane_tilted_30_degrees_passes_stay_out_of_a_ball_on_a_plate() {
+    let (s, r) = (12.0, 3.0);
+    let ball_body = ok(solidcraft_kernel::sphere(Vec3::ZERO, s));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-60.0, -60.0, -5.0), Vec3::new(60.0, 60.0, 0.0)));
+    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, sn, cs]).unwrap();
+    let part = Part3d::read(&[ball_body.record(), plate.record()], &frame).unwrap();
+    // The plate's top (body Z up) seen in the frame: its unit normal.
+    let up = frame.map([0.0, 0.0, 1.0, 0.0]);
+    let up = [up[0], up[1], up[2]];
+    let stack = ball(2.0 * r);
+    let region = square(22.0);
+    let mut set = settings();
+    set.stepdown = 2.0;
+    set.stepover = 2.0;
+    set.floor = -20.0;
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", plan.findings);
+    for p in densely(&plan.moves) {
+        // The ball end's centre: out of the ball grown by r, and r or more over the plate.
+        let c = [p[0], p[1], p[2] + r];
+        let from_centre = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        assert!(from_centre >= s + r - 1e-9, "into the ball at {p:?} ({from_centre})");
+        let over = c[0] * up[0] + c[1] * up[1] + c[2] * up[2];
+        assert!(over >= r - 1e-9, "into the plate at {p:?} ({over})");
+    }
+    let levels = level_moves(&plan.moves).len();
+    let mut slanted = 0;
+    let mut at: Option<[f64; 3]> = None;
+    for m in &plan.moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Linear
+            && (m.to[2] - p[2]).abs() > 1e-9
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+        {
+            slanted += 1;
+        }
+        at = Some(m.to);
+    }
+    assert!(levels > 50, "only {levels} contour moves");
+    assert!(slanted > 50, "only {slanted} pass moves over the slope");
+}
+
+#[test]
+fn bad_values_are_refused_by_name_and_a_stop_ends_it() {
+    let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, 10.0)).record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(15.0);
+    for change in [
+        |s: &mut SteepShallow| s.slope = 0.0,
+        |s: &mut SteepShallow| s.slope = std::f64::consts::FRAC_PI_2,
+        |s: &mut SteepShallow| s.stepdown = 0.0,
+        |s: &mut SteepShallow| s.stepover = -1.0,
+        |s: &mut SteepShallow| s.overlap = -0.1,
+        |s: &mut SteepShallow| s.tolerance = f64::NAN,
+        |s: &mut SteepShallow| s.smoothing = Some(-1.0),
+    ] {
+        let mut set = settings();
+        change(&mut set);
+        match steep_shallow(&part, &stack, &region, &set, Stop::NEVER) {
+            Err(SurfaceError::Parameter { .. }) => {}
+            other => panic!("{set:?}: {other:?}"),
+        }
+    }
+    let flag = AtomicBool::new(true);
+    flag.store(true, Ordering::Relaxed);
+    match steep_shallow(&part, &stack, &region, &settings(), Stop::on(&flag)) {
+        Err(SurfaceError::Cancelled) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn steep_and_shallow_is_the_same_on_one_core_and_on_many() {
+    use solidcraft_cam_par::with_threads;
+    let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0)).record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(26.0);
+    let set = SteepShallow { stepdown: 5.0, stepover: 5.0, direction: CutDirection::Both, smoothing: Some(0.5 * TOL), ..settings() };
+    let one = with_threads(1, || steep_shallow(&part, &stack, &region, &set, Stop::NEVER)).unwrap();
+    assert!(one.moves.len() > 50);
+    let many = with_threads(3, || steep_shallow(&part, &stack, &region, &set, Stop::NEVER)).unwrap();
+    assert_eq!(many, one);
+}

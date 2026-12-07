@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 solidcraft-cam-model = { workspace = true }
+solidcraft-cam-par = { workspace = true }

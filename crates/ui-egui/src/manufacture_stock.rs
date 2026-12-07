@@ -380,7 +380,7 @@ pub(crate) fn read_cuts(app: &mut SolveApp, f: &mut StockFields, setup: &str) {
 pub(crate) fn add_cut(app: &mut SolveApp, f: &mut StockFields, from_face: bool) {
     let Some(setup) = f.setups.get(f.from_setup).map(|(id, _)| id.clone()) else { return };
     let ask = if from_face {
-        selected_face(app).map(|face| json!({ "setup": setup, "face": face }))
+        selected_face(app, &setup).map(|face| json!({ "setup": setup, "face": face }))
     } else {
         let axis = AXIS_NAMES.get(f.cut_axis).copied().unwrap_or("x");
         let keep = if f.cut_keep == 1 { "plus" } else { "minus" };
@@ -476,7 +476,7 @@ fn saw_cuts(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
 }
 
 /// The one flat face of the part that is selected, as a geometry reference.
-fn selected_face(app: &SolveApp) -> Result<String, String> {
+fn selected_face(app: &SolveApp, setup: &str) -> Result<String, String> {
     let st = app.session.world_state().map_err(|e| e.to_string())?;
     let picked = crate::manufacture_operation_form::flat_faces_from_selection(&st, &app.session.selection);
     match picked.refs.as_slice() {

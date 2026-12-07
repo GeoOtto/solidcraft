@@ -24,7 +24,16 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
 }
 
 fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: op.into(),
+        tool: tool.into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn passes() -> Passes {
@@ -359,7 +368,7 @@ fn machine() -> Machine {
 fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
     let ops = vec![
         op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
-        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes() }),
+        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes(), rest: false }),
         op(
             "contour",
             "Profile",
@@ -371,9 +380,11 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 stepovers: 1,
                 finish_passes: 0,
                 finish_stepover: 0.0,
+                tabs: None,
+                entry: None,
             },
         ),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None }),
+        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0 }),
     ];
     let line = |z: f64| {
         vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]

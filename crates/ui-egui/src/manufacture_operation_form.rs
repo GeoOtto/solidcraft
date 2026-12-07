@@ -389,6 +389,10 @@ pub struct OperationForm {
     pub hole_chamfer: bool,
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
+    /// A contour's holding tabs, carried as the operation has them until the form shows them.
+    pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
+    /// A contour's picked start (design coordinates, mm), carried until the form has its pick button.
+    pub contour_entry: Option<[f64; 3]>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
@@ -645,6 +649,8 @@ impl OperationForm {
             hole_chamfer: false,
             hole_chamfer_by: 0,
             hole_chamfer_size: len(0.5),
+            contour_tabs: None,
+            contour_entry: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -756,24 +762,26 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
                 self.geometry = edges.clone();
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
                 // A contour saved with no finishing passes stores stepover 0; show the default so
                 // adding a pass later doesn't run it on the same line (Bench Ben).
                 self.finish_stepover = len(if *finish_stepover > 0.0 { *finish_stepover } else { FINISH_STEPOVER });
+                self.contour_tabs = tabs.clone();
+                self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
                 if passes.stepdown <= 0.0 || passes.stepdown >= passes.top - passes.bottom - 1e-6 {
                     self.stepdown.clear();
                 }
             }
-            Strategy::Pocket2d { faces, passes } => {
+            Strategy::Pocket2d { faces, passes, .. } => {
                 self.geometry = faces.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite } => {
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, .. } => {
                 self.geometry = faces.clone();
                 self.read_passes(doc, passes);
                 self.optimal_load = len(*optimal_load);
@@ -842,7 +850,7 @@ impl OperationForm {
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle, chamfer } => {
+            Strategy::Drill { holes, cycle, chamfer, .. } => {
                 self.geometry = holes.clone();
                 self.hole_chamfer = chamfer.is_some();
                 match *chamfer {
@@ -868,7 +876,7 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, .. } => {
                 self.optimal_load = len(*optimal_load);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
@@ -876,7 +884,7 @@ impl OperationForm {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
@@ -1183,15 +1191,18 @@ impl OperationForm {
                     stepovers,
                     finish_passes,
                     finish_stepover,
+                    tabs: self.contour_tabs.clone(),
+                    entry: self.contour_entry,
                 }
             }
-            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
+            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: false },
             StrategyChoice::Adaptive => Strategy::Adaptive2d {
                 faces: geometry,
                 passes: passes()?,
                 optimal_load: len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?,
                 from_outside: self.from_outside,
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
+                rest: false,
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
             StrategyChoice::Bore => {
@@ -1234,7 +1245,7 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 // Each level is cleared at `passes.stepover` radial width: the load.
                 let passes = Passes { stepover: optimal_load, ..passes()? };
-                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces }
+                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces, rest: true }
             }
             StrategyChoice::Parallel => {
                 let angle = length_input::eval(doc, &self.parallel_angle, ValueKind::Angle)
@@ -1251,7 +1262,7 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
-                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
+                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction, cusp: None, overlap: None, shallow_angle: None, edge_band: 0.15 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
@@ -1287,7 +1298,7 @@ impl OperationForm {
                 } else {
                     None
                 };
-                Strategy::Drill { holes: geometry, cycle, chamfer }
+                Strategy::Drill { holes: geometry, cycle, chamfer, tip_through: false, break_through: 0.0 }
             }
         };
         let kind = match (self.orientation, self.work_plane) {

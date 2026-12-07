@@ -186,13 +186,17 @@ pub mod log_file;
 mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
+pub mod manufacture_actions;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_fixture_view;
+mod manufacture_generate;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
+mod manufacture_stock_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;
 mod manufacture_tool_picker;
@@ -985,6 +989,8 @@ pub struct SolveApp {
     /// The Inspect Design window, when it is open (#20662).
     pub design_report: Option<design_report::DesignReport>,
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
+    /// The Manufacture window's last Simulate or Post answer.
+    pub(crate) manufacture_actions: manufacture_actions::State,
     /// The CAM Tools window, when open.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
@@ -1471,6 +1477,7 @@ impl SolveApp {
             sketch_report: None,
             design_report: None,
             manufacture: None,
+            manufacture_actions: Default::default(),
             manufacture_tools: None,
             bom: None,
             material_card_review: None,

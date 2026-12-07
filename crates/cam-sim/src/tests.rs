@@ -61,7 +61,16 @@ fn line(to: [f64; 3]) -> Move {
     mv(MoveKind::Linear, to, 1000.0)
 }
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 10000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
@@ -177,10 +186,34 @@ fn arcs_follow_their_direction_and_cycles_go_down_and_back() {
         mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 2.0 }, [5.0, 0.0, 0.0], 100.0),
     ]);
     let s = motion::spans(&drill, None, 0.01).unwrap();
-    // Across at Z50, down to the R plane at Z2, feed to −10, back to Z2.
+    // Across at Z50, down to the R plane at Z2, feed to −10, back to Z2, then (G98, as the posts
+    // write it) straight up to Z50 where it came in.
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
-    assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0]]);
-    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true]);
+    assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0], [5.0, 0.0, 50.0]]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true, true]);
+}
+
+/// A toolpath that begins with cycles starts at the first one's R plane, as the posts write it
+/// (`G43 Z<R>`): G98 then returns there, so the tool crosses from hole A to hole B at R, never
+/// at where the last operation ended, and the time counts no rise (Vera, #208). With no start,
+/// hole A is still drilled, from its R plane.
+#[test]
+fn a_toolpath_that_starts_with_cycles_crosses_between_holes_at_the_r_plane() {
+    let cycle = || MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 2.0 };
+    let drill = path(vec![mv(cycle(), [0.0, 0.0, 0.0], 100.0), mv(cycle(), [20.0, 0.0, 0.0], 100.0)]);
+    let s = motion::spans(&drill, Some([0.0, 0.0, 50.0]), 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    // From Z50 down to R at Z2, feed to -10, back to Z2; across to B at Z2; down and back.
+    assert_eq!(ends, vec![[0.0, 0.0, 2.0], [0.0, 0.0, -10.0], [0.0, 0.0, 2.0], [20.0, 0.0, 2.0], [20.0, 0.0, -10.0], [20.0, 0.0, 2.0]]);
+    let t = cycle_time(&drill, 6000.0, Some([0.0, 0.0, 50.0])).unwrap();
+    // Rapids: 48 down, 12 up, 20 across, 12 up (no rise back to 50); feeds 12 + 12 at 100.
+    assert!(near(t.rapid_length, 48.0 + 12.0 + 20.0 + 12.0, 1e-12), "{t:?}");
+    assert!(near(t.feed_length, 24.0, 1e-12), "{t:?}");
+
+    let s = motion::spans(&drill, None, 0.01).unwrap();
+    assert!(s.iter().any(|s| !s.rapid && near(s.from.x, 0.0, 1e-12) && near(s.to.z, -10.0, 1e-12)), "hole A is drilled: {s:?}");
+    let t = cycle_time(&drill, 6000.0, None).unwrap();
+    assert!(near(t.feed_length, 24.0, 1e-12), "{t:?}");
 }
 
 /// Engraved text runs as its strokes: from Z 10 over (1, 0) at R 2, down 2.5 at 100, along 6 at
@@ -856,19 +889,20 @@ fn a_drill_cycle_in_a_tilted_work_plane_runs_along_its_axis() {
     p.work_plane = side_plane();
     let s = motion::spans(&p, None, 0.01).unwrap();
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
-    // From plane Z 20 (WCS x 70) down to 5, −10 and back to 5: WCS x 55, 40, 55, at y 15, z 10.
-    let want = [[55.0, 15.0, 10.0], [40.0, 15.0, 10.0], [55.0, 15.0, 10.0]];
-    assert_eq!(ends.len(), 3, "{ends:?}");
+    // From plane Z 20 (WCS x 70) down to 5, −10, back to 5 and (G98) up to 20: WCS x 55, 40, 55,
+    // 70, at y 15, z 10.
+    let want = [[55.0, 15.0, 10.0], [40.0, 15.0, 10.0], [55.0, 15.0, 10.0], [70.0, 15.0, 10.0]];
+    assert_eq!(ends.len(), 4, "{ends:?}");
     for (got, want) in ends.iter().zip(want) {
         assert!(got.iter().zip(want).all(|(a, b)| near(*a, b, 1e-12)), "{ends:?}");
     }
     assert!(near(s[0].from.x, 70.0, 1e-12), "{:?}", s[0].from);
-    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, true]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, true, true]);
     assert!(s.iter().all(|s| near(s.axis_to.x, 1.0, 1e-12) && near(s.axis_from.x, 1.0, 1e-12)));
     // Timed in the plane: fed 15 from the R plane to the bottom at 100 mm/min, 9 s; rapids 15
-    // down to the R plane and 15 back up.
+    // down to the R plane, 15 back up to it and 15 on up to where it came in (G98).
     let t = cycle_time(&p, 6000.0, None).unwrap();
-    assert!(near(t.feed_s, 9.0, 1e-12) && near(t.rapid_length, 30.0, 1e-12), "{t:?}");
+    assert!(near(t.feed_s, 9.0, 1e-12) && near(t.rapid_length, 45.0, 1e-12), "{t:?}");
     // A flat 6 mm drilled 10 into the face: its tip's centre, 10 in from the face and 10 from the
     // top and bottom, is the deepest point.
     let opts = PartCheckOptions::default();
@@ -1375,6 +1409,20 @@ fn a_fin_thinner_than_a_cell_is_kept_by_the_conservative_stock() {
     assert!(cons.operation("op1", "b").unwrap().report.is_ok());
 }
 
+#[test]
+fn compensation_markers_are_skipped_but_must_be_well_placed() {
+    use solidcraft_cam_model::CompSide;
+    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [99.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let lin = |x: f64| Move { kind: MoveKind::Linear, to: [x, 0.0, 0.0], axis: [0.0, 0.0, 1.0], feed: 100.0 };
+    // The markers' own points mean nothing: the spans are the lines alone.
+    let good = path(vec![lin(0.0), mk(Some(CompSide::Left)), lin(5.0), lin(10.0), mk(None), lin(15.0)]);
+    let s = motion::spans(&good, None, 0.01).unwrap();
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert!(s.iter().all(|s| s.from.y == 0.0 && s.to.y == 0.0), "{s:?}");
+    let lone = path(vec![lin(0.0), mk(None), lin(5.0)]);
+    assert!(motion::spans(&lone, None, 0.01).is_err());
+}
+
 /// The widest radius any piece of `c` has at height `h` (0 outside the tool).
 fn radius_of(c: &Cutter, h: f64) -> f64 {
     c.pieces().iter().filter(|(_, p)| p.h_range().0 <= h && h <= p.h_range().1).map(|(_, p)| p.radius_at(h)).fold(0.0, f64::max)
@@ -1599,4 +1647,141 @@ fn a_move_that_cannot_be_sampled_ends_the_simulation_with_the_moves_before_it_cu
     // Under the first move the floor is at 15; where only the second would have gone, untouched.
     assert_eq!(s.column(9, 40), &[(0.0, 15.0)]);
     assert_eq!(s.column(100, 40), &[(0.0, 20.0)]);
+}
+
+// ---- The stock as a closed mesh (stock to solid body) ----
+
+/// Every edge is used once each way (or, where the solid touches itself, as often one way as
+/// the other), and no triangle is degenerate.
+fn assert_closed(m: &ClosedMesh) {
+    let mut directed: std::collections::HashMap<(u32, u32), i64> = std::collections::HashMap::new();
+    for t in &m.triangles {
+        assert!(t[0] != t[1] && t[1] != t[2] && t[2] != t[0], "{t:?}");
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *directed.entry((a, b)).or_default() += 1;
+        }
+    }
+    for (&(a, b), &n) in &directed {
+        assert_eq!(directed.get(&(b, a)).copied().unwrap_or(0), n, "edge {a}-{b} is open");
+        if !m.self_touching {
+            assert_eq!(n, 1, "edge {a}-{b} used {n} times");
+        }
+    }
+}
+
+fn mesh_bounds(m: &ClosedMesh) -> ([f64; 3], [f64; 3]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in &m.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (lo, hi)
+}
+
+#[test]
+fn a_stock_becomes_a_closed_mesh_of_exactly_its_material() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let m = s.solid_mesh(1_000_000).unwrap();
+    assert_closed(&m);
+    assert!(!m.self_touching);
+    assert!(near(m.volume(), s.volume(), 1e-9 * s.volume()), "{} vs {}", m.volume(), s.volume());
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(lo.iter().zip([0.0, 0.0, 0.0]).chain(hi.iter().zip([100.0, 40.0, 20.0])).all(|(a, b)| near(*a, b, 1e-9)), "{lo:?} {hi:?}");
+    // Flats are merged: the block with one slot through it is a few rectangles, not 16000 columns'.
+    assert!(m.triangles.len() < 400, "{}", m.triangles.len());
+    // Refused, before it is built, past the triangle cap.
+    let n = m.triangles.len();
+    let e = s.solid_mesh(10).unwrap_err().to_string();
+    assert!(e.contains(&format!("{n} triangles, more than 10")), "{e}");
+    let suggested = crate::solid::coarser_cell(s.cell(), n, 10);
+    assert!(e.contains(&format!("a cell of {suggested:.2} mm")), "{e}");
+    assert!(suggested >= s.cell() * n as f64 / 10.0 && suggested < s.cell() * n as f64 / 10.0 + 0.01, "{suggested}");
+    assert_eq!(crate::solid::coarser_cell(0.05, 50, 100), 0.05, "a mesh under the cap keeps its cell");
+    // The material's box: the block, which the slot does not reach the ends of.
+    let (lo, hi) = s.bounds().unwrap();
+    assert!(near(lo.x, 0.0, 1e-9) && near(lo.y, 0.0, 1e-9) && near(lo.z, 0.0, 1e-9), "{lo:?}");
+    assert!(near(hi.x, 100.0, 1e-9) && near(hi.y, 40.0, 1e-9) && near(hi.z, 20.0, 1e-9), "{hi:?}");
+}
+
+#[test]
+fn a_stock_touching_itself_along_an_edge_stays_closed_and_says_so() {
+    // Four 1 mm columns; the two on one diagonal plunged out: what is left meets along the
+    // vertical edge at (1, 1).
+    let mut s = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    let pin = tool(ToolKind::FlatEndMill, 0.5, 0.0, 20.0, 30.0, 0.5);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(0.5, 1.5, -1.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(1.5, 0.5, -1.0), Vec3::Z);
+    let m = s.solid_mesh(1000).unwrap();
+    assert!(m.self_touching);
+    assert_closed(&m);
+    assert!(near(m.volume(), 2.0, 1e-12));
+}
+
+#[test]
+fn a_grown_stock_holds_the_real_material_with_room_for_the_fit() {
+    // A 60 × 40 × 20 block with a flat 10 slot along X at Y20, floor at Z15: the real air is
+    // |y − 20| < 5 above Z15. Grown for a 0.25 fit at a 0.5 cell, the dexel solid holds every
+    // point within 0.25 of the real material; the plain copy loses some of them.
+    let cell = 0.5;
+    let fit = 0.25;
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [60.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let cut = slot("slot", 20.0, 15.0);
+    let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &cut, tool: &tool }] }];
+    let near_real = [
+        // Off each slot wall, off the floor, off the top, off the block's ends and sides.
+        [30.0, 15.0 + fit - 1e-4, 17.0],
+        [30.0, 25.0 - fit + 1e-4, 17.0],
+        [30.0, 20.0, 15.0 + fit - 1e-4],
+        [30.0, 5.0, 20.0 + fit - 1e-4],
+        [-fit + 1e-4, 5.0, 10.0],
+        [60.0 + fit - 1e-4, 5.0, 10.0],
+        [30.0, -fit + 1e-4, 10.0],
+        [30.0, 5.0, -fit + 1e-4],
+    ];
+    let held = |grow: f64| {
+        let opts = ProcessOptions { cell: Some(cell), grow, ..ProcessOptions::default() };
+        let done = process::run(&runs, &[], &opts, &|| false).unwrap();
+        let end = done.after_setup("op1").unwrap();
+        near_real.iter().filter(|p| end.dexels.contains(Vec3::new(p[0], p[1], p[2]))).count()
+    };
+    assert_eq!(held(snapshot_growth(cell, fit)), near_real.len());
+    assert!(held(0.0) < near_real.len());
+}
+
+#[test]
+fn a_stock_mesh_lands_in_design_coordinates_through_tilted_setups_and_saw_cuts() {
+    // A setup whose WCS has X along design Y and Z along design X (so its Y is design Z), its
+    // origin at design (10, 0, 0): a 10 × 6 × 4 box in it is design X 10..14, Y 0..10, Z 0..6.
+    let opts = ProcessOptions { cell: Some(1.0), ..ProcessOptions::default() };
+    let tilted =
+        setup("op1", [10.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], SetupStockKind::Box { min: [0.0; 3], max: [10.0, 6.0, 4.0], tenon: None });
+    // The next setup takes that stock less a saw cut at design Y5, the offcut at Y > 5.
+    let sawn = setup(
+        "op2",
+        [0.0; 3],
+        [1.0, 0.0, 0.0],
+        Z,
+        SetupStockKind::FromSetup {
+            setup: "op1".into(),
+            cuts: vec![solidcraft_cam_model::SawCut { point: [0.0, 5.0, 0.0], normal: [0.0, 1.0, 0.0], note: String::new() }],
+        },
+    );
+    let runs = [SetupRun { setup: &tilted, operations: vec![] }, SetupRun { setup: &sawn, operations: vec![] }];
+    let done = process::run(&runs, &[], &opts, &|| false).unwrap();
+    let close3 = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| near(a[k], b[k], 1e-9));
+    let m = done.after_setup("op1").unwrap().solid_mesh(10_000).unwrap();
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 10.0, 6.0]), "{lo:?} {hi:?}");
+    // The stock's own box, moved into the design, is the same box here (the turn is square).
+    let (blo, bhi) = done.after_setup("op1").unwrap().bounds().unwrap();
+    assert!(close3([blo.x, blo.y, blo.z], lo) && close3([bhi.x, bhi.y, bhi.z], hi), "{blo:?} {bhi:?}");
+    let m = done.after_setup("op2").unwrap().solid_mesh(10_000).unwrap();
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 5.0, 6.0]), "{lo:?} {hi:?}");
+    assert!(near(m.volume(), 4.0 * 5.0 * 6.0, 1e-9));
 }

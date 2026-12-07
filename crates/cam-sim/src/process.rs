@@ -36,8 +36,17 @@ pub fn wcs_frame(wcs: &Wcs) -> Result<Rigid3, SimError> {
 /// # Errors
 /// As [`wcs_frame`], or a work plane whose axes are not square.
 pub fn toolpath_frame(wcs: &Wcs, toolpath: &Toolpath) -> Result<Rigid3, SimError> {
+    plane_frame(wcs, toolpath.work_plane)
+}
+
+/// The frame of a work plane given in `wcs` (origin, X, Z; `None`: the WCS itself) as a motion to
+/// the design's: what [`toolpath_frame`] reads from a toolpath, for an operation before it has one.
+///
+/// # Errors
+/// As [`toolpath_frame`].
+pub fn plane_frame(wcs: &Wcs, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<Rigid3, SimError> {
     let to_design = wcs_frame(wcs)?;
-    let Some((o, x, z)) = toolpath.work_plane else { return Ok(to_design) };
+    let Some((o, x, z)) = work_plane else { return Ok(to_design) };
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let (o, x, z) = (v(o), v(x), v(z));
     let plane = Rigid3::frame(o, x, z.cross(x))
@@ -65,6 +74,30 @@ impl InProcessStock {
     #[must_use]
     pub fn volume(&self) -> f64 {
         self.dexels.volume()
+    }
+
+    /// A box in the design's coordinates that holds the material: [`DexelStock::bounds`]'s
+    /// corners moved into the design; `None` when nothing is left.
+    #[must_use]
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let (lo, hi) = self.dexels.bounds()?;
+        let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for k in 0..8 {
+            let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+            let q = self.frame.point(c);
+            min = Vec3::new(min.x.min(q.x), min.y.min(q.y), min.z.min(q.z));
+            max = Vec3::new(max.x.max(q.x), max.y.max(q.y), max.z.max(q.z));
+        }
+        Some((min, max))
+    }
+
+    /// The material as a closed mesh in the design's coordinates ([`DexelStock::solid_mesh`]).
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn solid_mesh(&self, max_triangles: usize) -> Result<crate::ClosedMesh, SimError> {
+        Ok(self.dexels.solid_mesh(max_triangles)?.moved(&self.frame))
     }
 
     /// The stock read in another frame, given as a motion from it to the design's (a
@@ -100,6 +133,23 @@ pub struct ProcessOptions {
     /// Which copy of the stock is built.
     #[serde(default)]
     pub model: StockModel,
+    /// Grows the copy by this much all round, mm (0 by default): start stocks are made this
+    /// much bigger, saw cuts are made this much further out, and every cut is made with the
+    /// flutes shrunk by it on top of the model's own erosion. For a copy that must hold all the
+    /// real material with room to spare, such as a stock turned into a solid body
+    /// ([`snapshot_growth`]).
+    #[serde(default)]
+    pub grow: f64,
+}
+
+/// The growth ([`ProcessOptions::grow`]) for a stock that becomes a solid body fitted within
+/// `fit` mm of its mesh: half a cell's diagonal across (how far a point can be from its column's
+/// centre line), plus `fit`, plus a hundredth of a cell (how far a body stock's interval ends can
+/// be from the body's surface, [`DexelStock::from_solid`]), plus a micron. Then the dexel solid
+/// holds the real stock grown by `fit`, and a fit within `fit` of it still holds the real stock.
+#[must_use]
+pub fn snapshot_growth(cell: f64, fit: f64) -> f64 {
+    std::f64::consts::SQRT_2 * cell / 2.0 + fit + cell / 100.0 + 1e-3
 }
 
 /// Which copy of the stock [`run`] builds.
@@ -221,20 +271,27 @@ fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> 
 fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacle)], options: &ProcessOptions) -> Result<InProcessStock, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
     let frame = wcs_frame(&setup.wcs)?;
+    let g = crate::finite("grow", options.grow)?.max(0.0);
     match &setup.stock {
         // A dovetail tenon is left as material (the conservative side, `cam_model::Tenon`).
         Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
-            Ok(InProcessStock { dexels: DexelStock::boxed(*min, *max, cell).map_err(|e| named(e.to_string()))?, frame })
+            let (min, max) = (min.map(|v| v - g), max.map(|v| v + g));
+            Ok(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(|e| named(e.to_string()))?, frame })
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
-            let dexels = DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell).map_err(|e| named(e.to_string()))?;
+            let dexels = DexelStock::cylinder(*center, radius + g, z_min - g, z_max + g, cell).map_err(|e| named(e.to_string()))?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * outer_radius, 2.0 * outer_radius)?;
-            let dexels = DexelStock::tube(*center, *outer_radius, *inner_radius, *z_min, *z_max, cell).map_err(|e| named(e.to_string()))?;
+            let dexels = if inner_radius - g > 0.0 {
+                DexelStock::tube(*center, outer_radius + g, inner_radius - g, z_min - g, z_max + g, cell)
+            } else {
+                DexelStock::cylinder(*center, outer_radius + g, z_min - g, z_max + g, cell)
+            }
+            .map_err(|e| named(e.to_string()))?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Body { body } => {
@@ -252,10 +309,11 @@ fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacl
                 max = max.max(p);
             }
             let cell = auto_cell(options, max.x - min.x, max.y - min.y)?;
-            let m = Vec3::new(cell, cell, cell);
+            let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
+            let grown = Grown(solid, g);
             let dexels =
-                DexelStock::from_solid(solid, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(|e| named(e.to_string()))?;
+                DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(|e| named(e.to_string()))?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::FromSetup { setup: earlier, cuts } => {
@@ -270,10 +328,39 @@ fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacl
             for c in cuts {
                 let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2]));
                 let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
+                // A grown copy saws `g` further into the offcut.
+                let p = match n.normalized() {
+                    Some(u) if g > 0.0 => p + u * g,
+                    _ => p,
+                };
                 stock.dexels.saw_cut(p, n).map_err(|e| named(e.to_string()))?;
             }
             Ok(stock)
         }
+    }
+}
+
+/// A solid grown by `.1` all round: its signed distance less the growth, which is exact in sign
+/// for the grown solid and changes no faster than the solid's own.
+struct Grown<'a>(&'a dyn Obstacle, f64);
+
+impl Obstacle for Grown<'_> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
+        Ok(self.0.signed_distance(p)? - self.1)
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let (lo, hi) = self.0.bounds();
+        let g = Vec3::new(self.1, self.1, self.1);
+        (lo - g, hi + g)
+    }
+
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, crate::ObstacleError>> {
+        self.0.min_over_disc(center, normal, radius).map(|r| r.map(|d| d - self.1))
+    }
+
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), crate::ObstacleError>> {
+        self.0.box_bounds(min, max).map(|r| r.map(|(a, b)| (a - self.1, b - self.1)))
     }
 }
 
@@ -319,7 +406,7 @@ pub fn run(
                     let erode = match options.model {
                         StockModel::Centre => 0.0,
                         StockModel::Conservative => conservative_erosion(current.dexels.cell()),
-                    };
+                    } + options.grow.max(0.0);
                     simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
                 })
                 .map_err(|e| e.to_string());

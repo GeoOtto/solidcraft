@@ -16,6 +16,10 @@ pub struct GenerateParams {
     /// A setup's id: every operation in it that is not suppressed, in program order.
     #[serde(default)]
     pub setup: Option<String>,
+    /// With `operation`: also the later rest roughing that starts from what it leaves (it is out
+    /// of date once the operation changes). Their failures are listed, not refused.
+    #[serde(default)]
+    pub dependents: bool,
 }
 
 /// Read one operation's generated toolpath.
@@ -148,4 +152,35 @@ pub struct MeasureResult {
     /// and when measured in a work plane.
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
+}
+
+/// Set the saved heights of operations with height references to what the references give now.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ResolveHeightsParams {
+    /// Only this setup's operations.
+    #[serde(default)]
+    pub setup: Option<String>,
+    /// Only this operation.
+    #[serde(default)]
+    pub operation: Option<String>,
+}
+
+/// The result of `cam.operation.resolve_heights`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HeightsResolved {
+    /// The operations whose saved heights changed.
+    pub changed: Vec<String>,
+    /// The operations a height of which could not be resolved: their last heights are kept.
+    pub unresolved: Vec<UnresolvedHeightItem>,
+}
+
+/// A height that could not be resolved.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnresolvedHeightItem {
+    pub operation: String,
+    /// `top`, `bottom`, `clearance` or `retract`.
+    pub height: String,
+    /// Why, in plain words.
+    pub why: String,
 }

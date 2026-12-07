@@ -19,12 +19,19 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, ProcessStock, SetupRun, StockModel};
+use solidcraft_cam_surface::Stop;
+use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
+use solidcraft_cam_toolpath::bore::BoreHole;
+use solidcraft_doc::manufacture::model::{
+    Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs, MoveKind, Tool,
+};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -46,7 +53,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
-        .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
+        .params("operation?: id; setup?: id (every operation not suppressed); exactly one; dependents?: bool (false; with operation, also the rest roughing after it) → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup, or dependents)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
         .contract(&TOOLPATH)
         .output(output_schema_for::<ToolpathResult>)
@@ -184,7 +191,7 @@ impl Frame {
     }
 
     /// The frame an operation's toolpath is in: the WCS, or its work plane given in the WCS.
-    fn of_operation(w: &Wcs, op: &Operation) -> std::result::Result<Frame, String> {
+    pub(crate) fn of_operation(w: &Wcs, op: &Operation) -> std::result::Result<Frame, String> {
         let wcs = Frame::of_wcs(w)?;
         match &op.kind {
             OperationKind::Positional { origin, x_axis, z_axis, .. } => {
@@ -411,10 +418,197 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
                 used.push(b.name.clone());
             }
         }
+        Strategy::Bore { holes, internal, .. } => {
+            if holes.is_empty() {
+                return Err("pick the round walls to bore".into());
+            }
+            for reference in holes {
+                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
+                g.bores.push(bore_hole(frame, b, i, reference, *internal)?);
+                used.push(b.name.clone());
+            }
+        }
+        Strategy::Trace { curves, .. } => {
+            if curves.is_empty() {
+                return Err("pick the edges to trace".into());
+            }
+            for reference in curves {
+                let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
+                g.paths.push(vec![level_edge(frame, b, index, reference)?]);
+                used.push(b.name.clone());
+            }
+        }
         // 3D strategies: their crate is not written yet, and generating says so.
         _ => {}
     }
     Ok((g, used))
+}
+
+/// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
+/// diameter in `frame`, whether it is a whole cylinder (a closed edge round it), and nothing yet
+/// of what is there before it ([`bore_starts`] fills that from the program).
+fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool) -> std::result::Result<BoreHole, String> {
+    let (h, diameter) = hole(frame, b, face, reference)?;
+    // The wall's edges, each read off its own exact curve (never points sampled along it).
+    let edges: Vec<Vec<[f64; 3]>> = b
+        .body
+        .edge_faces_and_points()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (fs, _))| fs.iter().any(|f| *f as usize == face))
+        .map(|(i, _)| exact_points(b, i, 4).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read")))
+        .collect::<std::result::Result<_, _>>()?;
+    // Which side the material is on: the face's normal points out of it, away from the axis on
+    // a boss, towards it in a hole.
+    let on =
+        edges.first().and_then(|pts| pts.get(pts.len() / 2)).copied().ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    let normal = b
+        .body
+        .face_normal_at(face, Vec3 { x: on[0], y: on[1], z: on[2] })
+        .ok()
+        .flatten()
+        .ok_or_else(|| format!("`{reference}`: which side of the wall is metal could not be read"))?;
+    let p = frame.point_in(on);
+    let out = [p[0] - h.at.x, p[1] - h.at.y];
+    let n = frame.point_in(add(frame.origin, arr(normal)));
+    let is_hole = n[0] * out[0] + n[1] * out[1] < 0.0;
+    if is_hole != internal {
+        return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
+    }
+    // A whole cylinder has a closed edge going all the way round: its exact curve starts and
+    // ends at one point and goes somewhere between. A half hole or a slot end has none.
+    let full = edges.iter().any(|pts| match (pts.first(), pts.last()) {
+        (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
+        _ => false,
+    });
+    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, full })
+}
+
+/// `n + 1` points evenly along edge `index`'s own exact curve, from its start vertex to its end,
+/// in design coordinates; `None` when the edge can't be read exactly.
+fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> {
+    let e = b.body.edge_exact(index)?;
+    let c = solidcraft_geom::brep::eval::CurveEval::new(e.parameters()).ok()?;
+    let [t0, t1] = e.interval;
+    (0..=n).map(|k| c.point(t0 + (t1 - t0) * k as f64 / n as f64).map(|p| [p.x, p.y, p.z])).collect()
+}
+
+/// Whether operation `oi` of `setup` reads what earlier operations left: an inside bore starts
+/// from the holes earlier drilling cycles made ([`bore_starts`]).
+fn reads_earlier(setup: &Setup, oi: usize) -> bool {
+    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. }))
+}
+
+/// The depth below a cycle's top where `tool` still cuts its whole diameter, from the cycle's
+/// depth to its tip: a drill's or reamer's point (90° assumed when the tool gives none, which
+/// over-states the point of any wider tip), an end mill's corner. `None` for a tool whose hole
+/// is not trusted as a pilot (spot and centre drills, countersinks, taps and the rest).
+fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
+    use solidcraft_doc::manufacture::model::ToolKind;
+    let r = tool.diameter / 2.0;
+    let short = match tool.kind {
+        ToolKind::Drill | ToolKind::Reamer => {
+            let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
+            r / half.tan()
+        }
+        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
+        // A ball is round to its whole radius, whatever corner radius it was saved with.
+        ToolKind::BallEndMill => tool.corner_radius.max(r),
+        _ => return None,
+    };
+    Some(depth - short).filter(|d| d.is_finite() && *d > 0.0)
+}
+
+/// What is there before each bore of operation `oi` of `setup` starts. Inside: the largest hole,
+/// smaller than the bore, that a drilling cycle of an earlier operation in the same frame cut
+/// on the same centre with a drill, reamer or end mill, read from that operation's current
+/// toolpath (made now when missing): its diameter, and the depth it is that wide to. Anything
+/// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
+/// left stock) is bored from solid. Outside: the stock round the boss, as the circle round the
+/// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
+fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry) {
+    let op = &setup.operations[oi];
+    let Some(Strategy::Bore { internal, .. }) = strategy_of(op) else { return };
+    if !*internal {
+        let plane = match &op.kind {
+            OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+            _ => None,
+        };
+        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()) else { return };
+        for b in &mut g.bores {
+            let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| len([x - b.at.x, y - b.at.y, 0.0]))).fold(0.0_f64, f64::max);
+            b.start_diameter = Some(2.0 * far).filter(|d| *d > b.diameter);
+        }
+        return;
+    }
+    let program = &s.doc.manufacture;
+    // Holes earlier drilling cycles made: centre, diameter, bottom of the full diameter.
+    let mut made: Vec<(Vec2, f64, f64)> = Vec::new();
+    for earlier in setup.operations.iter().take(oi).filter(|o| !o.suppressed) {
+        if !matches!(strategy_of(earlier), Some(Strategy::Drill { .. })) {
+            continue;
+        }
+        let Ok(f) = Frame::of_operation(&setup.wcs, earlier) else { continue };
+        if f != *frame {
+            continue;
+        }
+        let Some(tool) = program.tool(&earlier.tool) else { continue };
+        if full_diameter_depth(tool, 1.0e3).is_none() {
+            continue;
+        }
+        let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+        for m in &toolpath.moves {
+            if let MoveKind::Cycle { depth, .. } = &m.kind
+                && let Some(full) = full_diameter_depth(tool, *depth)
+            {
+                made.push((Vec2::new(m.to[0], m.to[1]), tool.diameter, m.to[2] - full));
+            }
+        }
+    }
+    for b in &mut g.bores {
+        let there = made
+            .iter()
+            .filter(|(at, d, _)| (at.x - b.at.x).abs() <= 1e-6 && (at.y - b.at.y).abs() <= 1e-6 && *d < b.diameter)
+            .max_by(|x, y| x.1.total_cmp(&y.1));
+        if let Some((_, d, bottom)) = there {
+            b.start_diameter = Some(*d);
+            b.start_bottom = Some(*bottom);
+        }
+    }
+}
+
+fn strategy_of(op: &Operation) -> Option<&Strategy> {
+    match &op.kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => Some(s),
+        OperationKind::MultiAxis(_) => None,
+    }
+}
+
+/// A level edge (a line or a circular arc) at right angles to the tool axis, as one segment in
+/// `frame`'s XY plane, for a trace. A free-form edge is refused by name.
+fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
+    let exact = b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+    use solidcraft_kernel::api::record::brep::Curve;
+    let circle = match &exact.curve {
+        Curve::Line { .. } => None,
+        Curve::Circle { frame: c, radius } => {
+            let axis = unit(cross(c.x_axis, c.y_axis)).ok_or_else(|| format!("`{reference}`: the arc's plane could not be read"))?;
+            if (dot(axis, frame.z).abs() - 1.0).abs() > 1e-9 {
+                return Err(format!("`{reference}` is an arc tilted to the tool axis: a trace follows level edges"));
+            }
+            let centre = frame.point_in(c.origin);
+            Some(([centre[0], centre[1]], *radius))
+        }
+        _ => return Err(format!("`{reference}` is a free-form curve: a trace follows lines and arcs")),
+    };
+    // Its ends and the way round it goes, off its own exact curve: start, quarter, middle,
+    // three quarters, end.
+    let pts: Vec<[f64; 3]> = exact_points(b, index, 4)
+        .ok_or_else(|| format!("`{reference}`: the edge could not be read"))?
+        .into_iter()
+        .map(|q| frame.point_in(q))
+        .collect();
+    solidcraft_cam_toolpath::resolve::level_edge(&pts, circle).map_err(|e| format!("`{reference}`: {e}"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -490,7 +684,113 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // Rest roughing also depends on every operation before it in the setups it starts from.
+    for k in rest_chain(mfg, si, oi).iter().flatten() {
+        let su = mfg.setups.get(*k)?;
+        let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
+        let mut bare = su.clone();
+        bare.operations.clear();
+        serde_json::to_string(&bare).ok()?.hash(&mut h);
+        for o in ops {
+            serde_json::to_string(o).ok()?.hash(&mut h);
+            serde_json::to_string(&mfg.tool(&o.tool)).ok()?.hash(&mut h);
+        }
+    }
+    // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
+    // operation and its tool, more than it reads, never less.
+    if reads_earlier(setup, oi) {
+        for earlier in setup.operations.iter().take(oi) {
+            serde_json::to_string(earlier).ok()?.hash(&mut h);
+            serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
+        }
+    }
     Some((h.finish(), setup.id.clone()))
+}
+
+/// For a rest-roughing operation (`oi` of setup `si`), the setups whose operations make the stock
+/// it starts from, first to run first: its own, and before it each setup whose leftover stock
+/// that one starts from. `None` for any other operation.
+fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
+    let op = mfg.setups.get(si)?.operations.get(oi)?;
+    let rest = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => matches!(st, Strategy::Adaptive3d { rest: true, .. }),
+        OperationKind::MultiAxis(_) => false,
+    };
+    if !rest {
+        return None;
+    }
+    let mut chain = vec![si];
+    let mut k = si;
+    while let Some(Stock::FromSetup { setup: earlier, .. }) = mfg.setups.get(k).map(|su| &su.stock) {
+        // Only a setup that runs earlier, each once: a loop of setups is a broken design.
+        match mfg.setups.iter().position(|su| su.id == *earlier) {
+            Some(j) if j < k && !chain.contains(&j) => {
+                chain.push(j);
+                k = j;
+            }
+            _ => break,
+        }
+    }
+    chain.reverse();
+    Some(chain)
+}
+
+/// The conservative in-process stock after the operations before `oi` of setup `si` (those of
+/// the setups in `chain` before it whole), made from their toolpaths, and the operations left out
+/// because they could not be made (name, why).
+fn stock_before(
+    s: &Session,
+    st: &ModelState,
+    chain: &[usize],
+    si: usize,
+    oi: usize,
+    stop: Stop<'_>,
+) -> std::result::Result<(ProcessStock, Vec<(String, String)>), String> {
+    let mfg = &s.doc.manufacture;
+    let mut skipped = Vec::new();
+    let mut made: Vec<(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool)>)> = Vec::new();
+    for &k in chain {
+        let Some(su) = mfg.setups.get(k) else { continue };
+        let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
+        let mut runs = Vec::new();
+        for o in ops.iter().filter(|o| !o.suppressed) {
+            // One that can't be made counts as cutting nothing: the stock is then more than is
+            // there, still a superset, so the rest toolpath stays safe and says so.
+            let Some(tool) = mfg.tool(&o.tool) else {
+                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                continue;
+            };
+            match toolpath_with(s, st, &o.id, only_flag(stop)) {
+                Ok((t, _, _)) => runs.push((t, tool)),
+                Err(_) if stopped(stop) => return Err(STOPPED.into()),
+                Err(e) => skipped.push((o.name.clone(), e)),
+            }
+        }
+        made.push((k, runs));
+    }
+    let mut solids = Vec::new();
+    for &k in chain {
+        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
+            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
+            let solid = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
+            solids.push((body.clone(), solid));
+        }
+    }
+    let bodies: Vec<(&str, &dyn solidcraft_cam_sim::Obstacle)> =
+        solids.iter().map(|(n, p)| (n.as_str(), p as &dyn solidcraft_cam_sim::Obstacle)).collect();
+    let setups: Vec<SetupRun<'_>> = made
+        .iter()
+        .filter_map(|(k, runs)| {
+            let setup = mfg.setups.get(*k)?;
+            Some(SetupRun { setup, operations: runs.iter().map(|(t, tool)| OperationRun { toolpath: t, tool }).collect() })
+        })
+        .collect();
+    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
+    let stock = solidcraft_cam_sim::process::run(&setups, &bodies, &options, &|| stopped(stop));
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
+    Ok((stock.map_err(|e| e.to_string())?, skipped))
 }
 
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
@@ -543,28 +843,112 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
         .find_map(|e| current(s, Some(st), e).then(|| (e.toolpath.clone(), e.stats.clone())))
 }
 
+/// What a stopped generate answers (never kept: a failure is never cached).
+const STOPPED: &str = "stopped";
+
+/// The share of a rest operation's progress bar spent on the stock its earlier operations leave.
+const STOCK_SHARE: f64 = 0.3;
+
+/// Whether `stop` asks the work to stop.
+fn stopped(stop: Stop<'_>) -> bool {
+    stop.flag().is_some_and(|f| f.load(Ordering::Relaxed))
+}
+
+/// `stop`'s flag alone, without its progress (for work that is one piece of a larger bar).
+fn only_flag(stop: Stop<'_>) -> Stop<'_> {
+    stop.flag().map_or(Stop::NEVER, Stop::on)
+}
+
 /// The toolpath of operation `op_id`, made now or taken from the session's toolpaths when nothing
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
-fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    toolpath_with(s, st, op_id, Stop::NEVER)
+}
+
+/// [`toolpath_of`], stopping when `stop`'s flag is set ([`STOPPED`]) and telling it how far it
+/// has got.
+fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
+        stop.report(1.0);
         return Ok((t, stats, true));
+    }
+    if stopped(stop) {
+        return Err(STOPPED.into());
     }
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
     let tool = mfg.tool(&op.tool).ok_or_else(|| format!("its tool {:?} is not in the program", op.tool))?;
+    // Heights given as references are worked out again now; one that can't be keeps the last
+    // absolute heights and becomes a finding.
+    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
+    let op = resolved.as_ref().unwrap_or(op);
     let frame = Frame::of_operation(&setup.wcs, op)?;
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
-    let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    let toolpath = match strategy {
-        // Engraving has its own crate: the text's font and the control's engraving cycle.
-        Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-        _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+    // Rest roughing reads what the operations before it leave: their toolpaths run through the
+    // simulation's conservative stock (never less than is there).
+    let chain = rest_chain(mfg, si, oi);
+    let before = match &chain {
+        Some(chain) => {
+            stop.report(0.0);
+            let made = stock_before(s, st, chain, si, oi, stop)?;
+            stop.report(STOCK_SHARE);
+            Some(made)
+        }
+        None => None,
     };
+    let from = if chain.is_some() { STOCK_SHARE } else { 0.0 };
+    let share = |f: f64| stop.report(from + (1.0 - from) * f);
+    let inner = only_flag(stop).with_progress(&share);
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let skipped = before.as_ref().map(|(_, k)| k.clone()).unwrap_or_default();
+    let left = match before.as_ref().map(|(p, _)| p.after_setup(&setup.id).ok_or("the simulation did not reach this setup")) {
+        Some(stock) => Some(super::manufacture_surface::StockLeft::new(stock?, setup, work_plane)?),
+        None => None,
+    };
+    // The 3D strategies have their own entry (`manufacture_surface`), which answers `None` for
+    // every other strategy.
+    let (mut toolpath, mut used) =
+        match super::manufacture_surface::generate_3d(st, &mfg.setups, setup, op, tool, left.as_ref().map(|l| l as &dyn Remaining), inner)? {
+            Some(made) => made,
+            None => {
+                let (mut geometry, used) = geometry(st, setup, &frame, strategy)?;
+                bore_starts(s, st, setup, oi, &frame, &mut geometry);
+                let toolpath = match strategy {
+                    // Engraving has its own crate: the text's font and the control's engraving cycle.
+                    Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                    _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+                };
+                (toolpath, used)
+            }
+        };
+    stop.report(1.0);
+    let first = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    toolpath.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));
+    // A rest toolpath also depends on the bodies the setups before it cut and start from.
+    for k in chain.iter().flatten() {
+        if let Some(su) = mfg.setups.get(*k) {
+            used.extend(su.part_bodies.iter().cloned());
+            if let Stock::Body { body } = &su.stock {
+                used.push(body.clone());
+            }
+        }
+    }
+    if let Some(u) = unresolved {
+        let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+        toolpath.findings.push(Finding { at, kind: FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why } });
+    }
+    used.extend(super::manufacture_heights::bodies_read(op));
+    if let Stock::Body { body } = &setup.stock {
+        used.push(body.clone());
+    }
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
@@ -647,7 +1031,7 @@ pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
 /// The first move's end and the tool axis there, in design coordinates.
 fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
     let frame = toolpath_frame(wcs, t);
-    let m = t.moves.iter().find(|m| !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. }))?;
+    let m = t.moves.iter().find(|m| !m.kind.is_marker())?;
     let at = frame.point_out(m.to);
     let axis = unit(frame.dir_out(m.axis))?;
     Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))
@@ -710,31 +1094,142 @@ pub fn wcs_ray_on_plane(s: &Session, setup: &str, origin: Vec3, direction: Vec3,
 // ---------------------------------------------------------------------------------------------
 // Commands
 
+/// The later operations that start from what operation `op_id` leaves, so are out of date once it
+/// changes: rest roughing after it in its setup, or in a later setup whose stock comes (through
+/// others) from its setup. Not suppressed, in program order. Comparing by place in the program
+/// is enough: a setup's stock chain ([`rest_chain`]) only follows `from_setup` to setups earlier
+/// in the program, so an operation that rests on this one always comes after it.
+pub fn dependent_operations(s: &Session, op_id: &str) -> Vec<String> {
+    let mfg = &s.doc.manufacture;
+    let Some((si, oi)) = mfg.find_operation(op_id) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (sj, su) in mfg.setups.iter().enumerate() {
+        for (oj, o) in su.operations.iter().enumerate() {
+            if o.suppressed || (sj, oj) <= (si, oi) {
+                continue;
+            }
+            if rest_chain(mfg, sj, oj).is_some_and(|chain| chain.contains(&si)) {
+                out.push(o.id.clone());
+            }
+        }
+    }
+    out
+}
+
+/// What one generate made, and the operations a stop left unmade.
+struct Made {
+    generated: Vec<Generated>,
+    failed: Vec<GenerateFailure>,
+    stopped: Vec<String>,
+}
+
+/// Makes each of `ops` in turn (taking those still current from the session's toolpaths),
+/// stopping when `flag` is set, and telling `progress` which one it is on (its index in `ops`)
+/// and how far that one has got (0 to 1).
+fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBool>, progress: &dyn Fn(usize, f64)) -> Made {
+    let mut made = Made { generated: Vec::new(), failed: Vec::new(), stopped: Vec::new() };
+    for (i, op) in ops.iter().enumerate() {
+        let report = |f: f64| progress(i, f);
+        let stop = flag.map_or(Stop::NEVER, Stop::on).with_progress(&report);
+        if stopped(stop) {
+            made.stopped.push(op.clone());
+            continue;
+        }
+        match toolpath_with(s, st, op, stop) {
+            Ok((t, stats, reused)) => made.generated.push(Generated { operation: op.clone(), reused, stats, findings: t.findings.clone() }),
+            Err(_) if stopped(stop) => made.stopped.push(op.clone()),
+            Err(error) => made.failed.push(GenerateFailure { operation: op.clone(), error }),
+        }
+    }
+    made
+}
+
+/// The operations a generate asks for: one (and, with `dependents`, the rest roughing that
+/// starts from it), or every operation of a setup that is not suppressed.
+fn operations_asked(s: &Session, r: &GenerateParams) -> Result<Vec<String>> {
+    const CMD: &str = "cam.operation.generate";
+    match (&r.operation, &r.setup) {
+        (Some(op), None) => {
+            if s.doc.manufacture.find_operation(op).is_none() {
+                return Err(bad(CMD, format!("no operation {op:?}")));
+            }
+            let mut ops = vec![op.clone()];
+            if r.dependents {
+                ops.extend(dependent_operations(s, op));
+            }
+            Ok(ops)
+        }
+        (None, Some(setup)) => {
+            let su = s.doc.manufacture.setup(setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
+            Ok(su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone()).collect())
+        }
+        _ => Err(bad(CMD, "give exactly one of `operation` and `setup`")),
+    }
+}
+
+/// The command's answer from what was made: a single operation that failed fails it (its
+/// dependents' failures are listed).
+fn answer(s: &Session, r: &GenerateParams, made: Made) -> Result<Value> {
+    const CMD: &str = "cam.operation.generate";
+    if let Some(op) = &r.operation
+        && let Some(f) = made.failed.iter().find(|f| f.operation == *op)
+    {
+        let name = s.doc.manufacture.find_operation(op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()).unwrap_or_default();
+        return Err(bad(CMD, format!("operation {name:?}: {}", f.error)));
+    }
+    Ok(json!({ "generated": made.generated, "failed": made.failed }))
+}
+
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.generate";
     let r: GenerateParams = crate::schema::read(CMD, p)?;
+    let ops = operations_asked(s, &r)?;
     let st = s.world_state()?;
-    match (r.operation, r.setup) {
-        (Some(op), None) => {
-            let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
-            let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
-            let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(json!({ "generated": [Generated { operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }))
-        }
-        (None, Some(setup)) => {
-            let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
-            let ops: Vec<String> = su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone()).collect();
-            let mut generated = Vec::new();
-            let mut failed = Vec::new();
-            for op in ops {
-                match toolpath_of(s, &st, &op) {
-                    Ok((t, stats, reused)) => generated.push(Generated { operation: op, reused, stats, findings: t.findings.clone() }),
-                    Err(error) => failed.push(GenerateFailure { operation: op, error }),
-                }
-            }
-            Ok(json!({ "generated": generated, "failed": failed }))
-        }
-        _ => Err(bad(CMD, "give exactly one of `operation` and `setup`")),
+    let made = make_all(s, &st, &ops, None, &|_, _| {});
+    answer(s, &r, made)
+}
+
+/// `cam.operation.generate` made off the window's thread, from a copy of the session: the
+/// toolpaths it makes join the session's own (the copy shares its design and revision), so the
+/// window shows them once [`GenerateJob::run`] returns.
+pub struct GenerateJob {
+    session: Session,
+    state: Arc<ModelState>,
+    params: GenerateParams,
+    operations: Vec<String>,
+}
+
+/// What a [`GenerateJob`] made.
+pub struct GenerateDone {
+    /// The command's answer (or its refusal), as `cam.operation.generate` gives it.
+    pub answer: Result<Value>,
+    /// The operations a stop left unmade (none failed: they are simply not made yet).
+    pub stopped: Vec<String>,
+}
+
+/// Starts `cam.operation.generate` with `params` for a worker thread: refused at once, like the
+/// command, when it asks for no operation.
+pub fn begin_generate(s: &Session, params: &Value) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let r: GenerateParams = crate::schema::read(CMD, params)?;
+    let operations = operations_asked(s, &r)?;
+    let state = s.world_state()?;
+    Ok(GenerateJob { session: s.scratch(), state, params: r, operations })
+}
+
+impl GenerateJob {
+    /// The operations it makes, in the order it makes them.
+    pub fn operations(&self) -> &[String] {
+        &self.operations
+    }
+
+    /// Makes them, on any thread; stops (between pieces of work) once `stop` is set, and tells
+    /// `progress` which operation it is on (index in [`Self::operations`]) and how far that one
+    /// has got (0 to 1).
+    pub fn run(self, stop: &AtomicBool, progress: &dyn Fn(usize, f64)) -> GenerateDone {
+        let made = make_all(&self.session, &self.state, &self.operations, Some(stop), progress);
+        let stopped = made.stopped.clone();
+        GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
     }
 }
 
@@ -764,7 +1259,7 @@ fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     }
 }
 
-fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
+pub(crate) fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
     let item = |kind, (z_min, z_max): (f64, f64), diameter| MeasuredItem { reference: reference.to_string(), kind, z_min, z_max, diameter };
     match locate(st, &setup.part_bodies, reference, RefKind::Face) {
         Ok((b, face)) => {

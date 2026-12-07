@@ -1,0 +1,334 @@
+//! The 3D strategies made from an operation (`solidcraft-cam-surface` and `cam-toolpath`'s
+//! [`rough3d`]): 3D adaptive roughing, parallel and steep-and-shallow finishing, on the exact faces of the setup's
+//! part bodies, never on a mesh.
+//!
+//! [`generate_3d`] is the one entry point: `cam.operation.generate` calls it before the 2.5D
+//! strategies, and it answers `None` for an operation that is not 3D. It reads the part's
+//! bodies in the toolpath's frame (the setup's WCS, or the 3+2 work plane), sets the operation's
+//! surface groups apart (faces cut with their own stock, kept clear of, or ridden on), builds the
+//! tool with its stock to leave, and keeps the tool's centre inside the operation's boundary.
+//!
+//! Rest roughing reads the material the operations before left through [`StockLeft`], the
+//! simulation's conservative in-process stock seen as `cam-toolpath`'s [`Remaining`]: a superset
+//! of the true material, so it only ever narrows what is cleared (Verify Vera, 2026-12-05).
+//!
+//! Agreed with the integrator (2026-12-06): this file is the 3D thread's; the toolpath command
+//! only dispatches here.
+
+use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
+use solidcraft_cam_sim::{InProcessStock, StockView};
+use solidcraft_cam_surface::parallel::{self, Parallel};
+use solidcraft_cam_surface::steep::{self, SteepShallow};
+use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
+use solidcraft_cam_toolpath::outline::fit_band;
+use solidcraft_cam_toolpath::remaining::Remaining;
+use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
+use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
+use solidcraft_doc::ModelState;
+use solidcraft_doc::manufacture::model::{Boundary3d, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath};
+use solidcraft_kernel::Solidcore;
+
+use super::manufacture_ceiling::setup_ceiling;
+use super::manufacture_toolpath::{Frame, RefKind, locate};
+
+/// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
+const PLUNGE_FROM: f64 = 2.54;
+
+/// The 3D toolpath of `op` (with `tool`, in `setup`), and the bodies it read (for keeping it until
+/// one of them changes); `None` when `op` is not a 3D strategy. `stock`: the material the
+/// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
+/// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
+/// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1). An error says why, in the person's
+/// words.
+pub(crate) fn generate_3d(
+    st: &ModelState,
+    setups: &[Setup],
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    stock: Option<&dyn Remaining>,
+    stop: Stop<'_>,
+) -> Result<Option<(Toolpath, Vec<String>)>, String> {
+    let (strategy, work_plane) = match &op.kind {
+        OperationKind::ThreeAxis(s) => (s, None),
+        OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
+        OperationKind::MultiAxis(_) => return Ok(None),
+    };
+    let (faces, passes, tolerance, boundary, surfaces) = match strategy {
+        Strategy::Adaptive3d { faces, passes, tolerance, boundary, surfaces, .. }
+        | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
+        | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
+        Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
+        Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
+        Strategy::Contour3d { .. } => return Err("3D contour finishing is not built yet".into()),
+        _ => return Ok(None),
+    };
+    if !faces.is_empty() {
+        return Err("choosing faces to machine is not built yet: leave the face list empty to machine the whole part, and use surface groups to keep the tool off faces".into());
+    }
+    if !(tolerance.is_finite() && tolerance > 0.0) {
+        return Err(format!("the tolerance {tolerance} is not usable"));
+    }
+    let wcs = Frame::of_wcs(&setup.wcs)?;
+    let frame = match work_plane {
+        Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
+        None => wcs,
+    };
+    let (part, used) = read_part(st, setup, surfaces, &frame)?;
+    let stack = tool_stack(tool, passes, surfaces)?;
+    let region = boundary_loops(setup, boundary, work_plane.as_ref())?;
+    let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
+    // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
+    // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
+    // tool's reach below its tip and the tolerance added.
+    let link_z = match setup_ceiling(st, setups, setup, &frame)?.top {
+        Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
+        None => passes.retract_height,
+    };
+
+    let (moves, findings) = match strategy {
+        Strategy::Adaptive3d { optimal_load, .. } => {
+            let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
+            let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
+            let s = Rough3d {
+                top: passes.top,
+                bottom: passes.bottom,
+                stepdown: passes.stepdown,
+                ae: *optimal_load,
+                tolerance,
+                ramp_angle: passes.ramp_angle,
+                helix_diameter: passes.helix_diameter,
+                retract_height: passes.retract_height,
+                clearance_height: passes.clearance_height,
+                style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
+            };
+            let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop).map_err(|e| e.to_string())?;
+            (got.moves, got.findings)
+        }
+        Strategy::Parallel3d { angle, direction, .. } => {
+            // Smoothed by default at half the tolerance (George, 2026-12-06), the passes made at
+            // the other half, so the smoothed path keeps the operation's tolerance.
+            let smoothing = 0.5 * tolerance;
+            let s = Parallel {
+                stepover: passes.stepover,
+                angle: *angle,
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = parallel::parallel(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            (got.moves, got.findings)
+        }
+        Strategy::SteepShallow3d { slope, direction, .. } => {
+            // Smoothed at half the tolerance as parallel is. Until the operation carries them
+            // (its own contract change): each kind of pass reaches half a stepover into the
+            // other's part, and the shallow passes run along X.
+            let smoothing = 0.5 * tolerance;
+            let s = SteepShallow {
+                slope: *slope,
+                stepdown: passes.stepdown,
+                stepover: passes.stepover,
+                overlap: 0.5 * passes.stepover,
+                shallow_angle: 0.0,
+                top: passes.top,
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = steep::steep_shallow(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            (got.moves, got.findings)
+        }
+        _ => return Ok(None),
+    };
+    let toolpath = Toolpath {
+        operation: op.id.clone(),
+        tool: op.tool.clone(),
+        spindle_rpm: feeds.spindle_rpm,
+        coolant: feeds.coolant,
+        work_plane,
+        moves,
+        findings,
+        control_profile: None,
+    };
+    Ok(Some((toolpath, used)))
+}
+
+/// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`
+/// for `surfaces[g - 1]`), and the names of the bodies read. A helper body named only by a `Ride`
+/// group is read whole, every face of it ridden on.
+fn read_part(st: &ModelState, setup: &Setup, surfaces: &[SurfaceGroup], frame: &Frame) -> Result<(Part3d, Vec<String>), String> {
+    let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
+    for name in &setup.part_bodies {
+        let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
+        if b.body.is_mesh() {
+            return Err(format!("the part body {name:?} is a mesh, which has no exact faces to machine"));
+        }
+        bodies.push((name.clone(), Vec::new()));
+    }
+    if bodies.is_empty() {
+        return Err("the setup has no part body to machine".into());
+    }
+    let mut helper_group: Vec<(String, usize)> = Vec::new();
+    for (g, group) in surfaces.iter().enumerate() {
+        for reference in &group.faces {
+            let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face)?;
+            let at = match bodies.iter().position(|(n, _)| *n == b.name) {
+                Some(i) => i,
+                None => {
+                    if !matches!(group.role, SurfaceRole::Ride { .. }) {
+                        return Err(format!("`{reference}` is not a face of a part body: only faces to ride on may be on other bodies"));
+                    }
+                    helper_group.push((b.name.clone(), g + 1));
+                    bodies.push((b.name.clone(), Vec::new()));
+                    bodies.len() - 1
+                }
+            };
+            let groups = &mut bodies[at].1;
+            if groups.len() <= face {
+                groups.resize(face + 1, 0);
+            }
+            if groups[face] != 0 && groups[face] != g + 1 {
+                return Err(format!("`{reference}` is in two surface groups; a face may be in one only"));
+            }
+            groups[face] = g + 1;
+        }
+    }
+    let records: Vec<(&solidcraft_kernel::Body, Vec<usize>)> = bodies
+        .iter()
+        .filter_map(|(name, groups)| {
+            let b = st.body(name)?;
+            // A helper body is ridden on whole.
+            let groups = match helper_group.iter().find(|(n, _)| n == name) {
+                Some((_, g)) => vec![*g; b.body.record().faces.len()],
+                None => groups.clone(),
+            };
+            Some((&b.body, groups))
+        })
+        .collect();
+    let tagged: Vec<(&solidcraft_kernel_api::record::brep::Brep, &[usize])> = records.iter().map(|(b, g)| (b.record(), &g[..])).collect();
+    let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
+    let part = Part3d::read_grouped(&tagged, &surface_frame).map_err(|e| e.to_string())?;
+    Ok((part, bodies.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// The tool with the operation's stock to leave on the part, and each surface group's own.
+fn tool_stack(tool: &Tool, passes: &Passes, surfaces: &[SurfaceGroup]) -> Result<Stack, String> {
+    let base = Offset { radial: passes.radial_stock_to_leave, axial: passes.axial_stock_to_leave, holder: 0.0 };
+    let groups: Vec<Offset> = surfaces
+        .iter()
+        .map(|g| match g.role {
+            SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
+                Offset { radial: radial_stock_to_leave, axial: axial_stock_to_leave, holder: 0.0 }
+            }
+            SurfaceRole::Avoid { clearance } => Offset { radial: clearance, axial: clearance, holder: clearance },
+            SurfaceRole::Ride { offset } => Offset { radial: offset, axial: offset, holder: offset },
+        })
+        .collect();
+    Stack::grouped(tool, base, &groups).map_err(|e| e.to_string())
+}
+
+/// The boundary the tool's centre stays in, as closed loops of straight lines in the toolpath
+/// frame's XY (outer loops counter-clockwise, holes clockwise).
+fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f64; 3], [f64; 3], [f64; 3])>) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    match boundary {
+        Boundary3d::Stock => {
+            let (lo, hi) = face::stock_extent(&setup.stock, work_plane).map_err(|e| e.to_string())?;
+            Ok(vec![vec![[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]])
+        }
+        Boundary3d::Region { loops } => {
+            if loops.is_empty() {
+                return Err("the boundary has no loops".into());
+            }
+            Ok(loops.clone())
+        }
+        Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
+    }
+}
+
+fn lines(lp: &[[f64; 2]]) -> Loop2 {
+    let v = |p: [f64; 2]| Vec2::new(p[0], p[1]);
+    Loop2 { segs: (0..lp.len()).map(|k| Seg2::Line { a: v(lp[k]), b: v(lp[(k + 1) % lp.len()]) }).collect() }
+}
+
+fn signed_area(lp: &[[f64; 2]]) -> f64 {
+    (0..lp.len())
+        .map(|k| {
+            let (a, b) = (lp[k], lp[(k + 1) % lp.len()]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        * 0.5
+}
+
+/// The material an earlier operation left, from the simulation's in-process stock read in the
+/// toolpath's frame, as `cam-toolpath`'s [`Remaining`]. Give it the stock of a run with
+/// `StockModel::Conservative` (the copy for decisions: each tool shrunk before it removes
+/// anything), never the centre copy: a strategy trusts it to say where material may be.
+pub(crate) struct StockLeft<'a> {
+    view: StockView<'a>,
+    /// The stock's grid, mm.
+    cell: f64,
+}
+
+impl<'a> StockLeft<'a> {
+    /// `stock` (a conservative run's stock before the operation) read in the frame of an
+    /// operation of `setup` with `work_plane` (3+2), or the WCS.
+    pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
+        let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
+        Ok(StockLeft { view: stock.view(&frame), cell: stock.dexels.cell() })
+    }
+}
+
+impl Remaining for StockLeft<'_> {
+    /// A floor cut flat at height z is kept up to the conservative copy's erosion above it, and
+    /// a section reads each column grown by one cell up and down (`cam_sim` `StockView`), so
+    /// material shows up to erosion + one cell above the floor; a hundredth of a cell more for
+    /// rounding.
+    fn floor_skin(&self) -> f64 {
+        conservative_erosion(self.cell) + 1.01 * self.cell
+    }
+
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
+        let regions = self.view.section_between(low, high, tol).map_err(|e| e.to_string())?;
+        // The section comes as lines along the cells; fitted with lines and arcs that leave
+        // nothing of it out (a superset stays a superset), so the clearing's region operations
+        // take it.
+        let fit = |lp: &Loop2, outer: bool| -> Loop2 {
+            let mut corners: Vec<[f64; 2]> = lp
+                .segs
+                .iter()
+                .filter_map(|s| match s {
+                    Seg2::Line { a, .. } => Some([a.x, a.y]),
+                    _ => None,
+                })
+                .collect();
+            if corners.len() != lp.segs.len() || corners.len() < 3 {
+                return lp.clone();
+            }
+            // The material on the loop's left: outer loops counter-clockwise, holes clockwise.
+            if (signed_area(&corners) > 0.0) != outer {
+                corners.reverse();
+            }
+            fit_band(&corners, tol, 0.0)
+        };
+        Ok(regions.iter().map(|r| Region2 { outer: fit(&r.outer, true), holes: r.holes.iter().map(|h| fit(h, false)).collect() }).collect())
+    }
+
+    fn top(&self) -> Option<f64> {
+        self.view.top()
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_surface_tests.rs"]
+mod tests;

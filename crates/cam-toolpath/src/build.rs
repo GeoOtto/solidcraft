@@ -32,6 +32,10 @@ impl Path {
         self.feeds.plunge
     }
 
+    pub fn feeds(&self) -> Feeds {
+        self.feeds
+    }
+
     pub fn section(&mut self, name: &str, finishing: bool) {
         let Some(to) = self.pos else {
             self.pending = Some((name.to_owned(), finishing));
@@ -141,6 +145,13 @@ impl Path {
                 self.rapid([p.x, p.y, up]);
                 self.rapid([p.x, p.y, retract]);
             }
+        }
+        // Rapid on down to the feed plane when it lies between the retract height and `z`.
+        if let Some(fp) = self.feeds.feed_plane
+            && fp < retract
+            && fp > z
+        {
+            self.rapid([p.x, p.y, fp]);
         }
         let f = self.feeds.plunge;
         self.line([p.x, p.y, z], f);

@@ -71,6 +71,11 @@ pub enum Strategy {
     /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
     /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
     /// on the edge at every depth, as before.
+    /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
+    /// button to select the position"): a point in design coordinates, mm, so it stays put when
+    /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
+    /// operation after projecting the pick along the tool axis. `None` (older files and the
+    /// default): the strategy picks a corner where a lead fits. Decided 2026-12-07 (integrator).
     Contour2d {
         edges: Vec<String>,
         passes: Passes,
@@ -81,10 +86,21 @@ pub enum Strategy {
         finish_passes: u32,
         #[serde(default)]
         finish_stepover: f64,
+        /// Holding tabs left standing on each closed loop, `None` for none. Decided 2026-12-06
+        /// (George: every tab setting is the programmer's choice per job; integrator).
+        #[serde(default)]
+        tabs: Option<Tabs>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<Vec3>,
     },
     Pocket2d {
         faces: Vec<String>,
         passes: Passes,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     /// `from_outside`: enter from outside the stock (the setup's `Stock`) at full depth where the
     /// tool fits there, instead of helixing down inside the part. Decided 2026-12-05 (integrator).
@@ -99,6 +115,11 @@ pub enum Strategy {
         from_outside: bool,
         #[serde(default)]
         heavy_bite: HeavyBite,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     Slot {
         edges: Vec<String>,
@@ -116,6 +137,11 @@ pub enum Strategy {
         width: f64,
         tip_offset: f64,
     },
+    /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
+    /// the cycle goes deeper than the hole's depth by the tool's point length
+    /// (`(diameter / 2) / tan(tip_angle / 2)`) when `tip_through`, plus `break_through` (mm), so
+    /// a through hole is drilled to its full diameter. Taps ignore `tip_through` (a tap's depth
+    /// is the thread's); `break_through` applies to every cycle. Older files read off and 0.
     Drill {
         holes: Vec<String>,
         cycle: DrillCycle,
@@ -125,6 +151,10 @@ pub enum Strategy {
         /// ordinary drilling op, each hole to its own depth. Serde default, so older files read.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chamfer: Option<HoleChamfer>,
+        #[serde(default)]
+        tip_through: bool,
+        #[serde(default)]
+        break_through: f64,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -213,6 +243,11 @@ pub enum Strategy {
     ///
     /// 3D adaptive roughing: level by level from `passes.top` down to `passes.bottom` every
     /// `passes.stepdown`, each level cleared like `Adaptive2d` at `passes.stepover` radial width.
+    /// `rest`: cut only where the operations before this one left material (the simulation's
+    /// conservative stock, which never shows less than is there); off clears everything inside
+    /// the boundary. Saved files read off; a new operation starts with it on (the shop's
+    /// roughing is rest roughing on almost every job). First in its setup, it reads the setup's
+    /// stock, which is ordinary roughing.
     Adaptive3d {
         faces: Vec<String>,
         passes: Passes,
@@ -223,6 +258,8 @@ pub enum Strategy {
         boundary: Boundary3d,
         #[serde(default)]
         surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        rest: bool,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.
@@ -278,10 +315,11 @@ pub enum Strategy {
     },
     /// Steep and shallow finishing: contour passes `passes.stepdown` apart where the surface is
     /// steeper than `slope` (radians from flat), and passes `passes.stepover` apart on the rest.
-    /// `slope` has no default until George names his usual one (integrator, 2026-12-05).
+    /// `slope` defaults to 30° from flat, the shop's usual (George, 2026-12-06).
     SteepShallow3d {
         faces: Vec<String>,
         passes: Passes,
+        #[serde(default = "steep_slope")]
         slope: f64,
         #[serde(default = "finish_tolerance")]
         tolerance: f64,
@@ -291,17 +329,61 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
+        /// The scallop height to leave (mm). Set, the passes are spaced so a ball or bull nose
+        /// leaves no taller ridge at the surface's own slope, in place of `passes.stepdown` and
+        /// `passes.stepover`; a flat end mill leaves no defined ridge, so it keeps those and the
+        /// toolpath says so. `None` uses `passes`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        /// How far each kind of pass reaches into the other's part (mm). `None` is half the
+        /// stepover.
+        #[serde(default)]
+        overlap: Option<f64>,
+        /// The shallow passes' direction (radians, counter-clockwise from +X seen from +Z).
+        /// `None` runs them along X.
+        #[serde(default)]
+        shallow_angle: Option<f64>,
+        /// How wide a band along the edge of each shallow area is finished by passes that follow
+        /// the edge, wrapping round fillets and corners, before parallel passes finish the
+        /// middle, as a share of the tool's diameter (0.3 = 30%). George, 2026-12-06: parallel
+        /// leaves step marks where the tool is a little too big for a radius, and the band
+        /// should follow the tool size and stepover, not a set number of passes. 0 is parallel
+        /// only. At most [`MAX_EDGE_BAND`].
+        #[serde(default)]
+        edge_band: f64,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
     /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
     /// speed and no coolant.
     Probe(crate::probe::Probe),
+    /// Follow curves an imported file gives on their own (scribe lines) with the tool tip, on
+    /// the part's surface under them, at a fixed tool axis. `curves` are imported-curve
+    /// references (`<Import feature id>::<curve name>`, INTERFACES.md); at least one. `depth`
+    /// (mm, zero or more) is how far below the surface point the tip runs, along the tool axis.
+    /// From `passes` only `clearance_height` and `retract_height` are read, as distances above
+    /// the top of the stock and part in the operation's frame (so a rapid between cuts is above
+    /// everything, however tall the part is elsewhere); its top, bottom, steps and stock to
+    /// leave are not. Made by `solidcraft-cam-scribe`. Decided 2026-12-06 (integrator).
+    Scribe {
+        curves: Vec<String>,
+        depth: f64,
+        passes: Passes,
+    },
 }
+
+/// The widest edge band a steep and shallow operation may ask for, as a share of the tool's
+/// diameter.
+pub const MAX_EDGE_BAND: f64 = 2.0;
 
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
 pub fn rough_tolerance() -> f64 {
     0.1016
+}
+
+/// Default steep/shallow threshold: 30° from flat, in radians (George, 2026-12-06).
+pub fn steep_slope() -> f64 {
+    std::f64::consts::FRAC_PI_6
 }
 
 /// Default 3D finishing tolerance: 0.0004 in (George's pick, 2026-12-05).
@@ -592,6 +674,45 @@ impl HeightRefs {
         })
     }
 }
+
+/// Holding tabs on a 2D contour: short stretches of each closed loop where the passes below
+/// `height` above the operation's bottom step up and over, so the part stays joined to the stock.
+/// Open chains get no tabs (a strategy names that with a note).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tabs {
+    #[serde(default)]
+    pub placement: TabPlacement,
+    /// The tab's width along the path (mm), measured at the tool's edge: the uncut tab is
+    /// exactly this wide. Above 0.
+    pub width: f64,
+    /// How tall the tab stands above the operation's bottom (mm). Above 0.
+    pub height: f64,
+    /// Ramp up and over each tab at 45° (at feed, up and back down) instead of a straight lift
+    /// and drop; a straight drop needs a centre-cutting tool.
+    #[serde(default = "yes")]
+    pub ramp: bool,
+}
+
+/// Where the tabs go on each closed loop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TabPlacement {
+    /// `count` tabs spaced evenly along each closed loop (1 to `MAX_TABS`).
+    Even { count: u32 },
+    /// One tab at the point of each loop nearest each picked point (design coordinates, mm: a
+    /// picked spot stays on the part when the WCS or a 3+2 plane moves; the caller maps them
+    /// into the operation's frame).
+    At { points: Vec<[f64; 3]> },
+}
+
+impl Default for TabPlacement {
+    fn default() -> Self {
+        TabPlacement::Even { count: 4 }
+    }
+}
+
+/// Most tabs on one loop.
+pub const MAX_TABS: u32 = 100;
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path
