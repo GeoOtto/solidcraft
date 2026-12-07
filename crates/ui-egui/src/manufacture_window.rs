@@ -98,7 +98,15 @@ pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {
         return;
     }
-    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None });
+    app.manufacture = Some(ManufactureWindow {
+        document: app.session.document_id.clone(),
+        pick: None,
+        form: None,
+        error: None,
+        feed_colours: false,
+        also: Vec::new(),
+        drag: None,
+    });
 }
 
 /// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
@@ -586,7 +594,9 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
 }
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
-fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, indent: f32) -> egui::Response {
+/// `eye` (Some(shown)) puts a show/hide eye at the row's end, outside the label, as the
+/// Browser's rows have; a click on it flips `shown`.
+fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, indent: f32, eye: Option<&mut bool>) -> egui::Response {
     let style = if picked {
         ui_kit::Text::SelectedNameCell
     } else if dim {
@@ -598,9 +608,24 @@ fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, 
         ui.add_space(indent);
         ui_kit::text(ui, label, style)
     });
-    let rect = response.response.rect.with_max_x(ui.max_rect().right());
+    let full = response.response.rect.with_max_x(ui.max_rect().right());
+    // Clear of the panel's edge (its resize grip and a floating scroll bar), as the Browser's eyes.
+    let side = full.height();
+    let end = full.right() - solidcraft_theme::Tokens::get().space_10;
+    let eye_rect = egui::Rect::from_min_max(egui::pos2(end - side, full.top()), egui::pos2(end, full.bottom()));
+    let rect = if eye.is_some() { full.with_max_x(eye_rect.left()) } else { full };
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), rect.center());
-    ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag())
+    let row = ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag());
+    if let Some(shown) = eye {
+        solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), eye_rect.center());
+        let label = if *shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
+        // Each row's eye under its own id (the button's id comes from its icon and label).
+        let icon = if *shown { "eye" } else { "suppress" };
+        if ui.push_id(("cam_eye", key), |ui| ui_kit::icon_button_at(ui, eye_rect, icon, label)).inner.clicked() {
+            *shown = !*shown;
+        }
+    }
+    row
 }
 
 /// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
@@ -713,7 +738,13 @@ pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWin
             }
         }
         RowAction::SaveTemplate(setup) => {
-            let name = program["setups"].as_array().into_iter().flatten().find(|s| s["id"] == *setup).map(|s| text(&s["name"]).to_string()).unwrap_or_default();
+            let name = program["setups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|s| s["id"] == *setup)
+                .map(|s| text(&s["name"]).to_string())
+                .unwrap_or_default();
             w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
         RowAction::EditOperation(id) => {
@@ -747,7 +778,13 @@ fn program_view(
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0);
+        let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
+        let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
+        let mut eye = was;
+        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0, Some(&mut eye));
+        if eye != was {
+            crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
+        }
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
             w.also.clear();
@@ -758,7 +795,6 @@ fn program_view(
         if let Some(a) = row_menu(&row, setup_menu(&id)) {
             asked = Some(a);
         }
-        let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
         // Above a setup's row is the end of the setup before it; below it, this setup's start.
         let above = match si.checked_sub(1) {
             Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
@@ -769,7 +805,12 @@ fn program_view(
             let oid = text(&op["id"]).to_string();
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
-            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent);
+            let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
+            let mut eye = was;
+            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent, Some(&mut eye));
+            if eye != was {
+                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &[oid.as_str()], eye);
+            }
             drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
                 // A right-click acts on the row it is on, alone, and shows that by picking it.
@@ -817,10 +858,6 @@ fn program_view(
         row_action(app, program, w, a, run);
     }
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
-        let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
-        if ui_kit::checkbox(ui, tr!("ui.cam.show_toolpaths"), &mut shown).changed() {
-            crate::manufacture_toolpath_view::set_shown(ui.ctx(), shown);
-        }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
     });
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
@@ -947,7 +984,9 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
     // A selected edge records its middle; the pointer still on it says where it was clicked,
     // which picks the corner and which way X runs.
     let item = app.session.selection.first().cloned().map(|item| match (&item, app.viewport.hover.as_ref()) {
-        (solidcraft_engine::Sel::Edge { body, index, .. }, Some(crate::viewport::Hit::Edge { body: b, index: i, point, .. })) if body == b && index == i => {
+        (solidcraft_engine::Sel::Edge { body, index, .. }, Some(crate::viewport::Hit::Edge { body: b, index: i, point, .. }))
+            if body == b && index == i =>
+        {
             solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point }
         }
         _ => item,
