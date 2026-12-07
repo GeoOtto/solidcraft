@@ -22,6 +22,8 @@ fn passes_saved_before_leads_read_with_none_and_tool_defaults_round_trip() {
     assert!((l.sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
     let none = solidcraft_cam_model::Leads::for_tool(f64::NAN);
     assert_eq!((none.radius, none.straight), (0.0, 0.0));
+    let chamfer: Strategy = serde_json::from_str(r#"{"strategy":"chamfer2d","edges":["e1"],"width":0.5,"tip_offset":0.2}"#).unwrap();
+    assert!(matches!(chamfer, Strategy::Chamfer2d { leads: None, .. }), "{chamfer:?}");
     let set = solidcraft_cam_model::Passes { leads: Some(l), ..p };
     assert_eq!(serde_json::from_value::<solidcraft_cam_model::Passes>(serde_json::to_value(&set).unwrap()).unwrap(), set);
 }

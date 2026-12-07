@@ -359,14 +359,20 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
     }
     non_negative_length("passes.lead_radius", p.lead_radius)?;
     if let Some(l) = &p.leads {
-        non_negative_length("passes.leads.radius", l.radius)?;
-        non_negative_length("passes.leads.straight", l.straight)?;
-        if !(l.sweep.is_finite() && l.sweep > 0.0 && l.sweep <= std::f64::consts::PI) {
-            return Err("`passes.leads.sweep` must be above 0 and at most a half turn (radians)".into());
-        }
+        check_leads("passes.leads", l)?;
     }
     if let Some(h) = &p.height_refs {
         check_height_refs(h)?;
+    }
+    Ok(())
+}
+
+/// Arc on and arc off: lengths finite and not negative, a turn above 0 and at most a half turn.
+fn check_leads(name: &str, l: &solidcraft_cam_model::Leads) -> Result<(), Refusal> {
+    non_negative_length(&format!("{name}.radius"), l.radius)?;
+    non_negative_length(&format!("{name}.straight"), l.straight)?;
+    if !(l.sweep.is_finite() && l.sweep > 0.0 && l.sweep <= std::f64::consts::PI) {
+        return Err(format!("`{name}.sweep` must be above 0 and at most a half turn (radians)"));
     }
     Ok(())
 }
@@ -446,10 +452,14 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Chamfer2d { edges, width, tip_offset } => {
+        Strategy::Chamfer2d { edges, width, tip_offset, leads } => {
             refs("edges", edges)?;
             non_negative_length("width", *width)?;
-            non_negative_length("tip_offset", *tip_offset)
+            non_negative_length("tip_offset", *tip_offset)?;
+            match leads {
+                Some(l) => check_leads("leads", l),
+                None => Ok(()),
+            }
         }
         Strategy::Drill { holes, cycle } => {
             refs("holes", holes)?;
