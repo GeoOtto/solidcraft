@@ -158,7 +158,7 @@ fn rings_step_out_at_most_the_stepover_and_always_overlap() {
     p.stepover = 30.0;
     let (moves, _) = run(&[hole(40.0, None)], &spec(true), &p, &mill(10.0));
     let radii: Vec<f64> = rings(&moves).iter().map(|r| r.0).collect();
-    assert!(radii[0] < 5.0, "the first ring cuts the centre: {radii:?}");
+    assert!(radii[0] < 5.0, "the first ring cuts the center: {radii:?}");
     let mut reach = radii[0] + 5.0;
     for w in radii.windows(2) {
         assert!(w[1] - 5.0 <= reach + 1e-9 && w[1] + 5.0 - reach < 10.0 - OVERLAP + 1e-9, "{radii:?}");

@@ -34,7 +34,7 @@ pub fn engagement<K: Regions>(kernel: &K, material: &[Region2], centre: Vec2, ra
         return Err(ToolpathError::Parameter { name: "tool radius", value: radius });
     }
     if !(centre.x.is_finite() && centre.y.is_finite()) {
-        return Err(ToolpathError::Parameter { name: "tool centre", value: f64::NAN });
+        return Err(ToolpathError::Parameter { name: "tool center", value: f64::NAN });
     }
     check_regions(material)?;
     let front = match direction {
@@ -230,7 +230,7 @@ impl<'a, K: Regions> Material<'a, K> {
             return Err(ToolpathError::Parameter { name: "tool radius", value: radius });
         }
         if !(centre.x.is_finite() && centre.y.is_finite()) {
-            return Err(ToolpathError::Parameter { name: "tool centre", value: f64::NAN });
+            return Err(ToolpathError::Parameter { name: "tool center", value: f64::NAN });
         }
         check_regions(floor)?;
         check_regions(removed)?;

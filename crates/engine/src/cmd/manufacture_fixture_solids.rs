@@ -72,7 +72,7 @@ fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft
 }
 
 /// What a cancelled check leaves a fixture.
-const CANCELLED: &str = "the check was cancelled";
+const CANCELLED: &str = "the check was canceled";
 
 /// One body of a fixture, in the WCS.
 pub struct FixtureSolid {

@@ -120,7 +120,7 @@ impl Stack {
         if let Some(a) = tool.taper_angle
             && a != 0.0
         {
-            return Err(refuse("tapered tools are not modelled for 3D milling yet"));
+            return Err(refuse("tapered tools are not modeled for 3D milling yet"));
         }
         if !(stock.is_finite() && stock >= 0.0) {
             return Err(SurfaceError::Parameter { name: "stock to leave", value: stock });

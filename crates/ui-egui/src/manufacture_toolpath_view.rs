@@ -4,7 +4,7 @@
 //! dimmed. The engine gives the paths already placed in the design (`shown_toolpaths`): nothing
 //! here measures or decides geometry.
 //!
-//! With "Colour by feed" on, each move at feed is drawn in the theme's sequential analysis scale
+//! With "Color by feed" on, each move at feed is drawn in the theme's sequential analysis scale
 //! (`analysis.curvature`: dark blue to light yellow, its lightness rising the whole way, so it
 //! reads without hue too) from the slowest feed of the shown toolpaths to the fastest, with the
 //! key in the viewport's analysis legend corner. Rapids stay dashed.

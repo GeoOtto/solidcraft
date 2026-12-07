@@ -34,10 +34,10 @@ impl Arc {
         let rs = sp.len();
         let re = ep.len();
         if !(rs > RADIUS_TOLERANCE) {
-            return Err("an arc's start is at its centre".to_string());
+            return Err("an arc's start is at its center".to_string());
         }
         if (rs - re).abs() > RADIUS_TOLERANCE.max(rs * 1.0e-7) {
-            return Err(format!("an arc's start and end are {:.4} mm and {:.4} mm from its centre; they must be equal", rs, re));
+            return Err(format!("an arc's start and end are {:.4} mm and {:.4} mm from its center; they must be equal", rs, re));
         }
         let angle = n.dot(sp.cross(ep)).atan2(sp.dot(ep));
         let tau = std::f64::consts::TAU;

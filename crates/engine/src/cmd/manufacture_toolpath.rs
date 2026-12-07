@@ -393,7 +393,7 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
         }
         Strategy::Slot { edges, .. } => {
             if edges.is_empty() {
-                return Err("pick the edges along the slot's centre".into());
+                return Err("pick the edges along the slot's center".into());
             }
             for reference in edges {
                 let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;

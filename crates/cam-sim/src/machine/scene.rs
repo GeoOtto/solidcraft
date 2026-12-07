@@ -47,7 +47,7 @@ pub enum SceneError {
     #[error(transparent)]
     Kinematics(#[from] KinematicsError),
     /// The caller asked to stop.
-    #[error("cancelled")]
+    #[error("canceled")]
     Cancelled,
 }
 

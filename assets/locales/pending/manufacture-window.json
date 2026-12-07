@@ -59,7 +59,7 @@
     "ui.cam.setup_line": "{name} · {offset} · {count} operations",
     "ui.cam.side_back": "Back",
     "ui.cam.side_bottom": "Bottom",
-    "ui.cam.side_centre": "Centre",
+    "ui.cam.side_centre": "Center",
     "ui.cam.side_front": "Front",
     "ui.cam.side_left": "Left",
     "ui.cam.side_middle": "Middle",

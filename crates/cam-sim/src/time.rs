@@ -118,7 +118,7 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
                 let (ps, pe) = (add_scaled(rs, n, -hs), add_scaled(re, n, -he));
                 let r = len(ps);
                 if !(r > 1e-9) {
-                    return Err(SimError::Move { index, why: "the arc starts at its centre".into() });
+                    return Err(SimError::Move { index, why: "the arc starts at its center".into() });
                 }
                 let x = [ps[0] / r, ps[1] / r, ps[2] / r];
                 let y = [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]];
