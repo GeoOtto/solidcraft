@@ -312,7 +312,13 @@ pub fn thread_mill(
         // The teeth above the tip cut too: with material above the thread's top, say how high.
         let crest = highest_tip + f64::from(teeth.count - 1) * p;
         if top < hole.top - 1e-9 && crest > top + 1e-6 {
-            findings.push(Finding { at: [hole.at.x, hole.at.y, crest.min(hole.top)], kind: FindingKind::Other });
+            findings.push(Finding {
+                at: [hole.at.x, hole.at.y, crest.min(hole.top)],
+                kind: FindingKind::note(
+                    "The cutter's upper teeth cut {} above the thread's top here, into material left above it",
+                    &[crest.min(hole.top) - top],
+                ),
+            });
         }
         if let Some(q) = path.pos() {
             path.rapid([q[0], q[1], retract.max(q[2])]);
