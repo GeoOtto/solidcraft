@@ -468,6 +468,39 @@ fn a_drilling_chamfers_its_holes_top_edges() {
     assert!(params["kind"].get("chamfer").is_none_or(Value::is_null), "{}", params["kind"]);
 }
 
+/// The tool list offers the job's tools, then the setup's machine's library tools not in the
+/// job yet (George via Tess, 2026-12-07); picking one brings it into the job at a free number,
+/// keeping its library id, and into the form.
+#[test]
+fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let mut drill = end_mill();
+    drill["id"] = json!("lib-dr8");
+    drill["number"] = json!(3);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(8.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    let mut same = end_mill();
+    same["number"] = json!(3);
+    let mut probe = end_mill();
+    probe["id"] = json!("lib-probe");
+    probe["number"] = json!(40);
+    probe["kind"] = json!("probe");
+    form.library = Some(("K".into(), vec![drill, same, probe]));
+    // The job's em10 is not offered again; a probe is not offered to a drilling.
+    let ids: Vec<String> = library_tools(&p, &form, StrategyChoice::Drill).into_iter().map(|t| t.id).collect();
+    assert_eq!(ids, vec!["lib-dr8".to_string()]);
+    let tool = form.library.as_ref().unwrap().1[0].clone();
+    take_library_tool(&mut app, &p, &mut form, tool);
+    let p2 = program(&mut app);
+    let added = p2["tools"].as_array().unwrap().iter().find(|t| t["id"] == "lib-dr8").cloned().expect("in the job");
+    assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
+    assert_eq!(form.tool, "lib-dr8");
+    assert!(library_tools(&p2, &form, StrategyChoice::Drill).is_empty(), "now a job tool");
+}
+
 #[test]
 fn a_bad_value_is_refused_with_its_field() {
     let (mut app, setup) = job();

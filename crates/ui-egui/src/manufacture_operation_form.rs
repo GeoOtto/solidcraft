@@ -293,6 +293,9 @@ pub(crate) fn format_geometry_ref(body: &str, name: &str) -> String {
 /// The form's state: text fields as typed, in the design's unit.
 #[derive(Clone, Debug)]
 pub struct OperationForm {
+    /// The setup's machine's library tools (`cam.tools.library`), read once for each folder and
+    /// library name (it reads the shared drive), so the tool list can offer them under the job's.
+    pub(crate) library: Option<(String, Vec<Value>)>,
     /// The setup the operation is (or goes) in.
     pub setup: String,
     /// The operation being edited; `None` makes a new one.
@@ -528,6 +531,7 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         let (bottom, top) = p.setup(setup).and_then(stock_z).unwrap_or((0.0, 0.0));
         let mut form = OperationForm {
+            library: None,
             setup: setup.to_string(),
             editing: None,
             kept_kind: None,
@@ -1790,6 +1794,64 @@ fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, tak
     (1..).map(|n| format!("{base} {n}")).find(|name| !taken.contains(&name.as_str())).unwrap_or(base)
 }
 
+/// The setup's machine's tool library, as Preferences' library folder and the machine's library
+/// name give it; `None` when either is blank.
+fn library_key(app: &SolveApp, form: &OperationForm) -> Option<String> {
+    let folder = app.preferences.cam_tool_library.trim();
+    let m = &app.session.doc.manufacture;
+    let machine = m.setup(&form.setup)?.machine.clone()?;
+    let name = m.machines.iter().find(|x| x.id == machine)?.tool_library.clone()?;
+    let name = name.trim();
+    (!folder.is_empty() && !name.is_empty()).then(|| format!("{folder}\n{name}"))
+}
+
+/// Read the machine's library once each time its folder or name changes (it reads the shared
+/// drive): never every frame. A library that can't be read offers nothing.
+pub(crate) fn read_library(app: &mut SolveApp, form: &mut OperationForm) {
+    let Some(key) = library_key(app, form) else {
+        form.library = None;
+        return;
+    };
+    if form.library.as_ref().is_some_and(|(k, _)| *k == key) {
+        return;
+    }
+    let (folder, name) = key.split_once('\n').unwrap_or_default();
+    let tools = app
+        .session
+        .execute("cam.tools.library", &json!({ "folder": folder, "name": name }))
+        .ok()
+        .and_then(|v| v["library"]["tools"].as_array().cloned())
+        .unwrap_or_default();
+    form.library = Some((key, tools));
+}
+
+/// The library tools not in the job yet that `strategy` may use, in T order.
+pub(crate) fn library_tools(program: &Value, form: &OperationForm, strategy: StrategyChoice) -> Vec<Tool> {
+    let Some((_, lib)) = &form.library else { return Vec::new() };
+    let job: Vec<Value> = program["tools"].as_array().cloned().unwrap_or_default();
+    crate::manufacture_tools::job_then_library(&job, lib)
+        .into_iter()
+        .filter(|c| !c.in_job)
+        .filter_map(|c| serde_json::from_value::<Tool>(c.tool).ok())
+        .filter(|t| strategy.takes_tool(t))
+        .collect()
+}
+
+/// A library tool into the job at its library number, or the next free one, and into the form.
+/// Its id stays the library's, so adding it from the library again refreshes the same tool.
+pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value) {
+    let wanted = tool["number"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1);
+    tool["number"] = json!(crate::manufacture_tools::free_number(program, wanted));
+    match app.run("cam.tools.add", json!({"tools": [tool.clone()]})) {
+        Ok(_) => {
+            if let Ok(t) = serde_json::from_value::<Tool>(tool) {
+                form.take_tool(&app.session.doc, &t);
+            }
+        }
+        Err(e) => form.note = Some(e),
+    }
+}
+
 /// The tool list's label for `tool`: its number, description and diameter.
 /// The program's tools a strategy may use, split into those suited to it and the rest, each in
 /// the program's order.
@@ -1870,6 +1932,7 @@ pub(crate) fn show(
         pick_plane(app, form, PlaneChange::Check);
     }
     form.name_by_default(&app.session.doc, program);
+    read_library(app, form);
     holes_for_tool(app, form);
     refresh_shown(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
@@ -1950,6 +2013,7 @@ pub(crate) fn show(
                 form.take_tool(&app.session.doc, tool);
             }
         }
+        Press::LibraryTool(tool) => take_library_tool(app, program, form, tool),
         Press::Orientation(o) => {
             form.plane_note = None;
             form.take_plane(&app.session.doc, o, None);
@@ -2583,6 +2647,8 @@ enum Press {
     DiameterRange,
     PickInto(PickInto),
     Tool(String),
+    /// A tool from the setup's machine's library, to bring into the job and use.
+    LibraryTool(Value),
     Strategy(StrategyChoice),
     AddGroup,
     RemoveGroup(usize),
@@ -2650,13 +2716,19 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     let strategy = if form.kept_kind.is_some() { StrategyChoice::Face } else { form.strategy };
     // The ones suited to the strategy first, under their own heading; the rest below.
     let (suited, others) = tools_for(&p, strategy);
-    if suited.is_empty() && others.is_empty() {
+    // Then the setup's machine's library tools not in the job yet (Tess's job tool list, George
+    // 2026-12-07: get the tools ready first, or pick one as you go), suited ones first.
+    let library: Vec<Tool> = library_tools(program, form, strategy);
+    let (lib_suited, lib_others): (Vec<&Tool>, Vec<&Tool>) = library.iter().partition(|t| strategy.suits(t));
+    let lib_all: Vec<&Tool> = lib_suited.into_iter().chain(lib_others).collect();
+    if suited.is_empty() && others.is_empty() && lib_all.is_empty() {
         let none = if strategy == StrategyChoice::Probe { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
         ui_kit::status_line(ui, none, ui_kit::StatusTone::Warning);
     } else {
         let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
         let shown = current.map(|t| tool_label(doc, t)).unwrap_or_default();
         let mut picked = None;
+        let mut from_library = None;
         tip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
             ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
                 ui_kit::dropdown_menu(ui, "cam_op_tool", &shown, |ui| {
@@ -2668,7 +2740,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                         if group.is_empty() {
                             continue;
                         }
-                        if !suited.is_empty() && !others.is_empty() {
+                        if !suited.is_empty() && (!others.is_empty() || !lib_all.is_empty()) {
                             ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         }
                         for t in group.iter() {
@@ -2677,10 +2749,21 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                             }
                         }
                     }
+                    if !lib_all.is_empty() {
+                        ui_kit::text(ui, tr!("ui.cam_op_tools_library"), ui_kit::Text::Note("cam_op_tools_library"));
+                        for t in &lib_all {
+                            if ui.selectable_label(false, tool_label(doc, t)).clicked() {
+                                from_library = serde_json::to_value(t).ok();
+                            }
+                        }
+                    }
                 })
             })
         });
         let first = suited.first().or(others.first());
+        if let Some(t) = from_library {
+            press = Press::LibraryTool(t);
+        }
         match picked {
             Some(id) if id != form.tool => press = Press::Tool(id),
             _ if current.is_none() => {
