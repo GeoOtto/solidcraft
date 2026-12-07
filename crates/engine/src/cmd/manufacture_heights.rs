@@ -39,15 +39,14 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Slot { passes, .. }
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. }
-            | Strategy::Adaptive3d { passes, .. } => Some(passes),
-            Strategy::Chamfer2d { .. }
-            | Strategy::Drill { .. }
-            | Strategy::ThreadMill { .. }
-            | Strategy::Parallel3d { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Parallel3d { passes, .. }
+            | Strategy::Scallop3d { passes, .. }
+            | Strategy::Pencil3d { passes, .. }
+            | Strategy::Contour3d { passes, .. }
+            | Strategy::SteepShallow3d { passes, .. }
+            | Strategy::Scribe { passes, .. } => Some(passes),
+            Strategy::Chamfer2d { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Engrave(_) | Strategy::Probe(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
@@ -64,15 +63,14 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Slot { passes, .. }
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. }
-            | Strategy::Adaptive3d { passes, .. } => Some(passes),
-            Strategy::Chamfer2d { .. }
-            | Strategy::Drill { .. }
-            | Strategy::ThreadMill { .. }
-            | Strategy::Parallel3d { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Parallel3d { passes, .. }
+            | Strategy::Scallop3d { passes, .. }
+            | Strategy::Pencil3d { passes, .. }
+            | Strategy::Contour3d { passes, .. }
+            | Strategy::SteepShallow3d { passes, .. }
+            | Strategy::Scribe { passes, .. } => Some(passes),
+            Strategy::Chamfer2d { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Engrave(_) | Strategy::Probe(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
