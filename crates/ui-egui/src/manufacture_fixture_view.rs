@@ -8,7 +8,11 @@
 //! changes.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use egui::{Pos2, Stroke};
 use solidcraft_engine::cmd::manufacture_fixture_solids::{ShownFixtures, shown_fixtures};
@@ -19,18 +23,60 @@ use crate::SolveApp;
 use crate::manufacture_window::{Form, Pick};
 use crate::viewport::Proj;
 
-/// The shop's fixture library when Preferences names none (this fork only: George's shop keeps it
-/// there, 2026-12-07), used only when the folder is there.
+/// The shop's fixture library when Preferences names none: the shop's own build only
+/// (`shop-build`; George's shop keeps it there, 2026-12-07), used only when the folder is there.
 const SHOP_LIBRARY: &str = r"K:\Fixtures\models";
 
-/// The fixture library folder: the one in Preferences, else the shop's when this computer has it,
-/// else none (empty).
-pub(crate) fn library_folder(app: &SolveApp) -> String {
+/// How long an answer about the shop folder stands before the drive is asked again.
+const SHOP_LIBRARY_RECHECK: Duration = Duration::from_secs(30);
+
+/// The fixture library folder: the one in Preferences, else (in the shop's build on Windows) the
+/// shop's when this computer has it, else none (empty). `wait` asks the drive now when its last
+/// answer is old (the setup form, once when it opens); without it the drawing, every frame, takes
+/// the last answer and has the drive asked again on a thread of its own.
+pub(crate) fn library_folder(app: &SolveApp, wait: bool) -> String {
     let set = app.preferences.cam_fixture_library.trim();
     if !set.is_empty() {
         return set.to_string();
     }
-    if cfg!(windows) && Path::new(SHOP_LIBRARY).is_dir() { SHOP_LIBRARY.to_string() } else { String::new() }
+    if cfg!(all(windows, feature = "shop-build")) && shop_library_there(wait) { SHOP_LIBRARY.to_string() } else { String::new() }
+}
+
+/// The drive's last answer to "is the shop folder there?" and when it was given.
+static SHOP_SEEN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+/// Whether the drive is being asked on a thread now.
+static SHOP_ASKING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the shop library folder is there. K: is a network drive, slow or away at times, so it
+/// is asked at most every [`SHOP_LIBRARY_RECHECK`]; see [`library_folder`] for `wait`.
+fn shop_library_there(wait: bool) -> bool {
+    let last = SHOP_SEEN.lock().ok().and_then(|s| *s);
+    if let Some((at, there)) = last
+        && at.elapsed() < SHOP_LIBRARY_RECHECK
+    {
+        return there;
+    }
+    let ask = || {
+        let there = Path::new(SHOP_LIBRARY).is_dir();
+        if let Ok(mut s) = SHOP_SEEN.lock() {
+            *s = Some((Instant::now(), there));
+        }
+        there
+    };
+    if wait {
+        return ask();
+    }
+    if !SHOP_ASKING.swap(true, Ordering::AcqRel) {
+        let spawned = std::thread::Builder::new().name("fixture library folder".into()).spawn(move || {
+            ask();
+            SHOP_ASKING.store(false, Ordering::Release);
+        });
+        if spawned.is_err() {
+            SHOP_ASKING.store(false, Ordering::Release);
+        }
+    }
+    last.is_some_and(|(_, there)| there)
 }
 
 /// What is drawn for one setup, by what it was worked out from.
@@ -59,18 +105,30 @@ fn shown_setup(app: &SolveApp) -> Option<Setup> {
     }
 }
 
-/// The answer for `setup`, started on a thread when it is not known yet. `None` while it is
-/// worked out.
+/// Whether a drawing is being worked out on its thread now: one at a time, so typing in a size box
+/// doesn't start a read per key; the newest setup is started once it is done.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// The last drawing worked out, kept on screen while the next one is worked out.
+static SHOWN: Mutex<Option<Arc<Result<ShownFixtures, String>>>> = Mutex::new(None);
+
+/// The answer for `setup`, started on a thread when it is not known yet. While it is worked out,
+/// the last drawing (of this or an earlier setup), else `None`.
 fn answer(ctx: &egui::Context, setup: Setup, folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
     let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &folder)).ok()?;
+    let shown = || SHOWN.lock().ok().and_then(|s| s.clone());
     let mut last = LAST.lock().ok()?;
     if let Some((k, a)) = last.as_ref()
         && *k == key
     {
         return match a {
-            Answer::Working => None,
+            Answer::Working => shown(),
             Answer::Done(r) => Some(r.clone()),
         };
+    }
+    if BUSY.swap(true, Ordering::AcqRel) {
+        drop(last);
+        return shown();
     }
     *last = Some((key.clone(), Answer::Working));
     drop(last);
@@ -79,11 +137,16 @@ fn answer(ctx: &egui::Context, setup: Setup, folder: String) -> Option<Arc<Resul
         shown_fixtures(&setup, dir.as_deref(), None, &|| false)
     };
     let store = move |r: Result<ShownFixtures, String>| {
+        let r = Arc::new(r);
         if let Ok(mut last) = LAST.lock()
             && last.as_ref().is_some_and(|(k, _)| *k == key)
         {
-            *last = Some((key, Answer::Done(Arc::new(r))));
+            *last = Some((key, Answer::Done(r.clone())));
         }
+        if let Ok(mut s) = SHOWN.lock() {
+            *s = Some(r);
+        }
+        BUSY.store(false, Ordering::Release);
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -92,18 +155,19 @@ fn answer(ctx: &egui::Context, setup: Setup, folder: String) -> Option<Arc<Resul
             store(work());
             ctx.request_repaint();
         });
-        if spawned.is_err()
-            && let Ok(mut last) = LAST.lock()
-        {
-            *last = None;
+        if spawned.is_err() {
+            if let Ok(mut last) = LAST.lock() {
+                *last = None;
+            }
+            BUSY.store(false, Ordering::Release);
         }
-        None
+        shown()
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = ctx;
         store(work());
-        None
+        shown()
     }
 }
 
@@ -115,14 +179,13 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if setup.workholding.is_empty() {
         return;
     }
-    let Some(shown) = answer(painter.ctx(), setup, library_folder(app)) else { return };
+    let Some(shown) = answer(painter.ctx(), setup, library_folder(app, false)) else { return };
     let tokens = Tokens::get();
     let notes = match shown.as_ref() {
         Ok(shown) => {
             let stroke = Stroke::new(1.25, tokens.text_dim);
             for (_, line) in &shown.lines {
-                let pts: Vec<Pos2> =
-                    line.iter().filter_map(|p| proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2]))).collect();
+                let pts: Vec<Pos2> = line.iter().filter_map(|p| proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2]))).collect();
                 if pts.len() == line.len() && pts.len() > 1 {
                     painter.add(egui::Shape::line(pts, stroke));
                 }

@@ -43,7 +43,7 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
-    assert_eq!(library_folder(&h.app), root.to_string_lossy());
+    assert_eq!(library_folder(&h.app, false), root.to_string_lossy());
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     let made = h
         .app
@@ -64,7 +64,7 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     let ctx = egui::Context::default();
     let mut got = None;
     for _ in 0..600 {
-        got = answer(&ctx, setup.clone(), library_folder(&h.app));
+        got = answer(&ctx, setup.clone(), library_folder(&h.app, false));
         if got.is_some() {
             break;
         }
@@ -75,7 +75,7 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
     assert!(!shown.lines.is_empty());
     // Asked again for the same setup, the kept answer comes straight back.
-    assert!(answer(&ctx, setup, library_folder(&h.app)).is_some());
+    assert!(answer(&ctx, setup, library_folder(&h.app, false)).is_some());
     let _ = std::fs::remove_dir_all(&root);
 }
 

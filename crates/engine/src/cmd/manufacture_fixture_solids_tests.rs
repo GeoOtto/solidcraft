@@ -326,4 +326,13 @@ fn shown_fixtures_are_the_placed_edges_back_in_design_coordinates() {
     let none = shown_fixtures(&st, None, None, &|| false).unwrap();
     assert!(none.lines.iter().all(|(_, l)| l.len() == 2), "only the parallels' boxes");
     assert_eq!(none.unchecked.len(), 1);
+    // Drawn again with the file unchanged, the kept model is used; once the file changes (its
+    // size and time), it is read again and found changed, never drawn from the old copy.
+    assert!(!shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap().lines.is_empty());
+    let file = dir.path().join("vise.step");
+    let mut text = std::fs::read(&file).unwrap();
+    text.extend_from_slice(b"\n");
+    std::fs::write(&file, text).unwrap();
+    let changed = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(changed.unchecked.iter().any(|u| u.reason.contains("changed")), "{:?}", changed.unchecked);
 }

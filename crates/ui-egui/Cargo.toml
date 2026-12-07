@@ -22,6 +22,9 @@ usage-stats = ["dep:getrandom", "solidcraft-engine/usage-stats"]
 # update installs (App Review guideline 2.5.2). Never a default feature; every other build is
 # unchanged.
 mas = ["solidcraft-engine/mas"]
+# The shop's own build (GeoOtto/solidcraft fork only, src/fork_options.rs): shown as Millmold, the
+# Render workspace left out. Never a default feature, so upstream's tests see SolidCraft as it is.
+shop-build = []
 
 [dependencies]
 # Security-scoped bookmarks of opened files and linked designs (Mac App Store build, #26091);
