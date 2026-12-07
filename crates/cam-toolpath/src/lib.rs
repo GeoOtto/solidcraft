@@ -270,6 +270,8 @@ pub fn generate_until<K: Regions>(
             findings = found;
             moves
         }
+        Strategy::Bore { .. } => return Err(ToolpathError::Unsupported("helical boring")),
+        Strategy::Trace { .. } => return Err(ToolpathError::Unsupported("trace")),
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
         // control's engraving cycle), not here.
         Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),
