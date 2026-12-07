@@ -518,8 +518,8 @@ pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(op)) => format!("OP{op}"),
         (None, None) => format!("Setup {n}"),
     };
-    // A new setup always runs on a machine unless told none (""): the last setup's, else the
-    // program's first, else the shop's first.
+    // Unless told none (""), a new setup runs on the last setup's machine, else the program's first;
+    // a program with no machine leaves it unset (the setup form asks for one).
     let machine = match r.machine.as_deref() {
         Some("") => None,
         Some(m) => Some(m.to_string()),
