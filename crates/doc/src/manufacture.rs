@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    FeedsSource, HeightFrom, HeightRefs, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs,
+    CutDirection, FeedsSource, HeightFrom, HeightRefs, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs,
 };
 
 /// Setups a design may hold.
@@ -389,7 +389,9 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
-        | Strategy::Adaptive3d { passes, .. } => Some(passes),
+        | Strategy::Adaptive3d { passes, .. }
+        | Strategy::Bore { passes, .. }
+        | Strategy::Trace { passes, .. } => Some(passes),
         _ => None,
     }
 }
@@ -416,10 +418,11 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
         return Err(format!("`{name}` must name design items"));
     }
     for item in items {
-        // A colour ref picks faces, so it may stand in any face list but not among edges.
+        // A colour ref picks faces, so it may stand in any face list but not among edges or the
+        // curves a trace follows.
         let colour = solidcraft_cam_model::ColourRef::parse(item).map_err(|e| format!("`{name}`: {e}"))?;
-        if colour.is_some() && matches!(name, "edges") {
-            return Err(format!("`{name}` holds edges, so it can't hold the colour pick {item:?}"));
+        if colour.is_some() && matches!(name, "edges" | "curves") {
+            return Err(format!("`{name}` holds edges or curves, so it can't hold the colour pick {item:?}"));
         }
     }
     Ok(())
@@ -503,6 +506,39 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("faces", faces)?;
             non_negative_length("stepdown", *stepdown)
         }
+        Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
+            refs("holes", holes)?;
+            check_passes(passes)?;
+            if passes.bottom >= passes.top {
+                return Err("`passes.bottom` must be below `passes.top`: a bore needs depth".into());
+            }
+            if let Some(p) = pitch {
+                length("pitch", *p)?;
+                if *p <= 0.0 {
+                    return Err("`pitch` must be above 0: a bore goes down on a helix".into());
+                }
+            }
+            if !(1..=MAX_BORE_PASSES).contains(finishing_passes) {
+                return Err(format!("`finishing_passes` must be 1 to {MAX_BORE_PASSES}"));
+            }
+            if *direction == CutDirection::Both {
+                return Err("`direction` of a bore must be climb or conventional".into());
+            }
+            Ok(())
+        }
+        Strategy::Trace { curves, passes, axial_offset, chamfer } => {
+            refs("curves", curves)?;
+            check_passes(passes)?;
+            length("axial_offset", *axial_offset)?;
+            if let Some(c) = chamfer {
+                non_negative_length("chamfer.width", c.width)?;
+                if c.width <= 0.0 {
+                    return Err("`chamfer.width` must be above 0".into());
+                }
+                non_negative_length("chamfer.tip_offset", c.tip_offset)?;
+            }
+            Ok(())
+        }
         Strategy::Engrave(e) => check_engrave(e),
     }
 }
@@ -515,6 +551,8 @@ pub const MAX_THREAD_STARTS: u32 = 12;
 pub const MAX_RADIAL_PASSES: u32 = 100;
 /// Most rows of teeth a thread mill has (and so the most a step can use).
 pub const MAX_THREAD_TEETH: u32 = 200;
+/// Most finishing turns a bore may have.
+pub const MAX_BORE_PASSES: u32 = 100;
 
 /// Longest engraved text, characters.
 pub const MAX_ENGRAVE_CHARS: usize = 200;
@@ -1027,6 +1065,53 @@ mod tests {
         assert_eq!(back.model_version, solidcraft_cam_model::MODEL_VERSION);
     }
 
+    /// Passes 20 deep, read as a saved file holds them (so new optional fields take defaults).
+    fn passes() -> Passes {
+        serde_json::from_str(
+            r#"{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
+            "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_bore_needs_depth_a_pitch_and_one_way_and_a_trace_a_real_chamfer() {
+        let bore = |pitch: Option<f64>, finishing_passes: u32, direction: CutDirection, bottom: f64| Strategy::Bore {
+            holes: vec!["part::f3".into()],
+            internal: true,
+            passes: Passes { bottom, ..passes() },
+            pitch,
+            finishing_passes,
+            spring_pass: false,
+            direction,
+        };
+        assert!(check_strategy(&bore(None, 1, CutDirection::Climb, -10.0)).is_ok());
+        assert!(check_strategy(&bore(Some(1.0), 3, CutDirection::Conventional, -10.0)).is_ok());
+        for bad in [
+            bore(Some(0.0), 1, CutDirection::Climb, -10.0),
+            bore(Some(f64::NAN), 1, CutDirection::Climb, -10.0),
+            bore(Some(-1.0), 1, CutDirection::Climb, -10.0),
+            bore(None, 0, CutDirection::Climb, -10.0),
+            bore(None, MAX_BORE_PASSES + 1, CutDirection::Climb, -10.0),
+            bore(None, 1, CutDirection::Both, -10.0),
+            bore(None, 1, CutDirection::Climb, 0.0),
+        ] {
+            assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
+            curves: vec!["sketch1::line2".into()],
+            passes: passes(),
+            axial_offset,
+            chamfer,
+        };
+        use solidcraft_cam_model::TraceChamfer;
+        assert!(check_strategy(&trace(-0.2, Some(TraceChamfer { width: 0.5, tip_offset: 0.1 }))).is_ok());
+        assert!(check_strategy(&trace(f64::INFINITY, None)).is_err());
+        assert!(check_strategy(&trace(0.0, Some(TraceChamfer { width: 0.0, tip_offset: 0.1 }))).is_err());
+        assert!(check_strategy(&trace(0.0, Some(TraceChamfer { width: 0.5, tip_offset: -0.1 }))).is_err());
+        assert!(check_strategy(&Strategy::Trace { curves: vec![" ".into()], passes: passes(), axial_offset: 0.0, chamfer: None }).is_err());
+    }
+
     #[test]
     fn toolpath_edits_are_checked() {
         use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Keep, Lead, PassRef, ToolpathEdit};
@@ -1143,5 +1228,8 @@ mod tests {
         assert!(check_strategy(&pocket(&["Part::colour:red"])).is_err());
         let contour = Strategy::Contour2d { edges: vec!["colour:#ff0000".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside };
         assert!(check_strategy(&contour).unwrap_err().contains("edges"));
+        let trace =
+            Strategy::Trace { curves: vec!["Part::colour:#ff0000".into()], passes: passes(), axial_offset: 0.0, chamfer: None };
+        assert!(check_strategy(&trace).unwrap_err().contains("curves"));
     }
 }
