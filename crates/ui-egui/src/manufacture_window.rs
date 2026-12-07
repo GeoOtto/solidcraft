@@ -750,7 +750,13 @@ pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWin
             }
         }
         RowAction::SaveTemplate(setup) => {
-            let name = program["setups"].as_array().into_iter().flatten().find(|s| s["id"] == *setup).map(|s| text(&s["name"]).to_string()).unwrap_or_default();
+            let name = program["setups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|s| s["id"] == *setup)
+                .map(|s| text(&s["name"]).to_string())
+                .unwrap_or_default();
             w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
         RowAction::EditOperation(id) => {
@@ -1024,7 +1030,9 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
     // A selected edge records its middle; the pointer still on it says where it was clicked,
     // which picks the corner and which way X runs.
     let item = app.session.selection.first().cloned().map(|item| match (&item, app.viewport.hover.as_ref()) {
-        (solidcraft_engine::Sel::Edge { body, index, .. }, Some(crate::viewport::Hit::Edge { body: b, index: i, point, .. })) if body == b && index == i => {
+        (solidcraft_engine::Sel::Edge { body, index, .. }, Some(crate::viewport::Hit::Edge { body: b, index: i, point, .. }))
+            if body == b && index == i =>
+        {
             solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point }
         }
         _ => item,

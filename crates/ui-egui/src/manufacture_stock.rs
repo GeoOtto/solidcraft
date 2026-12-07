@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 
+use crate::SolveApp;
 use crate::length_input;
 use crate::ui_kit;
-use crate::SolveApp;
 
 /// The stock types, in the picker's order, with their label ids.
 pub const STOCK_TYPES: [(StockType, &str); 10] = [
