@@ -1,10 +1,10 @@
 //! The Mazak post, tested like the Haas one: every expected word is worked out by hand from the
-//! toolpath's own numbers (millimetres / 25.4; roll, pitch and yaw from the plane's axes) and the
+//! toolpath's own numbers (millimetres / 25.4; Eulerian angles from the plane's axes) and the
 //! forms in Mazak's "Programming Data for Post Processors" (HA12PB0013E), never from another
 //! product's output.
 
 use super::*;
-use crate::mazak::roll_pitch_yaw;
+use crate::mazak::euler_angles;
 use cad_values::Vec3;
 
 /// A 3-axis mill on the Mazak post.
@@ -62,15 +62,13 @@ fn a_toolpath_with_a_locked_rotary_is_refused_until_the_post_honours_it() {
 fn a_contour_posts_a_whole_three_axis_mazak_program() {
     // Quarter arc from (3, 2) to (4, 3) about (3, 3), counter-clockwise: I = 3 - 3, J = 3 - 2.
     let text = run(&mill(), &[contour()]);
-    let expected = "%
-O01001 (TEST [PART])
+    let expected = "O01001 (TEST [PART])
 (MAZAK VCN)
 (T1 D=0.5 CR=0. - 1/2 FLAT EM)
 G20
 G00 G17 G40 G49 G69 G80 G90 G94 G98
 (OP10 - TOP)
-G91 G28 Z0.
-G90
+G00 G53 Z0.
 T1 T0 M06
 (1/2 FLAT EM)
 (CONTOUR)
@@ -83,10 +81,8 @@ G03 X4. Y3. I0. J1.
 G00 Z0.6
 M09
 M05
-G91 G28 Z0.
-G90
+G00 G53 Z0.
 M30
-%
 ";
     assert_eq!(text, expected);
 }
@@ -96,7 +92,7 @@ fn the_tool_change_names_the_next_tool_to_make_ready() {
     // Mazak's form is T<tool> T<next> M06; T0 when nothing follows or staging is off.
     let drill = path("Drill", "drill", 3000.0, vec![cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, 0.1, 8.0)]);
     let text = run(&mill(), &[contour(), drill.clone()]);
-    assert_block(&text, &["M09", "G91 G28 Z0.", "G90", "T2 T0 M06", "(#7 DRILL)"]);
+    assert_block(&text, &["M09", "G00 G53 Z0.", "T2 T0 M06", "(#7 DRILL)"]);
     assert!(text.contains("\nT1 T2 M06\n"), "{text}");
     let options = PostOptions { prestage_next_tool: false, optional_stop: true, ..PostOptions::default() };
     let text = match run_with(&mill(), 54, &[contour(), drill], options, None) {
@@ -104,7 +100,7 @@ fn the_tool_change_names_the_next_tool_to_make_ready() {
         Err(e) => panic!("post failed: {e}"),
     };
     assert!(text.contains("\nT1 T0 M06\n"), "{text}");
-    assert_block(&text, &["G90", "M01", "T2 T0 M06"]);
+    assert_block(&text, &["G00 G53 Z0.", "M01", "T2 T0 M06"]);
 }
 
 #[test]
@@ -118,42 +114,52 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
     assert_block(&text, &["G98 G73 X1. Y1. Z-0.5 R0.1 Q0.05 F8.", "X2. Y1.", "G80"]);
     let text = run(&mill(), &[path("Ream", "drill", 3000.0, holes(DrillCycle::Bore { dwell_s: 0.0 }, 4.0))]);
     assert_block(&text, &["G98 G85 X1. Y1. Z-0.5 R0.1 F4.", "X2. Y1.", "G80"]);
-    // A floating tap, 1/4-20 at 600 rpm: 600 / 20 = 30 in/min, whatever feed the move carries.
-    let text = run(&mill(), &[path("Tap", "tap", 600.0, holes(DrillCycle::Tap { rigid: false }, 1.0))]);
-    assert_block(&text, &["G43 H3 Z0.1 M08", "G98 G84 X1. Y1. Z-0.5 R0.1 F30.", "X2. Y1.", "G80"]);
-    // A rigid tap is refused until the shop confirms how the control is told to tap in step.
-    let why = refused(&mill(), 54, &[path("Tap", "tap", 600.0, holes(DrillCycle::Tap { rigid: true }, 1.0))], PostOptions::default());
-    assert!(why.contains("rigid") && why.contains("G84"), "{why}");
+    // A tap's F is its pitch on this machine: 1/4-20 is 1 / 20 = 0.05 in a turn, whatever the
+    // spindle speed and whatever feed the move carries; rigid or floating, the block is the same.
+    for rigid in [true, false] {
+        let text = run(&mill(), &[path("Tap", "tap", 600.0, holes(DrillCycle::Tap { rigid }, 1.0))]);
+        assert_block(&text, &["G43 H3 Z0.1 M08", "G98 G84 X1. Y1. Z-0.5 R0.1 F0.05", "X2. Y1.", "G80"]);
+    }
+    // A tap with no pitch of its own: the move's feed over the speed, 30 in/min / 600 rpm = 0.05.
+    let mut t = tools();
+    for tool in &mut t {
+        tool.thread_pitch = None;
+    }
+    let tp = path("Tap", "tap", 600.0, holes(DrillCycle::Tap { rigid: true }, 30.0));
+    let text = match run_setup(&mill(), &setup(54), &t, &[tp], PostOptions::default(), None) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    assert!(text.contains("\nG98 G84 X1. Y1. Z-0.5 R0.1 F0.05\n"), "{text}");
 }
 
 #[test]
-fn roll_pitch_and_yaw_come_from_the_planes_axes() {
-    let rpy = |x: [f64; 3], z: [f64; 3]| {
+fn eulerian_angles_come_from_the_planes_axes() {
+    let euler = |x: [f64; 3], z: [f64; 3]| {
         let (x, z) = (Vec3::from(x), Vec3::from(z));
         let y = Vec3::new(z.y * x.z - z.z * x.y, z.z * x.x - z.x * x.z, z.x * x.y - z.y * x.x);
-        match roll_pitch_yaw(x, y, z) {
-            Ok(a) => a.map(|v| (v * 1000.0).round() / 1000.0),
+        match euler_angles(x, y, z) {
+            Ok(a) => a.map(|v| (v * 1000.0).round() / 1000.0 + 0.0),
             Err(e) => panic!("{e}"),
         }
     };
     let h = 0.5f64.sqrt();
     // No turn at all.
-    assert_eq!(rpy([1.0, 0.0, 0.0], UP), [0.0, 0.0, 0.0]);
-    // Mazak's own sample: the tool leans 45 degrees toward +X about Y: I0 J45 K0.
-    assert_eq!(rpy([h, 0.0, -h], [h, 0.0, h]), [0.0, 45.0, 0.0]);
-    // A turn about Z only: X toward +Y.
-    assert_eq!(rpy([0.0, 1.0, 0.0], UP), [0.0, 0.0, 90.0]);
-    // A turn about X only: Z leans toward -Y.
-    assert_eq!(rpy([1.0, 0.0, 0.0], [0.0, -1.0, 0.0]), [90.0, 0.0, 0.0]);
-    // The +X side face with the plane's X along +Y: roll 90 lays Z toward -Y, yaw 90 swings it to +X.
-    assert_eq!(rpy([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]), [90.0, 0.0, 90.0]);
-    // The plane's X straight down (pitch 90): roll and yaw are one turn, written as roll.
-    assert_eq!(rpy([0.0, 0.0, -1.0], [1.0, 0.0, 0.0]), [0.0, 90.0, 0.0]);
-    assert_eq!(rpy([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]), [0.0, -90.0, 0.0]);
-    // Plane Z along +Y with X straight down: roll -90 lays Z toward +Y, and pitch 90 about Y leaves it there.
-    assert_eq!(rpy([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]), [-90.0, 90.0, 0.0]);
+    assert_eq!(euler([1.0, 0.0, 0.0], UP), [0.0, 0.0, 0.0]);
+    // A turn about Z alone goes in the third angle: X toward +Y is K90.
+    assert_eq!(euler([0.0, 1.0, 0.0], UP), [0.0, 0.0, 90.0]);
+    // A turn about X alone: Z leans toward -Y. The second angle, nothing else.
+    assert_eq!(euler([1.0, 0.0, 0.0], [0.0, -1.0, 0.0]), [0.0, 90.0, 0.0]);
+    // The +X side face with the plane's X along +Y: 90 about Z brings X to +Y, then 90 about that X lays Z to +X.
+    assert_eq!(euler([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]), [90.0, 90.0, 0.0]);
+    // The tool leaning 45 toward +X with the plane's X still in the XZ plane: 90 about Z, tilt 45
+    // about the turned X (now +Y), then -90 about the tilted Z to bring X back.
+    assert_eq!(euler([h, 0.0, -h], [h, 0.0, h]), [90.0, 45.0, -90.0]);
+    // Upside down (Z straight down): tilt 180, the rest in the third angle. Rx(180) Rz(-90) sends X to +Y.
+    assert_eq!(euler([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]), [0.0, 180.0, 0.0]);
+    assert_eq!(euler([0.0, 1.0, 0.0], [0.0, 0.0, -1.0]), [0.0, 180.0, -90.0]);
     // Axes that are not square to each other are refused, never rounded into a plane.
-    assert!(roll_pitch_yaw(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.6, 0.8)).is_err());
+    assert!(euler_angles(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.6, 0.8)).is_err());
 }
 
 fn side_face() -> Toolpath {
@@ -173,14 +179,14 @@ fn three_plus_two_names_the_plane_and_posts_the_toolpaths_own_coordinates() {
     let top = path("Top", "em", 6000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.0), 10.0)]);
     let text = run(&vcez(), &[side_face(), top]);
     // G68.2 names the plane, G53.1 turns the table, and the points stay as the toolpath has them.
-    // The next toolpath cancels the plane before Z goes home and the table squares up.
+    // The next toolpath sends Z home, cancels the plane and squares the table.
     assert_block(
         &text,
         &[
             "(SIDE)",
             "G00 G90 G54",
             "G49",
-            "G68.2 P1 Q123 X1. Y0. Z2. I90. J0. K90.",
+            "G68.2 X1. Y0. Z2. I90. J90. K0.",
             "(EXPECT B-90. C0.)",
             "G53.1",
             "G00 X0.5 Y0.25 S6000 M03",
@@ -189,20 +195,17 @@ fn three_plus_two_names_the_plane_and_posts_the_toolpaths_own_coordinates() {
             "X1.5 F20.",
             "G00 Z0.5",
             "(TOP)",
+            "G00 G53 Z0.",
             "G69",
-            "G91 G28 Z0.",
-            "G90",
             "G00 G90 G54 B0. C0.",
             "G00 X0. Y0. S6000 M03",
             "G43 H1 Z1. M08",
             "G01 Z0. F10.",
             "M09",
             "M05",
-            "G91 G28 Z0.",
-            "G90",
+            "G00 G53 Z0.",
             "G00 G90 B0. C0.",
             "M30",
-            "%",
         ],
     );
 }
@@ -210,7 +213,7 @@ fn three_plus_two_names_the_plane_and_posts_the_toolpaths_own_coordinates() {
 #[test]
 fn a_program_that_ends_on_a_tilted_plane_cancels_it_before_going_home() {
     let text = run(&vcez(), &[side_face()]);
-    assert_block(&text, &["G00 Z0.5", "M09", "M05", "G69", "G91 G28 Z0.", "G90", "G00 G90 B0. C0.", "M30"]);
+    assert_block(&text, &["G00 Z0.5", "M09", "M05", "G00 G53 Z0.", "G69", "G00 G90 B0. C0.", "M30"]);
     // Only the operator's comment stands between G68.2 and G53.1; G49 is before and G43 after.
     let lines: Vec<&str> = text.lines().collect();
     let at = |w: &str| lines.iter().position(|l| l.starts_with(w)).unwrap_or(usize::MAX);
@@ -311,7 +314,7 @@ fn what_is_not_confirmed_on_the_mazak_is_refused_with_its_reason() {
         assert!(why.contains("dwell"), "{why}");
     }
     let mut air = contour();
-    air.coolant = Coolant::ThroughTool;
+    air.coolant = Coolant::Air;
     assert!(refused(&mill(), 54, &[air], PostOptions::default()).contains("coolant"));
     let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
     assert!(refused(&mill(), 54, &[contour()], smooth).contains("G187"));
@@ -350,9 +353,9 @@ fn a_hand_loaded_tool_gets_its_own_mazak_program_without_a_tool_change() {
         Err(e) => panic!("post failed: {e}"),
     };
     let by_hand = programs.get(1).map(|p| p.text.as_str()).unwrap_or_default();
-    assert_block(by_hand, &["G91 G28 Z0.", "G90", "(PUT T1 AWAY, LOAD T9 BY HAND)", "(T9 IN THE SPINDLE - 4IN FACE MILL)", "(FACE)"]);
-    assert_block(by_hand, &["G90", "(REMOVE T9 FROM THE SPINDLE)", "(PUT T1 BACK BEFORE THE NEXT PROGRAM)", "M30"]);
-    assert!(by_hand.starts_with("%\nO01002 (PLATE - T9 BY HAND)\n") && !by_hand.contains("M06"), "{by_hand}");
+    assert_block(by_hand, &["G00 G53 Z0.", "(PUT T1 AWAY, LOAD T9 BY HAND)", "(T9 IN THE SPINDLE - 4IN FACE MILL)", "(FACE)"]);
+    assert_block(by_hand, &["G00 G53 Z0.", "(REMOVE T9 FROM THE SPINDLE)", "(PUT T1 BACK BEFORE THE NEXT PROGRAM)", "M30"]);
+    assert!(by_hand.starts_with("O01002 (PLATE - T9 BY HAND)\n") && !by_hand.contains("M06"), "{by_hand}");
 }
 
 #[test]
@@ -393,7 +396,7 @@ fn every_tilted_plane_cancels_tool_length_first_and_calls_it_again_after() {
     // when the second plane is named. Mazak's sample has G49 before G68.2 and G43 after G53.1.
     let mut second = side_face();
     second.operation = "Other side".into();
-    // The -X face: plane X along -Y, plane Z along -X. Roll 90 lays Z toward -Y, yaw -90 swings it to -X.
+    // The -X face: plane X along -Y, plane Z along -X. -90 about Z brings X to -Y, then 90 about that X lays Z to -X.
     second.work_plane = Some((p(-1.0, 0.0, 2.0), [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]));
     let text = run(&vcez(), &[side_face(), second]);
     assert_block(
@@ -401,12 +404,11 @@ fn every_tilted_plane_cancels_tool_length_first_and_calls_it_again_after() {
         &[
             "G00 Z0.5",
             "(OTHER SIDE)",
+            "G00 G53 Z0.",
             "G69",
-            "G91 G28 Z0.",
-            "G90",
             "G00 G90 G54",
             "G49",
-            "G68.2 P1 Q123 X-1. Y0. Z2. I90. J0. K-90.",
+            "G68.2 X-1. Y0. Z2. I-90. J90. K0.",
             // The test table: C = -atan2(0, -1) = -180, B = -atan2(1, 0) = -90.
             "(EXPECT B-90. C-180.)",
             "G53.1",
@@ -420,16 +422,17 @@ fn every_tilted_plane_cancels_tool_length_first_and_calls_it_again_after() {
 
 #[test]
 fn a_compound_plane_posts_both_angles_and_the_turn_the_kinematics_expects() {
-    // Roll 30 then pitch 30 about the fixed X and Y: R = Ry(30) Rx(30).
-    // Plane X = Ry(30) (1, 0, 0) = (cos 30, 0, -sin 30).
-    // Plane Z = Ry(30) (0, -sin 30, cos 30) = (cos 30 sin 30, -sin 30, cos 30 cos 30) = (0.43301, -0.5, 0.75).
-    // The test table then gives C = -atan2(-0.5, 0.43301) = 49.107 and B = -acos(0.75) = -41.410 degrees.
-    // Read about turned axes instead (Rx Ry), the same I and J would give C 40.893: the comment tells them apart.
+    // I30 then J30: R = Rz(30) Rx(30).
+    // Plane X = Rz(30) (1, 0, 0) = (cos 30, sin 30, 0).
+    // Plane Z = Rz(30) (0, -sin 30, cos 30) = (sin 30 sin 30, -cos 30 sin 30, cos 30) = (0.25, -0.43301, 0.86603).
+    // The test table then gives C = -atan2(-0.43301, 0.25) = 60 and B = -acos(0.86603) = -30 degrees.
+    // Read the other way round (the J turn first, about the fixed X), the tool would lean along -Y
+    // and C would read 90: the comment tells the two apart.
     let r3 = 3f64.sqrt();
     let mut tp = path("Compound", "em", 6000.0, vec![rapid(p(0.0, 0.0, 0.5)), line(p(0.0, 0.0, -0.1), 10.0)]);
-    tp.work_plane = Some(([0.0; 3], [r3 / 2.0, 0.0, -0.5], [r3 / 4.0, -0.5, 0.75]));
+    tp.work_plane = Some(([0.0; 3], [r3 / 2.0, 0.5, 0.0], [0.25, -r3 / 4.0, r3 / 2.0]));
     let text = run(&vcez(), &[tp]);
-    assert_block(&text, &["G49", "G68.2 P1 Q123 X0. Y0. Z0. I30. J30. K0.", "(EXPECT B-41.41 C49.107)", "G53.1", "G00 X0. Y0. S6000 M03"]);
+    assert_block(&text, &["G49", "G68.2 X0. Y0. Z0. I30. J30. K0.", "(EXPECT B-30. C60.)", "G53.1", "G00 X0. Y0. S6000 M03"]);
 }
 
 #[test]
@@ -441,4 +444,92 @@ fn a_tilted_plane_without_the_machines_kinematics_is_refused() {
     assert!(why.contains("kinematics") && why.contains("vc-ez-16x"), "{why}");
     // 3-axis and flat-plane work needs none.
     assert!(run_with(&vcez(), 54, &[contour()], PostOptions::default(), None).is_ok());
+}
+
+#[test]
+fn through_spindle_coolant_is_m51_and_the_table_is_square_before_a_tool_change() {
+    let mut through = path("Drill", "drill", 3000.0, vec![cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, 0.1, 8.0)]);
+    through.coolant = Coolant::ThroughTool;
+    // After a side face with T1, the change to T2: coolant off, Z home, plane off, table to zero, then the change.
+    let text = run(&vcez(), &[side_face(), through]);
+    assert_block(&text, &["G00 Z0.5", "M09", "G00 G53 Z0.", "G69", "G00 G90 B0. C0.", "T2 T0 M06"]);
+    assert_block(&text, &["G43 H2 Z0.1 M51", "G98 G81 X1. Y1. Z-0.5 R0.1 F8.", "G80", "M09", "M05"]);
+    // No % line anywhere: the O line opens the program and M30 ends it.
+    assert!(text.starts_with("O01001 (TEST [PART])\n") && text.ends_with("\nM30\n") && !text.contains('%'), "{text}");
+}
+
+/// The shop's VC-Ez: its programs send X to machine X-27. for clearance.
+fn vcez_with_park() -> Machine {
+    let mut m = vcez();
+    m.tool_change_position = Some([-27.0 * IN, 0.0, 0.0]);
+    m
+}
+
+#[test]
+fn the_clearance_move_comes_before_a_tool_change_and_before_the_table_turns() {
+    // Top with T1, the side face with T1, then a drill (T2) on top. X goes to machine X-27.
+    // (-685.8 mm / 25.4) once Z is home: before the first tool change, before the table tilts,
+    // and before the second tool change, where the table also turns back square. The flat
+    // toolpath that starts square gets no move of its own.
+    let top = path("Top", "em", 6000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.0), 10.0)]);
+    let drill = path("Drill", "drill", 3000.0, vec![cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, 0.1, 8.0)]);
+    let paths = [top.clone(), side_face(), drill];
+    let text = run(&vcez_with_park(), &paths);
+    assert_block(&text, &["G00 G53 Z0.", "G00 G53 X-27.", "G00 G90 B0. C0.", "T1 T2 M06"]);
+    assert_block(&text, &["(TOP)", "G00 G90 G54 B0. C0.", "G00 X0. Y0. S6000 M03"]);
+    assert_block(&text, &["(SIDE)", "G00 G53 Z0.", "G00 G53 X-27.", "G00 G90 G54", "G49", "G68.2 X1. Y0. Z2. I90. J90. K0."]);
+    assert_block(&text, &["G00 G53 Z0.", "G69", "G00 G53 X-27.", "G00 G90 B0. C0.", "T2 T0 M06"]);
+    assert_eq!(text.matches("G53 X").count(), 3, "{text}");
+
+    // Coming back from a tilted plane with the same tool, the table turns: the move comes first.
+    let text = run(&vcez_with_park(), &[side_face(), top.clone()]);
+    assert_block(&text, &["(TOP)", "G00 G53 Z0.", "G69", "G00 G53 X-27.", "G00 G90 G54 B0. C0."]);
+    // A program that ends tilted turns the table back at the end.
+    let text = run(&vcez_with_park(), &[side_face()]);
+    assert_block(&text, &["M05", "G00 G53 Z0.", "G69", "G00 G53 X-27.", "G00 G90 B0. C0.", "M30"]);
+    // Metric programs carry the same place in millimetres.
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let text = match run_with(&vcez_with_park(), 54, &[top], options, Some(&TestTable)) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    assert_block(&text, &["G00 G53 Z0.", "G00 G53 X-685.8", "G00 G90 B0. C0."]);
+}
+
+#[test]
+fn the_clearance_move_can_be_turned_off_and_needs_a_position() {
+    let top = path("Top", "em", 6000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.0), 10.0)]);
+    let paths = [top, side_face()];
+    let on = run(&vcez_with_park(), &paths);
+    assert!(on.contains("G53 X"), "{on}");
+    // Off: the same program without those blocks, and nothing else changes.
+    let options = PostOptions { clearance_park: false, ..PostOptions::default() };
+    let off = match run_with(&vcez_with_park(), 54, &paths, options, Some(&TestTable)) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    assert!(!off.contains("G53 X"), "{off}");
+    assert_eq!(on.replace("G00 G53 X-27.\n", ""), off);
+    // A machine that names no position gets no move, on or off.
+    assert_eq!(run(&vcez(), &paths), off);
+    // On is the default, and a file saved before the option existed reads as on.
+    assert!(PostOptions::default().clearance_park);
+}
+
+#[test]
+fn air_through_the_tool_posts_m132_with_a_single_block_note_the_first_time() {
+    // proshop-project #25: the shop's VC-Ez programs turn air through the tool on with M132 and
+    // everything off with M09. Not yet proved at the machine: the first M132 carries the note.
+    let mut a = contour();
+    a.coolant = Coolant::AirThroughTool;
+    let mut b = contour();
+    b.operation = "Contour 2".into();
+    b.coolant = Coolant::AirThroughTool;
+    let text = run_with(&mill(), 54, &[a, b], PostOptions::default(), Some(&TestTable)).unwrap();
+    assert_eq!(text.matches("(M132 AIR THROUGH TOOL - NOT YET PROVED)\n(SINGLE BLOCK THE FIRST RUN)\nG43").count(), 1, "{text}");
+    let note = text.find("NOT YET PROVED").unwrap();
+    let on = text.find("M132\n").unwrap();
+    assert!(note < on, "{text}");
+    assert!(text.lines().any(|l| l.starts_with("G43") && l.ends_with("M132")), "{text}");
+    assert!(text.contains("M09") && !text.contains("M08") && !text.contains("M51"), "{text}");
 }

@@ -60,7 +60,10 @@ pub fn mazak_vc_ez_16x() -> Machine {
         // Not published: the rapid until the machine's own limit is read.
         max_feed: rapid,
         rapid_feed: rapid,
-        tool_change_position: None,
+        // The shop's programs send X to machine X-27. (inches) before a tool change and before the
+        // table tilts, for clearance (GeoOtto/proshop-project #25; George, 2026-12-06). The post
+        // reads X alone; Z is at home by then and Y stays where it is.
+        tool_change_position: Some([-27.0 * 25.4, 0.0, 0.0]),
         tcpc: false,
         dynamic_work_offset: false,
         models: Vec::new(),
@@ -70,5 +73,6 @@ pub fn mazak_vc_ez_16x() -> Machine {
         // The Mazak post refuses control smoothing and parking the table forward.
         post_defaults: PostOptions { smoothing: None, park_table_forward: false, ..PostOptions::default() },
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }

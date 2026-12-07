@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Strategy, Toolpath};
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -96,7 +96,9 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }
             | Strategy::Slot { passes, .. }
-            | Strategy::Adaptive3d { passes, .. } => Some(passes),
+            | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Bore { passes, .. }
+            | Strategy::Trace { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
@@ -171,6 +173,13 @@ pub(crate) fn check_with(
     }
     if !su.workholding.is_empty() {
         notes.push("the setup's library fixtures are not checked yet".to_string());
+    }
+    // A template's fixture the library did not have: the setup was made without it, so nothing
+    // stands where it would be. Said on every operation until the finding is cleared.
+    for f in &su.findings {
+        if let SetupFinding::FixtureMissing { fixture } = f {
+            notes.push(format!("fixture {fixture} is not in the fixture library, so nothing checks the stock against it"));
+        }
     }
     let wcs = match Frame::of_wcs(&su.wcs) {
         Ok(f) => f,

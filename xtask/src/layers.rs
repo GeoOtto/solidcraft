@@ -67,6 +67,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("design-preview", Class::Standalone),
     // machining (CAM): the shared plain-data model every CAM crate talks through (serde only)
     ("cam-model", Class::Standalone),
+    // machining (CAM): independent pieces of a long calculation spread over the cores, same answer as one core (no dependencies)
+    ("cam-par", Class::Standalone),
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
     ("cam-kinematics", Class::Layer(1)),
     // CAM: 4th-axis indexed and wrapped toolpaths, then simultaneous 5-axis tool-axis control, on cam-model and cam-kinematics
