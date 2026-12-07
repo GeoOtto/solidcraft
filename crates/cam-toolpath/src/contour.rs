@@ -151,10 +151,29 @@ pub fn contour_passes<K: Regions>(
         };
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
     }
-    let tab_cut = match (tabs, levels.last()) {
-        (Some(t), Some(&z)) => Some(TabCut::new(kernel, t, &edge, passes, cutter.radius, z)?),
+    let finish_lead = |left: f64| {
+        let room = (cleared - left).max(0.0);
+        let lead = passes.lead_radius.min(lead_in_room(room, cutter.radius + left));
+        if lead > MIN_LEAD { lead } else { 0.0 }
+    };
+    let mut tab_cut = match (tabs, levels.last()) {
+        (Some(t), Some(&z)) => Some(TabCut::new(kernel, t, &edge, passes, cutter.radius, z, &mut findings)?),
         _ => None,
     };
+    // A tab too near where any pass comes in on its loop is left out of every pass, so the
+    // tool never cuts through it on one pass and lifts over it on another (Bench Ben, #222).
+    if let Some(t) = tab_cut.as_mut() {
+        let mut out = Vec::new();
+        let rough_passes = rough.iter().flatten().map(|p| (p, passes.lead_radius));
+        let finish_passes = finish_left.iter().zip(&finish).filter_map(|(left, p)| p.as_ref().map(|p| (p, finish_lead(*left))));
+        for (paths, lead) in rough_passes.chain(finish_passes) {
+            for (k, lp) in paths.loops.iter().enumerate() {
+                let (segs, _) = start_and_lead(kernel, lp, paths, lead, cutter.radius)?;
+                t.centres(&paths.loops, k, &segs, &mut out);
+            }
+        }
+        t.left_out = out;
+    }
     let mut dropped_tabs: Vec<Vec2> = Vec::new();
     let mut path = Path::new(*feeds);
     let last = levels.len();
@@ -177,9 +196,7 @@ pub fn contour_passes<K: Regions>(
         let mut plunged = None;
         for (left, paths) in finish_left.iter().zip(&finish) {
             let Some(paths) = paths else { continue };
-            let room = (cleared - left).max(0.0);
-            let lead = passes.lead_radius.min(lead_in_room(room, cutter.radius + left));
-            let lead = if lead > MIN_LEAD { lead } else { 0.0 };
+            let lead = finish_lead(*left);
             let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
             let entered = pass_round(kernel, &mut path, paths, passes, cutter.radius, lead, passes.top, z, true, tabs, stop)?;
             if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
@@ -192,7 +209,7 @@ pub fn contour_passes<K: Regions>(
         }
     }
     if let (Some(t), Some(&z)) = (&tab_cut, levels.last()) {
-        for p in dropped_tabs {
+        for &p in &t.left_out {
             let text = "Tab left out: it is within {} of where the tool comes in on that loop";
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[t.half + t.run]) });
         }
@@ -212,23 +229,63 @@ struct TabCut {
     /// The 45 degree climb outside `half` at the final depth (0 without a ramp).
     run: f64,
     ramp: bool,
+    /// Tabs left out of every pass: too near where some pass comes in on its loop.
+    left_out: Vec<Vec2>,
 }
 
 impl TabCut {
-    fn new<K: Regions>(kernel: &K, tabs: &Tabs, edge: &CentreLoops, passes: &Passes, tool_radius: f64, z: f64) -> Result<TabCut, ToolpathError> {
+    /// The tabs on the last pass's loops (`edge`), at final depth `z`. Findings, never refusals
+    /// (Vera, #213): a picked spot farther than the tool's diameter from every loop gets no tab
+    /// (probably picked on the wrong thing); tabs as tall as the cut leave their stretches uncut
+    /// at every depth; tabs that cover a whole loop leave nothing cut between them.
+    fn new<K: Regions>(
+        kernel: &K,
+        tabs: &Tabs,
+        edge: &CentreLoops,
+        passes: &Passes,
+        tool_radius: f64,
+        z: f64,
+        findings: &mut Vec<Finding>,
+    ) -> Result<TabCut, ToolpathError> {
         let chains = edge
             .loops
             .iter()
             .map(|lp| start_and_lead(kernel, lp, edge, passes.lead_radius, tool_radius).map(|(segs, _)| segs))
             .collect::<Result<Vec<_>, _>>()?;
-        let top = z + tabs.height;
-        Ok(TabCut {
-            at: crate::tabs::places(tabs, &chains),
-            half: tabs.width / 2.0 + tool_radius,
-            top,
-            run: if tabs.ramp { tabs.height } else { 0.0 },
-            ramp: tabs.ramp,
-        })
+        let half = tabs.width / 2.0 + tool_radius;
+        let mut at = Vec::new();
+        for p in crate::tabs::places(tabs, &chains) {
+            let off = chains.iter().map(|c| crate::tabs::along(c, p).1).fold(f64::INFINITY, f64::min);
+            if off > 2.0 * tool_radius + TOL {
+                let text = "Picked tab spot is {} from the contour: no tab placed there";
+                findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[off]) });
+                continue;
+            }
+            at.push(p);
+        }
+        if passes.top - z <= tabs.height + TOL {
+            let text = "Tabs stand {} tall, as tall as the cut: their stretches are not cut at any depth";
+            let p = at.first().copied().unwrap_or(Vec2::new(0.0, 0.0));
+            findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[tabs.height]) });
+        }
+        for c in &chains {
+            let lap = length(c);
+            let on = at
+                .iter()
+                .filter(|&&p| {
+                    let mine = crate::tabs::along(c, p).1;
+                    chains.iter().all(|o| crate::tabs::along(o, p).1 >= mine - TOL)
+                })
+                .count();
+            if lap > TOL
+                && on as f64 * 2.0 * half >= lap - TOL
+                && let Some(p) = c.first().map(|s| s.start())
+            {
+                let text = "Tabs cover the whole loop: nothing is cut between them";
+                findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
+            }
+        }
+        Ok(TabCut { at, half, top: z + tabs.height, run: if tabs.ramp { tabs.height } else { 0.0 }, ramp: tabs.ramp, left_out: Vec::new() })
     }
 
     /// The tab centres along `segs` (loop `k` of `loops`, restarted where its pass starts): those
@@ -236,7 +293,7 @@ impl TabCut {
     fn centres(&self, loops: &[cad_values::Loop2], k: usize, segs: &[Seg2], dropped: &mut Vec<Vec2>) -> Vec<f64> {
         let lap = length(segs);
         let mut out = Vec::new();
-        for &p in &self.at {
+        for &p in self.at.iter().filter(|p| !self.left_out.iter().any(|q| q.dist(**p) <= TOL)) {
             let nearest =
                 loops.iter().enumerate().map(|(i, lp)| (i, crate::tabs::along(&lp.segs, p).1)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
             if nearest != Some(k) {

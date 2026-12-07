@@ -1934,6 +1934,81 @@ fn ramped_tabs_climb_at_45_degrees_and_a_tab_at_the_way_in_is_left_out_and_named
     assert!(matches!(&tp.findings[0].kind, FindingKind::Note { text, .. } if text.starts_with("Tab left out")), "{:?}", tp.findings);
 }
 
+/// The (x, y) of every move that ends at the tabs' top `z`.
+fn at_height(tp: &Toolpath, z: f64) -> Vec<[f64; 2]> {
+    tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. }) && (m.to[2] - z).abs() < 1e-9).map(|m| [m.to[0], m.to[1]]).collect()
+}
+
+fn notes(tp: &Toolpath) -> Vec<String> {
+    tp.findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None }).collect()
+}
+
+#[test]
+fn a_picked_tab_spot_is_in_design_coordinates_and_follows_a_moved_work_zero() {
+    // The work zero sits at design (100, 50, 0): a spot picked at design (145, 70) is the middle
+    // of the square's right-hand tool path, (45, 20) in the operation's frame.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut moved = setup();
+    moved.wcs.origin = [100.0, 50.0, 0.0];
+    let tabs = Tabs { placement: TabPlacement::At { points: vec![[145.0, 70.0, -5.0]] }, width: 6.0, height: 1.0, ramp: false };
+    let tp = generate(&K, &moved, &op(tabbed(passes(0.0, -5.0, 5.0, 1.0), tabs)), &tool(), &geo).unwrap();
+    let up = at_height(&tp, -4.0);
+    assert!(!up.is_empty() && up.iter().all(|q| (q[0] - 45.0).abs() < 1e-6 && (q[1] - 20.0).abs() <= 8.0 + 1e-6), "{up:?}");
+}
+
+#[test]
+fn a_finish_pass_lifts_over_the_tabs_too() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tabs = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.0, height: 1.0, ramp: true };
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 5.0, 2.0),
+        side: Side::Outside,
+        stepovers: 2,
+        finish_passes: 1,
+        finish_stepover: 0.5,
+        tabs: Some(tabs),
+    };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+    let lifted = tp.moves[start..].iter().filter(|m| (m.to[2] + 4.0).abs() < 1e-9).count();
+    assert!(lifted >= 4, "the finish pass rises over every tab: {lifted}");
+}
+
+#[test]
+fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let run = |tabs: Tabs, stepovers: u32| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -5.0, 5.0, 2.0),
+            side: Side::Outside,
+            stepovers,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: Some(tabs),
+        };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let size = |placement| Tabs { placement, width: 6.0, height: 1.0, ramp: false };
+    // Picked far from the contour: no tab, named.
+    let tp = run(size(TabPlacement::At { points: vec![[200.0, 200.0, 0.0]] }), 1);
+    assert!(at_height(&tp, -4.0).is_empty());
+    assert!(notes(&tp).iter().any(|t| t.starts_with("Picked tab spot")), "{:?}", tp.findings);
+    // As tall as the cut.
+    let tall = run(Tabs { height: 5.0, ..size(TabPlacement::Even { count: 4 }) }, 1);
+    assert!(notes(&tall).iter().any(|t| t.starts_with("Tabs stand")), "{:?}", tall.findings);
+    // Twenty 16 mm stretches on a 191 mm loop cover it.
+    let crowded = run(size(TabPlacement::Even { count: 20 }), 1);
+    assert!(notes(&crowded).iter().any(|t| t.starts_with("Tabs cover the whole loop")), "{:?}", crowded.findings);
+    // Picked at a pass's way in, with two roughing passes: left out of both, named once.
+    let plain = run(size(TabPlacement::Even { count: 1 }), 2);
+    let start = plain.moves.iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < -4.5).map(|m| m.to).unwrap();
+    let tp = run(size(TabPlacement::At { points: vec![[start[0], start[1], -5.0]] }), 2);
+    assert_eq!(notes(&tp).iter().filter(|t| t.starts_with("Tab left out")).count(), 1, "{:?}", tp.findings);
+    assert!(at_height(&tp, -4.0).is_empty(), "no pass lifts over a tab that was left out");
+}
+
 #[test]
 fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     // MD995101S: the plate's outline and its 19 mm hole picked as separate edges, with the shop's

@@ -200,7 +200,7 @@ pub fn generate_until<K: Regions>(
                 *stepovers,
                 *finish_passes,
                 *finish_stepover,
-                tabs.as_ref(),
+                tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
                 &feeds,
                 stop,
             )?;

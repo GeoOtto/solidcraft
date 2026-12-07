@@ -9,7 +9,7 @@
 //! An entry ramp's profile is joined to it by taking the higher of the two at every point.
 
 use cad_values::{Seg2, Vec2};
-use solidcraft_cam_model::{TabPlacement, Tabs};
+use solidcraft_cam_model::{TabPlacement, Tabs, Vec3, Wcs};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
@@ -155,6 +155,31 @@ pub(crate) fn places(tabs: &Tabs, edge: &[Vec<Seg2>]) -> Vec<Vec2> {
         }
         TabPlacement::At { points } => points.iter().map(|p| Vec2::new(p[0], p[1])).collect(),
     }
+}
+
+/// `tabs` with its picked spots (design coordinates, so they stay on the part when the zero
+/// moves) taken into the operation's frame: the setup's WCS, then a 3+2 operation's work plane
+/// (origin and X, Z axes in the WCS). Evenly spaced tabs need no frame.
+pub(crate) fn in_op_frame(tabs: &Tabs, wcs: &Wcs, work_plane: Option<&(Vec3, Vec3, Vec3)>) -> Tabs {
+    let TabPlacement::At { points } = &tabs.placement else { return tabs.clone() };
+    let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub = |a: Vec3, b: Vec3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: Vec3, b: Vec3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let into = |p: Vec3, o: Vec3, x: Vec3, z: Vec3| {
+        let d = sub(p, o);
+        [dot(d, x), dot(d, cross(z, x)), dot(d, z)]
+    };
+    let points = points
+        .iter()
+        .map(|&p| {
+            let w = into(p, wcs.origin, wcs.x_axis, wcs.z_axis);
+            match work_plane {
+                Some(&(o, x, z)) => into(w, o, x, z),
+                None => w,
+            }
+        })
+        .collect();
+    Tabs { placement: TabPlacement::At { points }, ..tabs.clone() }
 }
 
 /// Follows the closed chain `segs` from its start for `prof`'s length (round again when longer
