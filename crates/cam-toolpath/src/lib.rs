@@ -51,7 +51,9 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, CutDirection, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
+};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
