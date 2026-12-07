@@ -133,6 +133,12 @@ pub enum Strategy {
     Drill {
         holes: Vec<String>,
         cycle: DrillCycle,
+        /// Chamfer each hole's top edge with a pointed tool (chamfer mill, spot drill,
+        /// countersink) plunged in `cycle` (George, 2026-12-07): the depth is worked out from the
+        /// tool's tip angle and tip diameter so the chamfer comes out the size asked. `None`: an
+        /// ordinary drilling op, each hole to its own depth. Serde default, so older files read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chamfer: Option<HoleChamfer>,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -547,6 +553,17 @@ pub enum Side {
     Outside,
     Inside,
     On,
+}
+
+/// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum HoleChamfer {
+    /// The chamfer's width across the top face, measured out from the hole's edge (mm; a
+    /// 0.5 mm chamfer on a 6 mm hole is 7 mm across at the top).
+    Width { width: f64 },
+    /// The chamfer's diameter where it meets the top face (mm).
+    TopDiameter { diameter: f64 },
 }
 
 /// Canned drilling cycles; the post maps each to the control's own code (G81, G83, G84, ...).
