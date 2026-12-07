@@ -63,6 +63,27 @@ pub struct ToolBand {
     pub to: f64,
 }
 
+/// Why the setup's library workholding is not checked against a probing toolpath: its models
+/// are read only where a fixture library folder is given, and probing is not given one yet.
+pub const WORKHOLDING_NOT_PASSED: &str = "library workholding isn't passed to probing yet";
+
+/// One [`FindingKind::FixtureUnchecked`] per fixture in the setup's `workholding` (by id, each
+/// once, in order), which holds Post until the probe's moves are checked against it. Workholding
+/// with no ids is named once as "workholding"; no workholding gives none.
+#[must_use]
+pub fn workholding_unchecked(workholding: &[solidcraft_cam_model::FixtureUse]) -> Vec<FindingKind> {
+    let mut ids: Vec<String> = Vec::new();
+    for u in workholding {
+        if !u.def.id.is_empty() && !ids.contains(&u.def.id) {
+            ids.push(u.def.id.clone());
+        }
+    }
+    if ids.is_empty() && !workholding.is_empty() {
+        ids.push("workholding".to_string());
+    }
+    ids.into_iter().map(|fixture| FindingKind::FixtureUnchecked { fixture, reason: WORKHOLDING_NOT_PASSED.to_string() }).collect()
+}
+
 /// The probe tool's parts as bands, from the tip up, as the simulation stacks a tool: the stylus
 /// at half the tool's diameter (the ball) up its `flute_length`; the probe body at half the
 /// `shaft_diameter` up to the `body_length` (stick-out); then each holder segment at its larger

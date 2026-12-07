@@ -513,11 +513,28 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         parallels: None,
     };
     let mut held = probe_setup();
-    held.workholding = vec![FixtureUse { def: vise, config, at: Some(Frame::IDENTITY) }];
+    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY) }];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
-    // The cycle is still made (the toolpath default), and the vise is named at its start.
+    // The cycle is still made (the toolpath default), and the vise is named at its start as not
+    // checked, which holds Post.
     assert_eq!(tp.moves.len(), 4);
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
-    assert_eq!(tp.findings[0].kind, FindingKind::WorkholdingNotChecked { fixtures: vec!["vise-6".into()] });
+    assert_eq!(
+        tp.findings[0].kind,
+        FindingKind::FixtureUnchecked { fixture: "vise-6".into(), reason: "library workholding isn't passed to probing yet".into() }
+    );
+    assert!(tp.findings[0].kind.holds_post());
     close(tp.findings[0].at, [50.0, 25.0, 5.08]);
+
+    // Workholding with no id is still named, once, as "workholding".
+    let mut bare = vise;
+    bare.id = String::new();
+    held.workholding = vec![
+        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY) },
+        FixtureUse { def: bare, config, at: None },
+    ];
+    let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
+    assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
+    assert!(matches!(&tp.findings[0].kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"));
+    assert!(tp.findings[0].kind.holds_post());
 }
