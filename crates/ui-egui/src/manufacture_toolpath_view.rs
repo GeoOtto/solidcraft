@@ -42,15 +42,41 @@ pub(crate) fn picked(ctx: &egui::Context) -> Option<String> {
     ctx.data(|d| d.get_temp::<String>(picked_id()))
 }
 
-/// Shows or hides every toolpath (shown by default).
-pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
-    ctx.data_mut(|d| {
-        d.insert_temp(hidden_id(), !shown);
-    });
+fn hidden(ctx: &egui::Context) -> std::collections::BTreeSet<String> {
+    ctx.data(|d| d.get_temp::<std::collections::BTreeSet<String>>(hidden_id()).unwrap_or_default())
 }
 
-pub(crate) fn shown(ctx: &egui::Context) -> bool {
-    !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
+/// Whether operation `op`'s toolpath is drawn: its eye in the Manufacture tree (shown until
+/// hidden there; kept for the session, not saved in the design).
+pub(crate) fn op_shown(ctx: &egui::Context, op: &str) -> bool {
+    !hidden(ctx).contains(op)
+}
+
+/// Shows or hides the toolpaths of `ops` (one operation's eye, or every operation of a setup).
+pub(crate) fn set_ops_shown(ctx: &egui::Context, ops: &[&str], shown: bool) {
+    let mut h = hidden(ctx);
+    for op in ops {
+        if shown {
+            h.remove(*op);
+        } else {
+            h.insert((*op).to_string());
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(hidden_id(), h));
+}
+
+/// A setup's eye: open while any of its operations' toolpaths is shown (or it has none), so a
+/// click on it hides them all; closed once all are hidden, and a click shows them all.
+pub(crate) fn setup_shown(ctx: &egui::Context, ops: &[&str]) -> bool {
+    let h = hidden(ctx);
+    ops.is_empty() || ops.iter().any(|op| !h.contains(*op))
+}
+
+/// The toolpaths drawn now: the current ones whose operations' eyes are open. Anything that
+/// picks or measures toolpaths in the view uses this set, so a hidden one can't be clicked.
+pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
+    let h = hidden(ctx);
+    shown_toolpaths(&app.session).into_iter().filter(|tp| !h.contains(&tp.operation)).collect()
 }
 
 /// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
@@ -168,17 +194,16 @@ fn faded(c: Color32) -> Color32 {
 
 /// Draws the current toolpaths of the open design.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    if !shown(painter.ctx()) {
-        return;
-    }
-    let toolpaths = shown_toolpaths(&app.session);
+    let toolpaths = drawn_toolpaths(app, painter.ctx());
     if toolpaths.is_empty() {
         return;
     }
     let t = Tokens::get();
     let picked = picked(painter.ctx());
     let mut budget = MAX_POINTS_PER_FRAME;
-    let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
+    // The feed scale over every current toolpath, as the legend gives it, so hiding one never
+    // repaints the others in other colours.
+    let by_feed = if feed_colours(app) { feed_range(&shown_toolpaths(&app.session)) } else { None };
     // The picked operation last, so it is drawn on top of the others.
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
     for tp in rest.into_iter().chain(on_top) {
