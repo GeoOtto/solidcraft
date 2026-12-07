@@ -101,13 +101,19 @@ pub fn open(app: &mut SolveApp) {
     app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None });
 }
 
-/// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
-/// Tools asks for the file.
+/// A ribbon button: Program shows or hides the setups and operations panel, New Setup opens it on
+/// a new setup's form, Import Tools asks for the file.
 pub fn start(app: &mut SolveApp, id: &str) {
     in_shop_unit(app, |app| start_in_unit(app, id))
 }
 
 fn start_in_unit(app: &mut SolveApp, id: &str) {
+    // Program shows and hides the setups and operations panel, as the Browser's button does: with
+    // the panel already open it used to do nothing (George, 2026-12-07).
+    if id == "cam.program" && panel_available(app) {
+        set_panel_visible(app, false);
+        return;
+    }
     open(app);
     match id {
         "cam.setup.create" | "cam.setup.from_template" => {
@@ -1134,3 +1140,58 @@ pub(crate) fn form_buttons(
 #[cfg(test)]
 #[path = "manufacture_window_tests.rs"]
 mod tests;
+
+/// The operation types the right-click menu offers, in the ribbon's order.
+const MENU_OPERATIONS: [&str; 7] =
+    ["cam.operation.face", "cam.operation.pocket", "cam.operation.contour", "cam.operation.slot", "cam.operation.chamfer", "cam.operation.engrave", "cam.operation.drill"];
+
+/// The right-click menu's list on the MANUFACTURE tab (George, 2026-12-07: "the right-click menu
+/// should show all of the setup, all the toolpaths you can use, not the modeling stuff"): new
+/// setups, every operation type, the picked operation's Generate, the tools, then Undo and Redo.
+/// `None` off the tab.
+pub(crate) fn menu_items(app: &SolveApp) -> Option<Vec<crate::ui_kit::Item>> {
+    use crate::context_menu::cmd;
+    if app.ui.tab != TAB || app.session.active_sketch.is_some() {
+        return None;
+    }
+    let mut v = vec![cmd(app, "cam.setup.create", "New Setup"), cmd(app, "cam.setup.from_template", "New Setup from Template"), crate::ui_kit::Item::sep()];
+    for id in MENU_OPERATIONS {
+        let label = solidcraft_engine::find_command(id).map(|c| c.info(&app.session).label.to_string()).unwrap_or_default();
+        v.push(cmd(app, id, &label));
+    }
+    // Generate: the picked operation's toolpath, or every toolpath of the picked setup.
+    let picked = app.manufacture.as_ref().and_then(|w| match &w.pick {
+        Some(Pick::Operation(id)) => Some(json!({ "operation": id })),
+        Some(Pick::Setup(id)) => Some(json!({ "setup": id })),
+        None => None,
+    });
+    if let Some(params) = picked {
+        v.push(crate::ui_kit::Item::sep());
+        v.push(cmd(app, crate::manufacture_toolpath_view::GENERATE_COMMAND, "Generate Toolpath").with(params));
+    }
+    v.push(crate::ui_kit::Item::sep());
+    v.push(cmd(app, "cam.tools.import", "Import Tools"));
+    v.push(crate::ui_kit::Item::sep());
+    v.push(cmd(app, "edit.undo", "Undo").on(!app.session.undo.is_empty()));
+    v.push(cmd(app, "edit.redo", "Redo").on(!app.session.redo.is_empty()));
+    Some(v)
+}
+
+/// The right-click ring's eight on the MANUFACTURE tab, clockwise from the top: Repeat and Delete
+/// stay where they are everywhere, the rest are a new setup and the operations used most.
+pub(crate) fn radial_items(app: &SolveApp, repeat: crate::ui_kit::Item, delete: crate::ui_kit::Item) -> Option<Vec<crate::ui_kit::Item>> {
+    use crate::context_menu::cmd;
+    if app.ui.tab != TAB || app.session.active_sketch.is_some() {
+        return None;
+    }
+    Some(vec![
+        repeat,
+        delete,
+        cmd(app, "cam.operation.face", "Face"),
+        cmd(app, "cam.operation.contour", "2D Contour"),
+        cmd(app, "cam.setup.create", "New Setup"),
+        cmd(app, "cam.operation.pocket", "2D Pocket"),
+        cmd(app, "edit.undo", "Undo").on(!app.session.undo.is_empty()),
+        cmd(app, "cam.operation.drill", "Drill"),
+    ])
+}
