@@ -189,6 +189,7 @@ pub fn generate_until<K: Regions>(
             };
             face::face(area, cutter, passes, &feeds)?
         }
+        Strategy::Contour2d { entry: Some(_), .. } => return Err(ToolpathError::Unsupported("a picked contour start (until the strategy is built)")),
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {

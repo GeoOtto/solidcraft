@@ -66,10 +66,17 @@ pub enum Strategy {
     Face {
         passes: Passes,
     },
+    /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
+    /// button to select the position"): a point in design coordinates, mm, so it stays put when
+    /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
+    /// operation after projecting the pick along the tool axis. `None` (older files and the
+    /// default): the strategy picks a corner where a lead fits. Decided 2026-12-07 (integrator).
     Contour2d {
         edges: Vec<String>,
         passes: Passes,
         side: Side,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<Vec3>,
     },
     Pocket2d {
         faces: Vec<String>,

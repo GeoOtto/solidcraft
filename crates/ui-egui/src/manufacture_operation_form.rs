@@ -339,7 +339,7 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side } => {
+            Strategy::Contour2d { edges, passes, side, .. } => {
                 self.geometry = edges.clone();
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
@@ -519,7 +519,7 @@ impl OperationForm {
         let strategy = match self.strategy {
             StrategyChoice::Face => Strategy::Face { passes: passes()? },
             StrategyChoice::Contour => {
-                Strategy::Contour2d { edges: geometry, passes: passes()?, side: SIDES.get(self.side).copied().unwrap_or(Side::Outside) }
+                Strategy::Contour2d { edges: geometry, passes: passes()?, side: SIDES.get(self.side).copied().unwrap_or(Side::Outside), entry: None }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
