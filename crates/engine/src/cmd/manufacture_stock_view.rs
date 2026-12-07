@@ -93,7 +93,7 @@ impl StockViewJob {
                     return Err(STOPPED.into());
                 }
                 let Some(tool) = mfg.tool(&o.tool) else {
-                    notes.push(format!("{}: its tool {:?} is not in the program, so it cuts nothing here", o.name, o.tool));
+                    notes.push(format!("{}: its tool is missing from the job's tool list, so it cuts nothing here", o.name));
                     continue;
                 };
                 match toolpath_of(s, &st, &o.id) {
