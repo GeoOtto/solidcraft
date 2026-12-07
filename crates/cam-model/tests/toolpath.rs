@@ -44,6 +44,7 @@ fn air_through_the_tool_is_saved_as_air_through_tool() {
     assert_eq!(serde_json::from_str::<Coolant>(r#""air""#).unwrap(), Coolant::Air);
 }
 
+#[test]
 fn a_note_finding_carries_its_sentence_and_lengths_and_round_trips() {
     use solidcraft_cam_model::note_text;
     let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]) };
