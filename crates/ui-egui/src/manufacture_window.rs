@@ -890,6 +890,20 @@ fn program_view(
     } else if w.stopped > 0 {
         ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
     }
+    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
+    // setup and nothing picked, on that one.
+    let target = match &w.pick {
+        Some(Pick::Setup(id)) => Some(id.clone()),
+        Some(Pick::Operation(op)) => setups
+            .iter()
+            .find(|s| s["operations"].as_array().into_iter().flatten().any(|o| o["id"].as_str() == Some(op.as_str())))
+            .map(|s| text(&s["id"]).to_string()),
+        None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
+        None => None,
+    };
+    if let Some(setup) = &target {
+        crate::manufacture_actions::show(app, ui, setup);
+    }
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_toolpaths"), &mut shown).changed() {
@@ -897,15 +911,6 @@ fn program_view(
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
     });
-    // Simulate and Post act on the picked setup, or the picked operation's (else the last one).
-    let target = match &w.pick {
-        Some(Pick::Setup(id)) => Some(id.clone()),
-        Some(Pick::Operation(id)) => operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(s, _)| text(&s["id"]).to_string()),
-        None => setups.last().map(|s| text(&s["id"]).to_string()),
-    };
-    if let Some(setup) = &target {
-        crate::manufacture_actions::show(app, ui, setup);
-    }
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));
