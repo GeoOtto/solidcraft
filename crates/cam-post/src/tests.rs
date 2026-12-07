@@ -42,6 +42,7 @@ fn vf2() -> Machine {
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }
 
@@ -145,6 +146,8 @@ fn setup(offset: u32) -> Setup {
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
@@ -266,6 +269,17 @@ M30
 %
 ";
     assert_eq!(text, expected);
+}
+
+#[test]
+fn air_through_the_tool_turns_on_and_off_where_flood_does() {
+    // George, 2026-12-06: through-tool air blast is M73 on, M74 off on the shop's Haas mills.
+    let mut blast = path("Blast", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    blast.coolant = Coolant::AirThroughTool;
+    let text = run(&vf2(), &[blast]);
+    assert_block(&text, &["G00 G90 G54 X0. Y0. S5000 M03", "G43 H1 Z1. M73"]);
+    assert_block(&text, &["M74", "M05"]);
+    assert!(!text.contains("M08") && !text.contains("M09"), "{text}");
 }
 
 #[test]
@@ -704,6 +718,8 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
     };
     Operation {
         id: id.into(),
@@ -718,6 +734,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 

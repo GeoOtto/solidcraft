@@ -73,5 +73,6 @@ pub fn mazak_vc_ez_16x() -> Machine {
         // The Mazak post refuses control smoothing and parking the table forward.
         post_defaults: PostOptions { smoothing: None, park_table_forward: false, ..PostOptions::default() },
         proshop_resources: Vec::new(),
+        tool_library: None,
     }
 }

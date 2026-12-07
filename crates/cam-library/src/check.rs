@@ -211,7 +211,13 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     }
     match tool.taper_angle {
         Some(angle) if !(angle.is_finite() && (0.0..FRAC_PI_2).contains(&angle)) => {
-            c.error("taper_angle", format!("{angle} rad is not from 0 up to a quarter turn"))
+            c.error("taper_angle", format!("{} is not from 0 up to 90 degrees", degrees(angle)))
+        }
+        // A pointed tool's angle is its point (tip_angle, the included angle), never a side
+        // taper: a chamfer mill's 90 degrees put here reads as a tapered tool, which every
+        // strategy refuses.
+        Some(angle) if angle != 0.0 && needs_tip_angle(tool.kind) => {
+            c.error("taper_angle", format!("{} on a pointed tool; its point angle goes in tip_angle (the included angle)", degrees(angle)))
         }
         None if tool.kind == ToolKind::TaperedMill => c.warning("taper_angle", "is missing on a tapered mill"),
         _ => {}
@@ -221,7 +227,7 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     }
     if let Some(angle) = tool.tip_angle {
         if !(angle.is_finite() && angle > 0.0 && angle <= PI) {
-            c.error("tip_angle", format!("{angle} rad is not between 0 and pi"));
+            c.error("tip_angle", format!("{} is not between 0 and 180 degrees", degrees(angle)));
         }
     } else if needs_tip_angle(tool.kind) {
         c.warning("tip_angle", "is missing; this kind of tool has a point");
@@ -310,6 +316,12 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
 }
 
 /// Tools with a point, whose tip angle matters to a toolpath.
+/// An angle stored in radians, as a person reads it in a problem message.
+fn degrees(angle: f64) -> String {
+    let d = angle.to_degrees();
+    if d.is_finite() { format!("{} degrees", (d * 1000.0).round() / 1000.0) } else { format!("{angle} rad") }
+}
+
 fn needs_tip_angle(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
 }

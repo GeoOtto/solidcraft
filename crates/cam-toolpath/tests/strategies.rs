@@ -56,6 +56,8 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
     }
 }
 
@@ -1142,6 +1144,7 @@ fn op(strategy: Strategy) -> Operation {
         kind: OperationKind::ThreeAxis(strategy),
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     }
 }
 
@@ -1159,6 +1162,8 @@ fn setup() -> Setup {
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
@@ -1654,4 +1659,49 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
         }
     }
     assert!(matches!(section_of(&Broken, 0.0, 1.0, 0.01), Err(ToolpathError::Remaining(_))));
+}
+
+#[test]
+fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
+    // MD995101S: the plate's outline and its 19 mm hole picked as separate edges, with the shop's
+    // .25 90° chamfer mill (width 0.254, tip offset 1.016, so d = 1.016). The hole comes as an
+    // opening (material outside): the tool runs inside it on the circle of radius 9.5 - 1.016,
+    // counter-clockwise (climb), and the outline is still chamfered from outside. A hole
+    // narrower than 2d across is a finding and the outline is still cut.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = [region(rect(-47.0, -25.5, 47.0, 25.5), vec![])];
+    let hole = [region(circle(v(-27.0, 0.0), 9.5), vec![])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &hole, &t, 0.254, 1.016, heights, &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let z = -(0.254 + 1.016);
+    let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] - z).abs() < 1e-9).collect();
+    let on_hole: Vec<&&Move> = low.iter().filter(|m| (v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) - (9.5 - 1.016)).abs() < 1e-6).collect();
+    assert!(!on_hole.is_empty(), "no pass inside the hole");
+    assert!(on_hole.iter().all(|m| match m.kind {
+        MoveKind::Arc { ccw, .. } => ccw,
+        _ => true,
+    }));
+    assert!(low.iter().any(|m| (m.to[0] - (47.0 + 1.016)).abs() < 1e-6 || (m.to[1] - (25.5 + 1.016)).abs() < 1e-6), "outline not cut");
+    let tiny = [region(circle(v(-27.0, 0.0), 0.8), vec![])];
+    let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &tiny, &t, 0.254, 1.016, heights, &feeds(), Stop::NEVER).unwrap();
+    assert!(matches!(found.as_slice(), [f] if matches!(f.kind, FindingKind::TooNarrow { .. })), "{found:?}");
+    assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) > 5.0 || m.to[2] > z + 1e-9));
+    // Through generate: the opening rides in Geometry.openings.
+    let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
+    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
+    let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+#[test]
+fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.feed_height = Some(2.54);
+    let s = Strategy::Pocket2d { faces: vec![], passes: p };
+    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }

@@ -26,6 +26,24 @@ pub struct Operation {
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<crate::edit::ToolpathEdit>,
+    /// Where the speeds and feeds came from, so the post check and the setup sheet can say
+    /// "calculated, no shop preset". Kept in step with `preset`: `Preset` exactly when `preset`
+    /// is set. Older designs read `Typed`.
+    #[serde(default)]
+    pub feeds_source: FeedsSource,
+}
+
+/// Where an operation's speeds and feeds came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedsSource {
+    /// Typed by the programmer (or from a design saved before this was kept).
+    #[default]
+    Typed,
+    /// The tool's preset named by `Operation::preset`.
+    Preset,
+    /// Worked out from the materials file for the setup's material.
+    Calculated,
 }
 
 /// How the tool is oriented for the whole operation.
@@ -126,6 +144,40 @@ pub enum Strategy {
         #[serde(default)]
         direction: ThreadDirection,
     },
+    /// Helical boring of round holes (`internal`) or bosses, picked by their round wall face as
+    /// for `Drill`: down on a helix at `pitch` per turn (mm; None = 10% of the tool's diameter),
+    /// then a flat circle at `passes.bottom`, in radial rings `passes.stepover` apart from the
+    /// drilled hole (or from solid) out to the wall less `passes.radial_stock_to_leave`.
+    /// `finishing_passes` more turns at the full radius, `spring_pass` one repeat there.
+    /// `direction` is Climb or Conventional (Both is refused). Plan
+    /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
+    Bore {
+        holes: Vec<String>,
+        #[serde(default = "yes")]
+        internal: bool,
+        passes: Passes,
+        #[serde(default)]
+        pitch: Option<f64>,
+        #[serde(default = "one_pass")]
+        finishing_passes: u32,
+        #[serde(default)]
+        spring_pass: bool,
+        #[serde(default)]
+        direction: CutDirection,
+    },
+    /// The tool's centre along picked edges and curves (`<owner>::<name>` refs, as Scribe), joined
+    /// into chains, at each depth from `passes.top` to `passes.bottom` by `passes.stepdown`.
+    /// `axial_offset` lowers the tip further (mm; negative raises it). `chamfer` puts a chamfer
+    /// mill's flank on the curve at `width`, the tip `tip_offset` below it, as `Chamfer2d`.
+    /// Same plan.
+    Trace {
+        curves: Vec<String>,
+        passes: Passes,
+        #[serde(default)]
+        axial_offset: f64,
+        #[serde(default)]
+        chamfer: Option<TraceChamfer>,
+    },
     Adaptive3d {
         faces: Vec<String>,
         passes: Passes,
@@ -172,6 +224,34 @@ pub enum ThreadDirection {
     #[default]
     Climb,
     Conventional,
+}
+
+/// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
+/// Climb or Conventional, the 3D finishing passes all three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutDirection {
+    #[default]
+    Climb,
+    Conventional,
+    /// Both ways, the tool staying down between passes where it can.
+    Both,
+}
+
+/// A trace's chamfer: the chamfer's width on the curve and how far the tool's tip goes below
+/// the chamfer (mm), as `Strategy::Chamfer2d`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceChamfer {
+    pub width: f64,
+    pub tip_offset: f64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn one_pass() -> u32 {
+    1
 }
 
 /// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its
@@ -247,6 +327,120 @@ pub struct Passes {
     /// 2026-12-05 (integrator, with Verify Vera).
     #[serde(default)]
     pub helix_diameter: Option<f64>,
+    /// Feed height (mm above `top`): the tool rapids down to it, then goes on down at the plunge
+    /// feed (plunge, ramp or helix). The rapid stops at the higher of this height and the highest
+    /// material under the move plus clearance, read from the stock top or the in-process stock.
+    /// `None` is 5.08 mm (0.2 in, what CAM programmers expect when nothing is set). Must be
+    /// finite and not negative. Decided 2026-12-06 (integrator, Toolpath Theo).
+    #[serde(default)]
+    pub feed_height: Option<f64>,
+    /// Where each height comes from, when the person chose a reference (George, 2026-12-06:
+    /// "selected surface, model top, model bottom, stock top, stock bottom", each with an offset).
+    /// `None` (older files, or heights only typed): the absolute values above are the heights.
+    /// With refs, the absolute values stay the ones every strategy reads; the engine re-resolves
+    /// them from the refs before generating and before the part check, so a changed model or
+    /// stock moves them. A ref that can't be resolved (a face gone) is a finding, and the last
+    /// absolute values are kept. Decided 2026-12-07 (integrator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_refs: Option<Box<HeightRefs>>,
+}
+
+/// The four heights of [`Passes`] as references plus offsets. Every level and offset is measured
+/// along the tool axis in the operation's own work plane: on a 3+2 operation, the tilted plane's
+/// Z (as `cam.geometry.measure` answers it for that `work_plane`), not the WCS Z.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeightRefs {
+    pub top: HeightRef,
+    pub bottom: HeightRef,
+    pub clearance: HeightRef,
+    pub retract: HeightRef,
+}
+
+/// One height: a level to measure from and a signed offset from it (mm, up the tool axis).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeightRef {
+    pub from: HeightFrom,
+    pub offset: f64,
+}
+
+/// What a height is measured from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HeightFrom {
+    /// The work plane's origin: `offset` is the height itself.
+    Absolute,
+    /// The operation's own top (after it is resolved). Not for `top` itself: a depth below the
+    /// top for `bottom`, a distance above it for `clearance` and `retract`.
+    Top,
+    /// The highest point of the setup's part bodies.
+    ModelTop,
+    /// The lowest point of the setup's part bodies.
+    ModelBottom,
+    StockTop,
+    StockBottom,
+    /// A face picked on the part (`"<body>::<persistent name>"`): its highest point for a flat
+    /// face, as `cam.geometry.measure` gives `z_max`.
+    Face {
+        face: String,
+    },
+}
+
+/// The levels a [`HeightRefs`] is resolved against, measured in the operation's work plane.
+/// `None`: not known (a stock with no top, a face not found).
+pub struct HeightLevels<'a> {
+    pub model_top: Option<f64>,
+    pub model_bottom: Option<f64>,
+    pub stock_top: Option<f64>,
+    pub stock_bottom: Option<f64>,
+    /// A picked face's level, by its reference.
+    pub face: &'a dyn Fn(&str) -> Option<f64>,
+}
+
+/// The four heights a [`HeightRefs`] gives, mm: top, bottom, clearance, retract.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedHeights {
+    pub top: f64,
+    pub bottom: f64,
+    pub clearance: f64,
+    pub retract: f64,
+}
+
+/// Which height could not be resolved, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnresolvedHeight {
+    /// `top`, `bottom`, `clearance` or `retract`.
+    pub height: &'static str,
+    pub from: HeightFrom,
+}
+
+impl HeightRefs {
+    /// The four heights against `levels`: the top first, since the others may be measured from
+    /// it. The first height that can't be resolved is the error; the caller keeps its last
+    /// absolute values and says which.
+    pub fn resolve(&self, levels: &HeightLevels<'_>) -> Result<ResolvedHeights, UnresolvedHeight> {
+        let level = |name: &'static str, r: &HeightRef, top: Option<f64>| -> Result<f64, UnresolvedHeight> {
+            let base = match &r.from {
+                HeightFrom::Absolute => Some(0.0),
+                HeightFrom::Top => top,
+                HeightFrom::ModelTop => levels.model_top,
+                HeightFrom::ModelBottom => levels.model_bottom,
+                HeightFrom::StockTop => levels.stock_top,
+                HeightFrom::StockBottom => levels.stock_bottom,
+                HeightFrom::Face { face } => (levels.face)(face),
+            };
+            match base {
+                Some(z) if z.is_finite() && r.offset.is_finite() => Ok(z + r.offset),
+                _ => Err(UnresolvedHeight { height: name, from: r.from.clone() }),
+            }
+        };
+        let top = level("top", &self.top, None)?;
+        Ok(ResolvedHeights {
+            top,
+            bottom: level("bottom", &self.bottom, Some(top))?,
+            clearance: level("clearance", &self.clearance, Some(top))?,
+            retract: level("retract", &self.retract, Some(top))?,
+        })
+    }
 }
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
