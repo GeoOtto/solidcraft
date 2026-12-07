@@ -425,7 +425,7 @@ fn face_around<K: Regions>(
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
     findings.push(Finding {
         at: [x0, y0, passes.top],
-        kind: FindingKind::Note { text: "Faced in rings round the fixtures instead of rows: a fixture reaches the area".into() },
+        kind: FindingKind::note("Faced in rings round the fixtures instead of rows: a fixture reaches the area", &[]),
     });
     Ok((moves, findings))
 }
