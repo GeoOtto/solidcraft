@@ -235,9 +235,10 @@ pub fn generate_until<K: Regions>(
                     moves.iter().find(|m| !matches!(m.kind, solidcraft_cam_model::MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
                 findings.push(Finding {
                     at,
-                    kind: FindingKind::Note {
-                        text: "Entered by helix, not from outside the stock: entering from outside needs the setup's fixtures checked first".into(),
-                    },
+                    kind: FindingKind::note(
+                        "Entered by helix, not from outside the stock: entering from outside needs the setup's fixtures checked first",
+                        &[],
+                    ),
                 });
             }
             moves
