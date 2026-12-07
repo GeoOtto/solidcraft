@@ -24,7 +24,7 @@ ui_kit::primary_button(ui, "Export");
         "Keep a disabled button visible, and say why on hover where it is not obvious.",
     ],
     donts: &[
-        "Don't use `egui::Button` or `ui.button`: they miss the kit's colours, focus ring and handles.",
+        "Don't use `egui::Button` or `ui.button`: they miss the kit's colors, focus ring and handles.",
         "Don't put two primary buttons side by side.",
     ],
     demo: |ui, d| {

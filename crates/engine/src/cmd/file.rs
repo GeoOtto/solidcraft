@@ -1418,7 +1418,7 @@ fn mesh_origin(p: &Value, cmd: &str) -> Result<bool> {
         Some(Value::Bool(origin)) => Ok(*origin),
         Some(_) => Err(bad(
             cmd,
-            "`origin` must be true (the mesh is moved so its box is centred on X and Y with its base on Z = 0) or false (the file's coordinates are kept)",
+            "`origin` must be true (the mesh is moved so its box is centered on X and Y with its base on Z = 0) or false (the file's coordinates are kept)",
         )),
     }
 }
@@ -4627,7 +4627,7 @@ fn shown_decals(doc: &solidcraft_doc::Document, st: &solidcraft_doc::ModelState,
         if let Some(anchor) = &c.anchor
             && let Err(e) = doc.canvas_anchor_corners(c, anchor, st)
         {
-            warnings.push(format!("decal `{}`: {e}: exported where its own centre, width and angle place it", c.name));
+            warnings.push(format!("decal `{}`: {e}: exported where its own center, width and angle place it", c.name));
         }
         if c.opacity < 1.0 {
             warnings.push(format!("decal `{}` is partly transparent in SolidCraft: exported opaque", c.name));

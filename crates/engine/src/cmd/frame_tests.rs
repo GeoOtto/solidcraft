@@ -8924,7 +8924,7 @@ fn a_continuous_straight_member_rotates_about_its_profile_centre_and_keeps_its_c
     let solidcraft_doc::FeatureKind::FrameMemberTurn { member, .. } = &turn_step(&s).kind else { panic!("missing turn") };
     assert_eq!(member.line, "$path");
     let turned = measured(&mut s, "Post");
-    assert!(near3(turned.4, c), "the off-axis profile centre must stay put: {turned:?} vs {flat:?}");
+    assert!(near3(turned.4, c), "the off-axis profile center must stay put: {turned:?} vs {flat:?}");
     assert!(rel(turned.3[0] - turned.2[0], 40.0 * 2f64.sqrt()) < 1e-9, "{turned:?}");
     assert!(rel(turned.1, flat.1) < 1e-9, "{turned:?} vs {flat:?}");
     let top = face_pick(&s, "Post", [c[0] + 18.5 / 2f64.sqrt(), c[1] + 18.5 / 2f64.sqrt(), 300.0], [0.0, 0.0, 1.0]);

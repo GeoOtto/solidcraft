@@ -21,7 +21,7 @@ use crate::{Result, Session};
 const WIDTH_MM: f64 = 0.18;
 const AUTO_OVERSHOOT_MM: f64 = 2.0;
 fn apart_why(apart: &str) -> String {
-    format!("not supported yet: automatic centre marks on {apart}")
+    format!("not supported yet: automatic center marks on {apart}")
 }
 
 /// One annotation and either its view-local paper group or the reason it has no group.
@@ -64,7 +64,7 @@ pub(super) fn groups(
     let mut groups = gdt;
     for (i, mark) in marks.into_iter().enumerate() {
         let result = if let Some(apart) = crate::drawing_view::unsupported_centre_view(drawing, mark.view) {
-            Err(format!("centre annotations on {apart} are not supported yet"))
+            Err(format!("center annotations on {apart} are not supported yet"))
         } else {
             match (frames.get(&mark.view), &resolved) {
                 (Some((frame, at)), Ok(found)) => match found.get(i) {
@@ -75,7 +75,7 @@ pub(super) fn groups(
                         }
                         _ => Err(missing(found.status.clone())),
                     },
-                    None => Err("centre mark resolution returned no result".into()),
+                    None => Err("center mark resolution returned no result".into()),
                 },
                 (_, Err(e)) => Err(e.to_string()),
                 _ => Err("its view has no frame".into()),
@@ -89,7 +89,7 @@ pub(super) fn groups(
     }
     for (i, line) in lines.into_iter().enumerate() {
         let result = if let Some(apart) = crate::drawing_view::unsupported_centre_view(drawing, line.view) {
-            Err(format!("centre annotations on {apart} are not supported yet"))
+            Err(format!("center annotations on {apart} are not supported yet"))
         } else {
             match (frames.get(&line.view), &resolved_lines) {
                 (Some((frame, at)), Ok(found)) => match found.get(i) {
@@ -101,7 +101,7 @@ pub(super) fn groups(
                         }
                         None => Err(missing(found.status.clone())),
                     },
-                    None => Err("centre line resolution returned no result".into()),
+                    None => Err("center line resolution returned no result".into()),
                 },
                 (_, Err(e)) => Err(e.to_string()),
                 _ => Err("its view has no frame".into()),
@@ -185,7 +185,7 @@ fn automatic(view: u64, result: std::result::Result<Group, String>) -> Mark {
 pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Vec<Mark> {
     let apart = crate::drawing_view::unsupported_centre_view(drawing, id);
     let manual_why =
-        apart.map_or_else(|| "its view has no frame".to_string(), |apart| format!("centre annotations on {apart} are not supported yet"));
+        apart.map_or_else(|| "its view has no frame".to_string(), |apart| format!("center annotations on {apart} are not supported yet"));
     let mut marks: Vec<_> = drawing
         .centre_marks
         .iter()
@@ -204,7 +204,7 @@ pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Ve
             apart_why(apart)
         } else {
             format!(
-                "cannot draw automatic centre marks without a drawable view frame: {}",
+                "cannot draw automatic center marks without a drawable view frame: {}",
                 status.reason().unwrap_or_else(|| "view was left out".into())
             )
         };

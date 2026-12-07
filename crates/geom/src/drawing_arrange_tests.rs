@@ -153,7 +153,7 @@ fn distribute_gaps_spreads_an_overlap_evenly_too() {
 fn equal_gaps_cannot_move_a_box_past_another_centre() {
     // A gap of -16.5 puts the middle box at 33.5–35.5, past the last box.
     let crossing = [bx(-50.0, 0.0, 50.0, 1.0), bx(9.0, 0.0, 11.0, 1.0), bx(19.0, 0.0, 21.0, 1.0)];
-    let reordered = Err(Invalid("equal gaps would change the boxes' centre order"));
+    let reordered = Err(Invalid("equal gaps would change the boxes' center order"));
     assert_eq!(distribute(&crossing, Axis::X, Spread::Gaps), reordered);
 
     // A tie would also swap the middle box with the pinned last box here. The same

@@ -184,7 +184,7 @@ impl Sketch {
         }
         let mut area = 0.0;
         for (i, piece) in source.iter().enumerate() {
-            if piece.b.dist(source.get((i + 1) % source.len()).ok_or_else(|| invalid("missing offset neighbour"))?.a) > pad {
+            if piece.b.dist(source.get((i + 1) % source.len()).ok_or_else(|| invalid("missing offset neighbor"))?.a) > pad {
                 return Ok(None);
             }
             area += match piece.arc {
@@ -266,7 +266,7 @@ impl Boundary {
             return Err(invalid("the convex offset region disappears"));
         }
         for (position, i) in active.iter().copied().enumerate() {
-            let j = *active.get((position + 1) % active.len()).ok_or_else(|| invalid("missing active offset neighbour"))?;
+            let j = *active.get((position + 1) % active.len()).ok_or_else(|| invalid("missing active offset neighbor"))?;
             let a = *spans.get(i).ok_or_else(|| invalid("missing offset span"))?;
             let b = *spans.get(j).ok_or_else(|| invalid("missing offset span"))?;
             let next = (i + 1) % spans.len();
@@ -315,7 +315,7 @@ impl Boundary {
             if span.arc.is_none() {
                 let source = self.source.get(index).ok_or_else(|| invalid("missing source span"))?;
                 if (span.b - span.a).dot(source.b - source.a) <= self.pad * source.a.dist(source.b) {
-                    return Err(invalid("offset line is overrun by its neighbours"));
+                    return Err(invalid("offset line is overrun by its neighbors"));
                 }
             }
             for source in &self.source {
@@ -837,7 +837,7 @@ impl Sketch {
             .collect();
         let mut detached = BTreeMap::new();
         for centre in centres {
-            let position = candidate.points.get(centre).ok_or_else(|| invalid("missing offset arc centre"))?.pos;
+            let position = candidate.points.get(centre).ok_or_else(|| invalid("missing offset arc center"))?.pos;
             detached.insert(centre, candidate.add_point(position, None)?);
         }
         for curve in &mut candidate.curves {

@@ -329,7 +329,7 @@ mod tests {
                 })
                 .collect();
             if let Some(Source::Device) = source(&id) {
-                let (vendor, product) = vendor_product(&id).expect("recognised ids have both");
+                let (vendor, product) = vendor_product(&id).expect("recognized ids have both");
                 assert!(vendor == THREEDCONNEXION || (vendor == LOGITECH && LOGITECH_3D_MICE.contains(&product)), "{id:?}");
             }
         }

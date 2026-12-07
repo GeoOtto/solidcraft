@@ -56,7 +56,7 @@ impl Renderer {
                 | wgpu::TextureFormat::Bgra8Unorm
                 | wgpu::TextureFormat::Bgra8UnormSrgb
         ) {
-            return Err(GpuError::Unsupported("anti-aliasing check colour format".into()));
+            return Err(GpuError::Unsupported("anti-aliasing check color format".into()));
         }
         let scopes = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::Validation].map(|f| device.push_error_scope(f));
         let result = self.probe_pixels(device, queue, blank_samples);

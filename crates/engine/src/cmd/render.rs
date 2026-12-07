@@ -286,7 +286,7 @@ CommandSpec::new("render.settings.set", "Save Render Settings", crate::checked!(
 CommandSpec::new("render.scene", "Inspect Render Scene", crate::checked!("render.scene", scene)).noundo().at("RENDER", "SCENE").icon("render_scene")
     .contract(&crate::schema::TypedContract::<crate::schema::render_info::NoParams>::new())
     .output(crate::schema::output_schema_for::<crate::schema::render_info::RenderSceneInfo>)
-    .params("No parameters. Authoritative product-scene metadata, without modelling overlays or mesh payloads. Explicitly settles stale geometry; does not render an image. See docs/render-workspace.md"),
+    .params("No parameters. Authoritative product-scene metadata, without modeling overlays or mesh payloads. Explicitly settles stale geometry; does not render an image. See docs/render-workspace.md"),
 CommandSpec::new("render.settings.apply", "Apply Render Camera", crate::checked!("render.settings.apply", apply_settings)).icon("camera").noundo().doc_only()
     .contract(&crate::schema::TypedContract::<crate::schema::render_camera::ApplyParams>::new())
     .output(crate::schema::output_schema_for::<crate::schema::render_camera::CameraApplied>)

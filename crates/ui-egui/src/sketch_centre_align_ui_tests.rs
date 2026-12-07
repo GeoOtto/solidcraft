@@ -111,7 +111,7 @@ fn the_hv_tool_aligns_a_picked_centre_with_a_picked_edge() {
         let at = h.call("ui.at", json!({"sketch": xy}))["result"].clone();
         h.step(&json!({"click": at})).unwrap();
     }
-    assert!((point(&h, "c1.center").x - 100.0).abs() < 1e-6, "centre: {:?}", point(&h, "c1.center"));
+    assert!((point(&h, "c1.center").x - 100.0).abs() < 1e-6, "center: {:?}", point(&h, "c1.center"));
 }
 
 #[test]
@@ -121,5 +121,5 @@ fn the_context_menu_aligns_the_centre_with_the_edge() {
     let items = context_menu::items(&h.app, &Target::Viewport);
     let item = items.iter().find(|i| i.label == "Vertical Constraint").expect("the menu offers Vertical Constraint");
     context_menu::run_item(&mut h.app, item, egui::Pos2::ZERO);
-    assert!((point(&h, "c1.center").x - 100.0).abs() < 1e-6, "centre: {:?}", point(&h, "c1.center"));
+    assert!((point(&h, "c1.center").x - 100.0).abs() < 1e-6, "center: {:?}", point(&h, "c1.center"));
 }

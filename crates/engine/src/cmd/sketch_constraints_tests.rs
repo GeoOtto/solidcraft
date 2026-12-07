@@ -2717,7 +2717,7 @@ fn midpoint_holds_a_point_halfway_along_an_arc() {
         let m = sk.point(sk.resolve_point("m").unwrap()).unwrap();
         let (centre, radius) = round_of(&sk, &arc);
         assert!((radius - 20.0).abs() < 1e-6, "form {form}: radius {radius}");
-        assert!(m.dist(arc_middles(&sk, &arc).0) < 1e-5, "form {form}: still halfway along the arc: {m:?} (centre {centre:?})");
+        assert!(m.dist(arc_middles(&sk, &arc).0) < 1e-5, "form {form}: still halfway along the arc: {m:?} (center {centre:?})");
     }
 }
 
@@ -2789,7 +2789,7 @@ fn a_group_is_placed_by_a_coincident_on_its_origin_and_a_direction_on_its_axis()
     assert!(held.iter().all(|h| sk.is_held(h)));
     let origin = made["origin"].as_str().unwrap().to_string();
     let axis = made["axis"].as_str().unwrap().to_string();
-    assert!(at(&s, &origin).dist(Vec2::new(30.0, 15.0)) < 1e-9, "the origin goes at the box centre");
+    assert!(at(&s, &origin).dist(Vec2::new(30.0, 15.0)) < 1e-9, "the origin goes at the box center");
     run(&mut s, "sketch.constraint.coincident", json!({"a": origin, "b": "origin"}));
     let placed = run(&mut s, "sketch.constraint.horizontal_vertical", json!({"line": axis, "mode": "horizontal"}));
     assert_eq!(placed["sketch"]["dof"], json!(0), "{placed}");
@@ -3780,7 +3780,7 @@ fn detach_point_on_circle_centre_respects_distance_and_explicit_offset() {
     assert_ne!(sk.resolve_point(&format!("{c3}.center")), sk.resolve_point(&format!("{c4}.center")));
     assert!(
         sk.point(sk.resolve_point(&format!("{c4}.center")).unwrap()).unwrap().dist(Vec2::new(30.0, 0.0)) < 1e-9,
-        "non-zero distance on a circle centre must not jump along its circumference"
+        "non-zero distance on a circle center must not jump along its circumference"
     );
 
     let c5 = ids(&run(&mut s, "sketch.circle.center", json!({"center": [50, 0], "radius": 5}))["curves"])[0].clone();

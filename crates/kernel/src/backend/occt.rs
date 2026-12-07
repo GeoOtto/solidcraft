@@ -950,7 +950,7 @@ mod tests {
         let sq = Loop2::polygon(&[Vec2::new(-2.0, -2.0), Vec2::new(2.0, -2.0), Vec2::new(2.0, 2.0), Vec2::new(-2.0, 2.0)]);
         // A square pyramid: A h / 3.
         parity("a square to a point above", Some(16.0 * 3.0 / 3.0), || one(crate::route::loft_to_point(&Plane::XY, &sq, v(0.0, 0.0, 3.0))));
-        parity("a square to a point below, off centre", Some(16.0 * 2.0 / 3.0), || {
+        parity("a square to a point below, off center", Some(16.0 * 2.0 / 3.0), || {
             one(crate::route::loft_to_point(&Plane::XY, &sq, v(1.0, 0.5, -2.0)))
         });
         // A cone of r 2, 3 high.

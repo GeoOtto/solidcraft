@@ -50,7 +50,7 @@ fn marker_drags_a_new_boss_onto_a_sketch_point() {
 
     h.step(&json!({"drag": [{"handle": "boss:position"}, {"world": [60, 35, 10]}], "steps": 12})).unwrap();
     h.settle();
-    assert!(position(&h).dist(Vec3::new(60.0, 35.0, 10.0)) < 1e-6, "snapped to the circle's centre: {:?}", position(&h));
+    assert!(position(&h).dist(Vec3::new(60.0, 35.0, 10.0)) < 1e-6, "snapped to the circle's center: {:?}", position(&h));
 
     h.step(&json!({"click": {"handle": "dialog:OK"}})).unwrap();
     h.settle();

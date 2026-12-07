@@ -118,7 +118,7 @@ fn an_inserted_and_edited_cloud_matches_its_schema() {
     assert_eq!(reply["name"], "the scan", "{reply}");
     assert_eq!((reply["points"].as_u64(), reply["source_points"].as_u64()), (Some(4), Some(4)), "{reply}");
     assert_eq!((reply["segments"].as_u64(), reply["triangles"].as_u64()), (Some(2), Some(2)), "{reply}");
-    assert_eq!(reply["bounds"], json!([[-500.0, -500.0, 0.0], [500.0, 500.0, 0.0]]), "`center` centred it, `units` scaled it: {reply}");
+    assert_eq!(reply["bounds"], json!([[-500.0, -500.0, 0.0], [500.0, 500.0, 0.0]]), "`center` centered it, `units` scaled it: {reply}");
 
     let id = reply["cloud"].clone();
     let reply = s
@@ -157,7 +157,7 @@ fn a_listed_cloud_and_a_deleted_one_match_their_schemas() {
     let cloud = &reply["clouds"][0];
     assert_eq!(cloud["cloud"], id, "{reply}");
     assert_eq!((cloud["segments"].as_u64(), cloud["triangles"].as_u64()), (Some(2), Some(2)), "{reply}");
-    assert_eq!(cloud["color_by"], "role", "coloured by a property names it");
+    assert_eq!(cloud["color_by"], "role", "colored by a property names it");
     assert_eq!(cloud["filters"], json!([{"property": "role", "values": [7]}]), "a filter reads as it was given");
     assert!(cloud["color_range"].is_array(), "the ramp's range now: {reply}");
     assert!(cloud["height_auto"].as_bool().unwrap_or(false), "no range of its own: {reply}");

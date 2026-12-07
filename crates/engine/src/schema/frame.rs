@@ -161,7 +161,7 @@ impl JsonSchema for AnchorParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "The profile point that is placed: its origin (the default; a built-in profile's centre), `center` (its bounding box's centre), `centroid`, or a corner or edge middle of its bounding box.",
+            "description": "The profile point that is placed: its origin (the default; a built-in profile's center), `center` (its bounding box's center), `centroid`, or a corner or edge middle of its bounding box.",
             "type": "string",
             "enum": ANCHORS
         })
@@ -591,7 +591,7 @@ pub struct InsertAt(pub Vec2);
 
 impl<'de> Deserialize<'de> for InsertAt {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        params::vec2(&Value::deserialize(d)?).map(InsertAt).ok_or_else(|| D::Error::custom(whole("`at` must be [x, y] in sketch millimetres")))
+        params::vec2(&Value::deserialize(d)?).map(InsertAt).ok_or_else(|| D::Error::custom(whole("`at` must be [x, y] in sketch millimeters")))
     }
 }
 

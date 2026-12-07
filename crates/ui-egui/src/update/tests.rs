@@ -754,7 +754,7 @@ fn the_title_bar_offers_the_new_version_and_opens_the_update_window() {
     assert!((pill.center().y - report.center().y).abs() < 1.0 && pill.height() <= report.height());
     let shifted_report = crate::scenario::rect_of("titlebar:report").unwrap();
     assert_eq!(shifted_report.size(), report.size(), "adding a transient keeps the Report control's size");
-    assert!(!shifted_report.intersects(pill), "End-stack neighbours move aside for the update pill");
+    assert!(!shifted_report.intersects(pill), "End-stack neighbors move aside for the update pill");
     assert!(!h.app.updater.open, "no window pops up by itself");
     assert!(crate::scenario::rect_of("update:window").is_none());
     // Clicking it opens the Update window (not a modal: the bar stays usable).

@@ -1608,43 +1608,43 @@
     {
       "case": "threads/1443-m5x0.7-thread-in-5mm-hole",
       "why": [
-        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 5 mm hole is too wide for a modelled M5x0.7 thread: it would cut 0.00 mm of the thread's 0.38 mm depth; drill 4.3 mm for M5x0.7, or thread this hole M6"
+        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 5 mm hole is too wide for a modeled M5x0.7 thread: it would cut 0.00 mm of the thread's 0.38 mm depth; drill 4.3 mm for M5x0.7, or thread this hole M6"
       ]
     },
     {
       "case": "threads/2152-m3x0.2-thread-in-3mm-hole",
       "why": [
-        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 3 mm hole is too wide for a modelled M3x0.2 thread: it would cut 0.00 mm of the thread's 0.11 mm depth; drill 2.8 mm for M3x0.2, or thread this hole M4"
+        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 3 mm hole is too wide for a modeled M3x0.2 thread: it would cut 0.00 mm of the thread's 0.11 mm depth; drill 2.8 mm for M3x0.2, or thread this hole M4"
       ]
     },
     {
       "case": "threads/2369-m8-thread-in-6.3mm-hole-refused",
       "why": [
-        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 6.3 mm hole is too narrow for a modelled M8 thread (its teeth would fill the hole); drill 6.8 mm for M8"
+        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 6.3 mm hole is too narrow for a modeled M8 thread (its teeth would fill the hole); drill 6.8 mm for M8"
       ]
     },
     {
       "case": "threads/2705-m14-thread-on-14.6mm-shaft-refused",
       "why": [
-        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 14.6 mm shaft is too thick for a modelled M14 thread; make the shaft 14 mm for M14"
+        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 14.6 mm shaft is too thick for a modeled M14 thread; make the shaft 14 mm for M14"
       ]
     },
     {
       "case": "threads/2969-m48x0.75-thread-in-48mm-hole",
       "why": [
-        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 48 mm hole is too wide for a modelled M48x0.75 thread: it would cut 0.00 mm of the thread's 0.41 mm depth; drill 47.25 mm for M48x0.75, or thread this hole M56"
+        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 48 mm hole is too wide for a modeled M48x0.75 thread: it would cut 0.00 mm of the thread's 0.41 mm depth; drill 47.25 mm for M48x0.75, or thread this hole M56"
       ]
     },
     {
       "case": "threads/3366-m20-thread-in-20mm-hole",
       "why": [
-        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 20 mm hole is too wide for a modelled M20 thread: it would cut 0.00 mm of the thread's 1.35 mm depth; drill 17.5 mm for M20, or thread this hole M22"
+        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 20 mm hole is too wide for a modeled M20 thread: it would cut 0.00 mm of the thread's 1.35 mm depth; drill 17.5 mm for M20, or thread this hole M22"
       ]
     },
     {
       "case": "threads/995-m5-thread-in-5mm-hole",
       "why": [
-        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 5 mm hole is too wide for a modelled M5 thread: it would cut 0.00 mm of the thread's 0.43 mm depth; drill 4.2 mm for M5, or thread this hole M6"
+        "the failure is SolidCraft's, not a kernel operation's: step 3 (solid.thread): this 5 mm hole is too wide for a modeled M5 thread: it would cut 0.00 mm of the thread's 0.43 mm depth; drill 4.2 mm for M5, or thread this hole M6"
       ]
     }
   ],

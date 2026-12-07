@@ -14,8 +14,8 @@ pub struct LineId(pub u64);
 impl<'de> Deserialize<'de> for LineId {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         match Value::deserialize(d)? {
-            Value::String(s) => solidcraft_doc::ids::decode(&s).map(LineId).ok_or_else(|| D::Error::custom("must be a centre line id")),
-            _ => Err(D::Error::custom("must be a centre line id")),
+            Value::String(s) => solidcraft_doc::ids::decode(&s).map(LineId).ok_or_else(|| D::Error::custom("must be a center line id")),
+            _ => Err(D::Error::custom("must be a center line id")),
         }
     }
 }
@@ -25,7 +25,7 @@ impl JsonSchema for LineId {
         "DrawingCentreLineId".into()
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({"description": "Centre line id, in lowercase Crockford base32", "type": "string", "pattern": "^[0-9a-hjkmnp-tv-z]{13}$"})
+        json_schema!({"description": "Center line id, in lowercase Crockford base32", "type": "string", "pattern": "^[0-9a-hjkmnp-tv-z]{13}$"})
     }
 }
 

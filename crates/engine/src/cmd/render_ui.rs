@@ -181,7 +181,7 @@ pub(crate) fn batch_request(s: &Session, params: &Value) -> Result<Value> {
     let input: BatchParams = serde_json::from_value(params.clone()).map_err(|e| bad("render.batch", e.to_string()))?;
     s.render_batch_ready().map_err(|reason| bad("render.batch", reason))?;
     if s.model.is_stale() {
-        return Err(bad("render.batch", "finish the modelling gesture before rendering shots"));
+        return Err(bad("render.batch", "finish the modeling gesture before rendering shots"));
     }
     for name in s.doc.render.setups.keys() {
         solidcraft_doc::render_settings::RenderSettings::validate_name(name).map_err(|error| bad("render.batch", error.to_string()))?;

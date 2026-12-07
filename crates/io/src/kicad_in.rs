@@ -4103,7 +4103,7 @@ fn copper_meshes(board: &KicadBoard, thickness: f64, mode: KicadCopper, warnings
         warnings.push(if thin {
             "the inner copper layers are left out: the board is thinner than the copper".into()
         } else {
-            "the inner copper layers are left out: they come in only with copper modelled".into()
+            "the inner copper layers are left out: they come in only with copper modeled".into()
         });
     }
     out
@@ -4419,7 +4419,7 @@ impl UnmodelledText {
         let kinds = [(self.text_boxes, "text box", "text boxes"), (self.dimensions, "dimension", "dimensions"), (self.tables, "table", "tables")];
         let found: Vec<String> =
             kinds.iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many })).collect();
-        (!found.is_empty()).then(|| format!("not modelled yet, so their text is not drawn: {}", found.join(", ")))
+        (!found.is_empty()).then(|| format!("not modeled yet, so their text is not drawn: {}", found.join(", ")))
     }
 }
 

@@ -3063,7 +3063,7 @@ fn sheet_next_curved_point_expressions_use_paper_defaults_and_keep_source_read_o
     assert!((r - 5.0).abs() < 1e-8);
     assert_eq!(record.sketch.points[c].exprs.as_ref().unwrap().x.as_deref(), Some("Inset + 5"));
     let CurveKind::Arc { c: arc_center, a, b } = record.sketch.curves[1].kind else { panic!("missing arc") };
-    assert_eq!(c, arc_center, "the exact local centre id remains shared");
+    assert_eq!(c, arc_center, "the exact local center id remains shared");
     assert!(record.sketch.points[a].pos.dist(Vec2::new(35.4, 10.0)) < 1e-8);
     assert!(record.sketch.points[b].pos.dist(Vec2::new(30.4, 15.0)) < 1e-8);
     assert_eq!((&s.doc.features, &s.doc.params, s.evaluations), (&source.features, &source.params, count));
@@ -3138,7 +3138,7 @@ fn sheet_next_polygon_commands_keep_analytic_paper_geometry_and_history() {
             let support_index = record.sketch.curve_index(support).unwrap();
             let (corner_index, corner_circle) = record.sketch.curves.iter().enumerate().find(|(_, c)| c.id != support && c.construction).unwrap();
             let CurveKind::Circle { c, r } = corner_circle.kind else { panic!("{command}: missing corner guide circle") };
-            assert!(record.sketch.points[c].pos.dist(Vec2::new(60.0, 45.0)) < 1e-7, "{command}: corner guide centre");
+            assert!(record.sketch.points[c].pos.dist(Vec2::new(60.0, 45.0)) < 1e-7, "{command}: corner guide center");
             assert!((r - 10.0 * 2.0_f64.sqrt()).abs() < 1e-7, "{command}: corner guide radius");
             assert!(
                 record.sketch.constraints.iter().any(|constraint| matches!(
@@ -3214,13 +3214,13 @@ fn sheet_next_slots_keep_tangent_caps_and_drawing_local_undo() {
         let sketch = &s.doc.drawing(d).unwrap().sheet_sketch(sk).unwrap().sketch;
         assert_eq!(result["curves"].as_array().unwrap().len(), 4);
         assert_eq!(result["created"]["curves"].as_array().unwrap().len(), 5);
-        assert_eq!(sketch.curves.len(), 5, "{command}: four sides and the construction centre line");
+        assert_eq!(sketch.curves.len(), 5, "{command}: four sides and the construction center line");
         assert_eq!(sketch.curves.iter().filter(|c| !c.construction && matches!(c.kind, CurveKind::Line { .. })).count(), 2);
         let guides: Vec<_> = sketch.curves.iter().enumerate().filter(|(_, c)| c.construction).collect();
         assert_eq!(guides.len(), 1);
         let (axis, guide) = guides[0];
         assert_eq!(result["centre_line"].as_str(), Some(guide.id.as_str()));
-        let CurveKind::Line { a, b } = guide.kind else { panic!("expected slot centre line") };
+        let CurveKind::Line { a, b } = guide.kind else { panic!("expected slot center line") };
         assert!(sketch.points[a].pos.dist(centres[0]) < 1e-7 && sketch.points[b].pos.dist(centres[1]) < 1e-7);
         let middle = sketch.resolve_point(result["middle"].as_str().unwrap()).unwrap();
         assert!(sketch.points[middle].pos.dist((centres[0] + centres[1]) * 0.5) < 1e-7);
@@ -3238,7 +3238,7 @@ fn sheet_next_slots_keep_tangent_caps_and_drawing_local_undo() {
             .collect();
         assert_eq!(arcs.len(), 2);
         for centre in centres {
-            let (_, a, b) = arcs.iter().find(|(c, _, _)| c.dist(centre) < 1e-7).expect("expected cap centre");
+            let (_, a, b) = arcs.iter().find(|(c, _, _)| c.dist(centre) < 1e-7).expect("expected cap center");
             assert!((a.dist(centre) - 5.0).abs() < 1e-7);
             assert!((b.dist(centre) - 5.0).abs() < 1e-7);
         }
@@ -3311,13 +3311,13 @@ fn sheet_reviewer_curved_parser_sites_use_paper_mm_and_keep_expressions() {
             Vec2::new(30.4, 20.0),
         ),
         (
-            "centre point arc centre",
+            "center point arc center",
             "sketch.arc.center_point",
             json!({"center":["Inset + 5","10"],"start":[35.4,10],"end":[30.4,15],"id":"curve"}),
             Vec2::new(30.4, 10.0),
         ),
         (
-            "centre point arc end",
+            "center point arc end",
             "sketch.arc.center_point",
             json!({"center":[30.4,10],"start":[35.4,10],"end":["Inset + 5","15"],"id":"curve"}),
             Vec2::new(30.4, 15.0),
@@ -3441,7 +3441,7 @@ fn sheet_reviewer_shared_geometric_constraints_keep_drawing_local_history() {
             }
             "sketch.constraint.parallel" => assert!(direction("a").cross(direction("b")).abs() < 1e-5, "{cmd}: parallel"),
             "sketch.constraint.perpendicular" => assert!(direction("a").dot(direction("b")).abs() < 1e-5, "{cmd}: perpendicular"),
-            "sketch.constraint.concentric" => assert!(centre("a").dist(centre("b")) < 1e-6, "{cmd}: common centre"),
+            "sketch.constraint.concentric" => assert!(centre("a").dist(centre("b")) < 1e-6, "{cmd}: common center"),
             "sketch.constraint.tangent" => {
                 let l = after.curve_index("a").unwrap();
                 let CurveKind::Line { a, b } = after.curves[l].kind else { panic!("{cmd}: missing line") };
@@ -4007,7 +4007,7 @@ fn sheet_reviewer_driving_dimension_uses_paper_mm_and_one_drawing_step() {
     assert_eq!(result["expression"], "50");
     assert_eq!(result["param"], Value::Null, "the source model has no sheet dimension parameter");
     assert_eq!(result["driven"], false);
-    assert_eq!(result["unit"], "mm", "an inch-design bare length is still paper millimetres");
+    assert_eq!(result["unit"], "mm", "an inch-design bare length is still paper millimeters");
     assert!((result["measured"].as_f64().unwrap() - 50.0).abs() < 1e-5, "{result}");
 
     let after = s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch.clone();

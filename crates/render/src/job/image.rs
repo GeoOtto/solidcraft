@@ -1411,7 +1411,7 @@ fn raster_pixel(
     }
     if !t.paint {
         *old_depth = z;
-        *pixels.get_mut(index).ok_or_else(|| invalid("missing colour pixel"))? = clear;
+        *pixels.get_mut(index).ok_or_else(|| invalid("missing color pixel"))? = clear;
         return Ok(());
     }
     let weights = [w0 * t.inv_w[0], w1 * t.inv_w[1], w2 * t.inv_w[2]];
@@ -1436,9 +1436,9 @@ fn raster_pixel(
         solidcraft_viewport::shade(n, view.back, t.colour)
     };
     if colour.iter().any(|v| !v.is_finite()) {
-        return Err(invalid("non-finite shaded colour"));
+        return Err(invalid("non-finite shaded color"));
     }
-    let pixel = pixels.get_mut(index).ok_or_else(|| invalid("missing colour pixel"))?;
+    let pixel = pixels.get_mut(index).ok_or_else(|| invalid("missing color pixel"))?;
     if t.opacity >= 1.0 {
         *old_depth = z;
         *pixel = [encode(colour[0]), encode(colour[1]), encode(colour[2]), 255];

@@ -165,7 +165,7 @@ impl PreparedEffect {
     /// Height in mm, world gradient in mm/mm, and a dimensionless roughness field.
     pub fn field(self, position: Vec3) -> Result<(f64, Vec3, f64)> {
         if !bounded_position(position) {
-            return Err(invalid("surface sample position exceeds millimetre bounds"));
+            return Err(invalid("surface sample position exceeds millimeter bounds"));
         }
         let offset = position - self.origin;
         let (mut height, mut gradient, mut roughness) = (0.0, Vec3::ZERO, 0.0);

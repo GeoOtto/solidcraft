@@ -1005,13 +1005,13 @@ impl<'a> Builder<'a> {
                 }
                 if !faces.is_empty() {
                     self.warnings
-                        .push(format!("{shown}: the colours of its own faces are not written: cadmpeg's {label} writer writes one colour a body"));
+                        .push(format!("{shown}: the colors of its own faces are not written: cadmpeg's {label} writer writes one color a body"));
                 }
             }
             None => {
                 if look.is_some() || b.colour.is_some() || !faces.is_empty() {
                     self.warnings
-                        .push(format!("{shown}: written as a mesh without its name or colour: cadmpeg's {label} writer writes a mesh without them"));
+                        .push(format!("{shown}: written as a mesh without its name or color: cadmpeg's {label} writer writes a mesh without them"));
                 } else {
                     self.warnings.push(format!("{shown}: written as a mesh without its name: cadmpeg's {label} writer writes a mesh without one"));
                 }
@@ -1023,7 +1023,7 @@ impl<'a> Builder<'a> {
             for (face, a) in face_looks {
                 match brep_faces.get(face as usize).cloned().flatten() {
                     Some(f) => self.bind(AppearanceTarget::Face(f), a)?,
-                    None => self.warnings.push(format!("{shown}: the colour of its face {face} is not written: the face is not in its exact shape")),
+                    None => self.warnings.push(format!("{shown}: the color of its face {face} is not written: the face is not in its exact shape")),
                 }
             }
             return Ok(id);

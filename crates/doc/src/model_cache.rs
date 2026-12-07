@@ -1269,7 +1269,7 @@ impl SavedModel {
                     Some(v) => {
                         let map: BTreeMap<u64, Vec<ThreadInfo>> = serde_json::from_value(v.clone()).map_err(invalid)?;
                         if map.values().any(|threads| threads.len() > MAX_ITEMS) {
-                            return Err(bad("saved model: modelled threads"));
+                            return Err(bad("saved model: modeled threads"));
                         }
                         map
                     }

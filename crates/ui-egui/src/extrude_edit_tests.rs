@@ -565,7 +565,7 @@ fn adjacent_profiles_from_slanted_face_use_same_merged_centre_as_geometry() {
     // Averaging the two unmerged rectangle loops gives x=3.5; their internal
     // seam must not bias the reference ray used by the extent handle.
     let unmerged_height = 10.0 + 2.0 / angle.cos() - 3.5 * angle.tan();
-    assert!((base.z - unmerged_height).abs() > 0.01, "fixture must distinguish the raw-profile centre");
+    assert!((base.z - unmerged_height).abs() > 0.01, "fixture must distinguish the raw-profile center");
     h.step(&json!({"widget":"OK"})).unwrap();
     assert!((h.app.session.world_state().unwrap().body("Main").unwrap().mesh().bounds().min.z - min_z).abs() < 1e-7);
 }

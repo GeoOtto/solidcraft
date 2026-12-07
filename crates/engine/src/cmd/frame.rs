@@ -324,7 +324,7 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let (profile, size) = profile(s, cmd, p)?;
     let at = match p.get("at") {
         None | Some(Value::Null) => Vec2::ZERO,
-        Some(v) => vec2(v).ok_or_else(|| bad(cmd, "`at` must be [x, y] in sketch millimetres"))?,
+        Some(v) => vec2(v).ok_or_else(|| bad(cmd, "`at` must be [x, y] in sketch millimeters"))?,
     };
     let anchor: Anchor = match p.get("anchor") {
         None | Some(Value::Null) => Anchor::default(),

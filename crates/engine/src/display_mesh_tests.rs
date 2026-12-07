@@ -203,7 +203,7 @@ fn a_torus_exports_a_closed_oriented_mesh_at_both_seams() {
             entry.1 += sign;
         }
     }
-    assert!(edges.values().all(|&edge| edge == (2, 0)), "every triangle side has one oppositely oriented neighbour");
+    assert!(edges.values().all(|&edge| edge == (2, 0)), "every triangle side has one oppositely oriented neighbor");
     // Independent analytic volume 2π²Rr², with R = 20 and r = 2 mm.
     let expected = 1579.1367041742972;
     let volume = mesh.measure().volume;

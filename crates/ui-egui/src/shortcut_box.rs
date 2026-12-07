@@ -1381,7 +1381,7 @@ mod tests {
         let view = h.app.viewport.rect.unwrap();
         let field = rect_of("ribbon:search").unwrap();
         assert!(view.contains_rect(field), "{field:?} in {view:?}");
-        assert!((field.center().x - view.center().x).abs() < 1.0, "{field:?} centred in {view:?}");
+        assert!((field.center().x - view.center().x).abs() < 1.0, "{field:?} centered in {view:?}");
         assert!(field.top() > closed.bottom() + 100.0, "{field:?} below the ribbon");
         assert!(view.contains_rect(rect_of("ribbon:search_popup").unwrap()), "the results under it");
         h.call("ui.key", json!({"key": "Escape"}));

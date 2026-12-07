@@ -4195,7 +4195,7 @@ mod native {
             }
             let span = |xs: &[f32]| xs.iter().copied().fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
             // The original box spans 0..10; its old placement and the plugin's 100 mm move add.
-            assert_eq!(span(&moved), ((start + 100) as f32, (start + 110) as f32), "{entry_name}: the existing box stays body-coloured");
+            assert_eq!(span(&moved), ((start + 100) as f32, (start + 110) as f32), "{entry_name}: the existing box stays body-colored");
             if entry_name == "both" {
                 // solid.box takes world coordinates, even inside the now-moved component.
                 assert_eq!(span(&made), (20.0, 30.0), "only the second box is new material");

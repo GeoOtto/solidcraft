@@ -656,7 +656,8 @@ fn a_library_material_flattens_by_its_closed_form_bend_allowance() {
             p["bend_radius"] = json!(r);
         }
         let made = run(&mut s, "sheet.manage_rules", p);
-        assert_eq!(made["rule"]["material"], material, "{made}");
+        // The British name a design saved still finds the library's rule, named in US spelling.
+        assert_eq!(made["rule"]["material"], crate::doc::sheet_library::us_material_name(material), "{made}");
         assert_eq!(made["rule"]["k_factor"], "0.40", "{made}");
         let notes = made["notes"].to_string();
         assert!(notes.contains("estimate from the generic air chart") && !notes.contains("minimum"), "{made}");
@@ -694,7 +695,7 @@ fn library_rules_keep_the_values_given_beside_them_and_refuse_what_the_library_l
     // 6061-T6 at 1T is under its published minimum (2T at 16 ga): kept, and said.
     let tight = run(&mut s, "sheet.manage_rules", json!({"name": "AL", "material": "Aluminium 6061-T6", "gauge": "16", "bend_radius": "Thickness"}));
     assert_eq!(tight["rule"]["bend_radius"], "Thickness", "{tight}");
-    assert!(tight["notes"].to_string().contains("under Aluminium 6061-T6's published minimum of 2.581 mm"), "{tight}");
+    assert!(tight["notes"].to_string().contains("under Aluminum 6061-T6's published minimum of 2.581 mm"), "{tight}");
     assert_eq!(made["rule"]["thickness"], "0.0625 in", "{made}");
     assert_eq!(made["rule"]["material"], "Stainless steel 304", "{made}");
     // A rule that unfolds from a chart's 90° bend deduction goes back to its K-factor when a gauge
@@ -734,7 +735,7 @@ fn library_rules_keep_the_values_given_beside_them_and_refuse_what_the_library_l
     let e = refused(&mut s, json!({"name": "X", "gauge": "16"}));
     assert!(e.contains("`gauge` needs `material`"), "{e}");
     let e = refused(&mut s, json!({"name": "X", "material": "Titanium", "gauge": "16"}));
-    assert!(e.contains("not in the standard library") && e.contains("Aluminium 5052-H32"), "{e}");
+    assert!(e.contains("not in the standard library") && e.contains("Aluminum 5052-H32"), "{e}");
     let e = refused(&mut s, json!({"name": "X", "material": "Stainless steel 304", "gauge": "13"}));
     assert!(e.contains("no gauge `13`") && e.contains("14 ga"), "{e}");
     let e = refused(&mut s, json!({"name": "X", "material": "é".repeat(129)}));
@@ -8809,7 +8810,7 @@ fn a_box_cut_straight_through_a_flat_sheet_is_a_cutout_like_the_extrude_cut() {
 #[test]
 fn flat_pattern_reports_a_round_hole_as_a_circle() {
     // The DXF export already writes this hole as a CIRCLE; the JSON flat pattern should say
-    // "circle, centre (50, 30), radius 1.6" too, not only a sampled polyline: any object in the
+    // "circle, center (50, 30), radius 1.6" too, not only a sampled polyline: any object in the
     // cut-out's shape that has a `center` and a `radius` counts.
     fn circles(v: &Value, out: &mut Vec<([f64; 2], f64)>) {
         match v {
@@ -10424,10 +10425,10 @@ fn a_modelled_thread_in_a_sheet_hole_is_refused_but_a_cosmetic_one_is_not() {
     assert_eq!(last_warning(&s), "");
     assert!(flat_exports(&mut s).into_iter().all(|r| r.is_ok()));
     run(&mut s, "solid.thread", json!({"face": [32.1, 30, 1.25], "designation": "M5", "modeled": true}));
-    assert!(volume(&mut s) < drilled - 0.05, "the modelled thread cuts material");
+    assert!(volume(&mut s) < drilled - 0.05, "the modeled thread cuts material");
     assert!(last_warning(&s).contains("is sheet metal"), "{}", last_warning(&s));
     for result in flat_exports(&mut s) {
-        let error = result.expect_err("a modelled thread the flat pattern lacks");
+        let error = result.expect_err("a modeled thread the flat pattern lacks");
         assert!(error.contains("can't include Thread2"), "{error}");
     }
     let error = s.execute("sheet.flange", &json!({"edges": [[50, 0, 2.5]], "height": 20})).unwrap_err().to_string();
@@ -10560,7 +10561,7 @@ fn a_mirrored_sheet_copy_is_the_opposite_hand_with_the_mirror_image_flat_pattern
     assert!(!in_copy([-25.0, 40.0, 1.0]) && in_copy([-35.0, 40.0, 1.0]));
     let hole = flat_points(&mirrored["cutouts"], 1.0);
     let cx = hole.iter().map(|p| p.0 as f64).sum::<f64>() / hole.len().max(1) as f64 * 1e-6;
-    assert!((cx + 25.0).abs() < 1e-3, "hole centre x {cx}");
+    assert!((cx + 25.0).abs() < 1e-3, "hole center x {cx}");
     // The sheet model is the mirrored body: a flange added to the copy grows it from its own
     // back edge, and its DXF is that of a sheet.
     let before = body_volume(&mut s, "Body1 (2)");

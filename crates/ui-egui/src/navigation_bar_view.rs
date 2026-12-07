@@ -818,7 +818,7 @@ mod tests {
                 assert_eq!(delta.x.abs(), crate::ui_kit::NAV_BORDER, "editing menus include their CSS transparent border");
                 let mut shifted = live.shape.clone();
                 shifted.translate(delta);
-                assert_eq!(shifted, preview.shape, "menu padding changes no artwork, text, colour, UVs or other geometry");
+                assert_eq!(shifted, preview.shape, "menu padding changes no artwork, text, color, UVs or other geometry");
             } else {
                 assert_eq!(live, preview, "slot painting is identical in both callers");
             }
@@ -920,7 +920,7 @@ mod tests {
             slot_view(&h.app, &bar, slot, 0, Rect::NOTHING, None)
         };
         let idle = view(&h);
-        assert!(!idle.enabled && !idle.selected && idle.icon == ISOLATE, "greyed out with nothing selected");
+        assert!(!idle.enabled && !idle.selected && idle.icon == ISOLATE, "grayed out with nothing selected");
         h.app.run("select.set", json!({"items": [{"type": "body", "name": kept}]})).unwrap();
         h.settle();
         assert!(view(&h).enabled);
@@ -971,6 +971,6 @@ mod tests {
                 );
             }
         }
-        assert!(find("future_slot").is_none(), "unknown slots have no catalogue description");
+        assert!(find("future_slot").is_none(), "unknown slots have no catalog description");
     }
 }

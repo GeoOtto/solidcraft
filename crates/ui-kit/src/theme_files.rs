@@ -416,7 +416,7 @@ pub fn parse_icon_palette(values: &BTreeMap<String, Value>) -> Result<Option<Pal
         }
         let colors = colors_of(value, if ramp.is_some() { 3 } else { 1 }).map_err(|e| format!("`icon_palette.{name}` {e}"))?;
         if colors.iter().any(|c| c.a() != 255) {
-            return Err(format!("`icon_palette.{name}` must use opaque colours"));
+            return Err(format!("`icon_palette.{name}` must use opaque colors"));
         }
         let rgb = |c: &Color32| [c.r(), c.g(), c.b()];
         if let Some(slot) = ramp.and_then(|r| palette.accents.get_mut(r)) {
@@ -559,7 +559,7 @@ pub fn colors_of(v: &Value, len: usize) -> Result<Vec<Color32>, String> {
         Value::String(_) if len == 1 => vec![v],
         Value::Array(a) if a.len() == len => a.iter().collect(),
         _ if len == 1 => return Err("must be a colour such as \"#282828\"".into()),
-        _ => return Err(format!("must be a list of {len} colours")),
+        _ => return Err(format!("must be a list of {len} colors")),
     };
     list.into_iter().map(|c| c.as_str().and_then(parse_color).ok_or_else(|| format!("`{c}` is not a colour such as \"#282828\""))).collect()
 }
@@ -687,7 +687,7 @@ fn parse_layer(v: &Value) -> Result<ThemeLayer, String> {
     let mut src = match v.get("colors") {
         None => serde_json::Map::new(),
         Some(Value::Object(o)) => o.clone(),
-        Some(_) => return Err("`colors` must be an object of colour names and values".into()),
+        Some(_) => return Err("`colors` must be an object of color names and values".into()),
     };
     if src.len() > MAX_COLORS {
         return Err(format!("`colors` has more than {MAX_COLORS} entries"));
@@ -708,7 +708,7 @@ fn parse_layer(v: &Value) -> Result<ThemeLayer, String> {
             continue;
         }
         match slot(&mut probe, k) {
-            None => bad.push(format!("`{k}` is not a theme colour")),
+            None => bad.push(format!("`{k}` is not a theme color")),
             Some(s) => {
                 if let Err(e) = colors_for_key(k, c, s.len()) {
                     bad.push(format!("`{k}` {e}"));
@@ -2414,7 +2414,7 @@ mod tests {
         assert_eq!(file(&format!(r##"{triad},"axis_y":"#ffffff""##)).axes(), [r, w, b], "a file's own axis key wins");
         assert!(!keys().iter().any(|k| LEGACY_AXES.contains(k)), "an export writes axis_x, axis_y and axis_z only");
         let e = parse(r##"{"format":"solidcraft-theme/1","name":"x","base":"dark","colors":{"gizmo":["#000000"]}}"##).unwrap_err();
-        assert!(e.contains("`gizmo` must be a list of 3 colours"), "{e}");
+        assert!(e.contains("`gizmo` must be a list of 3 colors"), "{e}");
     }
 
     #[test]

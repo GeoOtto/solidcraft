@@ -2448,7 +2448,7 @@ fn a_coils_overall_height_is_its_height_end_to_end() {
     let over = square("square", "center_line", 3.0) - 30.0;
     let c = std::f64::consts::PI * 23.0;
     assert!((over - 3.0 * c / (c * c + 81.0).sqrt()).abs() < 1e-6, "{over}");
-    assert!((square("axial", "centre_line", 3.0) - 33.0).abs() < 1e-6, "the default measures the centre line");
+    assert!((square("axial", "centre_line", 3.0) - 33.0).abs() < 1e-6, "the default measures the center line");
     // It follows a parameter, as a height does.
     let mut s = Session::default();
     run(&mut s, "parameters.add", json!({"name": "H", "expression": "50 mm"}));
@@ -4680,7 +4680,7 @@ fn a_coil_joined_on_a_flat_face_stands_on_its_centre() {
     assert!((at("min", 2)).abs() < 1e-6 && (at("max", 0) - 40.0).abs() < 1e-6, "the block is unchanged below: {m}");
     // Its turns stand around the face's centre (20, 15): a point just past the wire's start, which
     // lies in the plane y = 15 through the axis (start angle 0, from the axis toward +x).
-    assert!(in_body(&s, "Block", [20.0 + 8.0, 15.3, 10.5]), "the spring starts on the face's centre line");
+    assert!(in_body(&s, "Block", [20.0 + 8.0, 15.3, 10.5]), "the spring starts on the face's center line");
 }
 
 #[test]
@@ -5056,7 +5056,7 @@ fn align_takes_both_ends_where_they_are_shown_across_placed_components() {
     run(&mut s, "solid.align", json!({"bodies": ["A"], "from_face": [80, 45, 8], "to_face": [60, 15, 8]}));
     let a = world_bounds(&s, "A");
     assert!(near(a.min.z, 8.0) && near(a.max.z, 16.0), "on B's top, not across it: {a:?}");
-    assert!(near(0.5 * (a.min.x + a.max.x), 60.0) && near(0.5 * (a.min.y + a.max.y), 15.0), "centred on the picked point: {a:?}");
+    assert!(near(0.5 * (a.min.x + a.max.x), 60.0) && near(0.5 * (a.min.y + a.max.y), 15.0), "centered on the picked point: {a:?}");
 }
 
 #[test]

@@ -595,7 +595,7 @@ mod tests {
         // arcs where the blend meets the ends of the edge, and the box's other eleven edges.
         assert_eq!(r.seams.len(), 15);
         let tangent: Vec<&SeamReport> = r.seams.iter().filter(|s| s.normal_angle_deg.value < 0.01).collect();
-        assert_eq!(tangent.len(), 2, "the fillet meets its two neighbours tangentially");
+        assert_eq!(tangent.len(), 2, "the fillet meets its two neighbors tangentially");
         for seam in &tangent {
             assert!(seam.gap_mm.value < 1e-6);
             assert!(seam.curvature_jump_per_mm.value.is_finite());

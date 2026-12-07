@@ -2194,7 +2194,7 @@ fn view_corner_ok_and_cancel_answer_the_dialog_like_its_own_buttons() {
     let design = h.app.session.doc.to_json();
     h.step(&json!({"click":{"handle":"view:confirm:ok"}})).unwrap();
     h.settle();
-    assert!(h.app.dialog.is_some(), "a grey check does nothing");
+    assert!(h.app.dialog.is_some(), "a gray check does nothing");
     assert_eq!(h.app.session.doc.to_json(), design);
     // Measure only closes: its check stays grey and the cross is its Close.
     h.app.start("inspect.measure");
@@ -2560,7 +2560,7 @@ fn offset_face_dialog_accepts_a_curved_display_triangle_hit() {
     let mesh = body.mesh();
     let triangle = mesh.triangles.iter().zip(&mesh.tri_face).find_map(|(t, f)| if *f as usize == index { mesh.tri(t) } else { None }).unwrap();
     let point = Vec3::from(annular_samples::triangle_centroid(triangle.map(|p| [p.x, p.y, p.z])));
-    assert_eq!(body.body.face_at_point(point).unwrap(), None, "the display hit is beyond modelling tolerance");
+    assert_eq!(body.body.face_at_point(point).unwrap(), None, "the display hit is beyond modeling tolerance");
     h.app.session.selection = vec![Sel::Face { body: "Cylinder".into(), index, point }];
     let mut d = Dialog::for_command(&h.app, "solid.offset_face").unwrap();
     d.kind = Kind::OffsetFaces { distance: "2".into() };
@@ -5427,7 +5427,7 @@ fn fillet_dialog_accepts_a_curved_display_triangle_hit() {
     let mesh = body.mesh();
     let triangle = mesh.triangles.iter().zip(&mesh.tri_face).find_map(|(t, f)| if *f as usize == index { mesh.tri(t) } else { None }).unwrap();
     let point = Vec3::from(annular_samples::triangle_centroid(triangle.map(|p| [p.x, p.y, p.z])));
-    assert_eq!(body.body.face_at_point(point).unwrap(), None, "the display hit is beyond modelling tolerance");
+    assert_eq!(body.body.face_at_point(point).unwrap(), None, "the display hit is beyond modeling tolerance");
     h.app.session.selection = vec![Sel::Face { body: "Cylinder".into(), index, point }];
     let d = Dialog::for_command(&h.app, "solid.fillet").unwrap();
 

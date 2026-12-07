@@ -1285,7 +1285,7 @@ fn parallel_curved_import_keeps_face_colours_and_exact_display_meshes() {
             }))
         })
         .collect();
-    let text = step_export(&bodies.iter().collect::<Vec<_>>(), "coloured cylinders").unwrap();
+    let text = step_export(&bodies.iter().collect::<Vec<_>>(), "colored cylinders").unwrap();
     let serial = step_import_with_workers(&text, 1).unwrap();
     assert_eq!(serial.bodies.len(), 8);
     assert!(serial.bodies.iter().all(|b| b.color == Some([0.2, 0.4, 0.6])));
@@ -1794,7 +1794,7 @@ fn a_part_smlibs_check_fails_is_reported_at_import_by_name() {
     assert!(!check.is_valid(), "the check fails it");
     let summary = crate::validation::CheckFailure::of(&check).unwrap().to_string();
     let issue = imp.report.issues.iter().find(|i| i.kind == IssueKind::NeedsRepair).unwrap_or_else(|| panic!("{:?}", imp.warnings));
-    assert_eq!(issue.detail, format!("solid 'Bloco': needs repair before it can be modelled: SMLib's check fails it: {summary}"));
+    assert_eq!(issue.detail, format!("solid 'Bloco': needs repair before it can be modeled: SMLib's check fails it: {summary}"));
     assert!(imp.warnings.contains(&issue.detail), "{:?}", imp.warnings);
     assert!(summary.starts_with(&format!("{} failed test", check.failures)), "{summary}");
     // Each test the check failed is named once, with how many times it failed.
@@ -1869,7 +1869,7 @@ fn a_placement_that_scales_a_part_is_checked_as_placed() {
         let m = measure(b).unwrap();
         m.bbox.max.z - m.bbox.min.z
     };
-    let label = "solid 'Bloco' as its placement scales, shears or mirrors it: needs repair before it can be modelled: SMLib's check fails it: ";
+    let label = "solid 'Bloco' as its placement scales, shears or mirrors it: needs repair before it can be modeled: SMLib's check fails it: ";
     let imp = step_import(&with_scaled_instance(&lifted_bezier_block(2e-4), (1.0, 1.0, 100.0))).unwrap();
     assert_eq!(imp.bodies.len(), 2, "{:?}", imp.warnings);
     let (part, stretched) = (&imp.bodies[0].body, &imp.bodies[1].body);
@@ -1894,12 +1894,12 @@ fn a_placement_that_scales_a_part_is_checked_as_placed() {
     assert_eq!(rigid.bodies.len(), 2, "{:?}", rigid.warnings);
     let own = crate::validation::failing_check(&rigid.bodies[0].body).unwrap().expect("the lifted block fails the check");
     assert_eq!(crate::validation::failing_check(&rigid.bodies[1].body).unwrap().as_ref(), Some(&own), "moved, it fails the same tests");
-    assert_eq!(checked(&rigid.warnings), [format!("solid 'Bloco': needs repair before it can be modelled: SMLib's check fails it: {own} (×2)")]);
+    assert_eq!(checked(&rigid.warnings), [format!("solid 'Bloco': needs repair before it can be modeled: SMLib's check fails it: {own} (×2)")]);
     let scaled = step_import(&with_scaled_instance(&fails, (10.0, 10.0, 10.0))).unwrap();
     assert_eq!(scaled.bodies.len(), 2, "{:?}", scaled.warnings);
     assert!((z_extent(&scaled.bodies[1].body) - 100.0).abs() < 1e-9);
     let large = crate::validation::failing_check(&scaled.bodies[1].body).unwrap().expect("scaled, it still fails");
-    let mut want = vec![format!("solid 'Bloco': needs repair before it can be modelled: SMLib's check fails it: {own}"), format!("{label}{large}")];
+    let mut want = vec![format!("solid 'Bloco': needs repair before it can be modeled: SMLib's check fails it: {own}"), format!("{label}{large}")];
     want.sort();
     assert_eq!(checked(&scaled.warnings), want);
 }
@@ -3218,7 +3218,7 @@ fn assert_closed_measures(text: &str, volume: f64, area: f64, warnings: &[&str],
     let mut warnings: Vec<String> = warnings.iter().map(|w| (*w).to_string()).collect();
     if let Some(check) = check {
         let name = &imp.bodies[0].name;
-        warnings.push(format!("solid '{name}': needs repair before it can be modelled: SMLib's check fails it: {check}"));
+        warnings.push(format!("solid '{name}': needs repair before it can be modeled: SMLib's check fails it: {check}"));
     }
     assert_eq!(imp.warnings, warnings, "{:?}", imp.warnings);
     assert!(imp.bodies[0].closed);
@@ -6310,7 +6310,7 @@ fn an_invisibility_record_hides_its_styled_item_and_representation() {
     let styled = import("#70=STYLED_ITEM('',(),#101);\n#459=INVISIBILITY((#70));\n");
     assert_eq!(styled.bodies.len(), 1, "{:?}", styled.warnings);
     assert!(styled.bodies[0].hidden);
-    assert!(measure(&styled.bodies[0].body).unwrap().volume > 0.0, "the hidden body is still modelled");
+    assert!(measure(&styled.bodies[0].body).unwrap().volume > 0.0, "the hidden body is still modeled");
     // A representation: every item it lists is hidden.
     let represented = import("#459=INVISIBILITY((#60));\n");
     assert_eq!(represented.bodies.len(), 1, "{:?}", represented.warnings);
@@ -7012,7 +7012,7 @@ fn a_scaled_instance_that_fails_as_placed_heals_nothing() {
         let m = measure(b).unwrap();
         m.bbox.max.z - m.bbox.min.z
     };
-    let label = "solid 'Bloco' as its placement scales, shears or mirrors it: needs repair before it can be modelled: SMLib's check fails it: ";
+    let label = "solid 'Bloco' as its placement scales, shears or mirrors it: needs repair before it can be modeled: SMLib's check fails it: ";
     let rigid_first = with_scaled_instance(&block, (1.0, 1.0, 100.0));
     // The same assembly with the two placements swapped: the stretched instance comes first.
     let scaled_first = rigid_first.replace("#602=", "#699=").replace("#612=", "#602=").replace("#699=", "#612=");
@@ -7045,7 +7045,7 @@ fn a_scaled_instance_that_fails_as_placed_heals_nothing() {
         assert_eq!(
             details,
             [format!(
-                "solid 'Hair' as its placement scales, shears or mirrors it: needs repair before it can be modelled: SMLib's check fails it: {failure}"
+                "solid 'Hair' as its placement scales, shears or mirrors it: needs repair before it can be modeled: SMLib's check fails it: {failure}"
             )]
         );
     }
@@ -7480,7 +7480,7 @@ fn with_the_heal_preference_off_a_failing_part_stays_as_read() {
         assert!(issues.iter().all(|i| i.kind != IssueKind::Repaired), "{issues:?}");
         let needs: Vec<&ImportIssue> = issues.iter().filter(|i| i.kind == IssueKind::NeedsRepair).collect();
         assert!(
-            matches!(needs[..], [i] if i.detail.starts_with("solid 'Hair': needs repair before it can be modelled: SMLib's check fails it: ")),
+            matches!(needs[..], [i] if i.detail.starts_with("solid 'Hair': needs repair before it can be modeled: SMLib's check fails it: ")),
             "{issues:?}"
         );
         assert!(cached(false) && !cached(true));
@@ -9305,7 +9305,7 @@ fn a_part_with_a_solid_not_imported_is_said_not_checked() {
     assert_eq!(
         notes,
         [
-            "part 'washer': its centre the file states was not checked: some of its bodies were not imported",
+            "part 'washer': its center the file states was not checked: some of its bodies were not imported",
             "part 'washer': its volume the file states was not checked: some of its bodies were not imported"
         ]
     );
@@ -9324,7 +9324,7 @@ fn a_part_whose_solid_came_in_open_is_said_not_checked() {
     assert_eq!(
         notes,
         [
-            "part 'washer': its centre the file states was not checked: some of its solids came in as open surfaces",
+            "part 'washer': its center the file states was not checked: some of its solids came in as open surfaces",
             "part 'washer': its volume the file states was not checked: some of its solids came in as open surfaces"
         ]
     );
@@ -9601,7 +9601,7 @@ fn variable_linear_fillet_step_roundtrip_recognises_cone_without_raising_edges()
     let cone_faces = (0..back.face_count())
         .filter(|&fi| matches!(crate::face_surface_kind(back, fi), crate::FaceSurfaceKind::Analytic(crate::FaceSurface::Cone { .. })))
         .count();
-    assert_eq!(cone_faces, 1, "variable linear fillet face should be recognised as a cone");
+    assert_eq!(cone_faces, 1, "variable linear fillet face should be recognized as a cone");
     let back_vol = measure(back).unwrap().volume;
     assert!((back_vol - orig_vol).abs() <= 1e-6 * orig_vol, "volume drift: {back_vol} vs {orig_vol}");
 }

@@ -123,7 +123,7 @@ impl JsonSchema for DimensionValues {
         let length = generator.subschema_for::<LengthExpr>();
         let angle = generator.subschema_for::<AngleExpr>();
         json_schema!({
-            "description": "The sizes to place, each by its role: a number (in the design's unit) or an expression, or `name = expression`, which also defines the user parameter `name`. The roles a creator takes are its own: a line or midpoint line takes `length` and `angle`; a rectangle `width` and `height`, an edge-centre rectangle `length` (its first edge) and `width`; a circle `diameter` or `radius` (not both); an arc by centre `radius` and `sweep`; an ellipse `major_radius` and `minor_radius`; a centre-to-centre, overall or centre-point slot `length` and `width`; a centre arc slot `radius`, `sweep` and `width`; a three-point arc slot `width`; an inscribed or circumscribed polygon `radius`; an edge polygon `radius` or `length` (not both). A role the creator does not take is refused.",
+            "description": "The sizes to place, each by its role: a number (in the design's unit) or an expression, or `name = expression`, which also defines the user parameter `name`. The roles a creator takes are its own: a line or midpoint line takes `length` and `angle`; a rectangle `width` and `height`, an edge-center rectangle `length` (its first edge) and `width`; a circle `diameter` or `radius` (not both); an arc by center `radius` and `sweep`; an ellipse `major_radius` and `minor_radius`; a center-to-center, overall or center-point slot `length` and `width`; a center arc slot `radius`, `sweep` and `width`; a three-point arc slot `width`; an inscribed or circumscribed polygon `radius`; an edge polygon `radius` or `length` (not both). A role the creator does not take is refused.",
             "type": "object",
             "properties": {
                 "length": length,
@@ -266,7 +266,7 @@ fn creator_reply(schema: &mut Schema) {
         "created": {"type": "object", "description": "What the creator added: `{points, curves, constraints, dimensions}`."},
         "sides": {"type": "object", "description": "A rectangle's sides {bottom, right, top, left}, line ids."},
         "corners": {"type": "object", "description": "A rectangle's corners {bottom_left, bottom_right, top_right, top_left}, point ids."},
-        "centre_arc": {"type": "string", "description": "A centre arc slot's middle arc."},
+        "centre_arc": {"type": "string", "description": "A center arc slot's middle arc."},
         "support_circle": {"type": "string", "description": "A polygon's construction circle."}
     });
     if let (Some(Value::Object(existing)), Value::Object(extra)) = (schema.get_mut("properties"), properties) {

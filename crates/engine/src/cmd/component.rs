@@ -90,7 +90,7 @@ mod occurrence_tests;
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("component.cycle_color", "Cycle Component Color", crate::checked!("component.cycle_color", cycle_color))
         .icon("colored_components").doc_only().contract(&CYCLE_COLOR_CONTRACT).output(output_schema_for::<CycleColorResult>)
-        .params("component: id or name; saves the next identification colour and turns Component Colors on; shared by every instance, separate from appearances"),
+        .params("component: id or name; saves the next identification color and turns Component Colors on; shared by every instance, separate from appearances"),
     CommandSpec::new("component.set_color", "Component Color", crate::checked!("component.set_color", set_color))
         .icon("colored_components").doc_only().contract(&SET_COLOR_CONTRACT).output(output_schema_for::<SetColorResult>)
         .params(

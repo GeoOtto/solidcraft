@@ -638,7 +638,7 @@ fn a_mesh_import_moves_to_the_origin_only_when_asked() {
 
     let mut s = Session::default();
     let r = run(&mut s, "file.insert_mesh", json!({"path": stl, "origin": true}));
-    assert_eq!(only_box(&s), [-5_000, -10_000, 0, 5_000, 10_000, 30_000], "centred on X and Y, base on Z = 0");
+    assert_eq!(only_box(&s), [-5_000, -10_000, 0, 5_000, 10_000, 30_000], "centered on X and Y, base on Z = 0");
     assert_eq!(r["moved_to_origin"], json!([-105.0, -60.0, -7.0]), "{r}");
     let occ = r["occurrence"].as_u64().unwrap();
     let placed = s.doc.occurrences.iter().find(|o| o.id == occ).unwrap().transform;
@@ -649,7 +649,7 @@ fn a_mesh_import_moves_to_the_origin_only_when_asked() {
 
     let mut s = Session::default();
     run(&mut s, "file.insert_mesh", json!({"path": stl, "origin": true, "units": "cm"}));
-    assert_eq!(only_box(&s), [-50_000, -100_000, 0, 50_000, 100_000, 300_000], "scaled to millimetres, then centred");
+    assert_eq!(only_box(&s), [-50_000, -100_000, 0, 50_000, 100_000, 300_000], "scaled to millimeters, then centered");
 
     let mut s = Session::default();
     let e = s.execute("file.insert_mesh", &json!({"path": stl, "origin": "yes"})).unwrap_err().to_string();

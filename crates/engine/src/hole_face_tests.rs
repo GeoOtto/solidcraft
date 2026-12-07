@@ -482,8 +482,8 @@ fn a_hole_on_a_sketch_alone_skips_circular_pattern_centre_for_points() {
         run(&mut s, "solid.hole", json!({"sketch": "Pts", "diameter": diameter, "name": "H"}));
         assert_eq!(said(&s, "H"), "");
         let holes = [[10.0, 0.0], [0.0, 10.0], [-10.0, 0.0], [0.0, -10.0]];
-        assert_plate_with_through_holes(&mut s, [40.0, 40.0, 10.0], [0.0, 0.0, 5.0], diameter, &holes, "origin centre");
-        assert!(solid_at(&s, 0.0, 0.0, 5.0), "origin pattern centre [0, 0] must remain solid");
+        assert_plate_with_through_holes(&mut s, [40.0, 40.0, 10.0], [0.0, 0.0, 5.0], diameter, &holes, "origin center");
+        assert!(solid_at(&s, 0.0, 0.0, 5.0), "origin pattern center [0, 0] must remain solid");
     }
 
     // Case B: pattern centred off-origin at [22, 18] on a [0..60] x [0..40] x [0..10] plate.
@@ -497,8 +497,8 @@ fn a_hole_on_a_sketch_alone_skips_circular_pattern_centre_for_points() {
         run(&mut s, "solid.hole", json!({"sketch": "Pts", "diameter": diameter, "name": "H"}));
         assert_eq!(said(&s, "H"), "");
         let holes = [[32.0, 18.0], [22.0, 28.0], [12.0, 18.0], [22.0, 8.0]];
-        assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "off-origin centre");
-        assert!(solid_at(&s, 22.0, 18.0, 5.0), "off-origin pattern centre [22, 18] must remain solid");
+        assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "off-origin center");
+        assert!(solid_at(&s, 22.0, 18.0, 5.0), "off-origin pattern center [22, 18] must remain solid");
     }
 }
 
@@ -521,7 +521,7 @@ fn a_hole_on_a_sketch_alone_skips_circular_pattern_centre_for_circles() {
         })
         .collect();
     assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "patterned circles");
-    assert!(solid_at(&s, cx, cy, 5.0), "circular pattern centre ({cx}, {cy}) must remain solid");
+    assert!(solid_at(&s, cx, cy, 5.0), "circular pattern center ({cx}, {cy}) must remain solid");
 }
 
 /// changing a parameter driving pattern radius and reopening from JSON keeps only the `N`
@@ -543,7 +543,7 @@ fn a_hole_on_a_sketch_alone_skips_pattern_centre_across_parameter_change_and_reo
     let check = |session: &mut Session, r: f64, label: &str| {
         let holes = [[cx + r, cy], [cx, cy + r], [cx - r, cy], [cx, cy - r]];
         assert_plate_with_through_holes(session, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, label);
-        assert!(solid_at(session, cx, cy, 5.0), "{label}: pattern centre ({cx}, {cy}) must remain solid");
+        assert!(solid_at(session, cx, cy, 5.0), "{label}: pattern center ({cx}, {cy}) must remain solid");
     };
 
     check(&mut s, 8.0, "initial R=8");
@@ -585,7 +585,7 @@ fn a_hole_on_a_sketch_alone_drills_standalone_point_without_pattern_centre() {
         .collect();
     holes.push(extra);
     assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "pattern + standalone");
-    assert!(solid_at(&s, cx, cy, 5.0), "pattern centre ({cx}, {cy}) must remain solid");
+    assert!(solid_at(&s, cx, cy, 5.0), "pattern center ({cx}, {cy}) must remain solid");
 }
 
 /// Explicitly passing `points` on `solid.hole` still drills every named sketch point.
@@ -619,8 +619,8 @@ fn a_hole_on_a_sketch_alone_skips_named_circular_pattern_centre_point() {
     run(&mut s, "solid.hole", json!({"sketch": "Pts", "diameter": diameter, "name": "H"}));
     assert_eq!(said(&s, "H"), "");
     let holes = [[cx + radius, cy], [cx, cy + radius], [cx - radius, cy], [cx, cy - radius]];
-    assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "named pattern centre");
-    assert!(solid_at(&s, cx, cy, 5.0), "named pattern centre ({cx}, {cy}) must remain solid");
+    assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "named pattern center");
+    assert!(solid_at(&s, cx, cy, 5.0), "named pattern center ({cx}, {cy}) must remain solid");
 }
 
 /// when a regular (non-construction) `hub` circle sits at `[cx, cy]` and outer hole
@@ -703,7 +703,7 @@ fn a_hole_on_a_sketch_alone_drills_regular_ellipse_at_coordinate_pattern_centre(
         })
         .collect();
     holes.push([cx, cy]);
-    assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "regular ellipse + coordinate pattern centre");
+    assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "regular ellipse + coordinate pattern center");
 }
 
 /// a construction ellipse (via `construction: true` or `sketch.construction`) centred
@@ -739,7 +739,7 @@ fn a_hole_on_a_sketch_alone_skips_construction_ellipse_pattern_centre() {
         run(&mut s, "solid.hole", json!({"sketch": "Hub", "diameter": diameter, "name": "H"}));
         assert_eq!(said(&s, "H"), "", "{label}");
         assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, label);
-        assert!(solid_at(&s, cx, cy, 5.0), "{label}: construction ellipse centre ({cx}, {cy}) must remain solid");
+        assert!(solid_at(&s, cx, cy, 5.0), "{label}: construction ellipse center ({cx}, {cy}) must remain solid");
     }
 }
 
@@ -764,7 +764,7 @@ fn a_hole_on_a_sketch_alone_skips_construction_bolt_circle_pattern_centre() {
         })
         .collect();
     assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, "construction bcd + bolts");
-    assert!(solid_at(&s, cx, cy, 5.0), "construction bolt-circle centre ({cx}, {cy}) must remain solid");
+    assert!(solid_at(&s, cx, cy, 5.0), "construction bolt-circle center ({cx}, {cy}) must remain solid");
 }
 
 /// a sketch containing only patterned lines around `[cx, cy]` has no hole sites, so
@@ -782,7 +782,7 @@ fn a_hole_on_a_sketch_alone_with_only_patterned_lines_errors() {
     assert!(!err.is_empty(), "expected error when no hole points exist");
     let (v, _) = measure_volume_and_com(&mut s);
     assert!((v - 24_000.0).abs() < 1e-6, "plate volume must be untouched: {v}");
-    assert!(solid_at(&s, cx, cy, 5.0), "pattern centre ({cx}, {cy}) must remain solid");
+    assert!(solid_at(&s, cx, cy, 5.0), "pattern center ({cx}, {cy}) must remain solid");
 }
 
 /// on a circular flange face (where `auto_project_face` projects the circular rim and its
@@ -806,7 +806,7 @@ fn a_hole_on_a_sketch_alone_on_circular_cylinder_face_skips_projected_and_patter
         assert_eq!(said(&s, "H"), "");
         let (v, _) = measure_volume_and_com(&mut s);
         assert!((v - (v_cyl - 4.0 * v_hole)).abs() < 1.0, "c1.center pattern: {v:.4} vs {:.4}", v_cyl - 4.0 * v_hole);
-        assert!(solid_at(&s, 0.0, 0.0, 5.0), "flange centre (0, 0) must remain solid");
+        assert!(solid_at(&s, 0.0, 0.0, 5.0), "flange center (0, 0) must remain solid");
     }
 
     // 2. Pattern centred on [0, 0] coordinates over the auto-projected circular face.
@@ -821,7 +821,7 @@ fn a_hole_on_a_sketch_alone_on_circular_cylinder_face_skips_projected_and_patter
         assert_eq!(said(&s, "H"), "");
         let (v, _) = measure_volume_and_com(&mut s);
         assert!((v - (v_cyl - 4.0 * v_hole)).abs() < 1.0, "[0, 0] pattern on circular face: {v:.4} vs {:.4}", v_cyl - 4.0 * v_hole);
-        assert!(solid_at(&s, 0.0, 0.0, 5.0), "flange centre (0, 0) must remain solid");
+        assert!(solid_at(&s, 0.0, 0.0, 5.0), "flange center (0, 0) must remain solid");
     }
 
     // 3. Authored regular hub circle at "c1.center" + outer bolt pattern around "c1.center" drills N + 1 = 5 holes.
@@ -870,7 +870,7 @@ fn a_hole_on_a_sketch_alone_on_circular_cylinder_face_drills_regular_ellipse_at_
         for [bx, by] in [[bolt_r, 0.0], [0.0, bolt_r], [-bolt_r, 0.0], [0.0, -bolt_r]] {
             assert!(!solid_at(&s, bx, by, 5.0), "{label}: expected outer bolt hole at ({bx}, {by})");
         }
-        assert_eq!(solid_at(&s, 0.0, 0.0, 5.0), centre_must_be_solid, "{label}: flange centre (0, 0) solid state mismatch");
+        assert_eq!(solid_at(&s, 0.0, 0.0, 5.0), centre_must_be_solid, "{label}: flange center (0, 0) solid state mismatch");
     }
 }
 
@@ -1002,7 +1002,7 @@ fn a_hole_on_a_sketch_alone_skips_construction_ellipse_concentric_with_arc_at_pa
         run(&mut s, "solid.hole", json!({"sketch": "S", "diameter": diameter, "name": "H"}));
         assert_eq!(said(&s, "H"), "", "{label}");
         assert_plate_with_through_holes(&mut s, [60.0, 40.0, 10.0], [30.0, 20.0, 5.0], diameter, &holes, label);
-        assert!(solid_at(&s, cx, cy, 5.0), "{label}: construction ellipse centre ({cx}, {cy}) must remain solid");
+        assert!(solid_at(&s, cx, cy, 5.0), "{label}: construction ellipse center ({cx}, {cy}) must remain solid");
     }
 }
 

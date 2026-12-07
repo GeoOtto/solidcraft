@@ -319,11 +319,11 @@ mod tests {
         h.step(&serde_json::json!({"click": {"handle": key("help.licences")}})).unwrap();
         h.frames(2);
         let left = |id: &str| solidcraft_ui_registry::rect_of(&key(id)).map(|r| r.left());
-        let parent = left("help.licences").expect("the Licences heading");
-        assert_eq!(left("help.fonts"), Some(parent), "Fonts stays beside Licences");
+        let parent = left("help.licences").expect("the Licenses heading");
+        assert_eq!(left("help.fonts"), Some(parent), "Fonts stays beside Licenses");
         for child in ["help.notice", "help.mit", "help.apache", "help.third_party"] {
             let x = left(child).unwrap_or_else(|| panic!("{child} is not shown"));
-            assert!(x >= parent + solidcraft_theme::Tokens::get().space_14 - 0.5, "{child} at {x}, Licences at {parent}");
+            assert!(x >= parent + solidcraft_theme::Tokens::get().space_14 - 0.5, "{child} at {x}, Licenses at {parent}");
         }
     }
 

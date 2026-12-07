@@ -198,7 +198,7 @@ fn pan_follows_the_pointer_and_keeps_the_panned_point_centred() {
         // The model moves by the exact clip-space delta of the pointer drag.
         assert!(((after[0] - before[0]) - 2.0 * dx / w).abs() < 1e-4, "{w}x{h}: {before:?} -> {after:?}");
         assert!(((after[1] - before[1]) - 2.0 * dy / h).abs() < 1e-4, "{w}x{h}: {before:?} -> {after:?}");
-        assert_eq!(after[2], 0.5, "panning leaves depth centred on the model");
+        assert_eq!(after[2], 0.5, "panning leaves depth centered on the model");
         // Returning to where the pan started puts the model back where it was.
         orbit.pan_to(&pan, 100.0, 120.0, w, h);
         assert_eq!(orbit.target, [0.0; 3]);

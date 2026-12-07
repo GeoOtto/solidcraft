@@ -560,7 +560,7 @@ fn buttons_are_dropped_before_a_button_at_a_groups_end_or_removed_off_the_row() 
 fn button_icons_fill_the_room_around_them_without_reaching_the_label() {
     // The icons are drawn in the room around them (#22061), larger than the 26 and 30 points they
     // were, and the exit button takes the same room as the rest.
-    assert!(button_icon_side(true) > 26.0, "a labelled button's icon is larger than it was");
+    assert!(button_icon_side(true) > 26.0, "a labeled button's icon is larger than it was");
     assert!(button_icon_side(false) > 30.0, "an icon-only button's icon is larger than it was");
     // Above a label the icon, centred 16 points down, ends before the label starts where it is
     // painted, a two-line label too (raised to fit the button); in an icon-only button it fits

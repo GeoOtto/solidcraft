@@ -1655,7 +1655,7 @@ pub const ELEMENTS: &[Element] = &[
         message_field(ui, ui.scope_id().with("message"), &mut s.value, "Message");
     }),
     element!("text_lines", |ui, _| {
-        text_lines(ui, "gallery", "Licence\nSecond line");
+        text_lines(ui, "gallery", "License\nSecond line");
     }),
     element!("report_divider", "dialog:divider:gallery_report", None, |ui, _| {
         report_list(ui, "gallery_report", row_height() * 3.0, &[Column::new("Report", 1.0).flex()], "", |ui, table| {
@@ -2498,13 +2498,13 @@ fn emphasis_and_compact_modes_keep_independent_actions_in_both_themes() {
                 segmented(
                     ui,
                     &mut selected,
-                    &["Long translated left", "Long translated centre", "Long translated right"],
+                    &["Long translated left", "Long translated center", "Long translated right"],
                     Segments { compact: true, ..Default::default() },
                 );
             });
         };
         super::test_support::frame(&ctx, vec![], &mut draw);
-        for handle in ["dialog:Bold", "dialog:Italic", "dialog:Alignment:Long translated centre"] {
+        for handle in ["dialog:Bold", "dialog:Italic", "dialog:Alignment:Long translated center"] {
             let at = solidcraft_ui_registry::handle_at(handle).unwrap();
             super::test_support::frame(&ctx, super::test_support::pointer(at, true), &mut draw);
             super::test_support::frame(&ctx, super::test_support::pointer(at, false), &mut draw);

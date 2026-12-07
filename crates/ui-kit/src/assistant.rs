@@ -502,7 +502,7 @@ mod tests {
     /// width; both stay at the right edge (#14738).
     #[test]
     fn assistant_bubble_fits_a_short_message_and_wraps_a_long_one() {
-        let long = "Make the plate eight millimetres thick, add four holes near its corners and round every outside edge.";
+        let long = "Make the plate eight millimeters thick, add four holes near its corners and round every outside edge.";
         for width in [280.0, 440.0, 740.0] {
             for (text, short) in [("hi", true), (long, false)] {
                 let ctx = crate::test_support::context();
@@ -543,7 +543,7 @@ mod tests {
     /// longer time) is measured again rather than keeping the short content's width.
     #[test]
     fn assistant_bubble_grows_when_its_content_grows_under_the_same_id() {
-        let long = "Make the plate eight millimetres thick, add four holes near its corners and round every outside edge.";
+        let long = "Make the plate eight millimeters thick, add four holes near its corners and round every outside edge.";
         for width in [280.0, 440.0, 740.0] {
             let ctx = crate::test_support::context();
             for (pass, text) in ["hi", "hi", "hi", long, long, long].into_iter().enumerate() {

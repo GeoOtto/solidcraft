@@ -929,10 +929,10 @@ mod tests {
             let Kind::Appearance(k) = &h.app.dialog.as_ref().unwrap().kind else { panic!("appearance editor") };
             assert_eq!((k.color, k.opacity), (color, opacity), "{text} applies immediately without premultiplying RGB");
             if text == "#AbCdEf" {
-                assert_eq!(k.look.as_deref(), Some("Named tint"), "re-entering unchanged RGB is not a manual colour change");
+                assert_eq!(k.look.as_deref(), Some("Named tint"), "re-entering unchanged RGB is not a manual color change");
             }
             if text.len() == 9 {
-                assert!(k.look.is_none() && k.preset_id.is_none(), "an alpha-only colour edit also detaches the named look");
+                assert!(k.look.is_none() && k.preset_id.is_none(), "an alpha-only color edit also detaches the named look");
             }
         }
         let copy = crate::scenario::handle_at("color:copy").unwrap();
@@ -944,7 +944,7 @@ mod tests {
         let Kind::Appearance(k) = &mut h.app.dialog.as_mut().unwrap().kind else { panic!("appearance editor") };
         k.opacity = 0.25;
         h.frames(2);
-        assert!(h.widget("#fe800140").is_some(), "external opacity edits synchronise the displayed Hex text");
+        assert!(h.widget("#fe800140").is_some(), "external opacity edits synchronize the displayed Hex text");
         h.step(&json!({"click":{"handle":"dialog:color:Colour"}})).unwrap();
         h.step(&json!({"click":{"handle":"appearance:pbr"}})).unwrap();
         h.step(&json!({"click":{"handle":"dialog:color:Colour"}})).unwrap();
@@ -1266,7 +1266,7 @@ mod tests {
                 h.step(&json!({"click":{"handle":"appearance:pbr"}})).unwrap();
                 assert_eq!(pbr(&h.app.session.doc), Some(None), "faces={faces}: the second change shows too");
                 assert_eq!(h.app.session.undo.len(), before + 1, "two changes, one undo step");
-                assert!(h.app.highlighted().is_empty(), "no blue over the previewed colour");
+                assert!(h.app.highlighted().is_empty(), "no blue over the previewed color");
                 if how == "Escape" {
                     h.step(&json!({"key":"Escape"})).unwrap();
                 } else {

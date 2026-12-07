@@ -380,11 +380,11 @@ fn confirm_radial_and_history_rows_keep_multitone_artwork() {
             }
             .unwrap();
             if icon == "delete" {
-                assert!(colours.len() >= 3, "{surface}, dark={dark}: preserve the lid, faces and outline colours");
+                assert!(colours.len() >= 3, "{surface}, dark={dark}: preserve the lid, faces and outline colors");
                 let dominant = colours.iter().max_by_key(|colour| image.pixels.iter().filter(|pixel| *pixel == *colour).count()).unwrap();
                 assert!(
                     dominant.r() > dominant.g() && dominant.r() > dominant.b(),
-                    "{surface}, dark={dark}: dominant bin colour must be red, got {dominant:?}"
+                    "{surface}, dark={dark}: dominant bin color must be red, got {dominant:?}"
                 );
             }
             assert_eq!(

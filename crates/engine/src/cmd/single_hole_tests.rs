@@ -58,7 +58,7 @@ fn a_single_hole_follows_its_sketch_point() {
     run(&mut s, "sketch.circle.center", json!({"center": [12, 9], "radius": 4, "id": "c1"}));
     run(&mut s, "sketch.finish", json!({}));
     let (id, before) = centre(&s);
-    assert!((before.z - 20.0).abs() < 1e-9, "the centre is on the top face: {before:?}");
+    assert!((before.z - 20.0).abs() < 1e-9, "the center is on the top face: {before:?}");
     let block = volume(&mut s);
     run(&mut s, "solid.hole", json!({"sketch": "S", "points": [id], "single": true, "diameter": 5, "depth": 10, "name": "H"}));
     let bore = PI * 2.5 * 2.5 * 10.0;
@@ -70,7 +70,7 @@ fn a_single_hole_follows_its_sketch_point() {
     run(&mut s, "sketch.move_point", json!({"point": "c1.center", "to": [20, 9]}));
     run(&mut s, "sketch.finish", json!({}));
     let (_, after) = centre(&s);
-    assert!((after.dist(before) - 8.0).abs() < 1e-6, "the centre moved 8 mm: {before:?} -> {after:?}");
+    assert!((after.dist(before) - 8.0).abs() < 1e-6, "the center moved 8 mm: {before:?} -> {after:?}");
     bore_at(&s, after);
     assert!(solid_at(&s, before - Vec3::new(0.0, 0.0, 5.0)), "the old spot is filled again");
 
@@ -168,7 +168,7 @@ fn a_hole_over_an_opening_in_its_body_cuts_that_body_not_one_under_it() {
             let st = s.model.state();
             let ss = st.sketches.iter().find(|ss| ss.sketch.points.iter().any(|p| p.id == "m")).unwrap();
             let m = ss.sketch.points.iter().find(|p| p.id == "m").map(|p| ss.plane.to_world(p.pos)).unwrap();
-            assert!(m.dist(Vec3::new(20.0, 20.0, 16.0)) < 1e-9, "the point is the bore's centre on the top: {m:?}");
+            assert!(m.dist(Vec3::new(20.0, 20.0, 16.0)) < 1e-9, "the point is the bore's center on the top: {m:?}");
             hole["sketch"] = json!("S");
             hole["points"] = json!(["m"]);
             hole["single"] = json!(true);

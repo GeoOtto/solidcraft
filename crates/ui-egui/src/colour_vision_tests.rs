@@ -507,13 +507,13 @@ const SHADED: [&str; 2] = ["analysis.draft", "analysis.access"];
 /// `every_token_is_measured_or_carries_no_meaning` until it is in a group above or here.
 const NO_MEANING: &[(&str, &str)] = &[
     ("paper_blueprint", "the drawing sheet's paper on screen, a neutral surface; its lines carry the drawing"),
-    ("paper_blueprint_ink", "the drawing's one ink on a blueprint sheet; no category is told by its colour"),
+    ("paper_blueprint_ink", "the drawing's one ink on a blueprint sheet; no category is told by its color"),
     ("paper_prussian_blue", "the drawing sheet's paper on screen, a neutral surface; its lines carry the drawing"),
-    ("paper_prussian_blue_ink", "the drawing's one ink on a Prussian blue sheet; no category is told by its colour"),
-    ("library_highlights", "user-assigned named labels, not application status; menu/tooltip name each colour and library tests guard card contrast"),
+    ("paper_prussian_blue_ink", "the drawing's one ink on a Prussian blue sheet; no category is told by its color"),
+    ("library_highlights", "user-assigned named labels, not application status; menu/tooltip name each color and library tests guard card contrast"),
     ("figure_white", "neutral axis label and highlight ink; letters identify the axes"),
     ("figure_black", "neutral hatching and shadows; pattern and geometry carry the meaning"),
-    ("pref_well", "neutral well behind a labelled control or illustration"),
+    ("pref_well", "neutral well behind a labeled control or illustration"),
     ("pref_disabled", "dimmed control ink; label and disabled interaction identify availability"),
     ("figure_highlight", "neutral model lighting; face geometry and outlines identify the model, not the highlight's hue"),
     ("figure_shadow", "neutral model shading, never an axis, selection or status category"),
@@ -524,8 +524,8 @@ const NO_MEANING: &[(&str, &str)] = &[
     ("nav_tip", "neutral tooltip surface, not a semantic category"),
     ("nav_tip_ink", "neutral tooltip text; words identify the control and value"),
     ("nav_tip_key_border", "neutral keycap outline; its key label carries the meaning"),
-    ("nav_viewport", "neutral preview-stage background, not model or status colour"),
-    ("viewport_middle", "the user's own background colour halfway down the view (#9230); themes have none"),
+    ("nav_viewport", "neutral preview-stage background, not model or status color"),
+    ("viewport_middle", "the user's own background color halfway down the view (#9230); themes have none"),
     ("borders.primary", "structural chrome: hierarchy uses width, pattern and placement, not hue"),
     ("borders.secondary", "structural chrome: hierarchy uses width, pattern and placement, not hue"),
     ("borders.secondary_dotted", "structural chrome: hierarchy uses width, pattern and placement, not hue"),
@@ -553,7 +553,7 @@ const NO_MEANING: &[(&str, &str)] = &[
     ("font_start_title", "layout dimension"),
     ("file_background", "File view chrome; paired text contrast is guarded in theme tests"),
     ("file_surface", "File view chrome; paired text contrast is guarded in theme tests"),
-    ("file_image_tint", "neutral image multiplication; model pixels retain their original colours"),
+    ("file_image_tint", "neutral image multiplication; model pixels retain their original colors"),
     ("file_border", "File view chrome; paired text contrast is guarded in theme tests"),
     ("file_rail", "File view chrome; paired text contrast is guarded in theme tests"),
     ("file_rail_ink", "File view chrome; paired text contrast is guarded in theme tests"),
@@ -630,7 +630,7 @@ const NO_MEANING: &[(&str, &str)] = &[
     ("selected_ink", "foreground of selected elements"),
     ("selected_bg", "background of selected elements"),
     ("card_fill", "neutral nested card ground"),
-    ("render_accent", "the Render workspace's identity colour"),
+    ("render_accent", "the Render workspace's identity color"),
     // The window's chrome: grounds, text and borders (measured as grounds where meaning sits on them).
     ("panel_header", "chrome"),
     ("icon", "neutral control ink; command artwork uses the SVG palette"),
@@ -669,7 +669,7 @@ const NO_MEANING: &[(&str, &str)] = &[
     ("construction_plane", "a plane"),
     ("body_edge", "the model's edges"),
     ("isoparm", "a surface's flow lines: a lighter shade of its edges, told apart by width"),
-    ("sketch_halo", "neutral rim beneath sketch curves; the curves carry the state colours"),
+    ("sketch_halo", "neutral rim beneath sketch curves; the curves carry the state colors"),
     ("grid", "the grid"),
     ("grid_major", "the grid"),
     ("profile_fill", "a closed profile's tint"),
@@ -1128,7 +1128,7 @@ fn onyx_keeps_gold_dimensions_distinct_from_grey_construction_lines() {
         assert_eq!(rgb(t.dimension), gold, "{foreground}: retain authored dimensions");
         assert_eq!(rgb(t.dimension_driven), driven, "{foreground}: retain authored driven dimensions");
         for construction in [t.sketch_construction, t.sketch_centerline] {
-            assert_eq!(rgb(construction), [181, 183, 184], "{foreground}: construction stays grey");
+            assert_eq!(rgb(construction), [181, 183, 184], "{foreground}: construction stays gray");
             for dimension in [t.dimension, t.dimension_driven] {
                 assert!(normal(rgb(dimension), rgb(construction)) >= FLOOR, "{foreground}: dimensions remain distinct");
             }
@@ -1314,7 +1314,7 @@ fn the_sample_previews_the_mode_being_chosen() {
             let hatch = solidcraft_theme::srgb(want.analysis.draft[2].map(|c| c * 0.6));
             let draft = &images[4];
             let band: Vec<_> = (54..74).flat_map(|x| (24..34).map(move |y| draft.get_pixel(x, y).0)).collect();
-            assert!(band.iter().any(|p| near(*p, negative)), "{base} {mode:?}: Draft retains its negative analysis colour");
+            assert!(band.iter().any(|p| near(*p, negative)), "{base} {mode:?}: Draft retains its negative analysis color");
             assert!(band.iter().any(|p| near(*p, hatch)), "{base} {mode:?}: Draft hatching is visible, including Off");
             // Both diagonals must be visible inside the error box; a blank rounded box fails.
             for (x, y) in [(38, 19), (46, 18), (38, 25), (46, 25)] {

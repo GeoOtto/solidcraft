@@ -92,7 +92,7 @@ pub enum FloatRefusal {
     FreeCurve { piece: usize },
     /// Arc `piece` turns tighter than the section reaches toward its centre: its `radius` is no
     /// more than `reach`, so the section would cross the arc's axis.
-    #[error("arc {piece} of the path (radius {radius:.2}) turns tighter than the weld reaches toward its centre ({reach:.2})")]
+    #[error("arc {piece} of the path (radius {radius:.2}) turns tighter than the weld reaches toward its center ({reach:.2})")]
     ArcTighterThanSection { piece: usize, radius: f64, reach: f64 },
     /// The section cannot be filled as asked ([`FillFailure`]); `fit` is the nearest size that
     /// builds, where there is one.

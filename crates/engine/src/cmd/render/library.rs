@@ -69,7 +69,10 @@ fn catalog(kind: &str, command: &str) -> Result<&'static [Value]> {
         let mut catalogs = BTreeMap::new();
         for &kind in KINDS {
             let source = super::library_data::catalog(kind).ok_or_else(|| format!("missing built-in catalog {kind}"))?;
-            let value: Value = serde_json::from_str(source).map_err(|e| format!("invalid built-in catalog {kind}: {e}"))?;
+            let mut value: Value = serde_json::from_str(source).map_err(|e| format!("invalid built-in catalog {kind}: {e}"))?;
+            if kind == "materials" {
+                us_material_names(&mut value);
+            }
             if !value.get("items").is_some_and(Value::is_array) {
                 return Err(format!("built-in catalog {kind} has no items"));
             }
@@ -84,6 +87,19 @@ fn catalog(kind: &str, command: &str) -> Result<&'static [Value]> {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .ok_or_else(|| bad(command, "unknown built-in catalog kind"))
+}
+
+/// The materials catalog spells `Aluminium`; the app shows each item's name and family in US
+/// spelling (`Aluminum`). Ids are untouched, so a design that named an item still finds it.
+fn us_material_names(catalog: &mut Value) {
+    let Some(items) = catalog.get_mut("items").and_then(Value::as_array_mut) else { return };
+    for item in items {
+        for key in ["name", "family"] {
+            if let Some(Value::String(text)) = item.get_mut(key) {
+                *text = solidcraft_doc::sheet_library::us_material_name(text);
+            }
+        }
+    }
 }
 
 fn bounded_id(id: &str, command: &str) -> Result<()> {
@@ -658,7 +674,7 @@ fn rig_projection(input: &RigInput, command: &str) -> Result<(StudioLighting, Ri
         || !input.subject_extent_mm.is_finite()
         || !(0.001..=1e6).contains(&input.subject_extent_mm)
     {
-        return Err(bad(command, "explicit bounded subject center and extent in millimetres required"));
+        return Err(bad(command, "explicit bounded subject center and extent in millimeters required"));
     }
     let cards = value["modifiers"].as_array().map_or(0, Vec::len);
     if input.variant != "complete" && !(cards > 0 && input.variant == "emitters_only") {
@@ -717,7 +733,7 @@ fn rig_projection(input: &RigInput, command: &str) -> Result<(StudioLighting, Ri
             passive_cards_omitted: if input.variant == "emitters_only" { cards } else { 0 },
             passive_cards_included: if input.variant == "complete" { cards } else { 0 },
             scale,
-            physical_units: "world millimetres; authored relative linear-sRGB radiance".into(),
+            physical_units: "world millimeters; authored relative linear-sRGB radiance".into(),
             reference_calibration_not_remeasured: true,
         },
     ))
@@ -797,7 +813,7 @@ pub(super) fn cpu_studio_lighting(options: &mut CpuJob, lighting: &StudioLightin
         if r.to_bits() != g.to_bits() || r.to_bits() != b.to_bits() {
             return Err(bad(
                 command,
-                format!("authored rectangle {index} needs a lossless CPU colour/intensity projection; this rig is not supported"),
+                format!("authored rectangle {index} needs a lossless CPU color/intensity projection; this rig is not supported"),
             ));
         }
         if !(0.0..=64.0).contains(&r) {

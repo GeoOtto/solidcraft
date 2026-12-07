@@ -140,7 +140,7 @@ impl CuttingLine {
                 require(along, || "an offset section's legs all run the same way as its first".into())?;
             }
             SectionKind::Aligned => {
-                require(points.len() == 3, || "an aligned section's cutting line has 3 points, the centre in the middle".into())?;
+                require(points.len() == 3, || "an aligned section's cutting line has 3 points, the center in the middle".into())?;
                 require(turns().all(|(sin, _)| sin.abs() >= PARALLEL), || {
                     "an aligned section's arms meet at an angle, not straight on or folded back".into()
                 })?;

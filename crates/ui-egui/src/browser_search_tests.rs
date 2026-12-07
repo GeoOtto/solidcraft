@@ -448,7 +448,7 @@ fn hide_others_is_one_undo_step() {
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(2);
     assert_eq!(h.app.session.visibility.hidden_bodies, hidden, "one undo brings back what was hidden before");
-    assert_eq!(h.app.session.world_state().unwrap().bodies.len(), bodies, "and no modelling step goes with it");
+    assert_eq!(h.app.session.world_state().unwrap().bodies.len(), bodies, "and no modeling step goes with it");
 }
 
 /// F2 on a group renames it during a search (#10013), and the search stays.

@@ -457,7 +457,7 @@ pub(crate) fn curve_label(sk: &solidcraft_engine::sketch::Sketch, id: &str) -> S
     id.to_string()
 }
 
-/// "Point (arc 2 centre)": the role it plays in the first curve that uses it.
+/// "Point (arc 2 center)": the role it plays in the first curve that uses it.
 pub(crate) fn point_label(sk: &solidcraft_engine::sketch::Sketch, id: &str) -> String {
     let Some(pi) = sk.points.iter().position(|p| p.id == id) else { return id.to_string() };
     let role = sk.curves.iter().find_map(|c| {
@@ -466,7 +466,7 @@ pub(crate) fn point_label(sk: &solidcraft_engine::sketch::Sketch, id: &str) -> S
         let role = match &c.kind {
             CurveKind::Line { a, b } | CurveKind::Arc { a, b, .. } | CurveKind::Conic { a, b, .. } if *a == pi => Some(start.to_string()),
             CurveKind::Line { b, .. } | CurveKind::Arc { b, .. } | CurveKind::Conic { b, .. } if *b == pi => Some(end.to_string()),
-            CurveKind::Circle { c, .. } | CurveKind::Arc { c, .. } | CurveKind::Ellipse { c, .. } if *c == pi => Some("centre".to_string()),
+            CurveKind::Circle { c, .. } | CurveKind::Arc { c, .. } | CurveKind::Ellipse { c, .. } if *c == pi => Some("center".to_string()),
             CurveKind::Ellipse { m, .. } if *m == pi => Some("major axis end".to_string()),
             CurveKind::Conic { apex, .. } if *apex == pi => Some("apex".to_string()),
             CurveKind::Spline { pts, .. } => pts.iter().position(|p| *p == pi).map(|k| format!("point {}", k + 1)),
@@ -482,7 +482,7 @@ pub(crate) fn point_label(sk: &solidcraft_engine::sketch::Sketch, id: &str) -> S
     }
 }
 
-/// A row's name: "Line 3", "Point (arc 2 centre)", "Edge 4 · Body1", "XY Plane" (an origin plane
+/// A row's name: "Line 3", "Point (arc 2 center)", "Edge 4 · Body1", "XY Plane" (an origin plane
 /// by the name the preferences give it)…
 pub fn label(app: &SolveApp, sel: &Sel) -> String {
     let st = crate::open_meshing::session_world(&app.session);

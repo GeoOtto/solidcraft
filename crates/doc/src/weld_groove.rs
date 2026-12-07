@@ -165,7 +165,7 @@ pub enum GrooveRefusal {
     /// No groove is modelled: the two walls coincide within the zone tolerance (brett19 on
     /// #18500). Its own outcome, not a failure: the weld tool draws a seam line and a flat mark
     /// ([`NoGroove::mark`]) instead of a body that fills a groove.
-    #[error("no groove is modelled between the parts: a seam and a mark, no fill")]
+    #[error("no groove is modeled between the parts: a seam and a mark, no fill")]
     NoGroove(Box<NoGroove>),
     /// The walls are apart, but nowhere by more than `gap` (mm), within the zone tolerance plus
     /// the fill's depth margin ([`fill_margin`]): a sliver too thin to fill or to call no groove

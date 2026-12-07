@@ -895,7 +895,7 @@ mod tests {
         let id = r["cloud"].as_u64().unwrap();
         assert_eq!(r["bounds"], json!([[1.0, -3.0, 2.0], [4.0, 6.0, 10.0]]));
         assert_eq!((at(&s, 0), at(&s, 1)), (Some([1.0, -3.0, 2.0]), Some([4.0, 6.0, 10.0])));
-        assert_eq!(s.doc.point_clouds[0].colors.get(1), Some([1, 100, 200]), "the colours stay with their points");
+        assert_eq!(s.doc.point_clouds[0].colors.get(1), Some([1, 100, 200]), "the colors stay with their points");
         assert_eq!(s.execute("pointcloud.list", &json!({})).unwrap()["clouds"][0]["up"], "y");
         // Clicking a point finds it where it stands.
         let pick = |s: &mut Session, x: f64, y: f64| {

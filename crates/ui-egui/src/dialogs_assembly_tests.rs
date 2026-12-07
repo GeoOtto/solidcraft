@@ -131,7 +131,7 @@ fn coderabbit_review_no_cylinder_circle_marker_uses_edge_axis() {
     let marker = review_alignment_marker(&mut app, crate::viewport::Hit::Edge { body: "Body3".into(), index, mid: point, point })
         .expect("the accepted circular edge has graphical feedback");
     assert!(marker.z.x.abs() < 1e-6, "the cone's edge axis is along Z: {:?}", marker.z);
-    assert!(marker.z.y.abs() < 1e-6, "the marker must not point toward the displaced circle centre: {:?}", marker.z);
+    assert!(marker.z.y.abs() < 1e-6, "the marker must not point toward the displaced circle center: {:?}", marker.z);
     assert!((marker.z.z.abs() - 1.0).abs() < 1e-6, "the cone's edge axis is along Z: {:?}", marker.z);
 }
 
@@ -4301,7 +4301,7 @@ fn a_faces_only_filter_keeps_joint_origins_on_faces() {
     assert!(matches!(picked.as_slice(), [Sel::Face { body, .. }] if body == "Body1"), "the face at the edge: {picked:?}");
     let got = snap_in(&h.app, &d.inputs[0], &picked[0]).unwrap();
     assert_eq!(got.kind, SnapKind::FaceCenter);
-    assert_ne!(got.at, middle, "the face's centre, not the edge's middle: {got:?}");
+    assert_ne!(got.at, middle, "the face's center, not the edge's middle: {got:?}");
 }
 
 /// A woken point that is not its item's own snap (a straight edge's end) stays a point, and a
@@ -5230,7 +5230,7 @@ fn joint_offset_x_and_y_move_the_part_along_world_x_and_y() {
         let centre = [(b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0];
         assert!(
             (centre[0] - expected[0]).abs() < 1e-6 && (centre[1] - expected[1]).abs() < 1e-6 && (b.min.z - 10.0).abs() < 1e-6,
-            "Offset X {}, Offset Y {}: the cube's centre is at x {:.3}, y {:.3} (bottom z {:.3}), expected x {}, y {} on the plate",
+            "Offset X {}, Offset Y {}: the cube's center is at x {:.3}, y {:.3} (bottom z {:.3}), expected x {}, y {} on the plate",
             offset[0],
             offset[1],
             centre[0],
@@ -5274,7 +5274,7 @@ fn edit_joint_shows_and_sends_offsets_along_world_x_and_y() {
     }
     let b = occurrence_bounds(&app.session, &[occ(&app, "Block")]);
     let centre = [(b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0];
-    assert!((centre[0] - 75.0).abs() < 1e-6 && (centre[1] - 50.0).abs() < 1e-6, "the cube's centre is at {centre:?}");
+    assert!((centre[0] - 75.0).abs() < 1e-6 && (centre[1] - 50.0).abs() < 1e-6, "the cube's center is at {centre:?}");
 }
 
 /// On a part turned 45 degrees about Z, each of the joint's axes mixes world X and Y: an offset

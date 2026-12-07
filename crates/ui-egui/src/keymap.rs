@@ -3461,7 +3461,7 @@ mod card_tests {
         let initial = scenario::rect_of("keymap:capture:solid.extrude").unwrap();
         let cell = scenario::rect_of("keymap:bindings:solid.extrude").unwrap();
         let actions = scenario::rect_of("keymap:actions:solid.extrude").unwrap();
-        assert!((initial.center().x - cell.center().x).abs() <= 1.0, "the assigned chord is centred");
+        assert!((initial.center().x - cell.center().x).abs() <= 1.0, "the assigned chord is centered");
         let clear = scenario::rect_of("keymap:clear:solid.extrude").unwrap();
         assert!(clear.left() > cell.right());
         assert!((clear.right() - actions.right()).abs() <= 1.0, "Remove is flush with the final column's right edge");
@@ -3479,7 +3479,7 @@ mod card_tests {
         let second = scenario::rect_of("keymap:capture:solid.extrude:1").unwrap();
         let cell = scenario::rect_of("keymap:bindings:solid.extrude").unwrap();
         assert!(second.left() - first.right() >= solidcraft_theme::Tokens::get().space_8);
-        assert!((first.union(second).center().x - cell.center().x).abs() <= 1.0, "multiple chords are centred as a group");
+        assert!((first.union(second).center().x - cell.center().x).abs() <= 1.0, "multiple chords are centered as a group");
         let reset = scenario::rect_of("keymap:reset:solid.extrude").unwrap();
         let clear = scenario::rect_of("keymap:clear:solid.extrude").unwrap();
         assert!(reset.right() <= clear.left());
@@ -3504,7 +3504,7 @@ mod card_tests {
         assert!((reset.right() - actions_now.right()).abs() <= 1.0, "a lone Reset button is also flush right");
         let empty = scenario::rect_of("keymap:capture:solid.extrude").unwrap();
         let cell = scenario::rect_of("keymap:bindings:solid.extrude").unwrap();
-        assert!((empty.center().x - cell.center().x).abs() <= 1.0, "the empty Add Shortcut target is centred");
+        assert!((empty.center().x - cell.center().x).abs() <= 1.0, "the empty Add Shortcut target is centered");
         assert_eq!(scenario::rect_of("keymap:actions:solid.extrude").unwrap().width(), actions.width());
         h.step(&json!({"click":{"handle":"keymap:capture:solid.extrude"}})).unwrap();
         assert_eq!(h.app.keymap.capturing.as_deref(), Some("solid.extrude"));

@@ -1232,7 +1232,7 @@ mod imp {
         match (&e, tightest) {
             (solidcraft_smlib::Error::Status(1025) | solidcraft_smlib::Error::Refused(solidcore_ops::Error::Status(1025)), Some(radius)) => {
                 KernelError::Invalid(format!(
-                    "the profile reaches past the centre of a bend in the path: it must stay inside the radius of every bend it turns towards (the tightest bend here is {} mm)",
+                    "the profile reaches past the center of a bend in the path: it must stay inside the radius of every bend it turns towards (the tightest bend here is {} mm)",
                     crate::blend::trimmed_mm(radius)
                 ))
             }
@@ -3133,7 +3133,7 @@ mod tests {
         let mut load = 0;
         let mut joins = 0;
         let whole = super::union_tree((0..180).map(|i| i..i + 1).collect(), |a: std::ops::Range<usize>, b: std::ops::Range<usize>| {
-            assert_eq!(a.end, b.start, "joined {a:?} with {b:?}, not its neighbour");
+            assert_eq!(a.end, b.start, "joined {a:?} with {b:?}, not its neighbor");
             load += a.len() + b.len();
             joins += 1;
             Ok(a.start..b.end)

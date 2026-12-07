@@ -78,7 +78,7 @@ fn a_tag_is_a_point_up_triangle_round_its_revision() {
     let [run] = runs[..] else { panic!("one run: {runs:?}") };
     let [text] = on.layout.text_boxes[..] else { panic!() };
     assert_eq!(run.angle, 0.0);
-    assert!(((text[0].x + text[1].x) * 0.5 - 100.0).abs() < 1e-9, "centred across: {text:?}");
+    assert!(((text[0].x + text[1].x) * 0.5 - 100.0).abs() < 1e-9, "centered across: {text:?}");
     assert!((run.reach() - (text[1].x - text[0].x)).abs() < 1e-9 && (run.origin.x - text[0].x).abs() < 1e-9);
     assert!(cap(&on) > 0.0 && cap(&on) <= TEXT_MM);
 }

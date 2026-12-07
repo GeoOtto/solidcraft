@@ -235,7 +235,7 @@ fn split_piece_names_survive_upstream_edits() {
     run(&mut s, "appearance.assign", json!({"body": "B", "faces": [[20, 15, 20]], "color": "#ff0000"}));
     run(&mut s, "parameters.change", json!({"name": "r", "expression": "4 mm"}));
     let (disc, _) = face_at(&s, "B", [20., 15., 20.]);
-    assert_eq!(coloured(&s, "B"), vec![(disc, [255, 0, 0])], "the colour follows the disc");
+    assert_eq!(coloured(&s, "B"), vec![(disc, [255, 0, 0])], "the color follows the disc");
 }
 
 /// A design saved before Split Face named its pieces holds the names the faces around them gave

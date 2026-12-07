@@ -738,7 +738,7 @@ mod tests {
                 }
             }
         }
-        assert!(worst <= limit, "a vertex {worst} px from the centre (limit {limit})");
+        assert!(worst <= limit, "a vertex {worst} px from the center (limit {limit})");
     }
 
     /// An angle adds to what it was exactly when the product can take it at the left end, and

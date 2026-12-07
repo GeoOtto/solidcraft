@@ -15972,7 +15972,7 @@ mod tests {
                     let q = proj.to_screen(p).unwrap();
                     let (x, y) = (q.x.round() as i64, q.y.round() as i64);
                     let drawn = (-2..=2).any(|dy| (-2..=2).any(|dx| lit(x + dx, y + dy)));
-                    assert!(drawn, "tess {tess}: tangent seam {a:?}..{b:?} is not drawn in its colour at {p:?} ({x}, {y})");
+                    assert!(drawn, "tess {tess}: tangent seam {a:?}..{b:?} is not drawn in its color at {p:?} ({x}, {y})");
                 }
             }
             assert_eq!(seen, 6, "the four top seams and the two sides facing the eye");
@@ -16449,7 +16449,7 @@ mod tests {
         // has, so blended. A count well above the plain frame's own.
         let palette: std::collections::HashSet<[u8; 3]> = plain.chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
         let new_colours = super2.chunks(4).filter(|p| !palette.contains(&[p[0], p[1], p[2]])).count();
-        assert!(new_colours > 100, "the supersampled frame blends its edges: {new_colours} new colours");
+        assert!(new_colours > 100, "the supersampled frame blends its edges: {new_colours} new colors");
     }
 
     /// The supersampled frame stays within the device's largest texture (#869) and a memory
@@ -16544,7 +16544,7 @@ mod tests {
             );
             assert!(profile[profile.len() - 1] < 0.98, "{samples} samples: the plate darkens beside the block: {:.4}", profile[profile.len() - 1]);
             assert!(clear.iter().all(|v| (v - 1.0).abs() < 0.004), "{samples} samples: the plate is clear beyond the radius: {clear:?}");
-            assert!(step < 0.005, "{samples} samples: no copies of the block's outline: a step of {step:.4} between neighbouring columns");
+            assert!(step < 0.005, "{samples} samples: no copies of the block's outline: a step of {step:.4} between neighboring columns");
             beside.push(profile[profile.len() - 1]);
             pictures.push(on.clone());
         }
@@ -16557,7 +16557,7 @@ mod tests {
         for picture in &pictures {
             let grain = (y0..y1).flat_map(|y| (from..to).map(move |x| (lum(picture, x, y) - lum(picture, x + 1, y)).abs() / 3.0)).fold(0.0, f64::max);
             eprintln!("grain {grain:.2}");
-            assert!(grain <= 2.0, "neighbouring pixels differ by {grain:.2} of 255");
+            assert!(grain <= 2.0, "neighboring pixels differ by {grain:.2} of 255");
         }
         for picture in &pictures {
             // Blurred by depth: the block's top right beside the edge stays as clear as without AO.
@@ -16672,7 +16672,7 @@ mod tests {
         let colours: Vec<u32> =
             highlight.hover_faces.chunks(crate::gpu::TRI_SIZE).map(|v| u32::from_le_bytes(v[at..at + 4].try_into().unwrap())).collect();
         assert!(!colours.is_empty() && colours.iter().all(|c| *c == slot.0), "the face is lit in its own slot: {colours:?}");
-        assert_eq!(highlight.palette.get(slot).map(|c| [c[0], c[1], c[2]]), Some(look.color), "the face's colour, not the body's paint");
+        assert_eq!(highlight.palette.get(slot).map(|c| [c[0], c[1], c[2]]), Some(look.color), "the face's color, not the body's paint");
         let finish = highlight.palette.materials().get(slot.0 as usize).copied().unwrap_or_default();
         assert!(finish.pbr && finish.metallic == 1.0, "the face's metal finish: {finish:?}");
     }
@@ -16690,7 +16690,7 @@ mod tests {
         build_scene(&app);
         let b = app_body(&app, "Block");
         let face = app.session.doc.face_colors(&b).into_iter().next().expect("the top face has its own look").0;
-        let [r, g, bl] = solidcraft_engine::view::component_color(&app.session, b.component).expect("colouring by component");
+        let [r, g, bl] = solidcraft_engine::view::component_color(&app.session, b.component).expect("coloring by component");
         app.viewport.hover = Some(Hit::Face { body: "Block".into(), index: face, point: Vec3::ZERO });
         let highlight = build_highlight(&app).merged();
         let k = Tokens::get().hover_face_lift;
@@ -16701,7 +16701,7 @@ mod tests {
             .chunks(crate::gpu::TRI_SIZE)
             .map(|v| highlight.palette.get(crate::gpu::PaletteIndex(u32::from_le_bytes(v[at..at + 4].try_into().unwrap()))))
             .collect();
-        assert!(!colours.is_empty() && colours.iter().all(|c| *c == Some(expected)), "the component's colour: {colours:?}");
+        assert!(!colours.is_empty() && colours.iter().all(|c| *c == Some(expected)), "the component's color: {colours:?}");
     }
 
     /// A hovered face lights solidly over a body drawn from its display plan on the GPU: the
@@ -17058,7 +17058,7 @@ mod tests {
     fn pictures_are_drawn_in_the_windows_theme() {
         use solidcraft_engine::view::Palette;
         use solidcraft_theme::ColorVision;
-        assert_eq!(scene_palette(false, ColorVision::Off), Palette::DEFAULT, "the light theme is the engine's colours");
+        assert_eq!(scene_palette(false, ColorVision::Off), Palette::DEFAULT, "the light theme is the engine's colors");
         let rgb = |c: Color32| Rgb(c.r(), c.g(), c.b());
         let (p, t) = (scene_palette(true, ColorVision::Off), Tokens::dark());
         assert_eq!(p.background, (rgb(t.viewport_top), rgb(t.viewport_bottom)));
@@ -17150,7 +17150,7 @@ mod tests {
             })
             .collect();
         let (view, window) = (Tokens::light().text.gamma_multiply(0.9), Tokens::dark().text.gamma_multiply(0.9));
-        assert!(colours.contains(&c4(view)), "the outlines in the view's text colour");
+        assert!(colours.contains(&c4(view)), "the outlines in the view's text color");
         assert!(!colours.contains(&c4(window)), "none in the window's");
     }
 
@@ -17829,7 +17829,7 @@ mod tests {
             let i = p.get(48..52).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
             i.and_then(|i| scene.palette.get(crate::gpu::PaletteIndex(i))).is_some_and(|c| c[..3] == [0x33, 0x66, 0xcc])
         });
-        assert!(blue, "each placement in the part's colour");
+        assert!(blue, "each placement in the part's color");
         let motions: std::collections::BTreeSet<u32> = scene
             .instanced
             .iter()
@@ -18145,7 +18145,7 @@ mod tests {
             app.cam.distance = middle.diagonal() * 1.5;
             let proj = projection(&app, rect);
             let seen = st.bodies.iter().filter(|b| proj.to_screen(b.mesh_bounds().center()).is_some_and(|p| rect.contains(p))).count();
-            eprintln!("close up: {seen} of {} placements' centres in view", st.bodies.len());
+            eprintln!("close up: {seen} of {} placements' centers in view", st.bodies.len());
         }
         let yaw = app.cam.yaw;
         // The levels of detail, made off the window thread meanwhile.
@@ -18463,7 +18463,7 @@ mod tests {
         }
         wire_view.swap(&mut app.viewport);
         assert_eq!(app.viewport.lod_view, 11);
-        assert_eq!(app.viewport.lod_rest.wait(101, 250.0), 0.0, "the neighbour camera does not reset this view's refinement rest");
+        assert_eq!(app.viewport.lod_rest.wait(101, 250.0), 0.0, "the neighbor camera does not reset this view's refinement rest");
         assert_eq!(published_key(&app), wire_key);
         assert!(!publish_levels(&mut app), "another view's completed levels cannot republish into the wireframe slot");
         let unchanged = app.viewport.slot.lock().unwrap().clone().unwrap();
@@ -18488,7 +18488,7 @@ mod tests {
         assert_eq!(app.viewport.scenes_built, 2, "levels patch the scene without a third build");
         shaded_view.swap(&mut app.viewport);
         wire_view.swap(&mut app.viewport);
-        assert_eq!(published_key(&app), wire_key, "the neighbour keeps its renderer key after the patch");
+        assert_eq!(published_key(&app), wire_key, "the neighbor keeps its renderer key after the patch");
         wire_view.swap(&mut app.viewport);
         shaded_view.swap(&mut app.viewport);
         assert_eq!(published_key(&app), patched_key, "returning to the first view keeps its LOD patch key");
@@ -21749,7 +21749,7 @@ mod tests {
         let mid = polyline_mid(&m.edges[top]);
         app.viewport.hover = Some(Hit::Edge { body: b.name.clone(), index: top, mid, point: mid });
         let t = Tokens::get();
-        assert_ne!(t.hover_edge_lit, t.hover_edge, "the lit colour is not the old hover colour");
+        assert_ne!(t.hover_edge_lit, t.hover_edge, "the lit color is not the old hover color");
         let has = |app: &SolveApp, c: Color32| build_highlight(app).palette.entries().contains(&c4(c));
         assert!(!app.preferences.hover_edge_lit, "off by default");
         app.preferences.hover_edge_lit = true;
@@ -21761,7 +21761,7 @@ mod tests {
             app.preferences.hover_edge_lit = true;
             assert!(has(&app, t.hover_edge_lit), "{command}");
             assert!(has(&app, t.hover_edge_lit.gamma_multiply(0.8)), "{command}: where hidden, still clear to see");
-            assert_eq!(build_highlight(&app).merged().lines.len(), lines, "{command}: the same edge, only its colour and width differ");
+            assert_eq!(build_highlight(&app).merged().lines.len(), lines, "{command}: the same edge, only its color and width differ");
             app.preferences.hover_edge_lit = false;
             assert!(!has(&app, t.hover_edge_lit), "{command}: off, the edge is drawn as before");
         }
@@ -21815,7 +21815,7 @@ mod tests {
         let lines = |app: &SolveApp| build_highlight(app).merged().lines.len();
         let with = lines(&app);
         app.preferences.hover_feature_outline = false;
-        assert_eq!(with, lines(&app), "selected edges are not redrawn in the outline colour");
+        assert_eq!(with, lines(&app), "selected edges are not redrawn in the outline color");
         app.preferences.hover_feature_outline = true;
         app.session.selection.clear();
         app.dialog = crate::dialogs::Dialog::for_command(&app, "solid.chamfer");
@@ -22478,7 +22478,7 @@ mod tests {
                 h.app.synthetic.push(event(egui::Modifiers::COMMAND));
                 h.frame();
                 assert_eq!(h.app.cam, wheel, "{preset}, {unit:?}: same speed and cursor anchor as wheel");
-                assert_ne!(h.app.cam.target, before.target, "off-centre zoom must preserve its pointer anchor");
+                assert_ne!(h.app.cam.target, before.target, "off-center zoom must preserve its pointer anchor");
                 h.step(&json!({"shot":"trackpad-zoom-modifier-after"})).unwrap();
             }
         }
@@ -22976,7 +22976,7 @@ mod tests {
         h.frame();
         let zoomed = h.app.cam.half_height();
         assert!(((zoomed - height / 1.2) / (height / 1.2)).abs() < 1e-6, "spread must zoom in");
-        assert_eq!(h.app.cam.target, target, "centre zoom keeps the target");
+        assert_eq!(h.app.cam.target, target, "center zoom keeps the target");
         h.app.preferences.zoom_reverse = true;
         let height = h.app.cam.half_height();
         h.app.synthetic.push(egui::Event::Zoom(1.2));
@@ -23043,7 +23043,7 @@ mod tests {
         let turned = h.app.cam;
         assert!((turned.yaw - (before.yaw + 0.3)).abs() < 1e-6, "counter-clockwise adds yaw: {} -> {}", before.yaw, turned.yaw);
         assert_eq!((turned.pitch, turned.roll, turned.distance), (before.pitch, before.roll, before.distance));
-        assert_eq!(turned.target, before.target, "about the view's centre the target stays");
+        assert_eq!(turned.target, before.target, "about the view's center the target stays");
 
         h.app.preferences.orbit_around = crate::prefs::OrbitAround::Origin;
         h.app.cam.target = Vec3::new(30.0, -20.0, 5.0);
@@ -24452,10 +24452,10 @@ mod tests {
         };
         let (off, deutan) = (Tokens::light().sketch_locked, Tokens::themed(false, ColorVision::Deutan).sketch_locked);
         let (a, b) = (count(&h, off), count(&h, deutan));
-        assert!(a > 20 && b == 0, "Off: {a} fixed-line pixels, {b} in Deutan's colour");
+        assert!(a > 20 && b == 0, "Off: {a} fixed-line pixels, {b} in Deutan's color");
         h.app.preferences.color_vision = ColorVision::Deutan;
         let (a, b) = (count(&h, off), count(&h, deutan));
-        assert!(a == 0 && b > 20, "Deutan: {a} fixed-line pixels in Off's colour, {b} in Deutan's");
+        assert!(a == 0 && b > 20, "Deutan: {a} fixed-line pixels in Off's color, {b} in Deutan's");
     }
 
     /// A mode's table reaches the headless picture's palette: the sketch states and axes it
@@ -24521,14 +24521,14 @@ mod tests {
         };
         let (off, deutan) = (Tokens::light().sketch_locked, Tokens::themed(false, ColorVision::Deutan).sketch_locked);
         let (a, b) = (near(&mut h, off), near(&mut h, deutan));
-        assert!(a > 20 && b == 0, "Off: {a} fixed-line pixels, {b} in Deutan's colour");
+        assert!(a > 20 && b == 0, "Off: {a} fixed-line pixels, {b} in Deutan's color");
         h.call("ui.prefs", json!({"color_vision": "deutan"}));
         h.frame();
         let (a, b) = (near(&mut h, off), near(&mut h, deutan));
         h.call("ui.prefs", json!({"color_vision": "off"}));
         h.frame();
         let _ = std::fs::remove_file(&path);
-        assert!(a == 0 && b > 20, "Deutan: {a} fixed-line pixels in Off's colour, {b} in Deutan's");
+        assert!(a == 0 && b > 20, "Deutan: {a} fixed-line pixels in Off's color, {b} in Deutan's");
     }
 
     /// #7058: an imported SVG leaves a sketch with regions and no body. A marquee over it must
@@ -24775,7 +24775,7 @@ mod tests {
         h.step(&json!({"drag": [{"world": [a.x, a.y, a.z]}, {"world": [b.x, b.y, b.z]}]})).unwrap();
         assert!(
             h.app.session.selection.iter().all(|s| !matches!(s, Sel::Profile { .. })),
-            "hidden boundary is not made visible by a visible centre outside the box: {:?}",
+            "hidden boundary is not made visible by a visible center outside the box: {:?}",
             h.app.session.selection
         );
     }

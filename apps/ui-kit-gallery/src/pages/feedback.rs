@@ -35,7 +35,7 @@ ui_kit::text(ui, "Counts include the original.", ui_kit::Text::Note("pattern"));
         state(ui, "Note", |ui| {
             ui_kit::text(
                 ui,
-                "Counts include the original. Centre balances copies; Flip chooses the extra side for even totals.",
+                "Counts include the original. Center balances copies; Flip chooses the extra side for even totals.",
                 ui_kit::Text::Note("gallery_note"),
             );
         });

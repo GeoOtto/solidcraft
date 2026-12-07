@@ -954,7 +954,7 @@ fn hardware(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = str_(p, "kind").and_then(HardwareKind::from_name).ok_or_else(|| bad(cmd, "`kind` is nut, flush_nut, stud or standoff"))?;
     let thread = str_(p, "thread").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "`thread` names the size, such as \"M3\""))?;
     let size = hardware_size(kind, thread).ok_or_else(|| {
-        bad(cmd, format!("the table has no {} in `{thread}`: its sizes are {} (docs/hardware-catalogue.md)", kind.label(), hardware_sizes_text(kind)))
+        bad(cmd, format!("the table has no {} in `{thread}`: its sizes are {} (docs/hardware-catalog.md)", kind.label(), hardware_sizes_text(kind)))
     })?;
     // A stud's or a standoff's length is saved with the hardware; a nut has none.
     let length = match (kind.has_length(), expr(p, "length")) {
@@ -1014,7 +1014,7 @@ fn hardware(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(
             cmd,
             format!(
-                "{} is {} mm thick: an {} {} is made for a sheet of at least {} mm (docs/hardware-catalogue.md); use a thicker sheet or another size",
+                "{} is {} mm thick: an {} {} is made for a sheet of at least {} mm (docs/hardware-catalog.md); use a thicker sheet or another size",
                 sk.body,
                 sk.thickness,
                 thread,
@@ -1106,7 +1106,7 @@ fn fold(s: &mut Session, p: &Value) -> Result<Value> {
         check_expr(s, r, Kind::Length, cmd, "radius")?;
     }
     let position =
-        fold_position(str_(p, "position").unwrap_or("centerline")).ok_or_else(|| bad(cmd, "`position` must be centerline, start, end or mould"))?;
+        fold_position(str_(p, "position").unwrap_or("centerline")).ok_or_else(|| bad(cmd, "`position` must be centerline, start, end or mold"))?;
     let stays = stays_param(p, cmd)?;
     // A side given says which side stays: `fixed` is then ignored, neither read nor kept, so it
     // is not checked against the sheet below.
@@ -1191,7 +1191,7 @@ fn bead(s: &mut Session, p: &Value) -> Result<Value> {
     let sketch = feature_sketch(s, p, cmd)?;
     let curves = string_list(cmd, p, "curves")?;
     if curves.is_empty() || curves.len() > solidcraft_doc::MAX_BEADS {
-        return Err(bad(cmd, format!("`curves` must list the beads' centrelines (1…{})", solidcraft_doc::MAX_BEADS)));
+        return Err(bad(cmd, format!("`curves` must list the beads' centerlines (1…{})", solidcraft_doc::MAX_BEADS)));
     }
     let shape = str_(p, "shape").map(str::to_string);
     if !matches!(shape.as_deref(), None | Some("trapezoid")) {
@@ -1706,7 +1706,7 @@ fn rule_library(s: &mut Session, p: &Value) -> Result<Value> {
     let rules = lib
         .rules
         .iter()
-        .filter(|r| only.is_none_or(|m| r.rule.material.eq_ignore_ascii_case(m)))
+        .filter(|r| only.is_none_or(|m| r.rule.material.eq_ignore_ascii_case(&library::us_material_name(m))))
         .filter_map(|r| {
             let v = s.doc.rule_values(&none, &r.rule).ok()?;
             Some(LibraryRule {

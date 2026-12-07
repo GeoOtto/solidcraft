@@ -791,8 +791,8 @@ mod tests {
         let cmds = [("solid.move".to_string(), json!({"bodies": ["Plate", "Pin"], "translate": ["30 mm", "0 mm", "0 mm"]}))];
         let check = |palette: &[[u8; 4]], how: &str| {
             for (rgba, what) in [
-                ([0x3f, 0xa6, 0x6a, 255], "Plate's own colour"),
-                ([0xd9, 0x48, 0x3b, 255], "the coloured face"),
+                ([0x3f, 0xa6, 0x6a, 255], "Plate's own color"),
+                ([0xd9, 0x48, 0x3b, 255], "the colored face"),
                 (crate::viewport::c4(t.sel_edge), "the selection outline"),
                 (crate::viewport::c4(t.sel_edge_rim), "the selection outline's halo"),
             ] {

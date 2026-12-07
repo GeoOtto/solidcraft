@@ -214,7 +214,7 @@ impl JsonSchema for CloudColorBy {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "`file` (the file's colours), `single` (one colour), `height` (a ramp by height, blue low to red high) or a property's name (a ramp over its values, or a palette for whole numbers). Any other text is a property's name; the cloud must have it.",
+            "description": "`file` (the file's colors), `single` (one color), `height` (a ramp by height, blue low to red high) or a property's name (a ramp over its values, or a palette for whole numbers). Any other text is a property's name; the cloud must have it.",
             "type": "string"
         })
     }
@@ -245,7 +245,7 @@ impl JsonSchema for CloudColor {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A colour as [r, g, b], each from 0 to 1.",
+            "description": "A color as [r, g, b], each from 0 to 1.",
             "type": "array",
             "items": {"type": "number", "minimum": 0, "maximum": 1},
             "minItems": 3,
@@ -262,7 +262,7 @@ fn color_or_file<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<CloudC
 fn color_schema(generator: &mut SchemaGenerator) -> Schema {
     let color = generator.subschema_for::<CloudColor>();
     json_schema!({
-        "description": "One colour for every point, `[r, g, b]` with each from 0 to 1. `null` means the file's colours.",
+        "description": "One color for every point, `[r, g, b]` with each from 0 to 1. `null` means the file's colors.",
         "anyOf": [color, {"type": "null"}]
     })
 }
@@ -311,7 +311,7 @@ fn range_or_auto<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<CloudR
 fn range_schema(generator: &mut SchemaGenerator) -> Schema {
     let range = generator.subschema_for::<CloudRange>();
     json_schema!({
-        "description": "The range the colour ramp runs between, `[low, high]` lowest first: design Z in mm by height, the property's values by a property. `null` works it out: all but the lowest and highest 2 % of the points by height, or the values the property takes over what the filters keep.",
+        "description": "The range the color ramp runs between, `[low, high]` lowest first: design Z in mm by height, the property's values by a property. `null` works it out: all but the lowest and highest 2 % of the points by height, or the values the property takes over what the filters keep.",
         "anyOf": [range, {"type": "null"}]
     })
 }

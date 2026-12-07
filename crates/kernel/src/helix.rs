@@ -156,7 +156,7 @@ fn check_turns_clear(plane: &Plane, lp: &Loop2, axis_origin: Vec3, k: Vec3, pitc
             // Enough decimals that the example stays below the pitch when rounded (0.04 mm gives 0.03960, not 0.040).
             let places = (3.0 - extent.log10().floor()).clamp(3.0, 12.0) as usize;
             return Err(KernelError::Invalid(format!(
-                "the coil runs into itself: neighbouring turns touch because the pitch equals the section ({extent:.places$} mm); make the section slightly smaller than the pitch, for example {:.places$} mm",
+                "the coil runs into itself: neighboring turns touch because the pitch equals the section ({extent:.places$} mm); make the section slightly smaller than the pitch, for example {:.places$} mm",
                 extent * 0.99
             )));
         }

@@ -12,7 +12,7 @@ impl From<ops::Failure> for SplineError {
             ops::Failure::PatchNonFinite => "the patch's equations have no finite solution",
             ops::Failure::BlocksNonFinite => "the patches' equations have no finite solution",
             ops::Failure::SharedLimit { given } => {
-                return SplineError::TooLarge(format!("{given} unknowns shared by the patches about the centre (at most 4000)"));
+                return SplineError::TooLarge(format!("{given} unknowns shared by the patches about the center (at most 4000)"));
             }
             ops::Failure::TooLarge => return SplineError::TooLarge("the ordered solve dimension exceeds its limit".into()),
             ops::Failure::Allocation => return SplineError::TooLarge("the ordered solve storage cannot be allocated".into()),

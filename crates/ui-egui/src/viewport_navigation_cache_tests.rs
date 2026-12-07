@@ -180,7 +180,7 @@ fn flips_reuse_the_model_and_only_switch_shadow_visibility() {
                 "returning above reuses the shadow geometry"
             );
             assert_eq!(above.shadow, again.shadow);
-            assert_eq!(above.palette.entries(), again.palette.entries(), "cached shadow indices keep their colours");
+            assert_eq!(above.palette.entries(), again.palette.entries(), "cached shadow indices keep their colors");
             assert!(!again.palette.is_empty());
             assert!(!again.shadow.is_empty());
             assert!(again.merged().trans.is_empty(), "the shadow stays in its dedicated pass");

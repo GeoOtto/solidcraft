@@ -850,7 +850,7 @@ fn plate_checks(p: &PlateNums, holes: &[HoleAt], d: f64, section: Option<&[Vec<[
             out.push(line(Warn, &format!("Hole {} is {} mm from the edge, under the {} mm limit", i + 1, f(e - r), f(p.limit))));
         }
         if e >= r && e < 1.5 * d {
-            out.push(line(Warn, &format!("Hole {}: edge distance {} (from the slot end's centre) is under 1.5d = {}", i + 1, f(e), f(1.5 * d))));
+            out.push(line(Warn, &format!("Hole {}: edge distance {} (from the slot end's center) is under 1.5d = {}", i + 1, f(e), f(1.5 * d))));
         }
         if section.is_some_and(|s| cuts_steel(s, *a, *b, r)) {
             out.push(line(Warn, &format!("Hole {} cuts into the profile's steel", i + 1)));
@@ -957,7 +957,7 @@ mod tests {
         assert!(warn.text.contains("edge distance 20") && warn.text.contains("1.5d = 24"), "{c:?}");
         // A slot's edge distance is from its nearer end's centre: 30 long along x puts it 15 nearer.
         let c = checks(&nums(30.0), None, &[at(25.0, 0.0, false)], 16.0, &[]);
-        assert!(c.iter().any(|c| c.text == "Hole 1: edge distance 20 (from the slot end's centre) is under 1.5d = 24"), "{c:?}");
+        assert!(c.iter().any(|c| c.text == "Hole 1: edge distance 20 (from the slot end's center) is under 1.5d = 24"), "{c:?}");
         let c = checks(&nums(30.0), None, &[at(25.0, 0.0, true)], 16.0, &[]);
         assert_eq!(levels_and_texts(&c)[0], (CheckLevel::Ok, "1 hole: edge distances and spacing look fine"));
     }
@@ -1024,7 +1024,7 @@ mod tests {
             levels_and_texts(&c),
             [
                 (CheckLevel::Ok, "1 hole: edge distances and spacing look fine"),
-                (CheckLevel::Warn, "Face plate: Hole 1: edge distance 15 (from the slot end's centre) is under 1.5d = 24"),
+                (CheckLevel::Warn, "Face plate: Hole 1: edge distance 15 (from the slot end's center) is under 1.5d = 24"),
                 (CheckLevel::Info, "The plate doesn't cover the whole section"),
                 (CheckLevel::Info, "These checks are placeholders; the standards rules come later"),
             ]

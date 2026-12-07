@@ -406,7 +406,7 @@ fn a_selection_dragged_by_an_ellipse_axis_takes_the_ellipse_along() {
         let ei = sk.curve_index(&e).expect("the ellipse");
         let solidcraft_sketch::CurveKind::Ellipse { c, m, .. } = sk.curves[ei].kind else { panic!("an ellipse") };
         let v = solidcore_record::Vec2::new;
-        assert!(sk.point(c).expect("its centre").dist(v(0.0, 15.0)) < 1e-6, "live {live}: the centre follows: {:?}", sk.point(c));
+        assert!(sk.point(c).expect("its centre").dist(v(0.0, 15.0)) < 1e-6, "live {live}: the center follows: {:?}", sk.point(c));
         assert!(sk.point(m).expect("its major end").dist(v(20.0, 15.0)) < 1e-6, "live {live}: the major end follows: {:?}", sk.point(m));
     }
 }

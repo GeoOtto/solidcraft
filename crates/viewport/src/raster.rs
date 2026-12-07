@@ -614,14 +614,14 @@ mod tests {
         cam.set_view(StandardView::Front);
         let c = render(&scene, &cam, 64, 64);
         let i = (32 * 64 + 32) * 4;
-        assert!(c.rgba[i] > c.rgba[i + 1] + 50, "centre pixel is red: {:?}", &c.rgba[i..i + 4]);
+        assert!(c.rgba[i] > c.rgba[i + 1] + 50, "center pixel is red: {:?}", &c.rgba[i..i + 4]);
         assert!(render_png(&scene, &cam, 16, 16).unwrap().starts_with(&[0x89, b'P', b'N', b'G']));
         // Hostile sizes are clamped.
         assert_eq!(render(&scene, &cam, 0, usize::MAX).w, 1);
         // With no backdrop: clear around the triangle, opaque on it.
         let t = render_transparent(&scene, &cam, 64, 64);
         assert_eq!(t.rgba[3], 0, "a corner is clear");
-        assert_eq!(t.rgba[i + 3], 255, "the centre is opaque");
+        assert_eq!(t.rgba[i + 3], 255, "the center is opaque");
         assert!(t.rgba[i] > t.rgba[i + 1] + 50, "and red: {:?}", &t.rgba[i..i + 4]);
         // As a picture: the same, premultiplied (clear pixels are all zero); with a backdrop, `render`.
         let mut clear = scene;

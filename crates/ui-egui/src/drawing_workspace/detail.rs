@@ -223,14 +223,14 @@ mod tests {
         let objects = solidcraft_engine::drawing_scene::build(&h.app.session, &d, sheet).unwrap().objects;
         let painter = egui::Painter::new(egui::Context::default(), egui::LayerId::background(), egui::Rect::EVERYTHING);
         on_sheet(&mut h.app, &painter, OnScreen::for_test(), &objects, sheet, Vec2::new(150.0, 150.0), true);
-        assert!(h.app.drawing_workspace.detail.and_then(|d| d.centre).is_some(), "the click inside the view picks a centre");
+        assert!(h.app.drawing_workspace.detail.and_then(|d| d.centre).is_some(), "the click inside the view picks a center");
         h.step(&json!({"key":"Escape"})).unwrap();
         h.frames(2);
         assert_eq!(h.app.drawing_workspace.options, None, "Esc puts the tool away");
         h.step(&json!({"click":{"handle":"button:drawing.view.detail.planned"}})).unwrap();
         h.frames(2);
         assert_eq!(h.app.drawing_workspace.options, Some(super::super::Tool::Detail));
-        assert_eq!(h.app.drawing_workspace.detail.and_then(|d| d.centre), None, "started again, the tool asks for a centre");
+        assert_eq!(h.app.drawing_workspace.detail.and_then(|d| d.centre), None, "started again, the tool asks for a center");
     }
 
     /// The parameters: a circle by its centre and radius, a rectangle by its corners, both on the

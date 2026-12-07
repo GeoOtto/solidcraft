@@ -67,7 +67,7 @@ pub struct ExclusionResolution {
 /// relates to a group of rims.
 pub fn resolve_exclusions(doc: &Document, model: &Model, exclusions: &[ModelEdge]) -> Result<Vec<ExclusionResolution>> {
     if exclusions.len() > MAX_MARK_EXCLUSIONS {
-        return Err(DocError::Invalid(format!("a view has at most {MAX_MARK_EXCLUSIONS} centre mark exclusions")));
+        return Err(DocError::Invalid(format!("a view has at most {MAX_MARK_EXCLUSIONS} center mark exclusions")));
     }
     exclusions.iter().try_for_each(check_edge)?;
     let mut lookup = Lookup::new(doc, model);
@@ -116,7 +116,7 @@ pub fn circular_edges(body: &ModelBody, path: &[u64], basis: &Plane) -> Result<V
         return Err(DocError::Invalid(format!("an occurrence path is at most {MAX_PLACEMENT_DEPTH} occurrences, none of them 0")));
     }
     if body.body.is_mesh() {
-        return Err(DocError::Invalid("automatic centre marks cannot read a mesh body's circles".into()));
+        return Err(DocError::Invalid("automatic center marks cannot read a mesh body's circles".into()));
     }
     if !basis.origin.is_finite()
         || !basis.x.is_finite()
@@ -130,7 +130,7 @@ pub fn circular_edges(body: &ModelBody, path: &[u64], basis: &Plane) -> Result<V
     let named = BodyEdges::new(body);
     let count = named.mesh.edges.len();
     if count > MAX_SCANNED_EDGES {
-        return Err(DocError::Invalid(format!("a body has more than {MAX_SCANNED_EDGES} edges to scan for centre marks")));
+        return Err(DocError::Invalid(format!("a body has more than {MAX_SCANNED_EDGES} edges to scan for center marks")));
     }
     let indices: Vec<usize> = (0..count).collect();
     let projected = body.body.planar_edges(basis, &indices);

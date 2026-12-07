@@ -321,7 +321,7 @@ fn the_a_and_b_arrows_move_the_section_along_its_axes() {
     let o = point(&v, Anchor::Origin);
     assert!(
         (o.x - v.at.x - 20.0).abs() < 1e-9 && (o.y - v.at.y - 5.0).abs() < 1e-9,
-        "the tube's centre is 20 mm along A, 5 mm along B: {o:?} {:?}",
+        "the tube's center is 20 mm along A, 5 mm along B: {o:?} {:?}",
         v.at
     );
 

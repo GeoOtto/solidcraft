@@ -282,7 +282,7 @@ pub fn tolerance(family: Family, joint: Joint, deviation: Deviation, sizes: Size
             band(
                 past,
                 Some(past),
-                "proposed: filled as modelled; outside past AWS D1.1 5.22.4.3's correction limit (2000), also for ISO documents",
+                "proposed: filled as modeled; outside past AWS D1.1 5.22.4.3's correction limit (2000), also for ISO documents",
                 true,
             )
         }

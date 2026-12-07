@@ -1244,7 +1244,7 @@ fn permission_modes_decide_what_asks() {
     app.preferences.ai_permissions = agents::Mode::Ask;
     let first = ask(&tx, "engine.execute", boxed(0.0));
     frame(&mut app);
-    assert_eq!(app.agent_chat.waiting(), 1, "a modelling command asks");
+    assert_eq!(app.agent_chat.waiting(), 1, "a modeling command asks");
     let id = app.agent_chat.held[0].id;
     approve_always(&mut app, id);
     frame(&mut app);
@@ -1291,7 +1291,7 @@ fn always_allowing_one_batch_does_not_allow_a_later_batchs_file_steps() {
     let modelling = json!({"commands": [{"command": "solid.box", "params": {"length": 1, "width": 1, "height": 1}}]});
     let first = ask(&tx, "engine.batch", modelling.clone());
     frame(&mut app);
-    assert_eq!(app.agent_chat.waiting(), 1, "a modelling batch asks");
+    assert_eq!(app.agent_chat.waiting(), 1, "a modeling batch asks");
     let id = app.agent_chat.held[0].id;
     approve_always(&mut app, id);
     frame(&mut app);
@@ -1299,7 +1299,7 @@ fn always_allowing_one_batch_does_not_allow_a_later_batchs_file_steps() {
     assert!(agents::always_allowed(&app.preferences, "claude", "batch"));
     let _second = ask(&tx, "engine.batch", modelling);
     frame(&mut app);
-    assert_eq!(app.agent_chat.waiting(), 0, "modelling batches are remembered");
+    assert_eq!(app.agent_chat.waiting(), 0, "modeling batches are remembered");
     let dir = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-agent-chat-batch-always-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let saving = json!({
@@ -4123,7 +4123,7 @@ fn modern_acknowledgements_stay_with_their_document_and_resume_in_background() {
     set_model(&mut app, "smart");
     first.report(Event::ConfigOptionFinished { id: "some.provider.model".into(), result: Ok(modern_options("smart")) });
     poll(&mut app, &ctx);
-    assert!(app.agent_chat.config_pending, "the hidden tab's acknowledgement cannot unlock this one");
+    assert!(app.agent_chat.config_pending, "the hidden tab's acknowledgment cannot unlock this one");
     assert_eq!(app.agent_chat.model, "fast");
     assert!(!app.preferences.agent_models.contains_key("second-modern"));
     assert_eq!(app.preferences.agent_models.get("first-modern").map(String::as_str), Some("smart"));
@@ -4241,7 +4241,7 @@ fn document_disconnect_paths_clear_modern_configuration_and_pending_requests() {
         assert_cleared(&app);
         crate::documents::switch(&mut app, 0);
         assert_cleared(&app);
-        assert!(app.preferences.agent_models.is_empty(), "an unpolled acknowledgement is discarded with its backend");
+        assert!(app.preferences.agent_models.is_empty(), "an unpolled acknowledgment is discarded with its backend");
     }
 }
 
@@ -8723,8 +8723,8 @@ fn markdown_snapshot_keeps_attachments_and_filters_chat_cards() {
         assert_eq!(snapshot.contains("tool-result"), include_tools);
         assert_eq!(snapshot.contains("The agent stopped."), include_tools);
         if include_tools {
-            let call = snapshot.find("## Tool call: Read dimensions").expect("the labelled tool");
-            let notice = snapshot.find("## Notice (error)").expect("the labelled notice");
+            let call = snapshot.find("## Tool call: Read dimensions").expect("the labeled tool");
+            let notice = snapshot.find("## Notice (error)").expect("the labeled notice");
             let reply = snapshot.find("## Assistant").expect("the reply");
             assert!(call < notice && notice < reply);
         }

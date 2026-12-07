@@ -83,7 +83,7 @@ fn panel_surface_contrast_covers_actual_light_dark_and_bundled_high_contrast() {
                         }
                     }
                     ContrastOutcome::RetainReadableFallback { .. } => {
-                        panic!("a shipped theme keeps its own panel colours and lifts only unreadable inks: {name}");
+                        panic!("a shipped theme keeps its own panel colors and lifts only unreadable inks: {name}");
                     }
                 }
                 for viewport in [0, 1, 64, 117, 192, 254, 255] {
@@ -438,12 +438,12 @@ fn application_panel_preferences_round_trip_named_layouts_columns_and_expansion(
         mutations: vec![Mutation::Collapse { section: group, collapsed: true }],
     })
     .unwrap();
-    assert!(!panel_layout_matches(&app, &comparison), "Apply observes a committed layout change without serializing the live catalogue");
+    assert!(!panel_layout_matches(&app, &comparison), "Apply observes a committed layout change without serializing the live catalog");
     app.run_panel_command("layout.save", &serde_json::json!({"name":"My arrangement"})).unwrap();
     let layout = app.panel_runtime().unwrap().layout().layout().clone();
     let saved = app.prefs();
     let stored = serde_json::from_str::<serde_json::Value>(&saved).unwrap()[PREFERENCES_KEY]["catalogue"].clone();
-    assert!(stored["users"].is_array() && stored["builtins"].is_array(), "the catalogue is plain JSON, never base64: {stored}");
+    assert!(stored["users"].is_array() && stored["builtins"].is_array(), "the catalog is plain JSON, never base64: {stored}");
     assert!(std::sync::Arc::ptr_eq(&document, &app.session.doc));
     assert_eq!(revision, app.session.revision);
     let mut restored = crate::SolveApp::new(solidcraft_engine::Session::default(), Default::default());
@@ -601,7 +601,7 @@ fn over_the_cap_the_saved_record_is_left_byte_identical() {
     kept.push(UnreadEntry::native(&WorkspaceId::new("kept.fill").unwrap(), &vec![b'a'; room]));
     value["unread"] = serde_json::json!(kept);
     let mut session = start_with_saved_layouts(&value);
-    assert!(user_preset_names(&session).is_empty(), "the repaired catalogue is used in memory");
+    assert!(user_preset_names(&session).is_empty(), "the repaired catalog is used in memory");
     assert!(session.status.as_ref().is_some_and(|status| status.0.contains("left as they were")), "{:?}", session.status);
     let saved: serde_json::Value = serde_json::from_str(&session.prefs()).unwrap();
     assert_eq!(saved["panel_layout"], value, "nothing was written over the stored record");
@@ -1858,7 +1858,7 @@ fn allocation_invisible_physical_edges_and_measured_tab_halves_preserve_rtl_and_
             assert_eq!(
                 fixture_move(&service, &host, &mut interaction, inner_corner).target,
                 Some(HostDropTargetId::Relative { section: section("group"), placement: RelativePlacement::AfterColumn }),
-                "the wider centre-facing strip keeps the original equal-distance/area tie"
+                "the wider center-facing strip keeps the original equal-distance/area tie"
             );
         }
     }
@@ -3796,7 +3796,7 @@ fn raw_host_natural_edges_win_tab_borders_trailing_halves_and_corner_arbitration
                         let outside = egui::pos2(if outer_left { right(card.outer) + 65.0 } else { card.outer.origin.x - 65.0 }, end.y);
                         assert!(
                             raw.frame(vec![egui::Event::PointerMoved(outside)], false).0.preview.unwrap().action.is_none(),
-                            "the centre strip remains bounded"
+                            "the center strip remains bounded"
                         );
                     }
                     let frame = raw.frame(vec![egui::Event::PointerMoved(end)], false).0;
@@ -11837,7 +11837,7 @@ fn immutable_metric_drift_inside_catalogue_prepare_rejects_retained_and_staged_o
                     "type":"new_section","section":"log","index":0,"location":{"type":"dock","zone":"right"},"size":{"width":280,"height":240}}}),
                 )
             };
-            assert_eq!(prepared.get(), 1, "the injected real catalogue boundary was exercised");
+            assert_eq!(prepared.get(), 1, "the injected real catalog boundary was exercised");
             if drift {
                 assert_eq!(result.unwrap_err().rule, Rule::Revision);
                 assert_eq!(app.panel_runtime().unwrap().layout().inspect(), before);
@@ -13335,10 +13335,10 @@ fn actual_catalogue_prepare_context_only_drift_refuses_command_widget_and_owned_
                     );
                 }
             }
-            assert_eq!(prepared.get(), 1, "injected catalogue.prepare, not a manual host recapture, changed the context");
+            assert_eq!(prepared.get(), 1, "injected catalog.prepare, not a manual host recapture, changed the context");
             if drift {
                 assert_eq!(h.app.panel_runtime().unwrap().layout().inspect(), before);
-                assert_eq!(*durable.borrow(), catalogue_before, "the action never publishes its staged catalogue over the external source");
+                assert_eq!(*durable.borrow(), catalogue_before, "the action never publishes its staged catalog over the external source");
                 assert_eq!(published.get(), 0);
                 assert_eq!(native.borrow().commits, 0);
                 assert!(native.borrow().hosts.is_empty());
@@ -14941,7 +14941,7 @@ fn plugin_panels_text_draft_survives_an_older_worker_acknowledgement() {
     let output = frame(&panel, Vec::new());
     assert!(
         crate::test_support::text_shapes(&output).any(|shape| shape.galley.job.text == "ab"),
-        "an intermediate acknowledgement must not replace the newer draft"
+        "an intermediate acknowledgment must not replace the newer draft"
     );
     frame(&panel, vec![egui::Event::Text("c".into())]);
     panel.data.set_data(&[Datum { path: "/settings/name".into(), value: UiValue::Text("abc".into()) }]).unwrap();
@@ -14953,7 +14953,7 @@ fn plugin_panels_text_draft_survives_an_older_worker_acknowledgement() {
     let output = frame(&panel, Vec::new());
     assert!(
         crate::test_support::text_shapes(&output).any(|shape| shape.galley.job.text == "Updated"),
-        "a clean field adopts fresh host data after the latest acknowledgement"
+        "a clean field adopts fresh host data after the latest acknowledgment"
     );
     assert_eq!(
         actions.iter().map(|(_, event)| event.value.clone()).collect::<Vec<_>>(),
@@ -14998,7 +14998,7 @@ fn plugin_panels_text_draft_keeps_deletion_while_an_older_ack_is_pending() {
     let output = frame(&panel, Vec::new());
     assert!(
         !crate::test_support::text_shapes(&output).any(|shape| shape.galley.job.text == "a"),
-        "an older acknowledgement cannot restore deleted text"
+        "an older acknowledgment cannot restore deleted text"
     );
     frame(&panel, vec![egui::Event::Text("b".into())]);
     assert_eq!(actions.last().unwrap().1.value, Some(UiValue::Text("b".into())), "the next edit starts from the newer empty draft");

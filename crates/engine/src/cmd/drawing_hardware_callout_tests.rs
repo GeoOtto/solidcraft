@@ -172,7 +172,7 @@ fn a_folded_view_callout_finds_the_holes_edge_and_ends_on_its_centre() {
         assert_eq!(reply["text"], "2× FLUSH NUT M5", "{reply}");
         assert_eq!(reply["status"], "ok", "{reply}");
         let at: Vec<f64> = reply["point"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-        assert!((at[0] - x).abs() < 1e-6 && (at[1] - 30.0).abs() < 1e-6, "the hole's centre: {reply}");
+        assert!((at[0] - x).abs() < 1e-6 && (at[1] - 30.0).abs() < 1e-6, "the hole's center: {reply}");
         assert!(at[2] < 1e-6 || (at[2] - 2.0).abs() < 1e-6, "on a face of the 2 mm sheet: {reply}");
     }
     let listed = crate::drawing_hardware_callout::holes(&s, s.drawing("test").unwrap(), front);

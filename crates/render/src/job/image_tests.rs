@@ -546,7 +546,7 @@ fn an_orthographic_picture_lands_on_its_pixel_grid() {
         let p = px(&rows, x, y);
         assert_eq!(p[3], alpha, "pixel ({x}, {y})");
         if alpha > 0 {
-            assert_eq!(p[..3], inner[..3], "pixel ({x}, {y}) keeps the face's colour");
+            assert_eq!(p[..3], inner[..3], "pixel ({x}, {y}) keeps the face's color");
         }
     }
 }

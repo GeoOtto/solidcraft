@@ -1379,7 +1379,7 @@ mod tests {
         // Without it, halfway is red and blue, no green.
         let plain = capturer.picture(&mut state, &empty, (red, blue), None, false, size).unwrap().0;
         let half = &plain[(32 * 64 + 32) * 4..][..4];
-        assert!(half[1] < 10 && half[0] > 40 && half[2] > 40, "no middle colour: {half:?}");
+        assert!(half[1] < 10 && half[0] > 40 && half[2] > 40, "no middle color: {half:?}");
     }
 
     /// A model scene of one block: for each of `bodies` (where it is built, its colour, its
@@ -1594,7 +1594,7 @@ mod tests {
         };
         let sc = scene_geometry(&Scene { meshes: vec![mesh], ..Default::default() });
         assert_eq!(sc.tris.len(), 0);
-        assert_eq!(color(&sc, &sc.glass), Some([0, 255, 0, 128]), "the face's own colour at the body's alpha");
+        assert_eq!(color(&sc, &sc.glass), Some([0, 255, 0, 128]), "the face's own color at the body's alpha");
     }
 
     #[test]

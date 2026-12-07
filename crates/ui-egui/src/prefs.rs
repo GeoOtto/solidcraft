@@ -4933,7 +4933,7 @@ fn prepare_preferences(
         return Err("`theme` must be dark, light, system or a theme's id (see `theme_ids`) and `up_axis` z or y".into());
     }
     if new.custom_themes.len() > crate::theme_files::MAX_CUSTOM || new.custom_themes.iter().any(|t| t.colors.len() > crate::theme_files::MAX_COLORS) {
-        return Err(format!("at most {} imported themes of {} colours each", crate::theme_files::MAX_CUSTOM, crate::theme_files::MAX_COLORS));
+        return Err(format!("at most {} imported themes of {} colors each", crate::theme_files::MAX_CUSTOM, crate::theme_files::MAX_COLORS));
     }
     for theme in &new.custom_themes {
         theme.validate_radii()?;
@@ -5029,7 +5029,7 @@ fn prepare_preferences(
         return Err("`print_face_highlight` must be 0…1".into());
     }
     if !accepted::joint_symbols(&new) {
-        return Err("`joint_symbols` must be 0 (ring and axis), 1 (white on dark), 2 (solid accent), 3 (solid amber), 4 (outline), 5 (colour by type) or 6 (dots)".into());
+        return Err("`joint_symbols` must be 0 (ring and axis), 1 (white on dark), 2 (solid accent), 3 (solid amber), 4 (outline), 5 (color by type) or 6 (dots)".into());
     }
     if !accepted::home_fit_size(&new) {
         return Err("`home_fit_size` must be 0.1…1".into());
@@ -7176,7 +7176,7 @@ mod tests {
         let mut h = space_mouse_buttons_page("smed 256f:c633", None);
         for key in ["Alt", "Shift", "Ctrl"] {
             let name = format!("{key}, held");
-            assert_eq!(space_mouse_control_disabled(&h, &name), Some(true), "{name} is greyed");
+            assert_eq!(space_mouse_control_disabled(&h, &name), Some(true), "{name} is grayed");
         }
         assert_eq!(space_mouse_control_disabled(&h, "Esc, held"), Some(false), "Esc's held picker can be used");
         // Hovered, the greyed picker says why (the click first brings it into the page's view).
@@ -7189,10 +7189,10 @@ mod tests {
         let output = egui::FullOutput { shapes: h.shapes.clone(), ..Default::default() };
         let texts: Vec<_> = crate::test_support::text_shapes(&output).map(|t| t.galley.text()).collect();
         let why = "A held Shift, Ctrl or Alt stays held: it has no job of its own when held.";
-        assert!(texts.contains(&why), "the greyed picker's tooltip: {texts:?}");
+        assert!(texts.contains(&why), "the grayed picker's tooltip: {texts:?}");
         let h = space_mouse_buttons_page("smed 256f:c633", Some(&[(25, ButtonJob::View("top".into()))]));
         assert_eq!(space_mouse_control_disabled(&h, "Shift, held"), Some(false), "a saved long job on Shift can be changed");
-        assert_eq!(space_mouse_control_disabled(&h, "Alt, held"), Some(true), "Alt without one stays greyed");
+        assert_eq!(space_mouse_control_disabled(&h, "Alt, held"), Some(true), "Alt without one stays grayed");
     }
 
     /// The Press and Held columns are there only where a button has a held picker: through smed for
@@ -8788,7 +8788,7 @@ mod tests {
         app.ui.dark = true;
         let ctx = egui::Context::default();
         super::apply(&mut app, &ctx);
-        assert!(app.ui.dark, "nothing known: the colours stay");
+        assert!(app.ui.dark, "nothing known: the colors stay");
         desktop.store(2, Ordering::Relaxed);
         super::apply(&mut app, &ctx);
         assert!(!app.ui.dark, "the desktop turned light");
@@ -8918,7 +8918,7 @@ mod tests {
             h.call("ui.prefs", json!({"viewport_theme": view}));
             h.frames(2);
             let (t, v) = (Tokens::get(), Tokens::view());
-            assert_eq!(t.panel, hard.panel, "{view}: the window keeps the theme file's colours");
+            assert_eq!(t.panel, hard.panel, "{view}: the window keeps the theme file's colors");
             assert_eq!(((t.viewport_top, t.body), (v.viewport_top, v.body)), (want, want), "{view}: the view");
         }
 
@@ -8997,7 +8997,7 @@ mod tests {
         h.call("ui.prefs", json!({"viewport_background": null}));
         h.frames(2);
         let (t, dark) = (Tokens::get(), Tokens::dark());
-        assert_eq!((t.viewport_top, t.viewport_bottom), (dark.viewport_top, dark.viewport_bottom), "no top colour: the theme's gradient");
+        assert_eq!((t.viewport_top, t.viewport_bottom), (dark.viewport_top, dark.viewport_bottom), "no top color: the theme's gradient");
 
         for bad in [json!([256, 0, 0]), json!("black"), json!([1, 2])] {
             assert!(h.call("ui.prefs", json!({"viewport_background_bottom": bad}))["error"].is_string(), "{bad}");
@@ -9043,7 +9043,7 @@ mod tests {
         assert_eq!(mesh.indices.len(), 12, "two bands of two triangles");
         let (high, low) = mesh.vertices.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.pos.y), b.max(v.pos.y)));
         for v in mesh.vertices.iter().filter(|v| v.color == colour) {
-            assert!((v.pos.y - (high + low) / 2.0).abs() < 0.5, "the middle colour sits halfway down: {:?}", v.pos);
+            assert!((v.pos.y - (high + low) / 2.0).abs() < 0.5, "the middle color sits halfway down: {:?}", v.pos);
         }
         assert_eq!(mesh.vertices.iter().filter(|v| v.color == colour).count(), 2);
 
@@ -9605,11 +9605,11 @@ mod tests {
         h.app.prefs_window.shell.filter = h.app.tr_by_id("prefs.dimension_colour").into();
         h.frames(5);
         super::reveal_preference(&mut h, "prefs:dimension_colour:custom");
-        assert!(crate::scenario::rect_of("prefs:dimension_colour_picker").is_some(), "the colour controls are shown");
+        assert!(crate::scenario::rect_of("prefs:dimension_colour_picker").is_some(), "the color controls are shown");
         h.step(&json!({"click":{"handle":"prefs:dimension_colour:custom"}})).unwrap();
         h.frames(2);
         let theme = Tokens::get().dimension.to_array();
-        assert_eq!(h.app.preferences.dimension_colour, Some([theme[0], theme[1], theme[2]]), "Custom starts at the theme's colour");
+        assert_eq!(h.app.preferences.dimension_colour, Some([theme[0], theme[1], theme[2]]), "Custom starts at the theme's color");
         super::reveal_preference(&mut h, "prefs:dimension_colour_hex");
         h.step(&json!({"click":{"handle":"prefs:dimension_colour_hex"}})).unwrap();
         h.step(&json!({"key":"A","cmd":true})).unwrap();
@@ -14639,7 +14639,7 @@ mod tests {
         app.run("solid.box", json!({"length": 40, "width": 40, "height": 40})).unwrap();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         app.fit_view();
-        assert_eq!(app.preferences.orbit_around, OrbitAround::ViewCentre, "the view centre stays the default");
+        assert_eq!(app.preferences.orbit_around, OrbitAround::ViewCentre, "the view center stays the default");
         app.preferences.orbit_around = OrbitAround::Origin;
         app.cam.pan(60.0, -25.0, 600.0);
         let was = (app.cam.yaw, app.cam.pitch);
@@ -16323,8 +16323,8 @@ mod settings_search_tests {
         h.app.prefs_window.shell.filter = "sketch tab shown".into();
         h.frames(4);
         assert!(drawn(&h, "Keep the Sketch tab shown"));
-        assert!(!drawn(&h, "Highlight active commands"), "its neighbour is not a match");
-        assert!(!drawn(&h, "Show search results in the ribbon"), "its neighbour is not a match");
+        assert!(!drawn(&h, "Highlight active commands"), "its neighbor is not a match");
+        assert!(!drawn(&h, "Show search results in the ribbon"), "its neighbor is not a match");
         h.app.prefs_window.shell.filter = "zzzz-no-setting".into();
         h.frames(4);
         assert!(!drawn(&h, "Status bar"), "a miss shows nothing");
@@ -16697,8 +16697,8 @@ mod appearance_kit_tests {
     /// file and `ui.prefs` held before the page moved into the kit.
     #[test]
     fn the_kits_appearance_settings_are_stored_as_the_preferences_always_were() {
-        let saved = serde_json::to_value(Prefs::default()).expect("prefs serialise");
-        let kit = serde_json::to_value(AppearanceSettings::default()).expect("the kit's settings serialise");
+        let saved = serde_json::to_value(Prefs::default()).expect("prefs serialize");
+        let kit = serde_json::to_value(AppearanceSettings::default()).expect("the kit's settings serialize");
         for key in FIELDS {
             let page = FIELD_PAGES.iter().find(|(field, _)| field == key).map(|(_, page)| *page);
             assert_eq!(page, Some(Some(PAGE_APPEARANCE)), "{key} is a preference of the Appearance page");

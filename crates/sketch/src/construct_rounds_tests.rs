@@ -459,7 +459,7 @@ type Family = fn(&mut Lcg, f64, f64) -> Option<Case>;
 fn families() -> Vec<(&'static str, Family)> {
     vec![
         ("filleted rectangle", filleted_rectangle),
-        ("slot (centre distance)", |r, lo, hi| slot(r, lo, hi, false)),
+        ("slot (center distance)", |r, lo, hi| slot(r, lo, hi, false)),
         ("slot (overall length)", |r, lo, hi| slot(r, lo, hi, true)),
         ("tangent chain", tangent_chain),
         ("axis-aligned chain", axis_chain),

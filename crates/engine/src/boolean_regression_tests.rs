@@ -3901,7 +3901,7 @@ fn own_process_neighbour_clears_a_high_water_gap() {
     let rss_after = vm_kib_bytes(&parent, "VmRSS:");
     let peak = hwm_after.saturating_sub(hwm_before);
     let resident = rss_after.saturating_sub(rss_before);
-    assert!(peak >= (1 << 30), "neighbour raised the peak by {} MB and the resident by {} MB", peak >> 20, resident >> 20);
+    assert!(peak >= (1 << 30), "neighbor raised the peak by {} MB and the resident by {} MB", peak >> 20, resident >> 20);
 }
 
 #[test]
@@ -4105,7 +4105,7 @@ fn own_process_second_neighbour_does_not_grow() {
     assert!(in_own_process(name).is_none());
     let Ok(status) = std::fs::read_to_string("/proc/self/status") else { return };
     let hwm = vm_kib_bytes(&status, "VmHWM:");
-    assert!(hwm < 1800 << 20, "the second neighbour raised this process's peak to {} MB", hwm >> 20);
+    assert!(hwm < 1800 << 20, "the second neighbor raised this process's peak to {} MB", hwm >> 20);
 }
 
 /// Runs a command, panicking with its error.

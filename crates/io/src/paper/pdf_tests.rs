@@ -90,7 +90,7 @@ fn fifty_millimetres_on_paper_are_141_732_points() {
     let line = scene(p(210.0, 297.0), vec![stroke(vec![Seg2::Line { a: p(10.0, 20.0), b: p(60.0, 20.0) }], false, 0.5, None)]);
     let ops = ops(&content(&pdf(&line, &NONE)));
     let cm = ops.iter().find(|(op, _)| op == "cm").unwrap();
-    assert_eq!(cm.1[..4], [cm.1[0], 0.0, 0.0, cm.1[0]], "one scale, millimetres to points");
+    assert_eq!(cm.1[..4], [cm.1[0], 0.0, 0.0, cm.1[0]], "one scale, millimeters to points");
     let ends: Vec<f64> = ops.iter().filter(|(op, _)| op == "m" || op == "l").map(|(_, n)| n[0]).collect();
     assert_eq!(ends, [10.0, 60.0]);
     assert!(((ends[1] - ends[0]) * cm.1[0] - 141.732).abs() < 1e-3, "{}", (ends[1] - ends[0]) * cm.1[0]);
@@ -187,7 +187,7 @@ fn check_number_grid(content: &str) -> std::result::Result<(), String> {
                 // 72 / 25.4 = 360 / 127. Across 5,000 mm the written scale may
                 // contribute at most 1e-6 mm; this does not certify a viewer or printer.
                 if (sx * 127.0 / 360.0 - 1.0).abs() * 5000.0 > 1e-6 {
-                    return Err("the written millimetre-to-point scale is insufficiently accurate".into());
+                    return Err("the written millimeter-to-point scale is insufficiently accurate".into());
                 }
             }
             operands.clear();
@@ -332,7 +332,7 @@ fn a_circle_whose_rounded_pieces_turn_past_a_quarter_is_written() {
                 }
             }
         }
-        let (bytes, _) = paper_pdf(&prepared, &NONE).unwrap_or_else(|e| panic!("centre {i}: {e}"));
+        let (bytes, _) = paper_pdf(&prepared, &NONE).unwrap_or_else(|e| panic!("center {i}: {e}"));
         on_the_circle(&content(&bytes), c, 8.0);
     }
     assert!(over > 0, "no circle here gave a piece past a quarter turn: the test doesn't reach the case");

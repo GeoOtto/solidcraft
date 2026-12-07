@@ -5262,7 +5262,7 @@ mod typed_dimension_tests {
         let rep = solve(&mut sk);
         assert!(rep.ok(), "{rep:?}");
         assert!(rep.point_determined[p], "the midpoint of the constant line: {rep:?}");
-        assert_eq!(rep.dof, 3, "the circle's centre and radius: {rep:?}");
+        assert_eq!(rep.dof, 3, "the circle's center and radius: {rep:?}");
     }
 
     /// The middle of an arc is halfway along it, not the middle of its chord, for a short arc and
@@ -5429,7 +5429,7 @@ mod lift_unit_tests {
         lift_arc_centres(&lay, &mut y, &arcs);
         // The centre is off every chord it lies on.
         for a in &arcs {
-            let v = lay.pvar.get(a.centre).copied().flatten().expect("the centre is a variable");
+            let v = lay.pvar.get(a.centre).copied().flatten().expect("the center is a variable");
             let moved = Vec2::new(y[v], y[v + 1]);
             let distance = (moved - a.at).dot(a.off).abs();
             let want = LEAVES * a.radius * ARC_LIFT;
@@ -5456,12 +5456,12 @@ mod lift_unit_tests {
         assert_eq!(arcs.len(), 2, "both arcs lie on their chord");
         let mut y = x.clone();
         lift_arc_centres(&lay, &mut y, &arcs);
-        let v = lay.pvar.get(centre).copied().flatten().expect("the centre is a variable");
+        let v = lay.pvar.get(centre).copied().flatten().expect("the center is a variable");
         let moved = Vec2::new(y[v], y[v + 1]);
         // The centre moved the way the first arc's lift moves it: off the chord, to the side the
         // first arc's material is not on.
         let first = &arcs[0];
         let want = first.at + first.off * (first.radius * ARC_LIFT);
-        assert!((moved - want).len() < 1e-12, "the centre is at {moved:?}, not at {want:?}");
+        assert!((moved - want).len() < 1e-12, "the center is at {moved:?}, not at {want:?}");
     }
 }

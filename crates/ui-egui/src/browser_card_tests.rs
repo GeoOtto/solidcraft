@@ -2443,13 +2443,13 @@ fn component_rows_carry_the_identification_colour() {
             .map(|item| item.enabled)
     };
     assert_eq!(automatic_offered(&h), Some(false), "nothing to put back yet");
-    assert_eq!(bar(&h), None, "a component left on its automatic colour keeps the tree plain");
+    assert_eq!(bar(&h), None, "a component left on its automatic color keeps the tree plain");
     assert_eq!(component_colour_bar(&h.app, 0), None, "the design row is no component");
     h.app.run("component.set_color", json!({"component": component, "color": [12, 34, 56]})).unwrap();
-    assert_eq!(bar(&h), Some(Color32::from_rgb(12, 34, 56)), "its own colour marks the row");
+    assert_eq!(bar(&h), Some(Color32::from_rgb(12, 34, 56)), "its own color marks the row");
     assert_eq!(automatic_offered(&h), Some(true), "and now it can be put back");
     h.app.run("component.set_color", json!({"component": component})).unwrap();
-    assert_eq!(bar(&h), None, "the automatic colour again, so the row is plain again");
+    assert_eq!(bar(&h), None, "the automatic color again, so the row is plain again");
     h.app.run("inspect.colored_components", json!({"enabled": true})).unwrap();
     let [r, g, b] = h.app.session.doc.component_identification_color(component);
     assert_eq!(bar(&h), Some(Color32::from_rgb(r, g, b)), "Component Colors marks every component");
@@ -2459,7 +2459,7 @@ fn component_rows_carry_the_identification_colour() {
     // A colour of its own marks the row whatever the switch says, so the mark follows the colour.
     h.app.run("component.set_color", json!({"component": component, "color": [12, 34, 56]})).unwrap();
     h.app.run("inspect.colored_components", json!({"enabled": true})).unwrap();
-    assert_eq!(bar(&h), Some(Color32::from_rgb(12, 34, 56)), "its own colour wins over the automatic one");
+    assert_eq!(bar(&h), Some(Color32::from_rgb(12, 34, 56)), "its own color wins over the automatic one");
     h.app.run("inspect.colored_components", json!({"enabled": false})).unwrap();
     assert_eq!(bar(&h), Some(Color32::from_rgb(12, 34, 56)), "and stays when the switch goes off");
     // The tree draws with the colour in place: the component's row is still there.

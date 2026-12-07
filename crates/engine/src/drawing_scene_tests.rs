@@ -1513,7 +1513,7 @@ fn centre_annotations_on_exploded_views_are_refused_or_held() {
     let line = run(&mut s, "drawing.center_line.add", line_params(front))["line"].clone();
     let edit = json!({"view": ids::encode(front), "set": {"exploded": apart}});
     let error = s.execute("drawing.view.edit", &edit).unwrap_err().to_string();
-    assert!(error.contains("exploded view with centre annotations"), "{error}");
+    assert!(error.contains("exploded view with center annotations"), "{error}");
     let before = settled(&mut s, sheet);
     let mark_id = ids::decode(mark.as_str().unwrap()).unwrap();
     let line_id = ids::decode(line.as_str().unwrap()).unwrap();
@@ -3614,7 +3614,7 @@ fn a_view_draws_what_it_shows() {
     assert_eq!(bytes(&one.scene), bytes(&built(&s, sheet).scene));
     let left = group(&one.scene).unwrap();
     let (lo, hi, _) = reach(&left);
-    assert!((lo.x - 145.0).abs() < 1e-6 && (hi.x - 155.0).abs() < 1e-6, "its middle on its centre: {lo:?} {hi:?}");
+    assert!((lo.x - 145.0).abs() < 1e-6 && (hi.x - 155.0).abs() < 1e-6, "its middle on its center: {lo:?} {hi:?}");
 
     // The record allows a choice no occurrence is left in; a deleted one comes to the same.
     let mut d = (**s.drawing("test").unwrap()).clone();
@@ -3792,7 +3792,7 @@ fn a_point_finds_the_nearest_stroke_within_the_band() {
     let close = |got: Option<(usize, f64)>, at: usize, distance: f64| got.is_some_and(|(a, d)| a == at && (d - distance).abs() < 1e-6);
     assert!(close(near(5.25, 0.0, 0.5), 1, 0.25), "outside the circle");
     assert!(close(near(0.0, 4.5, 0.5), 1, 0.5), "inside it, at the band");
-    assert_eq!(near(0.0, 0.0, 0.5), None, "its centre is 5 mm from it, and the picture is no line");
+    assert_eq!(near(0.0, 0.0, 0.5), None, "its center is 5 mm from it, and the picture is no line");
     assert!(close(near(9.5, 5.0, 1.0), 3, 0.5), "the second of two as near");
     assert_eq!(near(10.0, 10.75, 0.5), None, "past a line's end");
     assert!(close(near(10.0, 10.0, 0.0), 3, 0.0), "on it, with no band");
@@ -4704,7 +4704,7 @@ fn a_views_notes_move_with_it_and_read_their_fields_again() {
     assert_eq!(s.drawing_scenes.projections, projections, "a move projects nothing");
     for (id, was) in [field, edge].into_iter().zip(was) {
         assert_eq!(bytes_of(&kept(&s, id)), bytes_of(&was), "{id}: the same lines");
-        assert_eq!(bytes_of(group_of(&after.scene, id)), bytes_of(&moved(&was, Vec2::new(170.0, 130.0))), "{id}: moved to the view's new centre");
+        assert_eq!(bytes_of(group_of(&after.scene, id)), bytes_of(&moved(&was, Vec2::new(170.0, 130.0))), "{id}: moved to the view's new center");
     }
     // Where the edge note's arrow ends on the sheet, worked out by hand: the edge's middle (50, 0, 0) at 1:2,
     // from the block's centre (50, 25, 10), is 5 below the view's new centre (170, 130).
@@ -5106,7 +5106,7 @@ fn centre_annotations_on_configuration_views_are_refused_or_omitted() {
     let accepted = settled(&mut s, sheet);
     let edit = json!({"view": ids::encode(front), "set": {"configuration": "Long"}});
     let error = s.execute("drawing.view.edit", &edit).unwrap_err().to_string();
-    assert!(error.contains("configuration of its own with centre annotations"), "{error}");
+    assert!(error.contains("configuration of its own with center annotations"), "{error}");
     run(&mut s, "drawing.view.edit", json!({"view": ids::encode(top), "set": {"configuration": "Long"}}));
     for (command, params) in [
         ("drawing.center_line.add", params(top)),
@@ -5797,7 +5797,7 @@ fn centre_annotations_refuse_a_motion_study_view() {
         .execute("drawing.view.edit", &json!({"view": ids::encode(designed), "set": {"pose": {"study": "Open", "step": 4}}}))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("centre annotations") && err.contains("position of its own"), "{err}");
+    assert!(err.contains("center annotations") && err.contains("position of its own"), "{err}");
 }
 
 #[test]
@@ -5890,13 +5890,13 @@ fn automatic_marks_skip_mesh_bodies_and_export_sheet_successfully() {
     let scene = run(&mut s, "drawing.scene", params.clone());
     assert!(scene.get("annotation_failures").is_none());
     let has_mark = scene["scene"]["groups"].as_array().unwrap().iter().any(|g| g["object"] == front && g["kind"] == "centre_mark");
-    assert!(has_mark, "hole on solid body must receive automatic centre mark");
+    assert!(has_mark, "hole on solid body must receive automatic center mark");
 
     // Sheet export succeeds without failing, outputting the centre mark in SVG
     let export = run(&mut s, "drawing.export", params);
     assert!(export.get("annotation_failures").is_none());
     let svg = export["svg"].as_str().unwrap();
-    assert!(svg.contains("stroke-dasharray"), "SVG export must contain centre mark dashes for the hole");
+    assert!(svg.contains("stroke-dasharray"), "SVG export must contain center mark dashes for the hole");
 }
 
 #[test]
@@ -5968,8 +5968,8 @@ fn automatic_marks_omit_affected_view_on_excessive_edge_limits_while_drawing_una
     let view2_id = ids::decode(view2.as_str().unwrap()).unwrap();
     let has_view1_mark = scene["scene"]["groups"].as_array().unwrap().iter().any(|g| g["object"] == view1_id && g["kind"] == "centre_mark");
     let has_view2_mark = scene["scene"]["groups"].as_array().unwrap().iter().any(|g| g["object"] == view2_id && g["kind"] == "centre_mark");
-    assert!(!has_view1_mark, "affected view must have its automatic centre marks omitted");
-    assert!(has_view2_mark, "unaffected view must have its automatic centre mark drawn in scene");
+    assert!(!has_view1_mark, "affected view must have its automatic center marks omitted");
+    assert!(has_view2_mark, "unaffected view must have its automatic center mark drawn in scene");
 
     // drawing.export succeeds rather than failing the sheet/export
     let export = run(&mut s, "drawing.export", params);
@@ -5978,7 +5978,7 @@ fn automatic_marks_omit_affected_view_on_excessive_edge_limits_while_drawing_una
     assert_eq!(export_failure["view"], view1);
     assert!(export_failure["reason"].as_str().unwrap().contains("more than 2048 automatic-mark edges to group"));
     let svg = export["svg"].as_str().unwrap();
-    assert!(svg.contains("stroke-dasharray"), "export must contain automatic centre mark strokes for unaffected view");
+    assert!(svg.contains("stroke-dasharray"), "export must contain automatic center mark strokes for unaffected view");
 }
 
 /// A held deferred drawing keeps its view's accepted automatic marks, and the accepted failures,
@@ -6164,7 +6164,7 @@ fn automatic_marks_on_configuration_views_are_refused_held_and_inspected() {
     assert!(!marks.is_empty());
     let before = s.drawing("test").unwrap().clone();
     let error = s.execute("drawing.view.edit", &json!({"view": view, "set": {"configuration": "Long"}})).unwrap_err().to_string();
-    assert!(error.contains("configuration of its own with automatic centre marks enabled"), "{error}");
+    assert!(error.contains("configuration of its own with automatic center marks enabled"), "{error}");
     assert_eq!(s.drawing("test").unwrap(), &before);
 
     // A saved rule on another configuration cannot scan the active design's geometry.
@@ -6211,13 +6211,13 @@ fn automatic_marks_on_an_exploded_view_are_refused_held_and_inspected() {
 
     // A rule on: exploding its view, or a follower's, is refused; the view keeps its marks.
     run(&mut s, "drawing.auto_center_mark.set", json!({"view": front_id, "enabled": true}));
-    unchanged(&mut s, "drawing.view.edit", json!({"view": front_id, "set": {"exploded": apart}}), "automatic centre marks enabled");
+    unchanged(&mut s, "drawing.view.edit", json!({"view": front_id, "set": {"exploded": apart}}), "automatic center marks enabled");
     let marks = automatic_scene_groups(&settled(&mut s, sheet).scene, front);
     assert!(!marks.is_empty());
 
     // An exploded view can't enable a rule, whatever it is asked, and keeps the choice it had.
     run(&mut s, "drawing.view.edit", json!({"view": top_id, "set": {"exploded": apart}}));
-    unchanged(&mut s, "drawing.auto_center_mark.set", json!({"view": top_id, "enabled": true}), "automatic centre marks on an exploded view");
+    unchanged(&mut s, "drawing.auto_center_mark.set", json!({"view": top_id, "enabled": true}), "automatic center marks on an exploded view");
     assert_eq!(run(&mut s, "drawing.auto_center_mark.inspect", json!({"view": top_id}))["enabled"], false);
     // Disabling what isn't on is no change, and no refusal.
     assert_eq!(run(&mut s, "drawing.auto_center_mark.set", json!({"view": top_id, "enabled": false}))["changed"], false);
@@ -6254,7 +6254,7 @@ fn automatic_marks_on_an_exploded_view_are_refused_held_and_inspected() {
         &mut s,
         "drawing.auto_center_mark.exclude",
         json!({"view": top_id, "edge": edge}),
-        "an automatic centre mark exclusion on an exploded view",
+        "an automatic center mark exclusion on an exploded view",
     );
     let included = run(&mut s, "drawing.auto_center_mark.include", json!({"view": top_id, "reference": reference}));
     assert_eq!((included["changed"].clone(), included["exclusions"].as_array().unwrap().len()), (json!(true), 0));
@@ -6370,7 +6370,7 @@ fn automatic_rule_on_exploded_placeholder_reports_its_accepted_failure() {
         findings.iter().any(|f| f["kind"] == "failed"
             && f["object"]["kind"] == "view"
             && f["object"]["id"] == view
-            && f["why"].as_str().unwrap().contains("automatic centre marks")),
+            && f["why"].as_str().unwrap().contains("automatic center marks")),
         "{check}"
     );
     assert!(
@@ -6414,7 +6414,7 @@ fn automatic_mark_off_paper_is_checked_as_last_shown() {
                 f["kind"] == "outside_sheet"
                     && f["object"]["kind"] == "view"
                     && f["object"]["id"] == view
-                    && f["why"].as_str().unwrap().contains("automatic centre marks")
+                    && f["why"].as_str().unwrap().contains("automatic center marks")
             })
             .count()
     };
@@ -6490,7 +6490,7 @@ fn automatic_rule_on_posed_placeholder_is_refused_and_reports_accepted_failure()
         check["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "failed"
             && f["object"]["kind"] == "view"
             && f["object"]["id"] == view_id
-            && f["why"].as_str().unwrap().contains("automatic centre marks")),
+            && f["why"].as_str().unwrap().contains("automatic center marks")),
         "{check}"
     );
     assert!(
@@ -7429,7 +7429,7 @@ fn sheet_fill_dots_are_physical_disks_and_unrepresentable_widths_refuse() {
         *seg = seg.mapped(|p| p + Vec2::new(99900.0, 99900.0), solidcraft_geom::ArcMap::turn(0.0, false));
     }
     let why = fill::paper_group(&candidate, &selected).unwrap_err().to_string();
-    assert!(why.contains("filled disk at the dot centre"), "{why}");
+    assert!(why.contains("filled disk at the dot center"), "{why}");
 }
 
 /// A hatch dot is held to every grid a paper writer draws on, as io lists them, finest first: a dot
@@ -7915,7 +7915,7 @@ fn centre_line_gap_follows_measured_dimension_text_and_deferred_publication() {
     );
     let accepted = settled(&mut s, sheet);
     let first = group_of(&accepted.scene, line).clone();
-    assert_eq!(first.items.len(), 2, "measured text alone cuts the centre line");
+    assert_eq!(first.items.len(), 2, "measured text alone cuts the center line");
     let layout = &s.drawing_scenes.dimensions[&dimension].drawn.layout;
     let text = layout.text_boxes.first().unwrap();
     let left = text.iter().map(|p| p.x).fold(f64::INFINITY, f64::min) + 150.0 - 1.0;
@@ -8766,7 +8766,7 @@ fn a_detail_view_draws_its_region_cut_to_its_window_and_its_mark_on_the_parent()
     assert!(!points.is_empty(), "the corner's edges are drawn");
     let centre = Vec2::new(300.0, 100.0);
     assert!(points.iter().all(|p| (*p - centre).len() <= 10.0 + 1e-6), "inside the window: {points:?}");
-    assert!(points.iter().any(|p| (*p - centre).len() < 1e-6), "the corner sits on the detail's centre: {points:?}");
+    assert!(points.iter().any(|p| (*p - centre).len() < 1e-6), "the corner sits on the detail's center: {points:?}");
     // The mark on the parent: a closed thin circle of 5 mm round (175, 155).
     let mark =
         scene.scene.groups.iter().find(|g| {

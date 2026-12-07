@@ -161,7 +161,7 @@ pub(super) fn lay_on_print_faces(s: &Session, state: &mut ModelState, bodies: &[
         let centre = match solidcraft_kernel::measure_mass(&b.body) {
             Ok(m) => m.centroid,
             Err(e) => {
-                laid.warnings.push(format!("`{}` was exported as it lies: no centre of mass ({e})", b.name));
+                laid.warnings.push(format!("`{}` was exported as it lies: no center of mass ({e})", b.name));
                 continue;
             }
         };

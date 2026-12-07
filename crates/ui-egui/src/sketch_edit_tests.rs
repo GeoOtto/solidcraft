@@ -1964,7 +1964,7 @@ fn sketch_finish_notice_uses_window_safe_area_instead_of_the_last_ground_tile() 
             let notice = crate::scenario::rect_of(&handle).unwrap();
             assert!(
                 (notice.center().x - host.center().x).abs() < 0.5,
-                "notice centres in the window, independent of left/right ground: {notice:?} in {host:?}"
+                "notice centers in the window, independent of left/right ground: {notice:?} in {host:?}"
             );
             let bottom = host.bottom() - navigation_clearance.max(if bottom_obstacle { 80.0 } else { 0.0 }) - t.space_8;
             assert!((notice.bottom() - bottom).abs() < 0.5, "notice stays above navigation and bottom obstacles");

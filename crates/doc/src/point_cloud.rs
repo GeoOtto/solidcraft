@@ -472,7 +472,7 @@ impl PointCloud {
             return bad("too many points");
         }
         if !self.colors.is_empty() && self.colors.len() != self.points.len() {
-            return bad("its colours do not match its points");
+            return bad("its colors do not match its points");
         }
         if ![self.origin.x, self.origin.y, self.origin.z].iter().all(|v| v.is_finite() && v.abs() <= MAX_COORD) {
             return bad("its origin is out of range");
@@ -487,7 +487,7 @@ impl PointCloud {
             return bad("its point size is out of range");
         }
         if self.color.is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v))) {
-            return bad("its colour is out of range");
+            return bad("its color is out of range");
         }
         if self.height_range.is_some_and(|[lo, hi]| !(lo.is_finite() && hi.is_finite() && lo < hi && lo.abs() <= MAX_COORD && hi.abs() <= MAX_COORD))
         {
@@ -508,7 +508,7 @@ impl PointCloud {
             return bad("its filters are not ranges, lowest first");
         }
         if self.color_by == ColorBy::Property && self.color_property.is_none() {
-            return bad("it is coloured by a property without naming it");
+            return bad("it is colored by a property without naming it");
         }
         Ok(())
     }
@@ -659,10 +659,10 @@ impl<'de> Deserialize<'de> for Colors {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         if s.len() > (MAX_POINTS * 3).div_ceil(3) * 4 + 16 {
-            return Err(serde::de::Error::custom("too many colours"));
+            return Err(serde::de::Error::custom("too many colors"));
         }
-        let b = base64_decode(&s).ok_or_else(|| serde::de::Error::custom("colours are not base64"))?;
-        Colors::from_bytes(&b).ok_or_else(|| serde::de::Error::custom("colours are not whole r, g, b"))
+        let b = base64_decode(&s).ok_or_else(|| serde::de::Error::custom("colors are not base64"))?;
+        Colors::from_bytes(&b).ok_or_else(|| serde::de::Error::custom("colors are not whole r, g, b"))
     }
 }
 
@@ -762,7 +762,7 @@ mod tests {
                 serde_json::to_string(&cloud(vec![0.0; 3], Vec::new())).unwrap().replace("\"points\":\"\"", &format!("\"points\":\"{points}\""));
             assert!(serde_json::from_str::<PointCloud>(&json).is_err(), "{points}");
         }
-        assert!(cloud(vec![0.0; 6], vec![1, 2, 3]).check().is_err(), "one colour for two points");
+        assert!(cloud(vec![0.0; 6], vec![1, 2, 3]).check().is_err(), "one color for two points");
         let mut c = cloud(vec![0.0; 3], Vec::new());
         c.point_size = 100.0;
         assert!(c.check().is_err());
@@ -786,7 +786,7 @@ mod tests {
         let colors: Vec<u8> = (0..102).flat_map(|i| [i as u8, 7, 9]).collect();
         let mut c = cloud(values, colors);
         c.origin = Vec3::ZERO;
-        assert_eq!(c.shade(c.color_range())(3), [3, 7, 9], "the file's colours");
+        assert_eq!(c.shade(c.color_range())(3), [3, 7, 9], "the file's colors");
         c.colors = Colors::default();
         assert_eq!(c.shade(c.color_range())(3), PLAIN.map(byte), "none: plain");
         c.color_by = ColorBy::Single;

@@ -6850,7 +6850,7 @@ mod tests {
         assert!(crate::view_tiles::shown(&h.app));
         assert_eq!(view_layout(&mut h.app, solidcraft_views::Preset::Single), 1);
         assert!(!crate::view_tiles::shown(&h.app));
-        assert!(crate::render_workspace::active(&h.app), "maximising keeps the Render workspace");
+        assert!(crate::render_workspace::active(&h.app), "maximizing keeps the Render workspace");
     }
 
     /// Each Model view keeps its own section and analysis too, so one design can be inspected two

@@ -381,7 +381,7 @@ mod preferences_tests {
             let top = centre.and_then(|c| h.ctx.layer_id_at(c));
             assert!(
                 top.is_some_and(|layer| layer.id == egui::Id::unique("sc_prefs")),
-                "{device:?}: the layer on top at the window centre is {top:?}"
+                "{device:?}: the layer on top at the window center is {top:?}"
             );
             assert!(h.app.prefs_window.shell.open, "{device:?}: still open");
             assert!(crate::scenario::rect_of("dialog:window").is_some_and(|r| r.is_positive()), "{device:?}: the window is drawn");

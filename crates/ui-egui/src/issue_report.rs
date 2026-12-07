@@ -3482,7 +3482,7 @@ mod tests {
         app.home.open = false;
         frames_until(&mut app, &ctx, |_| true);
         let reply =
-            app.run("diagnostics.report_issue", json!({"title": "Fillet refuses 2 mm", "description": "Seen while modelling a bracket"})).unwrap();
+            app.run("diagnostics.report_issue", json!({"title": "Fillet refuses 2 mm", "description": "Seen while modeling a bracket"})).unwrap();
         assert_eq!(reply["status"], "pending");
         let id = reply["report"].as_str().unwrap().to_string();
         let opened = frames_until(&mut app, &ctx, |a| a.tickets.sending.is_none() && a.tickets.outcome.is_some());

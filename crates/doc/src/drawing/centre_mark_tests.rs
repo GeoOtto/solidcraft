@@ -66,7 +66,7 @@ fn symbols_and_centre_annotations_keep_distinct_saved_ids() {
     for id in [mark, line] {
         let mut invalid = d.clone();
         Arc::make_mut(&mut invalid.symbols[0]).id = id;
-        assert!(invalid.validate().is_err(), "a symbol and centre annotation cannot share an id");
+        assert!(invalid.validate().is_err(), "a symbol and center annotation cannot share an id");
     }
     let symbols = d.symbols.clone();
     d.remove_sheet(d.sheets[0].id);

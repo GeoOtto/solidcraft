@@ -41,7 +41,7 @@ const NAMES_MESSAGE: &str = "`names` must be \"auto\", \"solid\", \"product\" or
 const FOLDER_MESSAGE: &str =
     "`folder` must be true (an import that brings more than one item goes into a `Group #N` history folder) or false (no folder)";
 const ORIGIN_MESSAGE: &str =
-    "`origin` must be true (the mesh is moved so its box is centred on X and Y with its base on Z = 0) or false (the file's coordinates are kept)";
+    "`origin` must be true (the mesh is moved so its box is centered on X and Y with its base on Z = 0) or false (the file's coordinates are kept)";
 
 /// A key that is absent or `null` (the handler reads both as left out), else the value read by
 /// `read`, with the handler's `message` when `read` refuses it.
@@ -267,7 +267,7 @@ impl JsonSchema for InsertMeshParams {
     }
 }
 
-const INSERT_MESH: &str = "Insert a 3MF, STL, OBJ, PLY or glTF mesh file into the design as mesh bodies, in a new component named after the file and placed in the active component. A glTF file's node tree becomes nested components held as one rigid group until `component.unlock`, a mesh placed again becomes another occurrence, its materials become the bodies' appearances, and its metres become millimetres.";
+const INSERT_MESH: &str = "Insert a 3MF, STL, OBJ, PLY or glTF mesh file into the design as mesh bodies, in a new component named after the file and placed in the active component. A glTF file's node tree becomes nested components held as one rigid group until `component.unlock`, a mesh placed again becomes another occurrence, its materials become the bodies' appearances, and its meters become millimeters.";
 
 /// `path` is required, as the handler has it (not blank, fewer than 4096 bytes; `maxLength`
 /// counts characters, so 4095 is as close as the schema gets). `names` and `folder` have their

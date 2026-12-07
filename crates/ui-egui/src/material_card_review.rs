@@ -250,7 +250,7 @@ mod tests {
     fn candidate() -> Value {
         json!({"schema_version":1,"designation":"Original synthetic candidate","family":"wood",
             "sources":[{"id":"example","title":"Original illustrative <b>source</b>","kind":"illustrative",
-                "license":"Unverified licence claim","reference":"https://invalid.example/not-fetched"}],
+                "license":"Unverified license claim","reference":"https://invalid.example/not-fetched"}],
             "properties":[{"source_id":"example","data":{"kind":"elasticity","model":{
                 "symmetry":"isotropic","young_modulus_pa":12e9,"poisson_ratio":0.25}},
                 "conditions":{"temperature_k":293.15,"moisture_dry_basis_kg_kg":0.,"state":"synthetic specimen"}}]})

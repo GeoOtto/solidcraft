@@ -420,7 +420,7 @@ fn editing_programmatic_sections_keeps_actual_plane_flip_hatch_and_cancel_then_m
         let cmds = crate::dialogs::apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).unwrap();
         h.app.run(&cmds[0].0, cmds[0].1.clone()).unwrap();
         assert_ne!(only_cut(&h).0, cut.0);
-        assert!((only_cut(&h).1 - cut.1).len() < 1e-12, "moving the plane retains its clipping direction within normalisation precision");
+        assert!((only_cut(&h).1 - cut.1).len() < 1e-12, "moving the plane retains its clipping direction within normalization precision");
     }
 }
 
@@ -1124,7 +1124,7 @@ fn a_ring_turns_the_plane_about_the_rings_centre() {
     let (origin, normal) = only_cut(&h);
     let pivot = solidcraft_kernel::api::Vec3::new(5.0, 8.0, -10.0);
     // The distance is written to a ten-thousandth of a millimetre.
-    assert!(normal.dot(pivot - origin).abs() < 1e-3, "the rings' centre stays on the plane: {origin:?} {normal:?}");
+    assert!(normal.dot(pivot - origin).abs() < 1e-3, "the rings' center stays on the plane: {origin:?} {normal:?}");
 }
 
 /// A drag on the plane's x ring sets X Angle.

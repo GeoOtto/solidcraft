@@ -49,7 +49,7 @@ fn a_profile_holds_input_and_interface_settings_but_not_the_machine() {
     assert_eq!(
         keys.len(),
         117,
-        "include the repeated-shortcut preference, the browser scroll wheel preferences and the centred command search among the current portable settings"
+        "include the repeated-shortcut preference, the browser scroll wheel preferences and the centered command search among the current portable settings"
     );
     for key in [
         "nav",

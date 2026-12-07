@@ -2124,7 +2124,7 @@ fn a_fit_point_inserted_into_a_spline_keeps_the_curve_through_its_points() {
         let CurveKind::Spline { pts: now, control, periodic, .. } = &k.curves[s].kind else { panic!() };
         assert!(!control && !periodic);
         assert_eq!(now.len(), pts.len() + 1);
-        assert_eq!(now[slot], p, "between its neighbours: {now:?}");
+        assert_eq!(now[slot], p, "between its neighbors: {now:?}");
         assert_eq!(now.iter().filter(|i| **i != p).copied().collect::<Vec<_>>(), pts, "the old points keep their order");
         for q in old.iter().chain([&new]) {
             assert!(off_curve(&k, s, *q) < 1e-9, "the new curve runs through {q:?}");
@@ -3088,18 +3088,18 @@ fn pattern_checks_do_not_search_ids_per_reference() {
             changed(&sk, |sk| sk.constraints[2 * n - 1].kind = ConstraintKind::PatternRadius { a: 0, b: 0 }),
             Err("invalid value: pattern radius needs two circles or ellipses".to_string()),
         ),
-        ("a centre on an unknown curve", changed(&sk, |sk| *centre(sk) = "c-1.start".into()), unset()),
-        ("a centre a line does not have", changed(&sk, |sk| *centre(sk) = format!("{last}.center")), unset()),
+        ("a center on an unknown curve", changed(&sk, |sk| *centre(sk) = "c-1.start".into()), unset()),
+        ("a center a line does not have", changed(&sk, |sk| *centre(sk) = format!("{last}.center")), unset()),
         // A point id comes first, even one named like a curve's point.
         (
-            "a point named like a centre a line does not have",
+            "a point named like a center a line does not have",
             changed(&sk, |sk| {
                 sk.points[1].id = format!("{last}.center");
                 *centre(sk) = format!("{last}.center");
             }),
             Ok(()),
         ),
-        ("the origin as a centre", changed(&sk, |sk| *centre(sk) = "origin".into()), Ok(())),
+        ("the origin as a center", changed(&sk, |sk| *centre(sk) = "origin".into()), Ok(())),
         // Of two curves with one id, the first decides, as `curve_index` finds it. A circle has
         // no start point.
         (
@@ -3226,7 +3226,7 @@ fn a_group_keeps_its_shape_with_three_freedoms_or_four_when_free() {
         let group = sk.groups[0].clone();
         assert_eq!(group.length, 20.0, "half the box diagonal, 22.4, rounded to a tidy length");
         let origin = sk.point_index(&made.origin).unwrap();
-        assert!(sk.points[origin].pos.dist(v(30.0, 15.0)) < 1e-12, "the origin goes at the box centre");
+        assert!(sk.points[origin].pos.dist(v(30.0, 15.0)) < 1e-12, "the origin goes at the box center");
         let rep = solve(&mut sk);
         assert!(rep.ok(), "{rep:?}");
         assert_eq!(rep.dof, dof, "{scale:?}: {rep:?}");
@@ -4810,7 +4810,7 @@ fn circle_just_inside_hexagon_corners_keeps_the_regions() {
         }
         sk.add_circle(v(0.0, 0.0), big - gap, None, None).unwrap();
         let ps = find_profiles(&sk);
-        assert!(profile_at_point(&ps, v(0.0, 0.0)).is_some(), "gap {gap}: no profile at the centre ({} profiles)", ps.len());
+        assert!(profile_at_point(&ps, v(0.0, 0.0)).is_some(), "gap {gap}: no profile at the center ({} profiles)", ps.len());
         let slivers = ps.iter().filter(|p| p.area < 1e-3).count();
         let expected = if gap == 0.0 { 0 } else { 6 };
         assert_eq!(slivers, expected, "gap {gap}: {:?}", ps.iter().map(|p| p.area).collect::<Vec<_>>());
@@ -4835,10 +4835,10 @@ fn circle_crossing_hexagon_sides_near_the_corners_finds_every_region() {
         sk.add_circle(v(0.0, 0.0), radius, None, None).unwrap();
         let ps = find_profiles(&sk);
         assert_eq!(ps.len(), 13, "radius {radius}: {:?}", ps.iter().map(|p| p.area).collect::<Vec<_>>());
-        assert!(profile_at_point(&ps, v(0.0, 0.0)).is_some(), "radius {radius}: no profile at the centre");
+        assert!(profile_at_point(&ps, v(0.0, 0.0)).is_some(), "radius {radius}: no profile at the center");
         let biggest = ps.iter().map(|p| p.area).fold(0.0, f64::max);
         let centre = profile_at_point(&ps, v(0.0, 0.0)).and_then(|i| ps.get(i)).map(|p| p.area).unwrap_or(0.0);
-        assert!((centre - biggest).abs() < 1e-12, "radius {radius}: the centre region ({centre}) is not the largest ({biggest})");
+        assert!((centre - biggest).abs() < 1e-12, "radius {radius}: the center region ({centre}) is not the largest ({biggest})");
     }
 }
 
@@ -5197,7 +5197,7 @@ fn a_radius_dimension_on_an_exact_half_circle_drives_the_sketch() {
     assert_eq!(rep.dof, 2, "{rep:?}");
     assert!(rep.redundant.is_empty(), "{rep:?}");
     // The half circle did not move.
-    assert_eq!(sk.points[c].pos, v(10.0, 0.0), "the centre left the chord");
+    assert_eq!(sk.points[c].pos, v(10.0, 0.0), "the center left the chord");
     // Another radius moves the centre off the chord: the solver has a direction to move it in.
     if let Some(k) = sk.constraints.last_mut() {
         k.kind.set_value(12.0);
@@ -5207,7 +5207,7 @@ fn a_radius_dimension_on_an_exact_half_circle_drives_the_sketch() {
     assert_eq!(rep.dof, 2, "{rep:?}");
     let radius = sk.radius(arc).unwrap();
     assert!((radius - 12.0).abs() < 1e-7, "the radius did not take: {radius}");
-    assert!(sk.points[c].pos.y.abs() > 1e-6, "the centre stayed on the chord: {:?}", sk.points[c].pos);
+    assert!(sk.points[c].pos.y.abs() > 1e-6, "the center stayed on the chord: {:?}", sk.points[c].pos);
 }
 
 // Every editor spline representation must keep the loader's handle invariant, including

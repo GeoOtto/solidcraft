@@ -125,7 +125,7 @@ fn configuration_columns_align_values_status_and_remove_actions() {
     assert!(active.pos.x + active.galley.size().x <= name.right());
     let pill = scenario::rect_of("dialog:inline:Active").unwrap();
     assert!(name.contains_rect(pill), "the Active pill stays within the configuration cell");
-    assert!((pill.center().y - name.center().y).abs() <= 0.5, "the Active pill is centred in the selected row");
+    assert!((pill.center().y - name.center().y).abs() <= 0.5, "the Active pill is centered in the selected row");
     let value = scenario::rect_of("dialog:table:configuration_table:Default:cell:width").unwrap();
     assert!(!painted_text(&output, "80 mm", value).galley.elided);
     let remove_cell = scenario::rect_of("dialog:column:configuration_table:width").unwrap();
@@ -485,11 +485,11 @@ fn parameter_inventory_remains_reachable_with_regular_draft_rows() {
     h.frames(40);
     h.step(&json!({"click":{"handle":"param:name:span"},"double":true})).unwrap();
     h.frames(4);
-    assert!(h.app.params.as_ref().unwrap().renaming.is_some(), "the favourite's rename stays open");
+    assert!(h.app.params.as_ref().unwrap().renaming.is_some(), "the favorite's rename stays open");
     h.step(&json!({"key":"A","cmd":true})).unwrap();
     h.step(&json!({"text":"breadth"})).unwrap();
     h.step(&json!({"key":"Enter"})).unwrap();
-    assert!(h.app.session.doc.param("breadth").is_some(), "a favourite renames by double-click");
+    assert!(h.app.session.doc.param("breadth").is_some(), "a favorite renames by double-click");
     h.step(&json!({"click":{"handle":"dialog:cancel"}})).unwrap();
     assert!(h.app.params.is_none());
     assert!(h.app.session.doc.param("pitch").is_some(), "Cancel keeps committed edits");

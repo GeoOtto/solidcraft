@@ -120,7 +120,7 @@ fn scale(a: &Prim, b: &Prim, k: f64) -> Result<(), TestCaseError> {
     let s = vol(&ba) + vol(&bb);
     for op in [BoolOp::Union, BoolOp::Intersect, BoolOp::Cut] {
         let (one, big) = (run(&ba, &bb, op)?, run(&ka, &kb, op)? / (k * k * k));
-        prop_assert!(close(one, big, s), "{op:?} at scale 1 gives {one:.4}, at scale {k} gives {big:.4} (normalised)");
+        prop_assert!(close(one, big, s), "{op:?} at scale 1 gives {one:.4}, at scale {k} gives {big:.4} (normalized)");
     }
     Ok(())
 }

@@ -363,7 +363,7 @@ mod tests {
         let record = body.record();
         assert!(
             record.edges.iter().all(|e| e.uses.len() == 1 || (e.uses.len() == 2 && e.uses[0].upper != e.uses[1].upper)),
-            "neighbours share edges, run opposite ways"
+            "neighbors share edges, run opposite ways"
         );
         let euler = body.vertex_count() as i64 - body.edge_count() as i64 + body.face_count() as i64;
         assert_eq!(euler, 1, "one sewn sheet (a disc)");

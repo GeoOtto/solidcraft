@@ -246,7 +246,7 @@ mod tests {
             assert_eq!(app.ui.show_browser, initial_editor);
             assert_eq!(app.ui.show_timeline, !initial_editor);
             if !stale {
-                assert!(app.cam.distance < 30.0, "a six-millimetre cage should fill the editor rather than use a ten-millimetre minimum radius");
+                assert!(app.cam.distance < 30.0, "a six-millimeter cage should fill the editor rather than use a ten-millimeter minimum radius");
                 assert_eq!(app.session.forms_prototype.as_ref().unwrap().imported.as_ref().unwrap().object, "Picked cage");
             }
         }

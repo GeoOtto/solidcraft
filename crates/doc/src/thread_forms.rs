@@ -470,7 +470,7 @@ impl ScrewThread {
         let (place, name) = (if internal { "in a hole" } else { "on a shaft" }, shown(&class.name));
         if self.taper.is_some() {
             return format!(
-                "`{d}` {place} takes no tolerance class for a modelled thread, not {name}: a taper thread is gauged, not made to a class's limits; leave the class out"
+                "`{d}` {place} takes no tolerance class for a modeled thread, not {name}: a taper thread is gauged, not made to a class's limits; leave the class out"
             );
         }
         if let Err(taken) = self.check_class(&class.name, internal) {
@@ -478,7 +478,7 @@ impl ScrewThread {
         }
         match why {
             ThreadRefusal::ClassNotOffered { .. } | ThreadRefusal::NotFound { .. } => format!("`{d}` {place} has no class {name} to model"),
-            _ => format!("{}: no modelled {d} thread in class {name}", refusal(&self.designation, why)),
+            _ => format!("{}: no modeled {d} thread in class {name}", refusal(&self.designation, why)),
         }
     }
 
@@ -703,13 +703,13 @@ fn refusal(designation: &str, why: &ThreadRefusal) -> String {
         // A designation that starts with the Custom series' name and reads as no thread says how a
         // custom one is written.
         ThreadRefusal::NotFound { .. } if names_custom(&d) => format!(
-            "unknown custom thread `{d}`: a custom thread is `Custom <d>x<P>x<angle>` for a V (20 to 90°), or `Custom <symbol><d>x<P>` for Tr, Acme, S, Butt or Square, in millimetres (such as Custom 10x1.5x60 or Custom Tr20x2.5)"
+            "unknown custom thread `{d}`: a custom thread is `Custom <d>x<P>x<angle>` for a V (20 to 90°), or `Custom <symbol><d>x<P>` for Tr, Acme, S, Butt or Square, in millimeters (such as Custom 10x1.5x60 or Custom Tr20x2.5)"
         ),
         ThreadRefusal::NotFound { .. } => {
             // A designation in ISO metric's letter M is refused as a metric thread, as the older
             // Thread tool's metric form refused it.
             let kind = if d.trim_start().starts_with(['M', 'm']) { "metric thread" } else { "thread" };
-            format!("unknown {kind} `{d}`: no series of the thread catalogue reads it (such as M8, M8x1, 1/4-20 UNC, Tr20x4, G 1/2 or 1/2-14 NPT)")
+            format!("unknown {kind} `{d}`: no series of the thread catalog reads it (such as M8, M8x1, 1/4-20 UNC, Tr20x4, G 1/2 or 1/2-14 NPT)")
         }
         ThreadRefusal::NotFinite { what } => format!("`{d}`: its {what} is not a number"),
         ThreadRefusal::OutOfRange { what, value, above, up_to } => {

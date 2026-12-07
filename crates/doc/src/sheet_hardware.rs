@@ -207,7 +207,7 @@ fn distances(before: Option<&SurfaceSheet>, after: &SurfaceSheet, size: &Hardwar
         // A centre inside a bend's zone is in the bend, however wide the zone: its distance to the
         // zone's boundary says nothing of it (a wide bend's middle is farther from both sides than the minimum).
         if after.bends.iter().any(|b| loop_holds(&b.zone.outer, c.0) == Some(true)) {
-            out.push(format!("The hole at {at} is in a bend: {what} needs its centre {} mm from where a bend starts", mm(size.edge)));
+            out.push(format!("The hole at {at} is in a bend: {what} needs its center {} mm from where a bend starts", mm(size.edge)));
         } else if bend + 1e-9 < size.edge {
             out.push(format!("The hole at {at} is {} mm from a bend (to where the bend starts): {what} needs {} mm", mm(bend), mm(size.edge)));
         }

@@ -4763,7 +4763,7 @@ fn break_offset(s: &mut Session, p: &Value) -> Result<Value> {
                 })
                 .collect::<std::collections::BTreeSet<_>>();
             for centre in centres {
-                let position = sk.point(centre).ok_or_else(|| bad(cmd, "missing offset centre"))?;
+                let position = sk.point(centre).ok_or_else(|| bad(cmd, "missing offset center"))?;
                 let detached = sk.add_point(position, None)?;
                 for curve in &mut sk.curves {
                     if record.outputs.contains(&curve.id) {

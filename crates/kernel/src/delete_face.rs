@@ -156,7 +156,7 @@ fn curved_neighbour(rec: &Brep, del: &BTreeSet<usize>, takes: impl Fn(usize) -> 
 /// The refusal for a gap that a curved neighbour `f` of face `by` cannot close.
 fn curved_refusal(rec: &Brep, by: usize, f: usize) -> KernelError {
     let reason = if matches!(surf_of(rec, by), Some(Surf::Plane { .. })) {
-        "healing this selection requires planar neighbours to close the gap. If a feature created the selected face, edit that feature in the timeline".to_owned()
+        "healing this selection requires planar neighbors to close the gap. If a feature created the selected face, edit that feature in the timeline".to_owned()
     } else {
         format!(
             "to remove a tangent chain of rounds, select all the round faces. Include face {f} if it should go too, or take off the feature that made it in the timeline"
@@ -420,7 +420,7 @@ fn fill_on_planes(
     }
     let cannot = |e: u32| {
         let f = opened.get(&e).copied().unwrap_or(fallback);
-        fail(format!("the gap left by face {f} cannot close: no neighbouring plane extends across it"))
+        fail(format!("the gap left by face {f} cannot close: no neighboring plane extends across it"))
     };
     // The other side of each edge used once, by where it starts, with the face that uses it.
     let mut open: Vec<u32> = uses.iter().filter(|(_, us)| us.len() == 1).map(|(e, _)| *e).collect();
@@ -620,7 +620,7 @@ fn enclosed_faces(rec: &Brep, del: &BTreeSet<usize>) -> Vec<usize> {
 }
 
 /// The planar heal's refusal when its rebuilt faces do not close up.
-const OPEN_GAP: &str = "the neighbouring faces do not close the gap";
+const OPEN_GAP: &str = "the neighboring faces do not close the gap";
 
 /// The refusal for an open gap, naming the faces to add where the selection leaves faces
 /// standing with at most one other face to meet (the last side of a wall whose top, ends and
@@ -729,7 +729,7 @@ fn confirm_planar_heal(
     }
     let f = del.first().copied().unwrap_or(0);
     Err(fail(format!(
-        "closing the gap left by face {f} would run its neighbouring faces through the rest of the part ({failure}). Edit the feature that made the face in the timeline instead"
+        "closing the gap left by face {f} would run its neighboring faces through the rest of the part ({failure}). Edit the feature that made the face in the timeline instead"
     )))
 }
 
@@ -1801,7 +1801,7 @@ mod tests {
             panic!("expected Delete Face to refuse healing a planar cylinder cap");
         };
         assert!(why.contains(&format!("face {cap} (a plane), borders face {wall}, a cylinder")), "{why}");
-        assert!(why.contains("healing this selection requires planar neighbours"), "{why}");
+        assert!(why.contains("healing this selection requires planar neighbors"), "{why}");
         assert!(!why.contains("tangent chain"), "{why}");
     }
 
@@ -2000,7 +2000,7 @@ mod tests {
         // One face of a box: the sides cannot close it.
         let top = faces_where(&plate, |p| (p.z - 10.0).abs() < 1e-9);
         let refused = delete_faces(&plate, &top).unwrap_err().to_string();
-        assert!(refused.contains("cannot close: no neighbouring plane extends across it"), "{refused}");
+        assert!(refused.contains("cannot close: no neighboring plane extends across it"), "{refused}");
         // The refusal names the face deleted, not face 0.
         let bottom = faces_where(&plate, |p| p.z.abs() < 1e-9);
         assert_eq!(bottom.len(), 1);
@@ -2222,7 +2222,7 @@ mod tests {
         let wall = faces_where(&tube, |p| (p.x.hypot(p.y) - 10.0).abs() < 1e-2);
         let err = delete_faces(&tube, &wall).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("the neighbouring faces do not close the gap"), "{msg}");
+        assert!(msg.contains("the neighboring faces do not close the gap"), "{msg}");
         assert!(!msg.contains("rebuilding the B-rep"), "{msg}");
         assert!(!msg.contains("outer loop"), "{msg}");
     }
@@ -2239,7 +2239,7 @@ mod tests {
             [Vec3::new(200.0, 100.0, 120.0), Vec3::new(220.0, 100.0, 80.0), Vec3::new(200.0, 40.0, 80.0), Vec3::new(200.0, 160.0, 80.0)];
         let picked = picked_faces(&body, &top_ends_and_side);
         let msg = delete_faces(&body, &picked).unwrap_err().to_string();
-        assert!(msg.contains("the neighbouring faces do not close the gap"), "{msg}");
+        assert!(msg.contains("the neighboring faces do not close the gap"), "{msg}");
         let other_side = picked_faces(&body, &[Vec3::new(180.0, 100.0, 80.0)]);
         let named = crate::surface_untrim::face_point(&body, other_side[0]).unwrap();
         assert!((named.x - 180.0).abs() < 1e-6, "{named:?}");
@@ -2347,7 +2347,7 @@ mod tests {
         match delete_faces(&pocketed, &rounds) {
             Err(e) => {
                 let why = e.to_string();
-                assert!(why.contains("would run its neighbouring faces through the rest of the part"), "{why}");
+                assert!(why.contains("would run its neighboring faces through the rest of the part"), "{why}");
                 assert!(why.contains("SmFace::Test #38"), "{why}");
             }
             Ok(b) => panic!("PROBE-OK check={:?} volume={:?}", crate::failing_check(&b), b.volume_at(1e-8)),
@@ -2768,7 +2768,7 @@ mod tests {
             .collect();
         assert_eq!(side.len(), 1, "{side:?}");
         let e = delete_faces(&part, &side).unwrap_err().to_string();
-        assert!(e.contains("healing this selection requires planar neighbours"), "{e}");
+        assert!(e.contains("healing this selection requires planar neighbors"), "{e}");
     }
 
     /// A cross hole's wall in a rod gives the whole rod back, 4000π.
@@ -2846,7 +2846,7 @@ mod tests {
             .collect();
         assert_eq!(new.len(), 1, "{new:?}");
         let Err(crate::KernelError::Invalid(why)) = delete_faces(&chamfered, &new) else {
-            panic!("expected the curved-neighbour refusal");
+            panic!("expected the curved-neighbor refusal");
         };
         assert!(why.contains("borders face") && why.contains("select all the round faces"), "{why}");
     }
@@ -2888,9 +2888,9 @@ mod tests {
         let flat = faces_where(&pocketed, |p| (p.x - 8.0).abs() < 1e-6);
         assert_eq!(flat.len(), 1, "{flat:?}");
         let Err(crate::KernelError::Invalid(why)) = delete_faces(&pocketed, &flat) else {
-            panic!("expected the curved-neighbour refusal");
+            panic!("expected the curved-neighbor refusal");
         };
-        assert!(why.contains("a cylinder") && why.contains("requires planar neighbours"), "{why}");
+        assert!(why.contains("a cylinder") && why.contains("requires planar neighbors"), "{why}");
     }
 
     #[test]

@@ -122,7 +122,7 @@ mod tests {
             assert_eq!(role_colour("gap", look), egui::Color32::TRANSPARENT);
             for (id, x, y) in [("contact_new", 48, 48), ("environment_map", 45, 19), ("line_mid", 35, 28)] {
                 let pm = render(doc_for(id, 64).unwrap(), look, 64).unwrap();
-                assert_eq!(pm.pixel(x, y).unwrap().alpha(), 0, "{id}: GAP must not be a painted theme colour");
+                assert_eq!(pm.pixel(x, y).unwrap().alpha(), 0, "{id}: GAP must not be a painted theme color");
             }
         }
     }
@@ -365,7 +365,7 @@ mod tests {
                             for role in ["ink", "active-2", "active-3"] {
                                 assert!(
                                     image.pixels.contains(&role_colour(role, look)),
-                                    "{role}, dark={dark}/{vision:?}: retain separate face and outline colours"
+                                    "{role}, dark={dark}/{vision:?}: retain separate face and outline colors"
                                 );
                             }
                             for role in ["passive-2", "passive-3"] {

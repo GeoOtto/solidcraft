@@ -383,7 +383,7 @@ pub(crate) fn drawn_control(ctrl: &[Vec3], degree: u8) -> Result<Vec<Vec3>> {
         return Err(SketchError::Invalid("3D point out of range".into()));
     }
     if ctrl.windows(2).any(|w| w[0].dist(w[1]) < 1e-9) {
-        return Err(SketchError::Invalid("neighbouring control points of a 3D curve must differ".into()));
+        return Err(SketchError::Invalid("neighboring control points of a 3D curve must differ".into()));
     }
     control_samples(ctrl, degree)
         .filter(|pts| pts.iter().all(|p| in_range3(*p)))
@@ -1044,7 +1044,7 @@ mod tests {
         )
         .unwrap();
         assert!((arc.radius - 10.0).abs() < 1e-9, "radius {}", arc.radius);
-        assert!(arc.center.dist(Vec3::ZERO) < 1e-9, "centre {:?}", arc.center);
+        assert!(arc.center.dist(Vec3::ZERO) < 1e-9, "center {:?}", arc.center);
         assert!((arc_sweep(&arc) - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "sweep {}", arc_sweep(&arc));
         // A tilted plane: the same arc lifted onto a 45° plane keeps its radius and sweep.
         let n = std::f64::consts::FRAC_PI_4;

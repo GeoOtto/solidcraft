@@ -109,7 +109,7 @@ fn a_larger_hole_goes_on_the_centre_of_a_hole_already_drilled() {
     let p = json!({"position": [10, 10, 10], "diameter": 20, "references": [{"edge": [0, 20, 10], "distance": 25}, {"edge": [25, 0, 10], "distance": 50}]});
     match s.execute("solid.hole", &p) {
         Err(e) => assert!(e.to_string().contains("off its face"), "{e}"),
-        Ok(_) => panic!("a centre past the face's outline is refused"),
+        Ok(_) => panic!("a center past the face's outline is refused"),
     }
 }
 
@@ -692,7 +692,7 @@ fn a_hole_goes_on_the_centre_of_a_round_edge_and_follows_it() {
     let mut s = plate_with_boss();
     run(&mut s, "solid.hole", on_boss(json!([0, 0])));
     let (position, refs) = hole(&s);
-    assert!(position.dist(Vec3::new(20.0, 15.0, 15.0)) < 1e-6, "the hole is on the boss's centre, not {position:?}");
+    assert!(position.dist(Vec3::new(20.0, 15.0, 15.0)) < 1e-6, "the hole is on the boss's center, not {position:?}");
     assert_eq!(refs.len(), 1);
     assert!(refs[0].circle.is_some(), "{refs:?}");
     bore_at(&s, 20.0, 15.0, 15.0);
@@ -780,7 +780,7 @@ fn a_cylinder_stands_on_the_centre_of_a_round_edge() {
     let (base, _) = cylinder(&s);
     assert_eq!(base.map(|c| c.to_string()), ["20", "15", "15"].map(String::from), "the base keeps where the circle put it");
     let at = |x: f64, y: f64| Vec3::new(x, y, 17.5);
-    assert!(solid_at(&s, at(20.0, 15.0)) && solid_at(&s, at(22.0, 15.0)) && !solid_at(&s, at(24.0, 15.0)), "the pin stands on the boss's centre");
+    assert!(solid_at(&s, at(20.0, 15.0)) && solid_at(&s, at(22.0, 15.0)) && !solid_at(&s, at(24.0, 15.0)), "the pin stands on the boss's center");
     run(&mut s, "parameters.change", json!({"name": "bx", "expression": "30 mm"}));
     assert!(solid_at(&s, at(30.0, 15.0)) && !solid_at(&s, at(20.0, 15.0)), "the pin follows the boss");
 }
@@ -870,7 +870,7 @@ fn a_cone_stands_on_the_centre_of_a_round_edge() {
     let (base, _) = cone(&s);
     assert_eq!(base.map(|c| c.to_string()), ["21", "15", "15"].map(String::from), "the base keeps where the circle put it");
     let at = |x: f64, y: f64| Vec3::new(x, y, 16.0);
-    assert!(solid_at(&s, at(21.0, 15.0)) && solid_at(&s, at(23.0, 15.0)) && !solid_at(&s, at(24.5, 15.0)), "the cone stands on the boss's centre");
+    assert!(solid_at(&s, at(21.0, 15.0)) && solid_at(&s, at(23.0, 15.0)) && !solid_at(&s, at(24.5, 15.0)), "the cone stands on the boss's center");
     run(&mut s, "parameters.change", json!({"name": "bx", "expression": "30 mm"}));
     assert!(solid_at(&s, at(31.0, 15.0)) && !solid_at(&s, at(21.0, 15.0)), "the cone follows the boss");
 }

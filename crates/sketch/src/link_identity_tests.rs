@@ -752,14 +752,14 @@ fn rebuilt_face_keeps_a_users_circle_on_its_projected_centre() {
         match kept.kind {
             CurveKind::Circle { c, r } => {
                 assert_eq!(r, 5.25);
-                assert!(sk.points[c].pos.len() < 1e-9, "still at the hole's centre: {:?}", sk.points[c].pos);
+                assert!(sk.points[c].pos.len() < 1e-9, "still at the hole's center: {:?}", sk.points[c].pos);
                 c
             }
             ref k => panic!("not a circle: {k:?}"),
         }
     };
     let c = centre_of_mine(&sk);
-    assert_eq!(sk.points[c].link.as_deref(), Some(link.as_str()), "it stays on the hole's projected centre");
+    assert_eq!(sk.points[c].link.as_deref(), Some(link.as_str()), "it stays on the hole's projected center");
     assert_eq!(sk.link_curves(&link).len(), 4 + 3, "the projection is the new outline and holes");
     // The hole it was drawn on goes: the circle stays where it was, on a point of its own.
     assert!(sk.update_link(&link, &face_with(&[Vec2::new(-10.0, 0.0), Vec2::new(10.0, 0.0)])).unwrap());
@@ -1377,15 +1377,15 @@ fn concentric_arcs_read_with_centres_apart_keep_their_ids() {
     };
     let mut sk = Sketch::new();
     let link = sk.add_link(LinkKind::Project, face(), &boundary(Vec2::ZERO)).unwrap();
-    assert_eq!(sk.link_points(&link).len(), 5, "the saved arcs share one centre point");
+    assert_eq!(sk.link_points(&link).len(), 5, "the saved arcs share one center point");
     let ids: Vec<String> = sk.link_curves(&link).iter().map(|&i| sk.curves[i].id.clone()).collect();
     assert!(sk.update_link(&link, &boundary(Vec2::new(0., 5e-7))).unwrap());
-    assert_eq!(sk.link_points(&link).len(), 6, "the fresh arcs have a centre each");
+    assert_eq!(sk.link_points(&link).len(), 6, "the fresh arcs have a center each");
     for id in &ids {
         assert!(sk.curve_index(id).is_some_and(|i| sk.curves[i].link.as_deref() == Some(link.as_str())), "{id} kept");
     }
     let CurveKind::Arc { c, .. } = sk.curves[sk.curve_index(&ids[2]).unwrap()].kind else { panic!("the inner rim is an arc") };
-    assert!(sk.points[c].pos.dist(Vec2::new(0., 5e-7)) < 1e-12, "the inner arc keeps its own centre");
+    assert!(sk.points[c].pos.dist(Vec2::new(0., 5e-7)) < 1e-12, "the inner arc keeps its own center");
 }
 
 /// A face's rim read again unchanged, but with its pieces numbered afresh (#22919: the pieces of

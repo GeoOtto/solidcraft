@@ -42,7 +42,7 @@ fn projected_ground_shadow_preserves_gaps_and_display_opacity() {
             }
         }
         let centre = (128 * 256 + 128) * 4;
-        assert!(ellipse[centre] < 240, "the ellipse covers the centre gap");
+        assert!(ellipse[centre] < 240, "the ellipse covers the center gap");
         assert_eq!(&projected[centre..centre + 4], &[255; 4], "the projection leaves the gap clear");
         let changed = projected.as_chunks::<4>().0.iter().zip(disabled.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
         assert!(changed > 20, "projection produced no visible contact halo: tess={tess}, {changed}");

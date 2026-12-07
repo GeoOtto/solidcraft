@@ -113,7 +113,7 @@ pub fn claim(s: &mut Session, params: &mut Option<Value>, scope: &mut Option<Pat
     solidcraft_io::vfs::scoped(scope.clone(), || super::validate_command_id(s, "render.batch", input))?;
     s.render_batch_ready().map_err(EngineError::Other)?;
     if s.model.is_stale() {
-        return Err(bad("finish the modelling gesture before rendering shots"));
+        return Err(bad("finish the modeling gesture before rendering shots"));
     }
     let epoch = s.render_jobs.native_epoch.checked_add(1).ok_or_else(|| bad("native shot queue identity exhausted"))?;
     let owner = s.render_jobs.owner_key();

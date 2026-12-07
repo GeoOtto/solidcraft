@@ -306,8 +306,8 @@ word!(
     /// A fold's `position` (read by `sheet::fold_position`).
     FoldPosition,
     crate::cmd::fold_position,
-    "must be centerline, start, end or mould",
-    "centerline, start, end or mould (or mold), in any case.",
+    "must be centerline, start, end or mold",
+    "centerline, start, end or mold (or mold), in any case.",
     ["centerline", "start", "end", "mould", "mold"]
 );
 word!(

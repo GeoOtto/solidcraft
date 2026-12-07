@@ -22,7 +22,7 @@ const SWITCHES: &[&str] = &["--minimise"];
 
 /// One seed: a design and a boolean case, as JSON on stdout (progress on stderr).
 pub fn one(args: &[String]) -> Result<(), String> {
-    let seed: u64 = args.first().and_then(|s| s.parse().ok()).ok_or("fuzz-one <seed> [--steps N] [--minimise]")?;
+    let seed: u64 = args.first().and_then(|s| s.parse().ok()).ok_or("fuzz-one <seed> [--steps N] [--minimize]")?;
     // The seed is the first argument; the rest are options, and an option `fuzz-one` doesn't
     // take is refused rather than ignored.
     crate::known_args("fuzz-one", &args[1..], &["--steps"], SWITCHES, false)?;

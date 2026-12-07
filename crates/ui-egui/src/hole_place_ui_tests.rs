@@ -120,7 +120,7 @@ fn a_pick_on_a_round_edge_goes_to_its_centre() {
     for (dx, label) in [(0.0, "on the rim"), (3.0, "beside the rim")] {
         let rim = off(&mut h, BORE + Vec3::new(5.0, 0.0, 0.0), dx, 0.0);
         let c = screen(&mut h, BORE);
-        assert!((rim[0] - c[0]).abs() > 2.0 * f64::from(crate::hole_place::POINT_REACH), "the rim is out of the centre's reach");
+        assert!((rim[0] - c[0]).abs() > 2.0 * f64::from(crate::hole_place::POINT_REACH), "the rim is out of the center's reach");
         h.step(&json!({"click": rim})).unwrap();
         assert!(matches!(places(&h).as_slice(), [p] if p.dist(BORE) < 1e-6), "{label}: {:?}", places(&h));
         h.step(&json!({"key": "Escape"})).unwrap();

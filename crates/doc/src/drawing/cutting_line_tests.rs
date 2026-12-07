@@ -209,7 +209,7 @@ fn hostile_lines_are_refused() {
     // Sine 1e-9 exactly is kept, a little less refused.
     assert!(line(Aligned, &[(0.0, 0.0), (1.0, 0.0), (2.0, 1e-9)], Left).is_ok());
     assert_eq!(refused(Aligned, &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.9e-9)]), aligned);
-    assert_eq!(refused(Aligned, &[(0.0, 0.0), (1.0, 0.0)]), "an aligned section's cutting line has 3 points, the centre in the middle");
+    assert_eq!(refused(Aligned, &[(0.0, 0.0), (1.0, 0.0)]), "an aligned section's cutting line has 3 points, the center in the middle");
     // A parent that isn't a basis, a box that is inside out or not finite.
     let cut = full((0.0, 0.0), (1.0, 0.0), Left);
     let skewed = Plane { origin: Vec3::ZERO, x: Vec3::X, y: Vec3::X };

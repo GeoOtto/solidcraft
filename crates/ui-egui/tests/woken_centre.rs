@@ -38,7 +38,7 @@ fn hovering_a_circles_edge_makes_its_centre_easy_to_take() {
         if wake {
             h.step(&json!({"move":{"world":[30,20,0]}})).unwrap();
             h.frames(2);
-            assert!(h.at(&json!({"handle":"woken_centre"})).is_ok(), "the centre shows");
+            assert!(h.at(&json!({"handle":"woken_centre"})).is_ok(), "the center shows");
         }
         let [cx, cy] = h.at(&json!({"world":[20,20,0]})).unwrap();
         h.step(&json!({"move":[cx + 12.0, cy]})).unwrap();
@@ -56,15 +56,15 @@ fn the_centre_sleeps_when_the_pointer_leaves_the_circle() {
     let mut h = sketch();
     h.step(&json!({"move":{"world":[30,20,0]}})).unwrap();
     h.frames(2);
-    assert!(h.app.viewport.woken_centre.is_some(), "the centre wakes");
+    assert!(h.app.viewport.woken_centre.is_some(), "the center wakes");
     // Just outside the circle, still within its radius from the centre: it stays awake.
     h.step(&json!({"move":{"world":[31,20,0]}})).unwrap();
     h.frames(2);
-    assert!(h.app.viewport.woken_centre.is_some(), "the centre stays awake near the circle");
+    assert!(h.app.viewport.woken_centre.is_some(), "the center stays awake near the circle");
     // Past the radius from the centre: it sleeps.
     h.step(&json!({"move":{"world":[33,20,0]}})).unwrap();
     h.frames(2);
-    assert_eq!(h.app.viewport.woken_centre, None, "the centre sleeps");
+    assert_eq!(h.app.viewport.woken_centre, None, "the center sleeps");
 }
 
 /// Clicking empty space deselects, and the centre goes back to sleep with the selection
@@ -74,10 +74,10 @@ fn the_centre_sleeps_when_the_user_clicks_empty_space() {
     let mut h = sketch();
     h.step(&json!({"move":{"world":[30,20,0]}})).unwrap();
     h.frames(2);
-    assert!(h.app.viewport.woken_centre.is_some(), "the centre wakes");
+    assert!(h.app.viewport.woken_centre.is_some(), "the center wakes");
     h.step(&json!({"click":{"world":[26,20,0]}})).unwrap();
     h.frames(2);
-    assert_eq!(h.app.viewport.woken_centre, None, "the centre sleeps");
+    assert_eq!(h.app.viewport.woken_centre, None, "the center sleeps");
 }
 
 /// Another curve hovered puts the centre back to sleep.
@@ -122,12 +122,12 @@ fn selected_arcs_and_circles_keep_their_centres_highlighted_until_deselected() {
             h.frames(2);
             assert_eq!(h.app.session.selection, selection);
             assert_eq!(h.app.viewport.woken_centre, None);
-            assert!(centre_is_highlighted(&mut h, [20.0, 20.0]), "arc={arc}, pointer={point:?}: selected centre stays highlighted");
+            assert!(centre_is_highlighted(&mut h, [20.0, 20.0]), "arc={arc}, pointer={point:?}: selected center stays highlighted");
         }
         h.step(&json!({"click":{"sketch":[33,25]}})).unwrap();
         h.frames(2);
         assert!(h.app.session.selection.is_empty());
-        assert!(!centre_is_highlighted(&mut h, [20.0, 20.0]), "deselecting removes the centre's ring");
+        assert!(!centre_is_highlighted(&mut h, [20.0, 20.0]), "deselecting removes the center's ring");
     }
 }
 
@@ -143,7 +143,7 @@ fn selecting_two_round_curves_keeps_both_centres_highlighted() {
     h.frames(2);
     assert_eq!(h.app.session.selection.len(), 2);
     for centre in [[20.0, 20.0], [60.0, 20.0]] {
-        assert!(centre_is_highlighted(&mut h, centre), "selected centre {centre:?}");
+        assert!(centre_is_highlighted(&mut h, centre), "selected center {centre:?}");
     }
     h.step(&json!({"click":{"sketch":[27.0710678,27.0710678]},"shift":true})).unwrap();
     h.step(&json!({"move":{"sketch":[38,20]}})).unwrap();

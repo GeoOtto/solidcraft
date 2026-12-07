@@ -1239,7 +1239,7 @@ fn a_tapped_hole_lists_the_catalogues_unef_sizes_and_shows_its_classs_hole() {
     let quarter = thread("1/4-20 UNC").unwrap();
     assert_eq!(class_band(&quarter, "2B").as_deref(), Some("Class 2B: hole 4.978 to 5.258 mm (0.196 to 0.207 in)"));
     let m8 = class_band(&thread("M8").unwrap(), "6H").expect("ISO 965-1's 6H");
-    assert!(m8.starts_with("Class 6H: hole 6.647 to ") && m8.ends_with(" mm"), "a metric class reads in millimetres alone: {m8}");
+    assert!(m8.starts_with("Class 6H: hole 6.647 to ") && m8.ends_with(" mm"), "a metric class reads in millimeters alone: {m8}");
 
     // Saved with the hole, back when it is edited, and taken off by None.
     let (cmd, p) = apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).unwrap().remove(0);

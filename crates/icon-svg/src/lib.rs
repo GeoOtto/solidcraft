@@ -165,7 +165,7 @@ impl Roles<'_> {
                     // Blue source paints retain their semantic accent; keep
                     // background knockouts and literal mask paints unchanged.
                     if !dash.is_empty() && visible_stroke && !in_mask {
-                        stroke = Paint::Role(self.role("guide").ok_or("missing guide colour")?);
+                        stroke = Paint::Role(self.role("guide").ok_or("missing guide color")?);
                     }
                     let node = Node {
                         path,

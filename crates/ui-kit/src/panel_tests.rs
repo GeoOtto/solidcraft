@@ -213,7 +213,7 @@ fn universal_kit_chrome_uses_one_container_and_preserves_parent_clipping_and_foc
                     egui::Id::unique("synthetic-sash"),
                     sash,
                     sash,
-                    "Resize synthetic neighbours",
+                    "Resize synthetic neighbors",
                     crate::panel_host::SashAxis::Horizontal,
                     bounds.height(),
                     true,
@@ -227,10 +227,10 @@ fn universal_kit_chrome_uses_one_container_and_preserves_parent_clipping_and_foc
     });
     assert!(calls >= 1);
     let tree = output.platform_output.accesskit_update.as_ref().unwrap();
-    for label in ["Synthetic long localized panel title", "Resize synthetic neighbours"] {
+    for label in ["Synthetic long localized panel title", "Resize synthetic neighbors"] {
         assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some(label)), "actual focusable widget: {label}");
     }
-    let separator = &tree.nodes.iter().find(|(_, node)| node.label() == Some("Resize synthetic neighbours")).unwrap().1;
+    let separator = &tree.nodes.iter().find(|(_, node)| node.label() == Some("Resize synthetic neighbors")).unwrap().1;
     assert_eq!(separator.role(), egui::accesskit::Role::Splitter);
     assert_eq!(separator.orientation(), Some(egui::accesskit::Orientation::Horizontal));
     assert_eq!(separator.numeric_value(), Some(f64::from(bounds.height())));
@@ -241,7 +241,7 @@ fn universal_kit_chrome_uses_one_container_and_preserves_parent_clipping_and_foc
             egui::Id::unique("synthetic-sash"),
             translated,
             translated,
-            "Resize synthetic neighbours",
+            "Resize synthetic neighbors",
             crate::panel_host::SashAxis::Horizontal,
             bounds.height(),
             true,
@@ -255,7 +255,7 @@ fn universal_kit_chrome_uses_one_container_and_preserves_parent_clipping_and_foc
         .unwrap()
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some("Resize synthetic neighbours"))
+        .find(|(_, node)| node.label() == Some("Resize synthetic neighbors"))
         .unwrap()
         .1;
     assert_eq!(moved_separator.numeric_value(), separator.numeric_value(), "moving the same controlled panel cannot announce a resize");
@@ -1632,7 +1632,7 @@ fn destructive_confirm_paints_error_primary_with_readable_on_colour_in_both_them
                     && text.galley.job.sections.iter().all(|section| section.format.color == ink));
             });
         }
-        assert!(painted_ink, "{dark}: destructive primary text must use readable on-colour");
+        assert!(painted_ink, "{dark}: destructive primary text must use readable on-color");
     }
     solidcraft_theme::set_dark(previous);
 }

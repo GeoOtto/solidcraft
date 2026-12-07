@@ -1004,7 +1004,7 @@ fn a_placed_body_measures_as_its_placed_copy() {
             let near = |a: f64, b: f64, tol: f64| assert!((a - b).abs() <= tol * b.abs().max(1.0), "{} {a} != {b}", body.name);
             near(fast.volume, slow.volume, 1e-4);
             near(fast.area, slow.area, 1e-4);
-            assert!((fast.centroid - slow.centroid).len() < 1e-3, "{} centre {:?} != {:?}", body.name, fast.centroid, slow.centroid);
+            assert!((fast.centroid - slow.centroid).len() < 1e-3, "{} center {:?} != {:?}", body.name, fast.centroid, slow.centroid);
             let box_near = (fast.bbox.min - slow.bbox.min).len() < 0.05 && (fast.bbox.max - slow.bbox.max).len() < 0.05;
             assert!(box_near, "{} box {:?} != {:?}", body.name, fast.bbox, slow.bbox);
             assert_eq!((fast.faces, fast.edges, fast.vertices), (slow.merged.faces, slow.merged.edges, slow.merged.vertices));

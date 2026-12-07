@@ -1399,7 +1399,7 @@ mod tests {
         assert!((turn - FRAC_PI_2).abs() < 1e-9, "{turn}");
         cam.roll_by(turn);
         let (x1, y1, _) = cam.to_screen(Vec3::X, 800.0, 600.0, 10.0).unwrap();
-        assert!((x1 - 400.0).abs() < 1e-9 && y1 > 300.0, "the point follows the pointer below the centre: ({x1}, {y1})");
+        assert!((x1 - 400.0).abs() < 1e-9 && y1 > 300.0, "the point follows the pointer below the center: ({x1}, {y1})");
     }
 
     #[test]
@@ -1836,7 +1836,7 @@ mod tests {
         assert!(cam.back().dist(-Vec3::X) < 1e-12, "yaw 90 looks along +X: {:?}", cam.back());
         let cam = Camera::default().with_view_angles(ViewAngles { yaw: 0.0, pitch: 0.0, roll: 30.0 }).unwrap();
         let (x, y, _) = cam.to_screen(cam.target + Vec3::X * 10.0, 800.0, 600.0, 50.0).unwrap();
-        assert!(x > 400.0 && y > 300.0, "+X turned clockwise, below the centre: {x}, {y}");
+        assert!(x > 400.0 && y > 300.0, "+X turned clockwise, below the center: {x}, {y}");
     }
 
     /// Angles read from a camera turn a camera to the same view, and set angles read back, for

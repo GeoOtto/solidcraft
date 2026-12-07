@@ -193,7 +193,7 @@ pub(super) fn draw(s: &mut Session, p: &Value) -> Result<Value> {
             ("sketch.slot.overall", "length") => (vec![curve(1)?, curve(3)?], "overall_length"),
             (c, "width") if c.starts_with("sketch.slot.") => (vec![curve(1)?], "diameter"),
             ("sketch.slot.arc_center", "radius" | "sweep") => {
-                let centre = out.get("centre_arc").filter(|v| v.is_string()).cloned().ok_or_else(|| bad(cmd, "slot centre arc missing"))?;
+                let centre = out.get("centre_arc").filter(|v| v.is_string()).cloned().ok_or_else(|| bad(cmd, "slot center arc missing"))?;
                 (vec![centre], role)
             }
             // The first side runs from `p0` to `p1`; the others are equal to it.

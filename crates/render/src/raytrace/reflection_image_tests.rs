@@ -99,7 +99,7 @@ fn visible_transport_hits_a_real_second_body_and_completes_all_spatial_reflectio
             assert_eq!(primary_attempts.len(), expected);
             assert_eq!(second_body_hits, secondary_spawns, "every accepted secondary must finish tracing its actual second body");
             if spatial == 1 {
-                assert!(!second_body_hits.is_empty(), "the centre fixture must actually hit another body");
+                assert!(!second_body_hits.is_empty(), "the center fixture must actually hit another body");
                 if samples == 64 {
                     assert!(secondary_spawns.len() < expected, "unit roughness must also exercise null attempts without retry/renormalization");
                 }

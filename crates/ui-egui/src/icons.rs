@@ -60,7 +60,7 @@ mod tests {
                 .expect("the new theme's actual SVG texture");
             let alpha: Vec<_> = image.pixels.iter().map(|p| p.a()).collect();
             if let Some(old) = &previous_alpha {
-                assert_eq!(&alpha, old, "theme colours preserve artwork and cutouts");
+                assert_eq!(&alpha, old, "theme colors preserve artwork and cutouts");
             }
             if let Some(old) = previous_texture {
                 assert_ne!(id, old, "switching a same-base theme uploads a new texture");

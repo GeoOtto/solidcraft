@@ -556,7 +556,7 @@ fn face_sketch_two_profiles_revolve_about_the_highlighted_edge() {
     let right_mid = (right_a + right_b) * 0.5;
     let left_mid = (left_a + left_b) * 0.5;
     let span = right_mid.dist(left_mid);
-    assert!((span - (right_x - left_x)).abs() < 1e-4, "sketch millimetres should match the face plane, span {span}");
+    assert!((span - (right_x - left_x)).abs() < 1e-4, "sketch millimeters should match the face plane, span {span}");
     let across = (right_mid - left_mid).normalized().unwrap();
     // 0.5 mm in from the left edge, and 0.5 mm short of the face edge (the far side of the
     // outside region when the axis is the left edge).

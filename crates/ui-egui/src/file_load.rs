@@ -3218,7 +3218,7 @@ M30
         app.preferences.reuse_imports = false;
         let mut request = Request::new("part.step", Kind::Open);
         default_reuse_import(&app, &mut request);
-        assert_eq!(request.options.get("reuse_import").and_then(Value::as_bool), Some(false), "the old value restores the old behaviour");
+        assert_eq!(request.options.get("reuse_import").and_then(Value::as_bool), Some(false), "the old value restores the old behavior");
     }
 
     #[test]

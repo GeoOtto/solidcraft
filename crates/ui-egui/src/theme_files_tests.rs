@@ -443,7 +443,7 @@ fn onyx_defaults_offer_broad_subtle_blur_and_independent_material_choices() {
     assert!(faded.borders.primary_inset.is_some());
     assert!(faded.borders.bevel.is_none());
     assert_eq!(faded.radius_md, 6);
-    assert_eq!(faded.viewport_top, resolve_base(file).viewport_top, "tab colours start off");
+    assert_eq!(faded.viewport_top, resolve_base(file).viewport_top, "tab colors start off");
     for def in file.options.iter().filter(|def| !crate::theme_options::standard(&def.id)) {
         for language in ["en", "de", "ja", "ko", "zh"] {
             assert!(def.label.contains_key(language) && def.help.contains_key(language));
@@ -643,7 +643,7 @@ fn surface_brightness_preserves_alpha_and_semantics_and_scales_authored_layers()
             "sketch_fixed",
             "sketch_conflict",
         ] {
-            assert_eq!(slot(&mut after, key), slot(&mut before, key), "{percent} {key}: semantic colour");
+            assert_eq!(slot(&mut after, key), slot(&mut before, key), "{percent} {key}: semantic color");
         }
     }
     source["overlays"] = json!([{"when":{"opt":"exposure","gte":60},"colors":{"panel":"#323232","viewport_top":"#969696"}}]);
@@ -712,13 +712,13 @@ fn cga_uses_only_the_sixteen_cga_colours() {
     let file: Value = serde_json::from_str(text).unwrap();
     let mut found = Vec::new();
     colours(&file, &mut found);
-    assert!(found.len() > keys().len(), "CGA sets every colour and its icon palette");
+    assert!(found.len() > keys().len(), "CGA sets every color and its icon palette");
     for c in found {
         let rgb = c.get(1..7).unwrap_or_default().to_ascii_lowercase();
-        assert!(CGA.contains(&rgb.as_str()) && parse_color(c).is_some(), "{c} is not a CGA colour");
+        assert!(CGA.contains(&rgb.as_str()) && parse_color(c).is_some(), "{c} is not a CGA color");
     }
     let theme = find("cga", &[]).unwrap();
-    assert_eq!((theme.name.as_str(), theme.colors.len()), ("CGA", keys().len()), "CGA sets every colour");
+    assert_eq!((theme.name.as_str(), theme.colors.len()), ("CGA", keys().len()), "CGA sets every color");
 }
 
 /// #4868: a theme that sets none of the File view's colours gets them
@@ -796,7 +796,7 @@ fn sketch_conflict_defaults_to_the_error_colour_and_a_theme_can_set_its_own() {
     assert_eq!(file(r##""panel":"#102030""##).sketch_conflict, Tokens::light().error);
     for theme in builtin() {
         let t = resolve(theme);
-        assert_eq!(t.sketch_conflict, t.error, "{}: conflicts in the theme's error colour", theme.id);
+        assert_eq!(t.sketch_conflict, t.error, "{}: conflicts in the theme's error color", theme.id);
     }
     assert!(keys().contains(&"sketch_conflict"), "exported and imported by name");
 }

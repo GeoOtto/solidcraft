@@ -3460,7 +3460,7 @@ mod catalogue_consumer {
         let mapped_user = mapped.preset("user SAVED").unwrap();
         assert_eq!(mapped_user.rejected(), Some([0, 255, 1, 0].as_slice()));
         assert_eq!(mapped_user.envelope(&registry, &envelope.layout.workspace).unwrap().retained_data, envelope.retained_data);
-        assert_eq!(state.export().unwrap(), snapshot, "mapping never mutates the source catalogue");
+        assert_eq!(state.export().unwrap(), snapshot, "mapping never mutates the source catalog");
         let mut visits = 0;
         assert_eq!(
             state
@@ -3472,7 +3472,7 @@ mod catalogue_consumer {
                 .rule,
             Rule::Capability
         );
-        assert_eq!(state.export().unwrap(), snapshot, "a late mapper failure cannot publish a partial catalogue");
+        assert_eq!(state.export().unwrap(), snapshot, "a late mapper failure cannot publish a partial catalog");
         let catalogue = InMemoryCatalogue::from_snapshot(&snapshot, &registry).unwrap();
         assert_eq!(catalogue.state().user_count(), 1);
         let mut reloaded = InMemoryPanelBackend::new(fixture_service(false).unwrap(), catalogue);
@@ -4828,7 +4828,7 @@ fn allocated_pair_preserves_saturated_third_rectangle_and_all_saved_group_shares
     assert_eq!(after.sections[2].outer.origin.x, initial.sections[2].outer.origin.x);
     assert!(
         (after.sections[2].outer.origin.y - initial.sections[2].outer.origin.y).abs() < 0.001,
-        "unrelated saturated neighbour keeps its rectangle within float precision"
+        "unrelated saturated neighbor keeps its rectangle within float precision"
     );
     assert!((after.sections[0].outer.size.height - 120.0).abs() < 0.001);
     assert!((after.sections[1].outer.size.height - 700.0).abs() < 0.001);

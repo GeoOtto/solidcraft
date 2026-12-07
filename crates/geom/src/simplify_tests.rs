@@ -70,7 +70,7 @@ fn a_sphere_comes_down_to_each_target_within_its_error() {
         // Each point within the error of the sphere (its faces' planes lie within their sag of it).
         let sag = 50.0 * (1.0 - (std::f64::consts::PI / 100.0).cos());
         for p in &l.positions {
-            assert!((p.len() - 50.0).abs() <= l.error + sag + 1e-9, "{} from the centre, error {}", p.len(), l.error);
+            assert!((p.len() - 50.0).abs() <= l.error + sag + 1e-9, "{} from the center, error {}", p.len(), l.error);
         }
         assert!((volume(l) - exact).abs() < exact * 0.02, "volume {} vs {exact}", volume(l));
         // A 600-triangle sphere of radius 50 bows in by about 0.4 at its triangles' centres at

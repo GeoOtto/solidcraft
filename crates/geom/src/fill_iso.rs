@@ -1480,7 +1480,7 @@ pub fn iso_fill(
                 report.jumps.get(2..=order).filter(|_| order >= 2).map(|j| format!(", jumps of orders 2 to {order} {j:?}")).unwrap_or_default();
             let folded = if folded { ", and it folds" } else { "" };
             return Err(SplineError::Unsupported(format!(
-                "a patch on these edges within the tolerances: normals within {:.4}° of the neighbours' beyond the edges' own lean{jumps}, points within {:.2e}{folded}",
+                "a patch on these edges within the tolerances: normals within {:.4}° of the neighbors' beyond the edges' own lean{jumps}, points within {:.2e}{folded}",
                 report.normal_excess.to_degrees(),
                 report.point_deviation
             )));

@@ -258,7 +258,7 @@ fn a_template_drops_centre_annotations_with_their_views() {
     d.add_centre_lines([Arc::new(CentreLine { id: line, view, a: point("a"), b: point("b"), overshoot_mm: 2.0 })]);
     d.validate().unwrap();
     let refusal = check(&d).unwrap_err().to_string();
-    assert!(refusal.contains("centre marks") && refusal.contains("centre lines"), "{refusal}");
+    assert!(refusal.contains("center marks") && refusal.contains("center lines"), "{refusal}");
     let template = from_drawing(&d).unwrap();
     let reopened = read(&template.to_json().unwrap()).unwrap();
     let created = instantiate(&reopened, "New part", &BTreeSet::new(), &mut IdSource::seeded(9421)).unwrap();

@@ -541,7 +541,7 @@ fn three_point_arc_boxes_and_centre_cross_are_off_unless_the_mode_is_on() {
     h.step(&json!({"move":{"sketch":[10.0, 10.0]}})).unwrap();
     h.frames(2);
     assert!(h.app.tool.as_ref().unwrap().dims.is_empty(), "no Radius or Sweep box");
-    assert_eq!(crate::scenario::count_of("arc_centre_marker"), None, "no centre cross");
+    assert_eq!(crate::scenario::count_of("arc_centre_marker"), None, "no center cross");
     let t = h.app.tool.as_ref().unwrap();
     assert!(!crate::sketch_dims::has_locked(t, "Radius") && !crate::sketch_dims::has_locked(t, "Sweep"), "no value is locked");
     assert!(crate::sketch_dims::dimensions(t).as_object().is_some_and(|d| d.is_empty()), "nothing becomes a dimension");
@@ -612,7 +612,7 @@ fn three_point_arc_centre_snaps_to_the_corner_of_the_l() {
     let sk = &st.sketch(h.app.session.active_sketch.unwrap()).unwrap().sketch;
     let arc = sk.curves.iter().position(|c| matches!(c.kind, CurveKind::Arc { .. })).expect("the arc");
     assert!(sk.center(arc).unwrap().len() < 1e-6, "{:?}", sk.center(arc));
-    assert!(centre_held(&h), "the centre is held on the corner");
+    assert!(centre_held(&h), "the center is held on the corner");
 
     // No point near the arc's centre: the plain arc through the pointer, and no constraint.
     let mut plain = l_with_arc_ends(true);
@@ -623,7 +623,7 @@ fn three_point_arc_centre_snaps_to_the_corner_of_the_l() {
     assert!(hover.0.dist(Vec2::new(40.0, 40.0)) < 0.5, "{:?}", hover.0);
     plain.step(&json!({"click":{"sketch":[40.0, 40.0]}})).unwrap();
     plain.frames(2);
-    assert!(!centre_held(&plain), "a plain arc's centre is held on nothing");
+    assert!(!centre_held(&plain), "a plain arc's center is held on nothing");
 
     // The tool's snaps off: the corner pulls nothing.
     let mut off = l_with_arc_ends(false);
@@ -633,7 +633,7 @@ fn three_point_arc_centre_snaps_to_the_corner_of_the_l() {
     assert!((hover.0.len() - 50.0).abs() > 1e-6 || hover.0.dist(Vec2::new(near_corner[0], near_corner[1])) < 0.5, "{:?}", hover.0);
     off.step(&json!({"click":{"sketch":near_corner}})).unwrap();
     off.frames(2);
-    assert!(!centre_held(&off), "with the snaps off the centre is held on nothing");
+    assert!(!centre_held(&off), "with the snaps off the center is held on nothing");
 }
 
 /// `ui.key` Enter confirms a typed value although the window is not the focused one: a script

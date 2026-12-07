@@ -6971,7 +6971,7 @@ mod tests {
             assert!(batches.take(&device, &queue, &r.uniform, &r.uniform_bgl, 2, &slot, None, false).is_err());
             assert_eq!(batches.key, Some(1), "the previous picture stays");
             assert!(Arc::ptr_eq(&batches.blocks[&7].bytes, &previous.bytes));
-            assert_eq!(first_texel(&batches), [1, 2, 3, 255], "the refused scene's colours are not written over the picture's");
+            assert_eq!(first_texel(&batches), [1, 2, 3, 255], "the refused scene's colors are not written over the picture's");
             let pending = slot.lock().unwrap();
             assert!(Arc::ptr_eq(&pending.as_ref().unwrap().blocks[0].bytes, &refused.bytes), "kept for a retry");
         }
@@ -7514,7 +7514,7 @@ mod tests {
         let v: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         assert_eq!(v[24..28], [1.0, 0.0, 0.0, 1.0], "the first plane follows the screen");
         let last = 16 + 8 + 4 * super::MAX_SECTION_PLANES;
-        assert_eq!(v[last - 2..last], [1.0, 7.25], "the last plane sits before the cap colour");
+        assert_eq!(v[last - 2..last], [1.0, 7.25], "the last plane sits before the cap color");
         // Each plane's hatch comes just before the sky, as the shared `section_hatch` has it.
         let vp = solidcraft_viewport::Mat4(f.view_proj.map(|c| c.map(f64::from)));
         let hatches = |v: &[f32]| v[v.len() - 4 - 4 * super::MAX_SECTION_PLANES..v.len() - 4].to_vec();
@@ -7667,7 +7667,7 @@ mod tests {
         let entry = q.intern([7, 7, 7, 255]);
         assert!(q.set_motion(entry, 4));
         assert_eq!(q.intern_moved([7, 7, 7, 255], 4), entry);
-        assert_ne!(q.intern([7, 7, 7, 255]), entry, "the unmoved colour is not the entry that now moves");
+        assert_ne!(q.intern([7, 7, 7, 255]), entry, "the unmoved color is not the entry that now moves");
         // `with_motions` on a palette that has interned colours keys them by their new slots too.
         let mut r = Palette::default();
         let red = r.intern([9, 9, 9, 255]);
@@ -7675,7 +7675,7 @@ mod tests {
         slots[red.0 as usize] = 6;
         let mut r = r.with_motions(slots);
         assert_eq!(r.intern_moved([9, 9, 9, 255], 6), red, "found under the slot it now has");
-        assert_ne!(r.intern([9, 9, 9, 255]), red, "and no longer as the unmoved colour");
+        assert_ne!(r.intern([9, 9, 9, 255]), red, "and no longer as the unmoved color");
     }
 
     /// A body's box is tested for the view where its motion draws it, and a placement's where the
@@ -8185,7 +8185,7 @@ mod glass_tests {
                 return;
             };
             let srgb = on(wgpu::TextureFormat::Rgba8UnormSrgb).unwrap_or_default();
-            assert_eq!(plain[..3], [grey; 3], "the plain surface shows the colour as given");
+            assert_eq!(plain[..3], [grey; 3], "the plain surface shows the color as given");
             for (s, p) in srgb.iter().zip(&plain).take(3) {
                 assert!(s.abs_diff(*p) <= 1, "{grey}/255 on an sRGB surface: {srgb:?}, on a plain one: {plain:?}");
             }
@@ -8298,7 +8298,7 @@ mod glass_tests {
         assert_eq!(first.geometry, (2 * 3 * TRI_SIZE) as u64, "the block's vertices and the sorted stream: {first:?}");
         palette.set(PaletteIndex(0), [0, 0, 200, 128]);
         let colour = take(&mut r, 2, scene(&palette, &bytes));
-        assert_eq!(colour.geometry, 0, "a colour edit keeps the stream: {colour:?}");
+        assert_eq!(colour.geometry, 0, "a color edit keeps the stream: {colour:?}");
         assert!(colour.palette > 0, "and writes the palette: {colour:?}");
         let mut b = BlockBuilder::default();
         b.triangle([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [[0.0, 0.0, 1.0]; 3], PaletteIndex(0), TriClass::Opaque);
@@ -8817,14 +8817,14 @@ mod glass_tests {
                     assert_eq!(
                         pixel(&overlay, 32, 32),
                         unchanged,
-                        "depth-only product colour must not replace live pixels: {depth:?}, {samples}x, layout={layout}"
+                        "depth-only product color must not replace live pixels: {depth:?}, {samples}x, layout={layout}"
                     );
                     assert_eq!(
                         pixel(&overlay, 46, 32),
                         unchanged,
                         "the rear target is hidden by actual product depth: {depth:?}, {samples}x, layout={layout}"
                     );
-                    assert_eq!(pixel(&overlay, 3, 3), unchanged, "unselected product pixels remain exactly the live image colour");
+                    assert_eq!(pixel(&overlay, 3, 3), unchanged, "unselected product pixels remain exactly the live image color");
                     let selected = pixel(&overlay, 18, 32);
                     assert!(
                         selected[1] > 120 && selected[0] < 17 && selected[2] < 65,
@@ -8962,8 +8962,8 @@ mod glass_tests {
         let has = |img: &[u8], f: &dyn Fn(&[u8; 4]) -> bool| img.as_chunks::<4>().0.iter().any(f);
         let green = |p: &[u8; 4]| p[1] > 120 && p[0] < 30 && p[2] < 30;
         let own = render_frame(&mut renderer, &device, &queue, &frame, true);
-        assert!(has(&own, &|p| p[2] > 200 && p[0] < 30), "the dot in its own colour");
-        assert!(has(&own, &green), "the bead in its own colour");
+        assert!(has(&own, &|p| p[2] > 200 && p[0] < 30), "the dot in its own color");
+        assert!(has(&own, &green), "the bead in its own color");
         // Values from -1: bit 3 is the label 2, bit 2 the label 1.
         frame.clouds[0].style.filters[1] = CloudFilter::Values { offset: -1, mask: 0b1000 };
         assert!(has(&render_frame(&mut renderer, &device, &queue, &frame, true), &green), "label 2 kept");
@@ -9453,20 +9453,20 @@ mod glass_tests {
         let mut frame = test_frame(test_scene(), 1.0);
         let shown = middle(&render_frame(&mut r, &device, &queue, &frame, false));
         assert!(shown[0] > 200 && shown[1] < 60, "the multisampled scene shows its red triangle: {shown:?}");
-        assert_eq!(r.resolve_clears, 1, "the new frame's resolved colour is cleared first");
+        assert_eq!(r.resolve_clears, 1, "the new frame's resolved color is cleared first");
         frame.view_proj[3][0] += 0.25;
         render_frame(&mut r, &device, &queue, &frame, false);
         assert_eq!(r.resolve_clears, 1, "a frame of the same size keeps its textures and clears nothing");
         // Supersampled: a larger frame, so new textures, cleared again.
         render_frame(&mut r, &device, &queue, &test_frame(test_scene(), 2.0), false);
-        assert_eq!(r.resolve_clears, 2, "the supersampled frame's new resolved colour is cleared first");
+        assert_eq!(r.resolve_clears, 2, "the supersampled frame's new resolved color is cleared first");
         // See-through surfaces: the order-independent transparency's resolved sums too.
         if r.oit.is_some() {
             // A new scene key, so the renderer takes the see-through scene instead of keeping its own.
             let glass = Frame { key: 2, ..test_frame(two_layers([220, 40, 40, 128], [40, 40, 220, 128], true), 1.0) };
             render_frame(&mut r, &device, &queue, &glass, false);
             assert!(r.pic.model.see_through() && r.pic.oit_targets.is_some(), "the see-through frame is drawn with order-independent transparency");
-            assert_eq!(r.resolve_clears, 5, "the frame's colour and both see-through sums are cleared first");
+            assert_eq!(r.resolve_clears, 5, "the frame's color and both see-through sums are cleared first");
         }
         // One sample: the scene's own pass clears the texture it draws into, and nothing is resolved.
         let mut single = Renderer::with_window_target(&device, GpuTarget { depth: Some(depth), samples: 1, ..window }, window, None);
@@ -9546,8 +9546,8 @@ mod glass_tests {
         };
         let red = [220, 40, 40, 128];
         let model = middle(&render_frame(&mut r, &device, &queue, &test_frame(two_layers(red, red, true), 1.0), true));
-        assert!(r.pic.ss_ready, "the see-through modelling frame is drawn offscreen");
-        assert!(model[0] > model[2] + 60, "the modelling frame shows its red layers: {model:?}");
+        assert!(r.pic.ss_ready, "the see-through modeling frame is drawn offscreen");
+        assert!(model[0] > model[2] + 60, "the modeling frame shows its red layers: {model:?}");
         let mut product = GpuScene::default();
         let blue = product.color([40, 80, 220, 255]);
         for p in [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]] {
@@ -9731,10 +9731,10 @@ mod glass_tests {
         let near = |a: [u8; 4], b: [u8; 4], by: u8| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= by);
         let same = middle_pixel(two_layers(blue, blue, false), true).unwrap();
         let sorted = middle_pixel(two_layers(blue, blue, false), false).unwrap();
-        assert!(near(same, sorted, 3), "one colour: {same:?} vs sorted {sorted:?}");
+        assert!(near(same, sorted, 3), "one color: {same:?} vs sorted {sorted:?}");
         let sorted = middle_pixel(two_layers(blue, red, false), false).unwrap();
-        assert!(near(either, sorted, 48), "two colours: {either:?} vs sorted {sorted:?}");
-        assert!(either[0] > 100 && either[2] > 100, "both colours show: {either:?}");
+        assert!(near(either, sorted, 48), "two colors: {either:?} vs sorted {sorted:?}");
+        assert!(either[0] > 100 && either[2] > 100, "both colors show: {either:?}");
     }
 
     /// An edge of a see-through body in front was washed out wherever a faded or see-through face

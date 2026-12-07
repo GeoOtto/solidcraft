@@ -108,7 +108,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .enabled(in_sketch)
         .contract(&SLOT_CENTER_POINT_CONTRACT)
         .output(output_schema_for::<crate::schema::sketch_shapes::SlotResult>)
-        .params(concat!("center: slot centre, end: one arc centre, width: number or expression (an expression naming a parameter is a dimension driven by it); returns centre_line and middle", created_doc!())),
+        .params(concat!("center: slot center, end: one arc center, width: number or expression (an expression naming a parameter is a dimension driven by it); returns centre_line and middle", created_doc!())),
     CommandSpec::new("sketch.slot.arc_three_point", "Three Point Arc Slot", crate::checked!("sketch.slot.arc_three_point", arc_slot_three))
         .in_sketch_part()
         .at("SKETCH", "CREATE")
@@ -116,7 +116,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .enabled(in_sketch)
         .contract(&ARC_SLOT_THREE_CONTRACT)
         .output(output_schema_for::<ArcSlotResult>)
-        .params(concat!("start, through, end: points on the centre arc, width: number or expression (an expression naming a parameter is a dimension driven by it); returns centre_arc and middle", created_doc!())),
+        .params(concat!("start, through, end: points on the center arc, width: number or expression (an expression naming a parameter is a dimension driven by it); returns centre_arc and middle", created_doc!())),
     CommandSpec::new("sketch.slot.arc_center", "Center Point Arc Slot", crate::checked!("sketch.slot.arc_center", arc_slot_center))
         .in_sketch_part()
         .at("SKETCH", "CREATE")
@@ -124,7 +124,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .enabled(in_sketch)
         .contract(&ARC_SLOT_CENTER_CONTRACT)
         .output(output_schema_for::<ArcSlotResult>)
-        .params(concat!("center, start: centre arc start, end: direction of the centre arc end (counter-clockwise) or sweep: degrees (0 < sweep < 360), width: number or expression (an expression naming a parameter is a dimension driven by it); returns centre_arc and middle", created_doc!())),
+        .params(concat!("center, start: center arc start, end: direction of the center arc end (counter-clockwise) or sweep: degrees (0 < sweep < 360), width: number or expression (an expression naming a parameter is a dimension driven by it); returns centre_arc and middle", created_doc!())),
     CommandSpec::new("sketch.ellipse", "Ellipse", crate::checked!("sketch.ellipse", ellipse))
         .in_sketch_part()
         .at("SKETCH", "CREATE")
@@ -893,7 +893,7 @@ fn ellipse(s: &mut Session, p: &Value) -> Result<Value> {
     let sk = sketch_store::read_for_command(s, p, cmd)?;
     let ((c, ec), (m, em)) =
         (corner_arg(&s.doc, &sk, p, "center", cmd, s.sheet_sketching())?, corner_arg(&s.doc, &sk, p, "major", cmd, s.sheet_sketching())?);
-    let u = (m - c).normalized().ok_or_else(|| bad(cmd, "the major axis end must differ from the centre"))?;
+    let u = (m - c).normalized().ok_or_else(|| bad(cmd, "the major axis end must differ from the center"))?;
     let a = c.dist(m);
     let typed = if p.get("minor_radius").is_some_and(Value::is_string) { Some(length_expr(s, p, "minor_radius", cmd)?) } else { None };
     let size = typed.as_ref().and_then(|(_, e)| e.clone());
@@ -1580,10 +1580,10 @@ fn arc_slot(s: &mut Session, p: &Value, cmd: &str, o: Vec2, r: f64, t0: f64, swe
     let (w, driven) = width;
     let h = w / 2.0;
     if h >= r {
-        return Err(bad(cmd, "the slot is wider than its centre arc's diameter"));
+        return Err(bad(cmd, "the slot is wider than its center arc's diameter"));
     }
     if !(sweep > 1e-6 && sweep < std::f64::consts::TAU - 1e-6) {
-        return Err(bad(cmd, "the centre arc must have a length"));
+        return Err(bad(cmd, "the center arc must have a length"));
     }
     let t1 = t0 + sweep;
     let at = |t: f64, rr: f64| o + Vec2::from_angle(t) * rr;
@@ -1648,7 +1648,7 @@ fn arc_slot_center(s: &mut Session, p: &Value) -> Result<Value> {
     let w = slot_width(s, p, cmd)?;
     let r = o.dist(a);
     if r < 1e-9 {
-        return Err(bad(cmd, "the points must differ from the centre"));
+        return Err(bad(cmd, "the points must differ from the center"));
     }
     let t0 = (a - o).angle();
     let sweep = if p.get("sweep").is_some() {
@@ -1656,7 +1656,7 @@ fn arc_slot_center(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         let b = req_vec2(cmd, p, "end")?;
         if o.dist(b) < 1e-9 {
-            return Err(bad(cmd, "the points must differ from the centre"));
+            return Err(bad(cmd, "the points must differ from the center"));
         }
         ((b - o).angle() - t0).rem_euclid(std::f64::consts::TAU)
     };

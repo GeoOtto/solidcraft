@@ -992,7 +992,7 @@ fn a_moved_view_takes_its_line_up_and_says_which_views_moved() {
 fn a_lined_up_view_keeps_to_its_line_unless_broken() {
     let (mut d, _, [front, right, top, back, below]) = lined();
     let at = |x, y| Vec2::new(x, y);
-    assert_eq!(d.move_view(right, at(340.0, 999.0), false).unwrap(), [right], "the view beside it keeps its centre");
+    assert_eq!(d.move_view(right, at(340.0, 999.0), false).unwrap(), [right], "the view beside it keeps its center");
     assert_eq!((d.view(right).unwrap().place, d.view_centre(right).unwrap()), (ViewPlace::Aligned(340.0), at(340.0, 150.0)));
     assert_eq!(letter(&d, right), None, "moved along its line, it needs no letter");
     assert_eq!(d.move_view(below, at(999.0, 40.0), false).unwrap(), [below]);

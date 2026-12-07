@@ -91,7 +91,7 @@ fn assert_tool_at(built: &crate::preview::Built, colors: crate::preview::Colors,
     let mid = [(lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, (lo.z + hi.z) / 2.0];
     let span = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z];
     for k in 0..3 {
-        assert!((mid[k] - want[k]).abs() < 0.1, "tool centre {mid:?}, want {want:?} (the local-frame bug drew it centred near {buggy:?})");
+        assert!((mid[k] - want[k]).abs() < 0.1, "tool center {mid:?}, want {want:?} (the local-frame bug drew it centered near {buggy:?})");
     }
     let off = ((mid[0] - buggy[0]).powi(2) + (mid[1] - buggy[1]).powi(2) + (mid[2] - buggy[2]).powi(2)).sqrt();
     assert!(off > 15.0, "the tool sits at the component-local place the bug drew it ({buggy:?}, off by {off})");

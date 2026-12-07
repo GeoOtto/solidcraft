@@ -24,7 +24,7 @@ pub struct Png {
 }
 
 /// What a reply says when the CPU rasterizer drew the picture.
-pub const CPU_WARNING: &str = "drawn by the CPU rasterizer (no GPU adapter qualified, or SOLIDCRAFT_GPU=cpu): surface analysis colours, highlights and legends are not drawn; `solidcraft-cli gpu` lists the adapters";
+pub const CPU_WARNING: &str = "drawn by the CPU rasterizer (no GPU adapter qualified, or SOLIDCRAFT_GPU=cpu): surface analysis colors, highlights and legends are not drawn; `solidcraft-cli gpu` lists the adapters";
 
 /// The warning that goes with a picture drawn by `renderer`, if any.
 pub fn warning(renderer: &str) -> Option<&'static str> {
@@ -345,8 +345,8 @@ mod tests {
         let mut scene = Scene { background: gradient, ..Default::default() };
         let picture = rgba_transparent_with(Some(stand_in), &mut scene, &Camera::default(), 4, 2).unwrap();
         assert_eq!(picture.renderer, "gpu");
-        assert_eq!(picture.rgba[..4], [200, 30, 30, 255], "the model: opaque, its own colour");
-        assert_eq!(picture.rgba[4..8], [199, 30, 30, 128], "the edge: half opaque, the model's colour");
+        assert_eq!(picture.rgba[..4], [200, 30, 30, 255], "the model: opaque, its own color");
+        assert_eq!(picture.rgba[4..8], [199, 30, 30, 128], "the edge: half opaque, the model's color");
         assert!(picture.rgba[8..].chunks(4).all(|p| p == [0, 0, 0, 0]), "nothing drawn: clear");
         assert_eq!(scene.background, gradient);
         assert!(rgba_transparent_with(None, &mut scene, &Camera::default(), 4, 2).is_err());

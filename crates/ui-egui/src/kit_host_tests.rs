@@ -344,7 +344,7 @@ mod fields {
                 assert_ne!(outline(&filled).0, outline(&empty).0, "{name}: filled and empty fills differ");
                 assert_ne!(outline(&filled).1, outline(&empty).1, "{name}: filled and empty borders differ");
             }
-            assert_eq!(filled.1, Some(t.form_ink), "{name}: a filled input's count is in text colour");
+            assert_eq!(filled.1, Some(t.form_ink), "{name}: a filled input's count is in text color");
             assert_eq!(empty.1, Some(t.form_dim), "{name}: an empty input's prompt is dim");
         }
         crate::theme::set_file_palette(None);
@@ -456,7 +456,7 @@ mod fields {
         let expr = crate::params_dialog::DocExpressions;
         use crate::ui_kit::Expressions;
         // Length steps adapt to the camera viewport zoom:
-        assert_eq!(expr.scrub_step(" mm", Some(1.0), 0.05), 0.001, "zoomed in (1% scale) uses micrometre-scale step");
+        assert_eq!(expr.scrub_step(" mm", Some(1.0), 0.05), 0.001, "zoomed in (1% scale) uses micrometer-scale step");
         assert_eq!(expr.scrub_step(" mm", Some(100.0), 20.0), 0.1, "standard view uses 0.1 mm step");
         assert_eq!(expr.scrub_step(" mm", Some(1000.0), 250.0), 1.0, "zoomed out (10x scale) uses 1 mm step");
         assert_eq!(expr.scrub_step(" deg", Some(100.0), 45.0), 1.0, "angles use a fixed 1 deg step");

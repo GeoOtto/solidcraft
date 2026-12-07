@@ -856,7 +856,7 @@ impl Reader {
         match self.unit {
             Some(u) => u,
             None => {
-                self.warn("The file does not give its unit (%MO..%); millimetres were assumed.".into());
+                self.warn("The file does not give its unit (%MO..%); millimeters were assumed.".into());
                 self.unit = Some(1.0);
                 1.0
             }

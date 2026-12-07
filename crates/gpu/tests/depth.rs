@@ -870,7 +870,7 @@ fn a_body_standing_on_another_keeps_its_own_cap_seen_at_an_angle() {
                     let wrong: Vec<_> = case.lower_cut.iter().filter_map(|p| at(*p).filter(|q| blue(*q)).map(|q| (p.x, p.z, q))).collect();
                     assert!(
                         wrong.is_empty(),
-                        "{mode} depth, fov {fov}, upper first {upper_first}: the upper body's colour on the lower cut at {wrong:?}"
+                        "{mode} depth, fov {fov}, upper first {upper_first}: the upper body's color on the lower cut at {wrong:?}"
                     );
                 }
             }

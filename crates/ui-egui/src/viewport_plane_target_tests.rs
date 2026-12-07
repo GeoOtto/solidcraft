@@ -163,7 +163,7 @@ fn a_plane_offset_from_a_face_is_drawn_over_the_face() {
                 assert!((lo.z - z).abs() < 1e-9 && (hi.z - z).abs() < 1e-9, "{at}");
                 assert!(lo.x <= 40.0 && hi.x >= x1 && lo.y <= 30.0 && hi.y >= 50.0, "covers the top face: {at}");
                 let (cx, cy) = (0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-                assert!((cx - 0.5 * (40.0 + x1)).abs() < 1e-6 && (cy - 40.0).abs() < 1e-6, "centred on the top face: {at}");
+                assert!((cx - 0.5 * (40.0 + x1)).abs() < 1e-6 && (cy - 40.0).abs() < 1e-6, "centered on the top face: {at}");
             }
             let h_side = crate::selection::origin_size(h.app.cam.half_height()) * 1.2;
             let clear = quad("Clear");

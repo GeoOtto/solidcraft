@@ -287,7 +287,7 @@ fn tip_about(
     let ground = points.iter().map(|p| p[2]).sum::<f64>() / points.len() as f64;
     let height = com[2] - ground;
     if height <= 0.0 {
-        warnings.push("the centre of mass is not above the contacts: no tilt tips it".into());
+        warnings.push("the center of mass is not above the contacts: no tilt tips it".into());
         return None;
     }
     let about = [polygon[i], polygon[(i + 1) % polygon.len()]];

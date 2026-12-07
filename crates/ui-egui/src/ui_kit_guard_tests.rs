@@ -1474,7 +1474,7 @@ const KIT_MESSAGE_PREFIXES: &[&str] = &["color.", "navbar.custom.", "search.", "
 /// every host gets them with the kit.
 fn host_message_ids() -> std::collections::BTreeSet<String> {
     let shared: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(solidcraft_ui_text::SHARED_ENGLISH).expect("the shared English catalogue is a JSON object");
+        serde_json::from_str(solidcraft_ui_text::SHARED_ENGLISH).expect("the shared English catalog is a JSON object");
     all_message_ids()
         .into_iter()
         .filter(|key| !KIT_MESSAGE_PREFIXES.iter().any(|prefix| key.starts_with(prefix)) && !shared.contains_key(key))

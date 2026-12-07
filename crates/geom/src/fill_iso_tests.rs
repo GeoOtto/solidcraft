@@ -341,8 +341,8 @@ fn patches_about_a_centre_have_proper_corners_there() {
             .iter()
             .map(|p| corner_angle(p, [1.0, 1.0]))
             .fold((180.0f64, f64::MAX), |(a, l), (b, x, y)| (a.min(b).min(180.0 - b), l.min(x).min(y)));
-        eprintln!("{n} sides: at the centre the patches' corners are at least {:.2}° from flat, derivatives at least {:.3e} long", worst.0, worst.1);
-        assert!(worst.0 > 0.5 && worst.1 > 1e-3, "{n} sides: a flat corner at the centre {worst:?}");
+        eprintln!("{n} sides: at the center the patches' corners are at least {:.2}° from flat, derivatives at least {:.3e} long", worst.0, worst.1);
+        assert!(worst.0 > 0.5 && worst.1 > 1e-3, "{n} sides: a flat corner at the center {worst:?}");
     }
 }
 
@@ -401,7 +401,7 @@ fn a_crown_fills_out_to_the_side_the_neighbours_face() {
         }
     };
     let sunk = middle(&iso_fill(&edges, &mut inward, &crowned).unwrap());
-    eprintln!("the window's middle {plain:.4} from the centre, crowned {out:.4}, crowned to inward neighbours {sunk:.4}");
+    eprintln!("the window's middle {plain:.4} from the center, crowned {out:.4}, crowned to inward neighbors {sunk:.4}");
     assert!(out > plain + 0.1 && sunk < plain - 0.1, "{plain} {out} {sunk}");
 }
 
@@ -426,7 +426,7 @@ fn a_fill_is_the_same_to_the_last_bit_every_time() {
     let (a, b) = (ring(0), ring(1));
     assert_eq!(a.patches, b.patches, "the ring");
     let (a, b) = (centre(&mut g0), centre(&mut g0));
-    assert_eq!(a.patches, b.patches, "about a centre");
+    assert_eq!(a.patches, b.patches, "about a center");
 }
 
 #[test]

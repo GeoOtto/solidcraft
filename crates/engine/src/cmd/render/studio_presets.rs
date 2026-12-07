@@ -232,7 +232,7 @@ pub(super) fn quality(s: &mut Session, params: &Value) -> Result<Value> {
     if !matches!(input.variant.as_str(), "fixed_samples_png" | "cpu_progressive_png") || !input.acknowledge_omissions {
         return Err(bad(
             command,
-            "an explicit fixed_samples_png or cpu_progressive_png projection and omission acknowledgement are required; full Q-* requirements remain unbound",
+            "an explicit fixed_samples_png or cpu_progressive_png projection and omission acknowledgment are required; full Q-* requirements remain unbound",
         ));
     }
     if input.variant == "fixed_samples_png" && input.cpu.is_some() {

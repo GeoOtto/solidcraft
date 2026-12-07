@@ -208,7 +208,7 @@ pub fn distribute(boxes: &[Aabb2], axis: Axis, spread: Spread) -> Result<Vec<Vec
             let gap = (high(last, axis) - low(first, axis) - sizes) / steps;
             let mut next = high(first, axis) + gap;
             let mut previous = (centre(first, axis), first_index);
-            let reordered = "equal gaps would change the boxes' centre order";
+            let reordered = "equal gaps would change the boxes' center order";
             for (_, &i) in middle {
                 let (Some(b), Some(m)) = (boxes.get(i), moves.get_mut(i)) else { continue };
                 let by = next - low(b, axis);

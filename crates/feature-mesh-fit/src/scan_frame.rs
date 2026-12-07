@@ -457,7 +457,7 @@ mod tests {
             pt(-5.0, 5.0, 0.15),
         ];
         let fit = fit_plane(&samples, 1e-3).unwrap();
-        assert!(!fit.is_planar, "noisy set must not be labelled planar");
+        assert!(!fit.is_planar, "noisy set must not be labeled planar");
         // Verify directly against the returned plane normal & origin.
         let mut expected_max = 0.0_f64;
         let mut expected_sum_sq = 0.0_f64;

@@ -821,11 +821,11 @@ fn build_sketch(arenas: &Arenas, sid: &str, doc: &mut Document) -> Result<(Sketc
                 curves.push((id, g, construction));
             }
             "circle" => {
-                keys.push(((id.to_string(), Role::Center), uv(g.get("center")).ok_or("a circle without a centre")?));
+                keys.push(((id.to_string(), Role::Center), uv(g.get("center")).ok_or("a circle without a center")?));
                 curves.push((id, g, construction));
             }
             "arc" => {
-                let c = uv(g.get("center")).ok_or("an arc without a centre")?;
+                let c = uv(g.get("center")).ok_or("an arc without a center")?;
                 let r = f(g, "radius").ok_or("an arc without a radius")?;
                 let (a0, a1) = (f(g, "start_angle").ok_or("an arc without angles")?, f(g, "end_angle").ok_or("an arc without angles")?);
                 keys.push(((id.to_string(), Role::Center), c));

@@ -470,7 +470,7 @@ pub(super) fn thread_on_in(st: &ModelState, feature: u64, component: Option<u64>
         let why = if ask.modeled && !cyl.internal && thin {
             let cut = format!("it would cut {:.2} mm of the thread's {basic:.2} mm depth", (dia / 2.0 - r_lo).max(0.0));
             let alt = other.map(|a| format!(", or thread this shaft {a}")).unwrap_or_default();
-            format!("this {shown} mm shaft is too thin for a modelled {m} thread: {cut}; make the shaft {} mm for {m}{alt}", show_mm(major))
+            format!("this {shown} mm shaft is too thin for a modeled {m} thread: {cut}; make the shaft {} mm for {m}{alt}", show_mm(major))
         } else {
             let takes = other.map(|a| format!("; this {place} takes {a}")).unwrap_or_default();
             format!("an {text} thread does not fit a {dia:.2} mm {place}{takes}")
@@ -808,7 +808,7 @@ fn thread_grooves(
     }
     if len / lead > 190.0 {
         return Err(DocError::Invalid(format!(
-            "a modelled thread is limited to 190 turns ({:.0} mm at this lead); use a cosmetic one",
+            "a modeled thread is limited to 190 turns ({:.0} mm at this lead); use a cosmetic one",
             190.0 * lead
         )));
     }
@@ -847,10 +847,10 @@ fn thread_grooves(
         let shown = show_mm(dia);
         return Err(DocError::Invalid(if t.internal {
             let alt = alt(dia).map(|a| format!(", or thread this hole {a}")).unwrap_or_default();
-            format!("this {shown} mm hole is too wide for a modelled {m} thread: {cut}{drill_for}{alt}")
+            format!("this {shown} mm hole is too wide for a modeled {m} thread: {cut}{drill_for}{alt}")
         } else {
             let alt = alt(dia).map(|a| format!(", or thread this shaft {a}")).unwrap_or_default();
-            format!("this {shown} mm shaft is too thin for a modelled {m} thread: {cut}; make the shaft {} mm for {m}{alt}", show_mm(d))
+            format!("this {shown} mm shaft is too thin for a modeled {m} thread: {cut}; make the shaft {} mm for {m}{alt}", show_mm(d))
         }));
     }
     // The section, the thread service's (`solidcraft_kernel::threads::groove_section`): from the
@@ -887,10 +887,10 @@ fn thread_grooves(
         let shown = show_mm(dia);
         return Err(DocError::Invalid(if t.internal {
             let alt = alt(dia).map(|a| format!(", or thread this hole {a}")).unwrap_or_default();
-            format!("this {shown} mm hole is too narrow for a modelled {m} thread (its teeth would fill the hole){drill_for}{alt}")
+            format!("this {shown} mm hole is too narrow for a modeled {m} thread (its teeth would fill the hole){drill_for}{alt}")
         } else {
             let alt = alt(dia).map(|a| format!(", or thread this shaft {a}")).unwrap_or_default();
-            format!("this {shown} mm shaft is too thick for a modelled {m} thread; make the shaft {} mm for {m}{alt}", show_mm(d))
+            format!("this {shown} mm shaft is too thick for a modeled {m} thread; make the shaft {} mm for {m}{alt}", show_mm(d))
         }));
     }
     if !(r0.is_finite() && r1.is_finite() && r0 > 0.0) {
@@ -1132,7 +1132,7 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
         return Err(DocError::Invalid("a Thread feature takes at most 1024 cylindrical faces".into()));
     }
     if *to_bottom && (!*modeled || ease_out.is_some()) {
-        return Err(DocError::Invalid("a thread runs to the bottom only when it is modelled and its end does not fade out".into()));
+        return Err(DocError::Invalid("a thread runs to the bottom only when it is modeled and its end does not fade out".into()));
     }
     let offset = offset.as_deref().map(|e| val(vals, e, Kind::Length)).transpose()?.unwrap_or(0.0);
     if !(offset >= 0.0 && offset.is_finite()) {
@@ -1172,7 +1172,7 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
         face_as_drawn: *face_as_drawn,
     };
     if ease_out.is_some() && !*modeled {
-        return Err(DocError::Invalid("a runout is cut only on a modelled thread".into()));
+        return Err(DocError::Invalid("a runout is cut only on a modeled thread".into()));
     }
     let ask = ThreadAsk { ease_out: runout(vals, ease_out)?, ..ask };
     let angle = chamfer_angle.as_deref().map(|e| val(vals, e, Kind::Angle)).transpose()?;
@@ -1371,7 +1371,7 @@ fn tap_tools_apart(group: &[&ThreadOn]) -> bool {
 /// made with `continuous_flanks`. `None` leaves the taps to be cut one at a time: an unsupported
 /// tap, overlapping tools, a wall the kernel can't set to the size or a refused boolean. Every
 /// wall is set before the first groove: a wall set on a grooved body pays for each groove on it
-/// (docs/perf.md, "A modelled Thread on holes").
+/// (docs/perf.md, "A modeled Thread on holes").
 pub(super) fn cut_apart_taps(st: &ModelState, ons: &[ThreadOn], continuous_flanks: bool) -> Result<Option<ModelState>> {
     if ons.len() < 2 || super::EVAL_VALIDATION.get() != kernel::Validation::EachFeature {
         return Ok(None);
@@ -1475,7 +1475,7 @@ fn sized_face(input: Traced, t: &ThreadInfo, cyl: &kernel::CylinderFace, size: F
     let (from, to) = (show_mm(2.0 * cyl.radius), show_mm(2.0 * size.radius));
     let refused = |why: String| {
         DocError::Invalid(format!(
-            "a modelled thread sets its face to the thread's size first, and this {from} mm {place} can't be set to {to} mm, {of}: {why}; make the {place} {to} mm where it is made, or make the thread cosmetic"
+            "a modeled thread sets its face to the thread's size first, and this {from} mm {place} can't be set to {to} mm, {of}: {why}; make the {place} {to} mm where it is made, or make the thread cosmetic"
         ))
     };
     let unmoved = |e: kernel::KernelError| refused(format!("the kernel could not move its face there ({e})"));
@@ -1507,7 +1507,7 @@ fn moved_to_size(moved: &Body, t: &ThreadInfo, cyl: &kernel::CylinderFace, size:
 /// groove is cut from. Faces whose moves differ by no more than [`AT_SIZE`] (one thread's holes,
 /// each wall's radius measured apart) go in one face move by the first one's distance, which
 /// leaves each within [`AT_SIZE`] of its size: a move works on the whole body, so one per face
-/// costs the body's size again for each (docs/perf.md, "A modelled Thread on holes"). `None` where
+/// costs the body's size again for each (docs/perf.md, "A modeled Thread on holes"). `None` where
 /// a move fails or leaves a face off its size; [`sized_face`], one face at a time, says which and
 /// why.
 fn sized_faces(input: Traced, group: &[&ThreadOn]) -> Result<Option<(Traced, Vec<f64>)>> {
@@ -1619,7 +1619,7 @@ fn narrowed_bore(input: Traced, t: &ThreadInfo, cyl: &kernel::CylinderFace, ease
         let m = &t.designation;
         let drill_for = drill.map(|drill| format!("; drill {} mm for {m}", show_mm(drill))).unwrap_or_default();
         return Err(DocError::Invalid(format!(
-            "this {} mm hole is too wide for a modelled {m} thread and can't be filled in to fit it: its wall is open along the thread (a cross hole, a cut through the side or a slanted end){drill_for}",
+            "this {} mm hole is too wide for a modeled {m} thread and can't be filled in to fit it: its wall is open along the thread (a cross hole, a cut through the side or a slanted end){drill_for}",
             show_mm(2.0 * radius)
         )));
     }

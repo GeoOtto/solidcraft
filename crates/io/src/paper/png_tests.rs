@@ -178,7 +178,7 @@ fn a_hairline_stays_a_pixel_wide_in_black_and_white() {
         (40..60).map(|y| image.at(100, y)[0]).collect::<Vec<u8>>()
     };
     let grey = column(PngColour::Grey);
-    assert!(grey.iter().all(|v| *v > 200) && grey.iter().any(|v| *v < 255), "a tenth of a pixel is light grey: {grey:?}");
+    assert!(grey.iter().all(|v| *v > 200) && grey.iter().any(|v| *v < 255), "a tenth of a pixel is light gray: {grey:?}");
     let bw = column(PngColour::BlackWhite);
     assert_eq!(bw.iter().filter(|v| **v == 0).count(), 1, "one black pixel across: {bw:?}");
     let edge = image(&small(), PngOptions { dpi: 100.0, colour: PngColour::Grey });
@@ -186,8 +186,8 @@ fn a_hairline_stays_a_pixel_wide_in_black_and_white() {
     // A bar a fifth of a pixel wide over column 100's centre: grey in greyscale, black in black and white.
     let bar = scene(p(20.0, 10.0), vec![Item::Fill { region: Region2 { outer: rectangle(p(10.045, 2.0), p(10.065, 8.0)), holes: vec![] } }]);
     let grey = image(&bar, AT_254).at(100, 50)[0];
-    assert!(grey > 0 && grey < 255, "under half a pixel is grey: {grey}");
-    assert_eq!(image(&bar, PngOptions { dpi: 254.0, colour: PngColour::BlackWhite }).at(100, 50), [0], "its centre is inside");
+    assert!(grey > 0 && grey < 255, "under half a pixel is gray: {grey}");
+    assert_eq!(image(&bar, PngOptions { dpi: 254.0, colour: PngColour::BlackWhite }).at(100, 50), [0], "its center is inside");
 }
 
 /// A closed outline is joined where it starts, like its other corners, not left with two caps.
@@ -476,7 +476,7 @@ fn black_and_white_dithers_pictures_and_keeps_lines_solid() {
     assert!(report.dithered);
     let image = read(whole);
     let black = (8..24).flat_map(|y| (8..24).map(move |x| (x, y))).filter(|&(x, y)| y != 19 && y != 20 && image.at(x, y)[0] == 0).count();
-    assert_eq!(black, 14 * 16 / 2, "half of mid grey is black, away from the line");
+    assert_eq!(black, 14 * 16 / 2, "half of mid gray is black, away from the line");
     assert!((0..200).all(|x| image.at(x, 19)[0] == 0 && image.at(x, 20)[0] == 0), "the line is solid across the picture");
     assert!(!bytes(&small(), options).1.dithered, "nothing to dither");
 }

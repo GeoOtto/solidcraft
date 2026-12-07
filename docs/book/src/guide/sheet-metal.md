@@ -134,7 +134,7 @@ it, and can be typed for any rule.
 **Import pack…** reads a JSON or CSV file of rules, from you or your shop, into your personal
 rules, and **Export pack…** writes them as one. The format is in
 `docs/formats/sheet-rule-packs.md`. Over MCP, `sheet.rule_library` lists the library and
-`sheet.manage_rules {"name": "AL", "material": "Aluminium 5052-H32", "gauge": "14"}` makes a rule of
+`sheet.manage_rules {"name": "AL", "material": "Aluminum 5052-H32", "gauge": "14"}` makes a rule of
 one gauge (`"gauge": "1.5 mm"` a metric thickness; with `bend_method` for the K-factor estimate; its reply's `notes` say what was
 estimated).
 

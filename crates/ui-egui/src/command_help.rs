@@ -627,7 +627,7 @@ mod tests {
                 for name in ["surface", "form", "mesh", "sketch"] {
                     let accent = icon_svg::accent_index(name).unwrap_or_else(|| panic!("accent {name}"));
                     let image = band(source, look(Some(accent)), 240).unwrap_or_else(|| panic!("{id}: no band"));
-                    assert_ne!(image.pixels, blue.pixels, "{id}: the {name} accent changes the colours");
+                    assert_ne!(image.pixels, blue.pixels, "{id}: the {name} accent changes the colors");
                     assert_eq!(alpha(&image), alpha(&blue), "{id}: the {name} accent keeps the shape");
                 }
             }

@@ -441,7 +441,7 @@ fn requested_menu_icons_have_artwork_and_match_manifest() {
 
     let navigation = h.app.preferences.navigation_bar.clone();
     h.call("ui.prefs", json!({"navigation_bar":{"slots":["orbit","pan","zoom","spin","fit","look_at","home","selection_mode","visual_style","projection","display","grid","ground_shadow","ambient_occlusion"]}}));
-    collect(&mut h, "navigation catalogue", &mut requested);
+    collect(&mut h, "navigation catalog", &mut requested);
     let size = h.ctx.content_rect().size();
     h.call("ui.resize", json!({"width":500,"height":800}));
     h.frames(3);

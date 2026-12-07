@@ -572,7 +572,7 @@ fn end_plate_mirror_holes_and_centre_plate() {
     assert_eq!(k.canvas.note.as_deref(), Some(tr!("error.end_plate_centred")));
     mirror(&mut k, &vals);
     let holes = k.params["holes"].as_array().unwrap().clone();
-    assert_eq!(holes.len(), 5, "the hole on the centreline has no mirror: {holes:?}");
+    assert_eq!(holes.len(), 5, "the hole on the centerline has no mirror: {holes:?}");
     assert_eq!(holes[3], json!({"x": "50 mm", "y": "50 mm", "vertical": false}));
     assert_eq!(holes[4], json!({"x": "-20 mm", "y": "-50 mm", "vertical": true}));
     // Again: every hole has its mirror, and the sketch says so.

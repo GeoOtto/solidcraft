@@ -2892,7 +2892,7 @@ mod tests {
         s.model.settle_import_checks();
         let result = s.model.result(id).unwrap();
         let warning = result.warning.clone().unwrap_or_default();
-        assert!(warning.contains("solid 'Bloco': needs repair before it can be modelled: SMLib's check fails it: "), "{warning}");
+        assert!(warning.contains("solid 'Bloco': needs repair before it can be modeled: SMLib's check fails it: "), "{warning}");
         let issues = &result.import_report.as_ref().unwrap().issues;
         assert!(issues.iter().any(|i| i.kind == solidcraft_kernel::IssueKind::NeedsRepair && i.part == "Bloco"), "{issues:?}");
         assert_eq!(s.model.take_import_notices(), [id], "a window is told once");
@@ -4181,7 +4181,7 @@ mod tests {
         let v0 = vol(&mut s);
         run(&mut s, "document.units", json!({"units": "in"}));
         assert_eq!(s.doc.units, "in");
-        assert!((vol(&mut s) - v0).abs() < 1e-6, "feature inputs keep their millimetres");
+        assert!((vol(&mut s) - v0).abs() < 1e-6, "feature inputs keep their millimeters");
         assert!(s.execute("document.units", &json!({"units": "furlong"})).is_err());
         // A unit-less parameter used as a length keeps its millimetres; a plain count stays a number.
         let mut s = Session::default();

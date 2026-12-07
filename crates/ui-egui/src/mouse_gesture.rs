@@ -1209,7 +1209,7 @@ mod tests {
         let mut app = gesture_app();
         drag(&mut app, &[PRESS, PRESS + vec2(OPEN_DRAG - 1.0, 0.0), PRESS + vec2(OPEN_DRAG, 0.0)], false);
         assert!(is_open(&app), "four points opens it");
-        assert_eq!(app.gesture.wheel.as_ref().map(|w| w.centre), Some(PRESS), "centred where the button went down");
+        assert_eq!(app.gesture.wheel.as_ref().map(|w| w.centre), Some(PRESS), "centered where the button went down");
         assert!(app.tool.is_none() && app.dialog.is_none(), "nothing is taken inside the hub");
     }
 

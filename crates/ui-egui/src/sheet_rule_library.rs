@@ -100,7 +100,7 @@ pub(crate) fn radius_mm(values: &[String], doc: &Document, thickness: f64) -> Op
 }
 
 /// Fill the manager with a library pick: the gauge's thickness and the material, under the
-/// pick's name (`Aluminium 5052-H32, 14 ga`): the design's rule of that name when it has one,
+/// pick's name (`Aluminum 5052-H32, 14 ga`): the design's rule of that name when it has one,
 /// else a new rule, as a personal rule is recalled. The working radius, reliefs, gaps and angle
 /// display stay as the manager shows them; a pack's own radius and K-factor are taken. Returns
 /// the notes the section shows.
@@ -125,9 +125,11 @@ fn fill(sm: &mut Sm, entry: &PackRule, doc: &Document, method: BendMethod) -> Ve
     let notes = estimate(values, entry, doc, method);
     material.clone_from(&entry.rule.material);
     let rules = design_rules(doc);
-    *pick = rules.iter().position(|r| r.name == entry.rule.name).unwrap_or(rules.len());
+    // A design saved before the US spelling names its rule `Aluminium ...`: it is still this pick.
+    let same = |name: &str| library::us_material_name(name) == entry.rule.name;
+    *pick = rules.iter().position(|r| same(&r.name)).unwrap_or(rules.len());
     name.clone_from(&entry.rule.name);
-    *active = doc.sheet_rule(None).name == entry.rule.name || *pick >= rules.len();
+    *active = same(&doc.sheet_rule(None).name) || *pick >= rules.len();
     // The manager loads a rule's values only when its Rule box changes: these are now its own.
     *loaded = Some(*pick);
     notes

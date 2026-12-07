@@ -116,7 +116,7 @@ fn spec(p: &Value, cmd: &str) -> Result<(GearSpec, Extent)> {
         return Err(bad(
             cmd,
             format!(
-                "the axle hole, with its offset, must stay inside 90% of the gear's {limit} circle (a radius of {room:.3} mm from the gear's centre)"
+                "the axle hole, with its offset, must stay inside 90% of the gear's {limit} circle (a radius of {room:.3} mm from the gear's center)"
             ),
         ));
     }

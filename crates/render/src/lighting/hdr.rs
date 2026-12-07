@@ -74,7 +74,7 @@ impl HdrSource {
         if [exposure].into_iter().chain(correction).any(|x| !x.is_finite() || x <= 0.0)
             || metadata.pixel_aspect_ratio.is_some_and(|x| !x.is_finite() || (x - 1.0).abs() > 1e-6)
         {
-            return Err(invalid("HDR exposure, colour correction and square-pixel metadata must be finite and positive"));
+            return Err(invalid("HDR exposure, color correction and square-pixel metadata must be finite and positive"));
         }
         let offset = usize::try_from(cursor.position()).map_err(|_| invalid("HDR data offset overflow"))?;
         if offset.checked_add(4).is_none_or(|end| end > bytes.len()) {

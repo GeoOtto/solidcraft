@@ -545,7 +545,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
                     kind: Some(surface.kind()),
                     fit: Some(fit),
                     max_deviation,
-                    typed_by: "joined: neighbours on one surface",
+                    typed_by: "joined: neighbors on one surface",
                     supergroup: None,
                     freeform: None,
                     tris,

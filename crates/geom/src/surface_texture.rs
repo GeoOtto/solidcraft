@@ -214,7 +214,7 @@ impl Indication {
         match &self.specification {
             Specification::Iso21920_1_2021 { lines } => {
                 for (i, line) in lines.iter().enumerate() {
-                    require(amplitude(line.limit_um), "ISO limit must be finite, above zero and at most 1e6 micrometres")?;
+                    require(amplitude(line.limit_um), "ISO limit must be finite, above zero and at most 1e6 micrometers")?;
                     for previous in lines.iter().take(i).filter(|p| p.parameter == line.parameter) {
                         require(previous.tolerance != line.tolerance, "duplicate ISO parameter and tolerance type")?;
                         require(previous.acceptance == line.acceptance, "paired ISO limits must use the same acceptance rule")?;

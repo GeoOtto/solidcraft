@@ -431,7 +431,7 @@ fn double_clicking_a_component_modelled_here_activates_it_once() {
     f.app.run("component.activate", json!({"component": "root"})).unwrap();
     assert!(double_click_face(&mut f.app, &body));
     assert_eq!(f.app.session.active_component, bracket);
-    assert_eq!(f.app.docs.count(), 1, "a component modelled here opens nothing");
+    assert_eq!(f.app.docs.count(), 1, "a component modeled here opens nothing");
     assert!(f.app.edit_in_place.active.is_none() && f.app.edit_in_place.pending.is_none());
     // Active already: the double-click is left to whatever the face itself offers
     assert!(!double_click_face(&mut f.app, &body));
@@ -442,7 +442,7 @@ fn double_clicking_a_body_of_this_design_or_with_the_preference_off_does_nothing
     let mut f = assembly("double-off");
     let made = f.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [0, -200, 0], "operation": "new"})).unwrap();
     let own = made["created_bodies"][0].as_str().unwrap().to_string();
-    assert!(!double_click_face(&mut f.app, &own), "a body modelled here is not a linked design");
+    assert!(!double_click_face(&mut f.app, &own), "a body modeled here is not a linked design");
     let linked = f.app.session.occurrence_bodies(&f.app.session.doc.first_path(f.plate), true).unwrap().into_iter().next().unwrap();
     f.app.preferences.double_click_components = false;
     assert!(!double_click_face(&mut f.app, &linked));

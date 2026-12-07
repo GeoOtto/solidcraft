@@ -680,7 +680,7 @@ pub(super) fn clearance(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let mut out: Vec<solidcraft_kernel::Result<Option<f64>>> = Vec::new();
         if out.try_reserve_exact(pairs.len()).is_err() {
-            nearest_oom = Some(bad(cmd, "not enough memory to compute nearest neighbours in inspect.clearance; reduce the number of bodies"));
+            nearest_oom = Some(bad(cmd, "not enough memory to compute nearest neighbors in inspect.clearance; reduce the number of bodies"));
             return Vec::new();
         }
         let mut pos = 0usize;

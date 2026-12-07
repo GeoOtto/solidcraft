@@ -213,7 +213,7 @@ pub(super) fn outside_sheet(d: &Drawing, sheet: u64, shown: &SheetScene, cmd: &s
                     FindingKind::OutsideSheet,
                     sheet,
                     object(CheckedKind::View, group.object),
-                    "its automatic centre marks lie off the paper".into(),
+                    "its automatic center marks lie off the paper".into(),
                 ));
             }
         }

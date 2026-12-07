@@ -633,7 +633,7 @@ fn a_linear_dimension_measures_from_a_holes_centre() {
     let v = ids::encode(view);
     let linear = |a: Value| json!({"view": v, "kind": {"linear": {"a": a, "b": [80, 0, 0]}}});
     let cases = [
-        (linear(json!({"centre": [40, 0, 30]})), "isn't a circle or an arc: a centre is a circle's or an arc's"),
+        (linear(json!({"centre": [40, 0, 30]})), "isn't a circle or an arc: a center is a circle's or an arc's"),
         (linear(json!({"centre": {"point": [40, 0, 30], "path": [1]}})), "{centre: a circle or an arc}"),
         (linear(json!({"centre": [40, 0, 30], "edges": [[40, 0, 30], [0, 0, 15]]})), "{centre: a circle or an arc}"),
         (linear(json!({"centre": [40, 20, 15]})), "no edge at [40, 20, 15]"),
@@ -2686,7 +2686,7 @@ fn the_bores_centres_stay_put_and_a_lost_bore_takes_its_centre_dimensions() {
     let read = |s: &mut Session| -> Vec<Value> {
         let one = |d: &Value| {
             let read = run(s, INSPECT, json!({"dimension": d["dimension"]}));
-            assert_eq!(read["record"]["kind"], d["record"]["kind"], "a centre's reference moved: {read}");
+            assert_eq!(read["record"]["kind"], d["record"]["kind"], "a center's reference moved: {read}");
             read
         };
         three.iter().map(one).collect()
@@ -2699,7 +2699,7 @@ fn the_bores_centres_stay_put_and_a_lost_bore_takes_its_centre_dimensions() {
     let all_lost = |reads_now: Vec<Value>| {
         for (r, v) in reads_now.iter().zip(values) {
             assert_eq!(r["status"], "lost", "{r}");
-            assert!(r.get("value").is_none() && r.get("text").is_none(), "a lost centre reads nothing: {r}");
+            assert!(r.get("value").is_none() && r.get("text").is_none(), "a lost center reads nothing: {r}");
             assert!(r["why"].as_str().is_some_and(|why| !why.is_empty()), "{r}");
             assert!(r["last_good"].as_f64().is_some_and(|last| (last - v).abs() < 1e-9), "its last value is {v}: {r}");
         }
@@ -3724,7 +3724,7 @@ fn a_turned_views_dimension_reads_the_same_and_turns_with_it() {
     };
     let before = layout(&mut s);
     let (a, b) = line(&before);
-    assert!((a.y - b.y).abs() < 1e-9 && a.y < 150.0, "horizontal, below the view's centre: {before}");
+    assert!((a.y - b.y).abs() < 1e-9 && a.y < 150.0, "horizontal, below the view's center: {before}");
     let turn = |s: &mut Session, degrees: f64| {
         s.execute("drawing.view.edit", &json!({"view": ids::encode(view), "set": {"rotation": degrees}})).unwrap();
     };
@@ -3740,7 +3740,7 @@ fn a_turned_views_dimension_reads_the_same_and_turns_with_it() {
     let half = layout(&mut s);
     reads(&half, 80.0, "80.00");
     let (a, b) = line(&half);
-    assert!((a.y - b.y).abs() < 1e-9 && a.y > 150.0, "horizontal, above the view's centre: {half}");
+    assert!((a.y - b.y).abs() < 1e-9 && a.y > 150.0, "horizontal, above the view's center: {half}");
     assert!((reads_along(&half) - Vec2::X).len() < 1e-9, "its text reads left to right: {half}");
 
     turn(&mut s, 0.0);

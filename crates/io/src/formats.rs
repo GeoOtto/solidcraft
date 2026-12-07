@@ -708,7 +708,7 @@ mod tests {
         let defaults = crate::KicadOptions::default();
         let OptionKind::Choice { choices, default } = kind("copper") else { panic!("copper is a choice") };
         assert_eq!(crate::KicadCopper::parse(choices[*default].0), Some(defaults.copper));
-        let OptionKind::Color { default } = kind("color") else { panic!("color is a colour") };
+        let OptionKind::Color { default } = kind("color") else { panic!("color is a color") };
         let expected = crate::DEFAULT_BOARD_COLOR.map(|c| (c * 255.0).round() as u8);
         assert_eq!(*default, expected);
         let OptionKind::Number { from_file: Some(read), .. } = kind("thickness") else { panic!("thickness comes from the file") };

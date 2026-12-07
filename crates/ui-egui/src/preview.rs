@@ -3663,10 +3663,10 @@ mod tests {
         assert!(green[1] > green[0] && green[1] > green[2] && green[3] == 255, "{green:?}");
         assert!(!looks.contains_key("Text"), "{looks:?}");
         let b = build_as(&p.before, &p.after, colors(), None, &looks);
-        assert!(count(&b.scene, &b.scene.tris, crate::gpu::TRI_SIZE, green) > 0, "the plate in its colour");
-        assert!(count(&b.scene, &b.scene.tris, crate::gpu::TRI_SIZE, colors().new_body) > 0, "the text in the New Body colour");
+        assert!(count(&b.scene, &b.scene.tris, crate::gpu::TRI_SIZE, green) > 0, "the plate in its color");
+        assert!(count(&b.scene, &b.scene.tris, crate::gpu::TRI_SIZE, colors().new_body) > 0, "the text in the New Body color");
         let b = compute(&s, &cmds, colors()).unwrap();
-        assert_eq!(count(&b.scene, &b.scene.tris, crate::gpu::TRI_SIZE, green), 0, "not a plugin run: the New Body colour");
+        assert_eq!(count(&b.scene, &b.scene.tris, crate::gpu::TRI_SIZE, green), 0, "not a plugin run: the New Body color");
     }
 
     fn session_of(cmds: &[(&str, Value)]) -> Session {

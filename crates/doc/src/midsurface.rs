@@ -2285,7 +2285,7 @@ fn joint_circles(pairs: &[Pair], joints: &[Joint], i: usize) -> Result<Vec<(usiz
             continue;
         };
         // The halfway plane has the frame's axes: a point on it reads the same in both.
-        let [u, v] = ms::in_frame(&frame, *centre).map_err(ops_err("a joint's centre"))?;
+        let [u, v] = ms::in_frame(&frame, *centre).map_err(ops_err("a joint's center"))?;
         out.push((j.pairs[1], JointCircle { centre: Vec2::new(u, v), radius: *radius, inner, outer }));
     }
     Ok(out)
@@ -2906,7 +2906,7 @@ pub fn completeness(analysis: &Analysis, built: &[Pair]) -> Completeness {
                 c.reported.push((f, format!("a face tilted toward it could not be checked as a drafted wall (unchecked: {why}): not covered")))
             }
             Some(Reason::NoFacingFace) => c.reported.push((f, "nothing faces it across material".to_string())),
-            None => c.reported.push((f, "not analysed".to_string())),
+            None => c.reported.push((f, "not analyzed".to_string())),
         }
     }
     c

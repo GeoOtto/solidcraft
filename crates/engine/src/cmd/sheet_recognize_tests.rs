@@ -390,7 +390,7 @@ fn modelled_tongue(s: &mut Session) {
 
 /// #11903's Recognize route: a bend modelled on the edge of an opening is read as a bend, the
 /// plate running on to its sharp into the opening as it does along its outline (refused before:
-/// "meets a modelled bend along an edge that is not on a line of its outline"). Under a rule of
+/// "meets a modeled bend along an edge that is not on a line of its outline"). Under a rule of
 /// its own T 2 and R 2 (K 0.44, reliefs 2 x 1) the solid is kept, but for the rule's bend reliefs
 /// behind the bend's ends, where the plate runs on past them along the opening's edge, as it does
 /// past a bend on its outline: 2 x 2 x 1 x T. One bend, 90°, 20 long, BA = (π/2)(R + K T), and

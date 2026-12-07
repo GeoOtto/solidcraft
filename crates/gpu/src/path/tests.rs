@@ -2888,7 +2888,7 @@ fn gpu_furnace_fixed_seed_and_cancellation() {
         task.complete_sample().unwrap();
     }
     let result = task.read_linear().unwrap();
-    eprintln!("furnace centre {:?}; BVH {:.3} ms; upload {} bytes / {:.3} ms", result[27], task.metrics.0, task.metrics.1, task.metrics.2);
+    eprintln!("furnace center {:?}; BVH {:.3} ms; upload {} bytes / {:.3} ms", result[27], task.metrics.0, task.metrics.1, task.metrics.2);
     // The oracle includes Schlick entry/exit attenuation even at IOR=1, plus single-
     // scattering GGX. It is near-white, not an exactly energy-preserving Lambert model.
     for index in [27, 28, 35, 36] {
@@ -2987,12 +2987,12 @@ fn path_performance() {
     let centre = linear[540 * 1920 + 960];
     let lit = linear.iter().filter(|p| p[0] > 0.01).count();
     eprintln!(
-        "PATH_BENCH_DIAGNOSTIC coverage={coverage:.6} centre={centre:?} lit_pixels={lit} nearby={:?}",
+        "PATH_BENCH_DIAGNOSTIC coverage={coverage:.6} center={centre:?} lit_pixels={lit} nearby={:?}",
         [linear[500 * 1920 + 960], linear[540 * 1920 + 1000], linear[580 * 1920 + 960]]
     );
     assert_eq!(centre[3], 1.0);
     assert!(centre[0] > 0.01, "benchmark must actually shade the sphere: {centre:?}");
-    eprintln!("PATH_BENCH_IMAGE coverage={coverage:.6} centre={centre:?}");
+    eprintln!("PATH_BENCH_IMAGE coverage={coverage:.6} center={centre:?}");
     eprintln!(
         "PATH_BENCH input_triangles={} resolution=1920x1080 spp={} bvh_ms={:.3} upload_bytes={} upload_ms={:.3} admitted_bytes={} render_seconds={:.6} ms_per_spp={:.3}",
         admitted.triangles,

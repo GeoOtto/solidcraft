@@ -783,7 +783,7 @@ mod tests {
             let mut tracking = Tracking::default();
             let centre = Vec2::new(-10.0, 3.0);
             tracking.update(&sk, &Plane::XY, &proj, to(centre), false);
-            assert!(tracking.guide.is_none(), "no zero-length guide at the centre");
+            assert!(tracking.guide.is_none(), "no zero-length guide at the center");
             for end in [Vec2::new(35.0, 3.0), Vec2::new(-35.0, 3.0), Vec2::new(-10.0, 38.0), Vec2::new(-10.0, -38.0)] {
                 tracking.update(&sk, &Plane::XY, &proj, to(end), false);
                 let (a, b) = tracking.guide.expect("all four directions");
@@ -797,7 +797,7 @@ mod tests {
             let mid = Vec2::new(20.0, -20.0);
             tracking.update(&sk, &Plane::XY, &proj, to(mid), false);
             tracking.update(&sk, &Plane::XY, &proj, to(Vec2::new(20.0, 20.0)), false);
-            assert!(tracking.guide.unwrap().0.dist(mid) < 1e-8, "new MID replaces centre");
+            assert!(tracking.guide.unwrap().0.dist(mid) < 1e-8, "new MID replaces center");
             sk.curves.iter_mut().find(|c| c.id == "l").unwrap().id = "renamed".into();
             tracking.update(&sk, &Plane::XY, &proj, to(Vec2::new(20.0, 20.0)), false);
             assert!(tracking.guide.is_none(), "removed references cannot leave a stale guide");

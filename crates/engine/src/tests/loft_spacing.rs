@@ -182,14 +182,14 @@ fn a_small_end_section_moved_off_centre_never_builds_a_body_past_its_sections() 
             // the one refusal expected: the kernel check finds the skin off its edges (today
             // at centre 17, where the chord-length skin dips behind its first plane)
             Err(crate::EngineError::Other(e)) if e.contains("check refuses the result") && e.contains("Bad Gap") => continue,
-            Err(e) => panic!("centre {first_centre}: refused for another reason: {e:?}"),
+            Err(e) => panic!("center {first_centre}: refused for another reason: {e:?}"),
         }
         let (lo, hi) = bounds(&mut moved, "Body");
         assert!(
             lo[1] > -20.0 - 0.05 && hi[1] < 20.0 + 0.05 && lo[2] > 8.0 - 0.05 && hi[2] < 32.0 + 0.05,
-            "centre {first_centre}: from {lo:?} to {hi:?}"
+            "center {first_centre}: from {lo:?} to {hi:?}"
         );
         let got = volume(&mut moved);
-        assert!(rel(got, want) < 1e-2, "centre {first_centre}: {got} vs {want}");
+        assert!(rel(got, want) < 1e-2, "center {first_centre}: {got} vs {want}");
     }
 }

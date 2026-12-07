@@ -1130,7 +1130,7 @@ pub struct RigProjection {
 fn studio_lighting_schema(_: &mut SchemaGenerator) -> Schema {
     let vector = finite_vector_schema(f64::MAX);
     json_schema!({
-        "description": "Lights as the renderers take them, in world mm: rectangular area lights (a centre, half-edge vectors u and v, and an RGB radiance) and an optional sun.",
+        "description": "Lights as the renderers take them, in world mm: rectangular area lights (a center, half-edge vectors u and v, and an RGB radiance) and an optional sun.",
         "type": "object",
         "properties": {
             "sun": {
@@ -1165,7 +1165,7 @@ fn studio_lighting_schema(_: &mut SchemaGenerator) -> Schema {
 fn stage_schema(_: &mut SchemaGenerator) -> Schema {
     let vector = finite_vector_schema(f64::MAX);
     json_schema!({
-        "description": "Render-only panels: each a rectangle by its centre and half-edge vectors u and v, in world mm, with a linear reflectance.",
+        "description": "Render-only panels: each a rectangle by its center and half-edge vectors u and v, in world mm, with a linear reflectance.",
         "type": "array",
         "items": {
             "type": "object",

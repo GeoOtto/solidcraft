@@ -137,7 +137,7 @@ fn hostile_artwork_is_an_error_not_a_panic() {
     }
     assert!(TEST_SET.parse("<svg><path d=\"M 1\"/></svg>").is_err());
     assert!(TEST_SET.parse("<svg><g></svg>").is_err());
-    assert!(TEST_SET.parse("<svg><path d=\"M 0 0 L 1 1\" fill=\"#123456\"/></svg>").is_err(), "a colour outside the set's roles");
+    assert!(TEST_SET.parse("<svg><path d=\"M 0 0 L 1 1\" fill=\"#123456\"/></svg>").is_err(), "a color outside the set's roles");
 }
 
 #[test]

@@ -1697,8 +1697,8 @@ fn render_preview_tab_surfaces_use_published_gradient_through_fade() {
             } else if progress == 1.0 {
                 assert_eq!(colors, expected_end);
             } else if progress <= 0.5 {
-                assert_ne!(colors, expected_start, "the Render canvas must leave the starting colours at {progress}");
-                assert_ne!(colors, expected_end, "the Render canvas must receive intermediate fade colours at {progress}");
+                assert_ne!(colors, expected_start, "the Render canvas must leave the starting colors at {progress}");
+                assert_ne!(colors, expected_end, "the Render canvas must receive intermediate fade colors at {progress}");
                 assert_ne!(colors, previous, "the Render canvas fade must advance between early samples at {progress}");
             }
             // At 75% elapsed time, ease-out cubic is already 98.4375% of the way to the
@@ -1769,7 +1769,7 @@ fn render_preview_tab_surfaces_preserve_scene_backplates_and_viewport_overrides(
         h.app.run("render.settings.set", json!({"name":"Studio","set":{"camera":h.app.cam}})).unwrap();
         setups::load(&mut h.app);
         let authored = h.app.session.doc.clone();
-        assert_eq!(render_preview_background_frame(&mut h, 11.0), scene, "even a saved default-colour backplate is scene-owned");
+        assert_eq!(render_preview_background_frame(&mut h, 11.0), scene, "even a saved default-color backplate is scene-owned");
         assert!(Arc::ptr_eq(&authored, &h.app.session.doc));
 
         // A theme without tabs keeps the legacy Render background, as do built-in themes.
@@ -2025,8 +2025,8 @@ fn product_appearance_edits_keep_the_blocks_vertices() {
     s.execute("appearance.assign", &json!({"bodies":["Part"],"color":"#336699"})).unwrap();
     let (colour_key, colour) = build(&s);
     assert_ne!(colour_key, plain_key, "the scene is taken again");
-    assert!(Arc::ptr_eq(&vertices, &colour.blocks[0].bytes.vertices), "a colour edit keeps every vertex");
-    assert_eq!(first_colour(&colour, crate::gpu::TriClass::Opaque), Some([51, 102, 153, 255]), "the palette carries the colour");
+    assert!(Arc::ptr_eq(&vertices, &colour.blocks[0].bytes.vertices), "a color edit keeps every vertex");
+    assert_eq!(first_colour(&colour, crate::gpu::TriClass::Opaque), Some([51, 102, 153, 255]), "the palette carries the color");
     s.execute("appearance.assign", &json!({"bodies":["Part"],"color":"#336699","opacity":0.5})).unwrap();
     let (_, glass) = build(&s);
     assert!(Arc::ptr_eq(&vertices, &glass.blocks[0].bytes.vertices), "an opacity class change keeps every vertex");
@@ -2130,7 +2130,7 @@ fn placed_copies_are_drawn_as_instances_of_their_shared_mesh() {
     let painted = solidcraft_engine::product_scene::extract(&s).unwrap();
     let (_, recoloured) =
         gpu_scene_cached(&painted, &solidcraft_engine::product_scene::placements(&s, &painted), MAX_GEOMETRY_BYTES as u64, &mut cache).unwrap();
-    assert!(Arc::ptr_eq(&shared, &recoloured.instanced[0].tris), "a colour edit keeps the shared triangles");
+    assert!(Arc::ptr_eq(&shared, &recoloured.instanced[0].tris), "a color edit keeps the shared triangles");
     let (_, built) = gpu_scene(&scene).unwrap();
     assert!(built.instanced.is_empty(), "without placements every copy is built");
     const SIZE: u32 = 192;
@@ -6033,7 +6033,7 @@ fn render_pick_choice_stays_in_render_and_modelling_keeps_picking_faces() {
         assert_eq!(h.app.pick_mode(), render_choice, "Render takes its own choice");
         enter(&mut h.app, false).unwrap();
         h.settle();
-        assert_eq!(h.app.pick_mode(), "face", "Modelling keeps picking faces after Render {render_choice}");
+        assert_eq!(h.app.pick_mode(), "face", "Modeling keeps picking faces after Render {render_choice}");
         assert_eq!(h.app.ui.pick_mode, solidcraft_engine::PickMode::Faces);
         let prefs: serde_json::Value = serde_json::from_str(&h.app.prefs()).unwrap();
         assert_eq!(prefs["pick_mode"], "faces", "Render's choice must not reach the preferences file");
@@ -6960,7 +6960,7 @@ fn render_workspace_shots_heading_matches_design_history_typography_and_strip_ba
         let rect = crate::scenario::rect_of(strip).unwrap();
         let text = crate::test_support::text_shapes(&output).find(|text| text.galley.text() == title && rect.contains(text.pos)).unwrap();
         let format = &text.galley.job.sections.first().unwrap().format;
-        assert!((text.pos.y + text.galley.size().y / 2.0 - rect.center().y).abs() <= 1.0, "{title} centred on its strip");
+        assert!((text.pos.y + text.galley.size().y / 2.0 - rect.center().y).abs() <= 1.0, "{title} centered on its strip");
         let appearance = (format.font_id.clone(), format.color);
         output.textures_delta.clear();
         appearance
@@ -9234,7 +9234,7 @@ fn live_image_target_outlines_keep_new_material_and_lighting_visible_without_cle
         let feedback = crate::viewport::build_highlight(app).merged();
         assert!(
             feedback.tris.is_empty() && feedback.pbr.is_empty() && feedback.trans.is_empty(),
-            "target feedback cannot replace image colour or shadows"
+            "target feedback cannot replace image color or shadows"
         );
         assert!(!feedback.lines.is_empty(), "depth-tested visible outlines must identify the target");
         assert!(feedback.overlay.is_empty() && feedback.xray.is_empty(), "target outlines cannot bypass product depth");
@@ -12093,7 +12093,7 @@ fn gray_canvas_empty_space_orbit_ignores_cropped_geometry_and_its_hidden_surface
         assert!(crate::viewport::pick_for_tool(&h.app, &proj, from).is_empty(), "tool picks obey the same image boundary");
         assert!(crate::select_other::rows(&h.app, &proj, from).is_empty());
         assert!(crate::viewport::pick_cached(&mut h.app, &proj, from).is_empty(), "surface zoom uses the same clipped candidates");
-        assert_eq!(crate::prefs::pivot_under(&h.app, &proj, from), Vec3::ZERO, "gray cursor orbit uses the visible body's centre");
+        assert_eq!(crate::prefs::pivot_under(&h.app, &proj, from), Vec3::ZERO, "gray cursor orbit uses the visible body's center");
         let before = h.app.cam;
         let document = h.app.session.doc.clone();
         let history = (h.app.session.undo.len(), h.app.session.redo.len());
@@ -13800,7 +13800,7 @@ fn native_batch_control_cancel_before_first_job_is_truthful_and_waits_for_cleanu
     assert_eq!(cancelled["result"]["cancel_requested"], true);
     assert!(cancelled["result"].get("job").is_none());
     assert!(h.app.session.render_queue_state().job.is_none());
-    assert_eq!(host.admitted_bytes(), bytes, "cancel acknowledgement is not resource release");
+    assert_eq!(host.admitted_bytes(), bytes, "cancel acknowledgment is not resource release");
     assert_eq!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
     gate.send(()).unwrap();
     let answer = native_batch_reply(&mut h, &reply);
@@ -16761,7 +16761,7 @@ fn render_canvas_tab_can_reach_the_finished_sketch_notice_without_toggling_focus
         }
     });
     let buttons = h.output.accesskit_update.as_ref().unwrap().nodes.iter().filter(|(_, node)| node.role() == egui::accesskit::Role::Button).count();
-    assert!(buttons > 120, "the real appearance catalogue makes sequential traversal too long for a six-second notice");
+    assert!(buttons > 120, "the real appearance catalog makes sequential traversal too long for a six-second notice");
     let tap = |h: &mut Harness, modifiers| {
         h.frame_with(vec![
             egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers },

@@ -35,7 +35,7 @@ const HARDWARE_OWN_KEYS: [&str; 5] = ["single_point", "flip", "position_exprs", 
 const CORNER_KINDS: [CornerJoinKind; 3] = [CornerJoinKind::Butt, CornerJoinKind::PartialOverlap, CornerJoinKind::FullOverlap];
 
 const FOLD_POSITIONS: [&str; 4] = ["centerline", "start", "end", "mould"];
-const FOLD_POSITION_LABELS: [&str; 4] = ["Centerline", "Start of Bend", "End of Bend", "Outside Mould Line"];
+const FOLD_POSITION_LABELS: [&str; 4] = ["Centerline", "Start of Bend", "End of Bend", "Outside Mold Line"];
 const JOG_MEASURES: [&str; 3] = ["outside", "inside", "faces"];
 const JOG_MEASURE_LABELS: [&str; 3] = ["Outside", "Inside", "Faces"];
 const JOG_POSITIONS: [&str; 3] = ["start", "middle", "end"];

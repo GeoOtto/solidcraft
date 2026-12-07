@@ -710,7 +710,7 @@ fn a_circle_given_by_its_centre_follows_its_hole() {
     );
     assert_eq!(r["errors"].as_array().map(Vec::len), Some(0), "{r}");
     let snap = origin(&s, "Mount", true);
-    assert!(matches!(&snap, Snap::CircleCenter { face: Some(_), end: Some(_), .. }), "a centre names its face and end: {snap:?}");
+    assert!(matches!(&snap, Snap::CircleCenter { face: Some(_), end: Some(_), .. }), "a center names its face and end: {snap:?}");
     on_the_hole(&s, 300.0);
     for w in WIDTHS {
         width(&mut s, w);

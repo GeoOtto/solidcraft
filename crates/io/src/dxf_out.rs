@@ -102,7 +102,7 @@ impl DxfTextHorizontalAlignment {
             0 => Ok(Self::Left),
             1 => Ok(Self::Centre),
             2 => Ok(Self::Right),
-            _ => Err(IoError::Invalid("not supported yet: DXF horizontal TEXT alignment outside left/centre/right".into())),
+            _ => Err(IoError::Invalid("not supported yet: DXF horizontal TEXT alignment outside left/center/right".into())),
         }
     }
 }
@@ -3679,7 +3679,7 @@ mod tests {
             (json!({"cut": true}), "role `cut` must be an object"),
             (json!({"cut": {"lineweight": 0.25}}), "role `cut`: `lineweight` is not known; a role has on, layer, color and linetype"),
             (json!({"cut": {"on": "no"}}), "role `cut`: `on` must be true or false"),
-            (json!({"cut": {"color": 0}}), "role `cut`: `color` must be an AutoCAD colour index, a whole number from 1 to 255, not 0"),
+            (json!({"cut": {"color": 0}}), "role `cut`: `color` must be an AutoCAD color index, a whole number from 1 to 255, not 0"),
             (json!({"cut": {"color": 256}}), "not 256"),
             (json!({"cut": {"color": 1.5}}), "not 1.5"),
             (json!({"cut": {"color": "red"}}), "not \"red\""),

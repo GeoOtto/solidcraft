@@ -1552,7 +1552,7 @@ fn warning(reply: &Value) -> String {
 fn a_hardware_hole_near_an_edge_warns() {
     let mut s = plate();
     let far = run(&mut s, "sheet.hardware", json!({"kind": "nut", "thread": "M3", "position": [50, 30, T]}));
-    assert_eq!(warning(&far), "", "a centre 30 mm from every edge");
+    assert_eq!(warning(&far), "", "a center 30 mm from every edge");
     let near = run(&mut s, "sheet.hardware", json!({"kind": "nut", "thread": "M3", "position": [3, 30, T]}));
     let w = warning(&near);
     assert!(w.starts_with("The hole at (3, 30) is 3 mm from the nearest edge, cut-out or other hole") && w.contains("an M3 nut needs 4.8 mm"), "{w}");
@@ -1581,7 +1581,7 @@ fn a_hardware_hole_near_a_bend_warns() {
     let zone = &flat["bend_zones"][0];
     let side = |i: usize| (at - zone[i].as_f64().unwrap_or(f64::NAN)).abs();
     let shown: f64 = w.split(" mm from a bend").next().and_then(|t| t.rsplit(' ').next()).and_then(|n| n.parse().ok()).unwrap_or(f64::NAN);
-    assert!((shown - side(2).min(side(3))).abs() < 0.006, "{shown} vs the zone {zone} and the centre at {at}: {w}");
+    assert!((shown - side(2).min(side(3))).abs() < 0.006, "{shown} vs the zone {zone} and the center at {at}: {w}");
     let far = run(&mut s, "sheet.hardware", json!({"kind": "nut", "thread": "M3", "position": [50, 30, T]}));
     assert_eq!(warning(&far), "");
 }
@@ -1624,7 +1624,7 @@ fn a_hardware_hole_inside_a_wide_bend_zone_warns() {
     assert!((y1 - y0) / 2.0 > 4.8 + 1.0, "the zone's middle is farther than the minimum from both sides: {zone}");
     let reply = run(&mut s, "sheet.hardware", json!({"kind": "nut", "thread": "M3", "position": [50, middle, T]}));
     let w = warning(&reply);
-    assert!(w.contains("is in a bend") && w.contains("an M3 nut needs its centre 4.8 mm from where a bend starts"), "{w}");
+    assert!(w.contains("is in a bend") && w.contains("an M3 nut needs its center 4.8 mm from where a bend starts"), "{w}");
     assert!(!w.contains("mm from a bend"), "{w}");
     // Clear of the zone by more than the minimum: none.
     let far = run(&mut s, "sheet.hardware", json!({"kind": "nut", "thread": "M3", "position": [50, y1 + 12.0, T]}));
@@ -2177,7 +2177,7 @@ fn a_blind_hole_whose_floor_fills_its_rim_is_a_pocket_of_the_flat() {
         run(&mut s, "sheet.flange", json!({"sketch": "Base", "body_name": "Part"}));
         let base = [center[0], center[1], if top { t - depth } else { 0.0 }];
         let hole = json!({"radius": r, "height": depth, "base": base, "axis": "Z", "operation": "cut", "targets": ["Part"], "name": "Hole1"});
-        let case = format!("centre {center:?}, radius {r}, depth {depth}, from the top {top}");
+        let case = format!("center {center:?}, radius {r}, depth {depth}, from the top {top}");
         if let Err(e) = s.execute("solid.cylinder", &hole) {
             panic!("{case}: {e}");
         }
@@ -2216,7 +2216,7 @@ fn a_blind_hole_whose_floor_fills_its_rim_is_a_pocket_of_the_flat() {
         let mid = |i: usize| (corners.iter().map(|q| q[i]).fold(f64::MAX, f64::min) + corners.iter().map(|q| q[i]).fold(f64::MIN, f64::max)) / 2.0;
         assert!(
             ((c[0] - mid(0)).abs() - center[0].abs()).abs() < 2e-3 && ((c[1] - mid(1)).abs() - center[1].abs()).abs() < 2e-3,
-            "{case}: pocket at {c:?}, flat's centre at {:?}",
+            "{case}: pocket at {c:?}, flat's center at {:?}",
             [mid(0), mid(1)]
         );
     }

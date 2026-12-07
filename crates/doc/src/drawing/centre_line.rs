@@ -53,7 +53,7 @@ impl Document {
                 let found = lookup.corner(&line.a).and_then(|(a, exact_a)| {
                     lookup.corner(&line.b).and_then(|(b, exact_b)| {
                         if !solidcraft_feature_drawing::ops::paper_gaps::projected_endpoints_are_distinct(basis, [a, b]) {
-                            Err(Status::Unmeasurable("the centre-line endpoints coincide in the view".into()))
+                            Err(Status::Unmeasurable("the center-line endpoints coincide in the view".into()))
                         } else {
                             Ok(([a, b], exact_a && exact_b))
                         }
@@ -87,7 +87,7 @@ impl Drawing {
             check_point(&line.a)?;
             check_point(&line.b)?;
             require(line.overshoot_mm.is_finite() && (0.0..=MAX_SIDE_MM).contains(&line.overshoot_mm), || {
-                format!("centre-line paper overshoot is 0 to {MAX_SIDE_MM} mm")
+                format!("center-line paper overshoot is 0 to {MAX_SIDE_MM} mm")
             })
         })
     }

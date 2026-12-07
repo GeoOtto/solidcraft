@@ -101,7 +101,7 @@ fn the_circles_own_centre_is_refused() {
     let mut s = circle_and_point([32.0, 15.0]);
     for entities in [["c1.center", "c1"], ["c1", "c1.center"]] {
         let err = s.execute("sketch.dimension", &json!({"entities": entities})).unwrap_err().to_string();
-        assert!(err.contains("own centre"), "{err}");
+        assert!(err.contains("own center"), "{err}");
     }
 }
 

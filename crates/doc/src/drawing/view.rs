@@ -800,11 +800,11 @@ impl Drawing {
             format!("its reference_shown_percent is 0 to {MAX_REFERENCE_SHOWN_PERCENT}")
         })?;
         if let Some(rule) = &view.centre_marks {
-            require(rule.exclude.len() <= MAX_MARK_EXCLUSIONS, || format!("a view has at most {MAX_MARK_EXCLUSIONS} centre mark exclusions"))?;
+            require(rule.exclude.len() <= MAX_MARK_EXCLUSIONS, || format!("a view has at most {MAX_MARK_EXCLUSIONS} center mark exclusions"))?;
             let mut seen = BTreeSet::new();
             for edge in &rule.exclude {
                 check_edge(edge)?;
-                require(seen.insert((&edge.body, edge.origin_feature, &edge.path, &edge.name)), || "a centre mark exclusion is listed twice".into())?;
+                require(seen.insert((&edge.body, edge.origin_feature, &edge.path, &edge.name)), || "a center mark exclusion is listed twice".into())?;
             }
         }
         let place = match view.place {
@@ -826,7 +826,7 @@ impl Drawing {
                 check_label(text).map_err(|e| DocError::Invalid(e.to_string()))?;
             }
             let offset = label.offset.is_none_or(|[x, y]| is_paper_coordinate(x) && is_paper_coordinate(y));
-            require(offset, || format!("its label's offset is at most {MAX_SIDE_MM} mm from the view's centre"))?;
+            require(offset, || format!("its label's offset is at most {MAX_SIDE_MM} mm from the view's center"))?;
         }
         match &view.kind {
             ViewKind::Base { source, view: direction } => {

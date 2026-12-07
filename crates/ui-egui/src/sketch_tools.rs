@@ -1564,7 +1564,7 @@ pub fn hint(id: &str) -> Option<String> {
             "inspect.minimum_radius" => "Minimum radius: click sketch curves, edges or faces",
             "inspect.center_of_mass" => "Center of mass of all bodies; click a body for its own",
             "inspect.isocurve" => "Isocurves: click faces",
-            "inspect.continuity" => "Continuity: click an edge for its numbers (the button again turns the colours off)",
+            "inspect.continuity" => "Continuity: click an edge for its numbers (the button again turns the colors off)",
             "canvas.insert" => tr!("canvas.place_hint"),
             "canvas.decal" => tr!("canvas.decal_place_hint"),
             "sketch.trim" => tr!("sketch.hint.trim"),
@@ -1572,11 +1572,11 @@ pub fn hint(id: &str) -> Option<String> {
             "sketch.break" => tr!("sketch.hint.break"),
             "sketch.line.midpoint" => "Midpoint line: click the middle, then an end",
             "sketch.arc.tangent" => "Tangent arc: click the end of a line or arc, then the arc's end",
-            "sketch.ellipse" => "Ellipse: click the centre, the end of the major axis, then a point on it",
+            "sketch.ellipse" => "Ellipse: click the center, the end of the major axis, then a point on it",
             "sketch.conic" => "Conic: click the start, the end, then the apex; type Rho to shape it (0.5 is a parabola)",
-            "sketch.slot.center_point" => "Slot: click the centre, an arc centre, then the width",
+            "sketch.slot.center_point" => "Slot: click the center, an arc center, then the width",
             "sketch.slot.arc_three_point" => "Arc slot: click start, a point on the arc, the end, then the width",
-            "sketch.slot.arc_center" => "Arc slot: click the centre, the start, the end, then the width",
+            "sketch.slot.arc_center" => "Arc slot: click the center, the start, the end, then the width",
             "sketch.spline.fit_point" => {
                 "Spline: click fit points; click the start to close smoothly, or right-click to finish; then select the spline to drag its tangent handles"
             }

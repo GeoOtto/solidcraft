@@ -139,7 +139,7 @@ pub fn projection_weld(weld: &ProjectionWeld) -> Result<Vec<Vec<SpotPiece>>> {
     let mut out = Vec::new();
     for (i, p) in weld.projections.iter().enumerate() {
         if !p.at.iter().all(|v| v.is_finite()) {
-            return bad("a projection centre that is not finite");
+            return bad("a projection center that is not finite");
         }
         out.push(match (p.shape, laid(p.shape, p.at, t_u, first, weld.dimple, tol)?) {
             (ProjectionShape::Round { d1 }, _) => round(weld, p.at, d1).map_err(|why| ProjectionRefusal::AtProjection { projection: i, why })?,

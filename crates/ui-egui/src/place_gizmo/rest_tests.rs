@@ -52,7 +52,7 @@ fn ball_drags_the_rest_across_the_face_and_snaps_to_a_sketch_point() {
 
     drag_handle(&mut h, "rest:position", json!({"world": [60, 40, 10]}));
     let p = position(&h);
-    assert!(p.dist(Vec3::new(60.0, 40.0, 10.0)) < 1e-6, "snapped to the circle's centre: {p:?}");
+    assert!(p.dist(Vec3::new(60.0, 40.0, 10.0)) < 1e-6, "snapped to the circle's center: {p:?}");
     assert!(h.app.dialog.as_ref().is_some_and(|d| d.error.is_none()));
 
     h.step(&json!({"click": {"handle": "dialog:OK"}})).unwrap();

@@ -76,7 +76,7 @@ fn a_balloon_is_a_circle_round_its_number_with_a_leader_to_its_arrow() {
     assert!(close(*line.last().unwrap(), Vec2::new(60.0, 40.0) - way * RADIUS_MM), "{line:?}");
     let run = run.unwrap();
     assert_eq!((run.text.as_str(), run.angle), ("12", 0.0));
-    assert!((run.origin.x + run.reach() * 0.5 - 60.0).abs() < 1e-9, "centred across: {:?}", run.origin);
+    assert!((run.origin.x + run.reach() * 0.5 - 60.0).abs() < 1e-9, "centered across: {:?}", run.origin);
 }
 
 /// A number too wide for the least circle gets a larger one, a gap clear of its corners.

@@ -1336,7 +1336,7 @@ fn layered_neutral_table_record(
     }
     for code in [12, 22] {
         if !layered_required(record, code)?.is_finite() {
-            return Err(error("nonfinite viewport centre"));
+            return Err(error("nonfinite viewport center"));
         }
     }
     for code in [40, 41] {
@@ -4258,7 +4258,7 @@ mod tests {
             let changed = format!("{}{}{}", &original[..start], style.replacen(from, to, 1), &original[end..]);
             let error = read_dxf_file(&changed).unwrap_err().to_string();
             assert!(error.contains("STYLE") || error.contains("style"), "{to:?}: {error}");
-            assert_eq!(read_dxf(&changed).unwrap(), legacy, "SketchImport preserves its existing loose style behaviour: {to:?}");
+            assert_eq!(read_dxf(&changed).unwrap(), legacy, "SketchImport preserves its existing loose style behavior: {to:?}");
         }
         let duplicate = format!("{}{}{}", &original[..end], style, &original[end..]);
         assert!(read_dxf_file(&duplicate).unwrap_err().to_string().contains("duplicate"));

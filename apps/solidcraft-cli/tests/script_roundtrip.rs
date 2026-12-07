@@ -72,7 +72,7 @@ fn corpus_designs_replay_from_their_scripts() {
         assert_eq!(t.doc.plastic, s.doc.plastic, "{name}: plastic rules");
         assert_eq!(t.doc.materials, s.doc.materials, "{name}: materials");
         assert_eq!(t.doc.user_materials, s.doc.user_materials, "{name}: user materials");
-        assert_eq!(t.doc.favorites, s.doc.favorites, "{name}: favourites");
+        assert_eq!(t.doc.favorites, s.doc.favorites, "{name}: favorites");
         assert_eq!(t.doc.param_comments, s.doc.param_comments, "{name}: comments");
         // The assembly state: components and occurrences keep their ids (the
         // replay replays every allocation-bearing step at its original id

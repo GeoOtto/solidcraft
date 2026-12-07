@@ -112,7 +112,7 @@ fn a_dropped_box_keeps_its_size_expressions_so_it_stays_centred_when_they_change
     h.settle();
     let (_, kind) = last(&h);
     let FeatureKind::Box { corner, .. } = &kind else { panic!("a Box: {kind:?}") };
-    assert!((point(&h, corner).x - 20.0).abs() < 1e-3, "still centred on x = 40: {corner:?}");
+    assert!((point(&h, corner).x - 20.0).abs() < 1e-3, "still centered on x = 40: {corner:?}");
 }
 
 #[test]
@@ -126,15 +126,15 @@ fn marker_moves_a_box_placed_by_its_centre_through_its_centre_fields() {
     // Edit Feature reads the stored centre back with Center chosen (#14487).
     let at = h.at(&json!({"handle": "primitive:position"})).unwrap();
     let expect = h.at(&json!({"world": [20, 15, 10]})).unwrap();
-    assert!((at[0] - expect[0]).hypot(at[1] - expect[1]) < 2.0, "the marker stands under the centre, on the bottom: {at:?} {expect:?}");
+    assert!((at[0] - expect[0]).hypot(at[1] - expect[1]) < 2.0, "the marker stands under the center, on the bottom: {at:?} {expect:?}");
     assert!(h.app.dialog.as_ref().is_some_and(|d| d.extra.contains_key("center") && !d.extra.contains_key("corner")));
     drag(&mut h, [60.0, 35.0, 10.0]);
     let d = h.app.dialog.as_ref().expect("the dialog is open");
-    assert!(typed(&h, "center").dist(Vec3::new(60.0, 35.0, 14.0)) < 1e-3, "the centre fields took the drop: {:?}", d.extra.get("center"));
+    assert!(typed(&h, "center").dist(Vec3::new(60.0, 35.0, 14.0)) < 1e-3, "the center fields took the drop: {:?}", d.extra.get("center"));
     ok(&mut h);
     let f = h.app.session.doc.find_feature(&name).expect("the Box is still there");
     let FeatureKind::Box { corner, centred, .. } = &f.kind else { panic!("a Box: {:?}", f.kind) };
-    assert!(*centred, "still placed by its centre");
+    assert!(*centred, "still placed by its center");
     assert!(point(&h, corner).dist(Vec3::new(60.0, 35.0, 14.0)) < 1e-3, "moved: {:?}", point(&h, corner));
     reopened_at(&mut h, &name, [60.0, 35.0, 10.0]);
 }
@@ -145,12 +145,12 @@ fn a_dropped_box_stands_out_from_a_side_face_and_under_the_underside() {
     let mut extra = serde_json::Map::new();
     let size = Vec3::new(20.0, 10.0, 6.0);
     let written = crate::primitive_placement::dropped(&s, &mut extra, Vec3::new(80.0, 25.0, 5.0), Vec3::X, size, [""; 3]);
-    assert_eq!(written, Some(json!(["80 mm", "20 mm", "2 mm"])), "out from the +X side, centred across it");
+    assert_eq!(written, Some(json!(["80 mm", "20 mm", "2 mm"])), "out from the +X side, centered across it");
     assert_eq!(extra.get("corner"), written.as_ref());
     extra.remove("corner");
     extra.insert("center".into(), json!(["0", "0", "0"]));
     let written = crate::primitive_placement::dropped(&s, &mut extra, Vec3::new(40.0, 25.0, 0.0), -Vec3::Z, size, [""; 3]);
-    assert_eq!(written, Some(json!(["40 mm", "25 mm", "-3 mm"])), "below the underside: the centre half the height down");
+    assert_eq!(written, Some(json!(["40 mm", "25 mm", "-3 mm"])), "below the underside: the center half the height down");
     assert!(!extra.contains_key("corner"), "the choice of Center stays");
 }
 
@@ -162,7 +162,7 @@ fn a_dropped_box_in_a_metre_design_is_written_in_metres_at_the_dropped_place() {
     s.execute("document.units", &json!({"units": "m"})).unwrap();
     let mut extra = serde_json::Map::new();
     let written = crate::primitive_placement::dropped(&s, &mut extra, Vec3::new(80.0123, 25.4567, 5.0), Vec3::Z, Vec3::new(20.0, 10.0, 6.0), [""; 3]);
-    assert_eq!(written, Some(json!(["0.070012 m", "0.020457 m", "0.005 m"])), "centred across the top face, in metres");
+    assert_eq!(written, Some(json!(["0.070012 m", "0.020457 m", "0.005 m"])), "centered across the top face, in meters");
     let Some(serde_json::Value::Array(corner)) = extra.get("corner") else { panic!("the corner: {extra:?}") };
     let at: Vec<f64> = corner.iter().map(|c| s.doc.eval(c.as_str().unwrap(), solidcraft_engine::doc::expr::Kind::Length).unwrap()).collect();
     for (got, want) in at.iter().zip([70.012, 20.457, 5.0]) {
@@ -208,7 +208,7 @@ fn an_empty_placement_field_counts_as_zero_for_the_marker() {
     let size = h.app.dialog.as_ref().map(|d| super::box_size(&h.app, d)).unwrap();
     h.app.dialog.as_mut().unwrap().extra.insert("center".into(), json!(["", "100", "200"]));
     let (base, _) = place(&h);
-    assert!(base.dist(Vec3::new(0.0, 100.0, 200.0 - size.z / 2.0)) < 1e-6, "centre with x empty: {base:?}");
+    assert!(base.dist(Vec3::new(0.0, 100.0, 200.0 - size.z / 2.0)) < 1e-6, "center with x empty: {base:?}");
     let d = h.app.dialog.as_mut().unwrap();
     d.extra.remove("center");
     d.extra.insert("corner".into(), json!(["300", "", "400"]));
@@ -564,7 +564,7 @@ fn a_typed_box_dropped_on_a_round_wall_stands_out_from_it() {
     let corner = typed(&h, "corner");
     assert!(
         (corner.x - 50.0).abs() < 1e-3 && (corner.z - (20.0 - size.z / 2.0)).abs() < 1e-3,
-        "out from the wall along +X, centred on the point: {corner:?}"
+        "out from the wall along +X, centered on the point: {corner:?}"
     );
     // Off the world axes the wall's way out is tilted: a typed box, square to the world, does not
     // take it (as a tilted face does not), rather than stand buried on +Z at the point.
@@ -637,7 +637,7 @@ fn a_torus_dropped_on_a_side_face_is_outlined_flat_as_it_is_made() {
     start(&mut h, "solid.torus");
     assert!(drop_on(&mut h, [80.0, 25.0, 5.0]));
     let o = outline(&h);
-    assert!(!o.is_empty() && o.iter().all(|p| (p.z - 5.0).abs() < 1e-6), "flat about its centre: {o:?}");
+    assert!(!o.is_empty() && o.iter().all(|p| (p.z - 5.0).abs() < 1e-6), "flat about its center: {o:?}");
     let commands = crate::dialogs::apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).unwrap();
     assert!(commands[0].1.get("axis").is_none(), "the torus has no axis to tilt: {:?}", commands[0].1);
 }

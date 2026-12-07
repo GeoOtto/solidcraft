@@ -404,7 +404,7 @@ fn compiled_functions_run_with_a_context_and_the_top_level_never_runs() {
 fn a_refusal_ends_the_run_even_inside_try() {
     let rt = generator_like();
     let r = rt.run("try { refuse(\"not_modelled\", \"MGN15 with 3 blocks is not modelled\") } catch { 1 }", &quiet());
-    assert_eq!(r, Err(ScriptError::Refused { kind: "not_modelled".into(), message: "MGN15 with 3 blocks is not modelled".into() }));
+    assert_eq!(r, Err(ScriptError::Refused { kind: "not_modelled".into(), message: "MGN15 with 3 blocks is not modeled".into() }));
 }
 
 #[test]

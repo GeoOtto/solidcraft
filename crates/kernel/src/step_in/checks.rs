@@ -396,7 +396,7 @@ fn settle(jobs: &[Job], mut outcomes: Vec<Outcome>, heals: &Heals, workers: usiz
             stopped = true;
         }
         if let Some(why) = outcome.why() {
-            let msg = format!("{}: needs repair before it can be modelled: {why}", job.what);
+            let msg = format!("{}: needs repair before it can be modeled: {why}", job.what);
             let detail = if job.times > 1 { format!("{msg} (×{})", job.times) } else { msg };
             issues.push(ImportIssue {
                 kind: IssueKind::NeedsRepair,

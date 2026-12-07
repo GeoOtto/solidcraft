@@ -286,7 +286,7 @@ impl JsonSchema for LineGroupParam {
         "LineGroup".into()
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({"description": "An ISO 128 line group, by its wide line in millimetres.", "type": "string", "enum": LineGroup::NAMES})
+        json_schema!({"description": "An ISO 128 line group, by its wide line in millimeters.", "type": "string", "enum": LineGroup::NAMES})
     }
 }
 
@@ -435,7 +435,7 @@ impl JsonSchema for PoseParam {
             "properties": {
                 "joint": {"description": "The joint, by its id or name.", "oneOf": [{"type": "string"}, {"type": "integer", "minimum": 0}]},
                 "values": {
-                    "description": "Its values in the order `joint.drive` takes them: degrees and millimetres, numbers or expressions.",
+                    "description": "Its values in the order `joint.drive` takes them: degrees and millimeters, numbers or expressions.",
                     "type": "array",
                     "items": {"oneOf": [{"type": "number"}, {"type": "string"}]},
                     "minItems": 1,
@@ -478,7 +478,7 @@ impl JsonSchema for ChordParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "The chord, in paper millimetres, of the meshes a view's lines are sampled from (0.01 when not given): a sampling setting, never an accuracy promise.",
+            "description": "The chord, in paper millimeters, of the meshes a view's lines are sampled from (0.01 when not given): a sampling setting, never an accuracy promise.",
             "type": "number",
             "minimum": *CHORD_RANGE.start(),
             "maximum": *CHORD_RANGE.end()
@@ -516,7 +516,7 @@ impl JsonSchema for SheetParam {
             "additionalProperties": false
         });
         json_schema!({
-            "description": "The page the view fits and centres on (A3 landscape at 300 dpi when not given).",
+            "description": "The page the view fits and centers on (A3 landscape at 300 dpi when not given).",
             "type": "object",
             "properties": {
                 "size": {"anyOf": [standard, custom]},
@@ -566,7 +566,7 @@ impl JsonSchema for PlaceParam {
         let number = json!({"type": "number", "format": "double"});
         let point = json!({"type": "array", "items": number, "minItems": 2, "maxItems": 2});
         json_schema!({
-            "description": "Where a saved view's centre sits on its sheet, in paper millimetres.",
+            "description": "Where a saved view's center sits on its sheet, in paper millimeters.",
             "oneOf": [
                 kind("at", point, "At this point of the sheet, from its lower-left corner."),
                 kind("aligned", number, "Lined up with its parent, this far along the free axis (a projected view only).")

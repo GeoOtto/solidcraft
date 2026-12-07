@@ -641,7 +641,7 @@ mod tests {
                 let [bl, br, tr, tl] = canvas.world_corners(&plane);
                 assert_eq!(br - bl, right * 40.0, "{name}: text reads left to right");
                 assert_eq!(tl - bl, up * 20.0, "{name}: the picture's top points up");
-                assert_eq!((bl + tr) * 0.5, right * 3.0 + up * 5.0, "{name}: centre follows the image axes");
+                assert_eq!((bl + tr) * 0.5, right * 3.0 + up * 5.0, "{name}: center follows the image axes");
                 assert_eq!(plane.normal(), normal, "{name}: the image faces its named view");
             };
             check(&s);
@@ -667,7 +667,7 @@ mod tests {
                     let canvas = &s.doc.canvases[0];
                     assert_eq!(canvas.anchor.is_some(), frame);
                     let [bl, br, tr, tl] = s.doc.canvas_corners(&vals, canvas, &s.model.state()).unwrap();
-                    assert_eq!((bl + tr) * 0.5, Vec3::new(3.0, 7.0, 5.0), "the picked centre and offset stay put");
+                    assert_eq!((bl + tr) * 0.5, Vec3::new(3.0, 7.0, 5.0), "the picked center and offset stay put");
                     assert_eq!(br - bl, Vec3::X * if flip { -40.0 } else { 40.0 });
                     assert_eq!(tl - bl, Vec3::Z * 20.0, "horizontal mirroring never turns the image upside down");
                 };

@@ -808,8 +808,8 @@ fn cpu_authored_rig_domain_is_exact_and_preserves_dormant_sampling_without_impli
     let before = options.clone();
     let light = AreaLight { center: [0., 0., 10.], u: [1., 0., 0.], v: [0., -1., 0.], radiance: [1., 0.5, 0.25] };
     let lighting = StudioLighting { area_lights: AreaLights::new(&[light]).unwrap(), ..Default::default() };
-    assert!(cpu_studio_lighting(&mut options, &lighting, "test").unwrap_err().to_string().contains("lossless CPU colour/intensity projection"));
-    assert_eq!(options, before, "no lossy colour decomposition");
+    assert!(cpu_studio_lighting(&mut options, &lighting, "test").unwrap_err().to_string().contains("lossless CPU color/intensity projection"));
+    assert_eq!(options, before, "no lossy color decomposition");
 }
 
 #[test]
