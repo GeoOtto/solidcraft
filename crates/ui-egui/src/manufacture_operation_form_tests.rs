@@ -302,9 +302,13 @@ fn a_bore_and_a_trace_save_and_read_back() {
     bore.spring_pass = true;
     let (id, params) = bore.command(&app.session.doc).unwrap();
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
-    let back = OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap();
+    let p2 = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
     assert_eq!(back.strategy, StrategyChoice::Bore);
-    assert_eq!((back.internal, back.bore_pitch.as_str(), back.bore_finish.as_str(), back.bore_direction, back.spring_pass), (false, "1.5 mm", "2", 1, true));
+    assert_eq!(
+        (back.internal, back.bore_pitch.as_str(), back.bore_finish.as_str(), back.bore_direction, back.spring_pass),
+        (false, "1.5 mm", "2", 1, true)
+    );
     assert_eq!(back.geometry, holes);
 
     let mut trace = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Trace);
@@ -316,8 +320,12 @@ fn a_bore_and_a_trace_save_and_read_back() {
     let (id, params) = trace.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["chamfer"], json!({"width": 0.5, "tip_offset": 0.0}), "never a tip offset");
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
-    let back = OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap();
-    assert_eq!((back.strategy, back.trace_chamfer, back.chamfer_width.as_str(), back.axial_offset.as_str()), (StrategyChoice::Trace, true, "0.5 mm", "0.2 mm"));
+    let p2 = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    assert_eq!(
+        (back.strategy, back.trace_chamfer, back.chamfer_width.as_str(), back.axial_offset.as_str()),
+        (StrategyChoice::Trace, true, "0.5 mm", "0.2 mm")
+    );
     assert_eq!(back.geometry, edges);
 }
 
@@ -341,7 +349,8 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     form.stepdown = "0".into();
     assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 9.0);
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
-    let back = OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap();
+    let p2 = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
     assert!(back.stepdown.is_empty() && !back.ramp, "read back as one pass, no ramp");
 
     // Other types keep their ramp and half-diameter stepdown, also when switched to and back.

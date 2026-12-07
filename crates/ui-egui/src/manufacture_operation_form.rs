@@ -1117,7 +1117,8 @@ impl OperationForm {
                     .trim()
                     .parse::<u32>()
                     .map_err(|_| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_finish"), reason = self.bore_finish.trim()))?;
-                let pitch = if self.bore_pitch.trim().is_empty() { None } else { Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?) };
+                let pitch =
+                    if self.bore_pitch.trim().is_empty() { None } else { Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?) };
                 Strategy::Bore {
                     holes: geometry,
                     internal: self.internal,
@@ -2675,7 +2676,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             tip(ui, tr!("ui.cam_op_tip_axial_offset"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_offset"), &mut form.axial_offset));
             tip(ui, tr!("ui.cam_op_tip_trace_chamfer"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_trace_chamfer"), &mut form.trace_chamfer));
             if form.trace_chamfer {
-                tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width));
+                tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width)
+                });
             }
         }
         StrategyChoice::Probe => draw_probe(app, ui, &p, form),
