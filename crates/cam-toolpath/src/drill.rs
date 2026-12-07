@@ -63,11 +63,13 @@ pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workh
         let floor = h.top - h.depth;
         let bottom = floor - extra;
         if floor > stock_bottom + THROUGH_TOL {
-            let text = format!("Drilled {extra:.2} mm past the floor of a blind hole");
-            found.push(Finding { at: [h.at.x, h.at.y, floor], kind: FindingKind::Note { text } });
+            found.push(Finding { at: [h.at.x, h.at.y, floor], kind: FindingKind::note("Drilled {} past the floor of a blind hole", &[extra]) });
         } else if bottom < stock_bottom - THROUGH_TOL && !has_workholding {
-            let text = format!("Drills {:.2} mm through the bottom of the stock; nothing under the part is modelled", stock_bottom - bottom);
-            found.push(Finding { at: [h.at.x, h.at.y, bottom], kind: FindingKind::Note { text } });
+            let through = stock_bottom - bottom;
+            found.push(Finding {
+                at: [h.at.x, h.at.y, bottom],
+                kind: FindingKind::note("Drills {} through the bottom of the stock; nothing under the part is modelled", &[through]),
+            });
         }
     }
     found

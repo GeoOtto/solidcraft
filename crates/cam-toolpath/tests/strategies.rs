@@ -1722,7 +1722,7 @@ fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled(
         generate(&K, s, &op(st), &t, &geo).unwrap()
     };
     let drill = DrillCycle::Drill { dwell_s: 0.0 };
-    let note = |f: &Finding, words: &str| matches!(&f.kind, FindingKind::Note { text } if text.contains(words));
+    let note = |f: &Finding, words: &str| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains(words));
     // Blind hole (floor -5 above the stock bottom), tip through: a note at the hole's floor, and
     // the cycle still goes the point deeper.
     let tp = run(&setup(), drill, 5.0, true, 0.0);
@@ -1730,7 +1730,11 @@ fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled(
     assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { depth, .. } if (depth - (5.0 + point)).abs() < 1e-9)));
     // A break through alone on a blind hole goes deeper too: named the same (Ben).
     let tp = run(&setup(), drill, 5.0, false, 0.5);
-    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "0.50 mm past the floor of a blind hole")), "{:?}", tp.findings);
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("past the floor of a blind hole") && lengths.len() == 1 && (lengths[0] - 0.5).abs() < 1e-9)),
+        "{:?}",
+        tp.findings
+    );
     // A tap ignores tip through but takes the break through: named (Ben).
     let tp = run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.5);
     assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole")), "{:?}", tp.findings);
