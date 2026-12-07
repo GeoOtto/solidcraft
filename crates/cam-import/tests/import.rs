@@ -117,6 +117,18 @@ fn a_ball_end_given_at_its_centre_reads_to_the_same_tip_moves_as_at_its_tip() {
 }
 
 #[test]
+fn a_ball_whose_library_says_corner_radius_0_is_still_lifted_by_half_its_diameter() {
+    let mut j = job("mm", vec![]);
+    j["tools"][1]["corner_radius"] = json!(0.0);
+    let mut o = op("o1", "ball", "c.json");
+    o["point"] = json!("centre");
+    j["operations"] = json!([o]);
+    let centre = json!([mv(json!({"kind": "rapid"}), [0.0, 0.0, 10.0], 0.0), mv(json!({"kind": "linear"}), [0.0, 0.0, 1.0], 300.0)]);
+    let got = only_op(&j, &[("c.json", centre)]).unwrap();
+    assert!((got.moves[1].to[2] - (1.0 - 6.35 / 2.0)).abs() < 1e-9, "{:?}", got.moves[1].to);
+}
+
+#[test]
 fn a_drilled_pattern_keeps_its_cycles_in_mm() {
     let holes = json!([
         mv(json!({"kind": "rapid"}), [0.0, 0.0, 1.0], 0.0),
@@ -185,7 +197,8 @@ fn bad_operations_are_refused_by_name_and_the_rest_import() {
         ("can't be read", Box::new(|_, m| m[2]["kind"] = json!({"kind": "teleport"}))),
         ("one circle", Box::new(|_, m| m[3]["to"] = json!([1.6, 0.5, -0.25]))),
         ("outside the XY", Box::new(|_, m| m[3]["kind"]["normal"] = json!([0, 0.6, 0.8]))),
-        ("with no move before", Box::new(|_, m| m[0] = m[3].clone())),
+        ("first move must be a rapid", Box::new(|_, m| m[0] = m[3].clone())),
+        ("first move must be a rapid", Box::new(|_, m| m[0]["kind"] = json!({"kind": "linear"}))),
         ("tilts the tool", Box::new(|_, m| m[1]["axis"] = json!([0, 1, 0]))),
         ("unit direction", Box::new(|_, m| m[1]["axis"] = json!([0, 0, 2]))),
         ("feed", Box::new(|_, m| m[2]["feed"] = json!(0))),

@@ -52,6 +52,9 @@ pub(crate) fn convert(raw: &[u8], k: f64, lift: f64, multi_axis: bool) -> Result
     for (i, v) in list.into_iter().enumerate() {
         let n = i + 1;
         let m: Move = serde_json::from_value(v).map_err(|e| format!("move {n} can't be read ({e})"))?;
+        if n == 1 && !matches!(m.kind, MoveKind::Rapid) {
+            return Err("its first move must be a rapid".into());
+        }
         let axis = unit(&format!("move {n}'s tool axis"), m.axis)?;
         if !multi_axis && (axis[2] - 1.0).abs() > UNIT_TOLERANCE {
             return Err(format!("move {n} tilts the tool, but the operation is not multi-axis"));

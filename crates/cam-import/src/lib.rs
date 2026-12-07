@@ -17,9 +17,11 @@
 //! - Each operation states `point` (`"tip"` or `"centre"`: whether its moves place the tool's
 //!   bottom centre or the centre of its corner radius), `compensation` and, under the control's
 //!   comp, `comp_side`, and `spindle` (`"cw"` or `"ccw"`). None of them has a default.
+//! - Setups give their WCS origin and axes in the model's coordinates; a setup's `stock` box and
+//!   an operation's `work_plane` are in that setup's WCS.
 //! - A moves file is a JSON list of moves as `cam_model::Move` holds them (`rapid`, `linear`,
 //!   `arc`, `cycle` only), in the setup's frame (or the operation's work plane), with feeds per
-//!   minute in the folder's units.
+//!   minute in the folder's units. The first move is a rapid.
 //!
 //! A job never carries a part check: every operation reads with `checked: None` and `model:
 //! None`, whatever the folder says, and only the engine records a check, after a pass in its own
@@ -188,12 +190,14 @@ struct JobFile {
     operations: Vec<serde_json::Value>,
 }
 
+/// A stock box, in the setup's WCS (as `Stock::Box`).
 #[derive(Deserialize)]
 struct BoxIn {
     min: Vec3,
     max: Vec3,
 }
 
+/// A setup: its WCS origin and axes in the model's coordinates (as `Wcs`).
 #[derive(Deserialize)]
 struct SetupIn {
     id: String,
@@ -219,6 +223,8 @@ enum Spindle {
     Ccw,
 }
 
+/// A 3+2 work plane, in the setup's WCS (as `OperationKind::Positional`); the moves are then in
+/// this plane.
 #[derive(Deserialize)]
 struct PlaneIn {
     origin: Vec3,
@@ -458,10 +464,13 @@ fn operation(
     *total += raw.len() as u64;
     let lift = match op.point {
         Point::Tip => 0.0,
+        // A library ball may say corner radius 0: its centre is still half its diameter up.
+        Point::Centre if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill => tool.corner_radius.max(tool.diameter / 2.0),
         Point::Centre => tool.corner_radius,
     };
     let moves = moves::convert(&raw, k, lift, op.multi_axis)?;
     let bytes = serde_json::to_vec(&moves).map_err(|e| format!("its moves can't be stored ({e})"))?;
+    *total += bytes.len() as u64;
     if bytes.len() as u64 > MAX_MOVES_BYTES {
         return Err(format!("its moves are larger than {MAX_MOVES_BYTES} bytes"));
     }
