@@ -58,10 +58,7 @@ impl Setup {
     pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
         if !same_axes(old, &self.wcs) {
             return match self.operations.first() {
-                Some(op) => Err(format!(
-                    "this setup has operations ({:?} first): make a new setup to change its orientation",
-                    op.name
-                )),
+                Some(op) => Err(format!("this setup has operations ({:?} first): make a new setup to change its orientation", op.name)),
                 None => Ok(()),
             };
         }
@@ -332,6 +329,15 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         p.bottom -= d[2];
         p.clearance_height -= d[2];
         p.retract_height -= d[2];
+        // A height measured from the WCS itself is a WCS height and moves with the others; every
+        // other reference is a level on the part or stock, which the engine measures again.
+        if let Some(refs) = &mut p.height_refs {
+            for r in [&mut refs.top, &mut refs.bottom, &mut refs.clearance, &mut refs.retract] {
+                if r.from == crate::HeightFrom::Absolute {
+                    r.offset -= d[2];
+                }
+            }
+        }
     };
     match strategy {
         S::Face { passes: p }

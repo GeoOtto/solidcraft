@@ -37,6 +37,29 @@ fn a_box_face_gives_its_outward_normal_and_an_edge_runs_away_from_the_click() {
 }
 
 #[test]
+fn an_edge_picked_by_name_gives_the_clicked_direction_and_a_round_edge_is_refused() {
+    let mut s = part();
+    s.execute("solid.cylinder", &json!({"radius": 5, "height": 10, "base": [100, 0, 0], "operation": "new", "body_name": "Pin"})).unwrap();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    assert_eq!(names.len(), edges.len());
+    for (name, (_, pts)) in names.iter().zip(&edges) {
+        let i = names.iter().position(|n| n == name).unwrap();
+        let near = [pts[0].x, pts[0].y, pts[0].z];
+        let by_name = direction(&st, Clicked::Edge { body: "Part", index: i, near }).unwrap();
+        // On the exact line the direction is a whole axis of the box, to the last digit.
+        assert_eq!(by_name.iter().filter(|c| c.abs() == 1.0).count(), 1, "{name}: {by_name:?}");
+        assert_eq!(by_name.iter().filter(|c| **c == 0.0).count(), 2, "{name}: {by_name:?}");
+    }
+    let pin = st.body("Pin").unwrap();
+    let round = (0..pin.body.edge_faces_and_points().len()).find(|i| solidcraft_kernel::edge_circle(&pin.body, *i).is_some()).unwrap();
+    let e = direction(&st, Clicked::Edge { body: "Pin", index: round, near: [100.0, 0.0, 0.0] }).unwrap_err();
+    assert!(e.contains("straight edge"), "{e}");
+}
+
+#[test]
 fn x_is_laid_square_to_the_tool_axis_and_refused_along_it() {
     assert_eq!(x_square_to([0.0, 0.0, 1.0], [1.0, 0.0, 0.5]), Some([1.0, 0.0, 0.0]));
     assert_eq!(x_square_to([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]), None);
@@ -59,7 +82,8 @@ fn x_is_laid_square_to_the_tool_axis_and_refused_along_it() {
 #[test]
 fn the_preview_is_the_setup_the_form_would_make_and_changes_nothing() {
     let mut s = part();
-    let p = json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5}, "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}}});
+    let p =
+        json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5}, "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}}});
     let v = preview(&s, &p).unwrap();
     assert!(s.doc.manufacture.setups.is_empty(), "a preview makes nothing");
     assert_eq!((v.stock_edges.len(), v.stock_faces.len()), (12, 6));

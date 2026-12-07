@@ -204,7 +204,9 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     let old = s.wcs.clone();
     s.wcs.origin = [0.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
-    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Bore { passes: bp, .. }) = &s.operations[1].kind else { panic!() };
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Bore { passes: bp, .. }) = &s.operations[1].kind else {
+        panic!()
+    };
     assert!((bp.top - 25.4).abs() < 1e-9 && (bp.bottom - 20.32).abs() < 1e-9, "{bp:?}");
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!("{:?}", s.operations[0].kind)
@@ -217,7 +219,9 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     let old = s.wcs.clone();
     s.wcs.origin = [5.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
-    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else { panic!() };
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
+        panic!()
+    };
     assert!(close(passes.top, 25.4));
     assert!(close(s.workholding[0].at.as_ref().unwrap().origin[0], 5.0));
     // A turn is refused while there are operations, and changes nothing.
@@ -232,4 +236,62 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     assert!(e.contains("make a new setup") && e.contains("Pocket 1"), "{e}");
     s.wcs = before.wcs.clone();
     assert_eq!(s, before);
+}
+
+#[test]
+fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixture() {
+    use solidcraft_cam_model::{Engrave, EngraveContent, HeightFrom, HeightRef, HeightRefs, OperationKind, Strategy};
+    let mut pocket: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
+        "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F1"], "passes": {
+            "top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
+    }))
+    .unwrap();
+    let OperationKind::ThreeAxis(Strategy::Pocket2d { passes, .. }) = &mut pocket.kind else { panic!() };
+    // The top typed as a height in the WCS, the bottom from the stock bottom, the clearance from
+    // the model top and the retract from the top: only the WCS height is a number to move.
+    passes.height_refs = Some(Box::new(HeightRefs {
+        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0 },
+        bottom: HeightRef { from: HeightFrom::StockBottom, offset: 20.32 },
+        clearance: HeightRef { from: HeightFrom::ModelTop, offset: 15.0 },
+        retract: HeightRef { from: HeightFrom::Top, offset: 5.0 },
+    }));
+    let mut engrave = pocket.clone();
+    engrave.id = "op2".into();
+    engrave.name = "Engrave 1".into();
+    engrave.kind = OperationKind::ThreeAxis(Strategy::Engrave(Engrave {
+        content: EngraveContent::Text { text: "P-1".into() },
+        start: [10.0, 5.0],
+        top: 0.0,
+        face: None,
+        height: 3.175,
+        depth: 0.127,
+        angle: 0.0,
+        clearance: 2.54,
+        sharp_corners: false,
+    }));
+    let plate = FixtureUse {
+        def: vise(),
+        config: vise().configs[0].clone(),
+        at: Some(Frame { origin: [20.0, 15.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+    };
+    let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
+    s.operations = vec![pocket, engrave];
+    // Zero from the top front left corner to the bottom back right one.
+    let old = s.wcs.clone();
+    s.wcs.origin = [40.0, 30.0, -25.4];
+    s.follow_moved_zero(&old).unwrap();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let OperationKind::ThreeAxis(Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else { panic!() };
+    assert!(close(passes.top, 25.4) && close(passes.bottom, 20.32), "{passes:?}");
+    let refs = passes.height_refs.as_ref().unwrap();
+    assert!(close(refs.top.offset, 25.4), "the typed WCS height moves with zero: {refs:?}");
+    assert!(close(refs.bottom.offset, 20.32) && close(refs.clearance.offset, 15.0) && close(refs.retract.offset, 5.0), "{refs:?}");
+    let OperationKind::ThreeAxis(Strategy::Engrave(e)) = &s.operations[1].kind else { panic!() };
+    assert!(close(e.start[0], -30.0) && close(e.start[1], -25.0) && close(e.top, 25.4), "the text stays where it was on the part: {e:?}");
+    assert!(close(e.clearance, 2.54), "its retract is above its own top");
+    let at = s.workholding[0].at.as_ref().unwrap();
+    assert!(close(at.origin[0], -20.0) && close(at.origin[1], -15.0) && close(at.origin[2], 0.0), "the fixture stays put: {at:?}");
 }
