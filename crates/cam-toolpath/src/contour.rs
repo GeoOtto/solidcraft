@@ -202,6 +202,23 @@ pub fn contour_passes_around<K: Regions>(
         let straight = if straight > MIN_LEAD { straight } else { 0.0 };
         Leads { radius, straight, sweep: leads.sweep.min(std::f64::consts::FRAC_PI_2), ..leads }
     };
+    // A finishing pass whose lead is smaller than asked (the roughing left less room on that
+    // side than the lead needs) is named once, at its start at the final depth (Bench Ben, #244).
+    // Only for leads asked as such: a file with `lead_radius` alone reads as it did.
+    if let (Some(&z), Some(_)) = (levels.last(), passes.leads)
+        && wants_lead(&leads)
+    {
+        let shrunk = finish_left.iter().zip(&finish).find_map(|(left, paths)| {
+            let lead = finish_lead(*left);
+            let smaller = lead.radius + MIN_LEAD < leads.radius || lead.straight + MIN_LEAD < leads.straight;
+            let at = paths.as_ref()?.loops.first()?.segs.first()?.start();
+            smaller.then_some((at, lead))
+        });
+        if let Some((p, lead)) = shrunk {
+            let text = "Finishing lead made smaller than asked (arc {}, straight {}): no more room beside the roughed wall";
+            findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[lead.radius, lead.straight]) });
+        }
+    }
     // A picked start with no room for the lead there: the tool goes straight in at the pick.
     if let (Some(_), Some(&z), None) = (entry, levels.last(), passes.ramp_angle)
         && wants_lead(&leads)

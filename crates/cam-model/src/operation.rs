@@ -397,8 +397,11 @@ pub struct Passes {
 
 /// How a cut along a wall is joined on and off: a straight run, then an arc that turns onto the
 /// wall (and the same mirrored at the end when `lead_out`). Lengths in mm, `sweep` in radians.
-/// A strategy that finds no room shrinks the arc, then drops it, and says so in a finding; it
-/// never drops the straight run under cutter compensation (the control turns comp on there).
+/// A strategy that finds no room shrinks the arc (halved up to three times), then drops the
+/// straight run and tries again, then goes without a lead; a lead left out where one was picked,
+/// and a finishing pass's lead shrunk to the room the roughing left, are named in a note. Once
+/// control compensation is built, a lead under it must keep its straight run: the control turns
+/// comp on along a straight move, never along an arc (Verify Vera's condition 2 on the plan).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Leads {
     /// Radius of the tool centre's arc onto the wall; 0 is no arc (the straight still applies).
