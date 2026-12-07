@@ -292,6 +292,12 @@ pub struct OperationForm {
     /// The part's faces by colour, built again only when the model, the setup's bodies or the
     /// paint change: a mold can have thousands of faces (Bench Ben).
     pub(crate) colour_cache: ColourCache,
+    /// The pick list as rows (a whole loop is one row), and the picks lit on the model.
+    pub(crate) shown: Shown,
+    /// The pick list row the pointer is on: only its picks are lit then.
+    pub(crate) hover_row: Option<usize>,
+    /// Each picked hole's diameter, mm, as `cam.geometry.measure` last answered.
+    pub(crate) diameters: Vec<(String, f64)>,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -472,6 +478,9 @@ impl OperationForm {
             colour: None,
             colour_only: false,
             colour_cache: ColourCache::default(),
+            shown: Shown::default(),
+            hover_row: None,
+            diameters: Vec::new(),
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -1582,6 +1591,7 @@ pub(crate) fn show(
         pick_plane(app, form, PlaneChange::Check);
     }
     form.name_by_default(&app.session.doc, program);
+    refresh_shown(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
@@ -1613,11 +1623,16 @@ pub(crate) fn show(
             form.geometry.clear();
             form.note = None;
         }
-        Press::Remove(i) => {
-            if i < form.geometry.len() {
-                form.geometry.remove(i);
-                measure(app, form);
+        Press::Remove(row) => {
+            let mut gone = form.shown.rows.get(row).map(|r| r.refs.clone()).unwrap_or_default();
+            gone.sort_unstable();
+            for i in gone.into_iter().rev() {
+                if i < form.geometry.len() {
+                    form.geometry.remove(i);
+                }
             }
+            form.hover_row = None;
+            measure(app, form);
         }
         Press::PickInto(into) => form.pick_into = into,
         Press::Tool(id) => {
@@ -1779,6 +1794,130 @@ pub(crate) fn colours_of(app: &SolveApp, form: &mut OperationForm) -> Rc<Vec<([u
     form.colour_cache.colours.clone()
 }
 
+/// The pick list as the form shows it, and what it was built from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shown {
+    built_from: Option<(std::sync::Arc<solidcraft_engine::doc::ModelState>, Vec<String>, Vec<(String, f64)>, bool)>,
+    pub(crate) rows: Vec<PickRow>,
+}
+
+/// One row of the pick list: what it says, the picks in it (indices into the geometry) and
+/// those picks on the model.
+#[derive(Clone, Debug)]
+pub(crate) struct PickRow {
+    pub(crate) label: String,
+    pub(crate) refs: Vec<usize>,
+    pub(crate) sels: Vec<Sel>,
+}
+
+/// Build the pick rows again when the model or the picks changed.
+pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
+    let Ok(st) = app.session.world_state() else { return };
+    let edges = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Edges;
+    let fresh = form
+        .shown
+        .built_from
+        .as_ref()
+        .is_some_and(|(m, g, d, e)| std::sync::Arc::ptr_eq(m, &st) && *g == form.geometry && *d == form.diameters && *e == edges);
+    if !fresh {
+        form.shown = Shown { rows: pick_rows(app, &st, form, edges), built_from: Some((st, form.geometry.clone(), form.diameters.clone(), edges)) };
+        form.hover_row = None;
+    }
+}
+
+/// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
+/// diameter, and no row shows a persistent name.
+fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &OperationForm, edges: bool) -> Vec<PickRow> {
+    use solidcraft_engine::cmd::manufacture_plane::edge_loop;
+    use solidcraft_engine::doc::naming;
+    let doc = &app.session.doc;
+    let bodies: Vec<String> = doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
+    let mut names: Vec<(String, Vec<String>)> = Vec::new();
+    let resolved: Vec<Option<(String, usize)>> = form
+        .geometry
+        .iter()
+        .map(|r| {
+            let (body, name) = parse_geometry_ref(r);
+            let candidates: Vec<&str> = match body {
+                Some(b) => vec![b],
+                None => bodies.iter().map(String::as_str).collect(),
+            };
+            candidates.into_iter().find_map(|b| {
+                if !names.iter().any(|(n, _)| n == b) {
+                    let list = st.body(b).map(|body| if edges { naming::edge_names(body) } else { naming::face_names(body).to_vec() }).unwrap_or_default();
+                    names.push((b.to_string(), list));
+                }
+                let list = &names.iter().find(|(n, _)| n == b)?.1;
+                list.iter().position(|n| n == name).map(|i| (b.to_string(), i))
+            })
+        })
+        .collect();
+    let several = {
+        let mut seen: Vec<&str> = resolved.iter().flatten().map(|(b, _)| b.as_str()).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        seen.len() > 1
+    };
+    let holes = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes;
+    let sel = |b: &str, i: usize| {
+        let point = solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0);
+        if edges { Sel::Edge { body: b.to_string(), index: i, point } } else { Sel::Face { body: b.to_string(), index: i, point } }
+    };
+    let mut used = vec![false; resolved.len()];
+    let mut rows = Vec::new();
+    let (mut loops, mut singles) = (0, 0);
+    for i in 0..resolved.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let Some((body, index)) = &resolved[i] else {
+            let name = parse_geometry_ref(&form.geometry[i]).1;
+            rows.push(PickRow { label: tr!("ui.cam_op_row_missing", name = name).to_string(), refs: vec![i], sels: Vec::new() });
+            continue;
+        };
+        let mut members = vec![i];
+        if edges {
+            let lp = edge_loop(st, &app.session, &form.setup, form.plane(), body, *index);
+            let found: Vec<usize> = (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e)| b == body && lp.contains(e))).collect();
+            if lp.len() > 1 && found.len() == lp.len() {
+                members = found;
+            }
+        }
+        for &j in &members {
+            used[j] = true;
+        }
+        let label = if members.len() > 1 {
+            loops += 1;
+            tr!("ui.cam_op_row_loop", n = &loops.to_string(), count = &members.len().to_string()).to_string()
+        } else {
+            singles += 1;
+            let n = singles.to_string();
+            match form.diameters.iter().find(|(r, _)| *r == form.geometry[i]) {
+                Some((_, d)) if holes => tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(),
+                _ if holes => tr!("ui.cam_op_row_hole", n = &n).to_string(),
+                _ if edges => tr!("ui.cam_op_row_edge", n = &n).to_string(),
+                _ => tr!("ui.cam_op_row_face", n = &n).to_string(),
+            }
+        };
+        let label = if several { format!("{body}: {label}") } else { label };
+        let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e)| sel(b, *e))).collect();
+        rows.push(PickRow { label, refs: members, sels });
+    }
+    rows
+}
+
+/// What an open operation form lights on the model: its picks, or only the row the pointer is on.
+pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
+    let Some(crate::manufacture_window::Form::Operation(f)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else {
+        return Vec::new();
+    };
+    match f.hover_row.and_then(|r| f.shown.rows.get(r)) {
+        Some(row) => row.sels.clone(),
+        None => f.shown.rows.iter().flat_map(|r| r.sels.iter().cloned()).collect(),
+    }
+}
+
 /// The colours the faces of the setup's part bodies are shown in, each with its faces as picks,
 /// in the order first met: a face's own colour (painted here or brought in with a STEP file), else
 /// its body's. Faces with neither are left out.
@@ -1850,6 +1989,8 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
         o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
     }
     if let Ok(answer) = app.run("cam.geometry.measure", params) {
+        let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
+        form.diameters = items.filter_map(|i| Some((i.get("ref")?.as_str()?.to_string(), i.get("diameter")?.as_f64()?))).collect();
         form.take_heights(&app.session.doc, &answer);
     }
 }
@@ -1969,6 +2110,7 @@ enum Press {
     Orientation(usize),
     Plane(PlaneChange),
     Clear,
+    /// Take the picks of this pick list row out (a whole loop at once).
     Remove(usize),
     PickInto(PickInto),
     Tool(String),
@@ -2147,12 +2289,18 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 }
             }
         }
-        for (i, r) in form.geometry.iter().enumerate() {
-            let name = parse_geometry_ref(r).1;
-            if ui_kit::row(ui, name, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_pick_remove"))).clicked() {
+        // One row a picked loop, hole or face, in shop words; the pointer on a row lights just it.
+        let mut hover = None;
+        for (i, row) in form.shown.rows.iter().enumerate() {
+            let line = ui.scope(|ui| ui_kit::row(ui, &row.label, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_pick_remove"))));
+            if line.inner.clicked() {
                 press = Press::Remove(i);
             }
+            if ui.rect_contains_pointer(line.response.rect) {
+                hover = Some(i);
+            }
         }
+        form.hover_row = hover;
         if form.geometry.len() > 1 && ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
             press = Press::Clear;
         }

@@ -984,3 +984,39 @@ fn an_engraving_names_a_character_it_cannot_cut_and_takes_the_part_number_in_one
     run(&mut app, "document.metadata.set", json!({"key": "part_number", "value": "P-4141A"}));
     assert_eq!(part_number(&app).as_deref(), Some("P-4141A"));
 }
+
+#[test]
+fn a_picked_loop_is_one_row_in_shop_words_and_its_picks_are_lit_on_the_model() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let front_top = |q: &Vec3| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9;
+    click_edge(&mut app, front_top);
+    live_pick(&mut app, &mut form, false);
+    // And one edge of the bottom loop on its own.
+    click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    live_pick(&mut app, &mut form, true);
+    assert_eq!(form.geometry.len(), 5);
+    refresh_shown(&app, &mut form);
+    let labels: Vec<&str> = form.shown.rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, [tr!("ui.cam_op_row_loop", n = "1", count = "4").to_string(), tr!("ui.cam_op_row_edge", n = "1").to_string()]);
+    assert!(labels.iter().all(|l| !l.contains(':')), "no persistent names: {labels:?}");
+
+    // While the form is open its picks are lit; the pointer on a row lights just that row.
+    crate::manufacture_window::open(&mut app);
+    app.manufacture.as_mut().unwrap().form = Some(crate::manufacture_window::Form::Operation(Box::new(form.clone())));
+    assert_eq!(highlighted(&app).len(), 5);
+    if let Some(crate::manufacture_window::Form::Operation(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        f.hover_row = Some(1);
+    }
+    assert_eq!(highlighted(&app).len(), 1);
+    assert!(!app.highlighted().is_empty());
+
+    // The bin on the loop's row takes the whole loop out.
+    let row = form.shown.rows[0].refs.clone();
+    let mut keep: Vec<String> = form.geometry.clone();
+    for i in row.into_iter().rev() {
+        keep.remove(i);
+    }
+    assert_eq!(keep.len(), 1);
+}
