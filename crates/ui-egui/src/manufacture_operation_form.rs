@@ -305,6 +305,9 @@ pub struct OperationForm {
     pub pick_into: PickInto,
     /// Edge clicks take the edge alone, as Alt-click does: for PCs whose window manager keeps Alt.
     pub single_edges: bool,
+    /// The smallest and largest hole diameter Pick holes in range takes, as typed.
+    pub hole_from: String,
+    pub hole_to: String,
     /// The colour last picked from the By colour row, and whether clicks in the view take only
     /// faces of it (pick by colour, George 2026-12-07).
     pub colour: Option<[u8; 3]>,
@@ -495,6 +498,8 @@ impl OperationForm {
             plane_note: None,
             pick_into: PickInto::Geometry,
             single_edges: false,
+            hole_from: String::new(),
+            hole_to: String::new(),
             colour: None,
             colour_only: false,
             colour_cache: ColourCache::default(),
@@ -1646,6 +1651,21 @@ pub(crate) fn show(
     };
     match press {
         Press::None => {}
+        Press::SameDiameter => {
+            let sizes: Vec<f64> = form.diameters.iter().map(|(_, d)| *d).collect();
+            add_holes(app, form, |d| sizes.iter().any(|s| (s - d).abs() <= HOLE_SIZE_TOL));
+        }
+        Press::DiameterRange => {
+            let doc = &app.session.doc;
+            let mm = |t: &str| length_input::eval(doc, t, ValueKind::Length).ok();
+            match (mm(&form.hole_from), mm(&form.hole_to)) {
+                (Some(a), Some(b)) => {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    add_holes(app, form, |d| d >= lo - HOLE_SIZE_TOL && d <= hi + HOLE_SIZE_TOL);
+                }
+                _ => form.note = Some(tr!("ui.cam_op_hole_range_need").to_string()),
+            }
+        }
         Press::Clear => {
             form.geometry.clear();
             form.note = None;
@@ -2008,8 +2028,10 @@ fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, wan
 /// Fill the heights from the exact geometry (`cam.geometry.measure`). Where that command is not
 /// there or refuses, the heights stay as they are for the person to type.
 pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
-    let wants = form.strategy.has_passes() || form.strategy == StrategyChoice::Engrave;
-    if !wants || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
+    let heights = form.strategy.has_passes() || form.strategy == StrategyChoice::Engrave;
+    // Holes are measured for their sizes even where the heights come from elsewhere.
+    let sizes = form.strategy.geometry() == Geometry::Holes;
+    if !(heights || sizes) || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return;
     }
     let mut params = json!({"setup": form.setup, "refs": form.geometry});
@@ -2019,8 +2041,55 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
     if let Ok(answer) = app.run("cam.geometry.measure", params) {
         let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
         form.diameters = items.filter_map(|i| Some((i.get("ref")?.as_str()?.to_string(), i.get("diameter")?.as_f64()?))).collect();
-        form.take_heights(&app.session.doc, &answer);
+        if heights {
+            form.take_heights(&app.session.doc, &answer);
+        }
     }
+}
+
+/// How close two hole diameters must be to count as the same size, mm.
+const HOLE_SIZE_TOL: f64 = 0.001;
+
+/// Every hole in the setup's part bodies the strategy can take, with its diameter, as
+/// `cam.geometry.measure` reads them.
+pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String, f64)> {
+    use solidcraft_engine::doc::naming;
+    let Ok(st) = app.session.world_state() else { return Vec::new() };
+    let bodies: Vec<String> = app.session.doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
+    let faces: Vec<Sel> = bodies
+        .iter()
+        .filter_map(|b| st.body(b).map(|body| (b, naming::face_names(body).len())))
+        .flat_map(|(b, n)| {
+            (0..n).map(move |index| Sel::Face { body: b.clone(), index, point: solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0) })
+        })
+        .collect();
+    let refs = {
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
+        refs_from_selection(&at, &faces, Geometry::Holes).refs
+    };
+    if refs.is_empty() || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
+        return Vec::new();
+    }
+    let mut params = json!({"setup": form.setup, "refs": refs});
+    if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
+        o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
+    }
+    let Ok(answer) = app.run("cam.geometry.measure", params) else { return Vec::new() };
+    let items = answer.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    items.iter().filter_map(|i| Some((i.get("ref")?.as_str()?.to_string(), i.get("diameter")?.as_f64()?))).collect()
+}
+
+/// Add to the picks every hole whose diameter passes `keep`, and say how many came in.
+fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) -> bool) {
+    let before = form.geometry.len();
+    for (r, d) in all_holes(app, form) {
+        if keep(d) && !form.geometry.contains(&r) {
+            form.geometry.push(r);
+        }
+    }
+    let added = form.geometry.len() - before;
+    form.note = Some(tr!("ui.cam_op_holes_added", count = &added.to_string()).to_string());
+    measure(app, form);
 }
 
 /// What a Tool orientation button asks of the work plane.
@@ -2140,6 +2209,10 @@ enum Press {
     Clear,
     /// Take the picks of this pick list row out (a whole loop at once).
     Remove(usize),
+    /// Add every hole the diameter of one already picked.
+    SameDiameter,
+    /// Add every hole whose diameter is in the typed range.
+    DiameterRange,
     PickInto(PickInto),
     Tool(String),
     Strategy(StrategyChoice),
@@ -2351,6 +2424,21 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         form.hover_row = hover;
         if form.geometry.len() > 1 && ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
             press = Press::Clear;
+        }
+        // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
+        if form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes {
+            if !form.diameters.is_empty()
+                && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| ui_kit::action_row(ui, "cam_op_same_diameter", tr!("ui.cam_op_same_diameter")))
+            {
+                press = Press::SameDiameter;
+            }
+            tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from);
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_to"), &mut form.hole_to);
+            });
+            if ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range")) {
+                press = Press::DiameterRange;
+            }
         }
         if let Some(note) = &form.note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);

@@ -1041,3 +1041,26 @@ fn tools_suited_to_the_operation_come_first_and_a_new_operation_starts_on_one() 
     assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill).tool, "dr6");
     assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket).tool, "em10");
 }
+
+#[test]
+fn holes_of_the_same_diameter_or_in_a_range_come_in_one_press() {
+    let (mut app, setup) = job();
+    // A second 8 mm hole and a 5 mm one beside the first.
+    run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 20, "base": [8, 8, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut app, "solid.cylinder", json!({"diameter": 5, "height": 20, "base": [32, 8, 0], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let holes = all_holes(&mut app, &form);
+    assert_eq!(holes.len(), 3, "{holes:?}");
+    let first = holes.iter().find(|(_, d)| (d - 8.0).abs() < 1e-6).unwrap().0.clone();
+    form.geometry = vec![first];
+    measure(&mut app, &mut form);
+    assert_eq!(form.diameters.len(), 1);
+    add_holes(&mut app, &mut form, |d| (d - 8.0).abs() <= 0.001);
+    assert_eq!(form.geometry.len(), 2, "both 8 mm holes");
+    // 4 to 6 mm brings the 5 mm hole as well.
+    add_holes(&mut app, &mut form, |d| (4.0..=6.0).contains(&d));
+    assert_eq!(form.geometry.len(), 3);
+    refresh_shown(&app, &mut form);
+    assert!(form.shown.rows.iter().any(|r| r.label.contains('5')), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
+}
