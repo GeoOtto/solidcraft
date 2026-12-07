@@ -308,7 +308,7 @@ fn what_is_not_confirmed_on_the_mazak_is_refused_with_its_reason() {
     let bore = cycle(p(1.0, 1.0, 0.0), DrillCycle::Bore { dwell_s: 0.5 }, 0.1, 0.1, 8.0);
     let why = refused(&mill(), 54, &[path("Bore", "drill", 3000.0, vec![bore])], PostOptions::default());
     assert!(why.contains("dwell") && why.contains("G89"), "{why}");
-    let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: Some(0.01) }), ..PostOptions::default() };
     assert!(refused(&mill(), 54, &[contour()], smooth).contains("G187"));
     let park = PostOptions { park_table_forward: true, ..PostOptions::default() };
     assert!(refused(&mill(), 54, &[contour()], park).contains("park_table_forward"));
@@ -548,4 +548,32 @@ fn a_drilling_dwell_posts_g82_with_p_in_whole_milliseconds() {
     // Longer than the P word holds (99999999 ms) is refused, not cut short.
     let why = refused(&mill(), 54, &[spot(1.0e6)], PostOptions::default());
     assert!(why.contains("dwell"), "{why}");
+}
+
+#[test]
+fn smoothing_wraps_finishing_sections_in_g61_1_and_g64() {
+    // proshop-project #25: the shop's programs turn geometry compensation on with G61.1 and back
+    // to cutting mode with G64, in pairs. A rough section, then a finish section, in one toolpath;
+    // then a second toolpath whose finish section is named before its first move.
+    let mut a = contour();
+    a.moves.insert(0, section("Rough", false));
+    a.moves.insert(4, section("Finish", true));
+    let mut b = contour();
+    b.operation = "Contour 2".into();
+    b.moves.insert(0, section("Finish 2", true));
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let text = match run_with(&mill(), 54, &[a.clone(), b.clone()], options, None) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    // First toolpath: nothing before the rough moves; G61.1 at the finish section; G64 at its end.
+    assert_block(&text, &["G43 H1 Z0.6 M08", "Z0.1", "G01 Z-0.25 F10.", "(FINISH)", "G61.1", "X3. F30.", "G03 X4. Y3. I0. J1.", "G00 Z0.6", "G64"]);
+    // Second: on straight after the approach, off at the end, before the program's M09.
+    assert_block(&text, &["G43 H1 Z0.6 M08", "G61.1", "Z0.1"]);
+    assert_block(&text, &["G00 Z0.6", "G64", "M09", "M05"]);
+    assert_eq!(text.matches("G61.1\n").count(), 2, "{text}");
+    assert_eq!(text.matches("G64\n").count(), 2, "{text}");
+    // Without the option nothing is written, whatever the sections say.
+    let text = run(&mill(), &[a, b]);
+    assert!(!text.contains("G61.1") && !text.contains("G64"), "{text}");
 }
