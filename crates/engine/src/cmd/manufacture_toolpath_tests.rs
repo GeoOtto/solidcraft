@@ -410,7 +410,7 @@ fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     let o = &setup.operations[oi];
     let frame = Frame::of_operation(&setup.wcs, o).unwrap();
     let (mut g, _) = geometry(&st, setup, &frame, strategy_of(o).unwrap())?;
-    bore_starts(mfg, &st, setup, oi, &frame, &mut g);
+    bore_starts(s, &st, setup, oi, &frame, &mut g);
     Ok(g)
 }
 
@@ -462,17 +462,47 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
             assert!(((m.to[0] - 45.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt() <= 1.5 + 1e-6, "{m:?}");
         }
     }
-    // A 2 mm drill before it in the setup: the bore starts from that hole, down to its bottom.
-    let drill = add_op_with(
-        &mut s,
-        &setup,
-        "T3",
-        json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
-    );
-    run(&mut s, "cam.operation.move", json!({"operation": drill, "before": op}));
+    // A spot drill before it is no pilot: still from solid.
+    let mut spot = tool_of("T4", 4, "spot_drill", 2.0);
+    spot["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    let mut drill_tool = tool_of("T3", 3, "drill", 2.0);
+    drill_tool["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [spot, drill_tool]}));
+    let drill_op = |s: &mut Session, tool: &str| {
+        let d = add_op_with(
+            s,
+            &setup,
+            tool,
+            json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+        );
+        run(s, "cam.operation.move", json!({"operation": d, "before": op}));
+        d
+    };
+    let key = key_of(&s, &op).unwrap();
+    let spotted = drill_op(&mut s, "T4");
+    assert_ne!(key_of(&s, &op).unwrap(), key, "what it reads of earlier operations is in its key");
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    assert_eq!((b.start_diameter, b.start_bottom), (None, None), "a spot drill's hole is no pilot");
+    // A 2 mm drill before it: the bore starts from that hole, down to where the drill's point
+    // begins (its whole diameter), read off the drill's own cycle.
+    let drill = drill_op(&mut s, "T3");
+    run(&mut s, "cam.operation.generate", json!({"operation": drill}));
+    let cycle = moves_of(&mut s, &drill)
+        .into_iter()
+        .find_map(|m| match m.kind {
+            MoveKind::Cycle { depth, .. } => Some((m.to, depth)),
+            _ => None,
+        })
+        .unwrap();
+    assert!((cycle.0[0] - 45.0).abs() < 1e-9 && (cycle.0[1] - 20.0).abs() < 1e-9);
+    let full = cycle.0[2] - cycle.1 + 1.0 / 59.0_f64.to_radians().tan();
     let b = geometry_of(&s, &op).unwrap().bores[0];
     assert_eq!(b.start_diameter, Some(2.0));
-    assert!(b.start_bottom.is_some_and(|z| (z - 10.0).abs() < 1e-9), "{b:?}");
+    assert!(b.start_bottom.is_some_and(|z| (z - full).abs() < 1e-9), "{b:?} vs {full}");
+    // Suppressed, the drill made nothing: from solid again.
+    run(&mut s, "cam.operation.update", json!({"operation": drill, "suppressed": true}));
+    assert_eq!(geometry_of(&s, &op).unwrap().bores[0].start_diameter, None);
+    let _ = spotted;
     // Picked as a boss, the hole is refused by name.
     let wrong = bore(&mut s, false);
     assert!(geometry_of(&s, &wrong).unwrap_err().contains("is a hole"));

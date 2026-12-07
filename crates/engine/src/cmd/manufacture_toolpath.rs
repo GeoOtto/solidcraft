@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -443,36 +443,82 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
 /// of what is there before it ([`bore_starts`] fills that from the program).
 fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool) -> std::result::Result<BoreHole, String> {
     let (h, diameter) = hole(frame, b, face, reference)?;
-    let edges: Vec<Vec<Vec3>> =
-        b.body.edge_faces_and_points().into_iter().filter(|(fs, _)| fs.iter().any(|f| *f as usize == face)).map(|(_, pts)| pts).collect();
+    // The wall's edges, each read off its own exact curve (never points sampled along it).
+    let edges: Vec<Vec<[f64; 3]>> = b
+        .body
+        .edge_faces_and_points()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (fs, _))| fs.iter().any(|f| *f as usize == face))
+        .map(|(i, _)| exact_points(b, i, 4).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read")))
+        .collect::<std::result::Result<_, _>>()?;
     // Which side the material is on: the face's normal points out of it, away from the axis on
     // a boss, towards it in a hole.
-    let on = edges.iter().flatten().next().copied().ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
-    let normal =
-        b.body.face_normal_at(face, on).ok().flatten().ok_or_else(|| format!("`{reference}`: which side of the wall is metal could not be read"))?;
-    let p = frame.point_in(arr(on));
+    let on =
+        edges.first().and_then(|pts| pts.get(pts.len() / 2)).copied().ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    let normal = b
+        .body
+        .face_normal_at(face, Vec3 { x: on[0], y: on[1], z: on[2] })
+        .ok()
+        .flatten()
+        .ok_or_else(|| format!("`{reference}`: which side of the wall is metal could not be read"))?;
+    let p = frame.point_in(on);
     let out = [p[0] - h.at.x, p[1] - h.at.y];
     let n = frame.point_in(add(frame.origin, arr(normal)));
     let is_hole = n[0] * out[0] + n[1] * out[1] < 0.0;
     if is_hole != internal {
         return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
     }
-    // A whole cylinder has a closed edge going all the way round; a half hole or a slot end has
-    // none.
+    // A whole cylinder has a closed edge going all the way round: its exact curve starts and
+    // ends at one point and goes somewhere between. A half hole or a slot end has none.
     let full = edges.iter().any(|pts| match (pts.first(), pts.last()) {
-        (Some(a), Some(e)) => {
-            len(sub(arr(*a), arr(*e))) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(arr(*q), arr(*a))) > 1e-6)
-        }
+        (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
         _ => false,
     });
     Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, full })
 }
 
-/// What is there before each bore of `op` (operation `oi` of `setup`) starts. Inside: the
-/// largest hole an earlier drill or bore in the setup made on the same centre, smaller than the
-/// bore (its diameter and bottom). Outside: the stock round the boss, as the circle round the
+/// `n + 1` points evenly along edge `index`'s own exact curve, from its start vertex to its end,
+/// in design coordinates; `None` when the edge can't be read exactly.
+fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> {
+    let e = b.body.edge_exact(index)?;
+    let c = solidcraft_geom::brep::eval::CurveEval::new(e.parameters()).ok()?;
+    let [t0, t1] = e.interval;
+    (0..=n).map(|k| c.point(t0 + (t1 - t0) * k as f64 / n as f64).map(|p| [p.x, p.y, p.z])).collect()
+}
+
+/// Whether operation `oi` of `setup` reads what earlier operations left: an inside bore starts
+/// from the holes earlier drilling cycles made ([`bore_starts`]).
+fn reads_earlier(setup: &Setup, oi: usize) -> bool {
+    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. }))
+}
+
+/// The depth below a cycle's top where `tool` still cuts its whole diameter, from the cycle's
+/// depth to its tip: a drill's or reamer's point (90° assumed when the tool gives none, which
+/// over-states the point of any wider tip), an end mill's corner. `None` for a tool whose hole
+/// is not trusted as a pilot (spot and centre drills, countersinks, taps and the rest).
+fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
+    use solidcraft_doc::manufacture::model::ToolKind;
+    let r = tool.diameter / 2.0;
+    let short = match tool.kind {
+        ToolKind::Drill | ToolKind::Reamer => {
+            let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
+            r / half.tan()
+        }
+        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill | ToolKind::BallEndMill => tool.corner_radius.max(0.0),
+        _ => return None,
+    };
+    Some(depth - short).filter(|d| d.is_finite() && *d > 0.0)
+}
+
+/// What is there before each bore of operation `oi` of `setup` starts. Inside: the largest hole,
+/// smaller than the bore, that a drilling cycle of an earlier operation in the same frame cut
+/// on the same centre with a drill, reamer or end mill, read from that operation's current
+/// toolpath (made now when missing): its diameter, and the depth it is that wide to. Anything
+/// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
+/// left stock) is bored from solid. Outside: the stock round the boss, as the circle round the
 /// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
-fn bore_starts(program: &solidcraft_doc::manufacture::Manufacture, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry) {
+fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry) {
     let op = &setup.operations[oi];
     let Some(Strategy::Bore { internal, .. }) = strategy_of(op) else { return };
     if !*internal {
@@ -487,34 +533,28 @@ fn bore_starts(program: &solidcraft_doc::manufacture::Manufacture, st: &ModelSta
         }
         return;
     }
-    // Holes earlier operations of this setup made: centre, diameter, bottom.
+    let program = &s.doc.manufacture;
+    // Holes earlier drilling cycles made: centre, diameter, bottom of the full diameter.
     let mut made: Vec<(Vec2, f64, f64)> = Vec::new();
     for earlier in setup.operations.iter().take(oi).filter(|o| !o.suppressed) {
+        if !matches!(strategy_of(earlier), Some(Strategy::Drill { .. })) {
+            continue;
+        }
         let Ok(f) = Frame::of_operation(&setup.wcs, earlier) else { continue };
         if f != *frame {
             continue;
         }
         let Some(tool) = program.tool(&earlier.tool) else { continue };
-        match strategy_of(earlier) {
-            Some(Strategy::Drill { holes, .. }) => {
-                for r in holes {
-                    if let Ok((b, i)) = locate(st, &setup.part_bodies, r, RefKind::Face)
-                        && let Ok((h, _)) = hole(frame, b, i, r)
-                    {
-                        made.push((h.at, tool.diameter, h.top - h.depth));
-                    }
-                }
+        if full_diameter_depth(tool, 1.0e3).is_none() {
+            continue;
+        }
+        let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+        for m in &toolpath.moves {
+            if let MoveKind::Cycle { depth, .. } = &m.kind
+                && let Some(full) = full_diameter_depth(tool, *depth)
+            {
+                made.push((Vec2::new(m.to[0], m.to[1]), tool.diameter, m.to[2] - full));
             }
-            Some(Strategy::Bore { holes, internal: true, passes, .. }) => {
-                for r in holes {
-                    if let Ok((b, i)) = locate(st, &setup.part_bodies, r, RefKind::Face)
-                        && let Ok((h, d)) = hole(frame, b, i, r)
-                    {
-                        made.push((h.at, d, passes.bottom));
-                    }
-                }
-            }
-            _ => {}
         }
     }
     for b in &mut g.bores {
@@ -539,8 +579,6 @@ fn strategy_of(op: &Operation) -> Option<&Strategy> {
 /// A level edge (a line or a circular arc) at right angles to the tool axis, as one segment in
 /// `frame`'s XY plane, for a trace. A free-form edge is refused by name.
 fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
-    let all = b.body.edge_faces_and_points();
-    let pts: Vec<[f64; 3]> = all.get(index).map(|(_, p)| p.iter().map(|q| frame.point_in(arr(*q))).collect()).unwrap_or_default();
     let exact = b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
     use solidcraft_kernel::api::record::brep::Curve;
     let circle = match &exact.curve {
@@ -555,6 +593,13 @@ fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> st
         }
         _ => return Err(format!("`{reference}` is a free-form curve: a trace follows lines and arcs")),
     };
+    // Its ends and the way round it goes, off its own exact curve: start, quarter, middle,
+    // three quarters, end.
+    let pts: Vec<[f64; 3]> = exact_points(b, index, 4)
+        .ok_or_else(|| format!("`{reference}`: the edge could not be read"))?
+        .into_iter()
+        .map(|q| frame.point_in(q))
+        .collect();
     solidcraft_cam_toolpath::resolve::level_edge(&pts, circle).map_err(|e| format!("`{reference}`: {e}"))
 }
 
@@ -631,6 +676,14 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
+    // operation and its tool, more than it reads, never less.
+    if reads_earlier(setup, oi) {
+        for earlier in setup.operations.iter().take(oi) {
+            serde_json::to_string(earlier).ok()?.hash(&mut h);
+            serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
+        }
+    }
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -705,7 +758,7 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
     let (mut geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    bore_starts(mfg, st, setup, oi, &frame, &mut geometry);
+    bore_starts(s, st, setup, oi, &frame, &mut geometry);
     let mut toolpath = match strategy {
         // Engraving has its own crate: the text's font and the control's engraving cycle.
         Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
