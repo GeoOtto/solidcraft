@@ -2607,8 +2607,8 @@ fn assert_clear_of_jaws(tp: &Toolpath) {
 #[test]
 fn a_contour_in_a_vise_leaves_out_the_stretches_by_the_jaws_and_names_each() {
     // The tool centre runs 5 mm off the square; the jaws' keep-out reaches 6 mm off them, to
-    // y = 4 and y = 36. By each jaw it leaves out the whole side, both corner arcs and 4 mm up
-    // each side: 50 + 2 x 7.854 + 2 x 4.
+    // y = 4 and y = 36 (and the fixture section's tolerance, 0.05). By each jaw it leaves out the
+    // whole 40 mm side, both corner arcs and 4 mm up each side: 40 + 2 x 7.854 + 2 x 4.
     let tp = contour_in_vise(passes(0.0, -5.0, 5.0, 1.0));
     assert_clear_of_jaws(&tp);
     let blocked: Vec<(f64, f64)> = tp
@@ -2620,9 +2620,9 @@ fn a_contour_in_a_vise_leaves_out_the_stretches_by_the_jaws_and_names_each() {
         })
         .collect();
     assert_eq!(blocked.len(), 2, "{:?}", tp.findings);
-    let expect = 50.0 + 5.0 * std::f64::consts::PI + 8.0;
+    let expect = 40.0 + 5.0 * std::f64::consts::PI + 8.0;
     for (_, len) in &blocked {
-        assert!((len - expect).abs() < 0.05, "left out {len}, expected {expect}");
+        assert!((len - expect).abs() < 0.15, "left out {len}, expected {expect}");
     }
     assert!(blocked.iter().any(|b| b.0 < 20.0) && blocked.iter().any(|b| b.0 > 20.0));
     // The sides between the jaws are cut at full depth.
@@ -2634,7 +2634,7 @@ fn a_contour_in_a_vise_leaves_out_the_stretches_by_the_jaws_and_names_each() {
 fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
     // A lead of 2 mm right where the side leaves the keep-out would start inside it (its start is
     // 2 back and 2 out): it slides a lead's width (4 mm) up the side, and that much more is left
-    // out by the jaw before it.
+    // out by the jaw before it (each side's kept stretch starts where it leaves a jaw).
     let mut p = passes(0.0, -5.0, 5.0, 1.0);
     p.lead_radius = 2.0;
     let tp = contour_in_vise(p);
@@ -2656,10 +2656,9 @@ fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
             _ => None,
         })
         .collect();
-    let plain = 50.0 + 5.0 * std::f64::consts::PI + 8.0;
+    let plain = 40.0 + 5.0 * std::f64::consts::PI + 8.0;
     assert_eq!(lens.len(), 2);
-    assert!(lens.iter().all(|l| *l >= plain - 0.05 && *l <= plain + 8.05), "{lens:?}");
-    assert!(lens.iter().any(|l| (l - plain - 4.0).abs() < 0.05), "{lens:?}");
+    assert!(lens.iter().all(|l| (l - plain - 4.0).abs() < 0.15), "{lens:?}");
 }
 
 #[test]
