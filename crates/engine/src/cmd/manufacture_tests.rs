@@ -603,3 +603,33 @@ fn a_setups_material_is_set_cleared_and_checked() {
     assert!(s.execute("cam.setup.create", &json!({"material": "\t"})).is_err());
     assert_eq!(program(&mut s)["setups"].as_array().map(Vec::len), Some(1));
 }
+
+/// Bench Ben's case on #56: 1 in stock, zero on top, a pocket 0 to -0.200. Moving zero to the
+/// stock bottom keeps the pocket 0.200 below the top (one undo puts it back), and turning the
+/// setup while it has operations is refused.
+#[test]
+fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_is_refused() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [40.0, 30.0, 25.4], "top": 0.0}, "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pocket = json!({"top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+    run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": pocket}}));
+    let heights = |s: &mut Session| {
+        let p = program(s)["setups"][0]["operations"][0]["kind"]["passes"].clone();
+        ["top", "bottom", "clearance_height", "retract_height"].map(|k| p[k].as_f64().unwrap_or(f64::NAN))
+    };
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "min"}}}));
+    let h = heights(&mut s);
+    assert!(close([h[0], h[1], h[2]], [25.4, 20.32, 40.4]) && (h[3] - 30.4).abs() < 1e-9, "{h:?}");
+    run(&mut s, "edit.undo", json!({}));
+    let h = heights(&mut s);
+    assert!(close([h[0], h[1], h[2]], [0.0, -5.08, 15.0]), "one undo puts zero and the heights back: {h:?}");
+    let before = s.doc.manufacture.clone();
+    let e = s.execute("cam.setup.update", &json!({"setup": setup, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}})).unwrap_err();
+    assert!(e.to_string().contains("make a new setup"), "{e}");
+    assert_eq!(s.doc.manufacture, before);
+}

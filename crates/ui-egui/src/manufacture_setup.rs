@@ -165,10 +165,17 @@ pub fn show_orientation(ui: &mut egui::Ui, f: &mut Placement) {
     }
     let Some(z) = f.z else { return };
     let xs = x_choices(z);
-    let x_options: Vec<&str> = xs.iter().map(|i| labels[*i].as_str()).collect();
-    let mut x_index = f.x.and_then(|x| xs.iter().position(|i| *i == x)).unwrap_or(0);
-    if ui_kit::choice_row(ui, tr!("ui.cam.x_axis"), "cam_setup_x", &mut x_index, &x_options).changed() {
-        f.x = xs.get(x_index).copied();
+    // An X that is not one of the four square to Z shows "As set" until one is picked (Bench Ben).
+    let x_custom = f.x.is_none_or(|x| !xs.contains(&x));
+    let mut x_options: Vec<&str> = xs.iter().map(|i| labels[*i].as_str()).collect();
+    if x_custom {
+        x_options.insert(0, &as_set);
+    }
+    let mut x_index = f.x.and_then(|x| xs.iter().position(|i| *i == x)).map_or(0, |i| i + usize::from(x_custom));
+    if ui_kit::choice_row(ui, tr!("ui.cam.x_axis"), "cam_setup_x", &mut x_index, &x_options).changed()
+        && let Some(i) = x_index.checked_sub(usize::from(x_custom))
+    {
+        f.x = xs.get(i).copied();
     }
 }
 
@@ -176,6 +183,7 @@ pub fn show_orientation(ui: &mut egui::Ui, f: &mut Placement) {
 /// the selection.
 pub fn show_origin(ui: &mut egui::Ui, f: &mut Placement, editing: bool) -> bool {
     heading(ui, "ui.cam.section_origin", "cam_setup_origin");
+    ui_kit::text(ui, tr!("ui.cam.origin_fixed_note"), ui_kit::Text::Note("cam_origin_fixed_note"));
     let kinds = ["ui.cam.as_set", "ui.cam.origin_stock", "ui.cam.origin_model", "ui.cam.origin_picked", "ui.cam.origin_design"];
     let first = usize::from(!editing);
     let names: Vec<String> = kinds[first..].iter().map(|k| solidcraft_ui_text::tr_by_id(k).to_string()).collect();

@@ -619,6 +619,9 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         setup.stock_rule = rule;
     }
     place_origin(CMD, s, r.wcs.as_ref(), (&mut setup.wcs, &mut setup.stock, &setup.part_bodies))?;
+    // The operations stay where they were on the part: their heights follow a moved zero, and a
+    // turn is refused while there are any.
+    setup.follow_moved_zero(&before.wcs).map_err(|e| bad(CMD, e))?;
     match r.workholding {
         Some(v) => setup.workholding = read_workholding(CMD, v, &setup.stock)?,
         // A new stock is checked against the workholding the setup has.

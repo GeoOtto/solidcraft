@@ -103,6 +103,13 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:delete"]);
     assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
     assert_eq!(menu[3].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    // The menu's Delete runs as a command, so one undo brings the setup back (Bench Ben).
+    let RowAction::Run(id, params) = menu[3].1.clone() else { panic!("Delete runs a command") };
+    h.app.run(id, params).unwrap();
+    assert!(h.app.session.doc.manufacture.setups.is_empty());
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
+    assert_eq!(h.app.session.doc.manufacture.setups[0].id, s);
     // An operation's menu moves it only where it can go.
     let first = operation_menu("op-1", false, &["op-1", "op-2"]);
     let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();
