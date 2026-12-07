@@ -161,7 +161,7 @@ pub struct OperationCreateParams {
     /// Plunge feed, mm/min; the preset's when left out.
     #[serde(default)]
     pub plunge_feed: Option<f64>,
-    /// Coolant: off, flood, mist, through_tool or air; the preset's when left out.
+    /// Coolant: off, flood, mist, through_tool, air or air_through_tool; the preset's when left out.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,

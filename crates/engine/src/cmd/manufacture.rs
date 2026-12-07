@@ -205,7 +205,9 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     match &stock {
         Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
         Stock::FromSetup { setup, .. } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
-        Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}"))),
+        Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => {
+            return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}")));
+        }
         _ => {}
     }
     Ok(stock)
@@ -366,7 +368,7 @@ fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
 }
 
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
-    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool or air"))
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
 
 /// A short name for what an operation does, for default operation names.
@@ -387,6 +389,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Chamfer2d { .. } => "2D Chamfer",
         S::Drill { .. } => "Drill",
         S::ThreadMill { .. } => "Thread Mill",
+        S::Bore { .. } => "Bore",
+        S::Trace { .. } => "Trace",
         S::Adaptive3d { .. } => "Adaptive Clearing",
         S::Parallel3d { .. } => "Parallel",
         S::Scallop3d { .. } => "Scallop",
