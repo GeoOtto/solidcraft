@@ -827,6 +827,7 @@ fn program_view(
         crate::manufacture_toolpath_view::findings_list(app, ui, op);
     }
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
+    crate::manufacture_stock_view::tick(app, ui.ctx());
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
@@ -836,6 +837,13 @@ fn program_view(
             crate::manufacture_toolpath_view::set_shown(ui.ctx(), shown);
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
+        let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
+        if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
+            crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
+        }
+        if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
+            ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
+        }
     });
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
