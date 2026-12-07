@@ -376,14 +376,19 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     assert_eq!(drop_slot(&rows, 65.0).map(|(_, _, y)| y), Some(60.0), "the line is drawn where it lands");
     assert_eq!(drop_slot(&[], 5.0), None);
     let mut w = ManufactureWindow { document: String::new(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None };
-    pick_operation(&mut w, "a", false);
-    pick_operation(&mut w, "c", true);
-    pick_operation(&mut w, "b", true);
+    let order = ["a", "b", "c", "d", "e"];
+    pick_operation(&mut w, "a", PickHow::One, &order);
+    pick_operation(&mut w, "c", PickHow::Toggle, &order);
+    pick_operation(&mut w, "b", PickHow::Toggle, &order);
     assert_eq!(picked_operations(&w), ["a", "c", "b"]);
-    pick_operation(&mut w, "c", true);
+    pick_operation(&mut w, "c", PickHow::Toggle, &order);
     assert_eq!(picked_operations(&w), ["a", "b"], "Ctrl+click again takes it out");
-    pick_operation(&mut w, "a", true);
+    pick_operation(&mut w, "a", PickHow::Toggle, &order);
     assert_eq!(picked_operations(&w), ["b"]);
-    pick_operation(&mut w, "d", false);
+    pick_operation(&mut w, "d", PickHow::Range, &order);
+    assert_eq!(picked_operations(&w), ["b", "c", "d"], "Shift+click picks the run between");
+    pick_operation(&mut w, "a", PickHow::Range, &order);
+    assert_eq!(picked_operations(&w), ["b", "a"], "a range the other way, from the same first pick");
+    pick_operation(&mut w, "d", PickHow::One, &order);
     assert_eq!(picked_operations(&w), ["d"], "a plain click picks one");
 }

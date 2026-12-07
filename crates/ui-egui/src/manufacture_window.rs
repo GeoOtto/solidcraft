@@ -740,6 +740,9 @@ fn program_view(
     let mut asked = None;
     // Every row's place for a drop: (rect, setup, slot above it, slot below it).
     let mut drops: Vec<DropRow> = Vec::new();
+    let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
+    // Picks of operations that are gone (deleted, undone) are let go.
+    w.also.retain(|o| order.contains(&o.as_str()));
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
@@ -747,6 +750,7 @@ fn program_view(
         let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0);
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
+            w.also.clear();
         }
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
@@ -768,13 +772,18 @@ fn program_view(
             let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent);
             drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
-                let more = ui.input(|i| i.modifiers.command || i.modifiers.shift) && row.clicked();
-                pick_operation(w, &oid, more);
+                // A right-click acts on the row it is on, alone, and shows that by picking it.
+                let how = match ui.input(|i| (i.modifiers.command, i.modifiers.shift)) {
+                    _ if row.secondary_clicked() => PickHow::One,
+                    (_, true) => PickHow::Range,
+                    (true, false) => PickHow::Toggle,
+                    _ => PickHow::One,
+                };
+                pick_operation(w, &oid, how, &order);
             }
             if row.drag_started() {
                 let picked = picked_operations(w);
                 let mut moving = if picked.contains(&oid) { picked } else { vec![oid.clone()] };
-                let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
                 moving.sort_by_key(|id| order.iter().position(|o| o == id));
                 w.drag = Some(moving);
             }
@@ -834,9 +843,35 @@ fn program_view(
     });
 }
 
-/// A plain click picks one operation; Ctrl+click or Shift+click adds it to the picked ones, or
-/// takes it out.
-fn pick_operation(w: &mut ManufactureWindow, id: &str, more: bool) {
+/// How a click on an operation picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickHow {
+    /// A plain click: this one alone.
+    One,
+    /// Ctrl+click: add it, or take it out.
+    Toggle,
+    /// Shift+click: every operation from the picked one to this, in the program's `order`.
+    Range,
+}
+
+/// Picks operation `id` as `how` says; `order` is every operation in the program's order.
+fn pick_operation(w: &mut ManufactureWindow, id: &str, how: PickHow, order: &[&str]) {
+    let anchor = match &w.pick {
+        Some(Pick::Operation(a)) => order.iter().position(|o| o == a),
+        _ => None,
+    };
+    let more = match how {
+        PickHow::One => false,
+        PickHow::Toggle => true,
+        PickHow::Range => {
+            if let (Some(a), Some(b)) = (anchor, order.iter().position(|o| *o == id)) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                w.also = order[lo..=hi].iter().filter(|o| Some(a) != order.iter().position(|x| x == *o)).map(|o| (*o).to_string()).collect();
+                return;
+            }
+            false
+        }
+    };
     if !more {
         w.pick = Some(Pick::Operation(id.to_string()));
         w.also.clear();
