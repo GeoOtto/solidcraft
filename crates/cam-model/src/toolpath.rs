@@ -111,16 +111,61 @@ pub enum FindingKind {
     ProbeCycleLeftOut { cycle: crate::probe::ProbeKind, feature: String, why: crate::probe::ProbeLeftOut },
     /// A warning a strategy states in words because no named kind fits it yet (a blind hole drilled
     /// deeper, stock left standing past a contour, a pass dropped, nothing to face...). `text` is
-    /// one plain sentence for the machinist, saying what is wrong and what was cut or left
-    /// ("Drilled 0.150 in past the floor of a blind hole"); lengths in mm, as every field here, are
-    /// the reader's to convert. Readers show the text as written. A case that recurs gets its own
-    /// named kind later. Decided 2026-12-06 (integrator), after Bench Ben found seven meanings
-    /// behind `Other`. Strategies must not emit `Other`: it is only what an unknown kind reads as.
-    Note { text: String },
+    /// one plain sentence for the machinist, saying what is wrong and what was cut or left. A
+    /// length is never written into the words: it goes in `lengths` (mm) and the text holds `{}`
+    /// where it is read, one `{}` per length in order ("Drilled {} past the floor of a blind
+    /// hole", `[3.81]`), so each reader writes it in the design's units (the shop works in inch).
+    /// Build one with [`FindingKind::note`]; read one with [`note_text`]. A case that recurs gets
+    /// its own named kind later. Decided 2026-12-06 (integrator), after Bench Ben found seven
+    /// meanings behind `Other`. Strategies must not emit `Other`: it is only what an unknown kind
+    /// reads as.
+    Note {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lengths: Vec<f64>,
+    },
+    /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
+    /// own heights) would reach the setup's fixture `fixture` (its id). `length` is the path left
+    /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
+    /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
+    FixtureBlocked { fixture: String, length: f64 },
+    /// The setup's fixture `fixture` could not be checked (`reason`: its model is missing, has
+    /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
+    /// program with one until it is checked.
+    FixtureUnchecked { fixture: String, reason: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
     Other,
+}
+
+impl FindingKind {
+    /// A [`FindingKind::Note`]: `text` with one `{}` for each of `lengths` (mm).
+    #[must_use]
+    pub fn note(text: impl Into<String>, lengths: &[f64]) -> Self {
+        Self::Note { text: text.into(), lengths: lengths.to_vec() }
+    }
+}
+
+/// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
+/// takes mm and gives the reader's units, with the unit). A `{}` with no length left reads "?",
+/// and lengths with no `{}` left are added at the end in brackets, so nothing is dropped.
+#[must_use]
+pub fn note_text(text: &str, lengths: &[f64], length: impl Fn(f64) -> String) -> String {
+    let mut out = String::with_capacity(text.len() + 8 * lengths.len());
+    let mut values = lengths.iter();
+    let mut rest = text;
+    while let Some(i) = rest.find("{}") {
+        out.push_str(&rest[..i]);
+        out.push_str(&values.next().map_or_else(|| "?".to_string(), |v| length(*v)));
+        rest = &rest[i + 2..];
+    }
+    out.push_str(rest);
+    let left: Vec<String> = values.map(|v| length(*v)).collect();
+    if !left.is_empty() {
+        out.push_str(&format!(" ({})", left.join(", ")));
+    }
+    out
 }
 
 /// One move of the tool tip. `axis` is the unit tool axis (tip to shank) in the toolpath's frame;
@@ -309,4 +354,7 @@ pub enum Coolant {
     Mist,
     ThroughTool,
     Air,
+    /// Air blown through the spindle and out of the tool (Haas Through-Tool Air Blast). Saved as
+    /// `air_through_tool`.
+    AirThroughTool,
 }
