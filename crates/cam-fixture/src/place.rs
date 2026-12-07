@@ -152,16 +152,32 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         }
     }
 
-    // 3. Anything still unplaced stands where its `at` says.
+    // 3. Anything still unplaced stands where its `at` says. One with no `at` that has stations
+    // (a riser or base plate picked before what stands on it) is put square under the stock, its
+    // first station at the middle of the stock's bottom, so the setup is made and can be moved
+    // (George: make it and say what to fix, never refuse).
     for (i, u) in workholding.iter().enumerate() {
         if placed[i].is_some() {
             continue;
         }
-        let Some(at) = u.at.as_ref() else {
-            return bad(format!("`{}` has no seat, nothing stands on it, and no place on the table is given", u.def.id));
-        };
-        let m = rigid(first_mount(&u.def), "mount")?;
-        placed[i] = Some(m.inverse().then(&rigid(at, "place")?));
+        match (u.at.as_ref(), u.def.stations.first()) {
+            (Some(at), _) => {
+                let m = rigid(first_mount(&u.def), "mount")?;
+                placed[i] = Some(m.inverse().then(&rigid(at, "place")?));
+            }
+            (None, Some(station)) => {
+                let b = stock_bounds(stock, stock_box)?;
+                let under =
+                    Frame { origin: [(b.0[0] + b.1[0]) / 2.0, (b.0[1] + b.1[1]) / 2.0, b.0[2]], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+                placed[i] = Some(rigid(station, "station")?.inverse().then(&rigid(&under, "place")?));
+            }
+            (None, None) => {
+                return bad(format!(
+                    "{} doesn't hold the stock and nothing stands on it: pick what it holds, or say where it sits on the table",
+                    u.def.name
+                ));
+            }
+        }
     }
 
     // Placed fixtures that stand on an unplaced one were all handled in 2; now the bodies.
