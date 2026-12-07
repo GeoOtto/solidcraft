@@ -399,10 +399,11 @@ fn a_long_setup_line_is_cut_short_before_its_eye() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 200.0));
     let label = "OP10 · G54 · 0 operations · a machine with a very long name indeed";
     let mut row = None;
-    let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
         let mut shown = true;
         row = Some(tree_row(ui, "s1", label, false, false, 0.0, Some(&mut shown)).rect);
     });
+    out.textures_delta.clear();
     let Some(row) = row else { panic!("the row was not drawn") };
     let texts: Vec<egui::Rect> = out
         .shapes
