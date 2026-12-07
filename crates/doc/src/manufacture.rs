@@ -420,6 +420,14 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
     if items.len() > 100_000 || items.iter().any(|i| i.trim().is_empty()) {
         return Err(format!("`{name}` must name design items"));
     }
+    for item in items {
+        // A colour ref picks faces, so it may stand in any face list but not among edges or the
+        // curves a trace follows.
+        let colour = solidcraft_cam_model::ColourRef::parse(item).map_err(|e| format!("`{name}`: {e}"))?;
+        if colour.is_some() && matches!(name, "edges" | "curves") {
+            return Err(format!("`{name}` holds edges or curves, so it can't hold the colour pick {item:?}"));
+        }
+    }
     Ok(())
 }
 
@@ -1235,5 +1243,24 @@ mod tests {
         assert_eq!(m.setups[0].material_text.as_deref(), Some("6061-T6"));
         assert_eq!(m.machines[0].tool_library, None);
         assert!(drop_bad_names(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_colour_pick_stands_in_a_face_list_but_not_among_edges() {
+        let passes = || -> Passes {
+            serde_json::from_value(serde_json::json!({"top": 0.0, "bottom": -5.0, "stepdown": 1.0, "stepover": 1.0,
+                "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0,
+                "ramp_angle": null, "lead_radius": 0.0}))
+            .unwrap()
+        };
+        let pocket = |faces: &[&str]| Strategy::Pocket2d { faces: faces.iter().map(|f| f.to_string()).collect(), passes: passes() };
+        assert!(check_strategy(&pocket(&["colour:#ff0000", "Part::F2:top", "Part::colour:#00ff00"])).is_ok());
+        assert!(check_strategy(&pocket(&["colour:#FF0000"])).unwrap_err().contains("lowercase"));
+        assert!(check_strategy(&pocket(&["Part::colour:red"])).is_err());
+        let contour = Strategy::Contour2d { edges: vec!["colour:#ff0000".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside };
+        assert!(check_strategy(&contour).unwrap_err().contains("edges"));
+        let trace =
+            Strategy::Trace { curves: vec!["Part::colour:#ff0000".into()], passes: passes(), axial_offset: 0.0, chamfer: None };
+        assert!(check_strategy(&trace).unwrap_err().contains("curves"));
     }
 }

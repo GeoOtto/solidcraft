@@ -488,3 +488,53 @@ pub enum DrillCycle {
     Tap { rigid: bool },
     Bore { dwell_s: f64 },
 }
+
+/// A face pick that follows a colour (George, 2026-12-07: "ops follow the colour"). Saved in a
+/// face list beside plain face refs as `colour:#rrggbb` (every part body of the setup) or
+/// `<body>::colour:#rrggbb` (that body only; split at the last `::`, like any geometry ref).
+/// The hex is lowercase, the face's own 8-bit sRGB colour else its body's, compared exactly.
+/// The engine expands it to the faces of that colour each time it generates or checks, so a
+/// face repainted later joins or leaves the pick. A colour no face has is a finding, never the
+/// whole part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColourRef<'a> {
+    pub body: Option<&'a str>,
+    pub rgb: [u8; 3],
+}
+
+/// The text a colour ref's name part starts with.
+pub const COLOUR_REF_PREFIX: &str = "colour:";
+
+impl<'a> ColourRef<'a> {
+    /// Reads a geometry ref: `Ok(None)` when it is not a colour ref, `Err` when it starts like one
+    /// but is not six lowercase hex digits.
+    pub fn parse(r: &'a str) -> Result<Option<Self>, String> {
+        let (body, name) = match r.rsplit_once("::") {
+            Some((b, n)) => (Some(b), n),
+            None => (None, r),
+        };
+        let Some(rest) = name.strip_prefix(COLOUR_REF_PREFIX) else {
+            return Ok(None);
+        };
+        let hex = rest.strip_prefix('#').unwrap_or("");
+        if body.is_some_and(|b| b.trim().is_empty()) {
+            return Err(format!("{r:?} names no body before `::`"));
+        }
+        let ok = hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        let byte = |i: usize| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (ok, byte(0), byte(2), byte(4)) {
+            (true, Some(r), Some(g), Some(b)) => Ok(Some(ColourRef { body, rgb: [r, g, b] })),
+            _ => Err(format!("{r:?} must end in `colour:#` and six lowercase hex digits")),
+        }
+    }
+
+    /// Writes the ref: `colour:#rrggbb` or `<body>::colour:#rrggbb`.
+    pub fn format(&self) -> String {
+        let [r, g, b] = self.rgb;
+        let name = format!("{COLOUR_REF_PREFIX}#{r:02x}{g:02x}{b:02x}");
+        match self.body {
+            Some(body) => format!("{body}::{name}"),
+            None => name,
+        }
+    }
+}

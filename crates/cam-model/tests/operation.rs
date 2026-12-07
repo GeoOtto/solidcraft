@@ -115,6 +115,24 @@ fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
 }
 
 #[test]
+fn a_colour_pick_reads_with_or_without_a_body_and_writes_back_the_same() {
+    use solidcraft_cam_model::ColourRef;
+    let all = ColourRef::parse("colour:#1a2b3c").unwrap().unwrap();
+    assert_eq!(all, ColourRef { body: None, rgb: [0x1a, 0x2b, 0x3c] });
+    assert_eq!(all.format(), "colour:#1a2b3c");
+    let one = ColourRef::parse("Base::Plate::colour:#ff0000").unwrap().unwrap();
+    assert_eq!(one, ColourRef { body: Some("Base::Plate"), rgb: [255, 0, 0] });
+    assert_eq!(one.format(), "Base::Plate::colour:#ff0000");
+    // Plain face names are not colour picks.
+    assert_eq!(ColourRef::parse("Part::F2:top"), Ok(None));
+    assert_eq!(ColourRef::parse("F2:top"), Ok(None));
+    // One spelling only: lowercase, six digits, a hash, a body named when `::` is there.
+    for bad in ["colour:#FF0000", "colour:#ff00", "colour:#ff00000", "colour:ff0000", "colour:#gg0000", "::colour:#ff0000", "colour:#+f0000"] {
+        assert!(ColourRef::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     use solidcraft_cam_model::{CutDirection, TraceChamfer};
     const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
