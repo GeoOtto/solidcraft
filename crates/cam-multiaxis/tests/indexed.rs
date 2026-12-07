@@ -192,7 +192,8 @@ fn travel_is_checked_per_move_and_marked_nominal_while_the_pivot_is() {
     let mut seen = Vec::new();
     for f in &travel {
         let FindingKind::OutOfTravel { address, nominal, value, min, max } = f.kind else { unreachable!() };
-        assert!(nominal, "the UMC's pivot is nominal until Settings 255-257 are in");
+        // Nominal exactly while the machine's pivot is (the UMCs carry their measured MRZP).
+        assert_eq!(nominal, k.pivot_is_nominal());
         assert!(min.is_some_and(|lo| value < lo) || max.is_some_and(|hi| value > hi));
         assert!(!seen.contains(&address), "one finding per axis per position");
         seen.push(address);
