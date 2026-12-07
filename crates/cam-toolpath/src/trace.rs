@@ -170,7 +170,7 @@ pub fn trace(
         }
         None => passes.bottom,
     } - spec.axial_offset;
-    let at = Passes { bottom, ..*passes };
+    let at = Passes { bottom, ..passes.clone() };
     let levels = depth_levels(&at)?;
     let mut path = Path::new(*feeds);
     for chain in &chains {
