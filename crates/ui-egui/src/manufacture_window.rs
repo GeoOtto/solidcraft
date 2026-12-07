@@ -333,6 +333,7 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
         material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
+        preview: None,
         place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         workholding: crate::manufacture_workholding::new_fields(),
@@ -375,6 +376,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         machines: Vec::new(),
         template: Default::default(),
         material: crate::manufacture_material::edit_fields(s),
+        preview: None,
     }
 }
 
