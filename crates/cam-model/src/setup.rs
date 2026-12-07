@@ -56,7 +56,7 @@ impl Setup {
     /// an operation holds something this cannot carry over (toolpath edits, a multi-axis
     /// strategy): the reason names the operation. Nothing changes on an error.
     pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
-        let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-12);
+        let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-9);
         if !same(old.x_axis, self.wcs.x_axis) || !same(old.z_axis, self.wcs.z_axis) {
             return match self.operations.first() {
                 Some(op) => Err(format!(
@@ -311,6 +311,8 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Pocket2d { passes: p, .. }
         | S::Adaptive2d { passes: p, .. }
         | S::Slot { passes: p, .. }
+        | S::Bore { passes: p, .. }
+        | S::Trace { passes: p, .. }
         | S::Adaptive3d { passes: p, .. } => passes(p),
         S::ThreadMill { top, bottom, .. } => {
             for z in [top, bottom].into_iter().flatten() {
