@@ -176,6 +176,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     };
     let config = FixtureConfig {
         name: "as is".into(),

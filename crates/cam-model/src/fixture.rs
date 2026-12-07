@@ -86,6 +86,10 @@ pub struct FixtureDef {
     /// Ways the shop sets this fixture up, saved under names.
     #[serde(default)]
     pub configs: Vec<FixtureConfig>,
+    /// Named places a setup's zero can be put on with one click (a vise's fixed jaw face, its
+    /// bed, the middle of its jaws), in the model's frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datums: Vec<crate::FixtureDatum>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

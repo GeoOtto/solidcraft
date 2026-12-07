@@ -1049,6 +1049,7 @@ mod tests {
             min_grip: None,
             dovetail: None,
             configs: vec![],
+            datums: vec![],
         };
         let plain = || FixtureConfig {
             name: String::new(),

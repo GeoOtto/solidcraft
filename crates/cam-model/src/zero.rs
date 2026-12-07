@@ -1,0 +1,339 @@
+//! A setup's zero made from picks: faces, edges, axes and corners on the part, the stock or a
+//! fixture, in any mix that pins one point (`cam-plan/Plan - Zero from picks on part, stock and
+//! fixture (2026-12-07).md`, Verify Vera's rulings in it).
+//!
+//! `Wcs.origin` stays the stored truth every reader uses; `Setup::zero_from` only records how it
+//! was made, so the picks can be solved again and compared. A zero never moves by itself.
+//!
+//! The solver here is pure: each pick, once a caller has read its exact geometry, is a
+//! [`ZeroRule`] (a plane, a line or a point in design coordinates), and [`solve`] says where zero
+//! is, which way it can still slide, or which two picks disagree.
+
+use serde::{Deserialize, Serialize};
+
+use crate::Vec3;
+
+/// The most picks one zero may hold: bounds hostile input; three planes are the most a real one
+/// needs, and a few more may agree with them.
+pub const MAX_ZERO_PICKS: usize = 8;
+/// Two picks pin the same direction when their directions are within this angle (0.5°, the seat
+/// and chamfer picks' angle): they must then agree in position, or they clash.
+pub const ZERO_SAME_DIRECTION: f64 = 0.5 * std::f64::consts::PI / 180.0;
+/// A pick must add a direction at least this far (5°) from what earlier picks pin; between
+/// [`ZERO_SAME_DIRECTION`] and this, two faces a few degrees apart would put zero far away, and
+/// the picks are refused as nearly parallel.
+pub const ZERO_SQUARE_ENOUGH: f64 = 5.0 * std::f64::consts::PI / 180.0;
+/// Picks that pin the same thing agree when they are within this distance, mm (imported models
+/// carry about this much rounding). Beyond it they clash; nothing is averaged.
+pub const ZERO_AGREE_TOL: f64 = 1e-5;
+/// A stored zero has moved from where its picks solve to when it is further than this, mm. The
+/// geometry is exact, so anything over it is a real move.
+pub const ZERO_MOVED_TOL: f64 = 1e-6;
+
+/// One pick of a setup's zero: what it is on and which geometry of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "on", rename_all = "snake_case")]
+pub enum ZeroPick {
+    /// On a body of the part to machine.
+    Part { body: String, geometry: ZeroGeometry },
+    /// On the setup's stock, by the stock's own names. Only an exactly defined stock (a box, a
+    /// cylinder, a picked body) can be picked; stock carried from an earlier setup is refused.
+    Stock { geometry: ZeroGeometry },
+    /// On a library fixture in the setup's workholding. `fixture` is its `FixtureUse.def.id`
+    /// (used once in a setup), never its place in the list: a removed fixture leaves the pick
+    /// unresolved, and it never lands on the fixture next to it. `body` is the body's path in the
+    /// fixture's model.
+    Fixture { fixture: String, body: String, geometry: ZeroGeometry },
+    /// On a design body that is a fixture (`Setup.fixture_bodies`).
+    DesignFixture { body: String, geometry: ZeroGeometry },
+    /// A named datum of a library fixture (`FixtureDef.datums`), by the fixture's id and the
+    /// datum's id.
+    Datum { fixture: String, datum: String },
+    /// A kind of pick a newer version wrote. It can not be resolved here, so the zero counts as
+    /// not checked.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The geometry a pick takes from its body, by the body's persistent names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ZeroGeometry {
+    /// A flat face: zero lies in its plane.
+    Face { name: String },
+    /// Two parallel flat faces: zero lies in the plane half-way between them.
+    MidFaces { a: String, b: String },
+    /// A straight edge: zero lies on its line.
+    Edge { name: String },
+    /// The axis of a bore, boss or dowel (a cylinder or cone face, or a round edge): zero lies on
+    /// it.
+    Axis { name: String },
+    /// A corner, or the centre of a round edge: zero is that point.
+    Point { name: String },
+}
+
+/// What a fixture datum is, read from its frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatumKind {
+    /// The plane through the frame's origin, square to its Z.
+    Plane,
+    /// The line through the frame's origin along its Z.
+    Axis,
+    /// The frame's origin.
+    Point,
+}
+
+/// A named place on a library fixture that a zero can be put on with one click: a vise's fixed
+/// jaw face, its bed, the middle of its jaws. In the fixture's own model frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureDatum {
+    /// Unique among the fixture's datums.
+    pub id: String,
+    /// What the shop calls it ("Fixed jaw face").
+    pub name: String,
+    pub kind: DatumKind,
+    pub frame: crate::Frame,
+    /// It rides the moving jaw, so it moves with the opening (and, with the jaws closed on the
+    /// stock, whenever the stock changes). A zero on it says so when it is picked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moves_with_jaw: bool,
+}
+
+/// A pick's exact geometry in design coordinates: what [`solve`] works from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ZeroRule {
+    /// Zero lies in the plane through `point` with this `normal`.
+    Plane { point: Vec3, normal: Vec3 },
+    /// Zero lies on the line through `point` along `direction`.
+    Line { point: Vec3, direction: Vec3 },
+    /// Zero is this point.
+    Point(Vec3),
+}
+
+/// Where the picks put zero.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ZeroSolve {
+    /// One point obeys every pick.
+    Pinned(Vec3),
+    /// The picks leave zero free to slide along these unit directions (one, two or, with no
+    /// picks, three, square to each other).
+    Free(Vec<Vec3>),
+    /// Picks `first` and `second` (places in the list) pin the same thing `by` mm apart.
+    Clash { first: usize, second: usize, by: f64 },
+    /// Picks `first` and `second` are nearly parallel: together they would put zero far away.
+    NearlyParallel { first: usize, second: usize },
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add_scaled(a: Vec3, b: Vec3, k: f64) -> Vec3 {
+    [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k]
+}
+
+fn norm(a: Vec3) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn unit(a: Vec3) -> Option<Vec3> {
+    let n = norm(a);
+    (n.is_finite() && n > 1e-12).then(|| [a[0] / n, a[1] / n, a[2] / n])
+}
+
+fn finite(a: Vec3) -> bool {
+    a.iter().all(|v| v.is_finite())
+}
+
+/// A unit vector square to `d` (a unit vector): the cross product with the axis `d` is least
+/// along.
+fn any_square_to(d: Vec3) -> Vec3 {
+    let axis = if d[0].abs() <= d[1].abs() && d[0].abs() <= d[2].abs() {
+        [1.0, 0.0, 0.0]
+    } else if d[1].abs() <= d[2].abs() {
+        [0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    unit(cross(d, axis)).unwrap_or([0.0, 0.0, 1.0])
+}
+
+/// One pinned direction: zero's coordinate along `dir` is `value`; `pick` is the pick that
+/// pinned it.
+#[derive(Clone, Copy)]
+struct Pin {
+    dir: Vec3,
+    value: f64,
+    pick: usize,
+}
+
+/// What is pinned so far: up to three unit directions, square to each other.
+struct Pinned {
+    pins: Vec<Pin>,
+}
+
+enum Step {
+    Added,
+    Agrees,
+    Stop(ZeroSolve),
+}
+
+impl Pinned {
+    /// The part of `a` outside what is pinned.
+    fn outside(&self, a: Vec3) -> Vec3 {
+        self.pins.iter().fold(a, |r, p| add_scaled(r, p.dir, -dot(a, p.dir)))
+    }
+
+    /// The earliest pick whose direction `a` leans on most: the one a clash or a near-parallel
+    /// is named against.
+    fn leans_on(&self, a: Vec3) -> usize {
+        let mut best = (0.0_f64, 0);
+        for p in &self.pins {
+            let k = dot(a, p.dir).abs();
+            if k > best.0 + 1e-12 {
+                best = (k, p.pick);
+            }
+        }
+        best.1
+    }
+
+    /// The point nearest `q` that obeys every pin.
+    fn nearest(&self, q: Vec3) -> Vec3 {
+        self.pins.iter().fold(q, |r, p| add_scaled(r, p.dir, p.value - dot(q, p.dir)))
+    }
+
+    /// Take the rule "zero's coordinate along the unit direction `a` is that of `q`", from pick
+    /// `pick`.
+    fn take(&mut self, a: Vec3, q: Vec3, pick: usize) -> Step {
+        let r = self.outside(a);
+        let sine = norm(r);
+        if sine <= ZERO_SAME_DIRECTION.sin() {
+            // The same direction as what is pinned: it must agree where the pick is.
+            let by = dot(a, sub(self.nearest(q), q)).abs();
+            return if by <= ZERO_AGREE_TOL { Step::Agrees } else { Step::Stop(ZeroSolve::Clash { first: self.leans_on(a), second: pick, by }) };
+        }
+        if sine < ZERO_SQUARE_ENOUGH.sin() {
+            return Step::Stop(ZeroSolve::NearlyParallel { first: self.leans_on(a), second: pick });
+        }
+        let Some(dir) = unit(r) else { return Step::Agrees };
+        // Along `dir`, zero is where the rule's plane meets what is already pinned.
+        let base = self.nearest(q);
+        let value = dot(dir, base) + dot(a, sub(q, base)) / sine;
+        self.pins.push(Pin { dir, value, pick });
+        Step::Added
+    }
+
+    fn point(&self) -> Option<Vec3> {
+        (self.pins.len() == 3).then(|| self.pins.iter().fold([0.0; 3], |p, pin| add_scaled(p, pin.dir, pin.value)))
+    }
+
+    fn free(&self) -> Vec<Vec3> {
+        match self.pins.as_slice() {
+            [] => vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [a] => {
+                let u = any_square_to(a.dir);
+                vec![u, cross(a.dir, u)]
+            }
+            [a, b] => unit(cross(a.dir, b.dir)).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// How far `p` is from obeying `rule`, mm.
+fn off(rule: &ZeroRule, p: Vec3) -> f64 {
+    match rule {
+        ZeroRule::Plane { point, normal } => unit(*normal).map_or(f64::INFINITY, |n| dot(n, sub(p, *point)).abs()),
+        ZeroRule::Line { point, direction } => unit(*direction).map_or(f64::INFINITY, |d| {
+            let v = sub(p, *point);
+            norm(add_scaled(v, d, -dot(v, d)))
+        }),
+        ZeroRule::Point(q) => norm(sub(p, *q)),
+    }
+}
+
+/// Where the picks put zero, in the coordinates the rules are in.
+///
+/// The earliest picks in the list that pin a point decide it, and every later pick is checked
+/// against that point: nothing is averaged, so two picks that disagree are named, not blended.
+/// Directions within [`ZERO_SAME_DIRECTION`] count as the same direction and must agree within
+/// [`ZERO_AGREE_TOL`]; a pick less than [`ZERO_SQUARE_ENOUGH`] from what is already pinned is
+/// refused as nearly parallel.
+///
+/// # Errors
+/// More than [`MAX_ZERO_PICKS`] rules, a value that is not finite, or a normal or direction of
+/// no length: in words, naming the pick by its place in the list from 1.
+pub fn solve(rules: &[ZeroRule]) -> Result<ZeroSolve, String> {
+    if rules.len() > MAX_ZERO_PICKS {
+        return Err(format!("a zero takes at most {MAX_ZERO_PICKS} picks"));
+    }
+    let mut pinned = Pinned { pins: Vec::with_capacity(3) };
+    for (i, rule) in rules.iter().enumerate() {
+        let bad = || format!("pick {} has no usable geometry", i + 1);
+        if let Some(p) = pinned.point() {
+            // Zero is pinned: a later pick only has to agree with it.
+            let by = off(rule, p);
+            if !by.is_finite() {
+                return Err(bad());
+            }
+            if by > ZERO_AGREE_TOL {
+                let first = match rule {
+                    ZeroRule::Plane { normal, .. } => unit(*normal).map_or(0, |n| pinned.leans_on(n)),
+                    _ => pinned.pins.first().map_or(0, |p| p.pick),
+                };
+                return Ok(ZeroSolve::Clash { first, second: i, by });
+            }
+            continue;
+        }
+        // The directions this pick pins, those lying in what is already pinned first, so each
+        // is judged against the earlier picks by its true angle to them.
+        let (directions, q): (Vec<Vec3>, Vec3) = match rule {
+            ZeroRule::Plane { point, normal } => {
+                let n = unit(*normal).filter(|_| finite(*point)).ok_or_else(bad)?;
+                (vec![n], *point)
+            }
+            ZeroRule::Line { point, direction } => {
+                let d = unit(*direction).filter(|_| finite(*point)).ok_or_else(bad)?;
+                let first = match pinned.pins.as_slice() {
+                    // Square to the line and as near the pinned direction as it gets.
+                    [a] => unit(add_scaled(a.dir, d, -dot(a.dir, d))),
+                    // Square to the line and inside the pinned plane.
+                    [a, b] => unit(cross(cross(a.dir, b.dir), d)),
+                    _ => None,
+                }
+                .unwrap_or_else(|| any_square_to(d));
+                (vec![first, cross(d, first)], *point)
+            }
+            ZeroRule::Point(q) => {
+                if !finite(*q) {
+                    return Err(bad());
+                }
+                let mut dirs: Vec<Vec3> = pinned.pins.iter().map(|p| p.dir).collect();
+                dirs.extend(pinned.free());
+                (dirs, *q)
+            }
+        };
+        for a in directions {
+            if let Step::Stop(stop) = pinned.take(a, q, i) {
+                return Ok(stop);
+            }
+        }
+    }
+    Ok(pinned.point().map_or_else(|| ZeroSolve::Free(pinned.free()), ZeroSolve::Pinned))
+}
+
+/// Whether a stored zero has moved from where its picks solve to now.
+#[must_use]
+pub fn zero_moved(stored: Vec3, solved: Vec3) -> Option<f64> {
+    let by = norm(sub(stored, solved));
+    (!by.is_finite() || by > ZERO_MOVED_TOL).then_some(by)
+}

@@ -63,6 +63,7 @@ fn vise(sha256: &str) -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 

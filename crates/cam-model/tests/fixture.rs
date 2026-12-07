@@ -14,6 +14,7 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
         stock,
         fixture_bodies: vec![],
+        zero_from: None,
         workholding,
         findings: vec![],
         stock_rule: None,
@@ -53,7 +54,7 @@ fn vise() -> FixtureDef {
             turn: QuarterTurn::R90,
             on: None,
             parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
-        }],
+        }],        datums: vec![],
     }
 }
 
@@ -87,6 +88,7 @@ fn workholding_and_a_tenon_round_trip() {
         min_grip: None,
         dovetail: Some(DovetailRule { angle: 20f64.to_radians(), height: 4.0, width_min: 10.0, width_max: 40.0 }),
         configs: vec![],
+        datums: vec![],
     };
     let mut config = vise().configs[0].clone();
     config.on = Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R270 });
