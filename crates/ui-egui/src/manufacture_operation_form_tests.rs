@@ -930,4 +930,12 @@ fn faces_of_a_colour_are_picked_in_one_click_and_a_colour_filter_keeps_clicks_to
     pick_colour(&mut app, &mut pocket, [255, 0, 0]);
     assert_eq!(pocket.geometry.len(), 1);
     assert_eq!(pocket.colour, Some([255, 0, 0]));
+
+    // The list is built once and kept while nothing changes; a face painted later is seen.
+    let first = colours_of(&app, &mut pocket);
+    assert!(std::rc::Rc::ptr_eq(&first, &colours_of(&app, &mut pocket)), "built again with nothing changed");
+    run(&mut app, "appearance.assign", json!({"faces": [[5, 5, 0]], "color": "#ff0000"}));
+    let after = colours_of(&app, &mut pocket);
+    assert!(!after.iter().any(|(c, _)| *c == [0, 0, 255]), "{after:?}");
+    assert_eq!(after.iter().find(|(c, _)| *c == [255, 0, 0]).map(|(_, f)| f.len()), Some(3));
 }

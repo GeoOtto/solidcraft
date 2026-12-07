@@ -286,9 +286,12 @@ pub struct OperationForm {
     /// Edge clicks take the edge alone, as Alt-click does: for PCs whose window manager keeps Alt.
     pub single_edges: bool,
     /// The colour last picked from the By colour row, and whether clicks in the view take only
-    /// faces of it (SurfCAM's colour filter, George 2026-12-07).
+    /// faces of it (pick by colour, George 2026-12-07).
     pub colour: Option<[u8; 3]>,
     pub colour_only: bool,
+    /// The part's faces by colour, built again only when the model, the setup's bodies or the
+    /// paint change: a mold can have thousands of faces (Bench Ben).
+    pub(crate) colour_cache: ColourCache,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -468,6 +471,7 @@ impl OperationForm {
             single_edges: false,
             colour: None,
             colour_only: false,
+            colour_cache: ColourCache::default(),
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -1674,6 +1678,7 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     let Ok(st) = app.session.world_state() else { return };
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let only = if form.colour_only { form.colour.map(|c| (c, colours_of(app, form))) } else { None };
     let picked = {
         let plane = form.plane();
         let mut items = Vec::new();
@@ -1687,10 +1692,8 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
                 other => items.push(other.clone()),
             }
         }
-        if form.colour_only
-            && let Some(colour) = form.colour
-        {
-            let of = face_colours(app, &form.setup);
+        if let Some((colour, of)) = &only {
+            let colour = *colour;
             let keep: Vec<&Sel> = of.iter().filter(|(c, _)| *c == colour).flat_map(|(_, faces)| faces).collect();
             items.retain(|i| !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)));
         }
@@ -1706,7 +1709,7 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
     let Ok(st) = app.session.world_state() else { return };
     form.colour = Some(colour);
     let want = if form.pick_into == PickInto::Geometry { form.strategy.geometry() } else { Geometry::Surfaces };
-    let faces: Vec<Sel> = face_colours(app, &form.setup).into_iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f).collect();
+    let faces: Vec<Sel> = colours_of(app, form).iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f.iter().cloned()).collect();
     let picked = {
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
         refs_from_selection(&at, &faces, want)
@@ -1717,6 +1720,38 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
 /// Whether two picks are the same face.
 fn same_face(a: &Sel, b: &Sel) -> bool {
     matches!((a, b), (Sel::Face { body: x, index: i, .. }, Sel::Face { body: y, index: j, .. }) if x == y && i == j)
+}
+
+/// The faces by colour the form last built, and what they were built from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ColourCache {
+    built_from: Option<ColourKey>,
+    colours: Rc<Vec<([u8; 3], Vec<Sel>)>>,
+}
+
+#[derive(Clone, Debug)]
+struct ColourKey {
+    model: std::sync::Arc<solidcraft_engine::doc::ModelState>,
+    setup: String,
+    bodies: Vec<String>,
+    paint: solidcraft_engine::doc::appearance::Appearances,
+}
+
+/// [`face_colours`] for the form's setup, from the form's cache while nothing it reads changed.
+pub(crate) fn colours_of(app: &SolveApp, form: &mut OperationForm) -> Rc<Vec<([u8; 3], Vec<Sel>)>> {
+    let doc = &app.session.doc;
+    let Ok(model) = app.session.world_state() else { return Rc::default() };
+    let bodies = doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.as_slice()).unwrap_or_default();
+    let fresh = form
+        .colour_cache
+        .built_from
+        .as_ref()
+        .is_some_and(|k| std::sync::Arc::ptr_eq(&k.model, &model) && k.setup == form.setup && k.bodies == bodies && k.paint == doc.appearances);
+    if !fresh {
+        let key = ColourKey { model, setup: form.setup.clone(), bodies: bodies.to_vec(), paint: doc.appearances.clone() };
+        form.colour_cache = ColourCache { built_from: Some(key), colours: Rc::new(face_colours(app, &form.setup)) };
+    }
+    form.colour_cache.colours.clone()
 }
 
 /// The colours the faces of the setup's part bodies are shown in, each with its faces as picks,
@@ -2074,10 +2109,10 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         if geometry == Geometry::Edges {
             tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
         }
-        // Faces by colour (SurfCAM's colour filter, George 2026-12-07): for every face list.
+        // Faces by colour (pick by colour, George 2026-12-07): for every face list.
         let takes_faces = form.pick_into != PickInto::Geometry || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
         if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge) {
-            let colours = face_colours(app, &form.setup);
+            let colours = colours_of(app, form);
             if !colours.is_empty() {
                 if let Some(c) = draw_colours(ui, &colours, form.colour) {
                     press = Press::Colour(c);
