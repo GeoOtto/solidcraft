@@ -410,26 +410,41 @@ pub(crate) fn running_words(r: &Running, setup: &str) -> String {
     }
 }
 
-/// Draws the two buttons for `setup` and the last answer for it under them.
-pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
-    let setup_name = app.session.doc.manufacture.setup(setup).map(|s| s.name.clone()).unwrap_or_default();
-    let has_operations = app.session.doc.manufacture.setup(setup).is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
+/// Draws the two buttons for `setup` and the last answer for it under them. With no setup picked
+/// (several setups, none chosen) the buttons are greyed and say to pick one, and a Simulate or
+/// Post already running still shows its line and Stop.
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
+    let found = setup.and_then(|id| app.session.doc.manufacture.setup(id));
+    let setup_name = found.map(|s| s.name.clone()).unwrap_or_default();
+    let has_operations = found.is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
     tick(&mut app.manufacture_actions);
     let busy = app.manufacture_actions.running.is_some();
+    let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
-        let simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations && !busy));
-        if simulate_button.clicked() {
-            simulate(app, setup);
+        let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations && !busy));
+        if let Some(why) = &pick_first {
+            simulate_button = simulate_button.on_disabled_hover_text(why.to_string());
         }
-        let post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
-        if post_button.clicked() {
-            post(app, setup, &setup_name);
+        if let Some(id) = setup
+            && simulate_button.clicked()
+        {
+            simulate(app, id);
+        }
+        let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
+        if let Some(why) = &pick_first {
+            post_button = post_button.on_disabled_hover_text(why.to_string());
+        }
+        if let Some(id) = setup
+            && post_button.clicked()
+        {
+            post(app, id, &setup_name);
         }
     });
     if let Some(r) = app.manufacture_actions.running.as_ref() {
         // Asked again while it runs, so the answer shows as soon as it comes.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-        let words = running_words(r, setup);
+        // With nothing picked the line speaks for the setup that is running.
+        let words = running_words(r, setup.unwrap_or(&r.setup));
         let mut stop = false;
         ui.horizontal(|ui| {
             ui_kit::status_line(ui, &words, ui_kit::StatusTone::Dim);
@@ -442,6 +457,10 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         }
         return;
     }
+    let Some(setup) = setup else {
+        ui_kit::status_line(ui, tr!("manufacture.output.pick_setup"), ui_kit::StatusTone::Dim);
+        return;
+    };
     if !has_operations {
         ui_kit::status_line(ui, tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
         return;
