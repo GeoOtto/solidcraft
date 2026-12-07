@@ -2228,7 +2228,7 @@ fn facing_rows_past_the_stock_end_keep_clear_of_a_clamp_there() {
     for m in &cuts {
         assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01, "a cut at {:?}", m.to);
     }
-    assert!(notes(&tp).iter().any(|n| n.starts_with("Faced in rings")), "{:?}", tp.findings);
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Faced in rings"))), "{:?}", tp.findings);
 }
 
 #[test]
