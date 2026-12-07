@@ -316,14 +316,17 @@ fn steep_and_shallow_is_the_same_on_one_core_and_on_many() {
 /// A plate with a round boss filleted R4 at its base, and a wall across +X filleted R4 that runs
 /// out through the boundary, for the edge band ("Blend", George 2026-12-06).
 fn boss_and_block() -> Part3d {
+    Part3d::read(&[boss_and_block_body().record()], &Frame::IDENTITY).unwrap()
+}
+
+fn boss_and_block_body() -> solidcraft_kernel::Body {
     use solidcraft_kernel::BoolOp;
     let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
     let boss = ok(solidcraft_kernel::cylinder(Vec3::new(-6.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 8.0, 13.0));
     let block = ok(solidcraft_kernel::box_solid(Vec3::new(18.0, -40.0, -1.0), Vec3::new(40.0, 40.0, 8.0)));
     let one = ok(solidcraft_kernel::ops::boolean(&plate, &boss, BoolOp::Union)).expect("plate and boss");
     let all = ok(solidcraft_kernel::ops::boolean(&one, &block, BoolOp::Union)).expect("and the block");
-    let filleted = ok(solidcraft_kernel::fillet_radii(&all, &[(Vec3::new(2.0, 0.0, 0.0), 4.0), (Vec3::new(18.0, 0.0, 0.0), 4.0)]));
-    Part3d::read(&[filleted.record()], &Frame::IDENTITY).unwrap()
+    ok(solidcraft_kernel::fillet_radii(&all, &[(Vec3::new(2.0, 0.0, 0.0), 4.0), (Vec3::new(18.0, 0.0, 0.0), 4.0)]))
 }
 
 fn band_settings(share: f64) -> SteepShallow {
@@ -380,7 +383,8 @@ fn the_edge_band_wraps_the_fillets_then_parallel_passes_finish_the_rest() {
         .into_iter()
         .filter(|(a, b)| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            a[1] < -20.0 && a[0] < 10.0 && (dx - dy).abs() < 1e-6 * dx.hypot(dy).max(1.0)
+            let open = |p: [f64; 3]| p[1] < -20.0 && p[0] < 10.0;
+            (open(*a) || open(*b)) && (dx - dy).abs() < 1e-6 * dx.hypot(dy).max(1.0)
         })
         .count();
     // On the flat plate each pass is one straight move.
@@ -430,7 +434,7 @@ fn a_strip_narrower_than_the_band_still_has_no_gap() {
 }
 
 /// A mould-style cavity: a pocket with R6 corners and an R4 fillet round its floor.
-fn cavity() -> Part3d {
+fn cavity_body() -> solidcraft_kernel::Body {
     use solidcraft_kernel::BoolOp;
     let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -24.0, -20.0), Vec3::new(30.0, 24.0, 0.0)));
     let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(-18.0, -12.0, -10.0), Vec3::new(18.0, 12.0, 1.0)));
@@ -440,8 +444,7 @@ fn cavity() -> Part3d {
     let rounded = ok(solidcraft_kernel::fillet_radii(&cut, &corners));
     let floor: Vec<(Vec3, f64)> =
         [(0.0, -12.0), (0.0, 12.0), (-18.0, 0.0), (18.0, 0.0)].iter().map(|&(x, y)| (Vec3::new(x, y, -10.0), 4.0)).collect();
-    let filleted = ok(solidcraft_kernel::fillet_radii(&rounded, &floor));
-    Part3d::read(&[filleted.record()], &Frame::IDENTITY).unwrap()
+    ok(solidcraft_kernel::fillet_radii(&rounded, &floor))
 }
 
 /// Pictures for George (not a check): the boss part and the cavity at 0, 15, 30 and 50% bands,
@@ -450,9 +453,16 @@ fn cavity() -> Part3d {
 #[ignore]
 fn band_pictures() {
     let Ok(dir) = std::env::var("BAND_PICTURES") else { return };
-    for (name, part, region) in
-        [("boss", boss_and_block(), square(30.0)), ("cavity", cavity(), vec![vec![[-17.0, -11.0], [17.0, -11.0], [17.0, 11.0], [-17.0, 11.0]]])]
-    {
+    for (name, body, region) in [
+        ("boss", boss_and_block_body(), square(30.0)),
+        ("cavity", cavity_body(), vec![vec![[-17.0, -11.0], [17.0, -11.0], [17.0, 11.0], [-17.0, 11.0]]]),
+    ] {
+        let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+        // The part as triangles, for drawing only.
+        let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(0.05)).unwrap();
+        let pts: Vec<[f64; 3]> = mesh.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+        let out = serde_json::json!({"points": pts, "triangles": mesh.triangles});
+        std::fs::write(format!("{dir}/{name}-mesh.json"), out.to_string()).unwrap();
         for share in [0.0, 0.15, 0.3, 0.5] {
             let mut set = band_settings(share);
             set.floor = -30.0;

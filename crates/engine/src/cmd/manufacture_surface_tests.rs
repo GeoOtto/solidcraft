@@ -404,3 +404,52 @@ fn a_blend_band_adds_passes_round_the_boss_and_leaves_no_gap() {
     // Nothing below the plate's top (the passes' bottom).
     assert!(b.moves.iter().all(|m| m.to[2] >= 10.0 - 1e-9), "below the plate");
 }
+
+/// `strategy` in a work plane through the plate's middle tilted `deg` about X (3+2).
+fn tilted(mut strategy: Value, deg: f64) -> Value {
+    let (sn, cs) = deg.to_radians().sin_cos();
+    let obj = strategy.as_object_mut().unwrap();
+    obj.remove("kind");
+    obj["passes"]["top"] = json!(30.0);
+    json!({"kind": "positional", "origin": [20.0, 20.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -sn, cs], "strategy": strategy})
+}
+
+/// 3+2 benchmarks (P-4141A, P-4142: nearly every roughing and steep and shallow op is tilted):
+/// tilted roughing and steep and shallow make toolpaths with nothing unreached, and a rest
+/// roughing in a plane tilted the other way reads the stock the first one left.
+#[test]
+fn tilted_roughing_and_finishing_work_and_rest_reads_stock_across_tilts() {
+    use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, run};
+    let (mut s, setup_id) = boss();
+    let first = add_op(&mut s, &setup_id, tilted(adaptive(json!([])), 15.0));
+    let other = add_op(&mut s, &setup_id, tilted(adaptive(json!([])), -15.0));
+    let finish = add_op(&mut s, &setup_id, tilted(steep_shallow(), 15.0));
+    let (a, _) = made(&s, &first).unwrap().expect("a 3D strategy");
+    let (full_other, _) = made(&s, &other).unwrap().expect("a 3D strategy");
+    let (f, _) = made(&s, &finish).unwrap().expect("a 3D strategy");
+    for t in [&a, &full_other, &f] {
+        assert!(t.work_plane.is_some(), "a 3+2 toolpath carries its plane");
+        assert!(t.moves.len() > 20, "{} moves", t.moves.len());
+        assert!(!t.findings.iter().any(|x| matches!(x.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    }
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(&other).unwrap();
+    let setup = &mfg.setups[si];
+    let op = &setup.operations[oi];
+    let tool = mfg.tool(&op.tool).unwrap();
+    let (_, fi) = mfg.find_operation(&first).unwrap();
+    let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
+    let runs = [SetupRun { setup, operations: vec![OperationRun { toolpath: &a, tool }] }];
+    let stock = run(&runs, &[], &options, &|| false).unwrap();
+    let before = stock.after(&setup_id, &setup.operations[fi].id).expect("the first operation's stock");
+    let plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let left = StockLeft::new(before, setup, plane).unwrap();
+    let (rest, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), Stop::NEVER).unwrap().expect("a 3D strategy");
+    let (full, after) = (cut_length(&full_other), cut_length(&rest));
+    assert!(after < 0.6 * full, "rest in the other tilt cut {after} mm of the {full} mm it cuts from fresh stock");
+    assert!(!rest.findings.iter().any(|x| matches!(x.kind, FindingKind::Unreached)), "{:?}", rest.findings);
+}

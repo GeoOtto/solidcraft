@@ -259,7 +259,9 @@ pub fn steep_shallow(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     let sp = split(part, stack, min, max, s, stop)?;
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
+    let from = out.moves.len();
     steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    named(&mut out, from, "Steep contours");
     shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
     if let Some(end) = at
         && end[2] < link_z
@@ -716,8 +718,20 @@ fn shallow_passes(
     // The edge band, when asked: its runs first, and parallel passes only where they are the
     // nearest cover ([`band::Band::parallel_at`]).
     let climb = !matches!(s.direction, CutDirection::Conventional);
+    // The tip height's slope at a point over the steep slope's, from four exact drops a small
+    // step apart (central differences); nothing under the tool reads as the floor, as the split.
+    let tan = s.slope.tan();
+    let steepness = |p: [f64; 2], stop: Stop| -> Result<f64, SurfaceError> {
+        let h = EDGE_STEP;
+        let dtol = 0.05 * s.tolerance;
+        let z =
+            |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(search::drop(part, stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
+        let gx = (z(p[0] + h, p[1])? - z(p[0] - h, p[1])?) / (2.0 * h);
+        let gy = (z(p[0], p[1] + h)? - z(p[0], p[1] - h)?) / (2.0 * h);
+        Ok(gx.hypot(gy) / tan)
+    };
     let edge = match &s.edge_band {
-        Some(e) if e.width > 0.0 => match band::plan(region, sp, e, s.stepover, s.tolerance, climb, stop)? {
+        Some(e) if e.width > 0.0 => match band::plan(region, sp, e, s.stepover, s.tolerance, climb, Some(&steepness), stop)? {
             band::Planned::Band(b) => Some(b),
             band::Planned::TooCoarse => {
                 // Never silent: no band was made, so the passes are all parallel.
@@ -817,10 +831,12 @@ fn shallow_passes(
             },
             &mut |started| stop.report(0.6 + 0.1 * started as f64 / total),
         )?;
+        let from = out.moves.len();
         for (f, held) in followed.into_iter().flatten() {
             stop.check()?;
             cut_followed(part, stack, region, s, link_z, &f, held, out, at, stop)?;
         }
+        named(out, from, "Blend passes");
     }
     // Each line followed over the part on every core at once (a line's heights depend on nothing
     // but the line), then joined in their order.
@@ -838,10 +854,12 @@ fn shallow_passes(
         },
         &mut |started| stop.report(0.7 + 0.2 * started as f64 / total),
     )?;
+    let from = out.moves.len();
     for (f, held) in followed.into_iter().flatten() {
         stop.check()?;
         cut_followed(part, stack, region, s, link_z, &f, held, out, at, stop)?;
     }
+    named(out, from, "Parallel passes");
     // The safety net: every shallow cell's middle within half a stepover of a pass (a run or a
     // kept line), away from the boundary; a miss is named, never silent.
     if let Some(b) = &edge {
@@ -878,8 +896,22 @@ fn shallow_passes(
     Ok(())
 }
 
+/// The step (mm) of the differences that read the part's slope where the band's edge is placed:
+/// with drops within a twentieth of the tolerance, the slope reads within `tol / (20 h)`.
+const EDGE_STEP: f64 = 0.05;
+
 /// Most gaps the band's coverage check names (each at least two stepovers from the others).
 const MAX_GAP_FINDINGS: usize = 50;
+
+/// Names the moves from `from` on, when there are any, with a section marker (for the post's
+/// comments, the setup sheet and the pictures), standing where the tool was.
+fn named(out: &mut Planned, from: usize, name: &str) {
+    if out.moves.len() <= from {
+        return;
+    }
+    let to = if from > 0 { out.moves[from - 1].to } else { out.moves[from].to };
+    out.moves.insert(from, Move { kind: MoveKind::Section { name: name.to_owned(), finishing: true }, to, axis: AXIS, feed: 0.0 });
+}
 
 /// A followed pass cut where it touches: the stretches where the tip is above the floor (on the
 /// floor, or with nothing under the tool, it touches nothing), each linked and kept.
