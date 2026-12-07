@@ -569,7 +569,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
     let other = chamfer(&mut s, "T3", json!([front]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": other}));
     let said = made["generated"][0]["findings"].to_string();
-    assert!(said.contains("45.0°") && said.contains("30.0°"), "{said}");
+    assert!(said.contains("45.0° from vertical") && said.contains("this 60° chamfer mill cuts 30.0°") && said.contains("Simulate"), "{said}");
 }
 
 #[test]

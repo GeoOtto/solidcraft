@@ -309,7 +309,8 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
     for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
         let all = b.body.edge_faces_and_points();
-        let (faces, pts) = all.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+        let (faces, pts) =
+            all.get(index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
         let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
         if hi - lo > 1e-6 {
             return Err(format!("`{reference}` is not level: a 2D contour follows edges at right angles to the tool axis"));
@@ -393,7 +394,7 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
             let at = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
             found.findings.push(Finding {
                 at,
-                kind: FindingKind::note("A picked edge was left out: no closed outline of lines and arcs runs through it", &[]),
+                kind: FindingKind::note("A picked edge was left out: the edges don't join into a closed loop (spline edges can't be used here yet): pick the edges round a flat face", &[]),
             });
             continue;
         }
@@ -401,9 +402,15 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
     }
     // Every pick left out leaves nothing to cut: said once, in shop words.
     if found.loops.is_empty() && !edges.is_empty() {
-        return Err("none of the picked edges runs round a closed outline of lines and arcs: pick the edges of a flat face".into());
+        return Err("the edges don't join into a closed loop (spline edges can't be used here yet): pick the edges round a flat face".into());
     }
     Ok(found)
+}
+
+/// A tool's included angle as its label gives it: whole degrees bare (90), else to 0.1° (82.5).
+fn included_degrees(angle: f64) -> String {
+    let d = (angle.to_degrees() * 10.0).round() / 10.0;
+    if d.fract() == 0.0 { format!("{d:.0}") } else { format!("{d:.1}") }
 }
 
 /// Whether every point of an edge (in the loop's plane) lies on `alone`'s outline: exactly, as the
@@ -422,13 +429,17 @@ fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
 #[allow(dead_code)]
 pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<(Vec2, f64, f64), String> {
     use solidcraft_kernel::api::record::brep::Curve;
-    let exact = b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+    let exact =
+        b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
     let Curve::Circle { frame: c, radius } = &exact.curve else {
         return Err(format!("`{reference}` is not round: pick a hole's round top edge"));
     };
-    let axis = unit(cross(c.x_axis, c.y_axis)).ok_or_else(|| format!("`{reference}`: the edge's plane could not be read"))?;
+    let axis = unit(cross(c.x_axis, c.y_axis))
+        .ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
     if (dot(axis, frame.z).abs() - 1.0).abs() > 1e-9 {
-        return Err(format!("`{reference}` is a round edge tilted to the tool axis: pick a hole's top edge square to it"));
+        return Err(format!(
+            "`{reference}`: this hole's top edge is tilted to the tool: pick a hole that goes straight down the tool, or use a 3+2 setup"
+        ));
     }
     let centre = frame.point_in(c.origin);
     Ok((Vec2::new(centre[0], centre[1]), centre[2], 2.0 * radius))
@@ -440,7 +451,7 @@ fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) ->
     let all = b.body.edge_faces_and_points();
     let pts: Vec<[f64; 3]> = all.get(index).map(|(_, p)| p.iter().map(|q| frame.point_in(arr(*q))).collect()).unwrap_or_default();
     let (Some(a), Some(e)) = (pts.first().copied(), pts.last().copied()) else {
-        return Err(format!("`{reference}`: the edge could not be read"));
+        return Err(format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"));
     };
     let along = sub(e, a);
     let l = len(along);
@@ -520,8 +531,9 @@ fn geometry(
                             at,
                             kind: FindingKind::note(
                                 format!(
-                                    "The modelled chamfer here is {:.1}° from the tool axis but the tool cuts {:.1}°: the chamfer cut will not match the model",
+                                    "The chamfer in the model is {:.1}° from vertical; this {}° chamfer mill cuts {:.1}°, so the chamfer won't match the model, and it may cut into the face beside it. Check it in Simulate.",
                                     angle.to_degrees(),
+                                    included_degrees(2.0 * tool_half),
                                     tool_half.to_degrees()
                                 ),
                                 &[],
