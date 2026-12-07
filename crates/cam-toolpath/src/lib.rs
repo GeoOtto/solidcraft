@@ -581,9 +581,10 @@ fn face_around<K: Regions>(
     let centres = rect([x0, y0], [x1, y1]);
     let mut keep = fixtures::KeepOut::new(fx, tool, passes).with_stock(passes.radial_stock_to_leave);
     // Every tool centre of the rows, entries and run-outs past the stock included (Verify Vera,
-    // #209); one row is a line, so the rectangle is opened a hair to make it a region.
+    // #209); one row is a line, so the rectangle is opened by [`SWEPT_OPENING`] to make it a
+    // region the kernel takes.
     let ([sx0, sy0], [sx1, sy1]) = face::swept(area, cutter, passes.stepover)?;
-    let sweep = rect([sx0, sy0 - geom2::TOL], [sx1, sy1 + geom2::TOL]);
+    let sweep = rect([sx0, sy0 - SWEPT_OPENING], [sx1, sy1 + SWEPT_OPENING]);
     let levels = depth_levels(&lifted)?;
     if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL {
         // Too thin to face in rings round a fixture: the rows when clear of every fixture, else
@@ -612,6 +613,10 @@ fn face_around<K: Regions>(
     }
     Ok((moves, findings))
 }
+
+/// How far a face's swept rows are opened each way to make a region of a single row (mm): a
+/// sliver much thinner is refused by the kernel.
+const SWEPT_OPENING: f64 = 0.01;
 
 /// A strategy named in a finding's words.
 fn strategy_words(s: &Strategy) -> &'static str {
