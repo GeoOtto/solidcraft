@@ -58,10 +58,17 @@
 //! Taken on trust: `G49` at Z home, before `G68.2`, is taken not to move Z (the manual
 //! recommends that setting).
 //!
+//! Smoothing. With [`PostOptions::smoothing`] set, a finishing section (`MoveKind::Section {
+//! finishing: true }`) is cut in the control's geometry compensation mode: `G61.1` before it and
+//! `G64` (cutting mode) after it, in pairs, as the shop's own programs do (EIA manual 7-12-1;
+//! GeoOtto/proshop-project #25: `G61.1` and `G64` 49 times each in the saved programs, the `G05`
+//! high-speed mode never). Roughing sections stay in `G64`. The option's levels are Haas G187
+//! numbers and are not read here; a corner tolerance has no word on this control and is refused.
+//!
 //! Refused for now, each with its reason in the message: a toolpath whose tool axis changes
 //! (tool tip point control, `G43.4`: installed on the shop's machine, not built here yet), boring
-//! with a dwell (`G89` is not confirmed), and the Haas-only options (`smoothing` is G187;
-//! `park_table_forward` is a Haas table move).
+//! with a dwell (`G89` is not confirmed), a smoothing corner tolerance, and `park_table_forward`
+//! (a Haas table move).
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
@@ -100,9 +107,9 @@ fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<String, 
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
-    if job.options.smoothing.is_some() {
+    if job.options.smoothing.is_some_and(|s| s.tolerance.is_some()) {
         return Err(PostError::Options(
-            "`smoothing` is the Haas G187 level, which a Mazak control does not have; set it to none for this machine".into(),
+            "`smoothing.tolerance` is a Haas G187 word (E), which a Mazak control does not have; leave the tolerance out for this machine".into(),
         ));
     }
     if job.options.park_table_forward {
@@ -146,6 +153,8 @@ struct Mazak<'a> {
     coolant: Coolant,
     /// `G68.2` is active.
     inclined: bool,
+    /// `G61.1` (geometry compensation) is active.
+    shape: bool,
     /// The rotary angles last worked out for a plane, to pick the next solution near them.
     angles: Option<Vec<f64>>,
     /// The tool tip, in the current toolpath's own frame, when known.
@@ -185,6 +194,7 @@ impl<'a> Mazak<'a> {
             tool: None,
             coolant: Coolant::Off,
             inclined: false,
+            shape: false,
             angles: None,
             pos: None,
             rpm: 0.0,
@@ -305,6 +315,16 @@ impl<'a> Mazak<'a> {
         self.retracted = true;
         self.motion = Some("G00");
         self.lin = [None, None, None];
+    }
+
+    /// Geometry compensation for a finishing section: `G61.1` on, `G64` (cutting mode) back off.
+    /// Written only when the programmer asked for smoothing and only when the mode changes.
+    fn shape_mode(&mut self, finishing: bool) {
+        let on = finishing && self.job.options.smoothing.is_some();
+        if on != self.shape {
+            self.w.block(&[if on { "G61.1" } else { "G64" }]);
+            self.shape = on;
+        }
     }
 
     /// The clearance move: X to the machine's tool change position, in machine coordinates, so the
@@ -457,10 +477,16 @@ impl<'a> Mazak<'a> {
         self.w.comment(&tp.operation);
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.approach(tp, tool, &frame, first_move, offset)?;
+        // A section named before the first move still decides how that move is cut.
+        if let Some(MoveKind::Section { finishing, .. }) = tp.moves.iter().take(first).map(|m| &m.kind).last() {
+            self.shape_mode(*finishing);
+        }
         for m in tp.moves.iter().skip(first) {
             self.one_move(tp, tool, m, &frame)?;
         }
         self.cancel_cycle();
+        // G61.1 and G64 come in pairs: no toolpath leaves the mode on for the next.
+        self.shape_mode(false);
         Ok(())
     }
 
@@ -652,7 +678,10 @@ impl<'a> Mazak<'a> {
         let err = |s: String| PostError::Toolpath(tp.operation.clone(), s);
         let to = Vec3::from(m.to);
         match &m.kind {
-            MoveKind::Section { name, .. } => self.w.comment(name),
+            MoveKind::Section { name, finishing } => {
+                self.w.comment(name);
+                self.shape_mode(*finishing);
+            }
             MoveKind::TextEngrave { content, strokes, .. } => {
                 self.cancel_cycle();
                 if let EngraveContent::SerialNumber { .. } = content {

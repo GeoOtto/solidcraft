@@ -75,7 +75,8 @@ pub fn mazak_vc_ez_16x() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
-        // The Mazak post refuses control smoothing and parking the table forward.
+        // Smoothing (G61.1 around finishing sections) stays the programmer's choice per program;
+        // the Mazak post refuses parking the table forward.
         post_defaults: PostOptions { smoothing: None, park_table_forward: false, ..PostOptions::default() },
         proshop_resources: Vec::new(),
         tool_library: None,
