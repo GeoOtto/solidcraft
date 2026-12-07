@@ -187,10 +187,25 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     // Zero on top of 1 in stock, then moved down to the stock bottom (25.4 mm).
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
     s.wcs.origin = [0.0, 0.0, 25.4];
-    s.operations = vec![op];
+    // A bore follows as the pocket does (Bench Ben).
+    let mut bore = op.clone();
+    bore.id = "op2".into();
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes: p, .. }) = &op.kind else { panic!() };
+    bore.kind = solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Bore {
+        holes: vec!["Part::F2".into()],
+        internal: true,
+        passes: p.clone(),
+        pitch: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: Default::default(),
+    });
+    s.operations = vec![op, bore];
     let old = s.wcs.clone();
     s.wcs.origin = [0.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Bore { passes: bp, .. }) = &s.operations[1].kind else { panic!() };
+    assert!((bp.top - 25.4).abs() < 1e-9 && (bp.bottom - 20.32).abs() < 1e-9, "{bp:?}");
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!("{:?}", s.operations[0].kind)
     };
@@ -210,6 +225,10 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     let before = s.clone();
     s.wcs.x_axis = [0.0, 1.0, 0.0];
     let e = s.follow_moved_zero(&old).unwrap_err();
+    // An axis read back from a picked face, a hair off, is not a turn.
+    let mut nearly = before.clone();
+    nearly.wcs.x_axis = [1.0, 1e-11, 0.0];
+    assert!(nearly.follow_moved_zero(&before.wcs).is_ok());
     assert!(e.contains("make a new setup") && e.contains("Pocket 1"), "{e}");
     s.wcs = before.wcs.clone();
     assert_eq!(s, before);
