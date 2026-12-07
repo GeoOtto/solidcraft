@@ -268,3 +268,36 @@ fn one_end_mill_choice_saves_flat_bull_nose_or_ball_by_its_corner_radius() {
     assert_eq!(KINDS[f.kind], ToolKind::FlatEndMill);
     assert_eq!(params(&f, &json!({"tools": [bull.clone()]}))["kind"], "bull_nose_end_mill");
 }
+
+#[test]
+fn the_tool_list_starts_in_number_order_and_sorts_by_any_column() {
+    use crate::ui_kit::Sort;
+    let tool =
+        |n: u32, kind: &str, d: f64, text: &str| json!({ "id": format!("t{n}"), "number": n, "kind": kind, "diameter": d, "description": text });
+    let mut tools = vec![
+        tool(12, "drill", 5.0, "DR #7"),
+        tool(2, "flat_end_mill", 12.7, "EM 1/2"),
+        tool(10, "ball_end_mill", 3.175, "BM 1/8"),
+        tool(1, "flat_end_mill", 6.35, "EM 1/4"),
+    ];
+    let numbers = |tools: &[Value]| tools.iter().map(|t| t["number"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
+    sort_tools(&mut tools, ToolOrder::default());
+    assert_eq!(numbers(&tools), [1, 2, 10, 12]);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Number, sort: Sort::Descending });
+    assert_eq!(numbers(&tools), [12, 10, 2, 1]);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Ascending });
+    assert_eq!(numbers(&tools), [10, 12, 1, 2]);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Description, sort: Sort::Ascending });
+    assert_eq!(numbers(&tools), [10, 12, 2, 1]);
+    // The same type keeps tool number order inside it, either way.
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Kind, sort: Sort::Descending });
+    let kinds: Vec<_> = tools.iter().map(|t| t["kind"].as_str().unwrap_or_default()).collect();
+    let mut sorted = kinds.clone();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 3, "{kinds:?}");
+    let em: Vec<_> = tools.iter().filter(|t| t["kind"] == "flat_end_mill").map(|t| t["number"].as_u64().unwrap_or(0)).collect();
+    assert_eq!(em, [1, 2]);
+    // Clicking a sorted column a third time is back to number order.
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Listed });
+    assert_eq!(numbers(&tools), [1, 2, 10, 12]);
+}

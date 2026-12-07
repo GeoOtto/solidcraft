@@ -65,7 +65,8 @@
     "ui.cam_feeds_mm_min": "Cutting feed (mm/min)",
     "ui.cam_feeds_mm_tooth": "Feed per tooth (mm)",
     "ui.cam_feeds_mm_rev": "Feed per rev (mm)",
-    "ui.cam_feeds_unavailable": "Not available: give the tool's size above"
+    "ui.cam_feeds_unavailable": "Not available: give the tool's size above",
+    "ui.cam_tools_column_number": "Tool"
   },
   "en-GB": {
     "ui.cam_tool_kind_center_drill": "Centre drill",
@@ -87,6 +88,7 @@
     "ui.cam_feeds_mm_min": "Cutting feed (mm/min)",
     "ui.cam_feeds_mm_tooth": "Feed per tooth (mm)",
     "ui.cam_feeds_mm_rev": "Feed per rev (mm)",
-    "ui.cam_feeds_unavailable": "Not available: give the tool's size above"
+    "ui.cam_feeds_unavailable": "Not available: give the tool's size above",
+    "ui.cam_tools_column_number": "Tool"
   }
 }

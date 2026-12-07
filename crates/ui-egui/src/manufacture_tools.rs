@@ -474,24 +474,118 @@ pub fn kind_icon(kind: ToolKind) -> &'static str {
 /// Rows shown before the tool list scrolls.
 const LIST_ROWS: f32 = 14.0;
 
-/// One tool row: its type's icon, then `T1  Ø10 mm  description`. Returns whether it was clicked.
+/// A column of the tool list that it can be sorted by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ToolColumn {
+    #[default]
+    Number,
+    Kind,
+    Diameter,
+    Description,
+}
+
+/// How the tool list is ordered: one column, and its direction. `Sort::Listed` (the start)
+/// is tool number order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolOrder {
+    pub column: ToolColumn,
+    pub sort: ui_kit::Sort,
+}
+
+/// Where the list's order is kept between sessions.
+fn order_id() -> egui::Id {
+    egui::Id::unique("sc_cam_tools_order")
+}
+
+/// Put `tools` in `order`. Ties, and the start, go by tool number, then description.
+pub fn sort_tools(tools: &mut [Value], order: ToolOrder) {
+    use std::cmp::Ordering;
+    let by_number = |a: &Value, b: &Value| {
+        num(&a["number"])
+            .total_cmp(&num(&b["number"]))
+            .then_with(|| ui_kit::natural_cmp(a["description"].as_str().unwrap_or_default(), b["description"].as_str().unwrap_or_default()))
+    };
+    let kind = |t: &Value| kind_label(serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other));
+    let by_column = |a: &Value, b: &Value| -> Ordering {
+        match order.column {
+            ToolColumn::Number => by_number(a, b),
+            ToolColumn::Kind => ui_kit::natural_cmp(kind(a), kind(b)),
+            ToolColumn::Diameter => num(&a["diameter"]).total_cmp(&num(&b["diameter"])),
+            ToolColumn::Description => {
+                ui_kit::natural_cmp(a["description"].as_str().unwrap_or_default(), b["description"].as_str().unwrap_or_default())
+            }
+        }
+    };
+    match order.sort {
+        ui_kit::Sort::Listed => tools.sort_by(by_number),
+        ui_kit::Sort::Ascending => tools.sort_by(|a, b| by_column(a, b).then_with(|| by_number(a, b))),
+        ui_kit::Sort::Descending => tools.sort_by(|a, b| by_column(b, a).then_with(|| by_number(a, b))),
+    }
+}
+
+/// The list's column widths, in rows' heights: number (with the type icon), type, diameter.
+/// The description takes the rest.
+const COLUMN_WIDTHS: [f32; 3] = [3.2, 5.6, 3.6];
+
+/// The cells of one list line, left to right, in `rect`.
+fn cells(rect: egui::Rect) -> [egui::Rect; 4] {
+    let unit = ui_kit::row_height();
+    let mut x = rect.left();
+    let mut out = [rect; 4];
+    for (i, w) in COLUMN_WIDTHS.iter().enumerate() {
+        let right = (x + w * unit).min(rect.right());
+        out[i] = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(right, rect.bottom()));
+        x = right;
+    }
+    out[3] = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(rect.right().max(x), rect.bottom()));
+    out
+}
+
+/// The list's headers; a click sorts by that column (again: the other way, then back to tool
+/// number order).
+fn headers(ui: &mut egui::Ui, order: &mut ToolOrder) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ui_kit::row_height()), egui::Sense::hover());
+    let labels = [
+        (ToolColumn::Number, tr!("ui.cam_tools_column_number")),
+        (ToolColumn::Kind, tr!("ui.cam_tool_kind")),
+        (ToolColumn::Diameter, tr!("ui.cam_tool_diameter")),
+        (ToolColumn::Description, tr!("ui.cam_tool_description")),
+    ];
+    for ((column, label), cell) in labels.into_iter().zip(cells(rect)) {
+        let mut sort = if order.column == column { order.sort } else { ui_kit::Sort::Listed };
+        let before = sort;
+        let response =
+            ui.scope_builder(egui::UiBuilder::new().max_rect(cell.shrink2(egui::vec2(2.0, 0.0))), |ui| ui_kit::sort_header(ui, label, &mut sort));
+        solidcraft_ui_registry::publish_handle(&format!("cam:tools:sort:{column:?}"), response.inner.rect.center());
+        if sort != before {
+            *order = ToolOrder { column, sort };
+        }
+    }
+}
+
+/// One tool row: its type's icon and number, its type, `Ø` diameter, description. Returns
+/// whether it was clicked.
 fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, picked: bool) -> bool {
     let id = t["id"].as_str().unwrap_or_default();
     let kind = serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other);
-    let line = format!(
-        "T{}  Ø{}  {}",
-        t["number"],
-        length_input::shown(&app.session.doc, num(&t["diameter"])),
-        t["description"].as_str().unwrap_or_default()
-    );
-    let style = if picked { ui_kit::Text::SelectedNameCell } else { ui_kit::Text::NameCell(false) };
+    let style = || if picked { ui_kit::Text::SelectedNameCell } else { ui_kit::Text::NameCell(false) };
     let size = ui_kit::row_height();
-    let response = ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        solidcraft_ui_kit::tint::icon(ui.painter(), rect.shrink(size * 0.15), kind_icon(kind), 1.0);
-        ui_kit::text(ui, &line, style)
-    });
-    let rect = response.response.rect.with_max_x(ui.max_rect().right());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size), egui::Sense::hover());
+    let [number, kind_cell, diameter, description] = cells(rect);
+    let icon = egui::Rect::from_min_size(number.min, egui::vec2(size, size));
+    solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), kind_icon(kind), 1.0);
+    let texts = [
+        (number.with_min_x(icon.right()), format!("T{}", t["number"])),
+        (kind_cell, kind_label(kind).to_string()),
+        (diameter, format!("Ø{}", length_input::shown(&app.session.doc, num(&t["diameter"])))),
+        (description, t["description"].as_str().unwrap_or_default().to_string()),
+    ];
+    for (cell, text) in texts {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(cell.shrink2(egui::vec2(2.0, 0.0))), |ui| {
+            ui.set_clip_rect(cell.intersect(ui.clip_rect()));
+            ui_kit::text(ui, &text, style())
+        });
+    }
     solidcraft_ui_registry::publish_handle(&format!("cam:tool:{id}"), rect.center());
     ui.interact(rect, ui.scope_id().with(("cam_tool_row", id)), egui::Sense::click()).on_hover_text(kind_label(kind)).clicked()
 }
@@ -504,7 +598,10 @@ pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
         return;
     }
     let program = app.session.execute("cam.program", &json!({})).map(|v| v["program"].clone()).unwrap_or(Value::Null);
-    let tools = program["tools"].as_array().cloned().unwrap_or_default();
+    let mut tools = program["tools"].as_array().cloned().unwrap_or_default();
+    let mut order: ToolOrder = ctx.data_mut(|m| m.get_persisted(order_id())).unwrap_or_default();
+    let order_before = order;
+    sort_tools(&mut tools, order);
     if let Some(id) = &w.pick
         && !tools.iter().any(|t| t["id"] == id.as_str())
     {
@@ -529,6 +626,9 @@ pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
             }
             if tools.is_empty() {
                 ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_tools_none"));
+            }
+            if !tools.is_empty() {
+                headers(ui, &mut order);
             }
             egui::ScrollArea::vertical().id_salt("cam_tools_list").max_height(ui_kit::row_height() * LIST_ROWS).show(ui, |ui| {
                 for t in &tools {
@@ -559,6 +659,9 @@ pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
                 }
             });
         });
+    if order != order_before {
+        ctx.data_mut(|m| m.insert_persisted(order_id(), order));
+    }
     if let Some((id, params)) = run {
         match app.run(id, params.clone()) {
             Ok(_) => {
