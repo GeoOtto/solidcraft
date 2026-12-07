@@ -7,6 +7,10 @@
 //! A new setup starts with the library's default fixture in its first saved setup (the shop's: a 6"
 //! Kurt vise). Parallels are asked each time, height and each thickness (George, 2026-12-06).
 //! Lengths are typed and shown in the shop's unit and sent in mm.
+//!
+//! A fixture too involved for the library is modelled in the design itself (George, 2026-12-06:
+//! "when fixtures are more complicated, I like to do them in the model"): the section's "Fixtures
+//! in the design" ticks pick those bodies (`fixture_bodies`), which are then never part of the part.
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
@@ -73,6 +77,10 @@ pub struct WorkholdingFields {
     /// The parameter the fields made when the form opened (an edit sends it only when changed);
     /// `None` for a new setup.
     pub loaded: Option<Value>,
+    /// Bodies of the design that are fixtures, in the design's body order.
+    pub design: Vec<String>,
+    /// What they were when the form opened, so an edit sends them only when changed.
+    pub design_was: Option<Vec<String>>,
 }
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
@@ -199,6 +207,8 @@ pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     let uses: Vec<FixtureUse> = serde_json::from_value(s["workholding"].clone()).unwrap_or_default();
     f.uses = uses.into_iter().map(|u| use_fields(doc, u.def, &u.config, u.at)).collect();
     f.loaded = Some(list_param(doc, &f).unwrap_or(Value::Null));
+    f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
+    f.design_was = Some(f.design.clone());
     f
 }
 
@@ -217,6 +227,42 @@ pub fn template_fields(doc: &Document, uses: &[FixtureUse]) -> WorkholdingFields
         })
         .collect();
     WorkholdingFields { uses, ..WorkholdingFields::default() }
+}
+
+/// The `fixture_bodies` parameter the ticks make: `None` when an edit leaves them as they were,
+/// or a new setup has none.
+pub fn design_param(f: &WorkholdingFields) -> Option<Value> {
+    match &f.design_was {
+        Some(was) if *was == f.design => None,
+        None if f.design.is_empty() => None,
+        _ => Some(json!(f.design)),
+    }
+}
+
+/// "Fixtures in the design": one tick per body of the design. A body ticked here stops being part
+/// of the part (`part`, the Model section's ticks), and one ticked as the part again stops being a
+/// fixture.
+pub fn show_design(ui: &mut egui::Ui, f: &mut WorkholdingFields, bodies: &[String], part: &mut Vec<String>) {
+    f.design.retain(|b| bodies.contains(b) && !part.contains(b));
+    ui_kit::text(ui, tr!("ui.cam.fix_design"), ui_kit::Text::Heading("cam_fix_design"));
+    if bodies.len() < 2 {
+        ui_kit::text(ui, tr!("ui.cam.fix_design_none"), ui_kit::Text::Note("cam_fix_design_none"));
+        return;
+    }
+    for body in bodies {
+        let mut on = f.design.contains(body);
+        ui.push_id(("cam_fix_design", body.as_str()), |ui| {
+            if ui_kit::checkbox(ui, body, &mut on).changed() {
+                if on {
+                    f.design.push(body.clone());
+                    f.design.sort_by_key(|b| bodies.iter().position(|x| x == b));
+                    part.retain(|b| b != body);
+                } else {
+                    f.design.retain(|b| b != body);
+                }
+            }
+        });
+    }
 }
 
 /// Read the library on the form's first frame, and again when its folder (Preferences, or Choose)

@@ -258,6 +258,7 @@ pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
 mod manufacture_machines;
+mod manufacture_materials;
 pub mod manufacture_part_check;
 mod manufacture_templates;
 pub mod manufacture_toolpath;
@@ -840,6 +841,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture::TYPED_OPERATIONS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
     v.extend(manufacture_machines::COMMANDS.iter());
+    v.extend(manufacture_materials::COMMANDS.iter());
     v.extend(manufacture_templates::COMMANDS.iter());
     v.extend(manufacture_toolpath::COMMANDS.iter());
     v.extend(delete::COMMANDS.iter());

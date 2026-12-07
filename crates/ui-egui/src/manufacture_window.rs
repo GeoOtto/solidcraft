@@ -43,6 +43,8 @@ pub struct SetupForm {
     pub machines: Vec<(String, String)>,
     /// A new setup's Template row.
     pub template: crate::manufacture_templates::TemplateChoice,
+    /// The work material: picked from the shop's materials file, or typed.
+    pub material: crate::manufacture_material::MaterialFields,
 }
 
 #[derive(Clone, Debug)]
@@ -303,12 +305,14 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
 
 fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
+    let place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
     SetupForm {
         editing: None,
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
-        place: crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b)),
+        material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
+        place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         workholding: crate::manufacture_workholding::new_fields(),
         refit: false,
@@ -349,6 +353,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         machine: Some(s["machine"].as_str().unwrap_or_default().to_string()),
         machines: Vec::new(),
         template: Default::default(),
+        material: crate::manufacture_material::edit_fields(s),
     }
 }
 
@@ -381,12 +386,16 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if let Some(workholding) = crate::manufacture_workholding::workholding_param(doc, &f.workholding)? {
         p.insert("workholding".into(), workholding);
     }
+    if let Some(bodies) = crate::manufacture_workholding::design_param(&f.workholding) {
+        p.insert("fixture_bodies".into(), bodies);
+    }
+    f.material.params(&mut p);
     Ok(Value::Object(p))
 }
 
-/// Once per frame: open the tree when the MANUFACTURE tab is entered, and draw the open setup or
-/// operation form as a card at the right of the viewport, where every command dialog opens. The
-/// tree itself is a docked panel ([`panel_content`]).
+/// Once per frame: open the tree when the MANUFACTURE tab is entered, and drop a pick the program
+/// no longer has. The tree ([`panel_content`]) and the open form ([`form_content`]) are docked
+/// panels, like the Browser and History (George, 2026-12-06: no floating window).
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     in_shop_unit(app, |app| show_in_unit(app, ctx))
 }
@@ -414,19 +423,56 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     {
         w.pick = None;
     }
-    if w.form.is_none() {
-        app.manufacture = Some(w);
-        return;
+    app.manufacture = Some(w);
+}
+
+/// The ribbon tab the workspace's commands are on.
+pub const TAB: &str = "MANUFACTURE";
+
+/// Whether a setup or operation form is open, in its docked panel (right of the view by default,
+/// moved and closed like the drawing settings panel), for the open design.
+pub(crate) fn form_open(app: &SolveApp) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id && w.form.is_some())
+}
+
+/// Close the open form, as Cancel does.
+pub(crate) fn close_form(app: &mut SolveApp) {
+    if let Some(w) = app.manufacture.as_mut() {
+        w.form = None;
+        w.error = None;
     }
-    let title = match &w.form {
+}
+
+/// The form panel's title: what the form makes or edits.
+pub(crate) fn form_title(app: &SolveApp) -> String {
+    match app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
         Some(Form::Setup(f)) if f.editing.is_some() => tr!("cmd.cam.setup.update").to_string(),
         Some(Form::Setup(_)) => tr!("cmd.cam.setup.create").to_string(),
         Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
         _ => tr!("ui.cam.operation_title").to_string(),
-    };
+    }
+}
+
+/// Whether the program tree stands in the Browser's place: on the MANUFACTURE tab with the tree
+/// open. Leaving the tab gives the Browser back as it was.
+pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
+    app.ui.tab == TAB && panel_available(app)
+}
+
+/// The form panel's body: the open setup or operation form.
+pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
+    in_shop_unit(app, |app| form_content_in_unit(app, ui))
+}
+
+fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let Some(mut w) = app.manufacture.take() else { return };
+    if w.document != app.session.document_id || w.form.is_none() {
+        app.manufacture = Some(w);
+        return;
+    }
+    let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
-    let (pivot, at) = crate::shell::floating_editor_anchor(app, ctx);
-    let (closed, _) = ui_kit::Window::new(egui::Id::unique("sc_manufacture_form"), "list", &title).fields().placed(pivot, at).show(ctx, true, |ui| {
+    egui::ScrollArea::vertical().id_salt("cam_form").show(ui, |ui| {
         if let Some(e) = &w.error {
             ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
         }
@@ -441,16 +487,13 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             None => {}
         }
     });
-    if closed {
-        w.form = None;
+    if w.form.is_none() {
         w.error = None;
     }
-    apply(app, ctx, &mut w, run);
+    let ctx = ui.ctx().clone();
+    apply(app, &ctx, &mut w, run);
     app.manufacture = Some(w);
 }
-
-/// The ribbon tab the workspace's commands are on.
-pub const TAB: &str = "MANUFACTURE";
 
 /// Whether the docked Manufacture panel has content: the program of the open design.
 pub(crate) fn panel_available(app: &SolveApp) -> bool {
@@ -745,9 +788,11 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
     crate::manufacture_stock::show(ui, &mut f.stock);
+    crate::manufacture_material::show(app, ui, &mut f.material);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     crate::manufacture_workholding::show(app, ui, &mut f.workholding);
+    crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
     if crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some())
         && let Ok(st) = app.session.world_state()

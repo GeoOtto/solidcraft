@@ -187,6 +187,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 mod manufacture_engrave_view;
+pub mod manufacture_material;
 pub mod manufacture_operation_form;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
@@ -5934,8 +5935,8 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
-        key_tips::paint(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
+        key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
         mesh_units::show(self, ui.ctx());

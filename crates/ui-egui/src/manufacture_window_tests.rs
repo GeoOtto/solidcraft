@@ -21,6 +21,7 @@ fn a_setup_form_sends_its_stock_growth_in_millimetres() {
         workholding: Default::default(),
         refit: false,
         editing: None,
+        material: Default::default(),
         ..Default::default()
     };
     let p = setup_params(&inch_doc(), &f).unwrap();
@@ -86,6 +87,20 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     h.app.ui.tab = TAB.into();
     h.frames(2);
     assert!(panel_available(&h.app), "entering the tab docks the Manufacture panel");
+    assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
+    // A form opens in its own docked panel, and closing that panel cancels it.
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    assert!(form_open(&h.app));
+    assert_eq!(form_title(&h.app), tr!("cmd.cam.setup.create"));
+    close_form(&mut h.app);
+    assert!(!form_open(&h.app));
+    // Back on the design tabs the Browser is back.
+    h.app.ui.tab = "MODEL".into();
+    h.frames(1);
+    assert!(!replaces_browser(&h.app));
+    h.app.ui.tab = TAB.into();
+    h.frames(1);
     // Without a setup or a tool, New Operation says why instead of opening a form.
     h.app.start("cam.operation.create");
     h.frames(1);
