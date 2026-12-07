@@ -479,3 +479,73 @@ fn band_pictures() {
         }
     }
 }
+
+/// A round boss 8 in radius, 8 tall, on a plate; its top edge sharp, or filleted `fillet`.
+fn boss_on_plate(fillet: f64) -> Part3d {
+    use solidcraft_kernel::BoolOp;
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 8.0, 9.0));
+    let mut body = ok(solidcraft_kernel::ops::boolean(&plate, &boss, BoolOp::Union)).expect("plate and boss");
+    if fillet > 0.0 {
+        body = ok(solidcraft_kernel::fillet_radii(&body, &[(Vec3::new(8.0, 0.0, 8.0), fillet)]));
+    }
+    Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap()
+}
+
+/// The parallel passes' feed moves that run across (not straight down), as (from, to).
+fn parallel_moves(moves: &[Move]) -> Vec<([f64; 3], [f64; 3])> {
+    let mut out = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    let mut inside = false;
+    for m in moves {
+        if let MoveKind::Section { name, .. } = &m.kind {
+            inside = name == "Parallel passes";
+            continue;
+        }
+        if let Some(p) = at
+            && inside
+            && m.kind == MoveKind::Linear
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+        {
+            out.push((p, m.to));
+        }
+        at = Some(m.to);
+    }
+    out
+}
+
+/// George, 2026-12-07: where a shallow face meets an upright wall at a sharp outside corner,
+/// passes that only roll the ball over the corner cut nothing; leave them out (a contact-point
+/// boundary). A small fillet there is a face, and is still cut.
+#[test]
+fn parallel_passes_leave_a_sharp_outside_edge_but_cut_a_small_fillet() {
+    let stack = ball(10.0);
+    let region = square(20.0);
+    let set = SteepShallow { stepdown: 2.0, ..settings() };
+    let rolled = |moves: &[([f64; 3], [f64; 3])]| {
+        moves
+            .iter()
+            .filter(|(a, b)| {
+                let m = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+                let r = m[0].hypot(m[1]);
+                r > 8.8 && r < 12.4 && m[2] > 0.5
+            })
+            .count()
+    };
+
+    let sharp = boss_on_plate(0.0);
+    let plan = steep_shallow(&sharp, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&sharp, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    let moves = parallel_moves(&plan.moves);
+    assert_eq!(rolled(&moves), 0, "parallel moves rolling over the sharp edge");
+    // The top is cut to its edge, and the plate up to the wall's foot.
+    let ends = moves.iter().flat_map(|(a, b)| [*a, *b]).collect::<Vec<_>>();
+    assert!(ends.iter().any(|p| p[0].hypot(p[1]) > 7.0 && p[0].hypot(p[1]) < 8.5 && (p[2] - 8.0).abs() < 0.05), "the top's rim is not reached");
+    assert!(ends.iter().any(|p| p[0].hypot(p[1]) > 12.9 && p[0].hypot(p[1]) < 14.0 && p[2].abs() < 0.05), "the wall's foot is not reached");
+
+    let filleted = boss_on_plate(0.5);
+    let plan = steep_shallow(&filleted, &stack, &region, &set, Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    assert!(rolled(&parallel_moves(&plan.moves)) > 0, "the fillet is not cut");
+}

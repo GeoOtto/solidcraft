@@ -1104,12 +1104,11 @@ fn touching_pieces(
     let steep = steep_marks(pts, cut_tan, span);
     let mut rolling = vec![false; n];
     if let Some(r) = roll {
-        // A roll turns the tool off upright, so the path slopes there: only points ending a move
-        // that slopes more than the roll angle (and is not steep) are asked (a pass running level
-        // along a rim keeps its points; they cut nothing, but nothing is lost).
-        let gentle = steep_marks(pts, (r.cos.acos()).tan(), span);
+        // Every point ending a move that is not steep is asked (a pass running level along a
+        // rim rolls over it the whole way and cuts nothing either: the sharp-edge test found
+        // them when only sloping moves were asked).
         for k in 0..n {
-            let asked = |m: usize| gentle[m] && !steep[m];
+            let asked = |m: usize| !steep[m];
             if (k > 0 && asked(k - 1)) || (k + 1 < n && asked(k)) {
                 rolling[k] = r.rolls(part, stack, pts[k], stop)?;
             }
