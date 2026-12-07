@@ -891,3 +891,30 @@ fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
     form.finish_passes = "two".into();
     assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
 }
+
+#[test]
+fn faces_of_a_colour_are_picked_in_one_click_and_a_colour_filter_keeps_clicks_to_it() {
+    let (mut app, setup) = job();
+    // Paint the top face and the hole's wall red, the bottom blue.
+    run(&mut app, "appearance.assign", json!({"faces": [[5, 5, 20]], "color": "#ff0000"}));
+    run(&mut app, "appearance.assign", json!({"faces": [[16, 15, 10]], "color": "#ff0000"}));
+    run(&mut app, "appearance.assign", json!({"faces": [[5, 5, 0]], "color": "#0000ff"}));
+    let colours = face_colours(&app, &setup);
+    let red = colours.iter().find(|(c, _)| *c == [255, 0, 0]).expect("red faces");
+    assert_eq!(red.1.len(), 2, "{colours:?}");
+    assert!(colours.iter().any(|(c, f)| *c == [0, 0, 255] && f.len() == 1));
+
+    // A 3D operation takes faces of any slope: the two red faces in one click, out on the second.
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Parallel);
+    pick_colour(&mut app, &mut form, [255, 0, 0]);
+    assert_eq!(form.geometry.len(), 2);
+    pick_colour(&mut app, &mut form, [255, 0, 0]);
+    assert!(form.geometry.is_empty());
+
+    // A pocket takes floors only: the red top, not the red hole wall.
+    let mut pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    pick_colour(&mut app, &mut pocket, [255, 0, 0]);
+    assert_eq!(pocket.geometry.len(), 1);
+    assert_eq!(pocket.colour, Some([255, 0, 0]));
+}

@@ -39,6 +39,7 @@ use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level,
 use crate::SolveApp;
 use crate::length_input;
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// The strategies with a form, in the order the Strategy list shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +285,10 @@ pub struct OperationForm {
     pub pick_into: PickInto,
     /// Edge clicks take the edge alone, as Alt-click does: for PCs whose window manager keeps Alt.
     pub single_edges: bool,
+    /// The colour last picked from the By colour row, and whether clicks in the view take only
+    /// faces of it (SurfCAM's colour filter, George 2026-12-07).
+    pub colour: Option<[u8; 3]>,
+    pub colour_only: bool,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -461,6 +466,8 @@ impl OperationForm {
             plane_note: None,
             pick_into: PickInto::Geometry,
             single_edges: false,
+            colour: None,
+            colour_only: false,
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -1592,6 +1599,7 @@ pub(crate) fn show(
             measure(app, form);
         }
         Press::Plane(change) => pick_plane(app, form, change),
+        Press::Colour(colour) => pick_colour(app, form, colour),
         Press::AddGroup => {
             let zero = length_input::shown(&app.session.doc, 0.0);
             form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: zero.clone(), second: zero });
@@ -1676,9 +1684,68 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
                 other => items.push(other.clone()),
             }
         }
+        if form.colour_only
+            && let Some(colour) = form.colour
+        {
+            let of = face_colours(app, &form.setup);
+            let keep: Vec<&Sel> = of.iter().filter(|(c, _)| *c == colour).flat_map(|(_, faces)| faces).collect();
+            items.retain(|i| !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)));
+        }
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane };
         refs_from_selection(&at, &items, want)
     };
+    take_picked(app, form, picked, want);
+}
+
+/// Every face of `colour` on the setup's part bodies into the list being picked, or out of it
+/// when all of them are in already.
+pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: [u8; 3]) {
+    let Ok(st) = app.session.world_state() else { return };
+    form.colour = Some(colour);
+    let want = if form.pick_into == PickInto::Geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let faces: Vec<Sel> = face_colours(app, &form.setup).into_iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f).collect();
+    let picked = {
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
+        refs_from_selection(&at, &faces, want)
+    };
+    take_picked(app, form, picked, want);
+}
+
+/// Whether two picks are the same face.
+fn same_face(a: &Sel, b: &Sel) -> bool {
+    matches!((a, b), (Sel::Face { body: x, index: i, .. }, Sel::Face { body: y, index: j, .. }) if x == y && i == j)
+}
+
+/// The colours the faces of the setup's part bodies are shown in, each with its faces as picks,
+/// in the order first met: a face's own colour (painted here or brought in with a STEP file), else
+/// its body's. Faces with neither are left out.
+pub(crate) fn face_colours(app: &SolveApp, setup: &str) -> Vec<([u8; 3], Vec<Sel>)> {
+    let doc = &app.session.doc;
+    let Ok(st) = app.session.world_state() else { return Vec::new() };
+    let Some(s) = doc.manufacture.setup(setup) else { return Vec::new() };
+    let to8 = |c: [f32; 3]| c.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut out: Vec<([u8; 3], Vec<Sel>)> = Vec::new();
+    for name in &s.part_bodies {
+        let Some(b) = st.body(name) else { continue };
+        let count = solidcraft_engine::doc::naming::face_names(b).len();
+        let own = doc.face_colors(b);
+        let body = doc.body_color(b);
+        for index in 0..count {
+            let colour = own.iter().rev().find(|(i, _)| *i == index).map(|(_, l)| l.rgb()).or(body);
+            let Some(colour) = colour.map(to8) else { continue };
+            let face = Sel::Face { body: name.clone(), index, point: solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0) };
+            match out.iter_mut().find(|(c, _)| *c == colour) {
+                Some((_, faces)) => faces.push(face),
+                None => out.push((colour, vec![face])),
+            }
+        }
+    }
+    out
+}
+
+/// Put what a pick gave into the list being picked: added, or taken out when all of it is in.
+fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, want: Geometry) {
+    let into_geometry = form.pick_into == PickInto::Geometry;
     if picked.refs.is_empty() {
         form.note = Some(need_note(want));
         return;
@@ -1845,6 +1912,33 @@ enum Press {
     Strategy(StrategyChoice),
     AddGroup,
     RemoveGroup(usize),
+    /// Every face of this colour into (or out of) the list being picked.
+    Colour([u8; 3]),
+}
+
+/// The By colour row: a swatch per face colour with its face count; the colour clicked, if any.
+/// The swatches are the model's own colours (data, not theme), outlined in the theme's selection
+/// stroke when it is the colour last picked.
+fn draw_colours(ui: &mut egui::Ui, colours: &[([u8; 3], Vec<Sel>)], current: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    let mut clicked = None;
+    tip(ui, tr!("ui.cam_op_tip_by_colour"), |ui| {
+        ui_kit::row(ui, tr!("ui.cam_op_by_colour"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (c, faces) in colours {
+                    let size = egui::vec2(ui.spacing().interact_size.y, ui.spacing().interact_size.y);
+                    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let stroke = if current == Some(*c) { ui.visuals().selection.stroke } else { ui.visuals().widgets.inactive.bg_stroke };
+                    ui.painter().rect(rect.shrink(2.0), 3.0, egui::Color32::from_rgb(c[0], c[1], c[2]), stroke, egui::StrokeKind::Outside);
+                    let resp = resp.backing_on_hover_text(tr!("ui.cam_op_colour_faces", count = &faces.len().to_string()));
+                    if resp.clicked() {
+                        clicked = Some(*c);
+                    }
+                }
+            })
+            .response
+        })
+    });
+    clicked
 }
 
 /// One row with its hover explanation on the label.
@@ -1976,6 +2070,19 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
         if geometry == Geometry::Edges {
             tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
+        }
+        // Faces by colour (SurfCAM's colour filter, George 2026-12-07): for every face list.
+        let takes_faces = form.pick_into != PickInto::Geometry || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
+        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge) {
+            let colours = face_colours(app, &form.setup);
+            if !colours.is_empty() {
+                if let Some(c) = draw_colours(ui, &colours, form.colour) {
+                    press = Press::Colour(c);
+                }
+                if form.colour.is_some() {
+                    tip(ui, tr!("ui.cam_op_tip_colour_only"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_colour_only"), &mut form.colour_only));
+                }
+            }
         }
         for (i, r) in form.geometry.iter().enumerate() {
             let name = parse_geometry_ref(r).1;
