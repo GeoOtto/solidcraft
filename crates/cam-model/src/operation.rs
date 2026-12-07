@@ -93,7 +93,15 @@ pub enum Strategy {
         edges: Vec<String>,
         passes: Passes,
     },
+    /// A 2D chamfer along `edges`: the chamfer mill's flank on each edge at `width` across the
+    /// top, the tip `tip_offset` below it.
     Chamfer2d {
+        /// Sharp edges to chamfer. An edge may also be the wall-side (lower) level edge of a
+        /// chamfer already modelled on the part (2026-12-07, George; the form picks these from a
+        /// click on the modelled chamfer): it stands for the sharp edge the chamfer replaced, the
+        /// same path in XY at the chamfer's top height, so depth is measured from the operation's
+        /// top, never from that edge's Z. An edge the toolpath can't close into a loop is a
+        /// finding, never an error.
         edges: Vec<String>,
         width: f64,
         tip_offset: f64,
