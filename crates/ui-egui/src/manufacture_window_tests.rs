@@ -17,8 +17,12 @@ fn a_setup_form_sends_its_stock_growth_in_millimetres() {
         op_number: "20".into(),
         offset: "55".into(),
         stock: crate::manufacture_stock::StockFields { side: "0.1".into(), top: "0.05".into(), bottom: "".into(), ..Default::default() },
+        place: crate::manufacture_setup::Placement { part: vec!["Part".into()], ..Default::default() },
+        workholding: Default::default(),
         refit: false,
         editing: None,
+        material: Default::default(),
+        ..Default::default()
     };
     let p = setup_params(&inch_doc(), &f).unwrap();
     assert_eq!(p["name"], "Vise");
@@ -49,16 +53,85 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.frames(2);
     let w = h.app.manufacture.as_ref().expect("New Setup opens the window");
     let Some(Form::Setup(f)) = w.form.clone() else { panic!("on a new setup's form") };
+    // A new program's first setup shows the machine it runs on: the shop's first, then the rest.
+    assert_eq!(f.machine.as_deref(), Some("haas-umc-750"));
+    assert!(f.machines.len() >= 2 && f.machines[0].1 == "Haas UMC-750", "{:?}", f.machines);
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
+    assert_eq!(h.app.session.doc.manufacture.setups[0].machine.as_deref(), Some("haas-umc-750"));
+    // Its tree row names the machine.
+    let prog = program(&mut h.app);
+    assert!(setup_line(&prog, &prog["setups"][0]).ends_with(" · Haas UMC-750"), "{}", setup_line(&prog, &prog["setups"][0]));
+    // A new setup's zero is on top of the stock at its front-left corner: the stock box runs
+    // from 0 up in X and Y and down from 0 in Z.
+    let setup = &h.app.session.doc.manufacture.setups[0];
+    let solidcraft_engine::doc::manufacture::model::Stock::Box { min, max, .. } = &setup.stock else { panic!("{:?}", setup.stock) };
+    assert!(min[0].abs() < 1e-9 && min[1].abs() < 1e-9 && max[2].abs() < 1e-9, "{min:?} {max:?}");
+    assert!(setup.wcs.origin[2] >= 20.0, "{:?}", setup.wcs.origin);
     // Undo takes the setup away and the window lets go of it.
     h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(h.app.session.doc.manufacture.setups[0].id.clone()));
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(2);
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     assert_eq!(h.app.manufacture.as_ref().unwrap().pick, None);
+}
+
+#[test]
+fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    assert!(!panel_available(&h.app));
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    assert!(panel_available(&h.app), "entering the tab docks the Manufacture panel");
+    assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
+    // A form opens in its own docked panel, and closing that panel cancels it.
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    assert!(form_open(&h.app));
+    assert_eq!(form_title(&h.app), tr!("cmd.cam.setup.create"));
+    close_form(&mut h.app);
+    assert!(!form_open(&h.app));
+    // Back on the design tabs the Browser is back.
+    h.app.ui.tab = "MODEL".into();
+    h.frames(1);
+    assert!(!replaces_browser(&h.app));
+    h.app.ui.tab = TAB.into();
+    h.frames(1);
+    // Without a setup or a tool, New Operation says why instead of opening a form.
+    h.app.start("cam.operation.create");
+    h.frames(1);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.form.is_none() && w.error.as_deref() == Some(tr!("ui.cam.no_setup")), "{:?}", w.error);
+    // A setup's menu edits it, starts an operation in it, saves it as a template, or deletes it.
+    let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let menu = setup_menu(&s);
+    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]);
+    assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
+    assert_eq!(menu[3].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[4].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    // An operation's menu moves it only where it can go.
+    let first = operation_menu("op-1", false, &["op-1", "op-2"]);
+    let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();
+    assert_eq!(ids, ["cam:edit", "cam:generate", "cam:suppress", "cam:move_down", "cam:delete"]);
+    assert_eq!(first[1].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": "op-1" })));
+    assert_eq!(first[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
+    let last = operation_menu("op-2", true, &["op-1", "op-2"]);
+    assert_eq!(last[2].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
+    assert_eq!(last[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
+    // Edit from the menu (or a double-click) opens the setup's form in the dialog card.
+    let program = program(&mut h.app);
+    let mut w = h.app.manufacture.take().unwrap();
+    let mut run = None;
+    row_action(&h.app, &program, &mut w, RowAction::EditSetup(s.clone()), &mut run);
+    assert!(matches!(&w.form, Some(Form::Setup(f)) if f.editing.as_deref() == Some(s.as_str())));
+    h.app.manufacture = Some(w);
+    // Leaving the tab and closing the panel lets it go.
+    set_panel_visible(&mut h.app, false);
+    assert!(!panel_available(&h.app));
 }
 
 #[test]
@@ -186,4 +259,74 @@ fn saw_cuts_on_a_stock_from_an_earlier_setup() {
     // A face cut with nothing selected says what to do.
     add_cut(&mut h.app, &mut e, true);
     assert!(e.cuts.is_empty() && e.cut_error.is_some());
+}
+
+#[test]
+fn each_operation_type_button_opens_its_own_form() {
+    use crate::manufacture_operation_form::StrategyChoice;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let mill = json!({
+        "id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill",
+        "description": "10 mm", "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0,
+        "tip_angle": null, "flute_length": 22.0, "shoulder_length": 25.0, "body_length": 40.0,
+        "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3, "thread_pitch": null, "material": "carbide",
+        "coolant": "flood", "holder": null, "presets": []
+    });
+    h.app.run("cam.tools.add", json!({"tools": [mill]})).unwrap();
+    h.app.run("cam.setup.create", json!({})).unwrap();
+    for (id, strategy) in [("cam.operation.pocket", StrategyChoice::Pocket), ("cam.operation.drill", StrategyChoice::Drill)] {
+        assert_eq!(operation_type(id), Some(strategy));
+        h.app.start(id);
+        h.frames(1);
+        let w = h.app.manufacture.as_ref().unwrap();
+        assert!(matches!(&w.form, Some(Form::Operation(f)) if f.strategy == strategy), "{id}: {:?}", w.error);
+        h.app.manufacture.as_mut().unwrap().form = None;
+    }
+    assert_eq!(operation_type("cam.operation.create"), None);
+    // Each button is a command of its own, so it can be given a keyboard shortcut.
+    for (id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
+        assert!(operation_type(id).is_some(), "{id} opens no form");
+    }
+}
+
+#[test]
+fn manufacture_works_in_the_shops_unit_on_a_metric_model() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    assert_eq!(h.app.session.doc.units, "mm");
+    h.app.preferences.default_units = "in".into();
+    h.app.start("cam.setup.create");
+    h.frames(1);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().unwrap().form.clone() else { panic!("a setup form") };
+    let f = *f;
+    assert_eq!(f.stock.side, "0 in", "a new setup's fields show inches");
+    // Typed bare numbers are inches; a typed unit still counts.
+    let f = SetupForm { stock: crate::manufacture_stock::StockFields { side: "0.1".into(), top: "6mm".into(), ..f.stock }, ..f };
+    let p = in_shop_unit(&mut h.app, |app| setup_params(&app.session.doc, &f)).unwrap();
+    assert!((p["stock_around"]["side"].as_f64().unwrap() - 2.54).abs() < 1e-9, "{p}");
+    assert!((p["stock_around"]["top"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{p}");
+    // Outside Manufacture the design's own unit is back.
+    assert_eq!(length_input::shown(&h.app.session.doc, 25.4), "25.4 mm");
+}
+
+#[test]
+fn a_later_setup_starts_from_what_the_last_one_left() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let prog = program(&mut h.app);
+    let first = new_setup_form(&h.app, &prog, 0);
+    assert_eq!(first.stock.stock_type(), crate::manufacture_stock::StockType::RelativeBox);
+    let a = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let prog = program(&mut h.app);
+    let second = new_setup_form(&h.app, &prog, 1);
+    assert_eq!(second.stock.stock_type(), crate::manufacture_stock::StockType::FromSetup);
+    let p = setup_params(&h.app.session.doc, &second).unwrap();
+    assert_eq!(p["stock"], json!({"kind": "from_setup", "setup": a}));
+    // Zero goes on the part's box: what the first setup left has no box yet.
+    assert_eq!(p["wcs"]["origin_at"]["at"], "model");
+    h.app.run("cam.setup.create", p).unwrap();
 }

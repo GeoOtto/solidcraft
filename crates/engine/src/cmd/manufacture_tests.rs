@@ -185,7 +185,8 @@ fn a_setup_used_as_stock_is_kept() {
     assert!(s.execute("cam.setup.update", &json!({"setup": two, "stock": {"kind": "from_setup", "setup": two}})).is_err());
     run(&mut s, "cam.setup.delete", json!({"setup": two}));
     run(&mut s, "cam.setup.delete", json!({"setup": one}));
-    assert!(s.doc.manufacture.is_empty());
+    // The machine the setups ran on stays in the program.
+    assert!(s.doc.manufacture.setups.is_empty());
 }
 
 #[test]
@@ -443,4 +444,163 @@ fn a_dovetail_blank_is_a_box_with_a_tenon_kept_when_updated() {
         assert!(s.execute("cam.setup.create", &bad).is_err(), "{bad} was accepted");
     }
     assert_eq!(s.doc.manufacture, before);
+}
+
+#[test]
+fn each_operation_type_has_its_own_command_that_fills_in_its_strategy() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    // The strategy tag and the 3-axis kind may be left out.
+    let op = run(&mut s, "cam.operation.face", json!({"setup": setup, "tool": "em10", "kind": {"passes": passes()}}))["operation"].clone();
+    let p = program(&mut s);
+    let made = &p["setups"][0]["operations"][0];
+    assert_eq!(made["id"], op);
+    assert_eq!((made["kind"]["kind"].as_str(), made["kind"]["strategy"].as_str()), (Some("three_axis"), Some("face")));
+    assert_eq!(made["name"], "Face 1");
+    // The same tag is fine; another strategy, a multi-axis kind or no kind is refused and changes nothing.
+    run(&mut s, "cam.operation.face", json!({"setup": setup, "tool": "em10", "kind": face()}));
+    let before = s.doc.manufacture.clone();
+    for bad in [
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "pocket2d", "passes": passes()}}),
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "multi_axis", "strategy": "swarf"}}),
+        json!({"setup": setup, "tool": "em10"}),
+        json!({"setup": setup, "tool": "em10", "kind": "face"}),
+    ] {
+        assert!(s.execute("cam.operation.face", &bad).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc.manufacture, before);
+    // Every type is a command of its own, so each can have a button and a shortcut.
+    for (id, _, _) in super::OPERATION_TYPES {
+        assert!(crate::command_specs().iter().any(|c| c.id == id), "{id}");
+    }
+}
+
+fn origin(s: &mut Session, setup: usize) -> [f64; 3] {
+    let p = program(s);
+    let a = p["setups"][setup]["wcs"]["origin"].as_array().unwrap().clone();
+    [a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap()]
+}
+
+/// George's setup order ends with the origin (2026-12-06): it can sit on a point of the stock
+/// box, of the part's box, on a picked corner or round edge, or the design origin, and moving it
+/// never moves the stock in the design.
+#[test]
+fn a_setup_origin_goes_where_it_is_asked_and_the_stock_stays_put() {
+    let mut s = session_with_part();
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around}));
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(origin(&mut s, 0), [0.0; 3]));
+
+    // Top of stock, front-left corner.
+    let corner = json!({"at": "stock", "x": "min", "y": "min", "z": "max"});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": corner}}));
+    assert!(close(origin(&mut s, 1), [min[0], min[1], max[2]]), "{:?}", origin(&mut s, 1));
+    let (min1, max1) = stock_box(&mut s, 1);
+    assert!(close(min1, [0.0, 0.0, min[2] - max[2]]) && close(max1, [max[0] - min[0], max[1] - min[1], 0.0]), "{min1:?} {max1:?}");
+
+    // A second setup from the first one's stock: what OP1 left is not its stock box (a face
+    // pass took the top off), so zero can't go on that box yet; the part's box works.
+    let first = program(&mut s)["setups"][0]["id"].clone();
+    let e = s.execute("cam.setup.create", &json!({"stock": {"kind": "from_setup", "setup": first}, "wcs": {"origin_at": corner}})).unwrap_err();
+    assert!(e.to_string().contains("earlier setup"), "{e}");
+    let part_corner = json!({"at": "model", "x": "min", "y": "min", "z": "max"});
+    run(&mut s, "cam.setup.create", json!({"stock": {"kind": "from_setup", "setup": first}, "wcs": {"origin_at": part_corner}}));
+    assert!(close(origin(&mut s, 2), [min[0] + 2.0, min[1] + 2.0, max[2] - 1.0]), "{:?}", origin(&mut s, 2));
+
+    // Flipped over (Z down): the part box's "top" in the WCS is the part's bottom in the design.
+    let part_min = [min[0] + 2.0, min[1] + 2.0, min[2] + 0.5];
+    let part_max = [max[0] - 2.0, max[1] - 2.0, max[2] - 1.0];
+    let flipped = json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "model", "x": "mid", "y": "mid", "z": "max"}});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": flipped}));
+    let centre = [(part_min[0] + part_max[0]) / 2.0, (part_min[1] + part_max[1]) / 2.0, part_min[2]];
+    assert!(close(origin(&mut s, 3), centre), "{:?} {centre:?}", origin(&mut s, 3));
+
+    // A picked corner of the part.
+    let (name, at) = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::vertex_names(b);
+        let i = (0..names.len()).find(|i| b.body.vertex_point(*i).is_some_and(|p| close([p.x, p.y, p.z], part_max))).unwrap();
+        (names[i].clone(), part_max)
+    };
+    let geometry = format!("Part::{name}");
+    run(&mut s, "cam.setup.create", json!({"wcs": {"origin_at": {"at": "point", "geometry": geometry}}}));
+    assert!(close(origin(&mut s, 4), at), "{:?}", origin(&mut s, 4));
+
+    // Edited back to the design origin.
+    let id = program(&mut s)["setups"][4]["id"].clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "design"}}}));
+    assert!(close(origin(&mut s, 4), [0.0; 3]));
+}
+
+#[test]
+fn a_setup_origin_that_cannot_be_found_is_refused_with_its_reason() {
+    let mut s = session_with_part();
+    for (wcs, says) in [
+        (json!({"origin": [0, 0, 0], "origin_at": {"at": "design"}}), "one of"),
+        (json!({"origin_at": {"at": "point", "geometry": "Part"}}), "<body>::"),
+        (json!({"origin_at": {"at": "point", "geometry": "Nope::x"}}), "no body"),
+        (json!({"origin_at": {"at": "point", "geometry": "Part::not a name"}}), "no vertex or edge"),
+        // Read by the schema: refused, in its words.
+        (json!({"origin_at": {"at": "stock", "x": "min"}}), ""),
+        (json!({"origin_at": {"at": "stock", "x": "left", "y": "min", "z": "max"}}), ""),
+    ] {
+        let e = s.execute("cam.setup.create", &json!({"wcs": wcs})).unwrap_err().to_string();
+        assert!(e.contains(says), "{wcs}: {e}");
+    }
+}
+
+/// Turning a setup over (Z down) keeps its stock where it is in the design; a round stock can't be
+/// laid on its side.
+#[test]
+fn a_setup_turned_over_keeps_its_stock_in_place() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5}}));
+    let (min, max) = stock_box(&mut s, 0);
+    let id = program(&mut s)["setups"][0]["id"].clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}}));
+    // WCS Y is Z x X = design -Y, WCS Z design -Z.
+    let (min1, max1) = stock_box(&mut s, 0);
+    assert!(close(min1, [min[0], -max[1], -max[2]]) && close(max1, [max[0], -min[1], -min[2]]), "{min1:?} {max1:?}");
+
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "cylinder", "side": 1.0, "top": 1.0, "bottom": 0.0}}));
+    let id = program(&mut s)["setups"][1]["id"].clone();
+    let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"z_axis": [1, 0, 0], "x_axis": [0, 1, 0]}})).unwrap_err();
+    assert!(e.to_string().contains("on its side"), "{e}");
+}
+
+/// A dovetail blank's tenon is on its bottom: the setup can turn it about Z (the tenon keeps its
+/// direction in the design), never over or onto a side.
+#[test]
+fn a_dovetail_blank_turns_about_z_but_never_over() {
+    let mut s = session_with_part();
+    let tenon = json!({"width": 12.0, "height": 2.032, "angle": 0.7853981633974483, "along": "x"});
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 5.0, "tenon": tenon}}));
+    let id = program(&mut s)["setups"][0]["id"].clone();
+    for (z, x) in [([0, 0, -1], [1, 0, 0]), ([1, 0, 0], [0, 1, 0]), ([0, -1, 0], [1, 0, 0])] {
+        let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"z_axis": z, "x_axis": x}})).unwrap_err();
+        assert!(e.to_string().contains("tenon must stay at the bottom"), "{z:?}: {e}");
+    }
+    // A quarter turn about Z: design X is now WCS -Y, so the tenon runs along Y.
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, 1], "x_axis": [0, 1, 0]}}));
+    assert_eq!(program(&mut s)["setups"][0]["stock"]["tenon"]["along"], "y");
+}
+
+#[test]
+fn a_setups_material_is_set_cleared_and_checked() {
+    let mut s = session_with_part();
+    let id = run(&mut s, "cam.setup.create", json!({"material": "al-6061", "material_text": "6061-T6"}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut s);
+    assert_eq!((p["setups"][0]["material"].clone(), p["setups"][0]["material_text"].clone()), (json!("al-6061"), json!("6061-T6")));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "material": ""}));
+    let p = program(&mut s);
+    assert_eq!(p["setups"][0]["material"], Value::Null);
+    assert_eq!(p["setups"][0]["material_text"], json!("6061-T6"));
+    let long = "x".repeat(solidcraft_doc::manufacture::MAX_NAME_CHARS + 1);
+    assert!(s.execute("cam.setup.update", &json!({"setup": id, "material": "  "})).is_err());
+    assert!(s.execute("cam.setup.update", &json!({"setup": id, "material_text": long})).is_err());
+    assert!(s.execute("cam.setup.create", &json!({"material": "\t"})).is_err());
+    assert_eq!(program(&mut s)["setups"].as_array().map(Vec::len), Some(1));
 }

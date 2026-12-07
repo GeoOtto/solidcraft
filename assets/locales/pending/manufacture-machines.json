@@ -1,0 +1,50 @@
+{
+  "en": {
+    "cmd.cam.machine.add": "Add Machine",
+    "cmd.cam.machines.shop": "Shop Machines",
+    "ui.cam.machine_none": "No machine",
+    "ui.cam.machine_tip": "The machine this setup runs on. A new setup starts on the last setup's machine. The shop's machines not in the program yet are listed too: picking one adds it on Save."
+  },
+  "ar": {
+    "cmd.cam.machine.add": "إضافة آلة",
+    "cmd.cam.machines.shop": "آلات الورشة",
+    "ui.cam.machine_none": "بلا آلة",
+    "ui.cam.machine_tip": "الآلة التي يعمل عليها هذا الإعداد. يبدأ الإعداد الجديد على آلة الإعداد الأخير. تُعرض أيضًا آلات الورشة غير الموجودة في البرنامج بعد: اختيار إحداها يضيفها عند الحفظ."
+  },
+  "de": {
+    "cmd.cam.machine.add": "Maschine hinzufügen",
+    "cmd.cam.machines.shop": "Werkstattmaschinen",
+    "ui.cam.machine_none": "Keine Maschine",
+    "ui.cam.machine_tip": "Die Maschine, auf der diese Aufspannung läuft. Eine neue Aufspannung beginnt auf der Maschine der letzten. Auch die Maschinen der Werkstatt, die noch nicht im Programm sind, stehen in der Liste: Wählen Sie eine, wird sie beim Speichern hinzugefügt."
+  },
+  "he": {
+    "cmd.cam.machine.add": "הוספת מכונה",
+    "cmd.cam.machines.shop": "מכונות הסדנה",
+    "ui.cam.machine_none": "ללא מכונה",
+    "ui.cam.machine_tip": "המכונה שעליה רצה ההצבה. הצבה חדשה מתחילה על המכונה של ההצבה האחרונה. גם מכונות הסדנה שעדיין אינן בתוכנית מופיעות: בחירה באחת מוסיפה אותה בשמירה."
+  },
+  "ja": {
+    "cmd.cam.machine.add": "機械を追加",
+    "cmd.cam.machines.shop": "工場の機械",
+    "ui.cam.machine_none": "機械なし",
+    "ui.cam.machine_tip": "この段取りを加工する機械です。新しい段取りは直前の段取りの機械で始まります。まだプログラムにない工場の機械も表示され、選ぶと保存時に追加されます。"
+  },
+  "ko": {
+    "cmd.cam.machine.add": "기계 추가",
+    "cmd.cam.machines.shop": "공장 기계",
+    "ui.cam.machine_none": "기계 없음",
+    "ui.cam.machine_tip": "이 셋업을 가공할 기계입니다. 새 셋업은 마지막 셋업의 기계로 시작합니다. 아직 프로그램에 없는 공장 기계도 표시되며, 고르면 저장할 때 추가됩니다."
+  },
+  "vi": {
+    "cmd.cam.machine.add": "Thêm máy",
+    "cmd.cam.machines.shop": "Máy của xưởng",
+    "ui.cam.machine_none": "Không có máy",
+    "ui.cam.machine_tip": "Máy chạy thiết lập này. Thiết lập mới bắt đầu trên máy của thiết lập trước. Các máy của xưởng chưa có trong chương trình cũng được liệt kê: chọn một máy sẽ thêm nó khi Lưu."
+  },
+  "zh": {
+    "cmd.cam.machine.add": "添加机床",
+    "cmd.cam.machines.shop": "车间机床",
+    "ui.cam.machine_none": "无机床",
+    "ui.cam.machine_tip": "此装夹所用的机床。新装夹沿用上一个装夹的机床。尚未加入程序的车间机床也会列出：选中后在保存时加入。"
+  }
+}

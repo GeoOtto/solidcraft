@@ -26,6 +26,38 @@ pub struct WcsParams {
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub offset: Option<Value>,
+    /// Where the origin goes, worked out once the axes and the stock are known and kept as a
+    /// plain `origin`; not with `origin`. The stock stays where it was in the design.
+    #[serde(default)]
+    pub origin_at: Option<OriginAt>,
+}
+
+/// A WCS origin given by where it is rather than by coordinates.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(tag = "at", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OriginAt {
+    /// A point of the stock's box, in the WCS axes.
+    Stock { x: BoxSide, y: BoxSide, z: BoxSide },
+    /// A point of the part bodies' exact box, in the WCS axes.
+    Model { x: BoxSide, y: BoxSide, z: BoxSide },
+    /// A vertex, the centre of a round edge, or the end of a straight edge nearer `near` (the
+    /// point the edge was clicked at, design coordinates): `"<body>::<name>"`.
+    Point {
+        geometry: String,
+        #[serde(default)]
+        near: Option<[f64; 3]>,
+    },
+    /// The design origin.
+    Design,
+}
+
+/// Which side of a box along one WCS axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxSide {
+    Min,
+    Mid,
+    Max,
 }
 
 /// The shape of a stock made from sizes: a box, or a cylinder or tube along the WCS Z.
@@ -108,9 +140,17 @@ pub struct SetupCreateParams {
     /// The shop's op number for this setup (the `n` of `OP<n>`), so setup sheets and ProShop line up.
     #[serde(default)]
     pub op_number: Option<u32>,
-    /// The id of a machine in the program's machine list.
+    /// The id of a machine in the program's machine list, or of one of the shop's (copied into the
+    /// program). Left out: the last setup's machine, else the program's first, else the shop's
+    /// first. An empty string: no machine.
     #[serde(default)]
     pub machine: Option<String>,
+    /// The work material: the id of a material in the shop's materials file.
+    #[serde(default)]
+    pub material: Option<String>,
+    /// The material as the job states it (ProShop's Material and Grade), for the setup sheet.
+    #[serde(default)]
+    pub material_text: Option<String>,
     /// The work coordinate system; the design origin and G54 when left out.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -157,6 +197,12 @@ pub struct SetupUpdateParams {
     /// A machine id; an empty string clears it.
     #[serde(default)]
     pub machine: Option<String>,
+    /// The work material's id in the shop's materials file; an empty string clears it.
+    #[serde(default)]
+    pub material: Option<String>,
+    /// The material as the job states it; an empty string clears it.
+    #[serde(default)]
+    pub material_text: Option<String>,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -212,7 +258,7 @@ pub struct OperationCreateParams {
     /// Plunge feed, mm/min; the preset's when left out.
     #[serde(default)]
     pub plunge_feed: Option<f64>,
-    /// Coolant: off, flood, mist, through_tool or air; the preset's when left out.
+    /// Coolant: off, flood, mist, through_tool, air or air_through_tool; the preset's when left out.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
