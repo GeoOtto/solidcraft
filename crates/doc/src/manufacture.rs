@@ -1120,7 +1120,7 @@ mod tests {
             retract_height: 2.0,
             ramp_angle: None,
             lead_radius: 0.0,
-            helix_diameter: None,
+            helix_diameter: None, height_refs: Default::default(), 
         };
         let scribe = |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.127)).is_ok());
@@ -1267,7 +1267,7 @@ mod tests {
             retract_height: 5.0,
             ramp_angle: None,
             lead_radius: 1.0,
-            helix_diameter: None,
+            helix_diameter: None, height_refs: Default::default(), 
         }
     }
 
