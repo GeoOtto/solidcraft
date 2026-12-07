@@ -2263,6 +2263,35 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
 }
 
 #[test]
+fn a_finishing_lead_smaller_than_asked_is_named_once() {
+    // Two finishing passes 0.25 apart after one roughing pass: the room beside the roughed wall
+    // is 0.5, so an arc of 2 and a straight of 1 asked are made smaller there, and one note says
+    // so (Bench Ben, #244). Without `leads` (only `lead_radius`) no note, as before.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let contour = |p: Passes| Strategy::Contour2d {
+        edges: vec![],
+        passes: p,
+        side: Side::Outside,
+        stepovers: 1,
+        finish_passes: 2,
+        finish_stepover: 0.25,
+        tabs: None,
+        entry: None,
+    };
+    let shrunk = |tp: &Toolpath| {
+        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Finishing lead"))).count()
+    };
+    let mut p = passes(0.0, -5.0, 5.0, 2.0);
+    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 1.0, lead_out: true });
+    let tp = generate(&K, &setup(), &op(contour(p.clone())), &tool(), &geo).unwrap();
+    assert_eq!(shrunk(&tp), 1, "{:?}", tp.findings);
+    p.leads = None;
+    p.lead_radius = 2.0;
+    let tp = generate(&K, &setup(), &op(contour(p)), &tool(), &geo).unwrap();
+    assert_eq!(shrunk(&tp), 0, "{:?}", tp.findings);
+}
+
+#[test]
 fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
     // Outside a 40 square with tool radius r, three roughing passes 2 apart and two finishing
     // passes 0.25 apart: the right-hand sides of the tool-centre loops run at
