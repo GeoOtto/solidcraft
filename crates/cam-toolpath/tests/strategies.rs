@@ -1740,6 +1740,26 @@ fn generate_traces_picked_curves() {
     assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear) && (m.to[0] - 30.0).abs() < 1e-6 && (m.to[2] + 1.0).abs() < 1e-6));
 }
 
+fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
+    // The Generate thread's plate: a 6 mm hole picked as an opening, chamfered 0.5 wide with a
+    // 90° chamfer mill and tip offset 0. The tool centre runs on the rim itself (radius 3), the
+    // tip 0.5 deep; nothing is refused or named.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = [region(rect(-20.0, -20.0, 20.0, 20.0), vec![])];
+    let hole = [region(circle(v(0.0, 0.0), 3.0), vec![])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &hole, &t, 0.5, 0.0, heights, &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] + 0.5).abs() < 1e-9).collect();
+    assert!(low.iter().any(|m| (v(m.to[0], m.to[1]).dist(v(0.0, 0.0)) - 3.0).abs() < 1e-6), "no pass on the rim");
+    let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
+    let tp = generate(&K, &setup(), &op(Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.0 }), &t, &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
 #[test]
 fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
