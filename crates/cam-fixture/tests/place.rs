@@ -183,6 +183,11 @@ fn stock_wider_than_the_vise_opens_is_a_warning_with_the_jaws_open_to_the_stock(
     c.opening = Opening::Value { mm: 300.0 };
     let t = place(&[uses(vise(), c)], &wide, None).unwrap();
     assert_eq!(t.fixtures[0].opening, Some(300.0));
+    // But a typed opening past the longest length anything may be is refused by name.
+    let mut c = config(QuarterTurn::R0, None);
+    c.opening = Opening::Value { mm: solidcraft_cam_fixture::MAX_LENGTH * 2.0 };
+    let e = place(&[uses(vise(), c)], &wide, None).unwrap_err();
+    assert!(e.0.contains("vise") && e.0.contains("opening"), "{e:?}");
 }
 
 #[test]
