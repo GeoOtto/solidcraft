@@ -66,3 +66,19 @@ fn the_filter_finds_by_description_type_or_number() {
     assert!(matches(&t, "end mill 4f"));
     assert!(!matches(&t, "drill"));
 }
+
+#[test]
+fn every_library_shows_together_or_one_at_a_time() {
+    let p = LibraryPicker {
+        libraries: vec!["VF-2SS".into(), "UMC-750".into()],
+        tools: vec![tool("a", 5, "EM 1/2"), tool("b", 1, "DR #7"), tool("c", 3, "BM 1/8")],
+        tool_library: vec![0, 1, 0],
+        ..Default::default()
+    };
+    let ids = |p: &LibraryPicker| p.shown().into_iter().map(|(t, l)| format!("{}@{l}", t["id"].as_str().unwrap_or_default())).collect::<Vec<_>>();
+    assert_eq!(ids(&p), ["b@UMC-750", "c@VF-2SS", "a@VF-2SS"]);
+    let p = LibraryPicker { library: 1, ..p };
+    assert_eq!(ids(&p), ["c@VF-2SS", "a@VF-2SS"]);
+    let p = LibraryPicker { library: 2, ..p };
+    assert_eq!(ids(&p), ["b@UMC-750"]);
+}
