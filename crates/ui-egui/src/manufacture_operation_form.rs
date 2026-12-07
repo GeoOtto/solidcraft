@@ -1545,6 +1545,30 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
     out
 }
 
+/// The selected flat faces, however they sit, by their face names on their bodies: for picks
+/// with no tool axis yet, such as the setup's saw cut (its plane may be any flat face).
+pub(crate) fn flat_faces_from_selection(st: &solidcraft_engine::doc::ModelState, selection: &[Sel]) -> Picked {
+    use solidcraft_engine::doc::naming;
+    use solidcraft_engine::kernel::FaceSurface;
+    let mut out = Picked::default();
+    for item in selection {
+        let named = match item {
+            Sel::Face { body, index, .. } => st.body(body).and_then(|b| {
+                matches!(solidcraft_engine::kernel::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
+                    .then(|| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
+                    .flatten()
+            }),
+            _ => None,
+        };
+        match named {
+            Some(r) if !out.refs.contains(&r) => out.refs.push(r),
+            Some(_) => {}
+            None => out.skipped += 1,
+        }
+    }
+    out
+}
+
 thread_local! {
     /// The thread service's answers the thread mill's rows ask every frame, kept: the last
     /// designation read, the series on each side, and the sizes of the series last shown.
