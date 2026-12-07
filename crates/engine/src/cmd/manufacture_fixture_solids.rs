@@ -201,6 +201,58 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
     Ok(out)
 }
 
+/// The most points [`shown_fixtures`] gives, so a detailed vise model can't stall a frame.
+pub const MAX_SHOWN_POINTS: usize = 200_000;
+
+/// A setup's workholding to draw: each fixture's edges and its parallels' box edges as polylines
+/// in design coordinates, with the fixture's id. Display only: nothing decides geometry from it.
+#[derive(Clone, Debug, Default)]
+pub struct ShownFixtures {
+    pub lines: Vec<(String, Vec<[f64; 3]>)>,
+    /// Fixtures with nothing to draw (no library folder, a missing or changed model), and why.
+    pub unchecked: Vec<Unchecked>,
+}
+
+/// The setup's workholding placed and read as in [`fixture_solids`], its edges taken back from the
+/// WCS into design coordinates for drawing over the model. Slow the first time a model is read
+/// (a STEP import): call it off the window thread.
+///
+/// # Errors
+/// The placement's refusal, in words.
+pub fn shown_fixtures(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, cancel: &dyn Fn() -> bool) -> Result<ShownFixtures, String> {
+    let solids = fixture_solids(setup, folder, stock_box, cancel)?;
+    let w = &setup.wcs;
+    let (x, z) = (w.x_axis, w.z_axis);
+    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    let back = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| w.origin[k] + x[k] * p[0] + y[k] * p[1] + z[k] * p[2]) };
+    let mut out = ShownFixtures { lines: Vec::new(), unchecked: solids.unchecked.clone() };
+    let mut points = 0;
+    'bodies: for s in &solids.solids {
+        for face in 0..s.solid.face_count() {
+            if cancel() {
+                break 'bodies;
+            }
+            for line in s.solid.face_edge_polylines(face) {
+                points += line.len();
+                if points > MAX_SHOWN_POINTS {
+                    break 'bodies;
+                }
+                out.lines.push((s.fixture.clone(), line.iter().map(|p| back([p.x, p.y, p.z])).collect()));
+            }
+        }
+    }
+    for p in &solids.parallels {
+        let (lo, hi) = (p.min, p.max);
+        let c = |i: usize| -> [f64; 3] {
+            [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]
+        };
+        for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            out.lines.push((p.fixture.clone(), vec![back(c(a)), back(c(b))]));
+        }
+    }
+    Ok(out)
+}
+
 /// The workholding as `cam-sim` obstacles: one per fixture (the union of its bodies), then one
 /// per parallel, each with the fixture's id.
 ///

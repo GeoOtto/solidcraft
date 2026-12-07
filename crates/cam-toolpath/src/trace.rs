@@ -175,7 +175,7 @@ pub fn trace(
     let mut path = Path::new(*feeds);
     for chain in &chains {
         stop.check()?;
-        along_chain(&mut path, &chain.segs, chain.closed, &levels, &at, feeds, stop)?;
+        along_chain(&mut path, &chain.segs, chain.closed, &levels, &at, feeds, true, stop)?;
     }
     Ok((path.finish(passes.clearance_height), Vec::new()))
 }

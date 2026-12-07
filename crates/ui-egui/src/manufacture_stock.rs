@@ -4,6 +4,11 @@
 //! and `cam.setup.update`; the command does the sizing, on the part's exact bounds.
 //!
 //! Lengths are typed and shown in the design's unit and sent in mm.
+//!
+//! A stock from an earlier setup can list saw cuts made by hand between the two setups. A cut is
+//! added square to an axis of the earlier setup's WCS or along a selected flat face; the engine
+//! (`cam.saw_cut.plane`) turns it into the model's plane in design coordinates and reads a stored
+//! one back, so this file does no geometry.
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
@@ -11,6 +16,7 @@ use solidcraft_engine::doc::expr::Kind;
 
 use crate::length_input;
 use crate::ui_kit;
+use crate::SolveApp;
 
 /// The stock types, in the picker's order, with their label ids.
 pub const STOCK_TYPES: [(StockType, &str); 10] = [
@@ -92,9 +98,44 @@ pub struct StockFields {
     /// The other setups `(id, name)`, and the picked one for a stock from an earlier setup.
     pub setups: Vec<(String, String)>,
     pub from_setup: usize,
+    /// Saw cuts made by hand after the earlier setup, in order.
+    pub cuts: Vec<SawCutRow>,
+    /// The cut being typed: an axis of the earlier setup's WCS (0 X, 1 Y, 2 Z), where it crosses
+    /// it, and the side kept (0 the − side, 1 the + side).
+    pub cut_axis: usize,
+    pub cut_at: String,
+    pub cut_keep: usize,
+    /// Why the last cut could not be added.
+    pub cut_error: Option<String>,
+    /// A cut's plane being dragged in the view.
+    pub drag: Option<CutDrag>,
     /// The parameter the fields made when the form opened: an edit sends the stock only when it
     /// differs.
     pub loaded: Option<(String, Value)>,
+}
+
+/// One saw cut as the model stores it (a plane in design coordinates, its normal into the
+/// offcut) and as the earlier setup's WCS reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SawCutRow {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub note: String,
+    /// `(axis 0..3, where it crosses it in mm, the + side kept)`; `None` for an angled cut.
+    pub read: Option<(usize, f64, bool)>,
+    /// The setup `read` was worked out in; empty when not read yet.
+    pub read_for: String,
+    /// Where it crosses its axis, as typed (the design's unit).
+    pub at_text: String,
+}
+
+/// A cut's plane held in the view: which cut (`None`: the one being typed), its value when the
+/// press began (mm in the earlier setup's WCS) and where the press was (screen points).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CutDrag {
+    pub cut: Option<usize>,
+    pub from: f64,
+    pub press: [f32; 2],
 }
 
 impl StockFields {
@@ -189,7 +230,10 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
             f.length = length_input::shown(doc, num("z_max") - num("z_min"));
         }
         Some("body") => f.body = f.bodies.iter().position(|b| stock["body"] == **b).unwrap_or(0),
-        Some("from_setup") => f.from_setup = f.setups.iter().position(|(id, _)| stock["setup"] == **id).unwrap_or(0),
+        Some("from_setup") => {
+            f.from_setup = f.setups.iter().position(|(id, _)| stock["setup"] == **id).unwrap_or(0);
+            f.cuts = stock["cuts"].as_array().into_iter().flatten().filter_map(cut_row).collect();
+        }
         _ => {}
     }
     // A fixed stock's top above the part is not stored; it is shown as 0 and only used when the
@@ -211,7 +255,11 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
         }
         StockType::FromSetup => {
             let (setup, _) = f.setups.get(f.from_setup).ok_or_else(|| tr!("ui.cam.stock_no_setup").to_string())?;
-            ("stock".to_string(), json!({ "kind": "from_setup", "setup": setup }))
+            let mut p = json!({ "kind": "from_setup", "setup": setup });
+            if !f.cuts.is_empty() {
+                p["cuts"] = f.cuts.iter().map(cut_json).collect();
+            }
+            ("stock".to_string(), p)
         }
         _ if t.relative() => {
             let mut p = json!({ "shape": t.shape(), "side": mm_or_zero(&f.side)?, "top": mm_or_zero(&f.top)?, "bottom": mm_or_zero(&f.bottom)? });
@@ -246,6 +294,198 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
     Ok((f.loaded.as_ref() != Some(&param)).then_some(param))
 }
 
+/// The WCS axes as `cam.saw_cut.plane` names them.
+const AXIS_NAMES: [&str; 3] = ["x", "y", "z"];
+
+/// A stored cut's row (not read in a WCS yet); `None` for a cut with no finite plane.
+fn cut_row(v: &Value) -> Option<SawCutRow> {
+    let v3 = |v: &Value| -> Option<[f64; 3]> {
+        let a = v.as_array()?;
+        let mut out = [0.0; 3];
+        for (o, x) in out.iter_mut().zip(a) {
+            *o = x.as_f64().filter(|x| x.is_finite())?;
+        }
+        (a.len() == 3).then_some(out)
+    };
+    Some(SawCutRow { point: v3(&v["point"])?, normal: v3(&v["normal"])?, note: v["note"].as_str().unwrap_or("").to_string(), ..SawCutRow::default() })
+}
+
+/// A cut as the model's JSON.
+fn cut_json(c: &SawCutRow) -> Value {
+    let mut v = json!({ "point": c.point, "normal": c.normal });
+    if !c.note.trim().is_empty() {
+        v["note"] = json!(c.note.trim());
+    }
+    v
+}
+
+/// A row from `cam.saw_cut.plane`'s answer, read in `setup`.
+fn cut_from_answer(answer: &Value, setup: &str, note: String) -> Option<SawCutRow> {
+    let mut row = cut_row(answer)?;
+    row.note = note;
+    row.read = match (answer["axis"].as_str(), answer["at"].as_f64(), answer["keep"].as_str()) {
+        (Some(axis), Some(at), Some(keep)) => AXIS_NAMES.iter().position(|a| *a == axis).map(|i| (i, at, keep == "plus")),
+        _ => None,
+    };
+    row.read_for = setup.to_string();
+    Some(row)
+}
+
+/// Moves cut `row` (square to an axis) to cross its axis at `at` mm, keeping its side and note.
+pub(crate) fn place_cut(app: &mut SolveApp, setup: &str, row: &mut SawCutRow, at: f64) {
+    let Some((axis, _, plus)) = row.read else { return };
+    let axis = AXIS_NAMES.get(axis).copied().unwrap_or("x");
+    let keep = if plus { "plus" } else { "minus" };
+    let p = json!({ "setup": setup, "axis": axis, "at": at, "keep": keep });
+    if let Some(moved) = app.session.execute("cam.saw_cut.plane", &p).ok().and_then(|a| cut_from_answer(&a, setup, std::mem::take(&mut row.note))) {
+        let note = moved.note.clone();
+        *row = SawCutRow { at_text: length_input::shown(&app.session.doc, at), note, ..moved };
+    }
+}
+
+/// The cut in the earlier setup's words: `X 2.500" · keep the −X side`.
+fn cut_words(doc: &Document, c: &SawCutRow) -> String {
+    match c.read {
+        Some((axis, at, plus)) => {
+            let letter = ["X", "Y", "Z"].get(axis).copied().unwrap_or("?");
+            let side = format!("{}{letter}", if plus { "+" } else { "−" });
+            tr!("ui.cam.saw_cut_square", axis = letter, at = &length_input::shown(doc, at), side = &side).to_string()
+        }
+        None => tr!("ui.cam.saw_cut_angled").to_string(),
+    }
+}
+
+/// Reads each cut in `setup`'s WCS where it was not read there yet (an edit's stored cuts, or
+/// a changed pick of the earlier setup).
+pub(crate) fn read_cuts(app: &mut SolveApp, f: &mut StockFields, setup: &str) {
+    for c in f.cuts.iter_mut().filter(|c| c.read_for != setup) {
+        let answer = app.session.execute("cam.saw_cut.plane", &json!({ "setup": setup, "point": c.point, "normal": c.normal }));
+        let note = std::mem::take(&mut c.note);
+        match answer.ok().and_then(|a| cut_from_answer(&a, setup, note.clone())) {
+            Some(row) => {
+                let at_text = row.read.map(|(_, at, _)| length_input::shown(&app.session.doc, at)).unwrap_or_default();
+                *c = SawCutRow { at_text, ..row };
+            }
+            None => {
+                c.note = note;
+                c.read = None;
+                c.read_for = setup.to_string();
+            }
+        }
+    }
+}
+
+/// Adds the typed cut, or the cut along the selected flat face (`from_face`), to the earlier
+/// setup's list; why not, in `cut_error`.
+pub(crate) fn add_cut(app: &mut SolveApp, f: &mut StockFields, from_face: bool) {
+    let Some(setup) = f.setups.get(f.from_setup).map(|(id, _)| id.clone()) else { return };
+    let ask = if from_face {
+        selected_face(app, &setup).map(|face| json!({ "setup": setup, "face": face }))
+    } else {
+        let axis = AXIS_NAMES.get(f.cut_axis).copied().unwrap_or("x");
+        let keep = if f.cut_keep == 1 { "plus" } else { "minus" };
+        length_input::eval(&app.session.doc, &f.cut_at, Kind::Length)
+            .map_err(|e| e.to_string())
+            .map(|at| json!({ "setup": setup, "axis": axis, "at": at, "keep": keep }))
+    };
+    let answer = ask.and_then(|p| app.session.execute("cam.saw_cut.plane", &p).map_err(|e| e.to_string()));
+    match answer.map(|a| cut_from_answer(&a, &setup, String::new())) {
+        Ok(Some(row)) => {
+            let at_text = row.read.map(|(_, at, _)| length_input::shown(&app.session.doc, at)).unwrap_or_default();
+            f.cuts.push(SawCutRow { at_text, ..row });
+            f.cut_at.clear();
+            f.cut_error = None;
+        }
+        Ok(None) => f.cut_error = Some(tr!("ui.cam.saw_cut_need_face").to_string()),
+        Err(e) => f.cut_error = Some(e),
+    }
+}
+
+/// The saw cuts' rows under a stock from an earlier setup: each cut with its side, note and
+/// remove, then a typed cut and a cut along the selected face.
+fn saw_cuts(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
+    let Some(setup) = f.setups.get(f.from_setup).map(|(id, _)| id.clone()) else { return };
+    read_cuts(app, f, &setup);
+    let mut retyped = Vec::new();
+    let doc = &app.session.doc;
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.saw_cuts_tip"), |ui| {
+        ui_kit::text(ui, tr!("ui.cam.saw_cuts"), ui_kit::Text::Heading("cam_saw_cuts"));
+        ui_kit::text(ui, tr!("ui.cam.saw_cuts_tip"), ui_kit::Text::Note("cam_saw_cuts_tip"));
+        let mut remove = None;
+        for (i, c) in f.cuts.iter_mut().enumerate() {
+            ui.push_id(("cam_saw_cut", i), |ui| {
+                ui_kit::text(ui, &format!("{}. {}", i + 1, cut_words(doc, c)), ui_kit::Text::Cell);
+                if c.read.is_some() && ui_kit::expr_row(ui, tr!("ui.cam.saw_cut_at"), &mut c.at_text) {
+                    retyped.push(i);
+                }
+                ui_kit::text_row(ui, tr!("ui.cam.saw_cut_note"), &mut c.note, tr!("ui.cam.saw_cut_note_hint"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_flip"), "", true, false).clicked() {
+                        c.normal = c.normal.map(|x| -x);
+                        if let Some((_, _, plus)) = &mut c.read {
+                            *plus = !*plus;
+                        }
+                    }
+                    if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_remove"), "delete", true, true).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = remove {
+            f.cuts.remove(i);
+        }
+        let axes = ["X", "Y", "Z"];
+        ui_kit::choice_row(ui, tr!("ui.cam.saw_cut_axis"), "cam_saw_cut_axis", &mut f.cut_axis, &axes);
+        ui_kit::expr_row(ui, tr!("ui.cam.saw_cut_at"), &mut f.cut_at);
+        let letter = axes.get(f.cut_axis).copied().unwrap_or("X");
+        let keep = [format!("−{letter}"), format!("+{letter}")];
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        ui_kit::choice_row(ui, tr!("ui.cam.saw_cut_keep"), "cam_saw_cut_keep", &mut f.cut_keep, &keep);
+    });
+    // A value typed in a cut's row moves its plane.
+    for i in retyped {
+        let typed = f.cuts.get(i).map(|c| length_input::eval(&app.session.doc, &c.at_text, Kind::Length));
+        if let (Some(Ok(at)), Some(c)) = (typed, f.cuts.get_mut(i)) {
+            let mut row = std::mem::take(c);
+            let text = row.at_text.clone();
+            place_cut(app, &setup, &mut row, at);
+            row.at_text = text;
+            if let Some(c) = f.cuts.get_mut(i) {
+                *c = row;
+            }
+        }
+    }
+    ui_kit::text(ui, tr!("ui.cam.saw_cut_drag_note"), ui_kit::Text::Note("cam_saw_cut_drag_note"));
+    let mut add = None;
+    ui.horizontal_wrapped(|ui| {
+        let room = f.cuts.len() < solidcraft_engine::doc::manufacture::MAX_SAW_CUTS;
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_add"), "add", room && !f.cut_at.trim().is_empty(), false).clicked() {
+            add = Some(false);
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_from_face"), "", room, false).clicked() {
+            add = Some(true);
+        }
+    });
+    if let Some(from_face) = add {
+        add_cut(app, f, from_face);
+    }
+    if let Some(e) = &f.cut_error {
+        ui_kit::text(ui, e, ui_kit::Text::Error("cam_saw_cut_error"));
+    }
+}
+
+/// The one flat face of the part that is selected, as a geometry reference.
+fn selected_face(app: &SolveApp, setup: &str) -> Result<String, String> {
+    let st = app.session.world_state().map_err(|e| e.to_string())?;
+    let at = crate::manufacture_operation_form::Level { session: &app.session, state: &st, setup, plane: None };
+    let picked = crate::manufacture_operation_form::refs_from_selection(&at, &app.session.selection, crate::manufacture_operation_form::Geometry::Floors);
+    match picked.refs.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(tr!("ui.cam.saw_cut_need_face").to_string()),
+    }
+}
+
 /// A dovetail blank's tenon parameter: lengths in mm, the angle in radians.
 fn tenon(doc: &Document, f: &StockFields) -> Result<Value, String> {
     let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
@@ -274,7 +514,7 @@ fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
 }
 
 /// Draw the Stock section.
-pub fn show(ui: &mut egui::Ui, f: &mut StockFields) {
+pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let names: Vec<String> = STOCK_TYPES.iter().map(|(_, key)| solidcraft_ui_text::tr_by_id(key).to_string()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     ui_kit::choice_row(ui, tr!("ui.cam.stock_type"), "cam_stock_type", &mut f.kind, &names);
@@ -287,6 +527,7 @@ pub fn show(ui: &mut egui::Ui, f: &mut StockFields) {
         StockType::FromSetup => {
             let setups: Vec<&str> = f.setups.iter().map(|(_, name)| name.as_str()).collect();
             ui_kit::choice_row(ui, tr!("ui.cam.stock_setup_pick"), "cam_stock_setup", &mut f.from_setup, &setups);
+            saw_cuts(app, ui, f);
         }
         _ if t.relative() => {
             ui_kit::text(ui, tr!("ui.cam.stock_note"), ui_kit::Text::Note("cam_stock_note"));

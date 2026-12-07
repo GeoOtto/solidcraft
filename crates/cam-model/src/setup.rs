@@ -48,6 +48,37 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// Keeps the operations where they were on the part after zero moved from `old` to this
+    /// setup's WCS (Bench Ben, on #56: a pocket stored 0 to -0.200 below a top-of-stock zero would
+    /// otherwise cut into the vise once zero moved to the stock bottom). Every height and point an
+    /// operation stores in the WCS moves by the same amount, and so does each fixture placed on the
+    /// table. A turn of the axes is refused while the setup has operations, and so is a move when
+    /// an operation holds something this cannot carry over (toolpath edits, a multi-axis
+    /// strategy): the reason names the operation. Nothing changes on an error.
+    pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
+        if !same_axes(old, &self.wcs) {
+            return match self.operations.first() {
+                Some(op) => Err(format!("this setup has operations ({:?} first): make a new setup to change its orientation", op.name)),
+                None => Ok(()),
+            };
+        }
+        let d = zero_move(old, &self.wcs)?;
+        if d.iter().all(|v| *v == 0.0) {
+            return Ok(());
+        }
+        let mut ops = self.operations.clone();
+        for op in &mut ops {
+            shift_operation(op, d, "make a new setup")?;
+        }
+        self.operations = ops;
+        for u in &mut self.workholding {
+            if let Some(at) = &mut u.at {
+                at.origin = [at.origin[0] - d[0], at.origin[1] - d[1], at.origin[2] - d[2]];
+            }
+        }
+        Ok(())
+    }
+
     /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
     /// holds a fixture with that id (it was added to the library and the setup placed again).
     /// Kinds this build does not know are kept.
@@ -228,5 +259,114 @@ impl WorkOffset {
 impl Default for WorkOffset {
     fn default() -> Self {
         WorkOffset::G54
+    }
+}
+
+/// Where zero `to` is, in `from`'s axes (the two share their axes): every coordinate stored in
+/// `from` drops by it to mean the same place in `to`.
+fn zero_move(from: &Wcs, to: &Wcs) -> Result<Vec3, String> {
+    let moved = [to.origin[0] - from.origin[0], to.origin[1] - from.origin[1], to.origin[2] - from.origin[2]];
+    let y = [
+        from.z_axis[1] * from.x_axis[2] - from.z_axis[2] * from.x_axis[1],
+        from.z_axis[2] * from.x_axis[0] - from.z_axis[0] * from.x_axis[2],
+        from.z_axis[0] * from.x_axis[1] - from.z_axis[1] * from.x_axis[0],
+    ];
+    let along = |a: Vec3| a[0] * moved[0] + a[1] * moved[1] + a[2] * moved[2];
+    let d = [along(from.x_axis), along(y), along(from.z_axis)];
+    if d.iter().all(|v| v.is_finite()) { Ok(d) } else { Err("the new zero is not a usable point".into()) }
+}
+
+/// Whether two work coordinate systems have the same axes (to 1e-9: an axis read back from a
+/// picked face may differ in the last digits).
+fn same_axes(a: &Wcs, b: &Wcs) -> bool {
+    let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-9);
+    same(a.x_axis, b.x_axis) && same(a.z_axis, b.z_axis)
+}
+
+/// Moves every height and point `op` stores by `d` (WCS), so it stays where it was on the part;
+/// `otherwise` ends the refusal for what can't be carried (toolpath edits, multi-axis).
+fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Result<(), String> {
+    if !op.edits.is_empty() {
+        return Err(format!("operation {:?} has toolpath edits, which would not follow the new zero: remove them first, or {otherwise}", op.name));
+    }
+    match &mut op.kind {
+        crate::OperationKind::ThreeAxis(strategy) => shift_strategy(strategy, d),
+        // A tilted plane's own heights are measured from its origin: only the origin moves.
+        crate::OperationKind::Positional { origin, .. } => {
+            *origin = [origin[0] - d[0], origin[1] - d[1], origin[2] - d[2]];
+        }
+        crate::OperationKind::MultiAxis(_) => {
+            return Err(format!("operation {:?} is multi-axis, which can't follow a new zero yet: {otherwise}", op.name));
+        }
+    }
+    Ok(())
+}
+
+/// `op`, stored in setup WCS `from`, as it must be stored in `to` to cut the same place on the
+/// part (an operation moved to another setup, Bench Ben on #220). Refused, naming the operation,
+/// when the setups are turned differently or the operation can't be carried; nothing changes then.
+pub fn carry_operation(op: &mut crate::Operation, from: &Wcs, to: &Wcs) -> Result<(), String> {
+    let otherwise = "make the operation in that setup";
+    if !same_axes(from, to) {
+        return Err(format!("operation {:?}: that setup is turned another way: {otherwise}", op.name));
+    }
+    let d = zero_move(from, to)?;
+    if d.iter().all(|v| *v == 0.0) {
+        return Ok(());
+    }
+    let mut moved = op.clone();
+    shift_operation(&mut moved, d, otherwise)?;
+    *op = moved;
+    Ok(())
+}
+
+/// Moves what `strategy` stores in WCS coordinates by `-d` (see [`Setup::follow_moved_zero`]).
+/// Every strategy is named, so a new one must say what it stores.
+fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
+    use crate::Strategy as S;
+    let passes = |p: &mut crate::Passes| {
+        p.top -= d[2];
+        p.bottom -= d[2];
+        p.clearance_height -= d[2];
+        p.retract_height -= d[2];
+        // A height measured from the WCS itself is a WCS height and moves with the others; every
+        // other reference is a level on the part or stock, which the engine measures again.
+        if let Some(refs) = &mut p.height_refs {
+            for r in [&mut refs.top, &mut refs.bottom, &mut refs.clearance, &mut refs.retract] {
+                if r.from == crate::HeightFrom::Absolute {
+                    r.offset -= d[2];
+                }
+            }
+        }
+    };
+    match strategy {
+        S::Face { passes: p }
+        | S::Contour2d { passes: p, .. }
+        | S::Pocket2d { passes: p, .. }
+        | S::Adaptive2d { passes: p, .. }
+        | S::Slot { passes: p, .. }
+        | S::Bore { passes: p, .. }
+        | S::Trace { passes: p, .. }
+        | S::Adaptive3d { passes: p, .. } => passes(p),
+        S::ThreadMill { top, bottom, .. } => {
+            for z in [top, bottom].into_iter().flatten() {
+                *z -= d[2];
+            }
+        }
+        // Its retract is measured from `top`, so it follows by itself.
+        S::Engrave(e) => {
+            e.start = [e.start[0] - d[0], e.start[1] - d[1]];
+            e.top -= d[2];
+        }
+        // Heights and places come from the picked geometry each time the toolpath is made.
+        S::Chamfer2d { .. }
+        | S::Drill { .. }
+        | S::Parallel3d { .. }
+        | S::Scallop3d { .. }
+        | S::Pencil3d { .. }
+        | S::Contour3d { .. }
+        | S::SteepShallow3d { .. }
+        | S::Probe(_)
+        | S::Scribe { .. } => {}
     }
 }

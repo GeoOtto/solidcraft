@@ -6,7 +6,7 @@ use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, T
 use solidcraft_cam_toolpath::bore::{BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, orbit_ccw, ring_edges, ring_engagement};
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
-const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood };
+const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood, feed_plane: None };
 const AT: Vec2 = Vec2 { x: 30.0, y: -12.0 };
 
 fn mill(diameter: f64) -> Tool {

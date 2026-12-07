@@ -65,10 +65,11 @@ fn a_cycle_goes_down_at_feed_and_back_at_rapid() {
     let t = toolpath(vec![mv(MoveKind::Rapid, [45.0, 20.0, 35.0]), mv(cycle.clone(), [45.0, 20.0, 20.0]), mv(MoveKind::Rapid, [10.0, 20.0, 22.0])]);
     let f = figures(&t);
     assert_eq!(f.holes, 1);
-    // Down from the R plane at 22 to the bottom at 10: 12 at feed; 13 to the R plane, 12 back up
-    // and 35 across at rapid.
+    // Down from the R plane at 22 to the bottom at 10: 12 at feed; 13 down to the R plane, 12 back
+    // up, 13 more back to the height it came in at (G98), then across and down to (10, 20, 22).
     assert!((f.cutting_length - 12.0).abs() < 1e-12, "{f:?}");
-    assert!((f.rapid_length - (13.0 + 12.0 + 35.0)).abs() < 1e-12, "{f:?}");
+    let across = (35.0f64 * 35.0 + 13.0 * 13.0).sqrt();
+    assert!((f.rapid_length - (13.0 + 12.0 + 13.0 + across)).abs() < 1e-12, "{f:?}");
     assert!((f.feed_time_s - 1.2).abs() < 1e-12);
     assert_eq!((f.z_min, f.z_max), (10.0, 35.0));
     let drawn = polylines(&t, usize::MAX);

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
-use model::{Setup, Toolpath};
+use model::{FindingKind, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -337,6 +337,36 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     s.doc.manufacture.setup(id).cloned().ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
+/// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
+/// each kind that holds the post ([`FindingKind::holds_post`]). A post holds on each like an
+/// unchecked part check (Verify Vera, 2026-12-07).
+pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> Vec<String> {
+    let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
+    let mut out = Vec::new();
+    for (op, t) in toolpaths {
+        for f in t.findings.iter().filter(|f| f.kind.holds_post()) {
+            let op = name_of(op);
+            let line = match &f.kind {
+                FindingKind::FixtureUnchecked { fixture, reason } => {
+                    format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
+                }
+                FindingKind::HeightUnresolved { height, why } => {
+                    format!("{op}'s {height} height could not be worked out ({why}), so it was made from its last heights")
+                }
+                FindingKind::EditSkipped { edit, .. } => {
+                    format!("{op}: the hand edit {edit} could not be made, so the toolpath is not the one that was edited")
+                }
+                _ => format!("{op} has a finding this version does not know, so it is not checked"),
+            };
+            if !out.contains(&line) {
+                out.push(line);
+            }
+        }
+    }
+    out
+}
+
 fn owned(paths: Vec<(String, Arc<Toolpath>)>) -> Vec<Toolpath> {
     paths.into_iter().map(|(_, t)| Arc::unwrap_or_clone(t)).collect()
 }
@@ -365,7 +395,8 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     (w.progress)(OutputStep::Toolpaths);
     let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
     let stock = stock_issues(s, &setup, &shared, w);
-    let PartIssues { hits, notes, unchecked } = part_issues(s, &setup, &shared, w);
+    let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w);
+    unchecked.extend(finding_holds(&setup, &shared));
     let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None);
     let mut out = report(&setup, &sheet, &toolpaths, stock);
@@ -494,6 +525,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
+    unchecked.extend(finding_holds(&setup, &shared));
     warnings.splice(0..0, part_notes.into_iter().chain(stock.notes));
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, even when posted anyway, since the person asked it to stop.
