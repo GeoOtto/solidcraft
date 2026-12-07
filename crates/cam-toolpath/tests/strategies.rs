@@ -9,8 +9,8 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
-    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ToolpathError, Vec2, adaptive, chamfer, contour, depth_levels, drill,
-    engagement, face, generate, generate_until, generate_with, link, pocket, slot,
+    Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ThreadHole, ToolpathError, Vec2, adaptive, chamfer, contour,
+    depth_levels, drill, engagement, face, generate, generate_until, generate_with, link, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
