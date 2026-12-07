@@ -147,6 +147,26 @@ fn an_operation_moves_to_another_setup() {
     let p = program(&mut s);
     assert!(p["setups"][0]["operations"].as_array().unwrap().is_empty());
     assert_eq!(p["setups"][1]["operations"][0]["id"], json!(op));
+    // Several at once, from both setups, land together in the program's order: one undo step.
+    let ops: Vec<String> = (0..3)
+        .map(|_| run(&mut s, "cam.operation.create", json!({"setup": one, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string())
+        .collect();
+    let ids = |s: &mut Session, k: usize| -> Vec<String> {
+        program(s)["setups"][k]["operations"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap().to_string()).collect()
+    };
+    run(&mut s, "cam.operation.move", json!({"operation": ops[2], "also": [op, ops[0]], "setup": one, "before": ops[1]}));
+    assert_eq!(ids(&mut s, 0), [ops[0].clone(), ops[2].clone(), op.clone(), ops[1].clone()]);
+    assert!(ids(&mut s, 1).is_empty());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(ids(&mut s, 0), ops);
+    assert_eq!(ids(&mut s, 1), std::slice::from_ref(&op));
+    for (params, says) in [
+        (json!({"operation": ops[0], "also": [ops[1]], "before": ops[1]}), "before itself"),
+        (json!({"operation": ops[0], "also": ["nope"]}), "nope"),
+    ] {
+        let e = s.execute("cam.operation.move", &params).unwrap_err().to_string();
+        assert!(e.contains(says), "{params}: {e}");
+    }
 }
 
 #[test]
@@ -529,8 +549,28 @@ fn a_setup_origin_goes_where_it_is_asked_and_the_stock_stays_put() {
     run(&mut s, "cam.setup.create", json!({"wcs": {"origin_at": {"at": "point", "geometry": geometry}}}));
     assert!(close(origin(&mut s, 4), at), "{:?}", origin(&mut s, 4));
 
-    // Edited back to the design origin.
+    // A picked flat face square to the tool axis puts zero on its height and leaves X and Y; a
+    // side face is refused.
+    let (top, side) = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let normal = |i: usize| match solidcraft_kernel::face_surface(&b.body, i) {
+            Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) => [normal.vec().x, normal.vec().y, normal.vec().z],
+            _ => [0.0; 3],
+        };
+        let top = (0..names.len()).find(|i| close(normal(*i), [0.0, 0.0, 1.0])).unwrap();
+        let side = (0..names.len()).find(|i| close(normal(*i), [1.0, 0.0, 0.0])).unwrap();
+        (format!("Part::{}", names[top]), format!("Part::{}", names[side]))
+    };
     let id = program(&mut s)["setups"][4]["id"].clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "design"}}}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "point", "geometry": top}}}));
+    assert!(close(origin(&mut s, 4), [0.0, 0.0, part_max[2]]), "{:?}", origin(&mut s, 4));
+    let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"origin_at": {"at": "point", "geometry": side}}})).unwrap_err();
+    assert!(e.to_string().contains("square to the tool axis"), "{e}");
+
+    // Edited back to the design origin.
     run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "design"}}}));
     assert!(close(origin(&mut s, 4), [0.0; 3]));
 }
@@ -542,7 +582,7 @@ fn a_setup_origin_that_cannot_be_found_is_refused_with_its_reason() {
         (json!({"origin": [0, 0, 0], "origin_at": {"at": "design"}}), "one of"),
         (json!({"origin_at": {"at": "point", "geometry": "Part"}}), "<body>::"),
         (json!({"origin_at": {"at": "point", "geometry": "Nope::x"}}), "no body"),
-        (json!({"origin_at": {"at": "point", "geometry": "Part::not a name"}}), "no vertex or edge"),
+        (json!({"origin_at": {"at": "point", "geometry": "Part::not a name"}}), "no vertex, edge or face"),
         // Read by the schema: refused, in its words.
         (json!({"origin_at": {"at": "stock", "x": "min"}}), ""),
         (json!({"origin_at": {"at": "stock", "x": "left", "y": "min", "z": "max"}}), ""),
@@ -603,4 +643,57 @@ fn a_setups_material_is_set_cleared_and_checked() {
     assert!(s.execute("cam.setup.update", &json!({"setup": id, "material_text": long})).is_err());
     assert!(s.execute("cam.setup.create", &json!({"material": "\t"})).is_err());
     assert_eq!(program(&mut s)["setups"].as_array().map(Vec::len), Some(1));
+}
+
+/// Bench Ben's case on #56: 1 in stock, zero on top, a pocket 0 to -0.200. Moving zero to the
+/// stock bottom keeps the pocket 0.200 below the top (one undo puts it back), and turning the
+/// setup while it has operations is refused.
+#[test]
+fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_is_refused() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [40.0, 30.0, 25.4], "top": 0.0}, "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pocket = json!({"top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+    run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": pocket}}));
+    let heights = |s: &mut Session| {
+        let p = program(s)["setups"][0]["operations"][0]["kind"]["passes"].clone();
+        ["top", "bottom", "clearance_height", "retract_height"].map(|k| p[k].as_f64().unwrap_or(f64::NAN))
+    };
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "min"}}}));
+    let h = heights(&mut s);
+    assert!(close([h[0], h[1], h[2]], [25.4, 20.32, 40.4]) && (h[3] - 30.4).abs() < 1e-9, "{h:?}");
+    run(&mut s, "edit.undo", json!({}));
+    let h = heights(&mut s);
+    assert!(close([h[0], h[1], h[2]], [0.0, -5.08, 15.0]), "one undo puts zero and the heights back: {h:?}");
+    let before = s.doc.manufacture.clone();
+    let e = s.execute("cam.setup.update", &json!({"setup": setup, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}})).unwrap_err();
+    assert!(e.to_string().contains("make a new setup"), "{e}");
+    assert_eq!(s.doc.manufacture, before);
+}
+
+/// An operation dragged to a setup with another zero keeps cutting the same place on the part
+/// (Bench Ben on #220): a face 0 to -1 under a top-of-stock zero, moved to a setup zeroed on the
+/// stock bottom, runs 20 mm up, not into the table; a setup turned another way refuses it.
+#[test]
+fn an_operation_moved_to_a_setup_with_another_zero_stays_where_it_was_on_the_part() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let at = |z: &str| json!({"origin_at": {"at": "stock", "x": "min", "y": "min", "z": z}});
+    let top = run(&mut s, "cam.setup.create", json!({"wcs": at("max")}))["setup"].as_str().unwrap().to_string();
+    let bottom = run(&mut s, "cam.setup.create", json!({"wcs": at("min")}))["setup"].as_str().unwrap().to_string();
+    let flipped = json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}});
+    let turned = run(&mut s, "cam.setup.create", json!({"wcs": flipped}))["setup"].as_str().unwrap().to_string();
+    let op = run(&mut s, "cam.operation.create", json!({"setup": top, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
+    let e = s.execute("cam.operation.move", &json!({"operation": op, "setup": turned})).unwrap_err().to_string();
+    assert!(e.contains("make the operation in that setup"), "{e}");
+    run(&mut s, "cam.operation.move", json!({"operation": op, "setup": bottom}));
+    let p = program(&mut s);
+    let passes = &p["setups"][1]["operations"][0]["kind"]["passes"];
+    let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-9;
+    assert!(near(&passes["top"], 20.0) && near(&passes["bottom"], 19.0), "{passes}");
+    assert!(near(&passes["clearance_height"], 35.0) && near(&passes["retract_height"], 25.0), "{passes}");
 }

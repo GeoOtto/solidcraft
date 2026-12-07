@@ -190,6 +190,7 @@ mod manufacture_engrave_view;
 mod manufacture_fixture_view;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
+mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
 pub mod manufacture_templates;

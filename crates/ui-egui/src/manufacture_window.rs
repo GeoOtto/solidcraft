@@ -45,6 +45,9 @@ pub struct SetupForm {
     pub template: crate::manufacture_templates::TemplateChoice,
     /// The work material: picked from the shop's materials file, or typed.
     pub material: crate::manufacture_material::MaterialFields,
+    /// What the view draws for the form now: the parameters it was made from, and the setup they
+    /// make (`None` when the engine refuses them).
+    pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +65,11 @@ pub struct ManufactureWindow {
     pub error: Option<String>,
     /// Toolpaths drawn coloured by feed (off until ticked).
     pub feed_colours: bool,
+    /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
+    pub also: Vec<String>,
+    /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
+    /// "moving an operation up in the setup should just be dragging").
+    pub drag: Option<Vec<String>>,
 }
 
 impl ManufactureWindow {
@@ -90,7 +98,7 @@ pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {
         return;
     }
-    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false });
+    app.manufacture = Some(ManufactureWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None });
 }
 
 /// A ribbon button: Program opens the window, New Setup opens it on a new setup's form, Import
@@ -325,6 +333,7 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
         material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
+        preview: None,
         place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         workholding: crate::manufacture_workholding::new_fields(),
@@ -367,6 +376,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         machines: Vec::new(),
         template: Default::default(),
         material: crate::manufacture_material::edit_fields(s),
+        preview: None,
     }
 }
 
@@ -489,7 +499,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
-    egui::ScrollArea::vertical().id_salt("cam_form").show(ui, |ui| {
+    with_pinned_buttons(ui, "cam_form", |ui| {
         if let Some(e) = &w.error {
             ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
         }
@@ -590,7 +600,24 @@ fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, 
     });
     let rect = response.response.rect.with_max_x(ui.max_rect().right());
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), rect.center());
-    ui.interact(rect, ui.scope_id().with(key), egui::Sense::click())
+    ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag())
+}
+
+/// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
+/// list `ops` that is not itself being moved, else at the end of the setup.
+pub(crate) fn drop_before(ops: &[&str], slot: usize, moving: &[String]) -> Option<String> {
+    ops.iter().skip(slot).find(|o| !moving.iter().any(|m| m == *o)).map(|o| (*o).to_string())
+}
+
+/// One row of the tree for a drop: its rect, and the (setup, slot) a drop lands in above it and
+/// below it, so the line drawn and the landing place always agree.
+pub(crate) type DropRow = (egui::Rect, (usize, usize), (usize, usize));
+
+/// The setup and slot a drag lands in, and the height of the line that shows it, from the rows
+/// drawn this frame and the pointer's height.
+pub(crate) fn drop_slot(rows: &[DropRow], y: f32) -> Option<(usize, usize, f32)> {
+    let (rect, above, below) = rows.iter().find(|r| r.0.top() <= y && y < r.0.bottom()).or_else(|| rows.last().filter(|r| y >= r.0.bottom()))?;
+    if y < rect.center().y { Some((above.0, above.1, rect.top())) } else { Some((below.0, below.1, rect.bottom())) }
 }
 
 /// What a row's menu or double-click asks for.
@@ -711,12 +738,19 @@ fn program_view(
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
     let mut asked = None;
-    for s in &setups {
+    // Every row's place for a drop: (rect, setup, slot above it, slot below it).
+    let mut drops: Vec<DropRow> = Vec::new();
+    let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
+    // Picks of operations that are gone (deleted, undone) are let go.
+    w.also.retain(|o| order.contains(&o.as_str()));
+    let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
+    for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
         let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0);
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
+            w.also.clear();
         }
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
@@ -725,13 +759,33 @@ fn program_view(
             asked = Some(a);
         }
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
-        for op in s["operations"].as_array().into_iter().flatten() {
+        // Above a setup's row is the end of the setup before it; below it, this setup's start.
+        let above = match si.checked_sub(1) {
+            Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
+            None => (si, 0),
+        };
+        drops.push((row.rect, above, (si, 0)));
+        for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
-            let picked = w.pick == Some(Pick::Operation(oid.clone()));
+            let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent);
+            drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
-                w.pick = Some(Pick::Operation(oid.clone()));
+                // A right-click acts on the row it is on, alone, and shows that by picking it.
+                let how = match ui.input(|i| (i.modifiers.command, i.modifiers.shift)) {
+                    _ if row.secondary_clicked() => PickHow::One,
+                    (_, true) => PickHow::Range,
+                    (true, false) => PickHow::Toggle,
+                    _ => PickHow::One,
+                };
+                pick_operation(w, &oid, how, &order);
+            }
+            if row.drag_started() {
+                let picked = picked_operations(w);
+                let mut moving = if picked.contains(&oid) { picked } else { vec![oid.clone()] };
+                moving.sort_by_key(|id| order.iter().position(|o| o == id));
+                w.drag = Some(moving);
             }
             if row.double_clicked() {
                 asked = Some(RowAction::EditOperation(oid.clone()));
@@ -750,6 +804,7 @@ fn program_view(
             }
         }
     }
+    drag_operations(ui, &setups, &drops, w, run);
     let picked_operation = match &w.pick {
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
@@ -788,6 +843,160 @@ fn program_view(
     });
 }
 
+/// How a click on an operation picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickHow {
+    /// A plain click: this one alone.
+    One,
+    /// Ctrl+click: add it, or take it out.
+    Toggle,
+    /// Shift+click: every operation from the picked one to this, in the program's `order`.
+    Range,
+}
+
+/// Picks operation `id` as `how` says; `order` is every operation in the program's order.
+fn pick_operation(w: &mut ManufactureWindow, id: &str, how: PickHow, order: &[&str]) {
+    let anchor = match &w.pick {
+        Some(Pick::Operation(a)) => order.iter().position(|o| o == a),
+        _ => None,
+    };
+    let more = match how {
+        PickHow::One => false,
+        PickHow::Toggle => true,
+        PickHow::Range => {
+            if let (Some(a), Some(b)) = (anchor, order.iter().position(|o| *o == id)) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                w.also = order[lo..=hi].iter().filter(|o| Some(a) != order.iter().position(|x| x == *o)).map(|o| (*o).to_string()).collect();
+                return;
+            }
+            false
+        }
+    };
+    if !more {
+        w.pick = Some(Pick::Operation(id.to_string()));
+        w.also.clear();
+        return;
+    }
+    if w.pick == Some(Pick::Operation(id.to_string())) {
+        w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
+    } else if let Some(i) = w.also.iter().position(|o| o == id) {
+        w.also.remove(i);
+    } else if matches!(w.pick, Some(Pick::Operation(_))) {
+        w.also.push(id.to_string());
+    } else {
+        w.pick = Some(Pick::Operation(id.to_string()));
+    }
+}
+
+/// The picked operations: `pick` first, then the others.
+fn picked_operations(w: &ManufactureWindow) -> Vec<String> {
+    let first = match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        _ => None,
+    };
+    first.into_iter().chain(w.also.iter().cloned()).collect()
+}
+
+/// While operations are dragged: a line where they would land; on release, one
+/// `cam.operation.move` for all of them (one undo step). Esc cancels.
+fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &mut ManufactureWindow, run: &mut Option<(&'static str, Value)>) {
+    let Some(moving) = w.drag.clone() else { return };
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        w.drag = None;
+        return;
+    }
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let target = pointer.and_then(|p| drop_slot(drops, p.y));
+    if let Some((_, _, y)) = target {
+        let x = drops.first().map_or(ui.max_rect().left(), |r| r.0.left());
+        let line = egui::Stroke::new(2.0, solidcraft_theme::Tokens::get().accent);
+        ui.painter().hline(x..=ui.max_rect().right(), y, line);
+    }
+    if !ui.input(|i| i.pointer.any_released()) {
+        ui.ctx().request_repaint();
+        return;
+    }
+    w.drag = None;
+    let (Some((si, slot, _)), Some(first)) = (target, moving.first()) else { return };
+    let Some(setup) = setups.get(si) else { return };
+    let ops: Vec<&str> = setup["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
+    let before = drop_before(&ops, slot, &moving);
+    // Dropped where they already are: nothing to do.
+    let staying = moving.iter().all(|m| ops.contains(&m.as_str()));
+    let place = ops.iter().position(|o| o == first);
+    let after = place.map(|p| ops[p..].iter().find(|o| !moving.iter().any(|m| m == *o)).map(|o| (*o).to_string()));
+    let together = place.is_some_and(|p| ops.get(p..p + moving.len()).is_some_and(|run| run.iter().zip(&moving).all(|(a, b)| a == b)));
+    if staying && together && after == Some(before.clone()) {
+        return;
+    }
+    let mut params = json!({"operation": first, "also": moving[1..], "setup": text(&setup["id"])});
+    if let Some(b) = before {
+        params["before"] = json!(b);
+    }
+    *run = Some(("cam.operation.move", params));
+}
+
+/// A click in the view while the setup form waits for one (tool axis, X, zero): taken by the
+/// form, and the selection cleared so the click does nothing else.
+fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<String>) {
+    // Only a face or an edge is taken: a body picked in the browser stays selected.
+    let model = |item: &solidcraft_engine::Sel| matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. });
+    if f.place.pick.is_none() || !app.session.selection.first().is_some_and(model) {
+        return;
+    }
+    // A selected edge records its middle; the pointer still on it says where it was clicked,
+    // which picks the corner and which way X runs.
+    let item = app.session.selection.first().cloned().map(|item| match (&item, app.viewport.hover.as_ref()) {
+        (solidcraft_engine::Sel::Edge { body, index, .. }, Some(crate::viewport::Hit::Edge { body: b, index: i, point, .. })) if body == b && index == i => {
+            solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point }
+        }
+        _ => item,
+    });
+    if let (Ok(st), Some(item)) = (app.session.world_state(), item)
+        && let Err(e) = f.place.take_click(&st, &item)
+    {
+        *error = Some(e);
+    }
+    let _ = app.run("select.set", json!({"items": []}));
+}
+
+/// The form's placement as it would be if the face or edge under the pointer were clicked now,
+/// so the view and the words follow the pointer before the click.
+fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture_setup::Placement> {
+    f.place.pick?;
+    let item = match app.viewport.hover.as_ref()? {
+        crate::viewport::Hit::Face { body, index, point, .. } => solidcraft_engine::Sel::Face { body: body.clone(), index: *index, point: *point },
+        crate::viewport::Hit::Edge { body, index, point, .. } => solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point },
+        _ => return None,
+    };
+    let st = app.session.world_state().ok()?;
+    let mut place = f.place.clone();
+    place.take_click(&st, &item).ok()?;
+    Some(place)
+}
+
+/// Works the drawn setup out again when the form's parameters changed.
+fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
+    let mut probe = f.clone();
+    if let Some(place) = shown {
+        probe.place = place;
+    }
+    probe.preview = None;
+    // Save waits for a machine to be picked; the drawing doesn't.
+    if probe.machine.is_none() {
+        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
+    }
+    let Ok(params) = setup_params(&app.session.doc, &probe) else {
+        f.preview = None;
+        return;
+    };
+    if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
+        return;
+    }
+    let made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params).ok();
+    f.preview = Some((params, made));
+}
+
 /// The setup form. False when it closes (Cancel, or OK sent its command).
 fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mut Option<(&'static str, Value)>, error: &mut Option<String>) -> bool {
     ui_kit::text(
@@ -804,22 +1013,20 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     machine_row(ui, f);
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
-    crate::manufacture_stock::show(ui, &mut f.stock);
+    crate::manufacture_stock::show(app, ui, &mut f.stock);
     crate::manufacture_material::show(app, ui, &mut f.material);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
+    take_setup_click(app, f, error);
     crate::manufacture_workholding::show(app, ui, &mut f.workholding);
     crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
-    if crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some())
-        && let Ok(st) = app.session.world_state()
-    {
-        let pick = crate::manufacture_setup::picked_edge(&st, &app.session.selection);
-        if pick.is_none() {
-            *error = Some(tr!("ui.cam.origin_pick_first").to_string());
-        }
-        f.place.origin = crate::manufacture_setup::Origin::Picked(pick);
-    }
+    crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some());
+    let shown = hovered_placement(app, f);
+    let st = app.session.world_state().ok();
+    let words = crate::manufacture_setup::origin_words(shown.as_ref().unwrap_or(&f.place), st.as_deref());
+    crate::manufacture_setup::show_origin_words(ui, words.as_deref());
+    refresh_preview(app, f, shown);
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     if let Some(id) = &f.editing
         && f.refit
@@ -839,6 +1046,26 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     )
 }
 
+/// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
+fn footer_id() -> egui::Id {
+    egui::Id::unique("cam_form_footer")
+}
+
+/// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
+/// puts Save and Cancel, so they never move (George, 2026-12-07: "locked to the bottom of the
+/// window").
+pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let full = ui.available_rect_before_wrap();
+    let height = ui_kit::row_height() * 1.6;
+    let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - height), full.max);
+    ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
+    egui::ScrollArea::vertical().id_salt(salt).max_height((full.height() - height).max(0.0)).auto_shrink([false, false]).show(ui, add);
+    ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
+    let t = solidcraft_theme::Tokens::get();
+    ui.painter().hline(footer.x_range(), footer.top(), egui::Stroke::new(1.0, t.border));
+    ui.allocate_rect(footer, egui::Sense::hover());
+}
+
 /// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
 /// an unusable value stays in the form with its reason.
 pub(crate) fn form_buttons(
@@ -848,6 +1075,18 @@ pub(crate) fn form_buttons(
     error: &mut Option<String>,
 ) -> bool {
     let mut open = true;
+    // Inside [`with_pinned_buttons`] the buttons sit in its bottom strip, not after the fields.
+    let pinned = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id()));
+    let mut child;
+    let ui = match pinned {
+        Some(rect) => {
+            let inner = rect.shrink2(egui::vec2(0.0, ui_kit::row_height() * 0.3));
+            child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            child.set_clip_rect(rect);
+            &mut child
+        }
+        None => ui,
+    };
     ui.horizontal(|ui| {
         if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "check", true, false).clicked() {
             match params() {

@@ -320,6 +320,10 @@ pub struct OperationMoveParams {
     /// Put it before this operation; at the end of the setup when left out.
     #[serde(default)]
     pub before: Option<String>,
+    /// More operations moved with it in the same step (one undo), from any setup. All of them
+    /// land together, in the program's order.
+    #[serde(default)]
+    pub also: Vec<String>,
 }
 
 /// Add tools to the program, or replace tools with the same id.
