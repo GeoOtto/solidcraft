@@ -56,6 +56,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
         height_refs: None,
     }
 }
@@ -2123,4 +2124,13 @@ fn a_picked_start_takes_its_lead_there_or_says_there_is_no_room() {
     let down = tight.moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
     assert!((down[0] - 30.0).abs() < 1e-6 && (down[1] - 5.2).abs() < 1e-6, "goes in at {down:?}");
     assert!(notes(&tight).iter().any(|n| n.starts_with("No room for the lead at the picked start")), "{:?}", tight.findings);
+}
+
+#[test]
+fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.feed_height = Some(2.54);
+    let s = Strategy::Pocket2d { faces: vec![], passes: p };
+    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }
