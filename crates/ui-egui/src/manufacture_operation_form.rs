@@ -599,7 +599,9 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
-                self.finish_stepover = len(*finish_stepover);
+                // A contour saved with no finishing passes stores stepover 0; show the default so
+                // adding a pass later doesn't run it on the same line (Bench Ben).
+                self.finish_stepover = len(if *finish_stepover > 0.0 { *finish_stepover } else { FINISH_STEPOVER });
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
             }
@@ -1996,7 +1998,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         StrategyChoice::Contour => {
             let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
             tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
-            // Roughing and finishing passes (Fusion habits survey, MD995101S match).
+            // Roughing and finishing passes (the shop's own habits survey, MD995101S match).
             tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
             tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
             if form.finish_passes.trim().parse::<u32>().is_ok_and(|n| n > 0) {

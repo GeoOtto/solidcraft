@@ -887,6 +887,19 @@ fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((back.rough_passes.as_str(), back.finish_passes.as_str(), back.finish_stepover.as_str()), ("3", "2", "0.25 mm"));
 
+    // Saved with no finishing passes (stepover stored 0), the form shows the default stepover,
+    // so a finishing pass added later is not on the same line.
+    let mut none = back.clone();
+    none.finish_passes = "0".into();
+    let (id, params) = none.command(&app.session.doc).unwrap();
+    assert_eq!(id, "cam.operation.update");
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["finish_stepover"], json!(0.0));
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    let fresh = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    assert_eq!(back.finish_stepover, fresh.finish_stepover);
+
     // A count that isn't a whole number is refused by name.
     form.finish_passes = "two".into();
     assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
