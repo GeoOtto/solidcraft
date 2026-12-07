@@ -478,7 +478,7 @@ impl<'a> Mazak<'a> {
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
-        if let Some(MoveKind::Section { finishing, .. }) = tp.moves.iter().take(first).map(|m| &m.kind).last() {
+        if let Some(MoveKind::Section { finishing, .. }) = tp.moves.iter().take(first).map(|m| &m.kind).next_back() {
             self.shape_mode(*finishing);
         }
         for m in tp.moves.iter().skip(first) {
