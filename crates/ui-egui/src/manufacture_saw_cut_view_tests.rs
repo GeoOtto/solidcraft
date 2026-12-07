@@ -32,7 +32,7 @@ fn the_planes_are_the_square_cuts_and_the_one_being_typed() {
     stock.cut_axis = 2;
     stock.cut_keep = 1;
     crate::manufacture_window::open(&mut app);
-    let form = SetupForm { editing: None, name: String::new(), op_number: String::new(), offset: String::new(), stock, refit: false };
+    let form = SetupForm { stock, ..Default::default() };
     if let Some(w) = app.manufacture.as_mut() {
         w.form = Some(Form::Setup(Box::new(form)));
     }
