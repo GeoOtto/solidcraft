@@ -4,6 +4,7 @@
 
 use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
+use solidcraft_math::prelude::*;
 
 use crate::ToolpathError;
 use crate::adaptive::split_at_points;
