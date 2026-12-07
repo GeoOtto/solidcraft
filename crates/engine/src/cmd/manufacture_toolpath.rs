@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
@@ -411,10 +412,150 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
                 used.push(b.name.clone());
             }
         }
+        Strategy::Bore { holes, internal, .. } => {
+            if holes.is_empty() {
+                return Err("pick the round walls to bore".into());
+            }
+            for reference in holes {
+                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
+                g.bores.push(bore_hole(frame, b, i, reference, *internal)?);
+                used.push(b.name.clone());
+            }
+        }
+        Strategy::Trace { curves, .. } => {
+            if curves.is_empty() {
+                return Err("pick the edges to trace".into());
+            }
+            for reference in curves {
+                let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
+                g.paths.push(vec![level_edge(frame, b, index, reference)?]);
+                used.push(b.name.clone());
+            }
+        }
         // 3D strategies: their crate is not written yet, and generating says so.
         _ => {}
     }
     Ok((g, used))
+}
+
+/// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
+/// diameter in `frame`, whether it is a whole cylinder (a closed edge round it), and nothing yet
+/// of what is there before it ([`bore_starts`] fills that from the program).
+fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool) -> std::result::Result<BoreHole, String> {
+    let (h, diameter) = hole(frame, b, face, reference)?;
+    let edges: Vec<Vec<Vec3>> =
+        b.body.edge_faces_and_points().into_iter().filter(|(fs, _)| fs.iter().any(|f| *f as usize == face)).map(|(_, pts)| pts).collect();
+    // Which side the material is on: the face's normal points out of it, away from the axis on
+    // a boss, towards it in a hole.
+    let on = edges.iter().flatten().next().copied().ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    let normal =
+        b.body.face_normal_at(face, on).ok().flatten().ok_or_else(|| format!("`{reference}`: which side of the wall is metal could not be read"))?;
+    let p = frame.point_in(arr(on));
+    let out = [p[0] - h.at.x, p[1] - h.at.y];
+    let n = frame.point_in(add(frame.origin, arr(normal)));
+    let is_hole = n[0] * out[0] + n[1] * out[1] < 0.0;
+    if is_hole != internal {
+        return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
+    }
+    // A whole cylinder has a closed edge going all the way round; a half hole or a slot end has
+    // none.
+    let full = edges.iter().any(|pts| match (pts.first(), pts.last()) {
+        (Some(a), Some(e)) => {
+            len(sub(arr(*a), arr(*e))) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(arr(*q), arr(*a))) > 1e-6)
+        }
+        _ => false,
+    });
+    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, full })
+}
+
+/// What is there before each bore of `op` (operation `oi` of `setup`) starts. Inside: the
+/// largest hole an earlier drill or bore in the setup made on the same centre, smaller than the
+/// bore (its diameter and bottom). Outside: the stock round the boss, as the circle round the
+/// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
+fn bore_starts(program: &solidcraft_doc::manufacture::Manufacture, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry) {
+    let op = &setup.operations[oi];
+    let Some(Strategy::Bore { internal, .. }) = strategy_of(op) else { return };
+    if !*internal {
+        let plane = match &op.kind {
+            OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+            _ => None,
+        };
+        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()) else { return };
+        for b in &mut g.bores {
+            let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| len([x - b.at.x, y - b.at.y, 0.0]))).fold(0.0_f64, f64::max);
+            b.start_diameter = Some(2.0 * far).filter(|d| *d > b.diameter);
+        }
+        return;
+    }
+    // Holes earlier operations of this setup made: centre, diameter, bottom.
+    let mut made: Vec<(Vec2, f64, f64)> = Vec::new();
+    for earlier in setup.operations.iter().take(oi).filter(|o| !o.suppressed) {
+        let Ok(f) = Frame::of_operation(&setup.wcs, earlier) else { continue };
+        if f != *frame {
+            continue;
+        }
+        let Some(tool) = program.tool(&earlier.tool) else { continue };
+        match strategy_of(earlier) {
+            Some(Strategy::Drill { holes, .. }) => {
+                for r in holes {
+                    if let Ok((b, i)) = locate(st, &setup.part_bodies, r, RefKind::Face)
+                        && let Ok((h, _)) = hole(frame, b, i, r)
+                    {
+                        made.push((h.at, tool.diameter, h.top - h.depth));
+                    }
+                }
+            }
+            Some(Strategy::Bore { holes, internal: true, passes, .. }) => {
+                for r in holes {
+                    if let Ok((b, i)) = locate(st, &setup.part_bodies, r, RefKind::Face)
+                        && let Ok((h, d)) = hole(frame, b, i, r)
+                    {
+                        made.push((h.at, d, passes.bottom));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for b in &mut g.bores {
+        let there = made
+            .iter()
+            .filter(|(at, d, _)| (at.x - b.at.x).abs() <= 1e-6 && (at.y - b.at.y).abs() <= 1e-6 && *d < b.diameter)
+            .max_by(|x, y| x.1.total_cmp(&y.1));
+        if let Some((_, d, bottom)) = there {
+            b.start_diameter = Some(*d);
+            b.start_bottom = Some(*bottom);
+        }
+    }
+}
+
+fn strategy_of(op: &Operation) -> Option<&Strategy> {
+    match &op.kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => Some(s),
+        OperationKind::MultiAxis(_) => None,
+    }
+}
+
+/// A level edge (a line or a circular arc) at right angles to the tool axis, as one segment in
+/// `frame`'s XY plane, for a trace. A free-form edge is refused by name.
+fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
+    let all = b.body.edge_faces_and_points();
+    let pts: Vec<[f64; 3]> = all.get(index).map(|(_, p)| p.iter().map(|q| frame.point_in(arr(*q))).collect()).unwrap_or_default();
+    let exact = b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+    use solidcraft_kernel::api::record::brep::Curve;
+    let circle = match &exact.curve {
+        Curve::Line { .. } => None,
+        Curve::Circle { frame: c, radius } => {
+            let axis = unit(cross(c.x_axis, c.y_axis)).ok_or_else(|| format!("`{reference}`: the arc's plane could not be read"))?;
+            if (dot(axis, frame.z).abs() - 1.0).abs() > 1e-9 {
+                return Err(format!("`{reference}` is an arc tilted to the tool axis: a trace follows level edges"));
+            }
+            let centre = frame.point_in(c.origin);
+            Some(([centre[0], centre[1]], *radius))
+        }
+        _ => return Err(format!("`{reference}` is a free-form curve: a trace follows lines and arcs")),
+    };
+    solidcraft_cam_toolpath::resolve::level_edge(&pts, circle).map_err(|e| format!("`{reference}`: {e}"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -563,7 +704,8 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
-    let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
+    let (mut geometry, mut used) = geometry(st, setup, &frame, strategy)?;
+    bore_starts(mfg, st, setup, oi, &frame, &mut geometry);
     let mut toolpath = match strategy {
         // Engraving has its own crate: the text's font and the control's engraving cycle.
         Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,

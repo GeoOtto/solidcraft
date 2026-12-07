@@ -400,3 +400,152 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
 }
+
+/// Operation `op`'s geometry as generate reads it, bore starts filled.
+fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(op).unwrap();
+    let setup = &mfg.setups[si];
+    let o = &setup.operations[oi];
+    let frame = Frame::of_operation(&setup.wcs, o).unwrap();
+    let (mut g, _) = geometry(&st, setup, &frame, strategy_of(o).unwrap())?;
+    bore_starts(mfg, &st, setup, oi, &frame, &mut g);
+    Ok(g)
+}
+
+fn tool_of(id: &str, number: u32, kind: &str, diameter: f64) -> Value {
+    let mut t = end_mill(id);
+    t["number"] = json!(number);
+    t["kind"] = json!(kind);
+    t["diameter"] = json!(diameter);
+    t["shaft_diameter"] = json!(diameter);
+    t
+}
+
+fn add_op_with(s: &mut Session, setup: &str, tool: &str, kind: Value) -> String {
+    run(
+        s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 600.0, "plunge_feed": 200.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "drill", 2.0)]}));
+    let hole = hole_face(&s);
+    let bore = |s: &mut Session, internal: bool| {
+        add_op_with(
+            s,
+            &setup,
+            "T2",
+            json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "internal": internal, "passes": passes(20.0, 10.0)}),
+        )
+    };
+    let op = bore(&mut s, true);
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!(g.bores.len(), 1);
+    let b = g.bores[0];
+    assert!((b.at.x - 45.0).abs() < 1e-9 && (b.at.y - 20.0).abs() < 1e-9 && (b.diameter - 6.0).abs() < 1e-9, "{b:?}");
+    assert!(b.full, "a whole drilled hole");
+    assert_eq!((b.start_diameter, b.start_bottom), (None, None), "nothing before it: from solid");
+    // Generated: a toolpath that stays inside the 6 mm hole (the 3 mm tool's centre within 1.5).
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
+    for m in moves_of(&mut s, &op) {
+        if m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }) {
+            assert!(((m.to[0] - 45.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt() <= 1.5 + 1e-6, "{m:?}");
+        }
+    }
+    // A 2 mm drill before it in the setup: the bore starts from that hole, down to its bottom.
+    let drill = add_op_with(
+        &mut s,
+        &setup,
+        "T3",
+        json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+    );
+    run(&mut s, "cam.operation.move", json!({"operation": drill, "before": op}));
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    assert_eq!(b.start_diameter, Some(2.0));
+    assert!(b.start_bottom.is_some_and(|z| (z - 10.0).abs() < 1e-9), "{b:?}");
+    // Picked as a boss, the hole is refused by name.
+    let wrong = bore(&mut s, false);
+    assert!(geometry_of(&s, &wrong).unwrap_err().contains("is a hole"));
+}
+
+#[test]
+fn a_boss_is_bored_outside_from_the_stock_round_it() {
+    let (mut s, setup) = plate();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 5, "height": 5, "base": [20, 20, 20], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]}),
+    );
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 6.0)]}));
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 5.0).abs() < 1e-9));
+    let op = add_op_with(
+        &mut s,
+        &setup,
+        "T2",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": false, "passes": passes(25.0, 20.0)}),
+    );
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    assert!((b.diameter - 10.0).abs() < 1e-9 && b.full && b.start_bottom.is_none(), "{b:?}");
+    // The stock runs 2 mm round the 60 x 40 plate: from (20, 20) its far corner is (62, 42).
+    let far = 2.0 * (42.0_f64 * 42.0 + 22.0 * 22.0).sqrt();
+    assert!(b.start_diameter.is_some_and(|d| (d - far).abs() < 1e-9), "{b:?}");
+    let inside = add_op_with(&mut s, &setup, "T2", json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "passes": passes(25.0, 20.0)}));
+    assert!(geometry_of(&s, &inside).unwrap_err().contains("is a boss"));
+}
+
+#[test]
+fn a_trace_follows_picked_straight_and_round_edges() {
+    let (mut s, setup) = plate();
+    let top_circle = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges
+            .iter()
+            .position(|(_, pts)| {
+                pts.len() > 2
+                    && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6)
+            })
+            .expect("the hole's top edge");
+        format_geometry_ref("Part", &names[i])
+    };
+    let front = front_bottom_edge(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "trace", "curves": [top_circle, front], "passes": passes(20.0, 19.0)}));
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!(g.paths.len(), 2);
+    match g.paths[0][0] {
+        Seg2::Arc { center, radius, sweep, .. } => {
+            assert!((center.x - 45.0).abs() < 1e-9 && (center.y - 20.0).abs() < 1e-9 && (radius - 3.0).abs() < 1e-9);
+            assert!((sweep.abs() - std::f64::consts::TAU).abs() < 1e-9, "the whole circle: {sweep}");
+        }
+        other => panic!("{other:?}"),
+    }
+    match g.paths[1][0] {
+        Seg2::Line { a, b } => assert!(a.y.abs() < 1e-9 && b.y.abs() < 1e-9 && ((a.x - b.x).abs() - 60.0).abs() < 1e-9, "{a:?} {b:?}"),
+        other => panic!("{other:?}"),
+    }
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 60.0, "{made}");
+    // A side edge running up the part is not level: refused by name.
+    let up = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| p.x.abs() < 1e-9 && p.y.abs() < 1e-9)).expect("edge");
+        format_geometry_ref("Part", &names[i])
+    };
+    let sloped = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "trace", "curves": [up], "passes": passes(20.0, 19.0)}));
+    assert!(geometry_of(&s, &sloped).is_err());
+}
