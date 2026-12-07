@@ -2220,3 +2220,88 @@ fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
     let s = Strategy::Pocket2d { faces: vec![], passes: p };
     assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }
+
+#[test]
+fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
+    let geo = Geometry {
+        holes: vec![Hole { at: v(20.0, 20.0), top: 0.0, depth: 10.0 }, Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0 }],
+        ..Default::default()
+    };
+    let fx = Boxes(vec![("strap clamp", [55.0, 15.0, 0.0], [65.0, 25.0, 30.0])], vec![]);
+    let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let cycles: Vec<[f64; 3]> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).map(|m| m.to).collect();
+    assert_eq!(cycles.len(), 1, "{cycles:?}");
+    assert!((cycles[0][0] - 20.0).abs() < 1e-9 && (cycles[0][1] - 20.0).abs() < 1e-9);
+    let blocked: Vec<[f64; 3]> = tp
+        .findings
+        .iter()
+        .filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "strap clamp"))
+        .map(|f| f.at)
+        .collect();
+    assert_eq!(blocked.len(), 1, "{:?}", tp.findings);
+    assert!((blocked[0][0] - 60.0).abs() < 1e-9 && (blocked[0][2] + 10.0).abs() < 1e-9, "named at the skipped hole's bottom: {blocked:?}");
+    // The clamp stands 30 high: every rapid runs above it plus the clearance.
+    let top = 30.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    assert!(tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).all(|m| m.to[2] >= top - 1e-9));
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
+    // With every hole under it, the operation is still made: no moves, each hole named.
+    let geo_all = Geometry { holes: vec![Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0 }], ..Default::default() };
+    let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } };
+    let none = generate_with(&K, &setup(), &op(s), &tool(), &geo_all, None, Some(&fx), Stop::NEVER).unwrap();
+    assert!(!none.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. })));
+    assert_eq!(none.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })).count(), 1);
+}
+
+#[test]
+fn a_thread_mill_orbit_is_checked_against_a_clamp_not_only_the_hole_axis() {
+    // A 20 mm hole at (30, 30), a clamp 0.5 mm past its wall (x from 40.5). A 10 mm drill on the
+    // axis stays 4.5 mm clear of the clamp grown by its radius and the clearance: drilled. An
+    // 8 mm thread mill orbits about 7 mm out, inside the clamp grown by 4 + 1: skipped.
+    let clamp = ("toe clamp", [40.5, 20.0, 0.0], [50.0, 40.0, 10.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let drilled = generate_with(
+        &K,
+        &setup(),
+        &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } }),
+        &tool(),
+        &Geometry { holes: vec![Hole { at: v(30.0, 30.0), top: 0.0, depth: 10.0 }], ..Default::default() },
+        None,
+        Some(&fx),
+        Stop::NEVER,
+    )
+    .unwrap();
+    assert_eq!(drilled.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).count(), 1, "{:?}", drilled.findings);
+    let mut mill = tool();
+    mill.kind = ToolKind::ThreadMill;
+    mill.diameter = 8.0;
+    mill.shaft_diameter = 8.0;
+    mill.thread_teeth = Some(1);
+    mill.profile_angle = Some(60f64.to_radians());
+    let s = Strategy::ThreadMill {
+        holes: vec![],
+        internal: true,
+        pitch: 1.5,
+        thread: None,
+        hand: Default::default(),
+        starts: 1,
+        major_diameter: None,
+        thread_depth: None,
+        top: None,
+        bottom: None,
+        teeth_per_step: None,
+        radial_passes: 1,
+        spring_pass: false,
+        direction: Default::default(),
+    };
+    let threads = Geometry { threads: vec![ThreadHole { at: v(30.0, 30.0), top: 0.0, depth: 10.0, diameter: 20.0 }], ..Default::default() };
+    let open = generate_with(&K, &setup(), &op(s.clone()), &mill, &threads, None, None, Stop::NEVER).unwrap();
+    assert!(open.moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. })), "threaded without the clamp");
+    let tp = generate_with(&K, &setup(), &op(s), &mill, &threads, None, Some(&fx), Stop::NEVER).unwrap();
+    assert!(!tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. })), "never threaded partway");
+    assert!(
+        tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "toe clamp")),
+        "{:?}",
+        tp.findings
+    );
+}

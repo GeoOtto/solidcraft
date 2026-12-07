@@ -15,8 +15,9 @@
 //! retract and clearance heights are raised above the tallest fixture plus the clearance
 //! ([`KeepOut::lift`]), so every link and rapid at those heights passes over all of them.
 //!
-//! This first step covers area clearing: the pocket, the 2D adaptive (rest or not) and the face.
-//! Path following, holes and lower links come in the next steps of the plan; until then those
+//! Area clearing (the pocket, the 2D adaptive, rest or not, and the face) and holes (drilling
+//! and thread milling: a hole whose tool centres meet `K` at any depth is skipped whole, never
+//! cut partway) keep out. Path following comes in the next step of the plan; until then those
 //! strategies cut as before and name each fixture as [`FindingKind::FixtureUnchecked`], so Post
 //! holds the program for its own check.
 
@@ -119,6 +120,38 @@ impl<'a> KeepOut<'a> {
     pub fn new(fixtures: &'a dyn Fixtures, tool: &Tool, passes: &Passes) -> KeepOut<'a> {
         let lifted = Self::lift(fixtures, passes);
         KeepOut { fixtures, column: Column::of(tool), retract: lifted.retract_height, margin: FIXTURE_CLEARANCE, named: BTreeSet::new() }
+    }
+
+    /// The keep-out of `tool` among `fixtures` for a hole cycle whose links run at `clearance`:
+    /// the bands reach up to `clearance` raised above the tallest fixture plus
+    /// [`FIXTURE_CLEARANCE`] ([`KeepOut::clearance_over`]), so a point outside `K(z)` is clear
+    /// all the way down from the links to `z`.
+    pub fn for_holes(fixtures: &'a dyn Fixtures, tool: &Tool, clearance: f64) -> KeepOut<'a> {
+        let retract = Self::clearance_over(fixtures, clearance);
+        KeepOut { fixtures, column: Column::of(tool), retract, margin: FIXTURE_CLEARANCE, named: BTreeSet::new() }
+    }
+
+    /// `clearance` raised, where needed, above the tallest fixture plus [`FIXTURE_CLEARANCE`].
+    pub fn clearance_over(fixtures: &dyn Fixtures, clearance: f64) -> f64 {
+        match fixtures.top().filter(|t| t.is_finite()) {
+            Some(top) => clearance.max(top + FIXTURE_CLEARANCE),
+            None => clearance,
+        }
+    }
+
+    /// The first fixture whose `K(z)` meets the tool centres `area` (on the way down to `z` or
+    /// at it), `None` when the area is clear of them all.
+    ///
+    /// # Errors
+    /// As [`KeepOut::at`].
+    pub fn blocking<K: Regions>(&self, kernel: &K, area: &[Region2], z: f64) -> Result<Option<String>, ToolpathError> {
+        for (name, k) in self.at(kernel, z)? {
+            let taken = kernel.region_boolean(area, &k, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+            if !taken.is_empty() {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
     }
 
     /// The keep-out for a path that runs on the tool centres' region closed by the tool radius

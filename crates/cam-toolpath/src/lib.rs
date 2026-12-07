@@ -216,7 +216,10 @@ pub fn generate_with<K: Regions>(
     // The setup's fixtures (cam-plan "Plan - Fixture keep-out"): unchecked ones are named on
     // every operation; area clearing keeps out of the checked ones, and every other strategy
     // names them as not checked yet, so Post holds the program.
-    let keeps_out = matches!(strategy, Strategy::Face { .. } | Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. });
+    let keeps_out = matches!(
+        strategy,
+        Strategy::Face { .. } | Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. }
+    );
     let moves = match strategy {
         Strategy::Face { passes } => {
             let area = if geometry.regions.is_empty() {
@@ -256,7 +259,17 @@ pub fn generate_with<K: Regions>(
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
-            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
+            let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
+            let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge);
+            match fixtures {
+                Some(fx) => {
+                    let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
+                    let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
+                    let kept = holes_clear_of(kernel, &geometry.holes, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
+                    if kept.is_empty() { Vec::new() } else { drill(&kept, clearance)? }
+                }
+                None => drill(&geometry.holes, clearance)?,
+            }
         }
         Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         Strategy::Chamfer2d { width, tip_offset, .. } => {
@@ -334,11 +347,24 @@ pub fn generate_with<K: Regions>(
                 direction: *direction,
             };
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
-            let heights =
-                thread::ThreadHeights { retract_above: drill::DEFAULT_RETRACT_ABOVE, clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE };
-            let (moves, found) = thread::thread_mill(&geometry.threads, &spec, tool, &feeds, heights, stop)?;
-            findings = found;
-            moves
+            let clearance = stock_top + drill::DEFAULT_CLEARANCE_ABOVE;
+            let clearance = fixtures.map_or(clearance, |fx| fixtures::KeepOut::clearance_over(fx, clearance));
+            let heights = thread::ThreadHeights { retract_above: drill::DEFAULT_RETRACT_ABOVE, clearance };
+            let mill = |holes: &[thread::ThreadHole]| thread::thread_mill(holes, &spec, tool, &feeds, heights, stop);
+            let kept = match fixtures {
+                Some(fx) => {
+                    let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
+                    holes_clear_of(kernel, &geometry.threads, |h| h.at, |one| mill(one).map(|(m, _)| m), &keep, &mut findings, stop)?
+                }
+                None => geometry.threads.clone(),
+            };
+            if kept.is_empty() {
+                Vec::new()
+            } else {
+                let (moves, found) = mill(&kept)?;
+                findings.extend(found);
+                moves
+            }
         }
         Strategy::Bore { .. } => return Err(ToolpathError::Unsupported("helical boring")),
         Strategy::Trace { .. } => return Err(ToolpathError::Unsupported("trace")),
@@ -384,6 +410,60 @@ enum Around {
     Pocket,
     Adaptive { ae: f64, style: adaptive::FrontStyle },
 }
+
+/// The holes of a drilling or thread-milling operation clear of the fixtures (cam-plan "Plan -
+/// Fixture keep-out", holes): each hole's own moves (`one`) are made alone, and the hole is kept
+/// only when the disc round its centre holding every tool centre of those moves (orbit and lead
+/// arcs included) stays out of `K` at its deepest point, which covers every height from the
+/// links down. A blocked hole is skipped whole, never cut partway, with one
+/// [`FindingKind::FixtureBlocked`] finding at its centre at that depth.
+fn holes_clear_of<K: Regions, H: Clone>(
+    kernel: &K,
+    holes: &[H],
+    centre: impl Fn(&H) -> Vec2,
+    one: impl Fn(&[H]) -> Result<Vec<Move>, ToolpathError>,
+    keep: &fixtures::KeepOut<'_>,
+    findings: &mut Vec<Finding>,
+    stop: Stop,
+) -> Result<Vec<H>, ToolpathError> {
+    let mut kept = Vec::with_capacity(holes.len());
+    for h in holes {
+        stop.check()?;
+        let c = centre(h);
+        let moves = one(std::slice::from_ref(h))?;
+        let mut reach: f64 = 0.0;
+        let mut bottom = f64::INFINITY;
+        for m in &moves {
+            let to = Vec2::new(m.to[0], m.to[1]);
+            match &m.kind {
+                MoveKind::Section { .. } => continue,
+                // Every point of an arc lies within its radius of its centre.
+                MoveKind::Arc { center, .. } => {
+                    let o = Vec2::new(center[0], center[1]);
+                    reach = reach.max(o.dist(c) + to.dist(o));
+                }
+                MoveKind::Cycle { depth, .. } => bottom = bottom.min(m.to[2] - depth),
+                _ => {}
+            }
+            reach = reach.max(to.dist(c));
+            bottom = bottom.min(m.to[2]);
+        }
+        if !bottom.is_finite() {
+            kept.push(h.clone());
+            continue;
+        }
+        let disc = [Region2 { outer: Loop2::circle(c, reach.max(MIN_HOLE_REACH)), holes: Vec::new() }];
+        match keep.blocking(kernel, &disc, bottom)? {
+            Some(fixture) => findings.push(Finding { at: [c.x, c.y, bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } }),
+            None => kept.push(h.clone()),
+        }
+    }
+    Ok(kept)
+}
+
+/// The radius of the disc a hole's tool centres are checked in when they all lie on its axis
+/// (a drill): a point, made a region (mm).
+const MIN_HOLE_REACH: f64 = 0.01;
 
 /// Area clearing among fixtures. The retract and clearance heights are raised over the tallest
 /// fixture ([`fixtures::KeepOut::lift`]). Where no fixture reaches the tool centres at any level,
