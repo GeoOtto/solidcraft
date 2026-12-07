@@ -414,20 +414,38 @@ fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str
     let (b, edge) = locate(st, bodies, reference, RefKind::Edge)?;
     let (at, top, _) = hole_rim(frame, b, edge, reference)?;
     let faces: Vec<usize> = b.body.edge_faces_and_points().get(edge).map(|(fs, _)| fs.iter().map(|f| *f as usize).collect()).unwrap_or_default();
-    let wall = faces.iter().copied().find(|f| round_about(frame, b, *f, at) == Some(true)).or_else(|| {
-        faces
-            .iter()
-            .copied()
-            .filter(|f| round_about(frame, b, *f, at) == Some(false))
-            .find_map(|cone| neighbours(b, cone).into_iter().map(|(f, _)| f).find(|f| round_about(frame, b, *f, at) == Some(true)))
-    });
-    let Some(wall) = wall else {
-        return Err(format!("`{reference}`: no hole wall meets this edge: pick the hole's wall or its round top edge"));
-    };
-    let (mut h, d) = hole(frame, b, wall, reference)?;
-    h.depth += top - h.top;
-    h.top = top;
-    Ok((h, d, b.name.clone()))
+    // The wall this edge tops: its own top edge, or an edge of a countersink sitting on that top
+    // edge. A rim lower down (a through hole's exit, an exit chamfer, a step) is refused (Vera,
+    // on #270), since the hole would be read from there.
+    let lower = || format!("`{reference}` is not the hole's top edge: pick the hole's round top edge");
+    if let Some(wall) = faces.iter().copied().find(|f| round_about(frame, b, *f, at) == Some(true)) {
+        let (mut h, d) = hole(frame, b, wall, reference)?;
+        if (top - h.top).abs() > 1e-6 {
+            return Err(lower());
+        }
+        // As for a picked wall: a chamfering drill sizes at a modelled countersink's top.
+        if chamfer && let Some(up) = countersink_top(frame, b, wall, h.at, h.top) {
+            h.depth += up - h.top;
+            h.top = up;
+        }
+        return Ok((h, d, b.name.clone()));
+    }
+    for cone in faces.iter().copied().filter(|f| round_about(frame, b, *f, at) == Some(false)) {
+        for (wall, pts) in neighbours(b, cone) {
+            if round_about(frame, b, wall, at) != Some(true) {
+                continue;
+            }
+            let (mut h, d) = hole(frame, b, wall, reference)?;
+            // The cone sits on the wall's top edge, and the picked edge is at or above it.
+            if pts.iter().all(|p| (frame.height(*p) - h.top).abs() < 1e-6) && top >= h.top - 1e-6 {
+                h.depth += top - h.top;
+                h.top = top;
+                return Ok((h, d, b.name.clone()));
+            }
+            return Err(lower());
+        }
+    }
+    Err(format!("`{reference}`: no hole wall meets this edge: pick the hole's wall or its round top edge"))
 }
 
 /// A hole's (or a boss's) round rim picked as an edge: a circle or arc round the tool axis, read

@@ -477,4 +477,23 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
     assert_eq!(drilled(&s, std::slice::from_ref(&wall), true), Ok(vec![(20.0, 10.0)]));
     assert_eq!(drilled(&s, std::slice::from_ref(&top_rim), true), Ok(vec![(20.0, 10.0)]));
     assert_eq!(drilled(&s, std::slice::from_ref(&low_rim), false), Ok(vec![(19.5, 9.5)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&low_rim), true), Ok(vec![(20.0, 10.0)]));
+    // The blind hole's bottom rim is not its top (Vera, on #270).
+    let bottom_rim = edge_where(&s, ring(3.0, 10.0));
+    assert!(drilled(&s, &[bottom_rim], false).unwrap_err().contains("not the hole's top edge"));
+    // A through hole, chamfered at its exit: neither its exit rim nor the exit chamfer's outer
+    // edge is its top.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 20, "base": [5, 35, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.chamfer", json!({"edges": [[7, 35, 0]], "distance": 0.5, "body": "Part"}));
+    let through = |r: f64, z: f64| move |p: &Vec3| (((p.x - 5.0).powi(2) + (p.y - 35.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let exit = edge_where(&s, through(2.0, 0.5));
+    let exit_outer = edge_where(&s, through(2.5, 0.0));
+    let entry = edge_where(&s, through(2.0, 20.0));
+    assert!(drilled(&s, &[exit], false).unwrap_err().contains("not the hole's top edge"));
+    assert!(drilled(&s, &[exit_outer], true).unwrap_err().contains("not the hole's top edge"));
+    assert_eq!(drilled(&s, &[entry], true), Ok(vec![(20.0, 19.5)]));
 }
