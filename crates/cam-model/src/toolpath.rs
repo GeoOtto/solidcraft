@@ -91,6 +91,12 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
+    /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
+    /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
+    /// operation's last absolute heights. `at` is the toolpath's first point. Post holds a
+    /// program with one until the reference is fixed.
+    HeightUnresolved { height: String, why: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]

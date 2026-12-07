@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -184,7 +184,7 @@ impl Frame {
     }
 
     /// The frame an operation's toolpath is in: the WCS, or its work plane given in the WCS.
-    fn of_operation(w: &Wcs, op: &Operation) -> std::result::Result<Frame, String> {
+    pub(crate) fn of_operation(w: &Wcs, op: &Operation) -> std::result::Result<Frame, String> {
         let wcs = Frame::of_wcs(w)?;
         match &op.kind {
             OperationKind::Positional { origin, x_axis, z_axis, .. } => {
@@ -554,17 +554,29 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
     let tool = mfg.tool(&op.tool).ok_or_else(|| format!("its tool {:?} is not in the program", op.tool))?;
+    // Heights given as references are worked out again now; one that can't be keeps the last
+    // absolute heights and becomes a finding.
+    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
+    let op = resolved.as_ref().unwrap_or(op);
     let frame = Frame::of_operation(&setup.wcs, op)?;
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
     let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    let toolpath = match strategy {
+    let mut toolpath = match strategy {
         // Engraving has its own crate: the text's font and the control's engraving cycle.
         Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
         _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
     };
+    if let Some(u) = unresolved {
+        let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+        toolpath.findings.push(Finding { at, kind: FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why } });
+    }
+    used.extend(super::manufacture_heights::bodies_read(op));
+    if let Stock::Body { body } = &setup.stock {
+        used.push(body.clone());
+    }
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
@@ -764,7 +776,7 @@ fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     }
 }
 
-fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
+pub(crate) fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
     let item = |kind, (z_min, z_max): (f64, f64), diameter| MeasuredItem { reference: reference.to_string(), kind, z_min, z_max, diameter };
     match locate(st, &setup.part_bodies, reference, RefKind::Face) {
         Ok((b, face)) => {
