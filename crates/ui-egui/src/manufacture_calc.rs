@@ -129,11 +129,7 @@ pub(crate) fn length_text(v: f64, std_inch: bool, shop_inch: bool, in_places: us
 pub(crate) fn micron_text(um: f64, shop_inch: bool) -> String {
     let sign = if um > 0.0 { "+" } else { "" };
     let um_text = format!("{sign}{um:.0} µm");
-    if shop_inch {
-        format!("{sign}{} in ({um_text})", fixed(um / 25_400.0, 5))
-    } else {
-        format!("{sign}{} mm ({um_text})", fixed(um / 1000.0, 3))
-    }
+    if shop_inch { format!("{sign}{} in ({um_text})", fixed(um / 25_400.0, 5)) } else { format!("{sign}{} mm ({um_text})", fixed(um / 1000.0, 3)) }
 }
 
 fn line(ui: &mut egui::Ui, label: &str, tip: &str, value: &str) {
@@ -211,9 +207,7 @@ fn thread_tab(ui: &mut egui::Ui, c: &mut Calculators, shop_inch: bool) {
         }
         // Vera (#83): the over-wires figure never shows without this.
         ui_kit::status_line(ui, tr!("ui.cam.calc_lead_angle_note"), ui_kit::StatusTone::Warning);
-        ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.calc_reading_tip"), |ui| {
-            ui_kit::expr_row(ui, tr!("ui.cam.calc_reading"), &mut c.over_wires)
-        });
+        ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.calc_reading_tip"), |ui| ui_kit::expr_row(ui, tr!("ui.cam.calc_reading"), &mut c.over_wires));
         if let Some(e) = t.get("from_wires") {
             line(ui, tr!("ui.cam.calc_pd_from_reading"), tr!("ui.cam.calc_reading_tip"), &len(&e["pitch_diameter"], 4).unwrap_or_default());
         }
