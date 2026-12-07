@@ -86,3 +86,17 @@ Each pick is a rule the zero must obey, taken from exact geometry (never the dis
 ## Not in this plan
 - Running one set of operations at several work offsets in one program (it depends on question 2 and needs its own plan with Post Paul).
 - Probing cycles that set the offset (Plan - Probing).
+
+## Vera's rulings (review 6230655016, 2026-12-07): these override the text above where they differ
+- **(a)** `Wcs.origin` stays the stored truth. Every other command that sets or moves the zero (a typed origin, the `origin_at` modes, the zero move, carrying an operation to another setup) either clears `zero_from` and says so, or is refused while picks exist. A stored origin and a pick list that disagree are never saved together. `zero_from` and the solved point go into the toolpath, check and Post keys.
+- **(b)** `ZeroPicksMoved` **holds Post**: a pick that solves to a different point (more than `1e-6` mm), a pick that no longer resolves, or a removed fixture use. In `FindingKind::holds_post()` and `finding_holds`, with a test at Post. Cleared only by Re-pin zero (shifts typed heights, marks every toolpath of the setup stale, reruns the fixture check) or by removing the picks (keeps the stored point, says so). "Post anyway" names the pick and the distance.
+- **(c)** Library fixtures are picked by an exact ray test. Hover and click may use the kept import; a **saved** pick and every re-solve for Post read the hash-checked model (`fixture_solids`). Missing or changed model = unresolved = hold. Nearest exact hit; within tolerance the face wins; never a guess between two bodies.
+- **Conditions on the contract and solver:**
+  1. A fixture is named by a stable id (`FixtureUse.def.id`, used once per setup), never by its place in the list. A removed use makes the pick unresolved.
+  2. Deterministic solve, no averaging: the earliest picks in list order that pin the point decide it; every later pick is checked against that point within the stated length tolerance.
+  3. Directions within 0.5° count as the same direction (agree in position or clash). A badly conditioned pair is refused: "these two faces are nearly parallel: pick a face square to them".
+  4. Stock picks only on an exactly defined stock; refused on a carried in-process stock ("pick the part or the fixture").
+  5. A moving-jaw datum says so at pick time, and its `ZeroPicksMoved` names the opening as the cause.
+  6. Datums are validated library data (finite, unit axes, capped count, unique ids); a datum edit changes the fixture's hash.
+  7. Pick count capped, every ref checked, no panics.
+- **Template:** the offset comes from the vise picked. Table places come from George; until then the template carries the three vises without table positions and says so.
