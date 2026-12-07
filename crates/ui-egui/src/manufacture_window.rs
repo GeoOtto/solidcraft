@@ -708,8 +708,6 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     )
 }
 
-/// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
-/// an unusable value stays in the form with its reason.
 /// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
 fn footer_id() -> egui::Id {
     egui::Id::unique("cam_form_footer")
@@ -730,6 +728,8 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnc
     ui.allocate_rect(footer, egui::Sense::hover());
 }
 
+/// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
+/// an unusable value stays in the form with its reason.
 pub(crate) fn form_buttons(
     ui: &mut egui::Ui,
     params: impl FnOnce() -> Result<(&'static str, Value), String>,
