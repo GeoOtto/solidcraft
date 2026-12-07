@@ -459,9 +459,9 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
 }
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
-/// `eye` (Some(shown)) puts a show/hide eye at the row's end, as the Browser's rows have; the
-/// second answer is true when it was clicked.
-fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, indent: f32, eye: Option<bool>) -> (egui::Response, bool) {
+/// `eye` (Some(shown)) puts a show/hide eye at the row's end, outside the label, as the
+/// Browser's rows have; a click on it flips `shown`.
+fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, indent: f32, eye: Option<&mut bool>) -> egui::Response {
     let style = if picked {
         ui_kit::Text::SelectedNameCell
     } else if dim {
@@ -481,16 +481,16 @@ fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, 
     let rect = if eye.is_some() { full.with_max_x(eye_rect.left()) } else { full };
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), rect.center());
     let row = ui.interact(rect, ui.scope_id().with(key), egui::Sense::click());
-    let eye_clicked = match eye {
-        Some(shown) => {
-            solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), eye_rect.center());
-            let label = if shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
-            // Each row's eye under its own id (the button's id comes from its icon and label).
-            ui.push_id(("cam_eye", key), |ui| ui_kit::icon_button_at(ui, eye_rect, if shown { "eye" } else { "suppress" }, label)).inner.clicked()
+    if let Some(shown) = eye {
+        solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), eye_rect.center());
+        let label = if *shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
+        // Each row's eye under its own id (the button's id comes from its icon and label).
+        let icon = if *shown { "eye" } else { "suppress" };
+        if ui.push_id(("cam_eye", key), |ui| ui_kit::icon_button_at(ui, eye_rect, icon, label)).inner.clicked() {
+            *shown = !*shown;
         }
-        None => false,
-    };
-    (row, eye_clicked)
+    }
+    row
 }
 
 /// What a row's menu or double-click asks for.
@@ -609,10 +609,11 @@ fn program_view(
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
-        let eye = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
-        let (row, eye_clicked) = tree_row(ui, &id, &setup_line(s), picked, false, 0.0, Some(eye));
-        if eye_clicked {
-            crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, !eye);
+        let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
+        let mut eye = was;
+        let row = tree_row(ui, &id, &setup_line(s), picked, false, 0.0, Some(&mut eye));
+        if eye != was {
+            crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
         }
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
@@ -627,10 +628,11 @@ fn program_view(
             let oid = text(&op["id"]).to_string();
             let picked = w.pick == Some(Pick::Operation(oid.clone()));
             let suppressed = op["suppressed"] == true;
-            let eye = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
-            let (row, eye_clicked) = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent, Some(eye));
-            if eye_clicked {
-                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &[oid.as_str()], !eye);
+            let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
+            let mut eye = was;
+            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent, Some(&mut eye));
+            if eye != was {
+                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &[oid.as_str()], eye);
             }
             if row.clicked() || row.secondary_clicked() {
                 w.pick = Some(Pick::Operation(oid.clone()));
