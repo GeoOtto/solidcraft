@@ -19,6 +19,14 @@ use crate::viewport::Proj;
 /// Triangles drawn in one frame at most; past it the stock is drawn by its edges alone.
 const MAX_DRAWN_TRIANGLES: usize = 150_000;
 
+/// How long a pick or an edit must stay put before the stock is worked out, so clicking down the
+/// list or typing in a form doesn't start (and stop) a run each time.
+const SETTLE_SECONDS: f64 = 0.5;
+
+/// How far the view may turn before the see-through faces are sorted again (about 3 degrees):
+/// the order back to front barely changes inside that, and sorting is the slow part.
+const RESORT_COS: f64 = 0.9986;
+
 /// What the stock is for: the session, its design's revision and the operation.
 type Key = (u64, u64, String);
 
@@ -29,6 +37,27 @@ struct State {
     running: Option<Running>,
     /// The last answer, and what it was for.
     done: Option<(Key, Result<Arc<ShownStock>, String>)>,
+    /// The pick waiting to settle, and when it was first seen.
+    settling: Option<(Key, f64)>,
+}
+
+/// The faces of the stock last drawn, sorted back to front for one view direction, and the
+/// mesh last painted for one exact view, so a still view costs nothing and a turning one
+/// re-sorts only every few degrees.
+#[derive(Default)]
+struct Drawn {
+    /// The stock these are for, by its triangles' address.
+    stock: usize,
+    /// The view direction the order was sorted for.
+    eye: Option<Vec3>,
+    /// Triangle numbers back to front, each with how squarely it faces the eye.
+    order: Vec<(u32, f32)>,
+    /// The view the mesh was painted for, and the mesh.
+    painted: Option<(solidcraft_viewport::Mat4, egui::Rect, Arc<egui::Mesh>)>,
+}
+
+fn drawn_id() -> egui::Id {
+    egui::Id::unique("manufacture_stock_view.drawn")
 }
 
 struct Running {
@@ -80,6 +109,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context) {
         return;
     };
     if st.done.as_ref().is_some_and(|(k, _)| *k == key) {
+        st.settling = None;
         return;
     }
     if st.running.as_ref().is_some_and(|r| r.key == key) {
@@ -89,6 +119,20 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context) {
     if let Some(r) = st.running.take() {
         stop(&r);
     }
+    // Wait for the pick or the edit to settle before starting a run.
+    let now = ctx.input(|i| i.time);
+    let since = match &st.settling {
+        Some((k, t)) if *k == key => now - t,
+        _ => {
+            st.settling = Some((key.clone(), now));
+            0.0
+        }
+    };
+    if since < SETTLE_SECONDS {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(SETTLE_SECONDS - since));
+        return;
+    }
+    st.settling = None;
     let job = match begin_stock_view(&app.session, &key.2) {
         Ok(job) => job,
         Err(e) => {
@@ -120,7 +164,7 @@ fn poll(st: &mut State) {
     let answer = match r.worker.poll() {
         Poll::Running => return,
         Poll::Done(a) => a.map(Arc::new),
-        Poll::Failed => Err("the stock could not be worked out".into()),
+        Poll::Failed => Err(tr!("ui.cam.stock_crashed").to_string()),
     };
     if let Some(r) = st.running.take() {
         // A stopped run's answer is for a pick that is gone: keep the last stock drawn instead.
@@ -141,7 +185,7 @@ pub(crate) fn status(ctx: &egui::Context) -> Option<String> {
     let shared = state(ctx);
     let st = shared.lock().ok()?;
     let picked = crate::manufacture_toolpath_view::picked(ctx)?;
-    if st.running.as_ref().is_some_and(|r| r.key.2 == picked) {
+    if st.running.as_ref().is_some_and(|r| r.key.2 == picked) || st.settling.as_ref().is_some_and(|(k, _)| k.2 == picked) {
         return Some(tr!("ui.cam.stock_working").to_string());
     }
     match &st.done {
@@ -169,6 +213,60 @@ fn v(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
 
+/// The see-through faces as one mesh: the last one when the view hasn't moved, else projected
+/// again in the kept order, sorted afresh only once the view has turned past [`RESORT_COS`].
+fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, accent: Color32) -> Arc<egui::Mesh> {
+    let id = stock.triangles.as_ptr() as usize;
+    if drawn.stock != id {
+        *drawn = Drawn { stock: id, ..Drawn::default() };
+    }
+    if let Some((vp, rect, mesh)) = &drawn.painted
+        && *vp == proj.vp
+        && *rect == proj.rect
+    {
+        return mesh.clone();
+    }
+    let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
+    if drawn.eye.is_none_or(|e| e.dot(eye) < RESORT_COS) {
+        let mut faces: Vec<(f64, u32, f32)> = Vec::with_capacity(stock.triangles.len());
+        for (i, tri) in stock.triangles.iter().enumerate() {
+            let [a, b, c] = tri.map(point);
+            let n = (b - a).cross(c - a);
+            let l = n.len();
+            if l <= 0.0 {
+                continue;
+            }
+            let facing = (n.dot(eye) / l).abs() as f32;
+            let depth = ((a + b + c) * (1.0 / 3.0)).dot(eye);
+            faces.push((depth, i as u32, facing));
+        }
+        faces.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
+        drawn.order = faces.into_iter().map(|(_, i, f)| (i, f)).collect();
+        drawn.eye = Some(eye);
+    }
+    let mut mesh = egui::Mesh::default();
+    for &(i, facing) in &drawn.order {
+        let Some(tri) = stock.triangles.get(i as usize) else { continue };
+        let [a, b, c] = tri.map(point);
+        let (Some(pa), Some(pb), Some(pc)) = (proj.to_screen(a), proj.to_screen(b), proj.to_screen(c)) else { continue };
+        let shade = 0.55 + 0.45 * facing;
+        let colour = Color32::from_rgba_unmultiplied(
+            (f32::from(accent.r()) * shade) as u8,
+            (f32::from(accent.g()) * shade) as u8,
+            (f32::from(accent.b()) * shade) as u8,
+            70,
+        );
+        let base = mesh.vertices.len() as u32;
+        for p in [pa, pb, pc] {
+            mesh.colored_vertex(p, colour);
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+    }
+    let mesh = Arc::new(mesh);
+    drawn.painted = Some((proj.vp, proj.rect, mesh.clone()));
+    mesh
+}
+
 /// Draws the stock see-through, its faces shaded by how squarely they face the eye, back to
 /// front, and its creases as lines.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
@@ -179,38 +277,12 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let t = Tokens::get();
     let (_, eye) = proj.ray(proj.rect.center());
     if stock.triangles.len() <= MAX_DRAWN_TRIANGLES {
-        let mut faces: Vec<(f64, [egui::Pos2; 3], f32)> = Vec::with_capacity(stock.triangles.len());
-        for tri in stock.triangles.iter() {
-            let [a, b, c] = tri.map(|k| stock.positions.get(k as usize).copied().unwrap_or_default());
-            let (Some(pa), Some(pb), Some(pc)) = (proj.to_screen(v(a)), proj.to_screen(v(b)), proj.to_screen(v(c))) else { continue };
-            let (u, w) = (v(b) - v(a), v(c) - v(a));
-            let n = u.cross(w);
-            let l = n.len();
-            if l <= 0.0 {
-                continue;
-            }
-            let facing = (n.dot(eye) / l).abs() as f32;
-            let depth = ((v(a) + v(b) + v(c)) * (1.0 / 3.0)).dot(eye);
-            faces.push((depth, [pa, pb, pc], facing));
+        let ctx = painter.ctx();
+        let drawn = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(drawn_id(), || Arc::new(Mutex::new(Drawn::default()))).clone());
+        if let Ok(mut drawn) = drawn.lock() {
+            let mesh = faces_mesh(&mut drawn, &stock, proj, eye, t.accent);
+            painter.add(egui::Shape::mesh(mesh));
         }
-        faces.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-        let mut mesh = egui::Mesh::default();
-        for (_, pts, facing) in faces {
-            let shade = 0.55 + 0.45 * facing;
-            let c = t.accent;
-            let colour = Color32::from_rgba_unmultiplied(
-                (f32::from(c.r()) * shade) as u8,
-                (f32::from(c.g()) * shade) as u8,
-                (f32::from(c.b()) * shade) as u8,
-                70,
-            );
-            let base = mesh.vertices.len() as u32;
-            for p in pts {
-                mesh.colored_vertex(p, colour);
-            }
-            mesh.add_triangle(base, base + 1, base + 2);
-        }
-        painter.add(egui::Shape::mesh(mesh));
     }
     let edge = Stroke::new(1.2, t.accent);
     for [a, b] in stock.edges.iter() {
