@@ -413,6 +413,9 @@ fn program_view(
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
     });
+    if let Some(setup) = &target {
+        crate::manufacture_actions::show(app, ui, setup);
+    }
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), true, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));
@@ -431,7 +434,6 @@ fn program_view(
             }
         });
     });
-    ui_kit::text(ui, tr!("ui.cam.toolpaths_coming"), ui_kit::Text::Note("cam_toolpaths_coming"));
 }
 
 /// The setup form. False when it closes (Cancel, or OK sent its command).
