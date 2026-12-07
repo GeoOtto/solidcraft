@@ -394,6 +394,10 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
         }
         found.used.push(b.name.clone());
     }
+    // Every pick left out leaves nothing to cut: said once, in shop words.
+    if found.loops.is_empty() && !edges.is_empty() {
+        return Err("none of the picked edges runs round a closed outline of lines and arcs: pick the edges of a flat face".into());
+    }
     Ok(found)
 }
 
