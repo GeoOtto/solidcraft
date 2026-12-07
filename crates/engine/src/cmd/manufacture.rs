@@ -705,8 +705,6 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     if stock == setup.stock {
         return Err(bad(CMD, "the stock already fits the part"));
     }
-    // The setup's fixtures must still hold the new stock.
-    mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
     let id = setup.id.clone();
     manufacture(s).setups[i].stock = stock;
     Ok(json!({ "setup": id }))

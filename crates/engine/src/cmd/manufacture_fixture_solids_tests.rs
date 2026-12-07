@@ -283,3 +283,32 @@ fn kept_models_are_capped_by_count_and_by_size() {
     trim_kept(&mut huge);
     assert!(huge.is_empty(), "a model past the cap is not kept");
 }
+
+#[test]
+fn shown_fixtures_are_the_placed_edges_back_in_design_coordinates() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    // Zero 20 mm above the design's origin: the WCS's -80 is the design's -60.
+    st.wcs.origin = [0.0, 0.0, 20.0];
+    let shown = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
+    assert!(!shown.lines.is_empty() && shown.lines.iter().all(|(id, l)| id == "vise" && l.len() > 1));
+    let (lo, hi) = shown
+        .lines
+        .iter()
+        .flat_map(|(_, l)| l.iter())
+        .fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))));
+    assert!(near(Vec3::new(lo[0], lo[1], lo[2]), [-30.0, -40.0, -60.0]), "{lo:?}");
+    assert!(near(Vec3::new(hi[0], hi[1], hi[2]), [90.0, 90.0, 30.0]), "{hi:?}");
+    // Parallels come as their box's 12 edges.
+    let mut c = plain();
+    c.parallels = Some(Parallels { height: 20.0, fixed_thickness: 5.0, moving_thickness: 5.0, length: None });
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), c);
+    let with = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(with.lines.iter().filter(|(_, l)| l.len() == 2).count() - shown.lines.iter().filter(|(_, l)| l.len() == 2).count(), 24);
+    // No folder: nothing drawn, the vise named as unchecked.
+    let none = shown_fixtures(&st, None, None, &|| false).unwrap();
+    assert!(none.lines.iter().all(|(_, l)| l.len() == 2), "only the parallels' boxes");
+    assert_eq!(none.unchecked.len(), 1);
+}
