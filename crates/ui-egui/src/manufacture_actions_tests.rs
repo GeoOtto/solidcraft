@@ -292,3 +292,36 @@ fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer(
     tick(&mut state);
     assert!(state.running.is_none() && state.last.unwrap().held);
 }
+
+/// The buttons' and Stop's state as assistive technology reports them: (label, enabled).
+fn buttons(app: &mut SolveApp, setup: Option<&str>) -> Vec<(String, bool)> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, setup));
+    out.textures_delta.clear();
+    let Some(update) = out.platform_output.accesskit_update else { return Vec::new() };
+    update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+        .map(|(_, n)| (n.label().unwrap_or_default().to_string(), !n.is_disabled()))
+        .collect()
+}
+
+#[test]
+fn with_several_setups_and_none_picked_the_buttons_stay_greyed_and_a_run_keeps_its_stop() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let simulate = tr!("manufacture.output.simulate").to_string();
+    let post = tr!("manufacture.output.post").to_string();
+    let stop = tr!("manufacture.output.stop").to_string();
+    let seen = buttons(&mut h.app, None);
+    assert!(seen.contains(&(simulate.clone(), false)) && seen.contains(&(post.clone(), false)), "shown greyed: {seen:?}");
+    assert!(!seen.iter().any(|(l, _)| *l == stop), "{seen:?}");
+    // A run started on a setup that is no longer picked still shows its line and Stop.
+    let (r, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.running = Some(r);
+    let seen = buttons(&mut h.app, None);
+    assert!(seen.contains(&(stop, true)), "{seen:?}");
+    assert!(seen.contains(&(simulate, false)), "{seen:?}");
+}

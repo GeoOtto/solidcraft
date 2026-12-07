@@ -901,8 +901,10 @@ fn program_view(
         None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
         None => None,
     };
-    if let Some(setup) = &target {
-        crate::manufacture_actions::show(app, ui, setup);
+    // With several setups and none picked the buttons still show, greyed with the reason, and a
+    // running Simulate or Post keeps its line and Stop.
+    if !setups.is_empty() || app.manufacture_actions.running.is_some() {
+        crate::manufacture_actions::show(app, ui, target.as_deref());
     }
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
