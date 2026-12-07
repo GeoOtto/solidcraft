@@ -754,6 +754,14 @@ fn a_toolpath_made_without_an_unchecked_fixture_holds_the_post() {
     let found = finding_holds(&su, &[(op.clone(), Arc::new(t))]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("clamp-1") && found[0].contains("its model is missing"), "{found:?}");
+    // A height given as a reference that could not be worked out holds too.
+    let mut lost = hand_path(&op);
+    lost.findings = vec![Finding {
+        at: [0.0; 3],
+        kind: FindingKind::HeightUnresolved { height: "top".into(), why: "the picked face is no longer on the part".into() },
+    }];
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(lost))]);
+    assert!(found.len() == 1 && found[0].contains("top") && found[0].contains("no longer on the part"), "{found:?}");
     // Other findings never hold.
     let mut fine = hand_path(&op);
     fine.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::TooNarrow { needs: 3.0 } }];

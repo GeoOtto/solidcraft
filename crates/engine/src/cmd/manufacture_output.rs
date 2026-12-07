@@ -338,7 +338,8 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
 }
 
 /// What the toolpaths' own findings leave not checked, said per operation: a fixture the toolpath
-/// was made without because it could not be checked (`FixtureUnchecked`). A post holds on each
+/// was made without because it could not be checked (`FixtureUnchecked`), and a height given as a
+/// reference that could not be worked out (`HeightUnresolved`). A post holds on each
 /// like an unchecked part check (Verify Vera, 2026-12-07).
 pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> Vec<String> {
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
@@ -346,11 +347,17 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let mut out = Vec::new();
     for (op, t) in toolpaths {
         for f in &t.findings {
-            if let FindingKind::FixtureUnchecked { fixture, reason } = &f.kind {
-                let line = format!("{} was made without fixture {} ({reason}), so it is not checked against it", name_of(op), fixture_of(fixture));
-                if !out.contains(&line) {
-                    out.push(line);
+            let line = match &f.kind {
+                FindingKind::FixtureUnchecked { fixture, reason } => {
+                    format!("{} was made without fixture {} ({reason}), so it is not checked against it", name_of(op), fixture_of(fixture))
                 }
+                FindingKind::HeightUnresolved { height, why } => {
+                    format!("{}'s {height} height could not be worked out ({why}), so it was made from its last heights", name_of(op))
+                }
+                _ => continue,
+            };
+            if !out.contains(&line) {
+                out.push(line);
             }
         }
     }
