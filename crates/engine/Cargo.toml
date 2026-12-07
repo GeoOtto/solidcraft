@@ -84,7 +84,6 @@ solidcraft-feature-cam = { workspace = true }
 # machining (CAM): the 2.5D toolpath strategies, run on the design's exact faces through kernel-api's regions
 solidcraft-cam-toolpath = { workspace = true }
 solidcraft-cam-engrave = { workspace = true }
-solidcraft-cam-kinematics = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-cam-fixture = { workspace = true }
 # the shop's machines a new program starts with (cam.machines.shop)
