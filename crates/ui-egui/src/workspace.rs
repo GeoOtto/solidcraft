@@ -1056,7 +1056,7 @@ pub const SECTIONS: &[Section] = &[
     Section { tab: "WELDMENTS", panel: "MODIFY", promoted: 1, ids: &["frame.rotate_member", "frame.trim"] },
     Section { tab: "WELDMENTS", panel: "CONFIGURE", promoted: 2, ids: CONFIGURE },
     // The machining program: its window (setups and operations), a new setup, the tools.
-    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 2, ids: &["cam.setup.create", "cam.program"] },
+    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 3, ids: &["cam.setup.create", "cam.setup.from_template", "cam.program"] },
     Section {
         tab: "MANUFACTURE",
         panel: "2D",
@@ -1149,6 +1149,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("render.preset.resolve", "Studios"),
     ("render.settings.get", "Shots"),
     ("cam.program", "Program"),
+    ("cam.setup.from_template", "From Template"),
     ("render.library.appearance.apply", "Materials"),
     ("render.library.surface.bind", "Surface Maps"),
     ("render.library.studio.prepare", "Light Rigs"),

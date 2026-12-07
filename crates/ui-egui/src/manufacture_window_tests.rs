@@ -18,9 +18,11 @@ fn a_setup_form_sends_its_stock_growth_in_millimetres() {
         offset: "55".into(),
         stock: crate::manufacture_stock::StockFields { side: "0.1".into(), top: "0.05".into(), bottom: "".into(), ..Default::default() },
         place: crate::manufacture_setup::Placement { part: vec!["Part".into()], ..Default::default() },
+        workholding: Default::default(),
         refit: false,
         editing: None,
         material: Default::default(),
+        ..Default::default()
     };
     let p = setup_params(&inch_doc(), &f).unwrap();
     assert_eq!(p["name"], "Vise");
@@ -51,10 +53,26 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.frames(2);
     let w = h.app.manufacture.as_ref().expect("New Setup opens the window");
     let Some(Form::Setup(f)) = w.form.clone() else { panic!("on a new setup's form") };
+    // A new program's first setup asks for a machine (no silent default); the shop's are listed,
+    // the UMC-750 first.
+    assert_eq!(f.machine, None);
+    assert!(f.machines.len() >= 2 && f.machines[0].1 == "Haas UMC-750", "{:?}", f.machines);
+    assert!(setup_params(&h.app.session.doc, &f).is_err(), "Save refuses until a machine is picked");
+    let f = SetupForm { machine: Some("haas-umc-750".into()), ..*f };
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
+    assert_eq!(h.app.session.doc.manufacture.setups[0].machine.as_deref(), Some("haas-umc-750"));
+    // The next new setup starts on that machine.
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(next)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a second setup form") };
+    assert_eq!(next.machine.as_deref(), Some("haas-umc-750"));
+    h.app.manufacture.as_mut().unwrap().form = None;
+    // Its tree row names the machine.
+    let prog = program(&mut h.app);
+    assert!(setup_line(&prog, &prog["setups"][0]).ends_with(" · Haas UMC-750"), "{}", setup_line(&prog, &prog["setups"][0]));
     // A new setup's zero is on top of the stock at its front-left corner: the stock box runs
     // from 0 up in X and Y and down from 0 in Z.
     let setup = &h.app.session.doc.manufacture.setups[0];
@@ -103,14 +121,15 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     h.frames(1);
     let w = h.app.manufacture.as_ref().unwrap();
     assert!(w.form.is_none() && w.error.as_deref() == Some(tr!("ui.cam.no_setup")), "{:?}", w.error);
-    // A setup's menu edits it, starts an operation in it, or deletes it.
+    // A setup's menu edits it, starts an operation in it, saves it as a template, or deletes it.
     let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let menu = setup_menu(&s);
-    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:delete"]);
+    assert_eq!(menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(), ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]);
     assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
-    assert_eq!(menu[3].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu[3].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[4].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // The menu's Delete runs as a command, so one undo brings the setup back (Bench Ben).
-    let RowAction::Run(id, params) = menu[3].1.clone() else { panic!("Delete runs a command") };
+    let RowAction::Run(id, params) = menu[4].1.clone() else { panic!("Delete runs a command") };
     h.app.run(id, params).unwrap();
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     h.app.run("edit.undo", json!({})).unwrap();
@@ -213,6 +232,55 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     let typed = StockFields { kind: at(StockType::FixedDovetail), size: ["2".into(), "1".into(), "1".into()], tenon_width: "0.5".into(), ..fresh };
     let (_, p) = stock_param(&doc, &typed).unwrap().unwrap();
     assert!(close(&p["tenon"]["height"], 2.032) && close(&p["tenon"]["angle"], 45f64.to_radians()) && p["tenon"]["along"] == "x", "{p}");
+}
+
+/// A saw cut typed in the earlier setup's WCS goes to the model as a plane in design
+/// coordinates, comes back as the same words when the setup is edited, and a flip keeps the
+/// other side; a face cut needs one flat face selected.
+#[test]
+fn saw_cuts_on_a_stock_from_an_earlier_setup() {
+    use crate::manufacture_stock::{STOCK_TYPES, StockFields, StockType, add_cut, edit_fields, read_cuts, stock_param};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let made = h.app.run("cam.setup.create", json!({})).unwrap();
+    let first = made["setup"].as_str().unwrap().to_string();
+    let kind = STOCK_TYPES.iter().position(|(t, _)| *t == StockType::FromSetup).unwrap();
+    let mut f = StockFields { kind, setups: vec![(first.clone(), "OP10".into())], cut_at: "12".into(), ..Default::default() };
+    add_cut(&mut h.app, &mut f, false);
+    assert_eq!(f.cut_error, None);
+    assert_eq!(f.cuts.len(), 1);
+    let read = f.cuts[0].read.unwrap();
+    assert_eq!((read.0, read.2), (0, false));
+    let at = read.1;
+    f.cuts[0].note = "band saw, leave 0.050".into();
+    let (_, p) = stock_param(&h.app.session.doc, &f).unwrap().unwrap();
+    assert_eq!(p["kind"], "from_setup");
+    let cut = &p["cuts"][0];
+    assert_eq!(cut["note"], "band saw, leave 0.050");
+    let normal: Vec<f64> = cut["normal"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let wcs_x = h.app.session.doc.manufacture.setups[0].wcs.x_axis;
+    assert!(normal.iter().zip(wcs_x).all(|(a, b)| (a - b).abs() < 1e-9), "the offcut is on the + side: {p}");
+    // The engine takes it, and an edit shows the cut as it was typed.
+    let second = h.app.run("cam.setup.create", json!({"stock": p})).unwrap();
+    let id = second["setup"].as_str().unwrap();
+    let stored = serde_json::to_value(h.app.session.doc.manufacture.setup(id).unwrap()).unwrap();
+    let mut e = edit_fields(&h.app.session.doc, &stored, vec![], vec![(first.clone(), "OP10".into())]);
+    assert_eq!(e.cuts.len(), 1);
+    assert_eq!(e.cuts[0].read, None, "not read in the WCS until the form shows it");
+    read_cuts(&mut h.app, &mut e, &first);
+    let back = e.cuts[0].read.unwrap();
+    assert_eq!((back.0, back.2), (0, false));
+    assert!((back.1 - at).abs() < 1e-9);
+    assert_eq!(stock_param(&h.app.session.doc, &e).unwrap(), None, "nothing changed");
+    // Flipping keeps the other side; removing sends no cuts.
+    e.cuts[0].normal = e.cuts[0].normal.map(|x| -x);
+    assert!(stock_param(&h.app.session.doc, &e).unwrap().is_some());
+    e.cuts.clear();
+    assert!(stock_param(&h.app.session.doc, &e).unwrap().unwrap().1.get("cuts").is_none());
+    // A face cut with nothing selected says what to do.
+    add_cut(&mut h.app, &mut e, true);
+    assert!(e.cuts.is_empty() && e.cut_error.is_some());
 }
 
 #[test]

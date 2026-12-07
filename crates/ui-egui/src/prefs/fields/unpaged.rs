@@ -25,6 +25,10 @@ macro_rules! unpaged_preferences {
             /// The local appearance library the Appearance panel loads whenever it opens (#20361); empty:
             /// none, the panel opens with no library, as it always has. Set by the panel's own checkbox.
             appearance_library: String = String::new();
+            /// The CAM fixture library folder (`library.json` and the fixtures' model files; a local
+            /// folder or a share such as K:); empty: none chosen. The setup form's Fixture section
+            /// reads it, and its Choose button sets it.
+            cam_fixture_library: String = String::new();
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.
