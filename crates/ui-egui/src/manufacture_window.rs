@@ -712,7 +712,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
 /// an unusable value stays in the form with its reason.
 /// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
 fn footer_id() -> egui::Id {
-    egui::Id::new("cam_form_footer")
+    egui::Id::unique("cam_form_footer")
 }
 
 /// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
