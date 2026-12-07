@@ -268,7 +268,6 @@ pub(crate) mod manufacture_surface;
 pub mod manufacture_plane;
 pub mod manufacture_pick;
 pub mod manufacture_saw_cut;
-mod manufacture_stock_check;
 mod manufacture_stock_body;
 pub mod manufacture_stock_view;
 mod manufacture_templates;
