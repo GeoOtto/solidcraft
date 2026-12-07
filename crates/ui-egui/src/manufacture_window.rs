@@ -651,10 +651,15 @@ fn program_view(
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
     });
+    // Simulate and Post act on the picked setup, or the picked operation's (else the last one).
+    let target = match &w.pick {
+        Some(Pick::Setup(id)) => Some(id.clone()),
+        Some(Pick::Operation(id)) => operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(s, _)| text(&s["id"]).to_string()),
+        None => setups.last().map(|s| text(&s["id"]).to_string()),
+    };
     if let Some(setup) = &target {
         crate::manufacture_actions::show(app, ui, setup);
     }
-    ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), true, |ui| {
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));
