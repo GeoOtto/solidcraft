@@ -290,11 +290,7 @@ fn origin_point(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, part_bodies: &
         OriginAt::Point { geometry, near } => geometry_point(cmd, s, wcs, geometry, *near)?,
         OriginAt::Design => to_wcs(wcs, [0.0; 3]),
     };
-    if p.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) {
-        Ok(p)
-    } else {
-        Err(bad(cmd, "`wcs.origin_at` gives no usable point"))
-    }
+    if p.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) { Ok(p) } else { Err(bad(cmd, "`wcs.origin_at` gives no usable point")) }
 }
 
 /// `stock` (in `from`'s coordinates) in `to`'s, unmoved in the design. A box stays a box when the
@@ -387,7 +383,8 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
         (_, Some(_)) => return Err(bad(cmd, "`stock_around.inner_diameter` is only for a tube")),
         (_, None) => None,
     };
-    let stock = rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
+    let stock =
+        rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok((stock, rule))
 }
@@ -647,7 +644,9 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
         Stock::Box { tenon, .. } => (None, tenon),
         _ => (None, None),
     };
-    let stock = rule.stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
+    let stock = rule
+        .stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon)
+        .map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     if stock == setup.stock {
         return Err(bad(CMD, "the stock already fits the part"));

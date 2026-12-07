@@ -164,6 +164,116 @@ pub fn edge_loop(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane
     vec![edge]
 }
 
+/// A chamfer already modelled on the part, as a 2D chamfer would cut it: `width` across the top,
+/// `height` down the wall (mm), and `angle` the face's slope from the tool axis (radians), which a
+/// chamfer mill's half angle must match.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChamferFace {
+    pub width: f64,
+    pub height: f64,
+    pub angle: f64,
+}
+
+/// Face `face` of `body` read as a modelled chamfer against `plane` (in `setup`; `None` = its
+/// WCS): a flat face sloped up toward the tool, or a cone round the tool axis (a hole's or a
+/// boss's chamfer). `None` for any other face (George, 2026-12-07: pick a modelled chamfer).
+pub fn chamfer_face(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<ChamferFace> {
+    let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
+    chamfer_at(st.body(body)?, &f, face).map(|(c, _)| c)
+}
+
+/// [`chamfer_face`] in frame `f`, with the height of its lower (wall) side.
+fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(ChamferFace, f64)> {
+    let angle = match solidcraft_kernel::face_surface(&b.body, face)? {
+        FaceSurface::Plane { normal, .. } => {
+            let c = dot(arr(normal.vec()), f.z);
+            if !(c > LEVEL && c < 1.0 - LEVEL) {
+                return None;
+            }
+            c.clamp(-1.0, 1.0).asin()
+        }
+        FaceSurface::Cone { axis, half_angle, .. } if dot(arr(axis.vec()), f.z).abs() > 1.0 - LEVEL => half_angle,
+        _ => return None,
+    };
+    if !(angle.is_finite() && angle > LEVEL && angle < std::f64::consts::FRAC_PI_2 - LEVEL) {
+        return None;
+    }
+    let all = b.body.edge_faces_and_points();
+    let heights: Vec<f64> = b
+        .body
+        .topology()
+        .face_edge_loops(face)
+        .unwrap_or_default()
+        .iter()
+        .flatten()
+        .filter_map(|(e, _)| all.get(*e as usize))
+        .flat_map(|(_, pts)| pts.iter().map(|p| f.point_in(arr(*p))[2]))
+        .collect();
+    let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let height = high - low;
+    if !(height.is_finite() && height > TINY) {
+        return None;
+    }
+    Some((ChamferFace { width: height * angle.tan(), height, angle }, low))
+}
+
+/// The wall-side edges of the modelled chamfer face `face` is part of (George, 2026-12-07): the
+/// level edges along its lower side, across every neighbouring face of the same chamfer (the
+/// same slope and height), which a 2D chamfer follows as the sharp edge the chamfer replaced.
+/// With the chamfer's size. `None` when `face` is no chamfer.
+pub fn chamfer_edges(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<(Vec<usize>, ChamferFace)> {
+    let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
+    let b = st.body(body)?;
+    let (first, low) = chamfer_at(b, &f, face)?;
+    let same = |g: usize| {
+        chamfer_at(b, &f, g).is_some_and(|(c, l)| {
+            (c.angle - first.angle).abs() <= LEVEL_MM && (l - low).abs() <= LEVEL_MM && (c.height - first.height).abs() <= LEVEL_MM
+        })
+    };
+    let all = b.body.edge_faces_and_points();
+    let topology = b.body.topology();
+    let (mut seen, mut queue, mut edges) = (vec![face], vec![face], Vec::new());
+    while let Some(at) = queue.pop() {
+        for (e, _) in topology.face_edge_loops(at).unwrap_or_default().into_iter().flatten() {
+            let e = e as usize;
+            let Some((faces, pts)) = all.get(e) else { continue };
+            for g in faces.iter().map(|g| *g as usize).filter(|g| *g != at) {
+                if seen.contains(&g) {
+                    continue;
+                }
+                if same(g) {
+                    seen.push(g);
+                    queue.push(g);
+                } else if !pts.is_empty() && pts.iter().all(|p| (f.point_in(arr(*p))[2] - low).abs() <= LEVEL_MM) && !edges.contains(&e) {
+                    edges.push(e);
+                }
+            }
+        }
+        if seen.len() > 10_000 {
+            break;
+        }
+    }
+    edges.sort_unstable();
+    (!edges.is_empty()).then_some((edges, first))
+}
+
+/// [`chamfer_edges`] for a click on edge `edge`: the chamfer chain of a modelled chamfer face
+/// beside it, when the edge is on that chain's wall side.
+pub fn chamfer_of_edge(
+    st: &ModelState,
+    s: &Session,
+    setup: &str,
+    plane: Option<&Plane>,
+    body: &str,
+    edge: usize,
+) -> Option<(Vec<usize>, ChamferFace)> {
+    let b = st.body(body)?;
+    let all = b.body.edge_faces_and_points();
+    let (faces, _) = all.get(edge)?;
+    faces.iter().find_map(|f| chamfer_edges(st, s, setup, plane, body, *f as usize).filter(|(edges, _)| edges.contains(&edge)))
+}
+
 /// The plane a flat face gives in the setup's WCS: Z its outward normal, the WCS origin moved
 /// onto it along Z, X from `x_edge` or the WCS X (else Y) laid into the plane, turned round by
 /// `flip`.

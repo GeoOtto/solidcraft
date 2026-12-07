@@ -655,6 +655,77 @@ fn click_edge(app: &mut SolveApp, on: impl Fn(&Vec3) -> bool) {
     run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]}]}));
 }
 
+/// A chamfer already modelled on the part (George, 2026-12-07): a click on its face, or on its
+/// wall-side edge, picks the edges along its wall side (the sharp edge it replaced, all round),
+/// and takes its width; a chamfer mill at another angle is named.
+#[test]
+fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
+    let (mut app, setup) = job();
+    let tops = [[20.0, 0.0, 20.0], [40.0, 15.0, 20.0], [20.0, 30.0, 20.0], [0.0, 15.0, 20.0]];
+    run(&mut app, "solid.chamfer", json!({"edges": tops, "distance": 2, "body": "Part"}));
+    let mut chamfer_mill = end_mill();
+    chamfer_mill["id"] = json!("cm90");
+    chamfer_mill["number"] = json!(18);
+    chamfer_mill["kind"] = json!("chamfer_mill");
+    chamfer_mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut app, "cam.tools.add", json!({"tools": [chamfer_mill]}));
+    let p = program(&mut app);
+    let sloped: Vec<Sel> = {
+        let st = app.session.world_state().unwrap();
+        faces(&app)
+            .into_iter()
+            .map(|(f, _)| f)
+            .filter(|f| matches!(f, Sel::Face { index, .. } if solidcraft_engine::cmd::manufacture_plane::chamfer_face(&st, &app.session, &setup, None, "Part", *index).is_some()))
+            .collect()
+    };
+    assert_eq!(sloped.len(), 4, "the four chamfer faces, and no others");
+
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    form.tool = "cm90".into();
+    app.session.selection = vec![sloped[0].clone()];
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 4, "one click: the wall-side edges all round: {:?}", form.geometry);
+    assert_eq!(form.chamfer_width, "2 mm");
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_from_model", width = "2 mm").as_ref()));
+    {
+        // Every edge picked runs along the wall, 2 mm down: where the sharp edge was.
+        let st = app.session.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_engine::doc::naming::edge_names(b);
+        let all = b.body.edge_faces_and_points();
+        for r in &form.geometry {
+            let name = r.rsplit("::").next().unwrap();
+            let i = names.iter().position(|n| n == name).unwrap();
+            assert!(all[i].1.iter().all(|q| (q.z - 18.0).abs() < 1e-6), "{r}");
+        }
+    }
+
+    // A click on one of those edges again takes the chain out; on it once more, back in, and an
+    // end mill (no tip angle) says nothing of angles.
+    let wall_edge = |q: &Vec3| q.y.abs() < 1e-9 && (q.z - 18.0).abs() < 1e-9;
+    click_edge(&mut app, wall_edge);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.geometry.is_empty());
+    form.chamfer_width = String::new();
+    form.tool = "em10".into();
+    click_edge(&mut app, wall_edge);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!((form.geometry.len(), form.chamfer_width.as_str()), (4, "2 mm"));
+
+    // A 60° spot drill's side is 30° from the axis: not this 45° chamfer.
+    let mut spot = end_mill();
+    spot["id"] = json!("sp60");
+    spot["number"] = json!(19);
+    spot["kind"] = json!("spot_drill");
+    spot["tip_angle"] = json!(60f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [spot]}));
+    form.geometry.clear();
+    form.tool = "sp60".into();
+    app.session.selection = vec![sloped[1].clone()];
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_angle_off", angle = "45°", tool = "30°").as_ref()));
+}
+
 #[test]
 fn a_click_in_the_view_picks_straight_into_the_form() {
     let (mut app, setup) = job();
@@ -1148,6 +1219,18 @@ fn an_engraving_names_a_character_it_cannot_cut_and_takes_the_part_number_in_one
     // The part number: the design's property first, else the file's name.
     app.session.path = Some("/jobs/103611-4772-0059.scd".into());
     assert_eq!(part_number(&app).as_deref(), Some("103611-4772-0059"));
+    // A model filed by ProShop: its part number alone, never the words after it (George).
+    app.session.path = Some("/jobs/102936-6120-0039_1_1029366120._3D_Model_Rev_A.scd".into());
+    assert_eq!(part_number(&app).as_deref(), Some("102936-6120-0039"));
+    for (name, part) in [
+        ("64126-02-901-801D003_1_D003._3D_Model_Rev_01A", "64126-02-901-801D003"),
+        ("ME082979S_1_ME082979S Angle Bracket._3D_Model_Rev_1", "ME082979S"),
+        ("6884-207_1_6884207._3D_Model_Rev_A", "6884-207"),
+        ("Bracket_3D_Model_Rev_B", "Bracket"),
+        ("Plain name_2", "Plain name_2"),
+    ] {
+        assert_eq!(shop_part_number(name), part, "{name}");
+    }
     run(&mut app, "document.metadata.set", json!({"key": "part_number", "value": "P-4141A"}));
     assert_eq!(part_number(&app).as_deref(), Some("P-4141A"));
 }

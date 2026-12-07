@@ -1928,15 +1928,29 @@ fn need_note(want: Geometry) -> String {
 
 /// Add the clicked items to the geometry, or take them out when all of them are in already.
 fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
-    use solidcraft_engine::cmd::manufacture_plane::edge_loop;
+    use solidcraft_engine::cmd::manufacture_plane::{ChamferFace, chamfer_edges, chamfer_of_edge, edge_loop};
     let Ok(st) = app.session.world_state() else { return };
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let only = if form.colour_only { form.colour.map(|c| (c, colours_of(app, form))) } else { None };
+    // A chamfer already modelled (George, 2026-12-07): a click on its face or its wall-side edge
+    // picks the edges along its wall side, the sharp edge it replaced, and gives its size.
+    let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
+    let mut modelled: Option<ChamferFace> = None;
     let picked = {
         let plane = form.plane();
         let mut items = Vec::new();
         for item in &app.session.selection {
+            let chain = match item {
+                Sel::Face { body, index, .. } if chamfering => chamfer_edges(&st, &app.session, &form.setup, plane, body, *index),
+                Sel::Edge { body, index, .. } if chamfering => chamfer_of_edge(&st, &app.session, &form.setup, plane, body, *index),
+                _ => None,
+            };
+            if let (Some((edges, size)), Sel::Face { body, point, .. } | Sel::Edge { body, point, .. }) = (chain, item) {
+                items.extend(edges.into_iter().map(|e| Sel::Edge { body: body.clone(), index: e, point: *point }));
+                modelled.get_or_insert(size);
+                continue;
+            }
             match item {
                 Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
                     for e in edge_loop(&st, &app.session, &form.setup, plane, body, *index) {
@@ -1954,7 +1968,26 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane };
         refs_from_selection(&at, &items, want)
     };
+    let before = form.geometry.len();
     take_picked(app, form, picked, want);
+    if let Some(size) = modelled.filter(|_| form.geometry.len() > before) {
+        take_chamfer_size(app, form, size);
+    }
+}
+
+/// A modelled chamfer's size into the form: its width, and a warning when the chamfer mill's
+/// flank is not at the chamfer's angle (it would not cut the face as modelled).
+fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
+    let doc = &app.session.doc;
+    form.chamfer_width = length_input::shown(doc, size.width);
+    let flank = doc.manufacture.tool(&form.tool).and_then(|t| t.tip_angle).map(|a| a / 2.0);
+    let deg = |r: f64| format!("{}°", trim_number((r.to_degrees() * 100.0).round() / 100.0));
+    form.note = Some(match flank {
+        Some(f) if (f - size.angle).abs() > 0.5_f64.to_radians() => {
+            tr!("ui.cam_op_chamfer_angle_off", angle = &deg(size.angle), tool = &deg(f)).to_string()
+        }
+        _ => tr!("ui.cam_op_chamfer_from_model", width = &form.chamfer_width).to_string(),
+    });
 }
 
 /// Every face of `colour` on the setup's part bodies into the list being picked, or out of it
@@ -3015,8 +3048,32 @@ pub(crate) fn cannot_engrave(text: &str) -> Option<String> {
 pub(crate) fn part_number(app: &SolveApp) -> Option<String> {
     let doc = &app.session.doc;
     let file = app.session.path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).and_then(|s| s.to_str());
-    let name = doc.metadata.part_number().or(file).or(Some(doc.name.as_str()).filter(|n| !n.trim().is_empty()))?;
-    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+    if let Some(n) = doc.metadata.part_number().map(str::trim).filter(|n| !n.is_empty()) {
+        return Some(n.to_string());
+    }
+    let name = file.or(Some(doc.name.as_str()).filter(|n| !n.trim().is_empty()))?;
+    Some(shop_part_number(name.trim()).to_string()).filter(|n| !n.is_empty())
+}
+
+/// The part number at the front of a model file named the way ProShop names models it files on
+/// K:, `<part>_<n>_<more>._3D_Model_Rev_<rev>` (`6884-207_1_6884207._3D_Model_Rev_A`): George
+/// wants the part number alone (2026-12-07). Any other name is kept whole.
+pub(crate) fn shop_part_number(name: &str) -> &str {
+    const MARKER: &str = "_3D_Model_Rev_";
+    let Some(at) = name.find(MARKER) else { return name };
+    let head = &name[..at];
+    // The part number ends at the first `_<digits>_`.
+    let bytes = head.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if *b != b'_' || i == 0 {
+            continue;
+        }
+        let digits = bytes[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 && bytes.get(i + 1 + digits) == Some(&b'_') {
+            return head[..i].trim();
+        }
+    }
+    head.trim_end_matches('.').trim()
 }
 
 /// The engraving's rows: what to cut, where, and how big and deep.
