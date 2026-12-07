@@ -719,6 +719,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         lead_radius: 0.0,
         helix_diameter: None,
         feed_height: None,
+        height_refs: None,
     };
     Operation {
         id: id.into(),
