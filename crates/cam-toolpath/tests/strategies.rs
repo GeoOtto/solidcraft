@@ -2719,6 +2719,25 @@ fn facing_rows_past_the_stock_end_keep_clear_of_a_clamp_there() {
 }
 
 #[test]
+fn a_stock_too_thin_to_ring_is_faced_only_when_its_rows_clear_the_fixtures() {
+    // A stock 0 wide in Y (a single row): a clamp where the row runs out past its +X end leaves
+    // it unfaced and named; with the clamp moved away it is faced as one row (Vera, #209).
+    let mut thin = setup();
+    thin.stock = Stock::Box { min: [0.0, 10.0, -20.0], max: [100.0, 10.0, 1.0], tenon: None };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0) };
+    let run = |x: f64| {
+        let fx = Boxes(vec![("end clamp", [x, 0.0, -20.0], [x + 8.0, 20.0, 10.0])], vec![]);
+        generate_with(&K, &thin, &op(s.clone()), &tool(), &Geometry::default(), None, Some(&fx), Stop::NEVER).unwrap()
+    };
+    let blocked = run(106.5);
+    assert!(!blocked.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })), "{:?}", blocked.moves);
+    assert!(blocked.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "end clamp")));
+    let clear = run(130.0);
+    assert!(clear.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] <= 1e-9));
+    assert!(!clear.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })));
+}
+
+#[test]
 fn a_floor_just_above_a_parallel_is_kept_off_it() {
     // A 60 x 40 pocket 10 deep over a parallel (y 5..15) whose top is 0.5 mm under the floor:
     // within the clearance, so the floor over it is not cut and the parallel is named. With its
