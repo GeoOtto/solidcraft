@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.section_stock": "Stock"
+  },
+  "de": {
+    "ui.cam.section_stock": "Rohteil"
+  },
+  "ja": {
+    "ui.cam.section_stock": "素材"
+  },
+  "zh": {
+    "ui.cam.section_stock": "毛坯"
+  },
+  "ko": {
+    "ui.cam.section_stock": "소재"
+  },
+  "vi": {
+    "ui.cam.section_stock": "Phôi"
+  },
+  "ar": {
+    "ui.cam.section_stock": "الخامة"
+  },
+  "he": {
+    "ui.cam.section_stock": "חומר גלם"
+  }
+}

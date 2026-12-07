@@ -441,3 +441,19 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     h.app.ui.tab = "MODEL".into();
     assert!(crate::context_menu::radial_items(&h.app).iter().any(|i| i.id == "solid.extrude"));
 }
+
+#[test]
+fn a_folded_setup_part_says_what_it_holds_in_one_line() {
+    let stock = crate::manufacture_stock::StockFields { kind: 1, size: ["4.00".into(), "3.00".into(), "1.00".into()], ..Default::default() };
+    let line = stock_summary(&stock);
+    assert!(line.ends_with(": 4.00 x 3.00 x 1.00"), "{line}");
+    let place = crate::manufacture_setup::Placement { part: vec!["Plate".into(), "Boss".into()], z: Some(4), x: Some(0), ..Default::default() };
+    assert_eq!(part_summary(&place), "Plate, Boss");
+    let o = orientation_summary(&place);
+    assert!(o.starts_with("Z: ") && o.contains(" · X: "), "{o}");
+    let unset = crate::manufacture_setup::Placement::default();
+    assert_eq!(orientation_summary(&unset), tr!("ui.cam.as_set").to_string());
+    let mut m = crate::manufacture_material::MaterialFields::default();
+    m.text = " 6061-T6 ".into();
+    assert_eq!(material_summary(&m), "6061-T6");
+}
