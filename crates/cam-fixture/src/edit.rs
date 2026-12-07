@@ -1,0 +1,229 @@
+//! The fixture library editor's measuring: a fixture's seat from the two faces a person clicks on
+//! its model (the fixed jaw's clamping face and the jaw floor), and a plate's or riser's station
+//! from the top face and the holes or studs of one spot. Pure geometry on what the kernel read
+//! from the model's exact faces; the engine reads the faces (`cam.fixtures.seat_from_faces`,
+//! `cam.fixtures.station_from_holes`).
+
+use solidcraft_cam_model::{Frame, Seat};
+use solidcraft_math::{Vec3, Vec3Geom};
+
+/// How far from square two faces, or a hole's axis and its top face, may be: 0.5°.
+pub const SQUARE_TOL_DEG: f64 = 0.5;
+/// The most holes one station is worked out from.
+pub const MAX_STATION_HOLES: usize = 4;
+/// How far 4 hole centres may be from a rectangle before it is said, mm.
+pub const RECTANGLE_TOL: f64 = 0.05;
+/// The longest ProShop link kept, in characters.
+pub const MAX_LINK_CHARS: usize = 500;
+
+/// A flat face as the kernel read it: a point on it, its outward unit normal (out of the
+/// material) and its corners (the ends of its edges).
+#[derive(Clone, Debug)]
+pub struct FlatFace {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub corners: Vec<[f64; 3]>,
+}
+
+/// A hole's or stud's axis: a point on it and its direction (either way).
+#[derive(Clone, Copy, Debug)]
+pub struct HoleAxis {
+    pub origin: [f64; 3],
+    pub axis: [f64; 3],
+}
+
+/// A seat worked out from two faces, and the way the moving jaw opens (the seat's +Y: from the
+/// fixed jaw face into the stock).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatFound {
+    pub seat: Seat,
+    pub slide_axis: [f64; 3],
+}
+
+/// A station worked out from holes, with what a person should look at (not refusals).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StationFound {
+    pub frame: Frame,
+    /// The centre of each hole on the top face, in the order given.
+    pub centres: Vec<[f64; 3]>,
+    pub warnings: Vec<String>,
+}
+
+fn v(a: [f64; 3]) -> Vec3 {
+    Vec3::new(a[0], a[1], a[2])
+}
+
+fn arr(p: Vec3) -> [f64; 3] {
+    // + 0.0 turns -0 into 0, for a tidy file.
+    [p.x + 0.0, p.y + 0.0, p.z + 0.0]
+}
+
+fn unit(a: [f64; 3], what: &str) -> Result<Vec3, String> {
+    let p = v(a);
+    if !p.is_finite() {
+        return Err(format!("{what} is not a direction"));
+    }
+    p.normalized().ok_or_else(|| format!("{what} is not a direction"))
+}
+
+fn point(a: [f64; 3], what: &str) -> Result<Vec3, String> {
+    let p = v(a);
+    if p.is_finite() && p.x.abs() <= crate::MAX_LENGTH && p.y.abs() <= crate::MAX_LENGTH && p.z.abs() <= crate::MAX_LENGTH {
+        Ok(p)
+    } else {
+        Err(format!("{what} is out of range"))
+    }
+}
+
+fn corners(f: &FlatFace, what: &str) -> Result<Vec<Vec3>, String> {
+    if f.corners.is_empty() {
+        return Err(format!("the {what} has no corners to measure"));
+    }
+    if f.corners.len() > crate::MAX_ITEMS * 10 {
+        return Err(format!("the {what} has too many corners"));
+    }
+    f.corners.iter().map(|c| point(*c, &format!("a corner of the {what}"))).collect()
+}
+
+/// The sine of [`SQUARE_TOL_DEG`].
+fn square_tol() -> f64 {
+    SQUARE_TOL_DEG.to_radians().sin()
+}
+
+/// The seat from the fixed jaw's clamping face and the jaw floor (or the parallel rest), both flat.
+/// Its Z is the floor's normal (up out of the jaws), its Y the jaw face's normal made square to
+/// Z (from the fixed jaw into the stock), its origin on both planes at the middle of the jaw face
+/// along X. Jaw height: from the floor to the top of the jaw face; jaw width: the jaw face along X.
+///
+/// # Errors
+/// When the faces are not square to each other within [`SQUARE_TOL_DEG`], when the floor does not
+/// reach out further in front of the jaw face than behind it (the jaw face must face into the
+/// stock, along the floor toward the moving jaw), or
+/// when the jaw face does not stand up above the floor (the floor must face up the stock's side).
+pub fn seat_from_faces(jaw: &FlatFace, floor: &FlatFace) -> Result<SeatFound, String> {
+    let nj = unit(jaw.normal, "the jaw face's normal")?;
+    let z = unit(floor.normal, "the floor's normal")?;
+    let pj = point(jaw.point, "the jaw face")?;
+    let pf = point(floor.point, "the floor")?;
+    let jc = corners(jaw, "jaw face")?;
+    let fc = corners(floor, "floor")?;
+    if nj.dot(z).abs() > square_tol() {
+        return Err(format!("the jaw face and the floor must be square to each other (within {SQUARE_TOL_DEG}°)"));
+    }
+    let Some(y) = (nj - z * nj.dot(z)).normalized() else { return Err("the jaw face and the floor are the same direction".into()) };
+    let x = y.cross(z);
+    let size = jc.iter().chain(fc.iter()).fold(0.0_f64, |m, c| m.max((*c - pj).len()));
+    let tol = (size * 1e-6).max(1e-6);
+    // The floor reaches out in front of the jaw face, on the side it faces (the stock's), further
+    // than it runs on behind it (under the fixed jaw): a vise's floor runs on toward the moving
+    // jaw.
+    let front = fc.iter().map(|c| (*c - pj).dot(nj)).fold(f64::NEG_INFINITY, f64::max);
+    let behind = fc.iter().map(|c| (pj - *c).dot(nj)).fold(f64::NEG_INFINITY, f64::max);
+    if front <= tol || front <= behind {
+        return Err(
+            "the jaw face must face along the floor toward the moving jaw: pick the fixed jaw's clamping face, the one toward the stock".into()
+        );
+    }
+    // The jaw face stands above the floor, on the side the floor faces: up.
+    let height = jc.iter().map(|c| (*c - pf).dot(z)).fold(f64::NEG_INFINITY, f64::max);
+    if height <= tol {
+        return Err("the floor must face up toward the jaw face: pick the floor the stock sits on".into());
+    }
+    // The point on both planes nearest the jaw face's first corner, then moved along X to the
+    // middle of the jaw face.
+    let q = jc.first().copied().unwrap_or(pj);
+    let b = (pf - q).dot(z);
+    let along = y.dot(nj);
+    if along.abs() <= f64::EPSILON {
+        return Err("the jaw face and the floor are the same direction".into());
+    }
+    let a = (pj - q - z * b).dot(nj) / along;
+    let on_both = q + y * a + z * b;
+    let (lo, hi) = jc.iter().map(|c| (*c - on_both).dot(x)).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), t| (l.min(t), h.max(t)));
+    let origin = on_both + x * ((lo + hi) * 0.5);
+    let width = hi - lo;
+    let jaw_height = jc.iter().map(|c| (*c - origin).dot(z)).fold(f64::NEG_INFINITY, f64::max);
+    let seat = Seat { frame: Frame { origin: arr(origin), x_axis: arr(x), z_axis: arr(z) }, jaw_height, jaw_width: (width > tol).then_some(width) };
+    Ok(SeatFound { seat, slide_axis: arr(y) })
+}
+
+/// The seat turned half round about its Z: the fixed jaw on the other side of the stock, as seen
+/// from the front of the machine. The slide axis goes with it.
+#[must_use]
+pub fn seat_turned(s: SeatFound) -> SeatFound {
+    let f = s.seat.frame;
+    let neg = |a: [f64; 3]| [-a[0], -a[1], -a[2]];
+    SeatFound { seat: Seat { frame: Frame { x_axis: neg(f.x_axis), ..f }, ..s.seat }, slide_axis: neg(s.slide_axis) }
+}
+
+/// A station from the top face and the holes (or studs) of one spot: 1 hole gives its centre, 2
+/// to 4 the middle of their centres, each centre where the hole's axis meets the top face. Its Z
+/// is the top face's normal; its X the model's X laid on the face (the model's Y where X stands
+/// square to the face).
+///
+/// # Errors
+/// No holes or more than [`MAX_STATION_HOLES`], or a hole whose axis is not square to the top face
+/// within [`SQUARE_TOL_DEG`].
+pub fn station_from_holes(top: &FlatFace, holes: &[HoleAxis]) -> Result<StationFound, String> {
+    if holes.is_empty() || holes.len() > MAX_STATION_HOLES {
+        return Err(format!("pick 1 to {MAX_STATION_HOLES} holes"));
+    }
+    let z = unit(top.normal, "the top face's normal")?;
+    let pt = point(top.point, "the top face")?;
+    let mut centres = Vec::with_capacity(holes.len());
+    for (i, h) in holes.iter().enumerate() {
+        let a = unit(h.axis, &format!("hole {}'s axis", i + 1))?;
+        let o = point(h.origin, &format!("hole {}", i + 1))?;
+        if a.cross(z).len() > square_tol() {
+            return Err(format!("hole {} is not square to the top face (within {SQUARE_TOL_DEG}°)", i + 1));
+        }
+        let along = a.dot(z);
+        let t = (pt - o).dot(z) / along;
+        centres.push(o + a * t);
+    }
+    let n = centres.len() as f64;
+    let mid = centres.iter().fold(Vec3::new(0.0, 0.0, 0.0), |s, c| s + *c) * (1.0 / n);
+    let lay = |d: Vec3| (d - z * d.dot(z)).normalized();
+    let x = lay(Vec3::new(1.0, 0.0, 0.0))
+        .filter(|x| x.dot(Vec3::new(1.0, 0.0, 0.0)) > square_tol())
+        .or_else(|| lay(Vec3::new(0.0, 1.0, 0.0)))
+        .ok_or_else(|| "the top face has no direction to lay X along".to_string())?;
+    let mut warnings = Vec::new();
+    if let [a, b, c, d] = centres[..]
+        && !is_rectangle([a, b, c, d])
+    {
+        warnings.push(format!(
+            "the 4 holes are not the corners of a rectangle (within {RECTANGLE_TOL} mm): the station is the middle of their centres; check the holes picked"
+        ));
+    }
+    for (i, a) in centres.iter().enumerate() {
+        if centres[..i].iter().any(|b| a.dist(*b) <= RECTANGLE_TOL) {
+            warnings.push(format!("hole {} has the same centre as an earlier one", i + 1));
+        }
+    }
+    Ok(StationFound { frame: Frame { origin: arr(mid), x_axis: arr(x), z_axis: arr(z) }, centres: centres.into_iter().map(arr).collect(), warnings })
+}
+
+/// Four points are a rectangle's corners in some order: for one pairing into diagonals, the
+/// diagonals share their middle and are as long as each other.
+fn is_rectangle(p: [Vec3; 4]) -> bool {
+    let [a, b, c, d] = p;
+    [((a, b), (c, d)), ((a, c), (b, d)), ((a, d), (b, c))].iter().any(|((p, q), (r, s))| {
+        let m1 = (*p + *q) * 0.5;
+        let m2 = (*r + *s) * 0.5;
+        m1.dist(m2) <= RECTANGLE_TOL && (p.dist(*q) - r.dist(*s)).abs() <= RECTANGLE_TOL
+    })
+}
+
+/// A ProShop record link: `https://`, a host, no spaces or control characters, at most
+/// [`MAX_LINK_CHARS`] characters.
+#[must_use]
+pub fn proshop_link_is_valid(link: &str) -> bool {
+    let Some(rest) = link.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    link.chars().count() <= MAX_LINK_CHARS && !host.is_empty() && !link.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+#[cfg(test)]
+#[path = "edit_tests.rs"]
+mod tests;

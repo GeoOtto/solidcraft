@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use solidcraft_cam_fixture::{PlacedParallel, StockBox, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{Frame, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureDef, Frame, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -55,7 +55,7 @@ fn trim_kept<T>(kept: &mut Vec<Kept<T>>) {
 }
 
 /// The model at `file` with hash `sha256`, read again only when it isn't kept.
-fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
+pub(crate) fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
     if let Ok(kept) = MODELS.lock()
         && let Some((_, _, _, import)) = kept.iter().find(|(f, h, _, _)| f == file && h == sha256)
     {
@@ -164,6 +164,26 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
     solids_of(setup, folder, stock_box, cancel, false)
 }
 
+/// The library in `folder` as it is now; `None` when it has none or it can't be read (a
+/// fixture is then held to its own copy alone, as before the library had one).
+fn library_now(folder: &Path) -> Option<solidcraft_doc::manufacture::model::FixtureLibrary> {
+    let bytes = crate::slicer_icon::read_capped(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64)?;
+    solidcraft_cam_fixture::read(&bytes).ok().map(|i| i.library)
+}
+
+/// The library's entry is what the setup copied: everything but the saved configurations (a
+/// configuration saved from another setup changes nothing this one holds).
+fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
+    FixtureDef { configs: Vec::new(), ..library.clone() } == FixtureDef { configs: Vec::new(), ..copy.clone() }
+}
+
+/// What a setup's workholding is, as a key for anything worked out from it (fixture checks,
+/// toolpaths that keep out of the fixtures): SHA-256 of every fixture's whole definition and
+/// configuration, so any edit to any of them gives another key.
+pub fn workholding_key(setup: &Setup) -> String {
+    sha256_hex(&serde_json::to_vec(&setup.workholding).unwrap_or_default())
+}
+
 /// [`fixture_solids`]; with `by_stamp`, a model whose file still has the size and time it had when
 /// it last read with the right hash is taken from the kept models without reading it again (for
 /// drawing only: checks always read and hash the file).
@@ -176,6 +196,8 @@ pub(crate) fn solids_of(
 ) -> Result<FixtureSolids, String> {
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids { solids: Vec::new(), parallels: placed.parallels.clone(), findings: placed.findings.clone(), unchecked: Vec::new() };
+    // Checks hold each fixture to the library's entry as it is now (drawing does not).
+    let library = if by_stamp { None } else { folder.and_then(library_now) };
     for u in &setup.workholding {
         let id = &u.def.id;
         let path = &u.def.model.path;
@@ -188,6 +210,19 @@ pub(crate) fn solids_of(
             skip("no fixture library folder is set".into());
             continue;
         };
+        if let Some(lib) = &library {
+            match lib.fixtures.iter().find(|f| &f.id == id) {
+                None => {
+                    skip("it was removed from the fixture library; pick a fixture again".into());
+                    continue;
+                }
+                Some(now) if !same_fixture(now, &u.def) => {
+                    skip("it was changed in the fixture library since it was added; add it again".into());
+                    continue;
+                }
+                Some(_) => {}
+            }
+        }
         if !solidcraft_cam_fixture::model_path_is_valid(path) {
             skip(format!("its model path {path:?} is not inside the library folder"));
             continue;
@@ -233,6 +268,11 @@ pub(crate) fn solids_of(
                 why = Some(CANCELLED.to_string());
                 break;
             }
+            let same = imported.bodies.iter().filter(|i| i.name == b.body).count();
+            if same > 1 {
+                why = Some(format!("{same} bodies of its model are named {:?}; give each its own name", b.body));
+                break;
+            }
             let Some(found) = imported.bodies.iter().find(|i| i.name == b.body) else {
                 let names: Vec<&str> = imported.bodies.iter().take(12).map(|i| i.name.as_str()).collect();
                 why = Some(format!("its model has no body named {:?} (it has {})", b.body, names.join(", ")));
@@ -255,7 +295,6 @@ pub(crate) fn solids_of(
     }
     Ok(out)
 }
-
 
 /// The workholding as `cam-sim` obstacles: one per fixture (the union of its bodies), then one
 /// per parallel, each with the fixture's id.

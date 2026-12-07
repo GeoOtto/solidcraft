@@ -10,8 +10,8 @@ use solidcraft_doc::manufacture::model::{
 use solidcraft_math::Vec3;
 
 use super::*;
-use crate::cmd::manufacture_fixture_view::shown_fixtures;
 use crate::Session;
+use crate::cmd::manufacture_fixture_view::shown_fixtures;
 
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
@@ -42,6 +42,7 @@ fn write_vise(dir: &std::path::Path) -> String {
 
 fn vise(sha256: &str) -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "Vise".into(),
         kind: FixtureKind::Vise,
