@@ -270,7 +270,10 @@ fn a_thread_ending_below_the_top_says_how_high_the_teeth_cut() {
     s.teeth_per_step = Some(2);
     s.top = Some(-5.0);
     let (_, findings) = run(&[h], &s, &mill(8.0, 3, Some(1.5)));
-    assert!(matches!(findings.as_slice(), [f] if f.kind == FindingKind::Other && f.at[2] > -5.0 + 1.5 && f.at[2] <= 0.0), "{findings:?}");
+    assert!(
+        matches!(findings.as_slice(), [f] if matches!(f.kind, FindingKind::Note { .. }) && f.at[2] > -5.0 + 1.5 && f.at[2] <= 0.0),
+        "{findings:?}"
+    );
     s.top = None;
     let (_, findings) = run(&[h], &s, &mill(8.0, 3, Some(1.5)));
     assert!(findings.is_empty());
