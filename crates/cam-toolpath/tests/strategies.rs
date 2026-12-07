@@ -57,6 +57,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         lead_radius: 0.0,
         helix_diameter: None,
         feed_height: None,
+        height_refs: None,
     }
 }
 
