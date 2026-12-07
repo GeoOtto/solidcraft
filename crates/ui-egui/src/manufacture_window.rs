@@ -609,11 +609,15 @@ pub(crate) fn drop_before(ops: &[&str], slot: usize, moving: &[String]) -> Optio
     ops.iter().skip(slot).find(|o| !moving.iter().any(|m| m == *o)).map(|o| (*o).to_string())
 }
 
-/// The setup and slot a drag lands in, from the rows drawn this frame: (rect, setup, slot above,
-/// slot below) and the pointer's height.
-pub(crate) fn drop_slot(rows: &[(egui::Rect, usize, usize, usize)], y: f32) -> Option<(usize, usize, f32)> {
-    let (rect, setup, above, below) = rows.iter().find(|r| r.0.top() <= y && y < r.0.bottom()).or_else(|| rows.last().filter(|r| y >= r.0.bottom()))?;
-    if y < rect.center().y { Some((*setup, *above, rect.top())) } else { Some((*setup, *below, rect.bottom())) }
+/// One row of the tree for a drop: its rect, and the (setup, slot) a drop lands in above it and
+/// below it, so the line drawn and the landing place always agree.
+pub(crate) type DropRow = (egui::Rect, (usize, usize), (usize, usize));
+
+/// The setup and slot a drag lands in, and the height of the line that shows it, from the rows
+/// drawn this frame and the pointer's height.
+pub(crate) fn drop_slot(rows: &[DropRow], y: f32) -> Option<(usize, usize, f32)> {
+    let (rect, above, below) = rows.iter().find(|r| r.0.top() <= y && y < r.0.bottom()).or_else(|| rows.last().filter(|r| y >= r.0.bottom()))?;
+    if y < rect.center().y { Some((above.0, above.1, rect.top())) } else { Some((below.0, below.1, rect.bottom())) }
 }
 
 /// What a row's menu or double-click asks for.
@@ -735,7 +739,8 @@ fn program_view(
     }
     let mut asked = None;
     // Every row's place for a drop: (rect, setup, slot above it, slot below it).
-    let mut drops: Vec<(egui::Rect, usize, usize, usize)> = Vec::new();
+    let mut drops: Vec<DropRow> = Vec::new();
+    let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
@@ -750,14 +755,18 @@ fn program_view(
             asked = Some(a);
         }
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
-        // A drop on a setup's row puts the operations at its end.
-        drops.push((row.rect, si, ops.len(), 0));
+        // Above a setup's row is the end of the setup before it; below it, this setup's start.
+        let above = match si.checked_sub(1) {
+            Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
+            None => (si, 0),
+        };
+        drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent);
-            drops.push((row.rect, si, oi, oi + 1));
+            drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
                 let more = ui.input(|i| i.modifiers.command || i.modifiers.shift) && row.clicked();
                 pick_operation(w, &oid, more);
@@ -855,7 +864,7 @@ fn picked_operations(w: &ManufactureWindow) -> Vec<String> {
 
 /// While operations are dragged: a line where they would land; on release, one
 /// `cam.operation.move` for all of them (one undo step). Esc cancels.
-fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[(egui::Rect, usize, usize, usize)], w: &mut ManufactureWindow, run: &mut Option<(&'static str, Value)>) {
+fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &mut ManufactureWindow, run: &mut Option<(&'static str, Value)>) {
     let Some(moving) = w.drag.clone() else { return };
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         w.drag = None;

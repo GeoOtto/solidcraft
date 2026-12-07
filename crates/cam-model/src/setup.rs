@@ -56,8 +56,7 @@ impl Setup {
     /// an operation holds something this cannot carry over (toolpath edits, a multi-axis
     /// strategy): the reason names the operation. Nothing changes on an error.
     pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
-        let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-9);
-        if !same(old.x_axis, self.wcs.x_axis) || !same(old.z_axis, self.wcs.z_axis) {
+        if !same_axes(old, &self.wcs) {
             return match self.operations.first() {
                 Some(op) => Err(format!(
                     "this setup has operations ({:?} first): make a new setup to change its orientation",
@@ -66,42 +65,13 @@ impl Setup {
                 None => Ok(()),
             };
         }
-        // Where the new zero is in the old WCS: every stored coordinate drops by it.
-        let moved = [self.wcs.origin[0] - old.origin[0], self.wcs.origin[1] - old.origin[1], self.wcs.origin[2] - old.origin[2]];
-        let y = [
-            old.z_axis[1] * old.x_axis[2] - old.z_axis[2] * old.x_axis[1],
-            old.z_axis[2] * old.x_axis[0] - old.z_axis[0] * old.x_axis[2],
-            old.z_axis[0] * old.x_axis[1] - old.z_axis[1] * old.x_axis[0],
-        ];
-        let along = |a: Vec3| a[0] * moved[0] + a[1] * moved[1] + a[2] * moved[2];
-        let d = [along(old.x_axis), along(y), along(old.z_axis)];
+        let d = zero_move(old, &self.wcs)?;
         if d.iter().all(|v| *v == 0.0) {
             return Ok(());
         }
-        if !d.iter().all(|v| v.is_finite()) {
-            return Err("the new zero is not a usable point".into());
-        }
         let mut ops = self.operations.clone();
         for op in &mut ops {
-            if !op.edits.is_empty() {
-                return Err(format!(
-                    "operation {:?} has toolpath edits, which would not follow the new zero: remove them first, or make a new setup",
-                    op.name
-                ));
-            }
-            match &mut op.kind {
-                crate::OperationKind::ThreeAxis(strategy) => shift_strategy(strategy, d),
-                // A tilted plane's own heights are measured from its origin: only the origin moves.
-                crate::OperationKind::Positional { origin, .. } => {
-                    *origin = [origin[0] - d[0], origin[1] - d[1], origin[2] - d[2]];
-                }
-                crate::OperationKind::MultiAxis(_) => {
-                    return Err(format!(
-                        "operation {:?} is multi-axis, which can't follow a new zero yet: make a new setup",
-                        op.name
-                    ));
-                }
-            }
+            shift_operation(op, d, "make a new setup")?;
         }
         self.operations = ops;
         for u in &mut self.workholding {
@@ -293,6 +263,64 @@ impl Default for WorkOffset {
     fn default() -> Self {
         WorkOffset::G54
     }
+}
+
+/// Where zero `to` is, in `from`'s axes (the two share their axes): every coordinate stored in
+/// `from` drops by it to mean the same place in `to`.
+fn zero_move(from: &Wcs, to: &Wcs) -> Result<Vec3, String> {
+    let moved = [to.origin[0] - from.origin[0], to.origin[1] - from.origin[1], to.origin[2] - from.origin[2]];
+    let y = [
+        from.z_axis[1] * from.x_axis[2] - from.z_axis[2] * from.x_axis[1],
+        from.z_axis[2] * from.x_axis[0] - from.z_axis[0] * from.x_axis[2],
+        from.z_axis[0] * from.x_axis[1] - from.z_axis[1] * from.x_axis[0],
+    ];
+    let along = |a: Vec3| a[0] * moved[0] + a[1] * moved[1] + a[2] * moved[2];
+    let d = [along(from.x_axis), along(y), along(from.z_axis)];
+    if d.iter().all(|v| v.is_finite()) { Ok(d) } else { Err("the new zero is not a usable point".into()) }
+}
+
+/// Whether two work coordinate systems have the same axes (to 1e-9: an axis read back from a
+/// picked face may differ in the last digits).
+fn same_axes(a: &Wcs, b: &Wcs) -> bool {
+    let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-9);
+    same(a.x_axis, b.x_axis) && same(a.z_axis, b.z_axis)
+}
+
+/// Moves every height and point `op` stores by `d` (WCS), so it stays where it was on the part;
+/// `otherwise` ends the refusal for what can't be carried (toolpath edits, multi-axis).
+fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Result<(), String> {
+    if !op.edits.is_empty() {
+        return Err(format!("operation {:?} has toolpath edits, which would not follow the new zero: remove them first, or {otherwise}", op.name));
+    }
+    match &mut op.kind {
+        crate::OperationKind::ThreeAxis(strategy) => shift_strategy(strategy, d),
+        // A tilted plane's own heights are measured from its origin: only the origin moves.
+        crate::OperationKind::Positional { origin, .. } => {
+            *origin = [origin[0] - d[0], origin[1] - d[1], origin[2] - d[2]];
+        }
+        crate::OperationKind::MultiAxis(_) => {
+            return Err(format!("operation {:?} is multi-axis, which can't follow a new zero yet: {otherwise}", op.name));
+        }
+    }
+    Ok(())
+}
+
+/// `op`, stored in setup WCS `from`, as it must be stored in `to` to cut the same place on the
+/// part (an operation moved to another setup, Bench Ben on #220). Refused, naming the operation,
+/// when the setups are turned differently or the operation can't be carried; nothing changes then.
+pub fn carry_operation(op: &mut crate::Operation, from: &Wcs, to: &Wcs) -> Result<(), String> {
+    let otherwise = "make the operation in that setup";
+    if !same_axes(from, to) {
+        return Err(format!("operation {:?}: that setup is turned another way: {otherwise}", op.name));
+    }
+    let d = zero_move(from, to)?;
+    if d.iter().all(|v| *v == 0.0) {
+        return Ok(());
+    }
+    let mut moved = op.clone();
+    shift_operation(&mut moved, d, otherwise)?;
+    *op = moved;
+    Ok(())
 }
 
 /// Moves what `strategy` stores in WCS coordinates by `-d` (see [`Setup::follow_moved_zero`]).

@@ -674,3 +674,26 @@ fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_is_refused() {
     assert!(e.to_string().contains("make a new setup"), "{e}");
     assert_eq!(s.doc.manufacture, before);
 }
+
+/// An operation dragged to a setup with another zero keeps cutting the same place on the part
+/// (Bench Ben on #220): a face 0 to -1 under a top-of-stock zero, moved to a setup zeroed on the
+/// stock bottom, runs 20 mm up, not into the table; a setup turned another way refuses it.
+#[test]
+fn an_operation_moved_to_a_setup_with_another_zero_stays_where_it_was_on_the_part() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let at = |z: &str| json!({"origin_at": {"at": "stock", "x": "min", "y": "min", "z": z}});
+    let top = run(&mut s, "cam.setup.create", json!({"wcs": at("max")}))["setup"].as_str().unwrap().to_string();
+    let bottom = run(&mut s, "cam.setup.create", json!({"wcs": at("min")}))["setup"].as_str().unwrap().to_string();
+    let flipped = json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}});
+    let turned = run(&mut s, "cam.setup.create", json!({"wcs": flipped}))["setup"].as_str().unwrap().to_string();
+    let op = run(&mut s, "cam.operation.create", json!({"setup": top, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
+    let e = s.execute("cam.operation.move", &json!({"operation": op, "setup": turned})).unwrap_err().to_string();
+    assert!(e.contains("make the operation in that setup"), "{e}");
+    run(&mut s, "cam.operation.move", json!({"operation": op, "setup": bottom}));
+    let p = program(&mut s);
+    let passes = &p["setups"][1]["operations"][0]["kind"]["passes"];
+    let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-9;
+    assert!(near(&passes["top"], 20.0) && near(&passes["bottom"], 19.0), "{passes}");
+    assert!(near(&passes["clearance_height"], 35.0) && near(&passes["retract_height"], 25.0), "{passes}");
+}
