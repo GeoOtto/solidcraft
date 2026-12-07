@@ -55,7 +55,7 @@ pub struct PlacedFixture {
     pub id: String,
     /// The fixture's model frame in the WCS (for its base and fixed jaw).
     pub frame: Frame,
-    /// The jaw opening used, mm (after any clamp to the jaws' range); `None` without a slide.
+    /// The jaw opening used, mm (never limited to the listed most); `None` without a slide.
     pub opening: Option<f64>,
     /// The grip used, mm; `None` without a seat.
     pub grip: Option<f64>,
@@ -280,12 +280,12 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
                 Opening::Value { mm } if mm.is_finite() && mm >= 0.0 => mm,
                 Opening::Value { .. } => return bad(format!("`{}`: the opening must be a length of at least 0", def.id)),
             };
-            let used = if needed > sl.open_max {
+            // Never limited (George, 2026-12-07: "lets not limit the vise opening"): the jaws open
+            // as far as the stock needs; past the listed most it is a warning only.
+            if needed > sl.open_max {
                 findings.push(SetupFinding::OpeningOutOfRange { fixture: def.id.clone(), needed, max: sl.open_max });
-                sl.open_max
-            } else {
-                needed
-            };
+            }
+            let used = needed;
             let axis = unit3(sl.axis, "slide axis")?;
             let slide = Rigid3 { shift: axis * (used - sl.model_opening), ..Rigid3::IDENTITY };
             (Some(slide.then(&fixture)), Some(used))
