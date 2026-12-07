@@ -342,8 +342,13 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
                 };
                 let mut regions = Vec::new();
                 for at in [z, z - 1e-3] {
-                    regions = frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok()).unwrap_or_default();
-                    if regions.iter().any(|r| std::iter::once(&r.outer).chain(r.holes.iter()).any(|lp| edge_on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }, &local))) {
+                    regions =
+                        frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok()).unwrap_or_default();
+                    if regions.iter().any(|r| {
+                        std::iter::once(&r.outer)
+                            .chain(r.holes.iter())
+                            .any(|lp| edge_on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }, &local))
+                    }) {
                         break;
                     }
                 }

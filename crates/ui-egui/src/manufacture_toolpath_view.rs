@@ -154,9 +154,11 @@ fn pick_of(app: &SolveApp, operation: &str, reference: &str) -> Option<(String, 
     fn find(v: &serde_json::Value, reference: &str) -> Option<(String, usize)> {
         match v {
             serde_json::Value::Object(m) => m.iter().find_map(|(k, v)| match v {
-                serde_json::Value::Array(items) => {
-                    items.iter().position(|i| i.as_str() == Some(reference)).map(|n| (k.clone(), n + 1)).or_else(|| items.iter().find_map(|i| find(i, reference)))
-                }
+                serde_json::Value::Array(items) => items
+                    .iter()
+                    .position(|i| i.as_str() == Some(reference))
+                    .map(|n| (k.clone(), n + 1))
+                    .or_else(|| items.iter().find_map(|i| find(i, reference))),
                 other => find(other, reference),
             }),
             serde_json::Value::Array(items) => items.iter().find_map(|i| find(i, reference)),
