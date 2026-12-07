@@ -72,3 +72,34 @@ fn fixture_findings_name_the_fixture_and_round_trip() {
     assert_eq!(json, r#"{"at":[0.0,0.0,0.0],"kind":"fixture_unchecked","fixture":"clamp","reason":"its model is missing"}"#);
     assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), unchecked);
 }
+
+#[test]
+fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
+    use solidcraft_cam_model::SkipReason;
+    let holds = [
+        FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() },
+        FindingKind::EditSkipped { edit: "e1".into(), why: SkipReason::PassNotFound },
+        FindingKind::Other,
+    ];
+    for k in &holds {
+        assert!(k.holds_post(), "{k:?} holds");
+    }
+    let warns = [
+        FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
+        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 },
+        FindingKind::NoEntry { helix_diameter: 12.0 },
+        FindingKind::Unreached,
+        FindingKind::TooNarrow { needs: 0.4 },
+        FindingKind::EditLeftUncut { edit: "e1".into(), length: 3.0 },
+        FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]),
+        FindingKind::FixtureBlocked { fixture: "clamp".into(), length: 0.0 },
+    ];
+    for k in &warns {
+        assert!(!k.holds_post(), "{k:?} posts with a warning");
+    }
+    // A finding read from a newer file holds: nothing says it is safe.
+    let json = r#"{"operation":"op","tool":"t","spindle_rpm":1000.0,"coolant":"flood","work_plane":null,"moves":[],
+        "findings":[{"at":[0.0,0.0,0.0],"kind":"something_new"}]}"#;
+    let t: Toolpath = serde_json::from_str(json).unwrap();
+    assert!(t.findings[0].kind.holds_post());
+}

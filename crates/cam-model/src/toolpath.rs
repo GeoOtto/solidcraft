@@ -103,6 +103,31 @@ impl FindingKind {
     pub fn note(text: impl Into<String>, lengths: &[f64]) -> Self {
         Self::Note { text: text.into(), lengths: lengths.to_vec() }
     }
+
+    /// Whether a program carrying this finding is held at Post (posted only by "Post anyway")
+    /// instead of posted with it as a warning. A kind holds when the toolpath was made without
+    /// something being checked or done as asked, so cutting may happen where it was not meant to:
+    /// a fixture not checked, a hand edit skipped (the trim or delete the person asked for was not
+    /// made), or a kind this build does not know (`Other`: nothing says it is safe). Kinds where
+    /// cutting is only slowed, warned of or left out post with their warning (George's rule:
+    /// toolpaths default to a toolpath).
+    ///
+    /// Every kind is listed without a catch-all, so a new kind must choose here (Verify Vera,
+    /// 2026-12-07).
+    #[must_use]
+    pub fn holds_post(&self) -> bool {
+        match self {
+            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::Other => true,
+            Self::CornerEngagement { .. }
+            | Self::EngagementOverLimit { .. }
+            | Self::NoEntry { .. }
+            | Self::Unreached
+            | Self::TooNarrow { .. }
+            | Self::EditLeftUncut { .. }
+            | Self::Note { .. }
+            | Self::FixtureBlocked { .. } => false,
+        }
+    }
 }
 
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
