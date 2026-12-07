@@ -30,6 +30,7 @@ fn passes_have_no_default_and_the_steep_slope_reads_30_degrees() {
     assert_eq!(edge_band, 0.0, "saved before it existed: parallel only, as before");
     let s: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES}}}"#)).unwrap();
     assert!(matches!(s, Strategy::SteepShallow3d { rest: false, .. }), "saved before rest finishing: the whole part, as before");
+    assert!(!serde_json::to_string(&s).unwrap().contains("\"rest\""), "off is left out of the file");
 }
 
 #[test]

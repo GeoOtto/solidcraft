@@ -246,8 +246,8 @@ pub enum Strategy {
         /// never smaller than the true rest area. An earlier operation that is missing, out of
         /// date, or has Unreached or held findings makes the whole part count as left, with a
         /// finding naming it. Saved files read off; a new operation starts with it off until
-        /// George picks otherwise.
-        #[serde(default)]
+        /// George picks otherwise. Left out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rest: bool,
     },
     Engrave(Engrave),
