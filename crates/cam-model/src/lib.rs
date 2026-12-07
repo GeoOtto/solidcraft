@@ -36,7 +36,7 @@ pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, Machi
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef,
     HeightRefs, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
-    ThreadHand, UnresolvedHeight,
+    ThreadHand, TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
 pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut};
