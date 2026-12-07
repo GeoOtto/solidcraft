@@ -600,3 +600,27 @@ fn a_pilot_hole_counts_only_as_deep_as_its_tool_cuts_its_whole_diameter() {
     assert_eq!(at(&tool("spot_drill", 0.0, Some(std::f64::consts::FRAC_PI_2))), None);
     assert_eq!(at(&tool("counter_sink", 0.0, None)), None);
 }
+
+/// A toolpath made in one setup is not shown once its operation is dragged to a setup with
+/// another zero (Verify Vera, on #220): the setup is part of what the toolpath was made from.
+#[test]
+fn a_toolpath_goes_stale_when_its_operation_moves_to_another_setup() {
+    let (mut s, setup) = plate();
+    let engrave = json!({"kind": "three_axis", "strategy": "engrave", "content": {"content": "text", "text": "I"}, "start": [5.0, 5.0], "top": 20.0,
+        "face": null, "height": 4.0, "depth": 0.2, "angle": 0.0, "clearance": 2.0, "sharp_corners": false});
+    let op = add_op(&mut s, &setup, engrave);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op));
+    let lower = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 20, "part_bodies": ["Part"], "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "min"}}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&mut s, "cam.operation.move", json!({"operation": op, "setup": lower}));
+    assert!(!shown_toolpaths(&s).iter().any(|t| t.operation == op), "the old toolpath is not shown for the moved operation");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.setup == lower), "made again, it is shown in its new setup");
+}

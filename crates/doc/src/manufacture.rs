@@ -535,6 +535,14 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             Ok(())
         }
         Strategy::Engrave(e) => check_engrave(e),
+        Strategy::Scribe { curves, depth, passes } => {
+            refs("curves", curves)?;
+            if curves.is_empty() {
+                return Err("`curves` must name at least one imported curve to scribe".into());
+            }
+            non_negative_length("depth", *depth)?;
+            check_passes(passes)
+        }
     }
 }
 
@@ -964,6 +972,34 @@ mod tests {
         assert!(check_wcs(&mut nan).is_err());
         let mut no_offset = Wcs { offset: solidcraft_cam_model::WorkOffset::Standard { number: 60 }, ..wcs() };
         assert!(check_wcs(&mut no_offset).is_err());
+    }
+
+    #[test]
+    fn a_scribe_needs_curves_and_a_depth_that_is_not_negative() {
+        let passes = Passes {
+            top: 0.0,
+            bottom: 0.0,
+            stepdown: 0.0,
+            stepover: 0.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 10.0,
+            retract_height: 2.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+        };
+        let scribe = |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.127)).is_ok());
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.0)).is_ok());
+        let none = check_strategy(&scribe(&[], 0.127)).unwrap_err();
+        assert!(none.contains("at least one imported curve"), "{none}");
+        assert!(check_strategy(&scribe(&[" "], 0.127)).is_err());
+        let deep = check_strategy(&scribe(&["3::SCRIBE-1"], -0.1)).unwrap_err();
+        assert!(deep.contains("depth"), "{deep}");
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], f64::NAN)).is_err());
     }
 
     #[test]
