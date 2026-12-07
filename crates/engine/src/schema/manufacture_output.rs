@@ -121,12 +121,16 @@ pub struct PostResult {
     /// Lines in the program.
     pub lines: usize,
     pub warnings: Vec<String>,
-    /// True when nothing was written because `part_hits` or `unchecked` is not empty and `anyway`
+    /// True when nothing was written because `part_hits`, `stock_hits` or `unchecked` is not empty and `anyway`
     /// was not given.
     pub held: bool,
     /// Where a tool cuts into the part or touches a fixture (`gouge`, `part_collision`, `fixture`),
     /// deepest first; also listed when posted anyway.
     pub part_hits: Vec<SimulationIssue>,
+    /// Where a rapid takes the tool through material, or the shank or holder rubs material on a
+    /// feed move (`rapid_into_stock`, `holder_hits_stock`), on the job's conservative in-process
+    /// stock; one within the check's margin says "may touch". Post holds for these as for a hit.
+    pub stock_hits: Vec<SimulationIssue>,
     /// What the part check could not check, and why (an error, an operation left unchecked, the
     /// check stopped). Post holds for these as for a hit.
     pub unchecked: Vec<String>,

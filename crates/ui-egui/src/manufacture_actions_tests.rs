@@ -188,3 +188,107 @@ fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
     assert_eq!(o.tone, Tone::Warning);
     assert_eq!(o.notes, vec![why.to_string()]);
 }
+
+#[test]
+fn stock_hits_are_listed_with_the_part_hits_when_a_post_is_held() {
+    crate::i18n::install();
+    let rapid = json!({"operation": "op-1", "kind": "rapid_into_stock", "message": "Face 1, move 2: a rapid move takes the flutes through material, 4.000 mm deep", "at": [0.0, 0.0, 10.0], "depth": 4.0, "design_at": [0.0, 0.0, 10.0]});
+    let o = posted("s", &json!({"held": true, "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}));
+    assert!(o.held);
+    assert_eq!(o.hits.len(), 2);
+    assert_eq!(o.hits[1].what, "Face 1, move 2: a rapid move takes the flutes through material");
+    assert!(o.text.contains('2'), "{}", o.text);
+}
+
+#[test]
+fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
+    crate::i18n::install();
+    let running = |answer: Option<Result<Value, String>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(a) = answer {
+            tx.send(a).unwrap();
+        } else {
+            drop(tx);
+        }
+        Running {
+            setup: "s".into(),
+            command: "cam.post".into(),
+            path: Some("a.nc".into()),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+        }
+    };
+    let mut state = State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))) };
+    tick(&mut state);
+    assert!(state.running.is_none());
+    let last = state.last.unwrap();
+    assert!(last.held && last.path.as_deref() == Some("a.nc"), "the held post keeps where it was going, for Post anyway");
+    let mut state = State { last: None, running: Some(running(None)) };
+    tick(&mut state);
+    assert_eq!(state.last.unwrap().tone, Tone::Error);
+    // Still running: nothing changes.
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut state = State {
+        last: None,
+        running: Some(Running {
+            setup: "s".into(),
+            command: "cam.simulate".into(),
+            path: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+        }),
+    };
+    tick(&mut state);
+    assert!(state.running.is_some() && state.last.is_none());
+    state.running.as_ref().unwrap().stop();
+    assert!(state.running.as_ref().unwrap().stopping());
+}
+
+/// A run of `command` on setup "s" that has not answered, the worker's end kept.
+fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, String>>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    (Running { setup: "s".into(), command: command.into(), path: None, stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }, tx)
+}
+
+#[test]
+fn the_running_line_says_which_operation_the_part_check_is_on() {
+    crate::i18n::install();
+    let (r, _tx) = waiting("cam.simulate");
+    assert_eq!(running_words(&r, "s"), tr!("manufacture.output.simulating"), "nothing said yet");
+    *r.step.lock().unwrap() = Some(OutputStep::Stock);
+    assert!(running_words(&r, "s").contains(&*tr!("manufacture.output.step_stock")));
+    *r.step.lock().unwrap() = Some(OutputStep::Part { done: 1, of: 4, operation: "Contour 2".into() });
+    let words = running_words(&r, "s");
+    assert!(words.contains("Contour 2") && words.contains('2') && words.contains('4'), "{words}");
+    // Another setup's buttons say only that one is busy.
+    assert_eq!(running_words(&r, "other"), tr!("manufacture.output.busy_elsewhere"));
+    // Hostile counts never panic.
+    let odd = step_words(&OutputStep::Part { done: usize::MAX, of: 0, operation: String::new() });
+    assert!(!odd.is_empty());
+}
+
+#[test]
+fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer() {
+    crate::i18n::install();
+    let (r, _tx) = waiting("cam.simulate");
+    let stop = r.stop.clone();
+    let mut state = State { last: None, running: Some(r) };
+    stop_pressed(&mut state);
+    assert!(stop.load(Ordering::Relaxed), "the worker is told to stop");
+    assert!(state.running.is_none(), "the window is free at once");
+    let last = state.last.unwrap();
+    assert_eq!((last.tone, last.text.as_str()), (Tone::Warning, &*tr!("manufacture.output.stopped")));
+    // A post: only its answer says whether anything was written, so it is waited for, and the
+    // line names the check it waits on.
+    let (r, tx) = waiting("cam.post");
+    *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
+    let mut state = State { last: None, running: Some(r) };
+    stop_pressed(&mut state);
+    let r = state.running.as_ref().unwrap();
+    assert!(r.stopping() && running_words(r, "s").contains("Pocket 1"), "{}", running_words(r, "s"));
+    tx.send(Ok(json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"]}))).unwrap();
+    tick(&mut state);
+    assert!(state.running.is_none() && state.last.unwrap().held);
+}
