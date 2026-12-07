@@ -13,6 +13,7 @@ use solidcraft_cam_toolpath::{
     depth_levels, drill, engagement, face, generate, generate_until, generate_with, link, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
+use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -398,10 +399,87 @@ fn a_pocket_wall_ring_arcs_off_the_wall_and_on_only_where_it_cuts_no_harder() {
     let last = moves.iter().rev().find(|m| (m.to[2] + 6.0).abs() < 1e-9).unwrap().to;
     let d = last[0].hypot(last[1]);
     assert!((15.0 - 2.0 * 2.0 - 1e-6..15.0 - 1e-6).contains(&d), "{last:?}");
+    // The tool centre never leaves the wall ring's tool-centre region, so the tool takes nothing
+    // the pocket doesn't (the removed area is the same floor).
+    assert_centres_inside(&moves, &r, 5.0, -6.0);
     // No leads asked: the pocket as before.
     p.leads = None;
     let plain = pocket::pocket(&K, &r, Cutter { radius: 5.0 }, &p, &feeds(), Stop::NEVER).unwrap();
     assert!((cut_length_at(&plain, -6.0) - (rings + 12.0)).abs() < 1e-6);
+}
+
+/// Every cutting point at `z` lies in `regions` shrunk by the tool radius `r`: the tool's
+/// sweep stays inside the floor.
+fn assert_centres_inside(moves: &[Move], regions: &[Region2], r: f64, z: f64) {
+    let allowed = offset_regions(&K, regions, -(r - 1e-6)).unwrap();
+    for q in cut_points_at(moves, z, 0.25) {
+        assert!(allowed.iter().any(|a| K.region_place(a, q).unwrap() != RegionPlace::Outside), "{q:?} outside the tool-centre region");
+    }
+}
+
+/// The highest engagement measured every eighth of `radius` along `segs` against `material`.
+fn peak_along(material: &[Region2], segs: &[Seg2], radius: f64) -> f64 {
+    let mut worst: f64 = 0.0;
+    for s in segs {
+        let n = ((s.length() / (radius / 8.0)).ceil() as usize).max(2);
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            worst = worst.max(engagement::engagement(&K, material, s.point_at(t), radius, Some(s.derivative(t))).unwrap());
+        }
+    }
+    worst
+}
+
+#[test]
+fn a_square_pocket_wall_ring_arcs_on_no_harder_than_its_own_corners() {
+    // Vera's ruling on #244 (2026-12-07): an arc on may bite more than the ring's straight side
+    // cut, up to the ring's own peak at its inside corners. A 40 mm square, 10 mm tool, 4 mm
+    // stepover: the wall ring is the 30 mm square, and in its corners it meets the rounded
+    // corner the inner ring left, so it bites harder there; the arc on (radius 2, a quarter
+    // turn) is taken and peaks no higher.
+    let r = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let mut p = passes(0.0, -6.0, 6.0, 4.0);
+    p.leads = Some(Leads { radius: 2.0, sweep: PI / 2.0, straight: 0.0, lead_out: true });
+    let cutter = Cutter { radius: 5.0 };
+    let moves = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    p.leads = None;
+    let plain = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    // The material the wall ring cuts: what its tool reaches less what the inner rings swept.
+    let plan = pocket::rings(&K, &r, cutter, &p, Stop::NEVER).unwrap();
+    let reach = offset_regions(&K, &plan.rings[0].1, 5.0).unwrap();
+    let swept = offset_regions(&K, &plan.rings[1].1, 5.0).unwrap();
+    let band = K.region_boolean(&reach, &swept, BoolOp::Cut, 1e-9).unwrap();
+    let ring_peak = peak_along(&band, &plan.rings[0].1[0].outer.segs, 5.0);
+    let straight = engagement::side_cut_angle(4.0, 5.0);
+    assert!(ring_peak > straight + 0.05, "corner {ring_peak} straight {straight}");
+    // The arc on: an arc at the floor from inside the ring onto it.
+    let on_ring = |q: [f64; 3]| ((q[0] - 20.0).abs().max((q[1] - 20.0).abs()) - 15.0).abs() < 1e-6;
+    let mut at = [f64::NAN; 3];
+    let mut ons = Vec::new();
+    for m in &moves {
+        if let MoveKind::Arc { center, ccw, .. } = m.kind
+            && (at[2] + 6.0).abs() < 1e-9
+            && (m.to[2] + 6.0).abs() < 1e-9
+            && on_ring(m.to)
+            && !on_ring(at)
+        {
+            let c = v(center[0], center[1]);
+            let a0 = (at[1] - c.y).atan2(at[0] - c.x);
+            let turn = ((m.to[1] - c.y).atan2(m.to[0] - c.x) - a0).rem_euclid(TAU);
+            let sweep = if ccw { turn } else { turn - TAU };
+            ons.push(Seg2::Arc { center: c, radius: v(at[0], at[1]).dist(c), start: a0, sweep });
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    assert_eq!(ons.len(), 1, "one arc on at the floor");
+    let lead_peak = peak_along(&band, &ons, 5.0);
+    assert!(lead_peak > straight && lead_peak <= ring_peak + 2e-3, "lead {lead_peak} ring {ring_peak} straight {straight}");
+    // More cut at the floor than without leads (the arcs on and off), and nothing outside the
+    // tool-centre region: the removed area is the same.
+    assert!(cut_length_at(&moves, -6.0) > cut_length_at(&plain, -6.0) + PI, "{}", cut_length_at(&moves, -6.0));
+    assert_centres_inside(&moves, &r, 5.0, -6.0);
 }
 
 #[test]
