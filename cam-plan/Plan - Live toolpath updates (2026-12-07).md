@@ -48,3 +48,12 @@ Engine tests (keying, part A): rename the setup or change its notes and nothing 
 1. Live trigger, restart, out-of-date display and the switch, stacked on #146 (this thread).
 2. Keying on exactly what each operation reads, 2.5D first (this thread); 3D faces near the tool stack with the 3D thread's `faces_near`.
 3. Independent operations on all cores (this thread, with the multicore thread's rules).
+
+## Verify Vera's conditions (2026-12-07, OK to build with these)
+
+1. **Stale rule.** A result lands only if its full input key still equals the current key, re-checked, never "the edit didn't touch it". A dependent's key includes its sources' toolpath keys (rest, Conservative stock, links), so remaking a source invalidates the dependents' old results. The same goes for results kept from a stopped batch.
+2. **Keying part A over-includes.** A missed input shows a stale path as current, which is the one unsafe failure here. The key holds everything the strategy reads: height-ref levels (whole-body spans, picked faces), Conservative carried stock, fixture sections (#173), the machine, the tool's cutting shape and holder. The part, gouge and fixture checks keep their own key over the WHOLE part, stock and fixtures. Test: a far edit reuses the path and re-runs the part check.
+3. **Heights.** Key on the resolved heights, not the saved absolutes, so #197's write from Generate or Post doesn't make every operation stale. Otherwise Post would wait on itself.
+4. **Post and Simulate.** At the press, snapshot the revision, wait on `making()` for every operation in the program, then check each operation's key against that revision. Only that set is posted or simulated. If the design changes mid-run, discard or hold the output. "Post anyway" never covers staleness, an unchecked operation or a failed one. A failed operation with an old faded path counts as having no current toolpath.
+5. **No background writes.** The live path never writes the doc, including `Setup.findings` and `clear_settled_findings`. Test: the undo list and the revision are unchanged after a live run.
+6. **Stale numbers say so.** A faded stale path says "out of date" wherever its numbers show: click-inspect, the sheet preview and cycle time.
