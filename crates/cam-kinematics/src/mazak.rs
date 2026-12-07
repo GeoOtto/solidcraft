@@ -12,8 +12,11 @@
 //!   is outside the manual's -110..+40 (the shop's Fusion definition reads -40..+110, the other
 //!   sign), so it may have been read as the UMC's question. B stays about -Y, like the UMCs, as a
 //!   placeholder until George says which way the table faces at B-90.
-//! - NOT from a source: the cutting feed limit (taken as the rapid until read off the machine)
-//!   and the pivot. Tool tip control (G43.4) is installed (#25), but `tcpc` and
+//! - Cutting feed 1 to 8,000 mm/min (315 ipm) in X, Y and Z, from the operating manual's table
+//!   1-1 as read on proshop-project #25 (2026-12-07; the text copy's columns may be shifted, so
+//!   likely until checked against the PDF). Rotary speeds read there too: B rapid 40 rpm / cut
+//!   16 rpm, C rapid 50 rpm / cut 31 rpm (not modelled yet).
+//! - NOT from a source: the pivot. Tool tip control (G43.4) is installed (#25), but `tcpc` and
 //!   `dynamic_work_offset` stay false until the Mazak post posts under it: the post solves no
 //!   rotary moves and checks only that a tilted plane's angles are within B's travel.
 //!
@@ -62,8 +65,8 @@ pub fn mazak_vc_ez_16x() -> Machine {
             rotary('C', [0.0, 0.0, -1.0], pivot, RotaryLimits { min: None, max: None }),
         ],
         max_spindle_rpm: 12_000.0,
-        // Not published: the rapid until the machine's own limit is read.
-        max_feed: rapid,
+        // 8,000 mm/min cutting feed (operating manual table 1-1, see the module notes).
+        max_feed: 8000.0,
         rapid_feed: rapid,
         // The shop's programs send X to machine X-27. (inches) before a tool change and before the
         // table tilts, for clearance (GeoOtto/proshop-project #25; George, 2026-12-06). The post
@@ -75,7 +78,8 @@ pub fn mazak_vc_ez_16x() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
-        // The Mazak post refuses control smoothing and parking the table forward.
+        // Smoothing (G61.1 around finishing sections) stays the programmer's choice per program;
+        // the Mazak post refuses parking the table forward.
         post_defaults: PostOptions { smoothing: None, park_table_forward: false, ..PostOptions::default() },
         proshop_resources: Vec::new(),
         tool_library: None,
