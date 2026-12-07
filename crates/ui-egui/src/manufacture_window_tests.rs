@@ -78,6 +78,12 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     h.frames(2);
     assert!(panel_available(&h.app), "entering the tab docks the Manufacture panel");
     assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
+    // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
+    let registry = h.app.panel_runtime().unwrap().layout().registry();
+    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
+        let spec = registry.get(&solidcraft_panel_layout::PanelKind::new(kind).unwrap()).unwrap();
+        assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_panel_layout::Zone::Window), "{kind}");
+    }
     // A form opens in its own docked panel, and closing that panel cancels it.
     h.app.start("cam.setup.create");
     h.frames(2);
