@@ -133,9 +133,23 @@ solidcraft --work-order 26-1177 --part ACME-1234 --rev B --op 50 --machine OP50=
 `cam.post` writes each op's program, this file and its pictures into `OP<n>` inside
 `--sheet-folder` (the part's G-Code folder).
 
+Names (shop standard, CNC program names rev F): the program is `<name>.nc` (`.eia` for the
+Mazak), where `<name>` is `<part>_OP<op><stage><rev>`, for example `7501-201.a_OP50-2B`; this
+file is `<name>.sheet.json` beside it, and its pictures `<name> setup.png`, `<name> top.png`,
+`<name> T5.png`. The program number is O + op x 100 + stage (`O05002`). Posting over a file of the
+same name moves the old one into the G-Code folder's `Archive G-code` as
+`OP<n> <old name> (replaced YYYY-MM-DD HHMM).<ext>` first, as ProShop's own G-code filer does.
+Only when there is no program name does the sheet fall back to `<OPn> <part> <WO>.sheet.json`.
+
 `--machine` may be given once per op (`OP50=VF-2SS` or `50=VF-2SS`) and once for every op (a
 plain name, used for any op with no entry of its own); the name is ProShop's resource or work
 center as the Work Order shows it.
+
+`--op-name OP40=DT Dovetail` gives an op's description from the Work Order (once per op, at most
+128 characters); Name Setups gives a dovetail op its setup. `--job-link https://...` is the Work
+Order's own page for the Open Work Order command: only `http`/`https`, no spaces or user name before the host, at most 2048
+characters, opened only when the person presses the command, and never written into the sheet
+or the design.
 
 Each option is optional and also accepted as `--name=value`. Values are checked: no control
 characters, at most 64 characters in a Work Order, part number or revision (1024 for

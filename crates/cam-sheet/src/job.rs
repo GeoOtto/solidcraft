@@ -2,7 +2,8 @@
 //! the command line by whatever opened SolidCraft (the shop's "Open in SolidCraft" button):
 //!
 //! ```text
-//! solidcraft --work-order 26-1177 --part "ACME-1234" --rev B --op 50 --sheet-folder "K:\...\OP50" part.step
+//! solidcraft --work-order 26-1177 --part "ACME-1234" --rev B --op 50 --sheet-folder "K:\...\G-Code" \
+//!     --machine OP50=VF-2SS --op-name "OP40=DT Dovetail" --job-link "https://.../workorders/26-1177" part.step
 //! ```
 //!
 //! Every value is checked as hostile input: a value with a control character or over its length
@@ -14,6 +15,10 @@ use serde::{Deserialize, Serialize};
 pub const MAX_ID_LEN: usize = 64;
 /// The longest sheet folder accepted, in characters.
 pub const MAX_FOLDER_LEN: usize = 1024;
+/// The longest job link accepted, in characters.
+pub const MAX_LINK_LEN: usize = 2048;
+/// The longest op description accepted, in characters.
+pub const MAX_OP_NAME_LEN: usize = 128;
 
 /// What the design was opened for. Every field is optional: a design opened by hand has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +36,22 @@ pub struct JobContext {
     /// warns when a setup's machine is not the planned one ([`JobContext::planned_machine`]).
     #[serde(default)]
     pub machines: Vec<PlannedMachine>,
+    /// What each op is, as the Work Order describes it (`--op-name "OP40=DT Dovetail"`): Name
+    /// Setups gives a dovetail op its own setup.
+    #[serde(default)]
+    pub op_names: Vec<PlannedOp>,
+    /// The Work Order's own page, from `--job-link`, for the Open Work Order command: opened
+    /// only when the person presses it. Never written anywhere (not the design, not the sheet),
+    /// so a shared file can't carry a link to open (Vera, plan check of #201).
+    #[serde(skip)]
+    pub link: Option<String>,
+}
+
+/// One op as the Work Order describes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedOp {
+    pub op: u32,
+    pub name: String,
 }
 
 /// One planned machine: for one op, or for every op when `op` is `None`.
@@ -46,6 +67,15 @@ impl JobContext {
     pub fn planned_machine(&self, op: Option<u32>) -> Option<&str> {
         let exact = op.and_then(|n| self.machines.iter().find(|m| m.op == Some(n)));
         exact.or_else(|| self.machines.iter().find(|m| m.op.is_none())).map(|m| m.resource.as_str())
+    }
+
+    /// The job link's host (`millmold.example.com`), for the Open Work Order button's hover, so
+    /// a wrong link is seen before it is opened.
+    pub fn link_host(&self) -> Option<&str> {
+        let link = self.link.as_deref()?;
+        let rest = link.split_once("://")?.1;
+        let host = rest.split(['/', '?', '#']).next()?;
+        (!host.is_empty()).then_some(host)
     }
 
     /// True when nothing was given.
@@ -82,9 +112,9 @@ pub fn op_folder(sheet_folder: &str, op_number: u32) -> std::path::PathBuf {
 }
 
 /// The job options this module reads, each followed by its value.
-pub const JOB_OPTIONS: [&str; 6] = ["--work-order", "--part", "--rev", "--op", "--sheet-folder", "--machine"];
+pub const JOB_OPTIONS: [&str; 8] = ["--work-order", "--part", "--rev", "--op", "--sheet-folder", "--machine", "--op-name", "--job-link"];
 
-/// The most `--machine` options one command line may carry.
+/// The most `--machine` options one command line may carry; the same for `--op-name`.
 pub const MAX_MACHINES: usize = 200;
 
 /// Takes the job options out of a command line and returns them with every other argument, in
@@ -140,6 +170,26 @@ fn set(job: &mut JobContext, name: &str, value: &str) -> Result<(), String> {
             Ok(())
         }
         "--sheet-folder" => put(&mut job.sheet_folder, folder(name, value)?).ok_or_else(twice),
+        "--op-name" => {
+            // `OP40=DT Dovetail`: always for one op.
+            let Some((op, text)) = value.split_once('=') else {
+                return Err(format!("{name} needs an op and its name, such as OP40=DT (got {value:?})"));
+            };
+            let op = op_number(name, op)?;
+            let text = text.trim();
+            if text.is_empty() || text.chars().count() > MAX_OP_NAME_LEN || text.chars().any(char::is_control) {
+                return Err(format!("{name} for OP{op} must be printable text of at most {MAX_OP_NAME_LEN} characters"));
+            }
+            if job.op_names.iter().any(|o| o.op == op) {
+                return Err(format!("{name} was given twice for OP{op}"));
+            }
+            if job.op_names.len() >= MAX_MACHINES {
+                return Err(format!("{name} was given more than {MAX_MACHINES} times"));
+            }
+            job.op_names.push(PlannedOp { op, name: text.to_string() });
+            Ok(())
+        }
+        "--job-link" => put(&mut job.link, link(name, value)?).ok_or_else(twice),
         _ => Err(format!("{name} is not a job option")),
     }
 }
@@ -175,6 +225,32 @@ fn id(name: &str, value: &str) -> Result<String, String> {
     }
     if let Some(c) = v.chars().find(|c| c.is_control()) {
         return Err(format!("{name} holds a character it cannot ({c:?})"));
+    }
+    Ok(v.to_string())
+}
+
+/// A web link: `http://` or `https://` with a host, no spaces or control characters, at most
+/// [`MAX_LINK_LEN`] characters.
+fn link(name: &str, value: &str) -> Result<String, String> {
+    let v = value.trim();
+    let lower = v.to_ascii_lowercase();
+    let scheme_ok = lower.starts_with("https://") || lower.starts_with("http://");
+    if !scheme_ok {
+        return Err(format!("{name} must be a web link starting with https:// or http://"));
+    }
+    if v.chars().count() > MAX_LINK_LEN {
+        return Err(format!("{name} is longer than {MAX_LINK_LEN} characters"));
+    }
+    if v.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("{name} holds a space or control character"));
+    }
+    let host = v.split_once("://").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or_default()).unwrap_or_default();
+    if host.is_empty() {
+        return Err(format!("{name} has no host"));
+    }
+    if host.contains('@') {
+        // `https://good@evil/` opens `evil`: a name in front of the host only misleads.
+        return Err(format!("{name} must not carry a user name before its host"));
     }
     Ok(v.to_string())
 }
