@@ -261,6 +261,7 @@ pub mod manufacture_output;
 mod manufacture_materials;
 pub mod manufacture_part_check;
 mod manufacture_stock_check;
+pub(crate) mod manufacture_surface;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
 mod material_properties;

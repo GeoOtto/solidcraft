@@ -59,6 +59,8 @@ impl Frame {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FacePatch {
     pub face: usize,
+    /// The face's surface group (0: the part as `faces` and `passes` say; see [`crate::Stack`]).
+    pub group: usize,
     pub patch: Patch,
     /// `[u_min, v_min, u_max, v_max]`.
     pub rect: [f64; 4],
@@ -70,6 +72,7 @@ pub struct FacePatch {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Unread {
     pub face: usize,
+    pub group: usize,
     pub bounds: Box3,
 }
 
@@ -88,29 +91,57 @@ impl Part3d {
     /// carries no NURBS form becomes an [`Unread`] box when one can be bounded; a face that can't
     /// even be bounded refuses the read, naming it.
     pub fn read(bodies: &[&Brep], frame: &Frame) -> Result<Part3d, SurfaceError> {
+        let tagged: Vec<(&Brep, &[usize])> = bodies.iter().map(|b| (*b, &[][..])).collect();
+        Part3d::read_grouped(&tagged, frame)
+    }
+
+    /// As [`Part3d::read`], each body with the surface group of each of its faces, in the
+    /// record's face order (a face past the end of the list is in group 0). Helper bodies (faces
+    /// the tool rides on, not part of the part) are read the same way, in their own group.
+    pub fn read_grouped(bodies: &[(&Brep, &[usize])], frame: &Frame) -> Result<Part3d, SurfaceError> {
         let mut part = Part3d::default();
-        for body in bodies {
+        for (body, groups) in bodies {
             let base = part.trims.len();
             for (i, face) in body.faces.iter().enumerate() {
                 let id = base + i;
+                let group = groups.get(i).copied().unwrap_or(0);
                 part.trims.push(trim_of(face));
                 match patches_of(face, frame) {
                     Some(ps) => {
                         for (patch, rect) in ps {
                             match patch.bounds() {
-                                Some(bounds) => part.patches.push(FacePatch { face: id, patch, rect, bounds }),
+                                Some(bounds) => part.patches.push(FacePatch { face: id, group, patch, rect, bounds }),
                                 None => return Err(SurfaceError::Face { face: id }),
                             }
                         }
                     }
                     None => match analytic_bounds(face, frame) {
-                        Some(bounds) => part.unread.push(Unread { face: id, bounds }),
+                        Some(bounds) => part.unread.push(Unread { face: id, group, bounds }),
                         None => return Err(SurfaceError::Face { face: id }),
                     },
                 }
             }
         }
         Ok(part)
+    }
+
+    /// The faces a 3D operation reads when its tool's centre stays within `min..max` (XY, in the
+    /// frame): every face whose box comes within the stack's reach (its widest piece, in any
+    /// group) of that rectangle, at any height, since every piece is open upward. Cheap: it reads
+    /// only the boxes [`Part3d::read`] made. For keying a kept toolpath on what it read.
+    pub fn faces_near(&self, stack: &crate::Stack, min: [f64; 2], max: [f64; 2]) -> Vec<usize> {
+        let r = stack.reach();
+        let near = |b: &Box3| b.max[0] >= min[0] - r && b.min[0] <= max[0] + r && b.max[1] >= min[1] - r && b.min[1] <= max[1] + r;
+        let mut out: Vec<usize> = self
+            .patches
+            .iter()
+            .filter(|p| near(&p.bounds))
+            .map(|p| p.face)
+            .chain(self.unread.iter().filter(|u| near(&u.bounds)).map(|u| u.face))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The box round everything read.

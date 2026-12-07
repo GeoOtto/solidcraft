@@ -6394,6 +6394,7 @@ name = "solidcraft-cam-surface"
 version = "0.56.0"
 dependencies = [
  "solidcraft-cam-model",
+ "solidcraft-cam-smooth",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
  "thiserror 2.0.21",
@@ -6405,6 +6406,7 @@ version = "0.56.0"
 dependencies = [
  "cad-values",
  "solidcraft-cam-model",
+ "solidcraft-cam-surface",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
  "solidcraft-math",
@@ -6556,6 +6558,7 @@ dependencies = [
  "solidcraft-cam-post",
  "solidcraft-cam-sheet",
  "solidcraft-cam-sim",
+ "solidcraft-cam-surface",
  "solidcraft-cam-toolpath",
  "solidcraft-color",
  "solidcraft-control",
