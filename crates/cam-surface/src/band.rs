@@ -131,6 +131,9 @@ pub(crate) struct Band {
     pub(crate) index: SegIndex,
     /// Parallel pieces shorter than this are taken out where other passes cover their ground.
     pub(crate) min_run: f64,
+    /// The steep part's exact edge (shallow side on its left): ground past it is the steep
+    /// contours', never a reason for a parallel pass.
+    edge: Box<SegIndex>,
 }
 
 /// What [`plan`] gives: the band, or the reason none was made.
@@ -423,13 +426,13 @@ pub(crate) fn plan(
     for (k, run) in runs.iter().enumerate() {
         index.add(run, k as u32);
     }
-    Ok(Planned::Band(Band { runs, cell: cb, index, min_run }))
+    Ok(Planned::Band(Band { runs, cell: cb, index, min_run, edge: Box::new(edge) }))
 }
 
 impl Band {
     /// Whether a parallel pass may cut at `q` (pass direction `dir`, unit): some point across the
-    /// pass within `w/2` of `q` is farther than `w/2` from every run (in `P`), so this pass is the
-    /// nearest cover for it.
+    /// pass within `w/2` of `q` is on the shallow side of the steep edge and farther than `w/2`
+    /// from every run (in `P`), so this pass is the nearest cover for it.
     pub(crate) fn parallel_at(&self, q: [f64; 2], dir: [f64; 2], w: f64) -> bool {
         if self.runs.is_empty() {
             return true;
@@ -440,7 +443,10 @@ impl Band {
         (-k..=k).any(|i| {
             let t = half * i as f64 / k as f64;
             let p = [q[0] + t * n[0], q[1] + t * n[1]];
-            self.index.near(p, half, &|_| false) > half
+            // Ground on the steep side of the edge (the shallow cells reach a little past it)
+            // is not the parallel passes' to cover: it left short stubs at a wall's foot.
+            let steep_side = matches!(self.edge.nearest_side(p, half + self.cell), Some((_, false)));
+            !steep_side && self.index.near(p, half, &|_| false) > half
         })
     }
 }
