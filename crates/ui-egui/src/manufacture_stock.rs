@@ -1,0 +1,563 @@
+//! The setup form's Stock section: the stock type (a box, cylinder or tube sized around the part
+//! or of fixed sizes, a body of the design, or what an earlier setup left) and only that type's
+//! fields. It builds the `stock_around`, `stock_fixed` or `stock` parameter of `cam.setup.create`
+//! and `cam.setup.update`; the command does the sizing, on the part's exact bounds.
+//!
+//! Lengths are typed and shown in the design's unit and sent in mm.
+//!
+//! A stock from an earlier setup can list saw cuts made by hand between the two setups. A cut is
+//! added square to an axis of the earlier setup's WCS or along a selected flat face; the engine
+//! (`cam.saw_cut.plane`) turns it into the model's plane in design coordinates and reads a stored
+//! one back, so this file does no geometry.
+
+use serde_json::{Value, json};
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::expr::Kind;
+
+use crate::length_input;
+use crate::ui_kit;
+use crate::SolveApp;
+
+/// The stock types, in the picker's order, with their label ids.
+pub const STOCK_TYPES: [(StockType, &str); 10] = [
+    (StockType::RelativeBox, "ui.cam.stock_relative_box"),
+    (StockType::FixedBox, "ui.cam.stock_fixed_box"),
+    (StockType::RelativeDovetail, "ui.cam.stock_relative_dovetail"),
+    (StockType::FixedDovetail, "ui.cam.stock_fixed_dovetail"),
+    (StockType::RelativeCylinder, "ui.cam.stock_relative_cylinder"),
+    (StockType::FixedCylinder, "ui.cam.stock_fixed_cylinder"),
+    (StockType::RelativeTube, "ui.cam.stock_relative_tube"),
+    (StockType::FixedTube, "ui.cam.stock_fixed_tube"),
+    (StockType::Body, "ui.cam.stock_body"),
+    (StockType::FromSetup, "ui.cam.stock_from_setup"),
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StockType {
+    #[default]
+    RelativeBox,
+    FixedBox,
+    /// A box blank with a dovetail tenon on its bottom.
+    RelativeDovetail,
+    FixedDovetail,
+    RelativeCylinder,
+    FixedCylinder,
+    RelativeTube,
+    FixedTube,
+    Body,
+    FromSetup,
+}
+
+impl StockType {
+    fn relative(self) -> bool {
+        matches!(self, StockType::RelativeBox | StockType::RelativeDovetail | StockType::RelativeCylinder | StockType::RelativeTube)
+    }
+
+    fn dovetail(self) -> bool {
+        matches!(self, StockType::RelativeDovetail | StockType::FixedDovetail)
+    }
+
+    fn boxed(self) -> bool {
+        matches!(self, StockType::FixedBox | StockType::FixedDovetail)
+    }
+
+    fn shape(self) -> &'static str {
+        match self {
+            StockType::RelativeCylinder | StockType::FixedCylinder => "cylinder",
+            StockType::RelativeTube | StockType::FixedTube => "tube",
+            _ => "box",
+        }
+    }
+}
+
+/// The Stock section's fields, as typed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StockFields {
+    /// An index into [`STOCK_TYPES`].
+    pub kind: usize,
+    pub side: String,
+    pub top: String,
+    pub bottom: String,
+    /// Round sizes up to a whole number of this; blank for no rounding.
+    pub round_to: String,
+    pub size: [String; 3],
+    pub diameter: String,
+    pub length: String,
+    pub inner_diameter: String,
+    /// A fixed stock's top above the part's top.
+    pub fixed_top: String,
+    /// A dovetail blank's tenon: its width at the top, height, flank angle from vertical, and
+    /// the axis it runs along (0 X, 1 Y).
+    pub tenon_width: String,
+    pub tenon_height: String,
+    pub tenon_angle: String,
+    pub tenon_along: usize,
+    /// The design's bodies, and the picked one for a stock from a body.
+    pub bodies: Vec<String>,
+    pub body: usize,
+    /// The other setups `(id, name)`, and the picked one for a stock from an earlier setup.
+    pub setups: Vec<(String, String)>,
+    pub from_setup: usize,
+    /// Saw cuts made by hand after the earlier setup, in order.
+    pub cuts: Vec<SawCutRow>,
+    /// The cut being typed: an axis of the earlier setup's WCS (0 X, 1 Y, 2 Z), where it crosses
+    /// it, and the side kept (0 the − side, 1 the + side).
+    pub cut_axis: usize,
+    pub cut_at: String,
+    pub cut_keep: usize,
+    /// Why the last cut could not be added.
+    pub cut_error: Option<String>,
+    /// A cut's plane being dragged in the view.
+    pub drag: Option<CutDrag>,
+    /// The parameter the fields made when the form opened: an edit sends the stock only when it
+    /// differs.
+    pub loaded: Option<(String, Value)>,
+}
+
+/// One saw cut as the model stores it (a plane in design coordinates, its normal into the
+/// offcut) and as the earlier setup's WCS reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SawCutRow {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub note: String,
+    /// `(axis 0..3, where it crosses it in mm, the + side kept)`; `None` for an angled cut.
+    pub read: Option<(usize, f64, bool)>,
+    /// The setup `read` was worked out in; empty when not read yet.
+    pub read_for: String,
+    /// Where it crosses its axis, as typed (the design's unit).
+    pub at_text: String,
+}
+
+/// A cut's plane held in the view: which cut (`None`: the one being typed), its value when the
+/// press began (mm in the earlier setup's WCS) and where the press was (screen points).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CutDrag {
+    pub cut: Option<usize>,
+    pub from: f64,
+    pub press: [f32; 2],
+}
+
+impl StockFields {
+    /// A second or later setup starts from what the last setup left, as most of the shop's later
+    /// setups do (two in three, in its Fusion jobs); the first starts as a box around the part.
+    pub fn after_earlier_setups(mut self) -> Self {
+        if let Some(last) = self.setups.len().checked_sub(1) {
+            self.kind = index_of(StockType::FromSetup);
+            self.from_setup = last;
+        }
+        self
+    }
+
+    pub fn stock_type(&self) -> StockType {
+        STOCK_TYPES.get(self.kind).map_or(StockType::RelativeBox, |(t, _)| *t)
+    }
+}
+
+fn index_of(t: StockType) -> usize {
+    STOCK_TYPES.iter().position(|(x, _)| *x == t).unwrap_or(0)
+}
+
+/// The shop's dovetail tenon: always 0.080" high with 45 degree flanks; only its width changes
+/// from job to job (George, 2026-12-06).
+const TENON_HEIGHT_MM: f64 = 0.080 * 25.4;
+const TENON_ANGLE_DEG: f64 = 45.0;
+
+/// Fields for a new setup: a box around the part, nothing added.
+pub fn new_fields(doc: &Document, bodies: Vec<String>, setups: Vec<(String, String)>) -> StockFields {
+    let zero = length_input::shown(doc, 0.0);
+    StockFields {
+        side: zero.clone(),
+        top: zero.clone(),
+        bottom: zero.clone(),
+        fixed_top: zero,
+        tenon_height: length_input::shown(doc, TENON_HEIGHT_MM),
+        tenon_angle: format!("{} deg", trim_number(TENON_ANGLE_DEG)),
+        bodies,
+        setups,
+        ..StockFields::default()
+    }
+}
+
+/// Fields showing setup `s` (the program's JSON) as it was made.
+pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(String, String)>) -> StockFields {
+    let mut f = new_fields(doc, bodies, setups);
+    let len = |v: &Value| v.as_f64().map(|mm| length_input::shown(doc, mm)).unwrap_or_default();
+    let stock = &s["stock"];
+    let rule = &s["stock_rule"];
+    if rule.is_object() {
+        f.side = len(&rule["side"]);
+        f.top = len(&rule["top"]);
+        f.bottom = len(&rule["bottom"]);
+        f.round_to = if rule["round_to"].is_number() { len(&rule["round_to"]) } else { String::new() };
+    }
+    let num = |k: &str| stock[k].as_f64().unwrap_or(0.0);
+    let tenon = &stock["tenon"];
+    let kind = match (stock["kind"].as_str().unwrap_or(""), rule.is_object()) {
+        ("box", true) if tenon.is_object() => StockType::RelativeDovetail,
+        ("box", false) if tenon.is_object() => StockType::FixedDovetail,
+        ("box", true) => StockType::RelativeBox,
+        ("cylinder", true) => StockType::RelativeCylinder,
+        ("tube", true) => StockType::RelativeTube,
+        ("box", false) => StockType::FixedBox,
+        ("cylinder", false) => StockType::FixedCylinder,
+        ("tube", false) => StockType::FixedTube,
+        ("body", _) => StockType::Body,
+        ("from_setup", _) => StockType::FromSetup,
+        _ => StockType::RelativeBox,
+    };
+    f.kind = index_of(kind);
+    match stock["kind"].as_str() {
+        Some("box") => {
+            for (i, v) in f.size.iter_mut().enumerate() {
+                let (lo, hi) = (stock["min"][i].as_f64().unwrap_or(0.0), stock["max"][i].as_f64().unwrap_or(0.0));
+                *v = length_input::shown(doc, hi - lo);
+            }
+            if tenon.is_object() {
+                f.tenon_width = len(&tenon["width"]);
+                f.tenon_height = len(&tenon["height"]);
+                f.tenon_angle = format!("{} deg", trim_number(tenon["angle"].as_f64().unwrap_or(0.0).to_degrees()));
+                f.tenon_along = usize::from(tenon["along"] == "y");
+            }
+        }
+        Some("cylinder") => {
+            f.diameter = length_input::shown(doc, 2.0 * num("radius"));
+            f.length = length_input::shown(doc, num("z_max") - num("z_min"));
+        }
+        Some("tube") => {
+            f.diameter = length_input::shown(doc, 2.0 * num("outer_radius"));
+            f.inner_diameter = length_input::shown(doc, 2.0 * num("inner_radius"));
+            f.length = length_input::shown(doc, num("z_max") - num("z_min"));
+        }
+        Some("body") => f.body = f.bodies.iter().position(|b| stock["body"] == **b).unwrap_or(0),
+        Some("from_setup") => {
+            f.from_setup = f.setups.iter().position(|(id, _)| stock["setup"] == **id).unwrap_or(0);
+            f.cuts = stock["cuts"].as_array().into_iter().flatten().filter_map(cut_row).collect();
+        }
+        _ => {}
+    }
+    // A fixed stock's top above the part is not stored; it is shown as 0 and only used when the
+    // stock is made again.
+    f.loaded = stock_param(doc, &f).ok().flatten();
+    f
+}
+
+/// The stock parameter the fields make: its name and value. `None` when an edit leaves the stock
+/// as it was. Lengths are read in the design's unit.
+pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Value)>, String> {
+    let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
+    let mm_or_zero = |v: &str| if v.trim().is_empty() { Ok(0.0) } else { mm(v) };
+    let t = f.stock_type();
+    let param = match t {
+        StockType::Body => {
+            let body = f.bodies.get(f.body).ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
+            ("stock".to_string(), json!({ "kind": "body", "body": body }))
+        }
+        StockType::FromSetup => {
+            let (setup, _) = f.setups.get(f.from_setup).ok_or_else(|| tr!("ui.cam.stock_no_setup").to_string())?;
+            let mut p = json!({ "kind": "from_setup", "setup": setup });
+            if !f.cuts.is_empty() {
+                p["cuts"] = f.cuts.iter().map(cut_json).collect();
+            }
+            ("stock".to_string(), p)
+        }
+        _ if t.relative() => {
+            let mut p = json!({ "shape": t.shape(), "side": mm_or_zero(&f.side)?, "top": mm_or_zero(&f.top)?, "bottom": mm_or_zero(&f.bottom)? });
+            if !f.round_to.trim().is_empty() {
+                p["round_to"] = json!(mm(&f.round_to)?);
+            }
+            if t == StockType::RelativeTube {
+                p["inner_diameter"] = json!(mm(&f.inner_diameter)?);
+            }
+            if t.dovetail() {
+                p["tenon"] = tenon(doc, f)?;
+            }
+            ("stock_around".to_string(), p)
+        }
+        _ => {
+            let mut p = json!({ "shape": t.shape(), "top": mm_or_zero(&f.fixed_top)? });
+            if t.boxed() {
+                p["size"] = json!([mm(&f.size[0])?, mm(&f.size[1])?, mm(&f.size[2])?]);
+                if t.dovetail() {
+                    p["tenon"] = tenon(doc, f)?;
+                }
+            } else {
+                p["diameter"] = json!(mm(&f.diameter)?);
+                p["length"] = json!(mm(&f.length)?);
+                if t == StockType::FixedTube {
+                    p["inner_diameter"] = json!(mm(&f.inner_diameter)?);
+                }
+            }
+            ("stock_fixed".to_string(), p)
+        }
+    };
+    Ok((f.loaded.as_ref() != Some(&param)).then_some(param))
+}
+
+/// The WCS axes as `cam.saw_cut.plane` names them.
+const AXIS_NAMES: [&str; 3] = ["x", "y", "z"];
+
+/// A stored cut's row (not read in a WCS yet); `None` for a cut with no finite plane.
+fn cut_row(v: &Value) -> Option<SawCutRow> {
+    let v3 = |v: &Value| -> Option<[f64; 3]> {
+        let a = v.as_array()?;
+        let mut out = [0.0; 3];
+        for (o, x) in out.iter_mut().zip(a) {
+            *o = x.as_f64().filter(|x| x.is_finite())?;
+        }
+        (a.len() == 3).then_some(out)
+    };
+    Some(SawCutRow { point: v3(&v["point"])?, normal: v3(&v["normal"])?, note: v["note"].as_str().unwrap_or("").to_string(), ..SawCutRow::default() })
+}
+
+/// A cut as the model's JSON.
+fn cut_json(c: &SawCutRow) -> Value {
+    let mut v = json!({ "point": c.point, "normal": c.normal });
+    if !c.note.trim().is_empty() {
+        v["note"] = json!(c.note.trim());
+    }
+    v
+}
+
+/// A row from `cam.saw_cut.plane`'s answer, read in `setup`.
+fn cut_from_answer(answer: &Value, setup: &str, note: String) -> Option<SawCutRow> {
+    let mut row = cut_row(answer)?;
+    row.note = note;
+    row.read = match (answer["axis"].as_str(), answer["at"].as_f64(), answer["keep"].as_str()) {
+        (Some(axis), Some(at), Some(keep)) => AXIS_NAMES.iter().position(|a| *a == axis).map(|i| (i, at, keep == "plus")),
+        _ => None,
+    };
+    row.read_for = setup.to_string();
+    Some(row)
+}
+
+/// Moves cut `row` (square to an axis) to cross its axis at `at` mm, keeping its side and note.
+pub(crate) fn place_cut(app: &mut SolveApp, setup: &str, row: &mut SawCutRow, at: f64) {
+    let Some((axis, _, plus)) = row.read else { return };
+    let axis = AXIS_NAMES.get(axis).copied().unwrap_or("x");
+    let keep = if plus { "plus" } else { "minus" };
+    let p = json!({ "setup": setup, "axis": axis, "at": at, "keep": keep });
+    if let Some(moved) = app.session.execute("cam.saw_cut.plane", &p).ok().and_then(|a| cut_from_answer(&a, setup, std::mem::take(&mut row.note))) {
+        let note = moved.note.clone();
+        *row = SawCutRow { at_text: length_input::shown(&app.session.doc, at), note, ..moved };
+    }
+}
+
+/// The cut in the earlier setup's words: `X 2.500" · keep the −X side`.
+fn cut_words(doc: &Document, c: &SawCutRow) -> String {
+    match c.read {
+        Some((axis, at, plus)) => {
+            let letter = ["X", "Y", "Z"].get(axis).copied().unwrap_or("?");
+            let side = format!("{}{letter}", if plus { "+" } else { "−" });
+            tr!("ui.cam.saw_cut_square", axis = letter, at = &length_input::shown(doc, at), side = &side).to_string()
+        }
+        None => tr!("ui.cam.saw_cut_angled").to_string(),
+    }
+}
+
+/// Reads each cut in `setup`'s WCS where it was not read there yet (an edit's stored cuts, or
+/// a changed pick of the earlier setup).
+pub(crate) fn read_cuts(app: &mut SolveApp, f: &mut StockFields, setup: &str) {
+    for c in f.cuts.iter_mut().filter(|c| c.read_for != setup) {
+        let answer = app.session.execute("cam.saw_cut.plane", &json!({ "setup": setup, "point": c.point, "normal": c.normal }));
+        let note = std::mem::take(&mut c.note);
+        match answer.ok().and_then(|a| cut_from_answer(&a, setup, note.clone())) {
+            Some(row) => {
+                let at_text = row.read.map(|(_, at, _)| length_input::shown(&app.session.doc, at)).unwrap_or_default();
+                *c = SawCutRow { at_text, ..row };
+            }
+            None => {
+                c.note = note;
+                c.read = None;
+                c.read_for = setup.to_string();
+            }
+        }
+    }
+}
+
+/// Adds the typed cut, or the cut along the selected flat face (`from_face`), to the earlier
+/// setup's list; why not, in `cut_error`.
+pub(crate) fn add_cut(app: &mut SolveApp, f: &mut StockFields, from_face: bool) {
+    let Some(setup) = f.setups.get(f.from_setup).map(|(id, _)| id.clone()) else { return };
+    let ask = if from_face {
+        selected_face(app).map(|face| json!({ "setup": setup, "face": face }))
+    } else {
+        let axis = AXIS_NAMES.get(f.cut_axis).copied().unwrap_or("x");
+        let keep = if f.cut_keep == 1 { "plus" } else { "minus" };
+        length_input::eval(&app.session.doc, &f.cut_at, Kind::Length)
+            .map_err(|e| e.to_string())
+            .map(|at| json!({ "setup": setup, "axis": axis, "at": at, "keep": keep }))
+    };
+    let answer = ask.and_then(|p| app.session.execute("cam.saw_cut.plane", &p).map_err(|e| e.to_string()));
+    match answer.map(|a| cut_from_answer(&a, &setup, String::new())) {
+        Ok(Some(row)) => {
+            let at_text = row.read.map(|(_, at, _)| length_input::shown(&app.session.doc, at)).unwrap_or_default();
+            f.cuts.push(SawCutRow { at_text, ..row });
+            f.cut_at.clear();
+            f.cut_error = None;
+        }
+        Ok(None) => f.cut_error = Some(tr!("ui.cam.saw_cut_need_face").to_string()),
+        Err(e) => f.cut_error = Some(e),
+    }
+}
+
+/// The saw cuts' rows under a stock from an earlier setup: each cut with its side, note and
+/// remove, then a typed cut and a cut along the selected face.
+fn saw_cuts(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
+    let Some(setup) = f.setups.get(f.from_setup).map(|(id, _)| id.clone()) else { return };
+    read_cuts(app, f, &setup);
+    let mut retyped = Vec::new();
+    let doc = &app.session.doc;
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.saw_cuts_tip"), |ui| {
+        ui_kit::text(ui, tr!("ui.cam.saw_cuts"), ui_kit::Text::Heading("cam_saw_cuts"));
+        ui_kit::text(ui, tr!("ui.cam.saw_cuts_tip"), ui_kit::Text::Note("cam_saw_cuts_tip"));
+        let mut remove = None;
+        for (i, c) in f.cuts.iter_mut().enumerate() {
+            ui.push_id(("cam_saw_cut", i), |ui| {
+                ui_kit::text(ui, &format!("{}. {}", i + 1, cut_words(doc, c)), ui_kit::Text::Cell);
+                if c.read.is_some() && ui_kit::expr_row(ui, tr!("ui.cam.saw_cut_at"), &mut c.at_text) {
+                    retyped.push(i);
+                }
+                ui_kit::text_row(ui, tr!("ui.cam.saw_cut_note"), &mut c.note, tr!("ui.cam.saw_cut_note_hint"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_flip"), "", true, false).clicked() {
+                        c.normal = c.normal.map(|x| -x);
+                        if let Some((_, _, plus)) = &mut c.read {
+                            *plus = !*plus;
+                        }
+                    }
+                    if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_remove"), "delete", true, true).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = remove {
+            f.cuts.remove(i);
+        }
+        let axes = ["X", "Y", "Z"];
+        ui_kit::choice_row(ui, tr!("ui.cam.saw_cut_axis"), "cam_saw_cut_axis", &mut f.cut_axis, &axes);
+        ui_kit::expr_row(ui, tr!("ui.cam.saw_cut_at"), &mut f.cut_at);
+        let letter = axes.get(f.cut_axis).copied().unwrap_or("X");
+        let keep = [format!("−{letter}"), format!("+{letter}")];
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        ui_kit::choice_row(ui, tr!("ui.cam.saw_cut_keep"), "cam_saw_cut_keep", &mut f.cut_keep, &keep);
+    });
+    // A value typed in a cut's row moves its plane.
+    for i in retyped {
+        let typed = f.cuts.get(i).map(|c| length_input::eval(&app.session.doc, &c.at_text, Kind::Length));
+        if let (Some(Ok(at)), Some(c)) = (typed, f.cuts.get_mut(i)) {
+            let mut row = std::mem::take(c);
+            let text = row.at_text.clone();
+            place_cut(app, &setup, &mut row, at);
+            row.at_text = text;
+            if let Some(c) = f.cuts.get_mut(i) {
+                *c = row;
+            }
+        }
+    }
+    ui_kit::text(ui, tr!("ui.cam.saw_cut_drag_note"), ui_kit::Text::Note("cam_saw_cut_drag_note"));
+    let mut add = None;
+    ui.horizontal_wrapped(|ui| {
+        let room = f.cuts.len() < solidcraft_engine::doc::manufacture::MAX_SAW_CUTS;
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_add"), "add", room && !f.cut_at.trim().is_empty(), false).clicked() {
+            add = Some(false);
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_from_face"), "", room, false).clicked() {
+            add = Some(true);
+        }
+    });
+    if let Some(from_face) = add {
+        add_cut(app, f, from_face);
+    }
+    if let Some(e) = &f.cut_error {
+        ui_kit::text(ui, e, ui_kit::Text::Error("cam_saw_cut_error"));
+    }
+}
+
+/// The one flat face of the part that is selected, as a geometry reference.
+fn selected_face(app: &SolveApp) -> Result<String, String> {
+    let st = app.session.world_state().map_err(|e| e.to_string())?;
+    let picked = crate::manufacture_operation_form::refs_from_selection(&st, &app.session.selection, crate::manufacture_operation_form::Geometry::Floors);
+    match picked.refs.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(tr!("ui.cam.saw_cut_need_face").to_string()),
+    }
+}
+
+/// A dovetail blank's tenon parameter: lengths in mm, the angle in radians.
+fn tenon(doc: &Document, f: &StockFields) -> Result<Value, String> {
+    let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
+    let angle =
+        if f.tenon_angle.trim().is_empty() { 0.0 } else { length_input::eval(doc, &f.tenon_angle, Kind::Angle).map_err(|e| e.to_string())? };
+    let along = if f.tenon_along == 1 { "y" } else { "x" };
+    Ok(json!({ "width": mm(&f.tenon_width)?, "height": mm(&f.tenon_height)?, "angle": angle, "along": along }))
+}
+
+/// A number without trailing zeros.
+fn trim_number(v: f64) -> String {
+    let text = format!("{v:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" || text.is_empty() { "0".into() } else { text.into() }
+}
+
+/// The tenon's rows under a dovetail blank's sizes.
+fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
+    ui_kit::text(ui, tr!("ui.cam.tenon_note"), ui_kit::Text::Note("cam_tenon_note"));
+    ui_kit::expr_row(ui, tr!("ui.cam.tenon_width"), &mut f.tenon_width);
+    ui_kit::expr_row(ui, tr!("ui.cam.tenon_height"), &mut f.tenon_height);
+    ui_kit::expr_row(ui, tr!("ui.cam.tenon_angle"), &mut f.tenon_angle);
+    let along = [tr!("ui.cam.along_x").to_string(), tr!("ui.cam.along_y").to_string()];
+    let along: Vec<&str> = along.iter().map(String::as_str).collect();
+    ui_kit::choice_row(ui, tr!("ui.cam.tenon_along"), "cam_tenon_along", &mut f.tenon_along, &along);
+}
+
+/// Draw the Stock section.
+pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
+    let names: Vec<String> = STOCK_TYPES.iter().map(|(_, key)| solidcraft_ui_text::tr_by_id(key).to_string()).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    ui_kit::choice_row(ui, tr!("ui.cam.stock_type"), "cam_stock_type", &mut f.kind, &names);
+    let t = f.stock_type();
+    match t {
+        StockType::Body => {
+            let bodies: Vec<&str> = f.bodies.iter().map(String::as_str).collect();
+            ui_kit::choice_row(ui, tr!("ui.cam.stock_body_pick"), "cam_stock_body", &mut f.body, &bodies);
+        }
+        StockType::FromSetup => {
+            let setups: Vec<&str> = f.setups.iter().map(|(_, name)| name.as_str()).collect();
+            ui_kit::choice_row(ui, tr!("ui.cam.stock_setup_pick"), "cam_stock_setup", &mut f.from_setup, &setups);
+            saw_cuts(app, ui, f);
+        }
+        _ if t.relative() => {
+            ui_kit::text(ui, tr!("ui.cam.stock_note"), ui_kit::Text::Note("cam_stock_note"));
+            ui_kit::expr_row(ui, tr!("ui.cam.stock_side"), &mut f.side);
+            ui_kit::expr_row(ui, tr!("ui.cam.stock_top"), &mut f.top);
+            ui_kit::expr_row(ui, tr!("ui.cam.stock_bottom"), &mut f.bottom);
+            if t == StockType::RelativeTube {
+                ui_kit::expr_row(ui, tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter);
+            }
+            ui_kit::expr_row(ui, tr!("ui.cam.stock_round_to"), &mut f.round_to);
+            if t.dovetail() {
+                tenon_rows(ui, f);
+            }
+        }
+        _ => {
+            ui_kit::text(ui, tr!("ui.cam.stock_fixed_note"), ui_kit::Text::Note("cam_stock_fixed_note"));
+            if t.boxed() {
+                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_x"), &mut f.size[0]);
+                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_y"), &mut f.size[1]);
+                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_z"), &mut f.size[2]);
+            } else {
+                ui_kit::expr_row(ui, tr!("ui.cam.stock_diameter"), &mut f.diameter);
+                if t == StockType::FixedTube {
+                    ui_kit::expr_row(ui, tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter);
+                }
+                ui_kit::expr_row(ui, tr!("ui.cam.stock_length"), &mut f.length);
+            }
+            ui_kit::expr_row(ui, tr!("ui.cam.stock_fixed_top"), &mut f.fixed_top);
+            if t.dovetail() {
+                tenon_rows(ui, f);
+            }
+        }
+    }
+}
