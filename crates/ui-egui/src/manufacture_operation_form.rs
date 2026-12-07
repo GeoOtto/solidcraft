@@ -348,17 +348,13 @@ pub struct OperationForm {
     pub peck: String,
     pub dwell: String,
     pub rigid: bool,
-    /// Drill: go the tool's point length deeper (carried as the operation has it; no control yet).
-    pub tip_through: bool,
-    /// Drill: extra depth below the hole, mm (carried as the operation has it; no control yet).
-    pub break_through: f64,
-    /// Contour: roughing passes, finishing passes and the finishing stepover (mm), carried as
-    /// the operation has them (no controls yet).
-    pub contour_passes: (u32, u32, f64),
+    /// Contour: roughing passes at every depth (`stepover` apart), finishing passes at the final
+    /// depth, and the finishing stepover (a length).
+    pub rough_passes: String,
+    pub finish_passes: String,
+    pub finish_stepover: String,
     pub chamfer_width: String,
     pub tip_offset: String,
-    /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
-    pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -534,12 +530,11 @@ impl OperationForm {
             peck: len(1.0),
             dwell: "0".into(),
             rigid: true,
-            tip_through: false,
-            break_through: 0.0,
-            contour_passes: (1, 0, 0.0),
+            rough_passes: "1".into(),
+            finish_passes: "0".into(),
+            finish_stepover: len(FINISH_STEPOVER),
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
-            rest: false,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -656,9 +651,8 @@ impl OperationForm {
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
             }
-            Strategy::Pocket2d { faces, passes, rest } => {
+            Strategy::Pocket2d { faces, passes } => {
                 self.geometry = faces.clone();
-                self.rest = *rest;
                 self.read_passes(doc, passes);
             }
             Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite } => {
@@ -712,10 +706,8 @@ impl OperationForm {
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle, tip_through, break_through } => {
+            Strategy::Drill { holes, cycle } => {
                 self.geometry = holes.clone();
-                self.tip_through = *tip_through;
-                self.break_through = *break_through;
                 let (index, peck, dwell, rigid) = match *cycle {
                     DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
                     DrillCycle::Peck { peck } => (1, Some(peck), None, None),
@@ -1022,7 +1014,40 @@ impl OperationForm {
                     finish_stepover,
                 }
             }
-            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
+            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
+            StrategyChoice::Adaptive => Strategy::Adaptive2d {
+                faces: geometry,
+                passes: passes()?,
+                optimal_load: len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?,
+                from_outside: self.from_outside,
+                heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
+            },
+            StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
+            StrategyChoice::Probe => Strategy::Probe(self.probe(doc, geometry)?),
+            StrategyChoice::Adaptive3d => {
+                let optimal_load = len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                // Each level is cleared at `passes.stepover` radial width: the load.
+                let passes = Passes { stepover: optimal_load, ..passes()? };
+                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces }
+            }
+            StrategyChoice::Parallel => {
+                let angle = length_input::eval(doc, &self.parallel_angle, ValueKind::Angle)
+                    .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_parallel_angle"), reason = &e.to_string()))?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                Strategy::Parallel3d { faces: geometry, passes: passes()?, angle, tolerance, boundary, surfaces, direction }
+            }
+            StrategyChoice::SteepShallow => {
+                if self.slope.trim().is_empty() {
+                    return Err(tr!("ui.cam_op_need_slope").to_string());
+                }
+                let slope = length_input::eval(doc, &self.slope, ValueKind::Angle)
+                    .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
+            }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
                 edges: geometry,
@@ -1043,7 +1068,7 @@ impl OperationForm {
                     "bore" => DrillCycle::Bore { dwell_s: dwell()? },
                     _ => DrillCycle::Drill { dwell_s: dwell()? },
                 };
-                Strategy::Drill { holes: geometry, cycle, tip_through: self.tip_through, break_through: self.break_through }
+                Strategy::Drill { holes: geometry, cycle }
             }
         };
         let kind = match (self.orientation, self.work_plane) {
