@@ -88,7 +88,8 @@ pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<Strin
     if axes["offset"].is_object() {
         f.offset = crate::manufacture_window::offset_text(&axes["offset"]);
     }
-    let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> = serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
+    let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> =
+        serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
     f.workholding = crate::manufacture_workholding::template_fields(doc, &uses);
     // A template with no machine keeps the one the form shows.
     if let Some(m) = preview["machine"].as_str() {
@@ -184,7 +185,13 @@ pub fn save_params(app: &SolveApp, f: &SaveTemplateForm) -> Result<Value, String
 }
 
 /// The Save as Template form. False when it closes.
-pub fn save_form(app: &SolveApp, ui: &mut egui::Ui, f: &mut SaveTemplateForm, run: &mut Option<(&'static str, Value)>, error: &mut Option<String>) -> bool {
+pub fn save_form(
+    app: &SolveApp,
+    ui: &mut egui::Ui,
+    f: &mut SaveTemplateForm,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> bool {
     ui_kit::text(ui, tr!("cmd.cam.setup.save_template"), ui_kit::Text::Heading("cam_save_template"));
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.template_name_hint"));
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.template_default_tip"), |ui| ui_kit::checkbox(ui, tr!("ui.cam.template_default"), &mut f.default));
