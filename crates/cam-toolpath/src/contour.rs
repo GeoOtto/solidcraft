@@ -2,7 +2,8 @@
 //! at every depth level, entering by a tangent lead arc or a ramp along the contour.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_cam_model::{Move, Passes, Side};
+use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Side};
+use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -57,6 +58,211 @@ pub fn contour<K: Regions>(
         }
     }
     Ok(path.finish(passes.clearance_height))
+}
+
+/// Contour moves with several passes (Fusion's "multiple stepovers" and "finishing passes"):
+/// at every depth, `stepovers` roughing passes `passes.stepover` apart, working in toward the
+/// edge; then, at the final depth only, `finish_passes` passes `finish_stepover` apart, the last
+/// one on the edge less the radial stock. Each pass is entered as [`contour`] enters its loops.
+/// With one roughing pass and no finishing pass this is [`contour`].
+///
+/// Inside, a pass further from the edge runs on the area shrunk by the tool radius and what it
+/// leaves; where that shrunk area vanishes, or splits into more loops than the last pass has
+/// (a narrow neck), the pass is dropped at every depth and named by one finding at the last
+/// pass's start, at the final depth (Vera, #168). The other passes are cut.
+#[allow(clippy::too_many_arguments)]
+pub fn contour_passes<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    side: Side,
+    passes: &Passes,
+    stepovers: u32,
+    finish_passes: u32,
+    finish_stepover: f64,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    if stepovers == 1 && finish_passes == 0 {
+        return Ok((contour(kernel, regions, cutter, side, passes, feeds, stop)?, Vec::new()));
+    }
+    check_passes(passes)?;
+    check_regions(regions)?;
+    if regions.is_empty() {
+        return Err(ToolpathError::NoGeometry);
+    }
+    if !(1..=MAX_PASSES).contains(&stepovers) || finish_passes > MAX_PASSES {
+        return Err(ToolpathError::TooManyPasses);
+    }
+    if stepovers > 1 && !(passes.stepover.is_finite() && passes.stepover > 0.0) {
+        return Err(ToolpathError::Parameter { name: "stepover", value: passes.stepover });
+    }
+    if !(finish_stepover.is_finite() && finish_stepover >= 0.0) || (finish_passes > 1 && finish_stepover <= 0.0) {
+        return Err(ToolpathError::Parameter { name: "finishing stepover", value: finish_stepover });
+    }
+    if side == Side::On {
+        return Err(ToolpathError::Unsupported("several passes on a contour run on the edge (no side to step toward)"));
+    }
+    let stock = passes.radial_stock_to_leave;
+    let finish_band = f64::from(finish_passes) * finish_stepover;
+    // Stock left by each pass, outermost first.
+    let rough: Vec<f64> = (0..stepovers).rev().map(|k| stock + finish_band + f64::from(k) * passes.stepover).collect();
+    let finish: Vec<f64> = (0..finish_passes).rev().map(|j| stock + f64::from(j) * finish_stepover).collect();
+    let levels = depth_levels(passes)?;
+    // The centre loops of every pass, the same at each depth; a pass inside that vanishes or
+    // splits is dropped (None) and named once.
+    let edge = centre_loops(kernel, regions, cutter, side, stock, stop)?;
+    let mut findings = Vec::new();
+    let mut dropped = 0usize;
+    let mut loops_of = |left: f64| -> Result<Option<CentreLoops>, ToolpathError> {
+        if side != Side::Inside || left <= stock {
+            return centre_loops(kernel, regions, cutter, side, left, stop).map(Some);
+        }
+        match centre_loops(kernel, regions, cutter, side, left, stop) {
+            Ok(p) if p.loops.len() == edge.loops.len() => Ok(Some(p)),
+            Ok(_) | Err(ToolpathError::ToolDoesNotFit) => {
+                dropped += 1;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    };
+    let rough_left = rough;
+    let finish_left = finish;
+    let rough: Vec<Option<CentreLoops>> = rough_left.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
+    let finish: Vec<Option<CentreLoops>> = finish_left.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
+    // How far past each finish pass the roughing cleared (centre to centre): the outermost kept
+    // roughing pass's stock less the finish pass's. A finish lead reaches about its radius off
+    // the path, so it is shortened to fit there (Ben, #168).
+    let cleared = rough_left.iter().zip(&rough).filter(|(_, p)| p.is_some()).map(|(l, _)| *l).fold(f64::NEG_INFINITY, f64::max);
+    if dropped > 0
+        && let (Some(&z), Some(p)) = (levels.last(), edge.loops.first().and_then(|l| l.segs.first()).map(|s| s.start()))
+    {
+        let text = if dropped == 1 {
+            "1 contour pass left out: no room for it inside the area".to_string()
+        } else {
+            format!("{dropped} contour passes left out: no room for them inside the area")
+        };
+        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
+    }
+    let mut path = Path::new(*feeds);
+    let last = levels.len();
+    let mut z_above = passes.top;
+    for (i, &z) in levels.iter().enumerate() {
+        let finishing = i + 1 == last && finish.is_empty();
+        path.section(&format!("depth {}", i + 1), finishing);
+        for paths in rough.iter().flatten() {
+            pass_round(kernel, &mut path, paths, passes, passes.lead_radius, z_above, z, false, stop)?;
+        }
+        z_above = z;
+    }
+    if let Some(&z) = levels.last()
+        && !finish.is_empty()
+    {
+        // The finishing band stands the whole height of the wall: enter on a lead from the
+        // roughed side when one fits, else down a ramp from the top, else as contour does.
+        path.section("finish", true);
+        let mut plunged = None;
+        for (left, paths) in finish_left.iter().zip(&finish) {
+            let Some(paths) = paths else { continue };
+            let room = (cleared - left).max(0.0);
+            let lead = passes.lead_radius.min(room);
+            let lead = if lead > MIN_LEAD { lead } else { 0.0 };
+            let entered = pass_round(kernel, &mut path, paths, passes, lead, passes.top, z, true, stop)?;
+            if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
+                plunged = plunged.or(entered);
+            }
+        }
+        if let Some(p) = plunged {
+            let text = "Finish pass plunges at its start: the roughing cleared no room for its lead".to_string();
+            findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
+        }
+    }
+    Ok((path.finish(passes.clearance_height), findings))
+}
+
+/// A finding when the stock reaches more than one `stepover` past what an outside contour's
+/// outermost pass cuts (the part grown by the tool radius and `outermost_left`, plus the tool's
+/// diameter): those roughing passes leave a ring or corners of stock standing (Vera, #168).
+/// `stock` is the stock's outline (lowest and highest X, Y). The finding is at a corner of what
+/// is left, at `z`. `None` for other sides, or when the passes reach the stock.
+#[allow(clippy::too_many_arguments)]
+pub fn stock_past_outermost<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    side: Side,
+    stock: ([f64; 2], [f64; 2]),
+    outermost_left: f64,
+    stepover: f64,
+    z: f64,
+    stop: Stop,
+) -> Result<Option<Finding>, ToolpathError> {
+    if side != Side::Outside {
+        return Ok(None);
+    }
+    let reach = offset_regions_until(kernel, regions, 2.0 * cutter.radius + outermost_left + stepover, stop)?;
+    let ([x0, y0], [x1, y1]) = stock;
+    let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
+    let outline = Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    };
+    let left = kernel.region_boolean(&[outline], &reach, BoolOp::Cut, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    // Slivers thinner than the boolean's tolerance are not stock left standing.
+    let at = left.iter().filter(|r| r.area() > TOL).find_map(|r| r.outer.segs.first().map(|s| s.start()));
+    let text = "Stock stands more than one stepover ({}) past what the outermost contour pass cuts";
+    Ok(at.map(|p| Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[stepover]) }))
+}
+
+/// Most roughing (or finishing) passes a contour takes (as `doc` caps them).
+pub const MAX_PASSES: u32 = 50;
+
+/// Shortest lead arc a finish pass takes (mm); a shorter room gives no lead.
+const MIN_LEAD: f64 = 0.05;
+
+/// One pass round every loop of `paths` at `z`, entered from `z_above` by a ramp along the
+/// loop, or a lead arc of at most `lead_radius` (first, when `lead_first`), or straight down.
+/// Returns where the first loop was entered.
+#[allow(clippy::too_many_arguments)]
+fn pass_round<K: Regions>(
+    kernel: &K,
+    path: &mut Path,
+    paths: &CentreLoops,
+    passes: &Passes,
+    lead_radius: f64,
+    z_above: f64,
+    z: f64,
+    lead_first: bool,
+    stop: Stop,
+) -> Result<Option<Vec2>, ToolpathError> {
+    let mut first = None;
+    for lp in &paths.loops {
+        stop.check()?;
+        let (segs, lead) = start_and_lead(kernel, lp, paths, lead_radius)?;
+        let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
+        first.get_or_insert(p);
+        // A lead arc when asked first, or when there is no ramp to come down on.
+        let ramp = passes.ramp_angle.filter(|_| z_above > z && !(lead_first && lead.is_some()));
+        match (ramp, lead) {
+            (Some(angle), _) => {
+                path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
+                let rest = path.ramp_on_loop(&segs, z_above, z, angle);
+                path.segs_at(&rest, z);
+            }
+            (None, Some((lead_in, lead_out))) => {
+                path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
+                path.segs_at(&[lead_in], z);
+                path.segs_at(&segs, z);
+                path.segs_at(&[lead_out], z);
+            }
+            _ => {
+                path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
+                path.segs_at(&segs, z);
+            }
+        }
+    }
+    Ok(first)
 }
 
 /// The tool-centre loops of a contour, oriented for climb milling (material on the tool's
