@@ -334,12 +334,11 @@ fn hostile_input_is_an_error_not_a_crash() {
 
 #[test]
 fn index_planes_at_b_90_face_the_way_the_shop_confirmed() {
-    // The Mazak turns the same ways (George at the machine, proshop-project #25, 2026-12-07).
-    let mazak = TableTable::new(&mazak_vc_ez_16x(), WorkOffset::default()).unwrap();
-    for (i, z) in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].iter().enumerate() {
-        let c = i as f64 * FRAC_PI_2;
-        assert!(close3(mazak.tool_axis_at(&[FRAC_PI_2, c]).unwrap(), *z), "Mazak C {}", c.to_degrees());
-    }
+    // The Mazak's C+ turns clockwise seen from above, like the UMCs (George at the machine,
+    // proshop-project #25, 2026-12-07). Its B direction is not confirmed yet, so only C is held.
+    let mazak = mazak_vc_ez_16x();
+    let c = mazak.table_axes.iter().find(|a| a.address == 'C').unwrap();
+    assert!(close3(c.direction, [0.0, 0.0, -1.0]), "Mazak C turns clockwise from above");
     let k = umc();
     // B+90 turns the platter to face -X and C+ turns it clockwise seen from above, so at B = 90
     // the WCS direction brought up to the spindle is +X at C0, then turns +Y, -X, -Y.

@@ -6,9 +6,12 @@
 //!   (400 mm); 12,000 rpm spindle (15,000 and 20,000 optional; the shop's not confirmed);
 //!   rapids 1,260 ipm in X, Y and Z; MAZATROL SmoothEz 5 control.
 //! - Mazak's operating manual (CD55SG0011E) spec table: B -110 to +40 degrees, C 360 degrees.
-//! - Rotary directions: the shop's own machine (George, 2026-12-07, proshop-project #25): with B
-//!   at +90 the table faces the machine's left, and C+ turns the table clockwise seen from above,
-//!   the same as the UMCs, so B is about -Y and C about -Z.
+//! - C direction from the shop's own machine (George, 2026-12-07, proshop-project #25): C+ turns
+//!   the table clockwise seen from above, the same as the UMCs, so C is about -Z.
+//! - B direction NOT yet confirmed. The answer on #25 said "B+90 faces the table left", but B+90
+//!   is outside the manual's -110..+40 (the shop's Fusion definition reads -40..+110, the other
+//!   sign), so it may have been read as the UMC's question. B stays about -Y, like the UMCs, as a
+//!   placeholder until George says which way the table faces at B-90.
 //! - NOT from a source: the cutting feed limit (taken as the rapid until read off the machine)
 //!   and the pivot. Tool tip control (G43.4) is installed (#25), but `tcpc` and
 //!   `dynamic_work_offset` stay false until the Mazak post posts under it: the post solves no
@@ -41,8 +44,8 @@ fn rotary(address: char, direction: [f64; 3], pivot: [f64; 3], limits: RotaryLim
 }
 
 /// The Mazak VC-Ez 16X: 705 x 410 x 410 mm travel, B -110 to +40 degrees, C continuous, 400 mm
-/// table, 12,000 rpm, 1,260 ipm rapids, posted by `mazak-smooth`. Rotary directions from the
-/// shop's machine; the pivot is a placeholder (see the module notes).
+/// table, 12,000 rpm, 1,260 ipm rapids, posted by `mazak-smooth`. C's direction is from the
+/// shop's machine; B's direction and the pivot are placeholders (see the module notes).
 #[must_use]
 pub fn mazak_vc_ez_16x() -> Machine {
     let (x, y, z) = (705.0, 410.0, 410.0);
