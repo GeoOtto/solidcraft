@@ -678,3 +678,41 @@ fn rest_reads_an_earlier_operation_in_its_own_frame() {
     let thick = run(Earlier { part: &part, stack: &big, frame: Frame::IDENTITY, region: Vec::new(), stock: 0.2, complete: true });
     assert_eq!(thick, steep_shallow(&part, &small, &region, &set, Stop::NEVER).unwrap());
 }
+
+/// Pictures for George (not a check): the sharp pocket finished with a 10 mm ball, the 3 mm ball
+/// over everything, and the 3 mm ball as rest only, as JSON moves to `$REST_PICTURES`.
+#[test]
+#[ignore]
+fn rest_pictures() {
+    use solidcraft_cam_surface::rest::{Earlier, Rest};
+    let Ok(dir) = std::env::var("REST_PICTURES") else { return };
+    let body = sharp_pocket_body();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(0.05)).unwrap();
+    let pts: Vec<[f64; 3]> = mesh.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+    std::fs::write(format!("{dir}/rest-mesh.json"), serde_json::json!({"points": pts, "triangles": mesh.triangles}).to_string()).unwrap();
+    let region = vec![vec![[-14.5, -9.5], [14.5, -9.5], [14.5, 9.5], [-14.5, 9.5]]];
+    let (big, small) = (ball(10.0), ball(3.0));
+    let set = SteepShallow { stepdown: 0.5, stepover: 0.5, floor: -20.0, ..settings() };
+    let rest = Rest {
+        earlier: vec![Earlier { part: &part, stack: &big, frame: Frame::IDENTITY, region: Vec::new(), stock: 0.0, complete: true }],
+        frame: Frame::IDENTITY,
+        stock: 0.0,
+    };
+    let write = |name: &str, plan: &solidcraft_cam_surface::parallel::Planned, secs: f64| {
+        let moves: Vec<serde_json::Value> = plan.moves.iter().map(|m| serde_json::json!({"kind": format!("{:?}", m.kind), "to": m.to})).collect();
+        let gaps = plan.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
+        std::fs::write(format!("{dir}/{name}.json"), serde_json::json!({"moves": moves, "unreached": gaps, "seconds": secs}).to_string()).unwrap();
+    };
+    let timed = |f: &dyn Fn() -> solidcraft_cam_surface::parallel::Planned| {
+        let t = std::time::Instant::now();
+        let p = f();
+        (p, t.elapsed().as_secs_f64())
+    };
+    let (p, t) = timed(&|| steep_shallow(&part, &big, &region, &set, Stop::NEVER).unwrap());
+    write("rest-big", &p, t);
+    let (p, t) = timed(&|| steep_shallow(&part, &small, &region, &set, Stop::NEVER).unwrap());
+    write("rest-small-all", &p, t);
+    let (p, t) = timed(&|| solidcraft_cam_surface::steep::steep_shallow_rest(&part, &small, &region, &set, &rest, Stop::NEVER).unwrap());
+    write("rest-small", &p, t);
+}
