@@ -187,12 +187,15 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 mod manufacture_engrave_view;
+pub mod manufacture_feeds;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
 pub mod manufacture_templates;
+mod manufacture_tool_figure;
+mod manufacture_tool_picker;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
 pub mod manufacture_window;

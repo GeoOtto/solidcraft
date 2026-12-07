@@ -61,6 +61,9 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 - `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
   angle of a point. A chamfer mill's, countersink's, spot drill's, centre drill's or drill's
   angle is its `tip_angle` (a 90 degree chamfer mill is `tip_angle` π/2), never `taper_angle`.
+- `body_length` is the stick-out from the holder face, the length machining reads.
+  `overall_length` is informational (the setup sheet); 0 means not known, and a tool is never
+  called different from the library's for its overall length alone.
 - `tip_diameter` (mm) is the flat at the point of a chamfer mill, countersink or engraving
   point; 0 or left out is a sharp point on a spot drill or drill, and not known on other kinds.
   It must be less than `diameter`.
