@@ -439,3 +439,58 @@ fn a_chamfer_on_a_picked_hole_edge_runs_inside_the_hole() {
         assert!(r < 3.0, "{m:?} at {r} from the hole's centre");
     }
 }
+
+/// Every edge of the plate's front face (y = 0).
+fn front_face_edges(s: &Session) -> Vec<String> {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let found: Vec<String> = (0..edges.len())
+        .filter(|&i| edges[i].1.len() >= 2 && edges[i].1.iter().all(|p| p.y.abs() < 1e-9))
+        .map(|i| format_geometry_ref("Part", &names[i]))
+        .collect();
+    assert_eq!(found.len(), 4, "{found:?}");
+    found
+}
+
+#[test]
+fn every_edge_of_a_side_face_finds_its_loop_even_through_a_turned_work_plane() {
+    let (mut s, setup) = plate();
+    let edges = front_face_edges(&s);
+    // The front face seen square on, and through a work plane turned 37° about its normal.
+    let a = 37f64.to_radians();
+    for x_axis in [[1.0, 0.0, 0.0], [a.cos(), 0.0, a.sin()]] {
+        for edge in &edges {
+            let strategy = json!({"strategy": "contour2d", "edges": [edge], "passes": passes(0.0, -1.0), "side": "outside"});
+            let kind = json!({"kind": "positional", "origin": [0.0, 0.0, 0.0], "x_axis": x_axis, "z_axis": [0.0, -1.0, 0.0], "strategy": strategy});
+            let op = add_op(&mut s, &setup, kind);
+            let made = s.execute("cam.operation.generate", &json!({"operation": op}));
+            assert!(made.is_ok(), "{edge} with X {x_axis:?}: {made:?}");
+        }
+    }
+}
+
+#[test]
+fn edge_points_a_hair_off_their_loop_still_lie_on_it() {
+    // A 60 x 20 side face's outline; the edge along its bottom read back with 1e-13 mm of noise
+    // either way, as on George's plate.
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+    let outer = Loop2 {
+        segs: vec![
+            line(v(0.0, 0.0), v(60.0, 0.0)),
+            line(v(60.0, 0.0), v(60.0, 20.0)),
+            line(v(60.0, 20.0), v(0.0, 20.0)),
+            line(v(0.0, 20.0), v(0.0, 0.0)),
+        ],
+    };
+    let alone = Region2 { outer, holes: Vec::new() };
+    for noise in [1e-13, -1e-13] {
+        assert!(edge_on_loop(&alone, &[v(0.0, noise), v(60.0, -noise)]), "{noise}");
+        assert!(edge_on_loop(&alone, &[v(60.0 + noise, 0.0), v(60.0 - noise, 20.0)]), "{noise}");
+    }
+    // An edge off the outline (a line across the face, or a step 0.01 away) is not on it.
+    assert!(!edge_on_loop(&alone, &[v(10.0, 10.0), v(50.0, 10.0)]));
+    assert!(!edge_on_loop(&alone, &[v(10.0, 0.01), v(50.0, 0.01)]));
+}

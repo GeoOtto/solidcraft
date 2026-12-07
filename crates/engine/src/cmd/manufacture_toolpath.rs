@@ -307,8 +307,8 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
                         }
                     };
                     let alone = Region2 { outer, holes: Vec::new() };
-                    // The kernel decides exactly whether each of the edge's points lies on this loop.
-                    let holds = local.iter().all(|p| matches!(Solidcore.region_place(&alone, *p), Ok(RegionPlace::Boundary)));
+                    // Each of the edge's points lies on this loop.
+                    let holds = edge_on_loop(&alone, &local);
                     if !holds {
                         continue;
                     }
@@ -327,6 +327,15 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
         used.push(b.name.clone());
     }
     Ok((out, used, level_z))
+}
+
+/// Whether every point of an edge (in the loop's plane) lies on `alone`'s outline: exactly, as the
+/// kernel decides, or within the plane tolerance, since points read back from a body carry
+/// rounding noise (about 1e-13 mm on George's plate) that can read as just inside or outside.
+fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
+    points
+        .iter()
+        .all(|p| matches!(Solidcore.region_place(alone, *p), Ok(RegionPlace::Boundary)) || resolve::near_loop(&alone.outer, *p, resolve::ON_PLANE))
 }
 
 /// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
