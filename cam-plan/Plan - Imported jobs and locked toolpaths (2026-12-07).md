@@ -64,7 +64,7 @@ The operation stores a key, not the moves. The moves are a separate stored item 
 
 ## The bundle (`solidcraft-cam-job/1`)
 
-A folder: `job.json`, one moves file per operation (`moves/<op>.json`, the same `Vec<Move>` shape, in the bundle's units), and the model (`model.step` or `model.igs`). `job.json`:
+A folder: `job.json`, one moves file per operation (`moves/<op>.json`, the same `Vec<Move>` JSON as `cam_model::Move` saves it, `{"kind": {"kind": "linear"}, "to": [...], "axis": [...], "feed": ...}`, in the bundle's units), and the model (`model.step` or `model.igs`). `job.json`:
 
 ```json
 { "format": "solidcraft-cam-job/1", "units": "inch",
@@ -72,7 +72,7 @@ A folder: `job.json`, one moves file per operation (`moves/<op>.json`, the same 
   "model": "model.step",
   "setups": [ { "id": "s1", "name": "OP50", "origin": [0,0,0], "x_axis": [1,0,0], "z_axis": [0,0,1],
                 "work_offset": "G54", "stock": null } ],
-  "tools": [ { "id": "t5", "number": 5, "tool": { "...": "a cam_model::Tool in the bundle's units" } } ],
+  "tools": [ { "id": "t5", "number": 5, "...": "a tool exactly as a solidcraft-tool-library/1 file holds it (mm, radians)" } ],
   "operations": [ { "id": "o1", "name": "EM .5 Contour", "setup": "s1", "tool": "t5",
                     "spindle_rpm": 6000, "cutting_feed": 40, "plunge_feed": 10, "coolant": "flood",
                     "work_plane": null, "moves": "moves/o1.json", "point": "tip",
