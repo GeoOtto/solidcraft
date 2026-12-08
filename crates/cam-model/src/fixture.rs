@@ -363,6 +363,10 @@ pub enum SetupFinding {
     /// given a place on the table): it is placed on the stock too, one inside the other. Give
     /// the one that stands idle its place on the table, or take it out.
     StockHeldTwice { fixture: String, first: String },
+    /// The setup's template named fixture `fixture` (a use id) twice: the setup was made with the
+    /// first only. Cleared once the setup no longer holds `fixture`, or holds another use of the
+    /// same library fixture beside it.
+    FixtureTwiceInTemplate { fixture: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
