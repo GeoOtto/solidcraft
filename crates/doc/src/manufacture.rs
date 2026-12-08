@@ -1064,6 +1064,7 @@ mod tests {
             helix_diameter: None,
             feed_height: None,
             height_refs: None,
+            leads: None,
         };
         let scribe = |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.127)).is_ok());
