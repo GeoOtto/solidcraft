@@ -56,14 +56,17 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
 }
 
 #[test]
-fn a_playback_names_an_operation_it_leaves_out_and_refuses_what_it_cannot_play() {
+fn a_playback_names_an_operation_it_leaves_out_and_opens_even_with_nothing_to_play() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    // A pocket on no faces makes no toolpath: alone, there is nothing to play, said by name.
+    // A pocket on no faces makes no toolpath: alone, the playback still opens on the uncut stock
+    // and says why nothing moves (things go through by default).
     let empty = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [], "passes": passes(20.0, 15.0)}));
     let go = AtomicBool::new(false);
-    let why = begin_playback(&s, &setup).unwrap().build(&go).err().unwrap();
-    assert!(why.starts_with("nothing to play") && why.contains("has no toolpath yet") && !why.contains("cam."), "{why}");
+    let idle = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(idle.duration() == 0.0 && idle.operations().is_empty() && idle.pose(0.0).is_none(), "{}", idle.duration());
+    assert!(idle.notes().iter().any(|n| n.contains("has no toolpath yet") && !n.contains("cam.")), "{:?}", idle.notes());
+    assert!((volume(&idle.stock(0.0, &go).unwrap()) - 64.0 * 44.0 * 21.0).abs() < 1e-6);
     // With a real pocket beside it, that one plays and the empty one is a note.
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let player = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
@@ -80,12 +83,13 @@ fn a_playback_names_an_operation_it_leaves_out_and_refuses_what_it_cannot_play()
     let stop = AtomicBool::new(true);
     assert_eq!(begin_playback(&s, &setup).unwrap().build(&stop).err().unwrap(), STOPPED);
     assert_eq!(player.stock(player.duration(), &stop).unwrap_err(), STOPPED);
-    // No such setup; a setup whose operations are all suppressed.
+    // No such setup is refused; a setup whose operations are all suppressed opens uncut, noted.
     assert!(begin_playback(&s, "no such setup").is_err());
     for id in [&empty, &op] {
         run(&mut s, "cam.operation.update", json!({"operation": id, "suppressed": true}));
     }
-    assert!(begin_playback(&s, &setup).is_err());
+    let none = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(none.duration() == 0.0 && none.notes().iter().any(|n| n.starts_with("nothing to play")), "{:?}", none.notes());
 }
 
 #[test]

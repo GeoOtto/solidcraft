@@ -72,16 +72,14 @@ pub struct PlaybackJob {
     setup: String,
 }
 
-/// Starts the playback of `setup`: refused at once when there is no such setup or it has no
-/// operation to play.
+/// Starts the playback of `setup`: refused at once only when there is no such setup. A setup
+/// with nothing to play opens on its uncut stock with a note (George, 2026-12-08: things go
+/// through by default).
 ///
 /// # Errors
-/// A setup that is not in the program, or one whose operations are all suppressed or missing.
+/// A setup that is not in the program.
 pub fn begin_playback(s: &Session, setup: &str) -> Result<PlaybackJob, String> {
-    let found = s.doc.manufacture.setups.iter().find(|x| x.id == setup).ok_or_else(|| format!("no setup {setup:?}"))?;
-    if !found.operations.iter().any(|o| !o.suppressed) {
-        return Err("this setup has no operation to play".into());
-    }
+    s.doc.manufacture.setups.iter().find(|x| x.id == setup).ok_or_else(|| format!("no setup {setup:?}"))?;
     Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string() })
 }
 
@@ -105,11 +103,8 @@ impl PlaybackJob {
         let gathered = gather(s, &st, si, None, &cancel)?;
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let mut notes = gathered.notes.clone();
-        if runs.last().is_none_or(|r| r.operations.is_empty()) {
-            return Err(match notes.first() {
-                Some(first) => format!("nothing to play: {first}"),
-                None => "nothing to play: this setup has no operation with a toolpath".into(),
-            });
+        if runs.last().is_none_or(|r| r.operations.is_empty()) && notes.is_empty() {
+            notes.push("nothing to play: this setup has no operation to cut, so its stock is shown uncut".into());
         }
         let rapid = rapid_rate(mfg, mfg.setups.get(si).and_then(|x| x.machine.as_deref()));
         let mut cell = None;
