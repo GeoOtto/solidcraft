@@ -176,6 +176,12 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
         }
     };
     match &setup.stock {
+        Stock::Box { min, max, tenon: Some(t) } if t.height > 0.0 && t.height < max[2] - min[2] => {
+            // The block above the dovetail, then the tenon under it.
+            let shoulder = min[2] + t.height;
+            boxed(&mut out, [min[0], min[1], shoulder], *max);
+            tenon(&mut out, w, *min, *max, t);
+        }
         Stock::Box { min, max, .. } => boxed(&mut out, *min, *max),
         Stock::Cylinder { center, radius, z_min, z_max } => round(&mut out, w, *center, &[*radius], *z_min, *z_max),
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
@@ -190,6 +196,41 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
         }
     }
     Ok(out)
+}
+
+/// A box stock's dovetail tenon, in design coordinates: it runs the stock's length along
+/// `t.along`, centered across it, `t.width` wide where it meets the block and wider by its
+/// flank angle down to the stock's bottom (never wider than the block). Its top is the block's
+/// own bottom face, so only its flanks, bottom and ends are added.
+fn tenon(out: &mut Preview, w: &Wcs, min: [f64; 3], max: [f64; 3], t: &solidcraft_doc::manufacture::model::Tenon) {
+    use solidcraft_doc::manufacture::model::StockAxis;
+    let (along, across) = match t.along {
+        StockAxis::X => (0, 1),
+        StockAxis::Y => (1, 0),
+    };
+    let middle = (min[across] + max[across]) / 2.0;
+    let most = (max[across] - min[across]) / 2.0;
+    let top = (t.width / 2.0).clamp(0.0, most);
+    let bottom = (t.width / 2.0 + t.height * t.angle.tan()).clamp(top, most);
+    if !(top.is_finite() && bottom.is_finite()) {
+        return;
+    }
+    // Corners: bit 0 the far end along the tenon, bit 1 the far side across it, bit 2 the top.
+    let c = |i: usize| {
+        let half = if i & 4 == 0 { bottom } else { top };
+        let mut p = [0.0; 3];
+        p[along] = if i & 1 == 0 { min[along] } else { max[along] };
+        p[across] = if i & 2 == 0 { middle - half } else { middle + half };
+        p[2] = if i & 4 == 0 { min[2] } else { min[2] + t.height };
+        from_wcs(w, p)
+    };
+    // The bottom's outline, the four flank edges, and where the flanks meet the block.
+    for (a, b) in [(0, 1), (2, 3), (0, 2), (1, 3), (0, 4), (1, 5), (2, 6), (3, 7), (4, 5), (6, 7)] {
+        out.stock_edges.push([c(a), c(b)]);
+    }
+    for f in [[0, 1, 3, 2], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] {
+        out.stock_faces.push(f.iter().map(|i| c(*i)).collect());
+    }
 }
 
 /// A round stock's rings at both ends (the first radius also gets its side), in design
