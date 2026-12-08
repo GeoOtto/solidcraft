@@ -45,6 +45,8 @@ mod oracle_cases;
 mod plugin_tools;
 #[path = "rebuild_topology.rs"]
 mod rebuild_topology;
+#[path = "reference_print.rs"]
+mod reference_print;
 #[path = "run_results.rs"]
 mod run_results;
 #[path = "run_strict.rs"]
