@@ -1,0 +1,384 @@
+//! A stock as a closed triangle mesh, for turning into a solid body (`cam.stock.to_body`,
+//! `cam-plan/Plan - Stock to a solid body (2026-12-06).md`).
+//!
+//! Each column's material intervals are boxes over its cell. The mesh is their outside: tops and
+//! bottoms, and the walls between neighbouring columns where one has material the other has
+//! not. Faces of one kind in one plane are merged into rectangles, so a flat floor is one
+//! rectangle, not one per column. Every rectangle is triangulated over its corners and every
+//! other rectangle's corner lying on its edges, so two faces meeting along an edge split it at
+//! the same points: no gaps and no T-junctions. The mesh is exactly the dexel solid (same volume,
+//! same bounds); what it means for the real stock is the caller's to say (a grown copy,
+//! [`crate::snapshot_growth`], holds the real stock with room to spare).
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use solidcraft_math::{Rigid3, Vec3};
+
+use crate::{DexelStock, SimError};
+
+/// A closed triangle mesh: triangles counter-clockwise seen from outside, sharing their vertices.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClosedMesh {
+    pub positions: Vec<[f64; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+    /// The solid touches itself along an edge (two blocks meeting only at an edge, or diagonally
+    /// across a corner), so some edges have four triangles; a mesh-to-solid conversion has to
+    /// repair those.
+    pub self_touching: bool,
+}
+
+impl ClosedMesh {
+    /// The mesh moved by `frame`.
+    #[must_use]
+    pub fn moved(mut self, frame: &Rigid3) -> ClosedMesh {
+        for p in &mut self.positions {
+            let q = frame.point(Vec3::new(p[0], p[1], p[2]));
+            *p = [q.x, q.y, q.z];
+        }
+        self
+    }
+
+    /// The volume it encloses, mm³ (the divergence theorem over its triangles).
+    #[must_use]
+    pub fn volume(&self) -> f64 {
+        let at = |k: u32| self.positions.get(k as usize).copied().unwrap_or([0.0; 3]);
+        self.triangles
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
+                a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+            })
+            .sum::<f64>()
+            / 6.0
+    }
+}
+
+/// A lattice point: the column corner (I, J) at height z. Corner I stands at the left edge of
+/// column I (column I − 1's right edge).
+#[derive(Clone, Copy, PartialEq)]
+struct Corner {
+    i: u32,
+    j: u32,
+    z: f64,
+}
+
+fn bits(z: f64) -> u64 {
+    // −0 and +0 are the same height.
+    if z == 0.0 { 0 } else { z.to_bits() }
+}
+
+/// The corners of every face, by the line they lie on, to split each face's edges where another
+/// face's corner lies on them.
+#[derive(Default)]
+struct Lines {
+    along_x: HashMap<(u32, u64), Vec<u32>>,
+    along_y: HashMap<(u32, u64), Vec<u32>>,
+    along_z: HashMap<(u32, u32), Vec<f64>>,
+}
+
+impl Lines {
+    fn add(&mut self, c: Corner) {
+        self.along_x.entry((c.j, bits(c.z))).or_default().push(c.i);
+        self.along_y.entry((c.i, bits(c.z))).or_default().push(c.j);
+        self.along_z.entry((c.i, c.j)).or_default().push(c.z);
+    }
+
+    fn sort(&mut self) {
+        for v in self.along_x.values_mut().chain(self.along_y.values_mut()) {
+            v.sort_unstable();
+            v.dedup();
+        }
+        for v in self.along_z.values_mut() {
+            v.sort_by(f64::total_cmp);
+            v.dedup_by(|a, b| bits(*a) == bits(*b));
+        }
+    }
+
+    /// The corners strictly between `a` and `b` (which differ in one of I, J, z), from `a`.
+    fn between(&self, a: Corner, b: Corner, out: &mut Vec<Corner>) {
+        if a.i != b.i {
+            let (lo, hi) = (a.i.min(b.i), a.i.max(b.i));
+            let Some(v) = self.along_x.get(&(a.j, bits(a.z))) else { return };
+            let start = out.len();
+            out.extend(v.iter().filter(|&&i| i > lo && i < hi).map(|&i| Corner { i, ..a }));
+            if b.i < a.i {
+                out[start..].reverse();
+            }
+        } else if a.j != b.j {
+            let (lo, hi) = (a.j.min(b.j), a.j.max(b.j));
+            let Some(v) = self.along_y.get(&(a.i, bits(a.z))) else { return };
+            let start = out.len();
+            out.extend(v.iter().filter(|&&j| j > lo && j < hi).map(|&j| Corner { j, ..a }));
+            if b.j < a.j {
+                out[start..].reverse();
+            }
+        } else {
+            let (lo, hi) = if a.z < b.z { (a.z, b.z) } else { (b.z, a.z) };
+            let Some(v) = self.along_z.get(&(a.i, a.j)) else { return };
+            let start = out.len();
+            out.extend(v.iter().filter(|&&z| z > lo && z < hi).map(|&z| Corner { z, ..a }));
+            if b.z < a.z {
+                out[start..].reverse();
+            }
+        }
+    }
+}
+
+/// `a` less `b`, both sorted disjoint intervals.
+fn difference(a: &[(f64, f64)], b: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
+    out.clear();
+    for &(lo, hi) in a {
+        let mut from = lo;
+        for &(c, d) in b {
+            if d <= from || c >= hi {
+                continue;
+            }
+            if c > from {
+                out.push((from, c));
+            }
+            from = from.max(d);
+            if from >= hi {
+                break;
+            }
+        }
+        if from < hi {
+            out.push((from, hi));
+        }
+    }
+}
+
+/// Merges cells (row, col), sorted by row then col, into rectangles (col0, col1, row0, row1),
+/// inclusive: runs along each row, then runs of the same span in rows one after another.
+fn rectangles(cells: &[(u32, u32)]) -> Vec<(u32, u32, u32, u32)> {
+    let mut out = Vec::new();
+    // Open rectangles by their column span: (first row, last row).
+    let mut open: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+    let mut k = 0;
+    while k < cells.len() {
+        let row = cells[k].0;
+        let mut runs = Vec::new();
+        while k < cells.len() && cells[k].0 == row {
+            let c0 = cells[k].1;
+            let mut c1 = c0;
+            k += 1;
+            while k < cells.len() && cells[k].0 == row && cells[k].1 == c1 + 1 {
+                c1 += 1;
+                k += 1;
+            }
+            runs.push((c0, c1));
+        }
+        let mut next: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+        for span in runs {
+            match open.remove(&span) {
+                Some((r0, last)) if last + 1 == row => {
+                    next.insert(span, (r0, row));
+                }
+                Some((r0, last)) => {
+                    out.push((span.0, span.1, r0, last));
+                    next.insert(span, (row, row));
+                }
+                None => {
+                    next.insert(span, (row, row));
+                }
+            }
+        }
+        for (span, (r0, last)) in open.drain() {
+            out.push((span.0, span.1, r0, last));
+        }
+        open = next;
+    }
+    for (span, (r0, last)) in open {
+        out.push((span.0, span.1, r0, last));
+    }
+    out.sort_unstable();
+    out
+}
+
+/// A cell at which a stock of `triangles` at `cell` comes to at most `max` triangles. Walls grow
+/// as 1/cell and 3D-finished floors as 1/cell², so scaling the cell by the whole ratio is enough
+/// for both; rounded up to the next hundredth of a millimetre.
+#[must_use]
+pub fn coarser_cell(cell: f64, triangles: usize, max: usize) -> f64 {
+    let ratio = (triangles as f64 / max.max(1) as f64).max(1.0);
+    (cell * ratio * 100.0).ceil() / 100.0
+}
+
+impl DexelStock {
+    /// The material as a closed mesh in the stock's own frame ([`crate::solid`]). Refuses before
+    /// building it when it would hold more than `max_triangles`.
+    ///
+    /// # Errors
+    /// [`SimError::Stock`] for an empty stock or a grid too large to index;
+    /// [`SimError::TooMuchWork`] for a mesh past `max_triangles`, naming its size and a cell that
+    /// fits ([`coarser_cell`]).
+    pub fn solid_mesh(&self, max_triangles: usize) -> Result<ClosedMesh, SimError> {
+        let (nx, ny) = self.dims();
+        let (Ok(nx32), Ok(ny32)) = (u32::try_from(nx), u32::try_from(ny)) else {
+            return Err(SimError::Stock("the stock's grid is too large".into()));
+        };
+        let empty: &[(f64, f64)] = &[];
+        let col = |i: i64, j: i64| -> &[(f64, f64)] {
+            if i < 0 || j < 0 || i >= nx as i64 || j >= ny as i64 { empty } else { self.column(i as usize, j as usize) }
+        };
+        let mut faces: Vec<[Corner; 4]> = Vec::new();
+        // Tops and bottoms, merged by height.
+        let mut flats: HashMap<(u64, bool), Vec<(u32, u32)>> = HashMap::new();
+        for j in 0..ny32 {
+            for i in 0..nx32 {
+                for &(a, b) in self.column(i as usize, j as usize) {
+                    flats.entry((bits(b), true)).or_default().push((j, i));
+                    flats.entry((bits(a), false)).or_default().push((j, i));
+                }
+            }
+        }
+        for ((zb, up), cells) in flats {
+            let z = f64::from_bits(zb);
+            for (i0, i1, j0, j1) in rectangles(&cells) {
+                let c = |i, j| Corner { i, j, z };
+                faces.push(if up {
+                    [c(i0, j0), c(i1 + 1, j0), c(i1 + 1, j1 + 1), c(i0, j1 + 1)]
+                } else {
+                    [c(i0, j0), c(i0, j1 + 1), c(i1 + 1, j1 + 1), c(i1 + 1, j0)]
+                });
+            }
+        }
+        // Walls on the lines between columns, merged along the line where the heights match.
+        let mut piece = Vec::new();
+        let mut walls: HashMap<(bool, u32, bool, u64, u64), Vec<(u32, u32)>> = HashMap::new();
+        for line in 0..=nx32 {
+            for j in 0..ny32 {
+                let (left, right) = (col(i64::from(line) - 1, i64::from(j)), col(i64::from(line), i64::from(j)));
+                for (from, to, facing) in [(left, right, true), (right, left, false)] {
+                    difference(from, to, &mut piece);
+                    for &(z0, z1) in &piece {
+                        walls.entry((true, line, facing, bits(z0), bits(z1))).or_default().push((0, j));
+                    }
+                }
+            }
+        }
+        for line in 0..=ny32 {
+            for i in 0..nx32 {
+                let (below, above) = (col(i64::from(i), i64::from(line) - 1), col(i64::from(i), i64::from(line)));
+                for (from, to, facing) in [(below, above, true), (above, below, false)] {
+                    difference(from, to, &mut piece);
+                    for &(z0, z1) in &piece {
+                        walls.entry((false, line, facing, bits(z0), bits(z1))).or_default().push((0, i));
+                    }
+                }
+            }
+        }
+        for ((across_x, line, facing, z0b, z1b), mut cells) in walls {
+            cells.sort_unstable();
+            let (z0, z1) = (f64::from_bits(z0b), f64::from_bits(z1b));
+            for (a, b, _, _) in rectangles(&cells) {
+                let b = b + 1;
+                faces.push(match (across_x, facing) {
+                    // On the line I = `line`, from row a to b: material on the low side faces +X.
+                    (true, true) => [
+                        Corner { i: line, j: a, z: z0 },
+                        Corner { i: line, j: b, z: z0 },
+                        Corner { i: line, j: b, z: z1 },
+                        Corner { i: line, j: a, z: z1 },
+                    ],
+                    (true, false) => [
+                        Corner { i: line, j: a, z: z0 },
+                        Corner { i: line, j: a, z: z1 },
+                        Corner { i: line, j: b, z: z1 },
+                        Corner { i: line, j: b, z: z0 },
+                    ],
+                    // On the line J = `line`, from column a to b: material below faces +Y.
+                    (false, true) => [
+                        Corner { i: a, j: line, z: z0 },
+                        Corner { i: a, j: line, z: z1 },
+                        Corner { i: b, j: line, z: z1 },
+                        Corner { i: b, j: line, z: z0 },
+                    ],
+                    (false, false) => [
+                        Corner { i: a, j: line, z: z0 },
+                        Corner { i: b, j: line, z: z0 },
+                        Corner { i: b, j: line, z: z1 },
+                        Corner { i: a, j: line, z: z1 },
+                    ],
+                });
+            }
+        }
+        if faces.is_empty() {
+            return Err(SimError::Stock("the stock has no material".into()));
+        }
+        // Each face's outline: its corners and every other corner on its edges.
+        let mut lines = Lines::default();
+        for f in &faces {
+            for &c in f {
+                lines.add(c);
+            }
+        }
+        lines.sort();
+        let mut outlines: Vec<Vec<Corner>> = Vec::with_capacity(faces.len());
+        let mut triangles = 0usize;
+        for f in &faces {
+            let mut o = Vec::with_capacity(4);
+            for k in 0..4 {
+                o.push(f[k]);
+                lines.between(f[k], f[(k + 1) % 4], &mut o);
+            }
+            triangles += if o.len() == 4 { 2 } else { o.len() };
+            // Past the cap the rest are only counted, to say which cell would fit.
+            if triangles <= max_triangles {
+                outlines.push(o);
+            }
+        }
+        if triangles > max_triangles {
+            return Err(SimError::TooMuchWork(format!(
+                "the stock as a solid would have {triangles} triangles, more than {max_triangles}: a cell of {:.2} mm or coarser fits",
+                coarser_cell(self.cell(), triangles, max_triangles)
+            )));
+        }
+        // The mesh: shared corners, and a centre point for an outline of more than four.
+        let (x0, y0) = self.center(0, 0);
+        let h = self.cell() / 2.0;
+        let cell = self.cell();
+        let place = |c: Corner| [x0 - h + f64::from(c.i) * cell, y0 - h + f64::from(c.j) * cell, c.z];
+        let mut index: HashMap<(u32, u32, u64), u32> = HashMap::new();
+        let mut mesh = ClosedMesh::default();
+        let mut vertex = |mesh: &mut ClosedMesh, c: Corner| -> Result<u32, SimError> {
+            if let Some(&k) = index.get(&(c.i, c.j, bits(c.z))) {
+                return Ok(k);
+            }
+            let k = u32::try_from(mesh.positions.len()).map_err(|_| SimError::Stock("too many vertices".into()))?;
+            mesh.positions.push(place(c));
+            index.insert((c.i, c.j, bits(c.z)), k);
+            Ok(k)
+        };
+        for o in &outlines {
+            let ks = o.iter().map(|&c| vertex(&mut mesh, c)).collect::<Result<Vec<u32>, SimError>>()?;
+            if ks.len() == 4 {
+                mesh.triangles.push([ks[0], ks[1], ks[2]]);
+                mesh.triangles.push([ks[0], ks[2], ks[3]]);
+                continue;
+            }
+            // The rectangle's centre: halfway between its first corner and the outline point
+            // farthest from it, the opposite corner.
+            let a = place(o[0]);
+            let far = o.iter().map(|&p| place(p)).fold(a, |best, p| {
+                let d = |q: [f64; 3]| (q[0] - a[0]).powi(2) + (q[1] - a[1]).powi(2) + (q[2] - a[2]).powi(2);
+                if d(p) > d(best) { p } else { best }
+            });
+            let centre = [(a[0] + far[0]) / 2.0, (a[1] + far[1]) / 2.0, (a[2] + far[2]) / 2.0];
+            let k = u32::try_from(mesh.positions.len()).map_err(|_| SimError::Stock("too many vertices".into()))?;
+            mesh.positions.push(centre);
+            for n in 0..ks.len() {
+                mesh.triangles.push([k, ks[n], ks[(n + 1) % ks.len()]]);
+            }
+        }
+        // An edge of more than two triangles: the solid touches itself there.
+        let mut uses: HashMap<(u32, u32), u32> = HashMap::new();
+        for t in &mesh.triangles {
+            for e in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *uses.entry((e.0.min(e.1), e.0.max(e.1))).or_default() += 1;
+            }
+        }
+        mesh.self_touching = uses.values().any(|&n| n > 2);
+        Ok(mesh)
+    }
+}
