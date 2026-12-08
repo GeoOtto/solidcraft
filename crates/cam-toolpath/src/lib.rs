@@ -388,22 +388,44 @@ pub fn generate_with<K: Regions>(
             moves
         }
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
-        Strategy::Drill { cycle, tip_through, break_through, .. } => {
+        Strategy::Drill { cycle, chamfer, tip_through, break_through, .. } => {
+            // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
+            let chamfered;
+            let geometry_holes: &[drill::Hole] = match chamfer {
+                Some(c) => {
+                    if matches!(cycle, solidcraft_cam_model::DrillCycle::Tap { .. }) {
+                        return Err(ToolpathError::Unsupported("a hole chamfer in a tapping cycle"));
+                    }
+                    let (holes, found) = drill::chamfer_holes(&geometry.holes, tool, *c)?;
+                    findings.extend(found);
+                    chamfered = holes;
+                    // Every hole named and left out: an empty operation with its findings.
+                    &chamfered
+                }
+                None => &geometry.holes,
+            };
+            let all_left_out = geometry_holes.is_empty() && !geometry.holes.is_empty();
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
-            let extra = drill::extra_depth(*cycle, *tip_through, *break_through, tool)?;
-            let deep: Vec<drill::Hole> = geometry.holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
-            findings =
-                drill::through_findings(&geometry.holes, extra, face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2], has_workholding(setup));
+            // A chamfer's depth is the chamfer's own: going through the part is for drilling.
+            let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
+            let deep: Vec<drill::Hole> = geometry_holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            findings.extend(drill::through_findings(
+                geometry_holes,
+                extra,
+                face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2],
+                has_workholding(setup),
+            ));
             let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge);
             match fixtures {
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
                     let kept = holes_clear_of(kernel, &deep, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
-                    if kept.is_empty() && !deep.is_empty() { Vec::new() } else { drill(&kept, clearance)? }
+                    if kept.is_empty() && (all_left_out || !deep.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
+                None if all_left_out => Vec::new(),
                 None => drill(&deep, clearance)?,
             }
         }
