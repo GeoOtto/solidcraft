@@ -188,10 +188,42 @@ pub fn plan_with<K: Regions>(
         None => HELIX_RADII.iter().map(|f| f * r).collect(),
     };
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    plan_centres(kernel, l0, r, ae, &radii, style, stop, &|_| {})
+    plan_centres(kernel, l0, r, ae, &radii, style, stop, &|_| {}, None)
 }
 
 /// The plan of the tool-centre region `l0` (its pieces each entered and cleared on their own).
+/// Runs `job(0..n)`, perhaps on several threads at once, and returns once every job has run. The
+/// jobs call the kernel, so the threads must be the kernel's own (`solidcraft_kernel::map_on_threads`
+/// in the engine), never plain ones; a job that panics is simply left unrun. Each job writes its
+/// own answer, so which thread ran it never shows: the toolpath is the same on any core count.
+pub type Spread<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
+
+/// `job(i)` for each `i` in `0..n`, in order, through `spread` when given (else here, one after
+/// another): the answers in order, an error for a job that was lost (it panicked).
+fn spread_jobs<T: Send>(n: usize, spread: Option<Spread<'_>>, job: &(dyn Fn(usize) -> Result<T, ToolpathError> + Sync)) -> Vec<Result<T, ToolpathError>> {
+    match spread {
+        Some(run) if n > 1 => {
+            let slots: Vec<std::sync::Mutex<Option<Result<T, ToolpathError>>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+            run(n, &|i| {
+                let made = job(i);
+                if let Some(slot) = slots.get(i) {
+                    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(made);
+                }
+            });
+            slots
+                .into_iter()
+                .map(|slot| {
+                    slot.into_inner()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .unwrap_or_else(|| Err(ToolpathError::Kernel("a piece of the level could not be worked out".into())))
+                })
+                .collect()
+        }
+        _ => (0..n).map(job).collect(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_centres<K: Regions>(
     kernel: &K,
     l0: Vec<Region2>,
@@ -200,23 +232,41 @@ fn plan_centres<K: Regions>(
     radii: &[f64],
     style: FrontStyle,
     stop: Stop,
-    progress: &dyn Fn(f64),
+    progress: &(dyn Fn(f64) + Sync),
+    spread: Option<Spread<'_>>,
 ) -> Result<Plan, ToolpathError> {
     if l0.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
+    // Progress: the share of the pieces' area the fronts have reached. Each piece keeps its own
+    // reach, so pieces worked out at the same time add up; the report never goes backwards.
+    let own: Vec<f64> = l0.iter().map(area_of).collect();
+    let whole: f64 = own.iter().sum::<f64>().max(TOL);
+    let reached: Vec<std::sync::Mutex<f64>> = own.iter().map(|_| std::sync::Mutex::new(0.0)).collect();
+    let told = std::sync::Mutex::new(0.0f64);
+    let tell = |i: usize, at: f64| {
+        if let Some(m) = reached.get(i) {
+            *m.lock().unwrap_or_else(|p| p.into_inner()) = at.clamp(0.0, own.get(i).copied().unwrap_or(0.0));
+        }
+        let sum: f64 = reached.iter().map(|m| *m.lock().unwrap_or_else(|p| p.into_inner())).sum();
+        let share = (sum / whole).clamp(0.0, 1.0);
+        let mut last = told.lock().unwrap_or_else(|p| p.into_inner());
+        if share > *last {
+            *last = share;
+            progress(share);
+        }
+    };
+    let made = spread_jobs(l0.len(), spread, &|i| {
+        let piece = l0.get(i).cloned().ok_or(ToolpathError::NoGeometry)?;
+        let p = piece_plan(kernel, piece, r, ae, radii, style, stop, &|at| tell(i, at));
+        tell(i, f64::INFINITY);
+        p
+    });
+    // In the pieces' order, as one after another would give it.
     let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new() };
     let mut first_refusal = None;
-    // Progress: the share of the pieces' area the fronts have reached.
-    let whole: f64 = l0.iter().map(area_of).sum::<f64>().max(TOL);
-    let mut before = 0.0;
-    for piece in l0 {
-        let own = area_of(&piece);
-        let report = |reached: f64| progress(((before + reached.clamp(0.0, own)) / whole).clamp(0.0, 1.0));
-        let made = piece_plan(kernel, piece, r, ae, radii, style, stop, &report);
-        before += own;
-        progress((before / whole).clamp(0.0, 1.0));
-        match made {
+    for m in made {
+        match m {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
                 plan.no_entry.push(NoEntry { at: Vec2::new(x, y), helix_diameter });
@@ -995,10 +1045,31 @@ fn cut_plan<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    cut_plan_spread(kernel, plan, material, cutter, passes, levels, ae, feeds, stop, None)
+}
+
+/// [`cut_plan`], each piece's engagement measured as a job of `spread` (they are independent).
+#[allow(clippy::too_many_arguments)]
+fn cut_plan_spread<K: Regions>(
+    kernel: &K,
+    plan: &Plan,
+    material: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    levels: &[f64],
+    ae: f64,
+    feeds: &Feeds,
+    stop: Stop,
+    spread: Option<Spread<'_>>,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let regions = material;
     let pieces = &plan.pieces;
-    let measured =
-        pieces.iter().map(|p| measure(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop)).collect::<Result<Vec<_>, _>>()?;
+    let measured = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
+        Some(p) => measure(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop),
+        None => Err(ToolpathError::NoGeometry),
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
     let limit = side_cut_angle(ae, cutter.radius);
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
@@ -1150,6 +1221,30 @@ pub fn clear_level_reporting<K: Regions>(
     stop: Stop,
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    clear_level_spread(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, progress, None)
+}
+
+/// [`clear_level_reporting`], with the level's separate pieces (each entered and cleared on its
+/// own, so they never meet) planned and measured at the same time where `spread` runs its jobs on
+/// several threads (George, 2026-12-08: speed is make-or-break). The moves and findings are the
+/// same as one thread gives: each piece's plan is its own, and they are linked in the pieces'
+/// order as before. With `spread`, `progress` may be called from the spreading threads (never two
+/// at once, never backwards).
+#[allow(clippy::too_many_arguments)]
+pub fn clear_level_spread<K: Regions>(
+    kernel: &K,
+    area: Area<'_>,
+    material: Option<&[Region2]>,
+    cutter: Cutter,
+    z: f64,
+    ae: f64,
+    feeds: &Feeds,
+    entry: &Entry,
+    style: FrontStyle,
+    stop: Stop,
+    progress: &(dyn Fn(f64) + Sync),
+    spread: Option<Spread<'_>>,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
@@ -1205,7 +1300,7 @@ pub fn clear_level_reporting<K: Regions>(
                 Some(h) => vec![h],
                 None => HELIX_RADII.iter().map(|f| f * r).collect(),
             };
-            let plan = plan_centres(kernel, t.to_vec(), r, ae, &radii, style, stop, &|share| progress(PLAN_SHARE * share))?;
+            let plan = plan_centres(kernel, t.to_vec(), r, ae, &radii, style, stop, &|share| progress(PLAN_SHARE * share), spread)?;
             (plan, grow(kernel, t, r, stop)?)
         }
     };
@@ -1217,7 +1312,7 @@ pub fn clear_level_reporting<K: Regions>(
         None => floor,
     };
     progress(PLAN_SHARE);
-    let made = cut_plan(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop)?;
+    let made = cut_plan_spread(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop, spread)?;
     progress(1.0);
     Ok(made)
 }
