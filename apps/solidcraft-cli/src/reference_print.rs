@@ -32,6 +32,16 @@ const VALUED: &[&str] = &[
     "--json-out",
 ];
 
+/// The switch that leaves the hole callouts off the print.
+const NO_HOLES: &str = "--no-hole-sizes";
+/// The text height of a hole callout, in mm on paper.
+const CALLOUT_CAP_MM: f64 = 3.0;
+/// From a view's boundary to its callouts' text, and from one callout's line to the next, in mm on paper.
+const CALLOUT_GAP_MM: f64 = 10.0;
+const CALLOUT_LINE_MM: f64 = 6.0;
+/// How nearly a hole's axis lies along a view's line of sight for the view to show it as a circle.
+const ALONG: f64 = 1.0 - 1e-9;
+
 /// The command's usage, from the same lines the top-level usage lists.
 fn usage() -> String {
     crate::command_usage("reference-print", &[])
@@ -85,7 +95,7 @@ impl Units {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    crate::known_args("reference-print", args, VALUED, &[], true)?;
+    crate::known_args("reference-print", args, VALUED, &[NO_HOLES], true)?;
     let json_out = crate::json_out(args)?;
     let model = crate::positional(args).ok_or_else(usage)?;
     let out = crate::flag(args, "--out").ok_or_else(usage)?;
@@ -246,6 +256,13 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
         });
     }
 
+    let right = views.iter().find(|view| view["kind"] == "projected" && view["side"] == "right");
+    let holes = if args.iter().any(|arg| arg == NO_HOLES) {
+        json!({"callouts": [], "not_shown": 0})
+    } else {
+        hole_callouts(&mut exec, [(top, Beside::Right), (front, Beside::Below), (right, Beside::Right)], units)?
+    };
+
     let keywords = given("--keywords").unwrap_or("reference print");
     let written = exec("drawing.export", json!({"format": "pdf", "path": out, "stamp": false, "keywords": keywords}))?;
     Ok(json!({
@@ -255,7 +272,144 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
         "body": body,
         "overall_mm": sizes,
         "dimensions": dimensions,
+        "holes": holes,
         "outside_sheet": written["outside_sheet"],
         "notes": notes,
     }))
+}
+
+/// Where a view's callouts stand: in a column to its right, or in rows under it.
+#[derive(Clone, Copy)]
+enum Beside {
+    Right,
+    Below,
+}
+
+/// Three numbers of a reply, as a vector.
+fn vector(v: &Value) -> Option<[f64; 3]> {
+    let v = v.as_array()?;
+    Some([v.first()?.as_f64()?, v.get(1)?.as_f64()?, v.get(2)?.as_f64()?])
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A view as a callout needs it: its id and label, its line of sight and paper axes in the model,
+/// and half its boundary's size on paper.
+struct Seen<'a> {
+    view: &'a Value,
+    sight: [f64; 3],
+    x: [f64; 3],
+    y: [f64; 3],
+    half: [f64; 2],
+    beside: Beside,
+}
+
+/// A hole's callout: its diameter and depth in both units, then its counterbore or countersink on
+/// a line of its own, with the count of holes alike in front when there are several.
+fn callout_text(hole: &Value, count: usize, units: Units) -> Option<String> {
+    let size = |v: &Value| v.as_f64().map(|mm| units.dual(mm));
+    let mut text = if count > 1 { format!("{count}X ") } else { String::new() };
+    text.push_str(&format!("\u{d8}{}", size(&hole["diameter"])?));
+    if hole["through"] == true {
+        text.push_str(" THRU");
+    } else {
+        text.push_str(&format!(" x {} DEEP", size(&hole["depth"])?));
+    }
+    if let (Some(diameter), Some(depth)) = (size(&hole["counterbore"]["diameter"]), size(&hole["counterbore"]["depth"])) {
+        text.push_str(&format!("\nCBORE \u{d8}{diameter} x {depth} DEEP"));
+    }
+    if let (Some(diameter), Some(angle)) = (size(&hole["countersink"]["diameter"]), hole["countersink"]["angle_deg"].as_f64()) {
+        text.push_str(&format!("\nCSK \u{d8}{diameter} x {angle:.0}\u{b0}"));
+    }
+    Some(text)
+}
+
+/// One callout for each kind of hole a view sees end-on, on the hole nearest the view's upper right:
+/// `{callouts: [{view, text, count} | {view, text, count, left_out}], not_shown}`. The holes are
+/// read from the bodies' exact faces (`inspect.holes`), whatever made them, and grouped as it groups
+/// them; a hole no view looks along is counted in `not_shown` and gets none.
+fn hole_callouts(
+    exec: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
+    views: [(Option<&Value>, Beside); 3],
+    units: Units,
+) -> Result<Value, String> {
+    let found = exec("inspect.holes", json!({}))?;
+    let holes = found["holes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut seen = Vec::new();
+    for (view, beside) in views {
+        let Some(view) = view else { continue };
+        let read = exec("drawing.view.inspect", json!({"view": view["id"]}))?;
+        let (Some(sight), Some(x), Some(y)) =
+            (vector(&read["direction"]["direction"]), vector(&read["direction"]["x"]), vector(&read["direction"]["y"]))
+        else {
+            continue;
+        };
+        let side = |i: usize| Some((read["boundary_mm"]["max"][i].as_f64()? - read["boundary_mm"]["min"][i].as_f64()?) / 2.0);
+        let (Some(width), Some(height)) = (side(0), side(1)) else { continue };
+        seen.push(Seen { view, sight, x, y, half: [width, height], beside });
+    }
+    let mut callouts = Vec::new();
+    let mut placed = vec![0.0_f64; seen.len()];
+    let mut shown = 0;
+    for group in found["groups"].as_array().into_iter().flatten() {
+        let members: Vec<&Value> =
+            group["holes"].as_array().into_iter().flatten().filter_map(|i| holes.get(usize::try_from(i.as_u64()?).ok()?)).collect();
+        for (at, view) in seen.iter().enumerate() {
+            // Each hole goes to the first view that shows it as a circle, so one seen from both
+            // ends is called out once.
+            let here: Vec<&Value> = members
+                .iter()
+                .copied()
+                .filter(|hole| facing_view(hole, view) && !seen[..at].iter().any(|earlier| facing_view(hole, earlier)))
+                .collect();
+            if here.is_empty() {
+                continue;
+            }
+            let across = |hole: &&Value| vector(&hole["center"]).map_or(f64::MIN, |c| dot(c, view.x) + dot(c, view.y));
+            let Some(hole) = here.iter().copied().max_by(|a, b| across(a).total_cmp(&across(b))) else { continue };
+            let Some(text) = callout_text(hole, here.len(), units) else { continue };
+            shown += here.len();
+            let lines = text.lines().count() as f64;
+            let paper = match view.beside {
+                Beside::Right => [view.half[0] + CALLOUT_GAP_MM, view.half[1] - placed[at]],
+                Beside::Below => [-view.half[0], -view.half[1] - CALLOUT_GAP_MM - placed[at]],
+            };
+            placed[at] += CALLOUT_LINE_MM * lines;
+            let mut entry = json!({"view": view.view["label"], "text": text, "count": here.len()});
+            let added = rim(hole, view).ok_or_else(|| "the hole gave no rim to point at".to_owned()).and_then(|point| {
+                let anchor = json!({"edge": {"view": view.view["id"], "edge": point}});
+                exec("drawing.note.add", json!({"anchor": anchor, "at": paper, "at_edge": "picked", "content": text, "cap_mm": CALLOUT_CAP_MM}))
+            });
+            if let Err(why) = added {
+                entry["left_out"] = json!(why);
+            }
+            callouts.push(entry);
+        }
+    }
+    Ok(json!({"callouts": callouts, "not_shown": holes.len().saturating_sub(shown)}))
+}
+
+/// Whether `view` shows `hole` as a circle: it looks along its axis, into its mouth or, for a
+/// through hole, out of its far end.
+fn facing_view(hole: &Value, view: &Seen<'_>) -> bool {
+    vector(&hole["axis"]).is_some_and(|axis| {
+        let along = dot(axis, view.sight);
+        along > ALONG || (hole["through"] == true && along < -ALONG)
+    })
+}
+
+/// A point inside one edge of the rim `view` sees of `hole`: on its mouth, or on a through hole's
+/// far end when the view looks out of it, 50 degrees round from the view's horizontal (a whole
+/// circle is two half edges that meet on that horizontal).
+fn rim(hole: &Value, view: &Seen<'_>) -> Option<[f64; 3]> {
+    let (centre, axis) = (vector(&hole["center"])?, vector(&hole["axis"])?);
+    let into = dot(axis, view.sight) > 0.0;
+    // The mouth's edge is its counterbore's or countersink's when it has one.
+    let mouth = [&hole["counterbore"]["diameter"], &hole["countersink"]["diameter"]].into_iter().find_map(Value::as_f64);
+    let diameter = if into { mouth.or(hole["diameter"].as_f64())? } else { hole["diameter"].as_f64()? };
+    let depth = if into { 0.0 } else { hole["depth"].as_f64()? };
+    let (cos, sin) = (50.0_f64.to_radians().cos(), 50.0_f64.to_radians().sin());
+    Some(std::array::from_fn(|i| centre[i] + axis[i] * depth + diameter / 2.0 * (cos * view.x[i] + sin * view.y[i])))
 }
