@@ -40,7 +40,7 @@ pub use operation::{
     Strategy, ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
-pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut};
+pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
 pub use toolpath::{Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, Toolpath, engrave_left_out_text, note_text};
