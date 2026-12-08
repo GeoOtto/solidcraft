@@ -210,6 +210,13 @@ impl Player {
         &self.notes
     }
 
+    /// When move `move_index` of operation `operation` starts, seconds (where a problem found at
+    /// that move is marked); `None` when the operation is not played. See [`Playback::time_of`].
+    #[must_use]
+    pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
+        self.playback.time_of(operation, move_index)
+    }
+
     /// One toolpath move on (`forward`) or back from `t`: the time to show next. See
     /// [`Playback::step`].
     #[must_use]

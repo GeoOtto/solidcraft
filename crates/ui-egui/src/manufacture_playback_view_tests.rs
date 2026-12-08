@@ -79,3 +79,29 @@ fn the_step_controls_stop_the_playback_and_play_starts_over_at_the_end() {
     press(&mut st, T::First, 10.0, step);
     assert!(st.at == 0.0 && !st.playing);
 }
+
+#[test]
+fn simulates_marks_lie_at_their_moments_and_unplayed_moves_have_no_place() {
+    let places = mark_places(10.0, &[Some(2.5), None, Some(10.0), Some(-1.0), Some(f64::NAN), Some(40.0)]);
+    assert_eq!(places, vec![Some(0.25), None, Some(1.0), Some(0.0), Some(0.0), Some(1.0)]);
+    // A setup with no time puts every found mark at the start rather than dividing by nothing.
+    assert_eq!(mark_places(0.0, &[Some(3.0), None]), vec![Some(0.0), None]);
+}
+
+#[test]
+fn marks_hold_for_their_setup_until_the_design_changes() {
+    let mark = PlayMark { operation: "op1".into(), move_index: 4, red: true, text: "Gouge".into() };
+    let mut st = State { marks: Some(Marks { setup: "s1".into(), revision: None, list: vec![mark.clone()] }), ..State::default() };
+    // Stamped with the design they are first seen on, and only for their own setup.
+    assert_eq!(marks_for(&mut st, "s1", (1, 7)), Some(&[mark.clone()][..]));
+    assert_eq!(marks_for(&mut st, "s2", (1, 7)), None);
+    assert!(st.marks.is_some());
+    // Closing the playback keeps them; an edit to the design drops them as out of date.
+    close(&mut st);
+    assert_eq!(marks_for(&mut st, "s1", (1, 7)), Some(&[mark][..]));
+    assert_eq!(marks_for(&mut st, "s1", (1, 8)), None);
+    assert!(st.marks.is_none());
+    // An empty list is "looked and found nothing", not "not looked".
+    st.marks = Some(Marks { setup: "s1".into(), revision: None, list: Vec::new() });
+    assert_eq!(marks_for(&mut st, "s1", (1, 8)), Some(&[][..]));
+}

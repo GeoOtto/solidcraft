@@ -2100,6 +2100,25 @@ fn a_playback_steps_one_move_at_a_time_both_ways() {
     assert_eq!(p.stock_at(at, &none).unwrap().dexels, p.stock_at(7.68, &none).unwrap().dexels);
 }
 
+#[test]
+fn a_move_of_an_operation_has_its_time_on_the_playback_clock() {
+    // The same two slots: in each, move 0 places the tool (no time), 1 is the rapid down, 2 the
+    // feed and 3 the rapid up.
+    let (p, _) = two_slots(1);
+    let at = |op: &str, m: usize| p.time_of(op, m).unwrap();
+    for (m, want) in [(0, 0.0), (1, 0.0), (2, 0.15), (3, 7.35)] {
+        assert!(near(at("a", m), want, 1e-9), "a {m}: {}", at("a", m));
+    }
+    // The second slot starts where the first ends; its placing move takes no time, so it is
+    // marked where the next move starts.
+    for (m, want) in [(0, 7.5), (1, 7.5), (2, 7.68), (3, 14.88)] {
+        assert!(near(at("b", m), want, 1e-9), "b {m}: {}", at("b", m));
+    }
+    // Past its last move: the operation's end. An operation not played has no time.
+    assert!(near(at("a", 99), 7.5, 1e-9) && near(at("b", 99), 15.06, 1e-9));
+    assert_eq!(p.time_of("c", 0), None);
+}
+
 /// A solid that answers only its distance and its box, like a part read from the model: no flat
 /// disc measured whole, no boxes bounded.
 struct DistanceOnly<S>(S);

@@ -852,7 +852,7 @@ fn program_view(
         None if setups.len() == 1 => setups.first().and_then(|s| s["id"].as_str().map(str::to_string)),
         None => None,
     };
-    crate::manufacture_playback_view::panel(app, ui, played.as_deref());
+    crate::manufacture_playback_view::panel(app, ui, played.as_deref(), true);
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_toolpaths"), &mut shown).changed() {
