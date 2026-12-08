@@ -262,6 +262,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
         }
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
+        FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => tr!("ui.cam.finding.zero_picks_moved", by = &length(*by)).to_string(),
+        FindingKind::ZeroPicksMoved { why, .. } => tr!("ui.cam.finding.zero_picks_unread", why = why).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }

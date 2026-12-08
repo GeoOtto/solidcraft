@@ -264,6 +264,7 @@ pub mod manufacture_pick;
 pub mod manufacture_saw_cut;
 mod manufacture_templates;
 pub mod manufacture_toolpath;
+pub mod manufacture_zero;
 pub mod mass_properties;
 mod material_properties;
 mod materials;
