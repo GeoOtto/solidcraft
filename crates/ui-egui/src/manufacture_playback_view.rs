@@ -272,28 +272,18 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
 
 fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
     let duration = player.duration();
-    ui.horizontal(|ui| {
-        let (label, icon, tip) = if st.playing {
-            (tr!("ui.cam.playback_pause"), "stop", tr!("help.cam.playback_pause"))
-        } else {
-            (tr!("ui.cam.playback_play"), "play", tr!("help.cam.playback_play"))
-        };
-        let toggle = ui_kit::icon_label_button(ui, label, icon, true, false);
-        crate::scenario::publish_target("cam:playback-toggle", toggle.rect);
-        if toggle.on_hover_text(tip).clicked() {
-            // Play at the end starts again from the beginning.
-            if !st.playing && st.at >= duration {
-                st.at = 0.0;
-            }
-            st.playing = !st.playing;
+    // The same five controls as History, so they read the same: to the start, back one move,
+    // play or pause, on one move, to the end.
+    let t = Tokens::get();
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui_kit::history_controls_width(5), t.space_24), egui::Sense::hover());
+    let labels = ui_kit::PlayLabels { play: tr!("help.cam.playback_play"), stop: tr!("help.cam.playback_pause") };
+    for (k, control) in ui_kit::HistoryTransport::WITH_PLAY.into_iter().enumerate() {
+        let left = row.left() + k as f32 * (t.space_24 + t.space_2);
+        let rect = egui::Rect::from_min_size(egui::pos2(left, row.top()), egui::vec2(t.space_24, t.space_24));
+        if control.show_as(ui, rect, st.playing, "cam:playback-", labels).clicked() {
+            press(st, control, player.duration(), |at, forward| player.step(at, forward));
         }
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_restart"), "reset", true, false)
-            .on_hover_text(tr!("help.cam.playback_restart"))
-            .clicked()
-        {
-            st.at = 0.0;
-        }
-    });
+    }
     let mut at = st.at;
     let slider = ui_kit::slider(ui, &mut at, 0.0..=duration.max(f64::MIN_POSITIVE), ui_kit::Slider { show_value: false, ..Default::default() });
     let above = slider.rect;
@@ -303,7 +293,10 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
         // A drag takes the playback over: it waits where it is let go.
         st.playing = false;
     }
-    strip(ui, above, player, st.at);
+    if let Some(start) = strip(ui, above, player, st.at) {
+        st.at = start;
+        st.playing = false;
+    }
     let (name, tool) = player.operation(st.at).map_or((String::new(), String::new()), |o| (o.name.clone(), o.tool.clone()));
     let line = tr!("ui.cam.playback_at", operation = &name, tool = &tool, at = &clock(st.at), total = &clock(duration));
     ui_kit::text(ui, &line, ui_kit::Text::Note("cam_playback_at"));
@@ -321,6 +314,28 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
     }
 }
 
+/// What one of the five controls does to a playback `duration` seconds long; `step` is the
+/// player's (the time one move on or back from a time).
+fn press(st: &mut State, control: ui_kit::HistoryTransport, duration: f64, step: impl Fn(f64, bool) -> f64) {
+    use ui_kit::HistoryTransport as T;
+    match control {
+        T::Play => {
+            // Play at the end starts again from the beginning.
+            if !st.playing && st.at >= duration {
+                st.at = 0.0;
+            }
+            st.playing = !st.playing;
+            return;
+        }
+        T::First => st.at = 0.0,
+        T::Back => st.at = step(st.at, false),
+        T::Forward => st.at = step(st.at, true),
+        T::Last => st.at = duration,
+    }
+    // A step is looked at standing still.
+    st.playing = false;
+}
+
 /// Where the operations lie along the setup's time, as parts of the whole from 0 to 1: each
 /// played operation's start and end, and each skipped one's place. Times that are no number or
 /// outside the setup are brought in.
@@ -334,10 +349,10 @@ pub(crate) fn lanes(duration: f64, played: &[(f64, f64)], skipped: &[f64]) -> (V
 
 /// The bar under the slider: one block for each played operation (every other one lighter, the
 /// one being played in the accent color) and a warning mark where an operation is skipped.
-/// Hovering a block names its operation.
-fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) {
+/// Hovering a block names its operation; a click on it answers that operation's start.
+fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) -> Option<f64> {
     let t = Tokens::get();
-    let (bar, hover) = ui.allocate_exact_size(egui::vec2(above.width(), 8.0), egui::Sense::hover());
+    let (bar, hover) = ui.allocate_exact_size(egui::vec2(above.width(), 8.0), egui::Sense::click());
     crate::scenario::publish_target("cam:playback-operations", bar);
     let ops = player.operations();
     let played: Vec<(f64, f64)> = ops.iter().map(|o| (o.start, o.end)).collect();
@@ -347,13 +362,17 @@ fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) {
     let now = player.operation(at).map(|o| o.id.as_str());
     let painter = ui.painter();
     let mut named = None;
+    let mut picked = None;
     for (k, (&(a, b), op)) in blocks.iter().zip(ops).enumerate() {
         // A hair's gap between blocks, so two operations never read as one.
         let block = egui::Rect::from_min_max(egui::pos2(x(a), bar.top() + 2.0), egui::pos2((x(b) - 1.0).max(x(a) + 1.0), bar.bottom()));
         let colour = if now == Some(op.id.as_str()) { t.accent } else { shade(t.text, 0.0, if k % 2 == 0 { 110 } else { 60 }) };
         painter.rect_filled(block, 1.0, colour);
         if hover.hover_pos().is_some_and(|p| p.x >= block.left() && p.x <= block.right()) {
-            named = Some(format!("{} \u{b7} {}", op.name, clock(op.end - op.start)));
+            named = Some(tr!("help.cam.playback_operation", operation = &op.name, time = &clock(op.end - op.start)).to_string());
+        }
+        if hover.clicked() && hover.interact_pointer_pos().is_some_and(|p| p.x >= block.left() && p.x <= block.right()) {
+            picked = Some(op.start);
         }
     }
     for (&f, skip) in marks.iter().zip(player.skipped()) {
@@ -366,6 +385,7 @@ fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) {
     if let Some(named) = named {
         hover.on_hover_text(named);
     }
+    picked
 }
 
 fn shade(c: Color32, by: f32, alpha: u8) -> Color32 {
