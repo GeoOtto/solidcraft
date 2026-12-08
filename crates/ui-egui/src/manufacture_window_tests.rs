@@ -301,7 +301,12 @@ fn each_operation_type_button_opens_its_own_form() {
     });
     h.app.run("cam.tools.add", json!({"tools": [mill]})).unwrap();
     h.app.run("cam.setup.create", json!({})).unwrap();
-    for (id, strategy) in [("cam.operation.pocket", StrategyChoice::Pocket), ("cam.operation.drill", StrategyChoice::Drill)] {
+    for (id, strategy) in [
+        ("cam.operation.pocket", StrategyChoice::Pocket),
+        ("cam.operation.drill", StrategyChoice::Drill),
+        ("cam.operation.adaptive3d", StrategyChoice::Adaptive3d),
+        ("cam.operation.steep_shallow", StrategyChoice::SteepShallow),
+    ] {
         assert_eq!(operation_type(id), Some(strategy));
         h.app.start(id);
         h.frames(1);
@@ -311,7 +316,7 @@ fn each_operation_type_button_opens_its_own_form() {
     }
     assert_eq!(operation_type("cam.operation.create"), None);
     // Each button is a command of its own, so it can be given a keyboard shortcut.
-    for (id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
+    for &(id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
         assert!(operation_type(id).is_some(), "{id} opens no form");
     }
 }
