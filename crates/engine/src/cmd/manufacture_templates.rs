@@ -226,7 +226,7 @@ fn list(_s: &mut Session, p: &Value) -> Result<Value> {
 
 /// What template `t` fills a new setup with: its `cam.setup.create` parameters, the same as a
 /// setup's JSON, what it named that is not there (as text), and the ids of the fixtures left out.
-fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, Vec<String>) {
+fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, Left) {
     let mut findings = Vec::new();
     let mut missing = Vec::new();
     let mut params = Map::new();
@@ -277,10 +277,12 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
     }
     // The zero on the fixtures' named places, when every place it names is there. Otherwise zero
     // is left for the job to set, and the template says which place is gone.
+    let mut zero_gone = None;
     let zero_from = match t.zero_from.iter().find_map(|pick| zero_place_gone(pick, &uses)) {
         _ if t.zero_from.is_empty() => Vec::new(),
         Some(gone) => {
             findings.push(format!("the template's zero is on {gone}, which is not there: set the zero for this job"));
+            zero_gone = Some(format!("{gone} is not there"));
             Vec::new()
         }
         None => t.zero_from.clone(),
@@ -300,7 +302,14 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "workholding": uses,
         "zero_from": zero_from,
     });
-    (params, preview, findings, missing)
+    (params, preview, findings, Left { fixtures: missing, zero: zero_gone })
+}
+
+/// What a template named that the setup is made without: fixtures the library lacks, by id, and
+/// why its zero on the fixtures' named places could not be set.
+struct Left {
+    fixtures: Vec<String>,
+    zero: Option<String>,
 }
 
 /// What a template's zero pick names that the filled fixtures lack, in words; `None` when it is
@@ -378,7 +387,7 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.from_template";
     let r: SetupFromTemplateParams = crate::schema::read(CMD, p)?;
     let t = find(CMD, &r.folder, &r.template)?;
-    let (mut params, _, mut findings, missing) = fill_of(s, &r.folder, &t);
+    let (mut params, _, mut findings, mut left) = fill_of(s, &r.folder, &t);
     match r.setup {
         None | Some(Value::Null) => {}
         Some(Value::Object(over)) => {
@@ -390,6 +399,7 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
                         // A zero typed for the job replaces the template's.
                         if w.contains_key("origin") || w.contains_key("origin_at") {
                             base.remove("origin_at");
+                            left.zero = None;
                         }
                         base.extend(w);
                     }
@@ -421,6 +431,7 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
                     && w.get("origin_at").is_some_and(|o| o["at"] == "picks")
                 {
                     w.remove("origin_at");
+                    left.zero = Some("its fixtures could not be placed".into());
                 }
             }
             let v = super::manufacture::setup_create(s, &without).map_err(|_| e)?;
@@ -434,8 +445,8 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(id) = made["setup"].as_str()
         && let Some(setup) = super::manufacture::manufacture(s).setups.iter_mut().find(|x| x.id == id)
     {
-        for fixture in missing {
-            let f = SetupFinding::FixtureMissing { fixture };
+        let zero = left.zero.map(|why| SetupFinding::ZeroNotFromTemplate { why });
+        for f in left.fixtures.into_iter().map(|fixture| SetupFinding::FixtureMissing { fixture }).chain(zero) {
             if !setup.findings.contains(&f) {
                 setup.findings.push(f);
             }

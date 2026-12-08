@@ -531,6 +531,9 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
             "fixture_missing",
             format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
         ),
+        SetupFinding::ZeroNotFromTemplate { why } => {
+            ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

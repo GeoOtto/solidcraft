@@ -306,4 +306,14 @@ fn a_template_keeps_a_vises_zero_places_with_its_work_offset() {
     assert!(findings[0].as_str().unwrap().contains("\"middle\" of fixture \"vise-2\""), "{findings}");
     assert_eq!(only_setup(&e).zero_from, None);
     assert_eq!(only_setup(&e).workholding.len(), 1);
+    // The setup itself says so, for the sheet and Post's warnings, until the job sets its zero.
+    let unset = |s: &Session| {
+        only_setup(s).findings.iter().any(|f| {
+            matches!(f, solidcraft_doc::manufacture::model::SetupFinding::ZeroNotFromTemplate { why } if why.contains("\"middle\" of fixture \"vise-2\""))
+        })
+    };
+    assert!(unset(&e), "{:?}", only_setup(&e).findings);
+    let id = only_setup(&e).id.clone();
+    run(&mut e, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [1.0, 2.0, 3.0]}}));
+    assert!(!unset(&e), "a zero typed for the job settles it: {:?}", only_setup(&e).findings);
 }

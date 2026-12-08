@@ -337,6 +337,11 @@ pub enum SetupFinding {
     /// A fixture the setup's template names is not in the fixture library: the setup was made
     /// without it, so nothing checks the stock against it.
     FixtureMissing { fixture: String },
+    /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
+    /// place the library's fixture no longer has, or fixtures that could not be placed): the setup
+    /// was made with the default zero, which nobody has set for this job. Cleared once the zero is
+    /// set (typed, moved or picked).
+    ZeroNotFromTemplate { why: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
