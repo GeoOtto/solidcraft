@@ -260,11 +260,27 @@ fn check_inner(
                 if report.truncated {
                     out.unchecked.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
                 }
+                // Moves the check could not follow or measure: said, never read as clear.
+                out.unchecked.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
             }
             Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
         }
     }
     Ok(out)
+}
+
+/// The most moves left out that are each named; the rest are counted.
+const LEFT_OUT_NAMED: usize = 10;
+
+/// Moves a check or a simulation could not follow, in shop words: one line per move (counted from
+/// 1, as the program's lines are read), the first [`LEFT_OUT_NAMED`], then how many more.
+pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Vec<String> {
+    let mut out: Vec<String> =
+        left_out.iter().take(LEFT_OUT_NAMED).map(|l| format!("move {} was not checked: {}", l.move_index + 1, l.why)).collect();
+    if left_out.len() > LEFT_OUT_NAMED {
+        out.push(format!("{} more moves were not checked", left_out.len() - LEFT_OUT_NAMED));
+    }
+    out
 }
 
 #[cfg(test)]

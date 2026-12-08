@@ -221,6 +221,29 @@ fn an_operation_with_no_toolpath_is_left_out_in_red_and_the_rest_is_posted() {
 }
 
 #[test]
+fn a_setup_whose_stock_cannot_be_made_is_said_in_red_and_posted() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    // A box stock with no height: the simulation can't make it, so nothing is cut.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    match &mut su.stock {
+        Stock::Box { min, max, .. } => max[2] = min[2],
+        other => *other = Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 0.0], tenon: None },
+    }
+    let said =
+        |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("OP20 could not be simulated against the stock"));
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(said(&sim), "{sim}");
+    let dir = scratch("stock-not-run");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert!(said(&r), "{r}");
+    assert!(path.is_file(), "written all the same");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn posting_to_a_path_writes_beside_it() {
     let (mut s, setup, _) = session_with_setup("Setup 1");
     with_machine(&mut s, &setup);
