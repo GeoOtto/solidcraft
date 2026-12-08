@@ -729,8 +729,9 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
 
 /// How far the stock a setup cuts from may sit inside the real stock: its stock body's, when that
 /// body was recorded as possibly short (`Manufacture::short_stock_bodies`), followed back through
-/// setups whose stock comes from an earlier one. `None` when nothing is recorded.
-pub(crate) fn short_stock(s: &Session, setup: &str) -> Option<f64> {
+/// setups whose stock comes from an earlier one: the body's feature and how far. `None` when
+/// nothing is recorded.
+pub(crate) fn short_stock(s: &Session, setup: &str) -> Option<(u64, f64)> {
     let mfg = &s.doc.manufacture;
     if mfg.short_stock_bodies.is_empty() {
         return None;
@@ -742,7 +743,8 @@ pub(crate) fn short_stock(s: &Session, setup: &str) -> Option<f64> {
             Stock::FromSetup { setup: earlier, .. } => at = mfg.setup(earlier)?,
             Stock::Body { body } => {
                 let feature = s.doc.features.iter().find(|f| f.body_names.iter().any(|n| n == body))?;
-                return mfg.short_stock_bodies.iter().filter(|r| r.feature == feature.id).map(|r| r.short_by).reduce(f64::max);
+                let id = feature.id;
+                return mfg.short_stock_bodies.iter().filter(|r| r.feature == id).map(|r| r.short_by).reduce(f64::max).map(|by| (id, by));
             }
             _ => return None,
         }
@@ -755,18 +757,13 @@ pub(crate) fn short_stock(s: &Session, setup: &str) -> Option<f64> {
 /// all the material. Asked afresh every time a toolpath is handed out, like the zero's finding.
 fn with_short_stock_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
     let mfg = &s.doc.manufacture;
-    let Some(short_by) = mfg.find_operation(op_id).and_then(|(si, _)| mfg.setups.get(si)).and_then(|setup| short_stock(s, &setup.id)) else {
+    let Some((feature, short_by)) = mfg.find_operation(op_id).and_then(|(si, _)| mfg.setups.get(si)).and_then(|setup| short_stock(s, &setup.id))
+    else {
         return toolpath;
     };
     let mut held = (*toolpath).clone();
     let at = held.moves.first().map_or([0.0; 3], |m| m.to);
-    held.findings.push(Finding {
-        at,
-        kind: FindingKind::note(
-            "the stock body may be up to {} smaller than the real stock: heights, air moves and links that use it may reach into metal",
-            &[short_by],
-        ),
-    });
+    held.findings.push(Finding { at, kind: FindingKind::StockBodyShort { feature, short_by } });
     Arc::new(held)
 }
 

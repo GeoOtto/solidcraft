@@ -251,7 +251,7 @@ fn a_stock_body_that_may_be_short_warns_on_every_operation_that_cuts_from_it() {
     let warned = |s: &Session| {
         let st = s.world_state().unwrap();
         let (t, _, _) = toolpath_of(s, &st, &op).unwrap();
-        t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("smaller than the real stock")))
+        t.findings.iter().any(|f| f.kind == FindingKind::StockBodyShort { feature, short_by: 0.2 } && f.kind.holds_post())
     };
     // The setup cuts from the body; a second setup's stock comes from the first.
     let mut doc = (*s.doc).clone();
@@ -272,8 +272,8 @@ fn a_stock_body_that_may_be_short_warns_on_every_operation_that_cuts_from_it() {
     Arc::make_mut(&mut doc.manufacture).short_stock_bodies.push(ShortStockBody { feature, short_by: 0.2 });
     s.set_doc(doc);
     s.refresh();
-    assert_eq!(short_stock(&s, &setup), Some(0.2));
-    assert_eq!(short_stock(&s, "later"), Some(0.2));
+    assert_eq!(short_stock(&s, &setup), Some((feature, 0.2)));
+    assert_eq!(short_stock(&s, "later"), Some((feature, 0.2)));
     assert!(warned(&s));
     // It travels with the design.
     let back = solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap();

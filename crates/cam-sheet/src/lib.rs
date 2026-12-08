@@ -694,6 +694,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             ("locked_moves_missing", "Imported toolpath's moves are missing or damaged: import the job again".to_string())
         }
         FindingKind::LockedHolderUnproved { reason } => ("locked_holder_unproved", format!("Holder clearance not proved ({reason})")),
+        FindingKind::StockBodyShort { short_by, .. } => (
+            "stock_body_short",
+            format!(
+                "Stock body may be up to {} smaller than the real stock: heights and air moves may reach into metal",
+                length(*short_by, units, true)
+            ),
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

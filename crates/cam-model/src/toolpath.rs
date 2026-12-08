@@ -121,6 +121,11 @@ pub enum FindingKind {
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
     /// Post holds it.
     LockedHolderUnproved { reason: String },
+    /// The setup cuts from a stock body made from simulated stock (`cam.stock.to_body`) that may
+    /// sit up to `short_by` mm inside the real stock: its fit could not be grown to cover it. The
+    /// heights, air moves and links that read the body as holding all the material may reach
+    /// into metal by that much (Verify Vera, 2026-12-08). `feature` makes the body. Post holds it.
+    StockBodyShort { feature: u64, short_by: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -156,6 +161,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
+            | Self::StockBodyShort { .. }
             | Self::Other => true,
             Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
