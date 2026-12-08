@@ -1188,6 +1188,11 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     machine_row(ui, f);
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset. Each
     // part folds away once it is done (George 2026-12-07), and folded shows what it holds.
+    // The material list and the fixture library are read whether or not their parts are folded
+    // (egui keeps a fold from form to form): a new setup must still start on the default fixture,
+    // and a typed material must still be matched, with its part folded away.
+    crate::manufacture_material::refresh(app, &mut f.material);
+    crate::manufacture_workholding::refresh(app, &mut f.workholding);
     let summary = part_summary(&f.place);
     setup_part(ui, "cam_setup_part", tr!("ui.cam.section_part"), &summary, |ui| crate::manufacture_setup::show_model(ui, &mut f.place));
     let stock_body = |s: &crate::manufacture_stock::StockFields| {
