@@ -53,11 +53,11 @@ pub(crate) struct PlayMark {
     pub text: String,
 }
 
-/// The marks for a setup, and the design they were found on (stamped the first frame the panel
-/// sees them, so an edit after that makes them out of date and they are dropped).
+/// The marks for a setup, and the design they were found on (session and revision when they
+/// were handed in): an edit after that makes them out of date and they are dropped.
 struct Marks {
     setup: String,
-    revision: Option<(u64, u64)>,
+    revision: (u64, u64),
     list: Vec<PlayMark>,
 }
 
@@ -135,9 +135,10 @@ fn close(st: &mut State) {
 /// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
 /// Simulate looked and found nothing. The marks hold until the design changes or new ones come.
 #[allow(dead_code, reason = "the Simulate button's background check hands its findings in here")]
-pub(crate) fn set_marks(ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>) {
+pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>) {
+    let revision = (app.session.uid, app.session.doc_revision());
     if let Ok(mut st) = state(ctx).lock() {
-        st.marks = Some(Marks { setup: setup.to_string(), revision: None, list: marks });
+        st.marks = Some(Marks { setup: setup.to_string(), revision, list: marks });
     }
     ctx.request_repaint();
 }
@@ -149,15 +150,10 @@ pub(crate) fn open_for(app: &SolveApp, ctx: &egui::Context, setup: &str) {
     }
 }
 
-/// The marks that hold for the playback of `setup` on the design at `revision`, after stamping
-/// new ones with it; marks found on another revision are dropped.
+/// The marks that hold for the playback of `setup` on the design at `revision`; marks found on
+/// another revision are dropped.
 fn marks_for<'a>(st: &'a mut State, setup: &str, revision: (u64, u64)) -> Option<&'a [PlayMark]> {
-    if let Some(m) = st.marks.as_mut()
-        && m.revision.is_none()
-    {
-        m.revision = Some(revision);
-    }
-    if st.marks.as_ref().is_some_and(|m| m.revision != Some(revision)) {
+    if st.marks.as_ref().is_some_and(|m| m.revision != revision) {
         st.marks = None;
     }
     st.marks.as_ref().filter(|m| m.setup == setup).map(|m| m.list.as_slice())

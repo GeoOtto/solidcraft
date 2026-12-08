@@ -291,7 +291,9 @@ impl Playback {
         if k >= op.last {
             return Some(op.end);
         }
-        Some(if k == 0 { 0.0 } else { self.ends.get(k - 1).copied().unwrap_or(op.start) })
+        // A move before the operation's first moving one starts with the operation, not in the
+        // gap before it (the tool change).
+        Some(if k == op.first { op.start } else { self.ends.get(k - 1).copied().unwrap_or(op.start).max(op.start) })
     }
 
     /// One move on or back from `t`: forward, the time the next move of a toolpath starts (the

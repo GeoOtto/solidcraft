@@ -91,8 +91,8 @@ fn simulates_marks_lie_at_their_moments_and_unplayed_moves_have_no_place() {
 #[test]
 fn marks_hold_for_their_setup_until_the_design_changes() {
     let mark = PlayMark { operation: "op1".into(), move_index: 4, red: true, text: "Gouge".into() };
-    let mut st = State { marks: Some(Marks { setup: "s1".into(), revision: None, list: vec![mark.clone()] }), ..State::default() };
-    // Stamped with the design they are first seen on, and only for their own setup.
+    let mut st = State { marks: Some(Marks { setup: "s1".into(), revision: (1, 7), list: vec![mark.clone()] }), ..State::default() };
+    // Held for the design Simulate looked at, and only for their own setup.
     assert_eq!(marks_for(&mut st, "s1", (1, 7)), Some(&[mark.clone()][..]));
     assert_eq!(marks_for(&mut st, "s2", (1, 7)), None);
     assert!(st.marks.is_some());
@@ -102,6 +102,13 @@ fn marks_hold_for_their_setup_until_the_design_changes() {
     assert_eq!(marks_for(&mut st, "s1", (1, 8)), None);
     assert!(st.marks.is_none());
     // An empty list is "looked and found nothing", not "not looked".
-    st.marks = Some(Marks { setup: "s1".into(), revision: None, list: Vec::new() });
+    st.marks = Some(Marks { setup: "s1".into(), revision: (1, 8), list: Vec::new() });
     assert_eq!(marks_for(&mut st, "s1", (1, 8)), Some(&[][..]));
+    // Marks found before an edit are out of date the moment the playback looks, even the first time.
+    st.marks = Some(Marks {
+        setup: "s1".into(),
+        revision: (1, 8),
+        list: vec![PlayMark { operation: "op1".into(), move_index: 0, red: false, text: "Old".into() }],
+    });
+    assert_eq!(marks_for(&mut st, "s1", (1, 9)), None);
 }
