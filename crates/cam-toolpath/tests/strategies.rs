@@ -2633,7 +2633,7 @@ fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
     let clamp = ("clamp", [-20.0, 44.0, -50.0], [60.0, 60.0, 0.5]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0 };
+    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None };
     let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 0.0).collect();
