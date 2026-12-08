@@ -1300,6 +1300,7 @@ mod tests {
             FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide,
         };
         let vise = FixtureDef {
+            proshop: None,
             id: "vise".into(),
             name: "Vise".into(),
             kind: FixtureKind::Vise,

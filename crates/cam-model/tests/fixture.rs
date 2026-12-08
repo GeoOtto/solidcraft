@@ -28,6 +28,7 @@ fn vise() -> FixtureDef {
     let seat =
         Seat { frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 44.45, jaw_width: None };
     FixtureDef {
+        proshop: None,
         id: "vise-6".into(),
         name: "6 in vise".into(),
         kind: FixtureKind::Vise,
@@ -73,6 +74,7 @@ fn a_setup_written_before_workholding_reads_with_none_and_writes_without_it() {
 fn workholding_and_a_tenon_round_trip() {
     let tenon = Tenon { width: 12.7, height: 4.0, angle: 20f64.to_radians(), along: StockAxis::X };
     let plate = FixtureDef {
+        proshop: None,
         id: "plate".into(),
         name: "base plate".into(),
         kind: FixtureKind::Plate,

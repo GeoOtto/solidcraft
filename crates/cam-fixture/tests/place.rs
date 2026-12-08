@@ -21,6 +21,7 @@ const Z: [f64; 3] = [0.0, 0.0, 1.0];
 /// high, the moving jaw opening along +Y, drawn at 50 mm, opening to 200 mm; a soft jaw set.
 fn vise() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "Vise".into(),
         kind: FixtureKind::Vise,
@@ -45,6 +46,7 @@ fn vise() -> FixtureDef {
 /// A plate with four stations 100 mm apart along X, 25 mm up.
 fn plate() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "plate".into(),
         name: "Plate".into(),
         kind: FixtureKind::Plate,
@@ -66,6 +68,7 @@ fn plate() -> FixtureDef {
 /// opening along +Y from 20 mm (drawn) to 40 mm; tenons 10 to 40 mm wide.
 fn dovetail() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "dovetail".into(),
         name: "Dovetail".into(),
         kind: FixtureKind::Dovetail,

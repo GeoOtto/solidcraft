@@ -1074,7 +1074,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section { tab: "MANUFACTURE", panel: "DRILLING", promoted: 1, ids: &["cam.operation.drill"] },
-    Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 1, ids: &["cam.tools.import"] },
+    Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.import", "cam.fixtures.library"] },
 ];
 
 const LEGACY_SURFACE_CREATE: Section =
