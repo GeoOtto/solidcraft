@@ -36,6 +36,10 @@ pub struct FixtureKeepout {
     pub boxes: Vec<KeepoutBox>,
     /// Fixtures not read, each with why.
     pub unchecked: Vec<(String, String)>,
+    /// Whether the setup models any fixture at all (library workholding or design fixture
+    /// bodies). `false` is "nothing modelled", never "clear": the real vise is not drawn, so a
+    /// strategy must not take the room beside the stock as free (Verify Vera).
+    pub modelled: bool,
 }
 
 /// `a` then `b` (column-major, as [`super::manufacture_fixture_solids::frame_matrix`] makes).
@@ -67,7 +71,7 @@ pub fn fixture_keepout(
     wcs_to_frame: &[[f64; 4]; 4],
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
-    let mut out = FixtureKeepout::default();
+    let mut out = FixtureKeepout { modelled: !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty(), ..FixtureKeepout::default() };
     match fixture_solids(setup, folder, stock_box, cancel) {
         Ok(solids) => {
             out.unchecked.extend(solids.unchecked.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
@@ -158,14 +162,18 @@ impl FixtureKeepout {
     }
 }
 
-/// A key for everything [`fixture_keepout`] reads apart from the design's bodies and the stock:
-/// the setup's workholding and fixture body names, the library file as it is now, and each
-/// model file's size and time. It changes whenever the answer could (and sometimes when it
+/// A key for everything [`fixture_keepout`] reads apart from the design's bodies: the setup's
+/// workholding, fixture body names and zero (WCS), the stock box the library fixtures are placed
+/// on, the operation's frame, the library file as it is now, and each model file's size and
+/// time. A design body's change is the caller's (the toolpath key covers the design). It changes whenever the answer could (and sometimes when it
 /// would not): an edited or removed library entry, a model swapped on disk, a folder set or
 /// cleared. A toolpath made under another key is out of date.
-pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>) -> String {
+pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, wcs_to_frame: &[[f64; 4]; 4]) -> String {
     let mut text = serde_json::to_vec(&setup.workholding).unwrap_or_default();
     text.extend(serde_json::to_vec(&setup.fixture_bodies).unwrap_or_default());
+    text.extend(serde_json::to_vec(&setup.wcs).unwrap_or_default());
+    // Debug prints every f64 exactly (shortest round-trip form).
+    text.extend(format!("{stock_box:?}{wcs_to_frame:?}").as_bytes());
     if let Some(folder) = folder.filter(|_| !setup.workholding.is_empty()) {
         text.extend(folder.to_string_lossy().as_bytes());
         let library =

@@ -112,10 +112,13 @@ fn the_designs_fixture_bodies_are_boxed_and_what_cant_be_read_is_unchecked() {
     let k = fixture_keepout(&st, &design, Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert_eq!(k.names(), ["Clamp"]);
     assert_eq!(k.unchecked.iter().filter(|(n, why)| n == "vise" && why.contains("twice")).count(), 2, "{:?}", k.unchecked);
-    // Nothing modelled: nothing claimed.
+    assert!(k.modelled);
+    // Nothing modelled: nothing claimed, and said to be nothing modelled, not clear.
     st.workholding.clear();
     st.fixture_bodies.clear();
-    assert_eq!(fixture_keepout(&st, &design, Some(dir.path()), None, &SAME_FRAME, &|| false), FixtureKeepout::default());
+    let none = fixture_keepout(&st, &design, Some(dir.path()), None, &SAME_FRAME, &|| false);
+    assert_eq!(none, FixtureKeepout::default());
+    assert!(!none.modelled && none.boxes.is_empty() && none.unchecked.is_empty());
 }
 
 #[test]
@@ -123,7 +126,7 @@ fn the_key_changes_with_the_setup_the_library_and_the_model_file() {
     let dir = folder();
     let hash = write_vise(dir.path());
     let st = setup(stock(), vise(&hash), plain());
-    let key = |s: &solidcraft_doc::manufacture::model::Setup, f: Option<&std::path::Path>| fixture_keepout_key(s, f);
+    let key = |s: &solidcraft_doc::manufacture::model::Setup, f: Option<&std::path::Path>| fixture_keepout_key(s, f, None, &SAME_FRAME);
     let first = key(&st, Some(dir.path()));
     assert_eq!(first, key(&st, Some(dir.path())));
     assert_ne!(first, key(&st, None));
@@ -140,6 +143,17 @@ fn the_key_changes_with_the_setup_the_library_and_the_model_file() {
     // The model file is swapped for one of another size.
     std::fs::write(dir.path().join("vise.step"), b"changed").unwrap();
     assert_ne!(with_library, key(&st, Some(dir.path())));
+    // A moved zero, another stock box or another operation frame (a work plane) moves every
+    // box, so a fixture-aware toolpath made before is out of date.
+    let mut moved = st.clone();
+    moved.wcs.origin[0] += 5.0;
+    assert_ne!(with_library, key(&moved, Some(dir.path())));
+    let stock_box = Some(([0.0, 0.0, -30.0], [60.0, 50.0, 0.0]));
+    let boxed = fixture_keepout_key(&st, Some(dir.path()), stock_box, &SAME_FRAME);
+    assert_ne!(boxed, fixture_keepout_key(&st, Some(dir.path()), Some(([0.0, 0.0, -30.0], [61.0, 50.0, 0.0])), &SAME_FRAME));
+    let mut tilted = SAME_FRAME;
+    tilted[3][0] = 10.0;
+    assert_ne!(boxed, fixture_keepout_key(&st, Some(dir.path()), stock_box, &tilted));
     // No workholding: the folder does not matter.
     let mut bare = st.clone();
     bare.workholding.clear();
