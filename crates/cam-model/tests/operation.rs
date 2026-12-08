@@ -10,6 +10,11 @@ fn a_3d_strategy_without_tolerance_boundary_or_direction_reads_the_defaults() {
     let rough: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"adaptive3d","faces":[],{PASSES},"optimal_load":1.0}}"#)).unwrap();
     let Strategy::Adaptive3d { tolerance, boundary, rest, .. } = rough else { panic!("{rough:?}") };
     assert_eq!((tolerance, boundary), (0.1016, Boundary3d::Stock), "0.004 in to rough (George, 2026-12-05)");
+    let part: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"adaptive3d","faces":[],{PASSES},"optimal_load":1.0,"boundary":{{"boundary":"part"}}}}"#))
+            .unwrap();
+    assert!(matches!(part, Strategy::Adaptive3d { boundary: Boundary3d::Part, .. }), "{part:?}");
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&part).unwrap()).unwrap(), part);
     assert!(!rest, "a saved operation without the switch clears everything, as it did when saved");
     let rest: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"adaptive3d","faces":[],{PASSES},"optimal_load":1.0,"rest":true}}"#)).unwrap();
     assert!(matches!(rest, Strategy::Adaptive3d { rest: true, .. }));
