@@ -84,6 +84,12 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
             cut: "A-123".into(),
             left_out: vec![solidcraft_cam_model::LeftOutChar { place: 5, character: '\\' }],
         },
+        // Later operations trust the offset this cycle would have checked.
+        FindingKind::ProbeCycleLeftOut {
+            cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
+            feature: "Body1::Face3".into(),
+            why: solidcraft_cam_model::ProbeLeftOut::Collision,
+        },
         FindingKind::Other,
     ];
     for k in &holds {
