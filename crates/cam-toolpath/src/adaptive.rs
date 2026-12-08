@@ -1105,6 +1105,7 @@ pub fn clear_level<K: Regions>(
         helix_diameter: entry.helix_diameter,
         feed_height: None,
         height_refs: None,
+        leads: None,
     };
     check_passes(&passes)?;
     if let Some(d) = entry.helix_diameter
