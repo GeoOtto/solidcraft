@@ -905,13 +905,15 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
                 // So has scribing: imported curves followed on the part's exact faces.
                 // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
                 Strategy::ManualNc(_) => solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?,
+                // It never refuses: what it can't scribe is named in its findings.
                 Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, &frame) {
-                    Some(made) => {
-                        let (toolpath, read) = made?;
+                    Some((toolpath, read)) => {
                         used.extend(read);
                         toolpath
                     }
-                    None => return Err("this scribe operation is not a fixed-axis one".into()),
+                    None => {
+                        super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis")
+                    }
                 },
                 _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
             };
