@@ -9,7 +9,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::cutter::{Cutter, Piece, ToolPart};
-use crate::motion::{Pose, span_samples, spans};
+use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
 use crate::stock::DexelStock;
 
@@ -133,6 +133,10 @@ pub struct SimReport {
     pub events: Vec<SimEvent>,
     /// Whether more events were found than `max_events`.
     pub truncated: bool,
+    /// Moves that could not be followed, in move order: nothing they did was cut or checked, so
+    /// each must be shown as a problem, never as clear. The run went on past them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<MoveLeftOut>,
 }
 
 impl SimReport {
@@ -149,8 +153,8 @@ const PARTS: [ToolPart; 3] = [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holde
 /// reports rapids through material and a shank or holder in material on a feed move.
 ///
 /// # Errors
-/// [`SimError`] for a tool, move or option that cannot be simulated; the stock is left as cut so
-/// far.
+/// [`SimError`] for a tool or option that cannot be simulated, or past the work caps. A move that
+/// cannot be followed is not an error: it is listed in [`SimReport::left_out`] and the run goes on.
 pub fn simulate(toolpath: &Toolpath, tool: &Tool, stock: &mut DexelStock, options: &SimOptions) -> Result<SimReport, SimError> {
     simulate_eroded(toolpath, tool, stock, options, 0.0)
 }
@@ -169,22 +173,14 @@ pub(crate) fn simulate_eroded(
     // The check under Conservative stock: flutes and shank shrunk by the erosion, holder full.
     let check = if erode > 0.0 { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
     let step = crate::positive("collision_step", options.collision_step)?;
-    let spans = spans(toolpath, options.start, options.chord_tol)?;
+    let (spans, mut left_out) = spans_through(toolpath, options.start, options.chord_tol)?;
     let reach = cutter.length();
-    // The poses checked along each span. A span that cannot be sampled ends the run there: the
-    // spans before it are still cut, as going through them one by one would have.
-    let mut samples: Vec<usize> = Vec::with_capacity(spans.len());
-    let mut failed = None;
-    for span in &spans {
-        match span_samples(span, step, reach) {
-            Ok(n) => samples.push(n),
-            Err(e) => {
-                failed = Some(e);
-                break;
-            }
-        }
-    }
-    let spans = spans.get(..samples.len()).unwrap_or(&spans);
+    // The poses checked along each span. A move with a span too long to sample is left out whole
+    // and listed; the run goes on past it (George's rule: run to the end, mark every problem).
+    let spans = sampled(spans, step, reach, &mut left_out);
+    let samples: Vec<usize> = spans.iter().map(|(_, n)| *n).collect();
+    let spans: Vec<Span> = spans.into_iter().map(|(s, _)| s).collect();
+    let spans = &spans[..];
     // A span's reach in Y, so a strip of the stock passes over the spans that are nowhere near
     // it: the whole tool is within its largest radius of the tip across a vertical axis, and
     // within its length and that radius of the tip whichever way it leans.
@@ -265,11 +261,33 @@ pub(crate) fn simulate_eroded(
         let kind = if rapid { EventKind::RapidIntoStock { part } } else { EventKind::StockCollision { part } };
         events.add_within(&pose, kind, hit.depth, hit.within);
     }
-    if let Some(e) = failed {
-        return Err(e);
-    }
     let truncated = events.full();
-    Ok(SimReport { removed_volume: removed, events: events.into_vec(), truncated })
+    Ok(SimReport { removed_volume: removed, events: events.into_vec(), truncated, left_out })
+}
+
+/// Each span with its number of samples; a move with any span that cannot be sampled is dropped
+/// whole and added to `left_out` (in move order).
+fn sampled(spans: Vec<Span>, step: f64, reach: f64, left_out: &mut Vec<MoveLeftOut>) -> Vec<(Span, usize)> {
+    let mut bad: BTreeMap<usize, String> = BTreeMap::new();
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans {
+        match span_samples(&span, step, reach) {
+            Ok(n) => out.push((span, n)),
+            Err(e) => {
+                bad.entry(span.move_index).or_insert_with(|| match e {
+                    SimError::TooMuchWork(why) => why,
+                    other => other.to_string(),
+                });
+            }
+        }
+    }
+    if bad.is_empty() {
+        return out;
+    }
+    out.retain(|(s, _)| !bad.contains_key(&s.move_index));
+    left_out.extend(bad.into_iter().map(|(move_index, why)| MoveLeftOut { move_index, why }));
+    left_out.sort_by_key(|l| l.move_index);
+    out
 }
 
 /// What one kind of event of one move came to: the first pose that found it (span, sample), how
@@ -344,6 +362,11 @@ pub struct PartReport {
     /// report must be shown as not checked, never as clear.
     #[serde(default)]
     pub cancelled: bool,
+    /// Moves not checked in full, in move order: moves that could not be followed, and moves at
+    /// some pose of which the part or a fixture could not be measured. Each must be shown as a
+    /// problem (not checked), never as clear. The check went on past them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<MoveLeftOut>,
 }
 
 impl PartReport {
@@ -795,7 +818,9 @@ fn overlaps(a: (Vec3, Vec3), b: (Vec3, Vec3), margin: f64) -> bool {
 /// found); between poses the check samples at `pose_step`.
 ///
 /// # Errors
-/// [`SimError`] for a tool, move or option that cannot be checked, or an obstacle that fails.
+/// [`SimError`] for a tool or option that cannot be checked, or past the work caps. A move that
+/// cannot be followed, or where the part or a fixture fails to answer, is not an error: it is
+/// listed in [`PartReport::left_out`] and the check goes on.
 pub fn check_part(
     toolpath: &Toolpath,
     tool: &Tool,
@@ -833,20 +858,31 @@ pub fn check_part_cancellable(
     if radial < -cutter.max_radius(|k| k == ToolPart::Flutes) {
         return Err(SimError::Option { name: "radial_stock_to_leave", why: "a negative stock to leave larger than the tool's radius".into() });
     }
-    let spans = spans(toolpath, options.start, options.chord_tol)?;
+    let (spans, mut left_out) = spans_through(toolpath, options.start, options.chord_tol)?;
     let reach = cutter.length();
+    let spans = sampled(spans, step, reach, &mut left_out);
+    // Moves where the part or a fixture could not answer at some pose: listed as not checked.
+    let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
     let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
     let grown = radial.abs().max(axial.abs());
     let mut events = Events { cap: options.max_events, ..Events::default() };
     let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
     let mut cells = 0u64;
     let mut posed = 0usize;
-    for span in &spans {
-        let n = span_samples(span, step, reach)?;
+    for (span, n) in &spans {
+        let n = *n;
         for i in 0..=n {
             if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
                 let truncated = events.full();
-                return Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled: true });
+                let left_out = merged(left_out, unanswered);
+                return Ok(PartReport {
+                    events: events.into_vec(),
+                    truncated,
+                    min_clearance: clearance,
+                    cells_searched: cells,
+                    cancelled: true,
+                    left_out,
+                });
             }
             posed += 1;
             let pose = span.at(i as f64 / n as f64);
@@ -857,7 +893,17 @@ pub fn check_part_cancellable(
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                     let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                     let near = overlaps(bounds, obstacle.bounds(), limit + grown);
-                    let d = if near { least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut cells)? } else { limit };
+                    let d = if near {
+                        match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut cells) {
+                            Ok(d) => d,
+                            Err(e) => {
+                                unanswered.entry(pose.move_index).or_insert_with(|| format!("the part could not be measured here: {e}"));
+                                continue;
+                            }
+                        }
+                    } else {
+                        limit
+                    };
                     if *part_kind == ToolPart::Flutes
                         && let Some(c) = clearance.get_mut(pose.move_index)
                     {
@@ -871,7 +917,13 @@ pub fn check_part_cancellable(
                 if let Some(obstacle) = fixtures
                     && overlaps(bounds, obstacle.bounds(), tol)
                 {
-                    let d = least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut cells)?;
+                    let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut cells) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            unanswered.entry(pose.move_index).or_insert_with(|| format!("the fixtures could not be measured here: {e}"));
+                            continue;
+                        }
+                    };
                     if d < -tol {
                         events.add(&pose, EventKind::FixtureCollision { part: *part_kind }, -d);
                     }
@@ -880,5 +932,16 @@ pub fn check_part_cancellable(
         }
     }
     let truncated = events.full();
-    Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled: false })
+    let left_out = merged(left_out, unanswered);
+    Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled: false, left_out })
+}
+
+/// The moves left out and the moves some pose of which could not be measured, one entry per move
+/// (the first reason kept), in move order.
+fn merged(left_out: Vec<MoveLeftOut>, unanswered: BTreeMap<usize, String>) -> Vec<MoveLeftOut> {
+    let mut all: BTreeMap<usize, String> = unanswered;
+    for l in left_out {
+        all.insert(l.move_index, l.why);
+    }
+    all.into_iter().map(|(move_index, why)| MoveLeftOut { move_index, why }).collect()
 }
