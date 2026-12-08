@@ -316,7 +316,7 @@ fn each_operation_type_button_opens_its_own_form() {
     }
     assert_eq!(operation_type("cam.operation.create"), None);
     // Each button is a command of its own, so it can be given a keyboard shortcut.
-    for (id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
+    for &(id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
         assert!(operation_type(id).is_some(), "{id} opens no form");
     }
 }
