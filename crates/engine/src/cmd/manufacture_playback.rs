@@ -24,6 +24,12 @@ pub const MAX_PLAYED_TRIANGLES: usize = 120_000;
 /// The speed rapids are played at when the setup's machine gives none, mm/min (about 800 ipm).
 const RAPID_RATE: f64 = 20_000.0;
 
+/// The speed a setup's rapids are played at, mm/min: its machine's rapid feed when the setup
+/// names a machine of the program that has a usable one, else [`RAPID_RATE`].
+pub(crate) fn rapid_rate(mfg: &solidcraft_doc::manufacture::Manufacture, machine: Option<&str>) -> f64 {
+    machine.and_then(|id| mfg.machines.iter().find(|m| m.id == id)).map(|m| m.rapid_feed).filter(|r| r.is_finite() && *r > 0.0).unwrap_or(RAPID_RATE)
+}
+
 /// How many straight pieces stand for a ball's quarter circle in the tool's outline.
 const BALL_STEPS: usize = 8;
 
@@ -66,16 +72,14 @@ pub struct PlaybackJob {
     setup: String,
 }
 
-/// Starts the playback of `setup`: refused at once when there is no such setup or it has no
-/// operation to play.
+/// Starts the playback of `setup`: refused at once only when there is no such setup. A setup
+/// with nothing to play opens on its uncut stock with a note (George, 2026-12-08: things go
+/// through by default).
 ///
 /// # Errors
-/// A setup that is not in the program, or one whose operations are all suppressed or missing.
+/// A setup that is not in the program.
 pub fn begin_playback(s: &Session, setup: &str) -> Result<PlaybackJob, String> {
-    let found = s.doc.manufacture.setups.iter().find(|x| x.id == setup).ok_or_else(|| format!("no setup {setup:?}"))?;
-    if !found.operations.iter().any(|o| !o.suppressed) {
-        return Err("this setup has no operation to play".into());
-    }
+    s.doc.manufacture.setups.iter().find(|x| x.id == setup).ok_or_else(|| format!("no setup {setup:?}"))?;
     Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string() })
 }
 
@@ -99,21 +103,16 @@ impl PlaybackJob {
         let gathered = gather(s, &st, si, None, &cancel)?;
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let mut notes = gathered.notes.clone();
-        if runs.last().is_none_or(|r| r.operations.is_empty()) {
-            return Err(match notes.first() {
-                Some(first) => format!("nothing to play: {first}"),
-                None => "nothing to play: this setup has no operation with a toolpath".into(),
-            });
+        if runs.last().is_none_or(|r| r.operations.is_empty()) && notes.is_empty() {
+            notes.push("nothing to play: this setup has no operation to cut, so its stock is shown uncut".into());
         }
+        let rapid = rapid_rate(mfg, mfg.setups.get(si).and_then(|x| x.machine.as_deref()));
         let mut cell = None;
         // A stock too fine to draw many times a second is read again on a grid twice as coarse,
         // twice at most; the grid then stays the same for the whole playback.
         for _ in 0..3 {
-            let options = PlaybackOptions {
-                process: ProcessOptions { cell, ..ProcessOptions::default() },
-                rapid_rate: RAPID_RATE,
-                ..PlaybackOptions::default()
-            };
+            let options =
+                PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate: rapid, ..PlaybackOptions::default() };
             let Some(playback) = Playback::build(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
                 return Err(STOPPED.into());
             };
