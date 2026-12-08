@@ -134,6 +134,26 @@ pub struct ModelCurvesParams {
     pub feature: Option<u64>,
 }
 
+/// Find the imported curve under a click: the one a ray through the view passes nearest.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ModelCurveAtParams {
+    /// Where the ray starts (mm): the eye, or the click's point on the view plane. The ray does
+    /// not run backwards: a curve behind this point is measured from the point itself.
+    pub origin: [f64; 3],
+    /// The way it looks; any length but none.
+    pub direction: [f64; 3],
+    /// How far from the ray a curve may pass and still be picked (mm), where the ray starts.
+    pub reach: f64,
+    /// How much that grows with each millimetre along the ray (a view with perspective widens
+    /// with depth). Left out: none.
+    #[serde(default)]
+    pub spread: Option<f64>,
+    /// Curves the ray passes further along than this (mm) are behind something and left out.
+    #[serde(default)]
+    pub max_depth: Option<f64>,
+}
+
 /// List the timeline features that built each body (#11945).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -414,6 +434,31 @@ pub struct ModelCurve {
     /// The file marks it hidden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+}
+
+/// What `model.curve_at` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ModelCurveAt {
+    /// The curve picked: of those within reach, the one nearest the pointer, judged as its
+    /// distance from the ray over the reach allowed at its depth (the nearer to the ray's start
+    /// of two as near). Left out when none is within reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<ModelCurve>,
+    /// The curve's own point nearest the ray (mm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f64; 3]>,
+    /// How far that point is from the ray (mm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<f64>,
+    /// How far along the ray it lies (mm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+    /// What an import that could not be read for its curves said, one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// In the warn parameter-check mode: what the call's parameters got wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
 }
 
 /// What `model.threads` returns.
