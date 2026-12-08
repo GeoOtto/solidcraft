@@ -41,6 +41,18 @@ const CALLOUT_GAP_MM: f64 = 10.0;
 const CALLOUT_LINE_MM: f64 = 6.0;
 /// How nearly a hole's axis lies along a view's line of sight for the view to show it as a circle.
 const ALONG: f64 = 1.0 - 1e-9;
+/// The text height of the hole table and of a view's `X0 Y0` mark, in mm on paper.
+const TABLE_CAP_MM: f64 = 2.5;
+/// Between the table's columns, between its blocks of rows, and round it to anything else on the sheet, in mm.
+const TABLE_COLUMN_GAP_MM: f64 = 5.0;
+const TABLE_BLOCK_GAP_MM: f64 = 10.0;
+const TABLE_CLEAR_MM: f64 = 4.0;
+/// The most blocks of rows the table is split into, side by side, to fit.
+const TABLE_MOST_BLOCKS: usize = 4;
+/// From the paper's edge to the border, in mm.
+const BORDER_MM: f64 = 10.0;
+/// How far apart the places tried for the table are, in mm.
+const TABLE_STEP_MM: f64 = 1.0;
 
 /// The command's usage, from the same lines the top-level usage lists.
 fn usage() -> String {
@@ -117,8 +129,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     crate::print_json(&report, json_out)
 }
 
-/// The largest body's name and every body's box together, `[x, y, z]` sizes in mm.
-fn bodies(s: &mut Session) -> Result<(String, [f64; 3]), String> {
+/// The largest body's name and every body's box together, as its lowest and highest corners in mm.
+fn bodies(s: &mut Session) -> Result<(String, [[f64; 3]; 2]), String> {
     let measured = s.execute("inspect.measure", &json!({})).map_err(|e| e.to_string())?;
     let mut all: Option<([f64; 3], [f64; 3])> = None;
     let mut largest: Option<(f64, String)> = None;
@@ -138,8 +150,7 @@ fn bodies(s: &mut Session) -> Result<(String, [f64; 3]), String> {
         });
     }
     match (largest, all) {
-        // To a millionth of a millimetre: a box's corners carry the last bits of the kernel's arithmetic.
-        (Some((_, name)), Some((low, high))) => Ok((name, std::array::from_fn(|i| ((high[i] - low[i]) * 1e6).round() / 1e6))),
+        (Some((_, name)), Some((low, high))) => Ok((name, [low, high])),
         _ => Err("reference-print: the model has no body to draw".into()),
     }
 }
@@ -166,7 +177,9 @@ fn lying_down(sizes: [f64; 3]) -> Option<Value> {
 /// overall_mm, dimensions: [{view, direction, text} | {view, direction, left_out}], notes}`.
 fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units, block: &Value) -> Result<Value, String> {
     let given = |name: &str| crate::flag(args, name).map(str::trim).filter(|text| !text.is_empty());
-    let (body, sizes) = bodies(s)?;
+    let (body, corners) = bodies(s)?;
+    // To a millionth of a millimetre: a box's corners carry the last bits of the kernel's arithmetic.
+    let sizes: [f64; 3] = std::array::from_fn(|i| ((corners[1][i] - corners[0][i]) * 1e6).round() / 1e6);
     let stem = std::path::Path::new(model).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     let part = given("--part").unwrap_or(&stem);
     let name = match given("--rev") {
@@ -176,7 +189,7 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
     let mut exec = |cmd: &str, p: Value| s.execute(cmd, &p).map_err(|e| format!("reference-print: {cmd}: {e}"));
     let length_units = if units == Units::Inch { "in" } else { "mm" };
     let paper = json!({"size": {"custom": {"sides_mm": SHEET_MM}}, "orientation": "landscape"});
-    let created = exec("drawing.create", json!({"name": name, "units": length_units, "first_sheet_paper": paper}))?;
+    let created = exec("drawing.create", json!({"name": name, "units": length_units, "first_sheet_paper": paper.clone()}))?;
     let sheet_id = created["sheets"][0]["id"].clone();
     // The title block first, so the views are fitted to the room it leaves.
     exec("drawing.sheet.set", json!({"sheet": sheet_id, "title_block": block}))?;
@@ -230,7 +243,7 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
         }
     }
     if !shown.is_empty() {
-        exec("drawing.sheet.set", json!({"sheet": sheet_id, "title_block_overrides": shown}))?;
+        exec("drawing.sheet.set", json!({"sheet": sheet_id, "title_block_overrides": shown.clone()}))?;
     }
 
     // The overall sizes: width and height on the front view, depth on the top view. A size with no
@@ -258,9 +271,34 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
 
     let right = views.iter().find(|view| view["kind"] == "projected" && view["side"] == "right");
     let holes = if args.iter().any(|arg| arg == NO_HOLES) {
-        json!({"callouts": [], "not_shown": 0})
+        json!({"callouts": [], "not_shown": 0, "table": null})
     } else {
-        hole_callouts(&mut exec, [(top, Beside::Right), (front, Beside::Below), (right, Beside::Right)], units)?
+        let (mut holes, rows) = hole_callouts(&mut exec, [(top, Beside::Right), (front, Beside::Below), (right, Beside::Right)], corners, units)?;
+        holes["table"] = if rows.is_empty() {
+            Value::Null
+        } else {
+            let keep_out = title_block_rect(block);
+            match hole_table(&mut exec, &sheet_id, &rows, Some(keep_out), units)? {
+                Some(table) => table,
+                // No room beside the views: the table gets a sheet of its own, with the same title block.
+                None => {
+                    let added = exec("drawing.sheet.add", json!({"name": "Hole locations", "size": paper["size"], "orientation": "landscape"}))?;
+                    let second = added["sheet"].clone();
+                    exec("drawing.sheet.set", json!({"sheet": second, "title_block": block}))?;
+                    if !shown.is_empty() {
+                        exec("drawing.sheet.set", json!({"sheet": second, "title_block_overrides": shown}))?;
+                    }
+                    if let Some(logo) = given("--logo").filter(|_| cells.contains(&"logo")) {
+                        exec("drawing.title_block.logo", json!({"cell": "logo", "file": logo, "sheets": [second]}))?;
+                    }
+                    match hole_table(&mut exec, &second, &rows, Some(keep_out), units)? {
+                        Some(table) => table,
+                        None => json!({"sheet": second, "rows": [], "not_listed": rows.len()}),
+                    }
+                }
+            }
+        };
+        holes
     };
 
     let keywords = given("--keywords").unwrap_or("reference print");
@@ -291,12 +329,20 @@ fn vector(v: &Value) -> Option<[f64; 3]> {
     Some([v.first()?.as_f64()?, v.get(1)?.as_f64()?, v.get(2)?.as_f64()?])
 }
 
+/// Two numbers of a reply.
+fn pair(v: &Value) -> Option<[f64; 2]> {
+    let v = v.as_array()?;
+    Some([v.first()?.as_f64()?, v.get(1)?.as_f64()?])
+}
+
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// A view as a callout needs it: its id and label, its line of sight and paper axes in the model,
-/// and half its boundary's size on paper.
+/// half its boundary's size on paper, and, for the hole table, the lower-left corner of the parts'
+/// box as it sees it (`datum`, along its axes in model mm), the middle of what it shows (`middle`,
+/// the same way) and its scale.
 struct Seen<'a> {
     view: &'a Value,
     sight: [f64; 3],
@@ -304,6 +350,35 @@ struct Seen<'a> {
     y: [f64; 3],
     half: [f64; 2],
     beside: Beside,
+    datum: [f64; 2],
+    middle: [f64; 2],
+    scale: f64,
+}
+
+/// One row of the hole table: a hole's tag and where its centre is from its view's `X0 Y0`, in mm.
+struct Row {
+    tag: String,
+    x: f64,
+    y: f64,
+}
+
+/// A view's scale as its settings write it, `2:1` or `1:5`, as a number.
+fn scale_of(text: &str) -> Option<f64> {
+    let (paper, model) = text.split_once(':')?;
+    let (paper, model): (f64, f64) = (paper.trim().parse().ok()?, model.trim().parse().ok()?);
+    (paper > 0.0 && model > 0.0).then(|| paper / model)
+}
+
+/// The letter of the `n`th kind of hole from 0: A to Z, then AA, AB and on.
+fn letter(n: usize) -> String {
+    let mut n = n + 1;
+    let mut text = Vec::new();
+    while n > 0 {
+        n -= 1;
+        text.push(char::from(b'A' + (n % 26) as u8));
+        n /= 26;
+    }
+    text.iter().rev().collect()
 }
 
 /// A hole's callout: its diameter and depth in both units, then its counterbore or countersink on
@@ -326,17 +401,22 @@ fn callout_text(hole: &Value, count: usize, units: Units) -> Option<String> {
     Some(text)
 }
 
-/// One callout for each kind of hole a view sees end-on, on the hole nearest the view's upper right:
-/// `{callouts: [{view, text, count} | {view, text, count, left_out}], not_shown}`. The holes are
-/// read from the bodies' exact faces (`inspect.holes`), whatever made them, and grouped as it groups
+/// One callout for each kind of hole a view sees end-on, on the hole nearest the view's upper right,
+/// lettered A, B and on: `{callouts: [{view, tag, text, count} | {.., left_out}], not_shown}`, and
+/// a row for each hole called out, tagged A1, A2 and on from the top left, measured from the lower-left
+/// corner of the parts' box as its view sees it (`corners`), which gets an `X0 Y0` mark. The holes
+/// are read from the bodies' exact faces (`inspect.holes`), whatever made them, and grouped as it groups
 /// them; a hole no view looks along is counted in `not_shown` and gets none.
 fn hole_callouts(
     exec: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
     views: [(Option<&Value>, Beside); 3],
+    corners: [[f64; 3]; 2],
     units: Units,
-) -> Result<Value, String> {
+) -> Result<(Value, Vec<Row>), String> {
     let found = exec("inspect.holes", json!({}))?;
     let holes = found["holes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let box_corners: Vec<[f64; 3]> = (0..8).map(|k: usize| std::array::from_fn(|i| corners[usize::from(k & (1 << i) != 0)][i])).collect();
+    let lowest = |axis: [f64; 3]| box_corners.iter().map(|c| dot(*c, axis)).fold(f64::INFINITY, f64::min);
     let mut seen = Vec::new();
     for (view, beside) in views {
         let Some(view) = view else { continue };
@@ -346,12 +426,19 @@ fn hole_callouts(
         else {
             continue;
         };
-        let side = |i: usize| Some((read["boundary_mm"]["max"][i].as_f64()? - read["boundary_mm"]["min"][i].as_f64()?) / 2.0);
-        let (Some(width), Some(height)) = (side(0), side(1)) else { continue };
-        seen.push(Seen { view, sight, x, y, half: [width, height], beside });
+        let (Some(low), Some(high)) = (pair(&read["boundary_mm"]["min"]), pair(&read["boundary_mm"]["max"])) else { continue };
+        let middle = match (pair(&read["extents"]["min"]), pair(&read["extents"]["max"])) {
+            (Some(min), Some(max)) => [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+            _ => continue,
+        };
+        let scale = read["settings"]["scale"]["value"].as_str().and_then(scale_of).unwrap_or(1.0);
+        let half = [(high[0] - low[0]) / 2.0, (high[1] - low[1]) / 2.0];
+        seen.push(Seen { view, sight, x, y, half, beside, datum: [lowest(x), lowest(y)], middle, scale });
     }
     let mut callouts = Vec::new();
+    let mut rows = Vec::new();
     let mut placed = vec![0.0_f64; seen.len()];
+    let mut marked = vec![false; seen.len()];
     let mut shown = 0;
     for group in found["groups"].as_array().into_iter().flatten() {
         let members: Vec<&Value> =
@@ -370,6 +457,7 @@ fn hole_callouts(
             let across = |hole: &&Value| vector(&hole["center"]).map_or(f64::MIN, |c| dot(c, view.x) + dot(c, view.y));
             let Some(hole) = here.iter().copied().max_by(|a, b| across(a).total_cmp(&across(b))) else { continue };
             let Some(text) = callout_text(hole, here.len(), units) else { continue };
+            let tag = letter(callouts.len());
             shown += here.len();
             let lines = text.lines().count() as f64;
             let paper = match view.beside {
@@ -377,18 +465,142 @@ fn hole_callouts(
                 Beside::Below => [-view.half[0], -view.half[1] - CALLOUT_GAP_MM - placed[at]],
             };
             placed[at] += CALLOUT_LINE_MM * lines;
-            let mut entry = json!({"view": view.view["label"], "text": text, "count": here.len()});
+            let mut entry = json!({"view": view.view["label"], "tag": tag, "text": text, "count": here.len()});
+            let content = format!("{tag}: {text}");
             let added = rim(hole, view).ok_or_else(|| "the hole gave no rim to point at".to_owned()).and_then(|point| {
                 let anchor = json!({"edge": {"view": view.view["id"], "edge": point}});
-                exec("drawing.note.add", json!({"anchor": anchor, "at": paper, "at_edge": "picked", "content": text, "cap_mm": CALLOUT_CAP_MM}))
+                exec("drawing.note.add", json!({"anchor": anchor, "at": paper, "at_edge": "picked", "content": content, "cap_mm": CALLOUT_CAP_MM}))
             });
             if let Err(why) = added {
                 entry["left_out"] = json!(why);
             }
             callouts.push(entry);
+
+            // The rows, from the top left: highest first, then left to right.
+            let mut places: Vec<[f64; 2]> = here
+                .iter()
+                .filter_map(|hole| vector(&hole["center"]))
+                .map(|c| [dot(c, view.x) - view.datum[0], dot(c, view.y) - view.datum[1]])
+                .collect();
+            places.sort_by(|a, b| (b[1] * 1e6).round().total_cmp(&(a[1] * 1e6).round()).then(a[0].total_cmp(&b[0])));
+            rows.extend(places.into_iter().enumerate().map(|(n, [x, y])| Row { tag: format!("{tag}{}", n + 1), x, y }));
+            if !marked[at] {
+                marked[at] = true;
+                // Just below and left of the corner, so it reads beside it and not over the part.
+                let corner = [(view.datum[0] - view.middle[0]) * view.scale, (view.datum[1] - view.middle[1]) * view.scale];
+                let mark = json!({"anchor": {"view": view.view["id"]}, "at": [corner[0] - 1.0, corner[1] - 2.0 * TABLE_CAP_MM],
+                    "align": "right", "content": "X0 Y0", "cap_mm": TABLE_CAP_MM});
+                exec("drawing.note.add", mark)?;
+            }
         }
     }
-    Ok(json!({"callouts": callouts, "not_shown": holes.len().saturating_sub(shown)}))
+    Ok((json!({"callouts": callouts, "not_shown": holes.len().saturating_sub(shown)}), rows))
+}
+
+/// The paper the default title block takes, `[min x, min y, max x, max y]` in mm: on the border, in
+/// its lower-right corner.
+fn title_block_rect(block: &Value) -> [f64; 4] {
+    let size = pair(&block["size_mm"]).unwrap_or([180.0, 55.0]);
+    let right = SHEET_MM[1] - BORDER_MM;
+    [right - size[0], BORDER_MM, right, BORDER_MM + size[1]]
+}
+
+/// Whether two boxes `[min x, min y, max x, max y]` overlap.
+fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// The hole table, put on `sheet` where it clears everything already drawn there and `keep_out`:
+/// a column each for the tags and the two distances in both units, split into side-by-side blocks
+/// when that is what fits, under a heading. `{sheet, rows, blocks}`, or none when it fits nowhere
+/// (whatever it added is taken away again).
+fn hole_table(
+    exec: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
+    sheet: &Value,
+    rows: &[Row],
+    keep_out: Option<[f64; 4]>,
+    units: Units,
+) -> Result<Option<Value>, String> {
+    let scene = exec("drawing.scene", json!({"sheet": sheet}))?;
+    let mut taken: Vec<[f64; 4]> = scene["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|object| !object["kind"].as_str().is_some_and(|kind| kind.ends_with("border")))
+        .filter_map(|object| {
+            let (min, max) = (pair(&object["bounds_mm"]["min"])?, pair(&object["bounds_mm"]["max"])?);
+            Some([min[0], min[1], max[0], max[1]])
+        })
+        .collect();
+    taken.extend(keep_out);
+    let room =
+        [BORDER_MM + TABLE_CLEAR_MM, BORDER_MM + TABLE_CLEAR_MM, SHEET_MM[1] - BORDER_MM - TABLE_CLEAR_MM, SHEET_MM[0] - BORDER_MM - TABLE_CLEAR_MM];
+    let column = |head: &str, cells: &mut dyn Iterator<Item = String>| -> String {
+        std::iter::once(head.to_owned()).chain(cells).collect::<Vec<_>>().join("\n")
+    };
+    for blocks in 1..=TABLE_MOST_BLOCKS.min(rows.len()) {
+        let per = rows.len().div_ceil(blocks);
+        // Each note is written where the table would start at the paper's origin, then measured
+        // and moved together to the first place with room for all of them.
+        let mut notes: Vec<(Value, [f64; 2])> = Vec::new();
+        let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let mut add = |exec: &mut dyn FnMut(&str, Value) -> Result<Value, String>, at: [f64; 2], content: String| -> Result<f64, String> {
+            let added = exec("drawing.note.add", json!({"anchor": {"sheet": sheet}, "at": at, "content": content, "cap_mm": TABLE_CAP_MM}))?;
+            let corners: Vec<[f64; 2]> = added["layout"]["text_box"].as_array().into_iter().flatten().filter_map(pair).collect();
+            notes.push((added["note"].clone(), at));
+            let right = corners.iter().map(|c| c[0]).fold(at[0], f64::max);
+            for c in corners {
+                bounds = [bounds[0].min(c[0]), bounds[1].min(c[1]), bounds[2].max(c[0]), bounds[3].max(c[1])];
+            }
+            Ok(right)
+        };
+        let mut x = 0.0;
+        for chunk in rows.chunks(per) {
+            for cells in [
+                column("HOLE", &mut chunk.iter().map(|row| row.tag.clone())),
+                column("X", &mut chunk.iter().map(|row| units.dual(row.x))),
+                column("Y", &mut chunk.iter().map(|row| units.dual(row.y))),
+            ] {
+                x = add(exec, [x, 0.0], cells)? + TABLE_COLUMN_GAP_MM;
+            }
+            x += TABLE_BLOCK_GAP_MM - TABLE_COLUMN_GAP_MM;
+        }
+        let heading = "HOLE LOCATIONS: X AND Y FROM X0 Y0";
+        let top = bounds[3];
+        add(exec, [0.0, top + 2.0 * TABLE_CAP_MM], heading.to_owned())?;
+        let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+        // From the lower right of the room up and to the left: just above the title block first.
+        let mut place = None;
+        let mut low = room[1];
+        'search: while low + size[1] <= room[3] {
+            let mut left = room[2] - size[0];
+            while left >= room[0] {
+                let rect = [left, low, left + size[0], low + size[1]];
+                let grown = [rect[0] - TABLE_CLEAR_MM, rect[1] - TABLE_CLEAR_MM, rect[2] + TABLE_CLEAR_MM, rect[3] + TABLE_CLEAR_MM];
+                if !taken.iter().any(|other| overlap(grown, *other)) {
+                    place = Some([left - bounds[0], low - bounds[1]]);
+                    break 'search;
+                }
+                left -= TABLE_STEP_MM;
+            }
+            low += TABLE_STEP_MM;
+        }
+        match place {
+            Some(shift) => {
+                for (note, at) in &notes {
+                    exec("drawing.note.edit", json!({"note": note, "set": {"at": [at[0] + shift[0], at[1] + shift[1]]}}))?;
+                }
+                let listed: Vec<Value> = rows.iter().map(|row| json!({"tag": row.tag, "x_mm": row.x, "y_mm": row.y})).collect();
+                return Ok(Some(json!({"sheet": sheet, "rows": listed, "blocks": blocks})));
+            }
+            None => {
+                for (note, _) in &notes {
+                    exec("drawing.note.delete", json!({"note": note}))?;
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Whether `view` shows `hole` as a circle: it looks along its axis, into its mouth or, for a

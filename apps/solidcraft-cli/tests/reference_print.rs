@@ -173,6 +173,25 @@ fn holes_are_called_out_once_a_kind_on_the_view_that_looks_along_them() {
     assert!(callouts.contains(&("Front", "\u{d8}0.236 [6.00] x 0.315 [8.00] DEEP", 1)), "{made}");
     assert_eq!(made["holes"]["not_shown"], 0);
 
+    // Each hole has a row on the first sheet, from the lower-left corner of the view it is called
+    // out on: the top view across X and up Y, the front view across X and up Z.
+    let tag_of = |view: &str| made["holes"]["callouts"].as_array().unwrap().iter().find(|c| c["view"] == view).unwrap()["tag"].as_str().unwrap();
+    let (top, front) = (tag_of("Above Front"), tag_of("Front"));
+    assert_ne!(top, front);
+    let table = &made["holes"]["table"];
+    assert_eq!(table["blocks"], 1, "{made}");
+    let rows: Vec<(String, f64, f64)> = table["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["tag"].as_str().unwrap().to_owned(), row["x_mm"].as_f64().unwrap(), row["y_mm"].as_f64().unwrap()))
+        .collect();
+    let at = |tag: String| rows.iter().find(|row| row.0 == tag).map(|row| [row.1, row.2]).unwrap();
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6;
+    assert_eq!(rows.len(), 3, "{made}");
+    assert!(near(at(format!("{top}1")), [15.0, 20.0]) && near(at(format!("{top}2")), [45.0, 20.0]), "{made}");
+    assert!(near(at(format!("{front}1")), [30.0, 10.0]), "{made}");
+
     let plain = report(&print(&model, &["--out", &scratch.path("Plain.pdf"), "--no-hole-sizes"]));
-    assert_eq!(plain["holes"], json!({"callouts": [], "not_shown": 0}));
+    assert_eq!(plain["holes"], json!({"callouts": [], "not_shown": 0, "table": null}));
 }
