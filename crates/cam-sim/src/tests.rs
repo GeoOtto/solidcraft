@@ -227,6 +227,32 @@ fn engraved_text_runs_as_its_strokes() {
 }
 
 #[test]
+fn a_probe_cycle_runs_as_its_whole_expanded_path() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // A 6 mm stylus, Q 10.16, R 5.08; protected move to X-8.08 (r + R off a face at X0), then a
+    // single-surface X touch: to X7.16 (r short of the face plus Q) and back (cam-model's
+    // probe tests derive these).
+    let probe = |cycle: ProbeCycle, to: [f64; 3]| mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 }, to, 1016.0);
+    let p = path(vec![
+        rapid([-8.08, 0.0, 20.0]),
+        mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0], 1016.0),
+        probe(ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, [-8.08, 0.0, -4.0]),
+        mv(MoveKind::ProbeMove, [-8.08, 0.0, 20.0], 1016.0),
+    ]);
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    assert_eq!(ends, vec![[-8.08, 0.0, -4.0], [7.16, 0.0, -4.0], [-8.08, 0.0, -4.0], [-8.08, 0.0, 20.0]]);
+    assert!(s.iter().all(|s| !s.rapid && s.feed == 1016.0));
+    // 24 down, 15.24 out and back, 24 up = 78.48 mm at 1016 mm/min.
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.feed_length, 78.48, 1e-9) && near(t.feed_s, 78.48 / 1016.0 * 60.0, 1e-9), "{t:?}");
+    // A cycle that cannot be expanded (a bore too small for the stylus) is refused, not skipped.
+    let bad = path(vec![rapid([0.0, 0.0, -4.0]), probe(ProbeCycle::Bore { diameter: 6.0 }, [0.0, 0.0, -4.0])]);
+    assert!(motion::spans(&bad, None, 0.01).is_err());
+    assert!(cycle_time(&bad, 6000.0, None).is_err());
+}
+
+#[test]
 fn bad_moves_are_refused() {
     let nan = path(vec![rapid([0.0; 3]), line([f64::NAN, 0.0, 0.0])]);
     assert!(motion::spans(&nan, None, 0.01).is_err());

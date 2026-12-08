@@ -22,6 +22,7 @@ pub mod fixture;
 pub mod machine;
 pub mod operation;
 pub mod post;
+pub mod probe;
 pub mod setup;
 pub mod tool;
 pub mod toolpath;
@@ -39,6 +40,7 @@ pub use operation::{
     ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
+pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
 pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath, note_text};

@@ -657,6 +657,20 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::EditLeftUncut { length: run, .. } => {
             ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
         }
+        FindingKind::ProbeCycleLeftOut { cycle, feature, why } => {
+            use solidcraft_cam_model::ProbeLeftOut;
+            let why = match why {
+                ProbeLeftOut::NoClearApproach => "no clear way to it",
+                ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                ProbeLeftOut::Collision => "the probe would hit something on the way",
+                ProbeLeftOut::TooNarrow => "too narrow for the stylus",
+                ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
+            };
+            (
+                "probe_cycle_left_out",
+                format!("Probe cycle not posted: {} at {feature} {place} ({why}). The work offset is not checked there.", probe_name(*cycle)),
+            )
+        }
         FindingKind::Note { text, lengths } => {
             ("note", format!("Warning {place}: {}", solidcraft_cam_model::note_text(text, lengths, |mm| length(mm, units, true))))
         }
@@ -808,10 +822,31 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
         Strategy::Engrave(_) => "Engrave",
+        Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
         Strategy::Locked(_) => "Imported toolpath",
     }
     .to_string()
+}
+
+/// A probe type in the words the shop's probing forms use.
+fn probe_name(k: solidcraft_cam_model::ProbeKind) -> &'static str {
+    use solidcraft_cam_model::ProbeKind as K;
+    match k {
+        K::SurfaceZ => "single surface Z",
+        K::SurfaceX => "single surface X",
+        K::SurfaceY => "single surface Y",
+        K::RectBoss => "rectangular boss",
+        K::RectPocket => "rectangular hole",
+        K::WebX => "X web",
+        K::WebY => "Y web",
+        K::PocketX => "X channel",
+        K::PocketY => "Y channel",
+        K::Bore => "bore",
+        K::Boss => "circular boss",
+        K::AngleX => "X-plane angle",
+        K::AngleY => "Y-plane angle",
+    }
 }
 
 /// The shop's op number in a setup's name: `OP` (any case), then an optional space, `_` or `-`,
