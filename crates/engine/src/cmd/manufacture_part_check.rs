@@ -47,9 +47,9 @@ pub struct PartCheck {
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
-struct Framed<'a> {
-    inner: &'a dyn Obstacle,
-    frame: Frame,
+pub(crate) struct Framed<'a> {
+    pub(crate) inner: &'a dyn Obstacle,
+    pub(crate) frame: Frame,
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -88,7 +88,7 @@ impl Obstacle for Framed<'_> {
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
-fn stock_to_leave(op: &Operation) -> (f64, f64) {
+pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     fn strategy_passes(st: &Strategy) -> Option<&Passes> {
         match st {
             Strategy::Face { passes }
@@ -107,7 +107,9 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::Scribe { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Engrave(_)
+            | Strategy::Probe(_)
+            | Strategy::Locked(_) => None,
         }
     }
     let passes = match &op.kind {
@@ -116,7 +118,7 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
         | OperationKind::RotaryIndexed { strategy: st, .. }
         | OperationKind::Wrapped { flat: st, .. } => strategy_passes(st),
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
-        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
     passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
