@@ -412,6 +412,40 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     out
 }
 
+/// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
+/// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
+pub(crate) fn setup_lines(setup: &Setup, units: DisplayUnits) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in &setup.findings {
+        let line = sheet::setup_finding(f, units).text;
+        if !line.is_empty() && !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// What the post said about `programs`, in red lines: the operations it left out (the control
+/// has no correct code for one of their moves or codes; a comment stands in the program where
+/// each would have been), then its other warnings, each named by its operation.
+pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) -> (Vec<String>, Vec<String>) {
+    let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    let (mut left_out, mut notes) = (Vec::new(), Vec::new());
+    for w in programs.iter().flat_map(|p| &p.warnings) {
+        let line = match (&w.operation, w.left_out) {
+            (Some(op), true) => format!("{} is left out of the program: {}", name_of(op), w.text),
+            (None, true) => format!("left out of the program: {}", w.text),
+            (Some(op), false) => format!("{}: {}", name_of(op), w.text),
+            (None, false) => w.text.clone(),
+        };
+        let list = if w.left_out { &mut left_out } else { &mut notes };
+        if !list.contains(&line) {
+            list.push(line);
+        }
+    }
+    (left_out, notes)
+}
+
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
 pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<String> {
@@ -446,9 +480,16 @@ pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(Str
 /// The red lines at the top of a Simulate or Post result and of the setup sheet: everything that
 /// once held a post (hits, what was not checked, operations left out). Nothing is held for them
 /// any more (George, 2026-12-08); they are said first, in red, so they are read.
-pub(crate) fn alerts_of(part_hits: &[SimulationIssue], stock_hits: &[SimulationIssue], unchecked: &[String], left_out: &[String]) -> Vec<String> {
+pub(crate) fn alerts_of(
+    part_hits: &[SimulationIssue],
+    stock_hits: &[SimulationIssue],
+    unchecked: &[String],
+    left_out: &[String],
+    post_notes: &[String],
+) -> Vec<String> {
     let plural = |n: usize| if n == 1 { "" } else { "s" };
     let mut out: Vec<String> = left_out.to_vec();
+    out.extend(post_notes.iter().cloned());
     if let Some(first) = part_hits.first() {
         let n = part_hits.len();
         out.push(format!("a tool meets the part or a fixture in {n} place{} (the first: {})", plural(n), first.message));
@@ -492,11 +533,12 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w);
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
+    unchecked.extend(setup_lines(&setup, display_units(s)));
     let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None);
     let mut out = report(&setup, &sheet, &toolpaths, stock);
     out.unchecked.splice(0..0, unchecked);
-    out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out);
+    out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
     out.issues.splice(0..0, hits);
     out.warnings.extend(notes);
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
@@ -607,6 +649,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // What the control can't be given is left out, said in red, and the rest is posted.
     let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
     left_out.extend(refused);
+    // What the post itself says about the programs (#314): operations it left out first, then
+    // the rest, each in red.
+    let (post_left_out, post_notes) = post_warning_lines(&setup, &programs);
+    left_out.extend(post_left_out);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
     let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w);
@@ -616,6 +662,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
+    unchecked.extend(setup_lines(&setup, display_units(s)));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
     if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, display_units(s)))
@@ -626,12 +673,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     warnings.splice(0..0, part_notes.into_iter().chain(stock.notes));
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
-    let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out);
+    let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, since the person asked it to stop.
     if (w.cancel)() {
         unchecked.push("stopped before the program was written".into());
-        let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out);
+        let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
         let out = PostResult {
             setup: setup.id,
             folder: folder.to_string_lossy().into_owned(),
