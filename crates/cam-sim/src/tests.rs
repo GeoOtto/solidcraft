@@ -232,7 +232,9 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     // A 6 mm stylus, Q 10.16, R 5.08; protected move to X-8.08 (r + R off a face at X0), then a
     // single-surface X touch: to X7.16 (r short of the face plus Q) and back (cam-model's
     // probe tests derive these).
-    let probe = |cycle: ProbeCycle, to: [f64; 3]| mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0);
+    let probe = |cycle: ProbeCycle, to: [f64; 3]| {
+        mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0)
+    };
     let p = path(vec![
         rapid([-8.08, 0.0, 20.0]),
         mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0], 1016.0),
@@ -522,6 +524,51 @@ fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     let r = check_part(&wall_pass(-5.2), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
     assert!(r.events.is_empty(), "{:?}", r.events);
     assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
+}
+
+/// A solid that counts how it is asked: one call per batch when `batched`, else one per point.
+struct Counting<'a> {
+    inner: &'a dyn Obstacle,
+    batched: bool,
+    calls: std::cell::Cell<usize>,
+    points: std::cell::Cell<usize>,
+}
+
+impl Obstacle for Counting<'_> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.calls.set(self.calls.get() + 1);
+        self.points.set(self.points.get() + 1);
+        self.inner.signed_distance(p)
+    }
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        if !self.batched {
+            return points.iter().map(|&p| self.signed_distance(p)).collect();
+        }
+        self.calls.set(self.calls.get() + 1);
+        self.points.set(self.points.get() + points.len());
+        self.inner.signed_distances(points)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.inner.bounds()
+    }
+}
+
+/// The search asks a solid for many points at once (a kernel-backed part classifies a batch
+/// with one copy of the body), and finds exactly what it finds asking one point at a time.
+#[test]
+fn the_gouge_search_asks_the_solid_in_batches_and_finds_the_same() {
+    let block = part_block();
+    let run = |batched: bool| {
+        let solid = Counting { inner: &block, batched, calls: 0.into(), points: 0.into() };
+        let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&solid), None, &PartCheckOptions::default()).unwrap();
+        (r.events, r.min_clearance, solid.calls.get(), solid.points.get())
+    };
+    let (one_events, one_clear, one_calls, _) = run(false);
+    let (events, clear, calls, points) = run(true);
+    assert_eq!(events, one_events);
+    assert_eq!(clear, one_clear);
+    assert!(calls * 4 < points, "{calls} calls for {points} points");
+    assert!(calls * 4 < one_calls, "{calls} batched calls against {one_calls} one at a time");
 }
 
 /// The shop finishes with negative stock to leave. The flat bottom of the tool, at mid-depth beside
