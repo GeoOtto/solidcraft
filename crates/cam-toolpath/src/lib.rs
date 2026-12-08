@@ -200,7 +200,11 @@ pub fn generate_until<K: Regions>(
             };
             face::face(area, cutter, passes, &feeds)?
         }
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, .. } => {
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+            let entry = entry.map(|p| {
+                let q = tabs::point_in_op_frame(p, &setup.wcs, work_plane.as_ref());
+                Vec2::new(q[0], q[1])
+            });
             let (moves, found) = contour::contour_passes(
                 kernel,
                 &geometry.regions,
@@ -211,6 +215,7 @@ pub fn generate_until<K: Regions>(
                 *finish_passes,
                 *finish_stepover,
                 tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
+                entry,
                 &feeds,
                 stop,
             )?;

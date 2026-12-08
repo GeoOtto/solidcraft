@@ -445,7 +445,7 @@ fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
         Strategy::Face { passes } => check_passes(passes),
-        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, .. } => {
+        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
             refs("edges", edges)?;
             check_passes(passes)?;
             if !(1..=MAX_CONTOUR_PASSES).contains(stepovers) {
@@ -463,6 +463,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             if let Some(t) = tabs {
                 check_tabs(t)?;
+            }
+            if let Some(p) = entry
+                && !p.iter().all(|v| v.is_finite())
+            {
+                return Err("`entry` must be a finite point".into());
             }
             Ok(())
         }
@@ -993,6 +998,15 @@ mod tests {
         ] {
             assert!(check_tabs(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_contour_entry_must_be_a_finite_point() {
+        let c = |entry| Strategy::Contour2d { edges: vec!["Part::e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry };
+        assert_eq!(check_strategy(&c(None)), Ok(()));
+        assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
+        assert!(check_strategy(&c(Some([f64::NAN, 0.0, 0.0]))).is_err());
+        assert!(check_strategy(&c(Some([0.0, f64::INFINITY, 0.0]))).is_err());
     }
 
     #[test]

@@ -83,7 +83,7 @@ fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
     let s: Strategy = serde_json::from_str(old).unwrap();
     assert!(matches!(s, Strategy::Contour2d { stepovers: 1, finish_passes: 0, finish_stepover, .. } if finish_stepover == 0.0), "{s:?}");
     let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
-    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None };
+    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None, entry: None };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
@@ -154,4 +154,16 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     let Strategy::Trace { axial_offset, chamfer, .. } = &t else { panic!("{t:?}") };
     assert_eq!((*axial_offset, *chamfer), (0.0, Some(TraceChamfer { width: 0.5, tip_offset: 0.2 })));
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+}
+
+#[test]
+fn a_contour_entry_reads_none_from_older_files_and_is_left_out_when_none() {
+    const PASSES: &str = r#""passes":{"top":0,"bottom":-5,"stepdown":5,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let s: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"contour2d","edges":["e1"],"side":"outside",{PASSES}}}"#)).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { entry: None, .. }), "{s:?}");
+    assert!(!serde_json::to_string(&s).unwrap().contains("entry"));
+    let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
+    let picked =
+        Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: Some([12.5, -3.0, 4.0]) };
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&picked).unwrap()).unwrap(), picked);
 }

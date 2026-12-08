@@ -190,6 +190,9 @@ pub struct OperationForm {
     pub contour_passes: (u32, u32, f64),
     /// A contour's holding tabs, carried as the operation has them until the form shows them.
     pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
+    /// A contour's picked start (design coordinates, mm), carried as the operation has it until
+    /// the form has its pick button.
+    pub contour_entry: Option<[f64; 3]>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Engrave a serial number the control counts (else the text).
@@ -282,6 +285,7 @@ impl OperationForm {
             rigid: true,
             contour_passes: (1, 0, 0.0),
             contour_tabs: None,
+            contour_entry: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -346,10 +350,11 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
                 self.geometry = edges.clone();
                 self.contour_passes = (*stepovers, *finish_passes, *finish_stepover);
                 self.contour_tabs = tabs.clone();
+                self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
             }
@@ -537,6 +542,7 @@ impl OperationForm {
                     finish_passes,
                     finish_stepover,
                     tabs: self.contour_tabs.clone(),
+                    entry: self.contour_entry,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },

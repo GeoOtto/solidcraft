@@ -1717,6 +1717,7 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
         finish_passes: 2,
         finish_stepover: 0.25,
         tabs: None,
+        entry: None,
     };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let r = tool().diameter / 2.0;
@@ -1750,6 +1751,7 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
         finish_passes: 0,
         finish_stepover: 0.0,
         tabs: None,
+        entry: None,
     };
     let f = Feeds::of(&op(one.clone()), &tool()).unwrap();
     let plain = contour::contour(&K, &geo.regions, Cutter { radius: r }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER).unwrap();
@@ -1766,6 +1768,7 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
         finish_passes: 0,
         finish_stepover: 0.0,
         tabs: None,
+        entry: None,
     };
     // Inside a 40 square with a 10 mm tool and no radial stock, nine passes 2 apart: the
     // outermost (16 from the edge, centres 21 in) has no room and is dropped with one finding;
@@ -1804,7 +1807,16 @@ fn a_finish_lead_fits_in_what_the_roughing_cleared() {
     let contour = |finish_stepover: f64| {
         let mut p = passes(0.0, -5.0, 5.0, 2.0);
         p.lead_radius = 5.0;
-        let s = Strategy::Contour2d { edges: vec![], passes: p, side: Side::Outside, stepovers: 1, finish_passes: 1, finish_stepover, tabs: None };
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: p,
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 1,
+            finish_stepover,
+            tabs: None,
+            entry: None,
+        };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
     let off = |m: &Move| {
@@ -1865,7 +1877,16 @@ fn runs_at_heights(tp: &solidcraft_cam_model::Toolpath) -> Vec<(f64, f64)> {
 }
 
 fn tabbed(passes: Passes, tabs: Tabs) -> Strategy {
-    Strategy::Contour2d { edges: vec![], passes, side: Side::Outside, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: Some(tabs) }
+    Strategy::Contour2d {
+        edges: vec![],
+        passes,
+        side: Side::Outside,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: Some(tabs),
+        entry: None,
+    }
 }
 
 #[test]
@@ -1912,6 +1933,7 @@ fn ramped_tabs_climb_at_45_degrees_and_a_tab_at_the_way_in_is_left_out_and_named
             finish_passes: 0,
             finish_stepover: 0.0,
             tabs: None,
+            entry: None,
         }),
         &tool,
         &geo,
@@ -1974,6 +1996,7 @@ fn a_finish_pass_lifts_over_the_tabs_too() {
         finish_passes: 1,
         finish_stepover: 0.5,
         tabs: Some(tabs),
+        entry: None,
     };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
@@ -1993,6 +2016,7 @@ fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
             finish_passes: 0,
             finish_stepover: 0.0,
             tabs: Some(tabs),
+            entry: None,
         };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
@@ -2049,6 +2073,57 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+// ---- picked contour start ------------------------------------------------------------------
+
+fn picked(passes: Passes, side: Side, entry: [f64; 3]) -> Strategy {
+    Strategy::Contour2d { edges: vec![], passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: Some(entry) }
+}
+
+#[test]
+fn a_picked_start_is_in_design_coordinates_and_every_depth_goes_in_there() {
+    // The work zero sits at design (100, 50, 0): a start picked at design (145, 70, -3) is the
+    // middle of the square's right-hand tool path, (45, 20) in the operation's frame (the pick's
+    // height does not matter: it is projected along the tool axis).
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut moved = setup();
+    moved.wcs.origin = [100.0, 50.0, 0.0];
+    let tp = generate(&K, &moved, &op(picked(passes(0.0, -4.0, 2.0, 1.0), Side::Outside, [145.0, 70.0, -3.0])), &tool(), &geo).unwrap();
+    // No lead: each depth plunges at the pick.
+    for z in [-2.0, -4.0] {
+        let down = tp.moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. }) && (m.to[2] - z).abs() < 1e-9).unwrap();
+        assert!((down.to[0] - 45.0).abs() < 1e-6 && (down.to[1] - 20.0).abs() < 1e-6, "depth {z} goes in at {:?}", down.to);
+    }
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+#[test]
+fn a_picked_start_takes_its_lead_there_or_says_there_is_no_room() {
+    // A 60 x 40 pocket wall, 10 mm tool, 2 mm lead. Picked mid-side, the lead-in ends there.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let mut p = passes(0.0, -5.0, 5.0, 1.0);
+    p.lead_radius = 2.0;
+    let lead_end = |tp: &Toolpath| tp.moves.iter().find(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
+    let mid = generate(&K, &setup(), &op(picked(p.clone(), Side::Inside, [30.0, 40.0, 0.0])), &tool(), &geo).unwrap();
+    let q = lead_end(&mid);
+    assert!((q[0] - 30.0).abs() < 1e-6 && (q[1] - 35.0).abs() < 1e-6, "lead ends at {q:?}");
+    assert!(mid.findings.is_empty(), "{:?}", mid.findings);
+    // Picked in a sharp corner, the arc has no room right in it: like a corner the strategy
+    // chooses, the lead meets the wall two lead radii (4 mm) along the side after the corner.
+    let corner = generate(&K, &setup(), &op(picked(p.clone(), Side::Inside, [0.0, 0.0, 0.0])), &tool(), &geo).unwrap();
+    let q = lead_end(&corner);
+    assert!(
+        ((q[0] - 9.0).abs() < 1e-6 && (q[1] - 5.0).abs() < 1e-6) || ((q[0] - 5.0).abs() < 1e-6 && (q[1] - 9.0).abs() < 1e-6),
+        "lead ends at {q:?}"
+    );
+    // A pocket only 0.2 mm wider than the tool: no lead fits at all, so the tool goes straight
+    // down at the pick and that is named.
+    let narrow = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 10.2), vec![])], ..Default::default() };
+    let tight = generate(&K, &setup(), &op(picked(p, Side::Inside, [30.0, 10.2, 0.0])), &tool(), &narrow).unwrap();
+    let down = tight.moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to;
+    assert!((down[0] - 30.0).abs() < 1e-6 && (down[1] - 5.2).abs() < 1e-6, "goes in at {down:?}");
+    assert!(notes(&tight).iter().any(|n| n.starts_with("No room for the lead at the picked start")), "{:?}", tight.findings);
 }
 
 #[test]

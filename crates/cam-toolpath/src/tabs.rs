@@ -162,6 +162,14 @@ pub(crate) fn places(tabs: &Tabs, edge: &[Vec<Seg2>]) -> Vec<Vec2> {
 /// (origin and X, Z axes in the WCS). Evenly spaced tabs need no frame.
 pub(crate) fn in_op_frame(tabs: &Tabs, wcs: &Wcs, work_plane: Option<&(Vec3, Vec3, Vec3)>) -> Tabs {
     let TabPlacement::At { points } = &tabs.placement else { return tabs.clone() };
+    let points = points.iter().map(|&p| point_in_op_frame(p, wcs, work_plane)).collect();
+    Tabs { placement: TabPlacement::At { points }, ..tabs.clone() }
+}
+
+/// A point picked on the part (design coordinates, mm) in the operation's frame: through the
+/// setup's WCS, then into the 3+2 work plane when there is one. Its x and y are the pick
+/// projected along the tool axis onto the operation's plane.
+pub(crate) fn point_in_op_frame(p: Vec3, wcs: &Wcs, work_plane: Option<&(Vec3, Vec3, Vec3)>) -> Vec3 {
     let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let sub = |a: Vec3, b: Vec3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let cross = |a: Vec3, b: Vec3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -169,17 +177,11 @@ pub(crate) fn in_op_frame(tabs: &Tabs, wcs: &Wcs, work_plane: Option<&(Vec3, Vec
         let d = sub(p, o);
         [dot(d, x), dot(d, cross(z, x)), dot(d, z)]
     };
-    let points = points
-        .iter()
-        .map(|&p| {
-            let w = into(p, wcs.origin, wcs.x_axis, wcs.z_axis);
-            match work_plane {
-                Some(&(o, x, z)) => into(w, o, x, z),
-                None => w,
-            }
-        })
-        .collect();
-    Tabs { placement: TabPlacement::At { points }, ..tabs.clone() }
+    let w = into(p, wcs.origin, wcs.x_axis, wcs.z_axis);
+    match work_plane {
+        Some(&(o, x, z)) => into(w, o, x, z),
+        None => w,
+    }
 }
 
 /// Follows the closed chain `segs` from its start for `prof`'s length (round again when longer
