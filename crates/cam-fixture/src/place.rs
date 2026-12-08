@@ -277,8 +277,10 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
             }
             let needed = match u.config.opening {
                 Opening::ToStock => hi - lo,
-                Opening::Value { mm } if mm.is_finite() && mm >= 0.0 => mm,
-                Opening::Value { .. } => return bad(format!("`{}`: the opening must be a length of at least 0", def.id)),
+                Opening::Value { mm } if mm.is_finite() && (0.0..=crate::MAX_LENGTH).contains(&mm) => mm,
+                Opening::Value { .. } => {
+                    return bad(format!("`{}`: the opening must be a length from 0 to {} mm", def.id, crate::MAX_LENGTH));
+                }
             };
             // Never limited (George, 2026-12-07: "lets not limit the vise opening"): the jaws open
             // as far as the stock needs; past the listed most it is a warning only.
