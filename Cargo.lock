@@ -6307,6 +6307,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-import"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "solidcraft-cam-library",
+ "solidcraft-cam-model",
+]
+
+[[package]]
 name = "solidcraft-cam-kinematics"
 version = "0.56.0"
 dependencies = [
@@ -6334,6 +6345,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-par"
+version = "0.56.0"
+
+[[package]]
 name = "solidcraft-cam-part"
 version = "0.56.0"
 dependencies = [
@@ -6357,6 +6372,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-scribe"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-cam-surface",
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcraft-cam-sheet"
 version = "0.56.0"
 dependencies = [
@@ -6372,6 +6398,7 @@ dependencies = [
  "serde",
  "serde_json",
  "solidcraft-cam-model",
+ "solidcraft-cam-par",
  "solidcraft-math",
  "thiserror 2.0.21",
 ]
@@ -6496,6 +6523,7 @@ dependencies = [
  "solidcraft-feature-weld",
  "solidcraft-format",
  "solidcraft-geom",
+ "solidcraft-iso-fits",
  "solidcraft-kernel",
  "solidcraft-profile",
  "solidcraft-render",
@@ -6541,10 +6569,15 @@ dependencies = [
  "sha2 0.10.9",
  "solidcore-record",
  "solidcraft-bookmarks",
+ "solidcraft-cam-edit",
  "solidcraft-cam-engrave",
  "solidcraft-cam-fixture",
+ "solidcraft-cam-kinematics",
+ "solidcraft-cam-library",
  "solidcraft-cam-part",
+ "solidcraft-cam-scribe",
  "solidcraft-cam-sim",
+ "solidcraft-cam-surface",
  "solidcraft-cam-toolpath",
  "solidcraft-color",
  "solidcraft-control",
@@ -7095,6 +7128,7 @@ dependencies = [
  "solidcore-record",
  "solidcraft-bookmarks",
  "solidcraft-cam-engrave",
+ "solidcraft-cam-library",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-control-egui",

@@ -1,0 +1,236 @@
+//! The generated toolpaths of a setup checked against the part and the setup's fixture bodies,
+//! exactly (cam-sim's `check_part` on cam-part's `PartSolid`), for Simulate and Post to show.
+//! A strategy cuts a picked floor's outline without looking for material above it, so a floor
+//! under an overhang, a lip or a T-slot would be cut through: this is what finds it.
+//!
+//! A gouge or a touch is data, never a refusal (George, 2026-12-06: a red warning in the Post
+//! dialog with "Post anyway"). An operation that could not be checked is listed too, with why.
+
+use std::sync::Arc;
+
+use solidcraft_cam_part::PartSolid;
+use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part};
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
+use solidcraft_kernel_api::Vec3;
+
+use super::manufacture_toolpath::{Frame, toolpath_frame};
+use crate::{Result, Session};
+
+/// Where a tool meets the part or a fixture, in one operation's toolpath.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartHit {
+    pub operation: String,
+    /// The move it happens on (index into the toolpath's moves).
+    pub move_index: usize,
+    /// `Gouge` (the flutes, grown by the stock to leave, in the part on a feed move),
+    /// `PartCollision` (the shank or holder in the part, or the tool in it on a rapid) or
+    /// `FixtureCollision`.
+    pub kind: EventKind,
+    /// How deep, mm.
+    pub depth: f64,
+    /// Where, in design coordinates.
+    pub at: Vec3,
+}
+
+/// What checking a setup's toolpaths found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartCheck {
+    pub hits: Vec<PartHit>,
+    /// Operations that could not be checked, or not wholly, and why (their toolpath is still
+    /// made): a named part or fixture body that is not in the design, library fixtures, an
+    /// operation whose tool is gone. An operation may be listed here and have hits too.
+    pub unchecked: Vec<(String, String)>,
+    /// The check stopped early when `cancel` said so: the operations after it are not checked.
+    pub cancelled: bool,
+}
+
+/// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
+/// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
+/// solid's answers stand as they are.
+pub(crate) struct Framed<'a> {
+    pub(crate) inner: &'a dyn Obstacle,
+    pub(crate) frame: Frame,
+}
+
+fn v(a: [f64; 3]) -> Vec3 {
+    Vec3::new(a[0], a[1], a[2])
+}
+
+fn a(v: Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+impl Obstacle for Framed<'_> {
+    fn signed_distance(&self, p: Vec3) -> std::result::Result<f64, ObstacleError> {
+        self.inner.signed_distance(v(self.frame.point_out(a(p))))
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let (lo, hi) = self.inner.bounds();
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for i in 0..8 {
+            let c = [if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }];
+            let q = self.frame.point_in(c);
+            for k in 0..3 {
+                min[k] = min[k].min(q[k]);
+                max[k] = max[k].max(q[k]);
+            }
+        }
+        (v(min), v(max))
+    }
+
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<std::result::Result<f64, ObstacleError>> {
+        self.inner.min_over_disc(v(self.frame.point_out(a(center))), v(self.frame.dir_out(a(normal))), radius)
+    }
+}
+
+/// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
+/// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
+/// grows the flutes by it, so a wall cut on purpose is not a gouge.
+pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
+    fn strategy_passes(st: &Strategy) -> Option<&Passes> {
+        match st {
+            Strategy::Face { passes }
+            | Strategy::Contour2d { passes, .. }
+            | Strategy::Pocket2d { passes, .. }
+            | Strategy::Adaptive2d { passes, .. }
+            | Strategy::Slot { passes, .. }
+            | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Bore { passes, .. }
+            | Strategy::Trace { passes, .. } => Some(passes),
+            Strategy::Chamfer2d { .. }
+            | Strategy::Drill { .. }
+            | Strategy::ThreadMill { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
+            | Strategy::Scribe { .. }
+            | Strategy::Engrave(_)
+            | Strategy::Probe(_)
+            | Strategy::Locked(_) => None,
+        }
+    }
+    let passes = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
+        OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
+    };
+    let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
+    passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
+}
+
+/// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
+/// them) against the setup's part bodies and fixture bodies. `cancel` is asked before each
+/// operation; once it says true the rest are left unchecked and `cancelled` is set.
+///
+/// # Errors
+/// Only for an unknown setup or a design that cannot be read; anything about one operation is
+/// in the answer.
+pub fn part_gouges(s: &Session, setup: &str, toolpaths: &[(String, Arc<Toolpath>)], cancel: &dyn Fn() -> bool) -> Result<PartCheck> {
+    check_with(s, setup, toolpaths, cancel, &PartCheckOptions::default())
+}
+
+/// [`part_gouges`] with the search's fineness given (`base`; each operation's stock to leave is
+/// put in it).
+pub(crate) fn check_with(
+    s: &Session,
+    setup: &str,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    cancel: &dyn Fn() -> bool,
+    base: &PartCheckOptions,
+) -> Result<PartCheck> {
+    const CMD: &str = "cam.post";
+    let su = s.doc.manufacture.setup(setup).ok_or_else(|| crate::params::bad(CMD, format!("no setup {setup:?}")))?;
+    let st = s.world_state()?;
+    let mut out = PartCheck::default();
+    // Every named body that is not in the design is said, never skipped quietly: an operation
+    // checked against fewer bodies than the setup names must not read as clear.
+    let missing: Vec<String> = su.part_bodies.iter().chain(&su.fixture_bodies).filter(|n| st.body(n).is_none()).cloned().collect();
+    let solid = |names: &[String]| -> std::result::Result<Option<PartSolid>, String> {
+        let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
+        if bodies.is_empty() {
+            return Ok(None);
+        }
+        PartSolid::new(bodies).map(Some).map_err(|e| e.to_string())
+    };
+    let (part, fixtures) = match (solid(&su.part_bodies), solid(&su.fixture_bodies)) {
+        (Ok(p), Ok(f)) => (p, f),
+        (Err(e), _) | (_, Err(e)) => {
+            out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), format!("the part or fixtures could not be measured: {e}"))).collect();
+            return Ok(out);
+        }
+    };
+    let Some(part) = part else {
+        out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), "no part body to check against".to_string())).collect();
+        return Ok(out);
+    };
+    // Notes every operation carries, though the rest of it is checked.
+    let mut notes = Vec::new();
+    if !missing.is_empty() {
+        notes.push(format!("not in the design, so not checked: {}", missing.join(", ")));
+    }
+    if !su.workholding.is_empty() {
+        notes.push("the setup's library fixtures are not checked yet".to_string());
+    }
+    // A template's fixture the library did not have: the setup was made without it, so nothing
+    // stands where it would be. Said on every operation until the finding is cleared.
+    for f in &su.findings {
+        if let SetupFinding::FixtureMissing { fixture } = f {
+            notes.push(format!("fixture {fixture} is not in the fixture library, so nothing checks the stock against it"));
+        }
+    }
+    let wcs = match Frame::of_wcs(&su.wcs) {
+        Ok(f) => f,
+        Err(e) => {
+            out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), e.clone())).collect();
+            return Ok(out);
+        }
+    };
+    for (op_id, t) in toolpaths {
+        if cancel() {
+            out.cancelled = true;
+            break;
+        }
+        let Some((si, oi)) = s.doc.manufacture.find_operation(op_id) else {
+            out.unchecked.push((op_id.clone(), "the operation is gone".into()));
+            continue;
+        };
+        let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
+        let Some(tool) = s.doc.manufacture.tool(&op.tool) else {
+            out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
+            continue;
+        };
+        out.unchecked.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
+        let frame = toolpath_frame(&wcs, t);
+        let placed = Framed { inner: &part, frame };
+        let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
+        let (radial, axial) = stock_to_leave(op);
+        let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
+        match check_part(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options) {
+            Ok(report) => {
+                for e in report.events {
+                    if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
+                        out.hits.push(PartHit {
+                            operation: op_id.clone(),
+                            move_index: e.move_index,
+                            kind: e.kind,
+                            depth: e.depth,
+                            at: v(frame.point_out(e.at)),
+                        });
+                    }
+                }
+                if report.truncated {
+                    out.unchecked.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
+                }
+            }
+            Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[path = "manufacture_part_check_tests.rs"]
+mod tests;

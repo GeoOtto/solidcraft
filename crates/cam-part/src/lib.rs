@@ -283,15 +283,15 @@ impl Obstacle for PartSolid {
 
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         // Without asking the kernel: a box clear of every body's box is at least that far from
-        // the bodies; anything else may reach inside one. No upper bound is claimed (far away
-        // the distance given is only a lower one).
+        // the bodies. One that reaches into a body's box goes no deeper into the body than it
+        // goes into that box along any one axis (the body lies inside its box), so a flat of the
+        // tool lying on the top of the part is known not to be in it without a search. No upper
+        // bound is claimed (far away the distance given is only a lower one).
         let mut lo = f64::INFINITY;
         for m in &self.members {
             let g = box_box_gap((min, max), (m.lo, m.hi));
-            if g <= 0.0 {
-                return Some(Ok((f64::NEG_INFINITY, f64::INFINITY)));
-            }
-            lo = lo.min(g);
+            let bound = if g > 0.0 { g } else { -(box_box_reach((min, max), (m.lo, m.hi)) + m.tolerance) };
+            lo = lo.min(bound);
         }
         Some(Ok((lo, f64::INFINITY)))
     }
@@ -309,6 +309,14 @@ fn inside_depth(p: Vec3, distance: Option<f64>) -> Result<f64, ObstacleError> {
         return Err(ObstacleError::Failed(format!("the kernel's distance {d} at {p:?}")));
     }
     Ok(-d)
+}
+
+/// How far box `a` reaches into box `b` at most, for boxes that touch or overlap: the least over
+/// the axes of the depth of `a`'s deepest point past either face of `b`. No point of `a` is
+/// further than this inside `b`.
+fn box_box_reach(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
+    let r = |lo0: f64, hi0: f64, lo1: f64, hi1: f64| (hi0 - lo1).min(hi1 - lo0).max(0.0);
+    r(a.0.x, a.1.x, b.0.x, b.1.x).min(r(a.0.y, a.1.y, b.0.y, b.1.y)).min(r(a.0.z, a.1.z, b.0.z, b.1.z))
 }
 
 /// How far apart two boxes are (0 when they touch or overlap).

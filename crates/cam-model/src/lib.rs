@@ -22,9 +22,11 @@ pub mod fixture;
 pub mod machine;
 pub mod operation;
 pub mod post;
+pub mod probe;
 pub mod setup;
 pub mod tool;
 pub mod toolpath;
+pub mod zero;
 
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
@@ -33,13 +35,19 @@ pub use fixture::{
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
-    Compensation, DrillCycle, Engrave, EngraveContent, HeavyBite, MultiAxisStrategy, Operation, OperationKind, Passes, Side, Strategy,
-    ThreadDirection, ThreadHand,
+    Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs,
+    HoleChamfer, Leads, LockedCheckKey, LockedModel, LockedToolpath, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side,
+    Strategy, ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
-pub use setup::{Setup, Stock, StockRule, Wcs, WorkOffset};
+pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
+pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
-pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};
+pub use toolpath::{Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, Toolpath, engrave_left_out_text, note_text};
+pub use zero::{
+    DatumKind, FixtureDatum, MAX_ZERO_PICKS, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick,
+    ZeroRule, ZeroSolve,
+};
 
 /// The model's version, written into every saved CAM document. Bump it on any breaking change.
 pub const MODEL_VERSION: u32 = 1;

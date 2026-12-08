@@ -63,6 +63,7 @@ fn vise(sha256: &str) -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -77,7 +78,7 @@ fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
     run(&mut s, "cam.setup.create", json!({}));
     let mut setup = s.doc.manufacture.setups[0].clone();
     setup.stock = stock;
-    setup.workholding = vec![FixtureUse { def, config, at: None }];
+    setup.workholding = vec![FixtureUse { id: String::new(), def, config, at: None }];
     setup
 }
 
@@ -265,4 +266,21 @@ fn a_cancelled_check_leaves_every_fixture_unchecked_and_a_model_is_read_once() {
     let first = import_model(&file, &hash, &bytes).unwrap();
     let again = import_model(&file, &hash, &bytes).unwrap();
     assert!(std::sync::Arc::ptr_eq(&first, &again));
+}
+
+#[test]
+fn kept_models_are_capped_by_count_and_by_size() {
+    let kept =
+        |sizes: &[usize]| -> Vec<Kept<()>> { sizes.iter().enumerate().map(|(i, n)| (format!("m{i}.step").into(), String::new(), *n, ())).collect() };
+    let names = |k: &[Kept<()>]| k.iter().map(|m| m.0.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let mut many = kept(&[1; 10]);
+    trim_kept(&mut many);
+    assert_eq!(names(&many), (2..10).map(|i| format!("m{i}.step")).collect::<Vec<_>>(), "the oldest go first");
+    let big = MODELS_KEPT_BYTES / 2 + 1;
+    let mut heavy = kept(&[big, 10, big]);
+    trim_kept(&mut heavy);
+    assert_eq!(names(&heavy), ["m1.step", "m2.step"], "two halves and more don't fit");
+    let mut huge = kept(&[MODELS_KEPT_BYTES + 1]);
+    trim_kept(&mut huge);
+    assert!(huge.is_empty(), "a model past the cap is not kept");
 }

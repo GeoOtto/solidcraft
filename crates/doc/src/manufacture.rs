@@ -7,7 +7,10 @@
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
-use solidcraft_cam_model::{Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy, Tool, Wcs};
+use solidcraft_cam_model::{
+    CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy,
+    Tool, Wcs,
+};
 
 /// Setups a design may hold.
 pub const MAX_SETUPS: usize = 200;
@@ -86,6 +89,11 @@ fn non_negative_length(name: &str, v: f64) -> Result<(), Refusal> {
     if v < 0.0 { Err(format!("`{name}` must not be negative")) } else { Ok(()) }
 }
 
+fn positive_length(name: &str, v: f64) -> Result<(), Refusal> {
+    length(name, v)?;
+    if v > 0.0 { Ok(()) } else { Err(format!("`{name}` must be above 0")) }
+}
+
 fn rate(name: &str, v: f64) -> Result<(), Refusal> {
     if v.is_finite() && (0.0..=MAX_RATE).contains(&v) { Ok(()) } else { Err(format!("`{name}` must be between 0 and {MAX_RATE}")) }
 }
@@ -116,6 +124,69 @@ pub fn unit(v: [f64; 3]) -> [f64; 3] {
 /// A name a person typed: not blank, not too long.
 pub fn name_is_valid(name: &str) -> bool {
     !name.trim().is_empty() && name.chars().count() <= MAX_NAME_CHARS
+}
+
+/// Checks a setup's material: the materials-file id and the job's own words, each not blank and
+/// not too long when set. Whether the id is in the shop's file is not known here; an unknown id
+/// is treated as no material when feeds are worked out.
+pub fn check_material(material: Option<&str>, material_text: Option<&str>) -> Result<(), Refusal> {
+    for (field, value) in [("material", material), ("material_text", material_text)] {
+        if let Some(v) = value
+            && !name_is_valid(v)
+        {
+            return Err(format!("`{field}` must not be blank or longer than {MAX_NAME_CHARS} characters"));
+        }
+    }
+    Ok(())
+}
+
+/// Checks a setup's material fields ([`check_material`]); every command that changes a setup
+/// runs it, and a loaded design is cleaned with [`drop_bad_names`].
+pub fn check_setup_material(setup: &Setup) -> Result<(), Refusal> {
+    check_material(setup.material.as_deref(), setup.material_text.as_deref())
+}
+
+/// The file a machine's tool library is read from, inside the shared tool library folder:
+/// `<name>.json`, after [`check_tool_library`]. Whatever opens a machine's library builds the
+/// path only through this, so a name that skipped the machine check still can't leave the folder.
+pub fn library_file_name(name: &str) -> Result<String, Refusal> {
+    check_tool_library(Some(name))?;
+    Ok(format!("{name}.json"))
+}
+
+/// Clears the setup materials and machine tool library names a loaded design holds that fail
+/// [`check_setup_material`] or [`check_tool_library`], so a hostile file opens with those fields
+/// unset instead of failing to open (the design's real work is kept). Returns what was cleared,
+/// one line each.
+pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
+    let mut dropped = Vec::new();
+    for setup in &mut m.setups {
+        if check_material(setup.material.as_deref(), None).is_err() {
+            setup.material = None;
+            dropped.push(format!("setup {:?}: material cleared", setup.name));
+        }
+        if check_material(None, setup.material_text.as_deref()).is_err() {
+            setup.material_text = None;
+            dropped.push(format!("setup {:?}: material text cleared", setup.name));
+        }
+    }
+    for machine in &mut m.machines {
+        if check_tool_library(machine.tool_library.as_deref()).is_err() {
+            machine.tool_library = None;
+            dropped.push(format!("machine {:?}: tool library name cleared", machine.name));
+        }
+    }
+    dropped
+}
+
+/// Checks a machine's tool library name: a plain file name in the shared tool library folder,
+/// never a path (no slashes, no `..`, no drive letter).
+pub fn check_tool_library(name: Option<&str>) -> Result<(), Refusal> {
+    let Some(n) = name else { return Ok(()) };
+    if !name_is_valid(n) || n.trim() != n || n.contains(['/', '\\', ':']) || n == "." || n.contains("..") || n.chars().any(char::is_control) {
+        return Err("`tool_library` must be a plain library file name, not a path".into());
+    }
+    Ok(())
 }
 
 /// Checks a work coordinate system and makes its axes unit length. X and Z must be at right angles.
@@ -168,17 +239,38 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
             }
         }
         Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
-        Stock::FromSetup { setup } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
-        Stock::Body { .. } | Stock::FromSetup { .. } => {}
+        Stock::FromSetup { setup, .. } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
+        Stock::FromSetup { cuts, .. } => {
+            if cuts.len() > MAX_SAW_CUTS {
+                return Err(format!("a stock may have at most {MAX_SAW_CUTS} saw cuts"));
+            }
+            for c in cuts {
+                point("stock.cuts.point", &c.point)?;
+                let n = c.normal;
+                if !(n.iter().all(|v| v.is_finite()) && n.iter().map(|v| v * v).sum::<f64>() > 1e-18) {
+                    return Err("a saw cut's `normal` must be a direction, not zero".into());
+                }
+                if c.note.chars().count() > 500 {
+                    return Err("a saw cut's `note` is longer than 500 characters".into());
+                }
+            }
+        }
+        Stock::Body { .. } => {}
     }
     Ok(())
 }
 
+/// The most saw cuts between two setups.
+pub const MAX_SAW_CUTS: usize = 20;
+
 /// The most fixtures one setup's workholding may hold.
 pub const MAX_WORKHOLDING: usize = 50;
 
+/// The most characters in a fixture's own id within its setup (`FixtureUse.id`).
+pub const MAX_FIXTURE_USE_ID: usize = 64;
+
 /// A setup's workholding: each fixture's definition checked as a library entry would be
-/// (`solidcraft_cam_fixture::check_fixture`), each id once, and every reference it makes (jaw
+/// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
 /// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
 /// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
 /// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
@@ -189,6 +281,12 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
     }
     for (i, u) in workholding.iter().enumerate() {
         solidcraft_cam_fixture::check_fixture(&u.def).map_err(|e| format!("`workholding[{i}]` ({}): {e}", u.def.id))?;
+        if u.id.chars().count() > MAX_FIXTURE_USE_ID || u.id.chars().any(char::is_control) {
+            return Err(format!("`workholding[{i}].id` must be at most {MAX_FIXTURE_USE_ID} characters, none of them control characters"));
+        }
+        if workholding[..i].iter().any(|o| o.use_id() == u.use_id()) {
+            return Err(format!("`workholding[{i}]`: two fixtures in a setup can not both be known as `{}`", u.use_id()));
+        }
         if let Some(at) = &u.at {
             solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
             point("workholding.at", &at.origin)?;
@@ -271,7 +369,42 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
             return Err("`passes.helix_diameter` must be above 0".into());
         }
     }
-    non_negative_length("passes.lead_radius", p.lead_radius)
+    if let Some(h) = p.feed_height {
+        non_negative_length("passes.feed_height", h)?;
+    }
+    non_negative_length("passes.lead_radius", p.lead_radius)?;
+    if let Some(l) = &p.leads {
+        check_leads("passes.leads", l)?;
+    }
+    if let Some(h) = &p.height_refs {
+        check_height_refs(h)?;
+    }
+    Ok(())
+}
+
+/// Arc on and arc off: lengths finite and not negative, a turn above 0 and at most a half turn.
+fn check_leads(name: &str, l: &solidcraft_cam_model::Leads) -> Result<(), Refusal> {
+    non_negative_length(&format!("{name}.radius"), l.radius)?;
+    non_negative_length(&format!("{name}.straight"), l.straight)?;
+    if !(l.sweep.is_finite() && l.sweep > 0.0 && l.sweep <= std::f64::consts::PI) {
+        return Err(format!("`{name}.sweep` must be above 0 and at most a half turn (radians)"));
+    }
+    Ok(())
+}
+
+/// Height references: finite offsets, a picked face named like any other reference, and the
+/// top never measured from itself.
+fn check_height_refs(h: &HeightRefs) -> Result<(), Refusal> {
+    if h.top.from == HeightFrom::Top {
+        return Err("`passes.height_refs.top` can't be measured from the top itself".into());
+    }
+    for (name, r) in [("top", &h.top), ("bottom", &h.bottom), ("clearance", &h.clearance), ("retract", &h.retract)] {
+        length(&format!("passes.height_refs.{name}.offset"), r.offset)?;
+        if let HeightFrom::Face { face } = &r.from {
+            refs(&format!("passes.height_refs.{name}.face"), std::slice::from_ref(face))?;
+        }
+    }
+    Ok(())
 }
 
 /// The passes an operation cuts with, when its strategy has them.
@@ -287,7 +420,9 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
-        | Strategy::Adaptive3d { passes, .. } => Some(passes),
+        | Strategy::Adaptive3d { passes, .. }
+        | Strategy::Bore { passes, .. }
+        | Strategy::Trace { passes, .. } => Some(passes),
         _ => None,
     }
 }
@@ -295,11 +430,20 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
 /// Checks a machine as it is taken into a design: its post defaults (`PostOptions::check`), which
 /// a machine file may carry with any values.
 pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
+    check_tool_library(m.tool_library.as_deref()).map_err(|e| format!("machine {:?}: {e}", m.id))?;
     m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
 }
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
 pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
+    let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
+    if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
+        return Err(if probing {
+            format!("a probing operation needs a probe; tool {} is not one", tool.id)
+        } else {
+            format!("tool {} is a probe; it can only be used by a probing operation", tool.id)
+        });
+    }
     if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
         && d <= tool.diameter
     {
@@ -331,13 +475,22 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Chamfer2d { edges, width, tip_offset } => {
+        Strategy::Chamfer2d { edges, width, tip_offset, leads } => {
             refs("edges", edges)?;
             non_negative_length("width", *width)?;
-            non_negative_length("tip_offset", *tip_offset)
+            non_negative_length("tip_offset", *tip_offset)?;
+            match leads {
+                Some(l) => check_leads("leads", l),
+                None => Ok(()),
+            }
         }
-        Strategy::Drill { holes, cycle } => {
+        Strategy::Drill { holes, cycle, chamfer } => {
             refs("holes", holes)?;
+            match chamfer {
+                Some(HoleChamfer::Width { width }) => positive_length("chamfer width", *width)?,
+                Some(HoleChamfer::TopDiameter { diameter }) => positive_length("chamfer top diameter", *diameter)?,
+                None => {}
+            }
             check_cycle(cycle)
         }
         Strategy::ThreadMill { holes, pitch, thread, starts, major_diameter, thread_depth, top, bottom, teeth_per_step, radial_passes, .. } => {
@@ -393,7 +546,137 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("faces", faces)?;
             non_negative_length("stepdown", *stepdown)
         }
+        Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
+            refs("holes", holes)?;
+            check_passes(passes)?;
+            if passes.bottom >= passes.top {
+                return Err("`passes.bottom` must be below `passes.top`: a bore needs depth".into());
+            }
+            if let Some(p) = pitch {
+                length("pitch", *p)?;
+                if *p <= 0.0 {
+                    return Err("`pitch` must be above 0: a bore goes down on a helix".into());
+                }
+            }
+            if !(1..=MAX_BORE_PASSES).contains(finishing_passes) {
+                return Err(format!("`finishing_passes` must be 1 to {MAX_BORE_PASSES}"));
+            }
+            if *direction == CutDirection::Both {
+                return Err("`direction` of a bore must be climb or conventional".into());
+            }
+            Ok(())
+        }
+        Strategy::Trace { curves, passes, axial_offset, chamfer } => {
+            refs("curves", curves)?;
+            check_passes(passes)?;
+            length("axial_offset", *axial_offset)?;
+            if let Some(c) = chamfer {
+                non_negative_length("chamfer.width", c.width)?;
+                if c.width <= 0.0 {
+                    return Err("`chamfer.width` must be above 0".into());
+                }
+                non_negative_length("chamfer.tip_offset", c.tip_offset)?;
+            }
+            Ok(())
+        }
         Strategy::Engrave(e) => check_engrave(e),
+        Strategy::Probe(p) => {
+            refs("target", &p.target)?;
+            for (name, v) in [("overtravel", p.overtravel), ("clearance", p.clearance)] {
+                length(name, v)?;
+                if v <= 0.0 {
+                    return Err(format!("`{name}` must be above zero"));
+                }
+            }
+            rate("feed", p.feed)?;
+            if p.feed <= 0.0 {
+                return Err("`feed` must be above zero".into());
+            }
+            p.update.check(p.probe)?;
+            if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
+                non_negative_length("update.null_band", *null_band)?;
+            }
+            Ok(())
+        }
+        Strategy::Scribe { curves, depth, passes } => {
+            refs("curves", curves)?;
+            if curves.is_empty() {
+                return Err("`curves` must name at least one imported curve to scribe".into());
+            }
+            non_negative_length("depth", *depth)?;
+            check_passes(passes)
+        }
+        Strategy::Locked(l) => check_locked(l),
+    }
+}
+
+/// Most moves one imported (locked) toolpath holds.
+pub const MAX_LOCKED_MOVES: u32 = 2_000_000;
+/// Largest stored move item of one locked toolpath, uncompressed (bytes). A reader decompresses
+/// as a stream and stops at this, before any count is trusted.
+pub const MAX_LOCKED_ITEM_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest total of every locked toolpath's stored items in one design, uncompressed (bytes).
+pub const MAX_LOCKED_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// Longest `source` text of a locked toolpath, characters.
+pub const MAX_LOCKED_SOURCE_CHARS: usize = 2000;
+
+/// A SHA-256 written as 64 lower-case hex digits.
+fn sha256_hex(name: &str, h: &str) -> Result<(), Refusal> {
+    if h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        Ok(())
+    } else {
+        Err(format!("`{name}` must be a SHA-256 in 64 lower-case hex digits"))
+    }
+}
+
+/// Checks what an imported toolpath stores in the design. Its moves are a separate item, checked
+/// against `moves_hash`, `move_count` and `bounds` when they are read (never here).
+pub fn check_locked(l: &solidcraft_cam_model::LockedToolpath) -> Result<(), Refusal> {
+    if !name_is_valid(&l.moves) {
+        return Err(format!("`moves` must name the stored move list (at most {MAX_NAME_CHARS} characters)"));
+    }
+    sha256_hex("moves_hash", &l.moves_hash)?;
+    if l.move_count == 0 || l.move_count > MAX_LOCKED_MOVES {
+        return Err(format!("an imported toolpath holds 1 to {MAX_LOCKED_MOVES} moves"));
+    }
+    point("bounds", &l.bounds[0])?;
+    point("bounds", &l.bounds[1])?;
+    if (0..3).any(|i| l.bounds[0][i] > l.bounds[1][i]) {
+        return Err("`bounds` must be the lowest corner, then the highest".into());
+    }
+    if let Some(m) = &l.model {
+        if !name_is_valid(&m.import) {
+            return Err("`model.import` must name the import feature".into());
+        }
+        sha256_hex("model.hash", &m.hash)?;
+    }
+    if let Some(k) = &l.checked {
+        for (name, h) in [
+            ("checked.moves", &k.moves),
+            ("checked.model", &k.model),
+            ("checked.tool", &k.tool),
+            ("checked.wcs", &k.wcs),
+            ("checked.stock", &k.stock),
+            ("checked.fixtures", &k.fixtures),
+        ] {
+            sha256_hex(name, h)?;
+        }
+    }
+    if l.source.chars().count() > MAX_LOCKED_SOURCE_CHARS {
+        return Err(format!("`source` must be at most {MAX_LOCKED_SOURCE_CHARS} characters"));
+    }
+    Ok(())
+}
+
+/// Under the control's comp an imported toolpath is a nominal path, and the control must be told
+/// which side: `Outside` or `Inside`, and none under computer comp.
+fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_cam_model::Compensation) -> Result<(), Refusal> {
+    use solidcraft_cam_model::{Compensation, Side};
+    match (comp, l.comp_side) {
+        (Compensation::Computer, None) => Ok(()),
+        (Compensation::Computer, Some(_)) => Err("an imported toolpath under computer comp has no `comp_side`".into()),
+        (_, Some(Side::Outside | Side::Inside)) => Ok(()),
+        (_, _) => Err("an imported toolpath under control or wear comp needs `comp_side` outside or inside".into()),
     }
 }
 
@@ -405,6 +688,8 @@ pub const MAX_THREAD_STARTS: u32 = 12;
 pub const MAX_RADIAL_PASSES: u32 = 100;
 /// Most rows of teeth a thread mill has (and so the most a step can use).
 pub const MAX_THREAD_TEETH: u32 = 200;
+/// Most finishing turns a bore may have.
+pub const MAX_BORE_PASSES: u32 = 100;
 
 /// Longest engraved text, characters.
 pub const MAX_ENGRAVE_CHARS: usize = 200;
@@ -450,10 +735,22 @@ fn check_cycle(c: &solidcraft_cam_model::DrillCycle) -> Result<(), Refusal> {
 /// Checks what an operation asks for (not its tool, which the caller looks up) and makes its
 /// directions unit length.
 pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
+    // `feeds_source` follows `preset`: `Preset` exactly when a preset is named.
+    op.feeds_source = match (op.preset, op.feeds_source) {
+        (Some(_), _) => FeedsSource::Preset,
+        (None, FeedsSource::Preset) => FeedsSource::Typed,
+        (None, other) => other,
+    };
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
     check_edits(&op.edits)?;
+    match &op.kind {
+        OperationKind::ThreeAxis(Strategy::Locked(l))
+        | OperationKind::Positional { strategy: Strategy::Locked(l), .. }
+        | OperationKind::MultiAxis(solidcraft_cam_model::MultiAxisStrategy::Locked(l)) => check_locked_comp(l, op.compensation)?,
+        _ => {}
+    }
     match &mut op.kind {
         OperationKind::ThreeAxis(s) => check_strategy(s),
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
@@ -479,6 +776,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
                     refs("faces", faces)?;
                     non_negative_length("stepover", *stepover)
                 }
+                MultiAxisStrategy::Locked(l) => check_locked(l),
             }
         }
     }
@@ -566,7 +864,10 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
                     for l in loops {
                         let closed = l.iter().zip(l.iter().cycle().skip(1)).all(|(a, b)| {
                             let (e, s) = (seg_end(a), seg_start(b));
-                            (e[0] - s[0]).hypot(e[1] - s[1]) <= 1e-6
+                            // Plain values typed into the design, compared within a micron
+                            // (no body's geometry): squared, so no square root is needed.
+                            let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
+                            dx * dx + dy * dy <= 1e-12
                         });
                         if !closed {
                             return Err("each loop of a drawn trim boundary must be closed: every piece ends where the next starts, the last where the first starts".into());
@@ -681,6 +982,11 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     {
         return Err(format!("tool {id}: `profile_angle` must be between 0 and π radians"));
     }
+    if let Some(d) = t.tip_diameter
+        && !(d.is_finite() && d >= 0.0 && d < t.diameter)
+    {
+        return Err(format!("tool {id}: `tip_diameter` must be at least 0 and less than the tool's diameter"));
+    }
     if let Some(n) = t.neck_diameter {
         non_negative_length("neck_diameter", n).map_err(|e| format!("tool {id}: {e}"))?;
     }
@@ -722,8 +1028,235 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
 mod tests {
     use super::*;
 
+    fn locked() -> solidcraft_cam_model::LockedToolpath {
+        solidcraft_cam_model::LockedToolpath {
+            moves: "locked/op1".into(),
+            moves_hash: "0".repeat(64),
+            move_count: 3,
+            bounds: [[0.0; 3], [1.0, 2.0, 3.0]],
+            model: None,
+            comp_side: None,
+            spindle_ccw: false,
+            checked: None,
+            source: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_locked_toolpath_is_checked_for_its_hashes_count_and_bounds() {
+        assert!(check_locked(&locked()).is_ok());
+        let bad = [
+            solidcraft_cam_model::LockedToolpath { moves: " ".into(), ..locked() },
+            solidcraft_cam_model::LockedToolpath { moves_hash: "A".repeat(64), ..locked() },
+            solidcraft_cam_model::LockedToolpath { moves_hash: "0".repeat(63), ..locked() },
+            solidcraft_cam_model::LockedToolpath { move_count: 0, ..locked() },
+            solidcraft_cam_model::LockedToolpath { move_count: MAX_LOCKED_MOVES + 1, ..locked() },
+            solidcraft_cam_model::LockedToolpath { bounds: [[2.0, 0.0, 0.0], [1.0, 2.0, 3.0]], ..locked() },
+            solidcraft_cam_model::LockedToolpath { bounds: [[f64::NAN, 0.0, 0.0], [1.0, 2.0, 3.0]], ..locked() },
+            solidcraft_cam_model::LockedToolpath {
+                model: Some(solidcraft_cam_model::LockedModel { import: "i".into(), hash: "x".into() }),
+                ..locked()
+            },
+            solidcraft_cam_model::LockedToolpath {
+                checked: Some(solidcraft_cam_model::LockedCheckKey {
+                    moves: "0".repeat(64),
+                    model: "0".repeat(64),
+                    tool: "0".repeat(64),
+                    wcs: "0".repeat(64),
+                    stock: "short".into(),
+                    fixtures: "0".repeat(64),
+                }),
+                ..locked()
+            },
+            solidcraft_cam_model::LockedToolpath { source: "x".repeat(MAX_LOCKED_SOURCE_CHARS + 1), ..locked() },
+        ];
+        for l in &bad {
+            assert!(check_locked(l).is_err(), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_toolpath_under_control_comp_needs_a_side() {
+        use solidcraft_cam_model::{Compensation, Side};
+        assert!(check_locked_comp(&locked(), Compensation::Computer).is_ok());
+        let sided = |s| solidcraft_cam_model::LockedToolpath { comp_side: Some(s), ..locked() };
+        assert!(check_locked_comp(&sided(Side::Outside), Compensation::Computer).is_err());
+        for comp in [Compensation::Control, Compensation::Wear, Compensation::InverseWear] {
+            assert!(check_locked_comp(&locked(), comp).is_err());
+            assert!(check_locked_comp(&sided(Side::On), comp).is_err());
+            assert!(check_locked_comp(&sided(Side::Outside), comp).is_ok());
+            assert!(check_locked_comp(&sided(Side::Inside), comp).is_ok());
+        }
+    }
+
     fn wcs() -> Wcs {
         Wcs { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], z_axis: [0.0, 0.0, 3.0], offset: solidcraft_cam_model::WorkOffset::G54 }
+    }
+
+    #[test]
+    fn a_probe_operation_needs_a_probe_and_positive_settings() {
+        use solidcraft_cam_model::{Probe, ProbeKind, Tool};
+        let probe = |overtravel: f64, feed: f64, clearance: f64, target: &str| {
+            Strategy::Probe(Probe { probe: ProbeKind::SurfaceZ, target: vec![target.into()], overtravel, feed, clearance, from_stock: false, update: Default::default() })
+        };
+        assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
+        for bad in [
+            probe(0.0, 1016.0, 5.08, "part::top"),
+            probe(10.16, 0.0, 5.08, "part::top"),
+            probe(10.16, 1016.0, f64::NAN, "part::top"),
+            probe(10.16, 1016.0, 5.08, " "),
+        ] {
+            assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        // A tool offset is updated only from a bore or a boss, by a named tool, with a null band
+        // that is a length not below 0.
+        let updating = |probe: ProbeKind, tool: &str, null_band: f64| {
+            Strategy::Probe(Probe {
+                probe,
+                target: vec!["part::hole".into()],
+                overtravel: 10.16,
+                feed: 1016.0,
+                clearance: 5.08,
+                from_stock: false,
+                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+            })
+        };
+        assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
+        assert!(check_strategy(&updating(ProbeKind::Boss, "t6", 0.0127)).is_ok());
+        for bad in [
+            updating(ProbeKind::SurfaceZ, "t6", 0.0),
+            updating(ProbeKind::Bore, "", 0.0),
+            updating(ProbeKind::Bore, "t6", -1.0),
+            updating(ProbeKind::Bore, "t6", f64::INFINITY),
+        ] {
+            assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        let tool = |kind: &str| -> Tool {
+            serde_json::from_value(serde_json::json!({
+                "id": "t", "number": 24, "length_offset": 24, "diameter_offset": 24, "kind": kind, "description": "",
+                "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 3.0, "tip_angle": null,
+                "flute_length": 0.0, "shoulder_length": 50.0, "body_length": 50.0, "overall_length": 100.0,
+                "shaft_diameter": 6.0, "flutes": 0, "thread_pitch": null, "material": null, "coolant": "off", "holder": null
+            }))
+            .unwrap()
+        };
+        let op = |s: Strategy| -> Operation {
+            serde_json::from_value(serde_json::json!({
+                "id": "o", "name": "o", "tool": "t", "preset": null, "spindle_rpm": 0.0, "cutting_feed": 1016.0,
+                "plunge_feed": 1016.0, "coolant": "off", "kind": OperationKind::ThreeAxis(s), "suppressed": false
+            }))
+            .unwrap()
+        };
+        let probing = op(probe(10.16, 1016.0, 5.08, "part::top"));
+        assert!(check_operation_tool(&probing, &tool("probe")).is_ok());
+        assert!(check_operation_tool(&probing, &tool("flat_end_mill")).is_err());
+        let facing = op(Strategy::Pencil3d { faces: vec!["part::top".into()] });
+        assert!(check_operation_tool(&facing, &tool("probe")).is_err());
+        assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
+    }
+
+    #[test]
+    fn a_feed_height_must_be_finite_and_not_negative() {
+        let mut p = Passes {
+            top: 0.0,
+            bottom: -5.0,
+            stepdown: 1.0,
+            stepover: 1.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 15.0,
+            retract_height: 5.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: None,
+        };
+        assert!(check_passes(&p).is_ok());
+        for ok in [0.0, 5.08, 50.0] {
+            p.feed_height = Some(ok);
+            assert!(check_passes(&p).is_ok(), "{ok}");
+        }
+        for bad in [-0.1, f64::NAN, f64::INFINITY] {
+            p.feed_height = Some(bad);
+            assert!(check_passes(&p).unwrap_err().contains("passes.feed_height"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn leads_must_be_finite_with_a_sweep_up_to_a_half_turn() {
+        let mut p = Passes {
+            top: 0.0,
+            bottom: -5.0,
+            stepdown: 1.0,
+            stepover: 1.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 15.0,
+            retract_height: 5.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: Some(solidcraft_cam_model::Leads::for_tool(12.7)),
+        };
+        assert!(check_passes(&p).is_ok());
+        let good = solidcraft_cam_model::Leads::for_tool(12.7);
+        // No arc but a straight run is a real choice.
+        p.leads = Some(solidcraft_cam_model::Leads { radius: 0.0, ..good });
+        assert!(check_passes(&p).is_ok());
+        for (name, bad) in [
+            ("radius", solidcraft_cam_model::Leads { radius: -1.0, ..good }),
+            ("radius", solidcraft_cam_model::Leads { radius: f64::NAN, ..good }),
+            ("straight", solidcraft_cam_model::Leads { straight: f64::INFINITY, ..good }),
+            ("sweep", solidcraft_cam_model::Leads { sweep: 0.0, ..good }),
+            ("sweep", solidcraft_cam_model::Leads { sweep: 4.0, ..good }),
+            ("sweep", solidcraft_cam_model::Leads { sweep: f64::NAN, ..good }),
+        ] {
+            p.leads = Some(bad);
+            assert!(check_passes(&p).unwrap_err().contains(&format!("passes.leads.{name}")), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_tools_tip_flat_must_be_at_least_0_and_less_than_its_diameter() {
+        let mut t: Tool = serde_json::from_value(serde_json::json!({
+            "id": "t1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "chamfer_mill",
+            "description": "1/2 90 chamfer", "vendor": null, "product_id": null, "diameter": 12.7,
+            "corner_radius": 0.0, "tip_angle": std::f64::consts::FRAC_PI_2, "flute_length": 6.0,
+            "shoulder_length": 6.0, "body_length": 30.0, "overall_length": 60.0, "shaft_diameter": 12.7,
+            "flutes": 4, "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+        }))
+        .unwrap();
+        assert_eq!(t.tip_diameter, None);
+        assert_eq!(check_tool(&t), Ok(()));
+        for good in [0.0, 1.0, 12.6] {
+            t.tip_diameter = Some(good);
+            assert_eq!(check_tool(&t), Ok(()), "{good}");
+        }
+        for bad in [-0.1, 12.7, 20.0, f64::NAN, f64::INFINITY] {
+            t.tip_diameter = Some(bad);
+            assert!(check_tool(&t).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
+        use solidcraft_cam_model::{HeightFrom as F, HeightRef};
+        let r = |from: F, offset: f64| HeightRef { from, offset };
+        let good = HeightRefs {
+            top: r(F::ModelTop, 0.0),
+            bottom: r(F::Face { face: "Part::f3".into() }, -0.5),
+            clearance: r(F::Top, 10.0),
+            retract: r(F::StockTop, 2.5),
+        };
+        assert_eq!(check_height_refs(&good), Ok(()));
+        assert!(check_height_refs(&HeightRefs { top: r(F::Top, 1.0), ..good.clone() }).is_err(), "top from itself");
+        assert!(check_height_refs(&HeightRefs { bottom: r(F::ModelBottom, f64::NAN), ..good.clone() }).is_err());
+        assert!(check_height_refs(&HeightRefs { retract: r(F::Absolute, f64::INFINITY), ..good.clone() }).is_err());
+        assert!(check_height_refs(&HeightRefs { bottom: r(F::Face { face: " ".into() }, 0.0), ..good.clone() }).is_err());
     }
 
     #[test]
@@ -743,12 +1276,54 @@ mod tests {
     }
 
     #[test]
+    fn a_scribe_needs_curves_and_a_depth_that_is_not_negative() {
+        let passes = Passes {
+            top: 0.0,
+            bottom: 0.0,
+            stepdown: 0.0,
+            stepover: 0.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 10.0,
+            retract_height: 2.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: None,
+        };
+        let scribe =
+            |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.127)).is_ok());
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.0)).is_ok());
+        let none = check_strategy(&scribe(&[], 0.127)).unwrap_err();
+        assert!(none.contains("at least one imported curve"), "{none}");
+        assert!(check_strategy(&scribe(&[" "], 0.127)).is_err());
+        let deep = check_strategy(&scribe(&["3::SCRIBE-1"], -0.1)).unwrap_err();
+        assert!(deep.contains("depth"), "{deep}");
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], f64::NAN)).is_err());
+    }
+
+    #[test]
     fn stock_must_have_volume() {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 10.0], tenon: None }).is_ok());
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
         assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+        // Saw cuts between setups: a zero or non-finite direction, a point that is not, too many,
+        // and a long note are refused; a plain cut is fine.
+        let cut = |point: [f64; 3], normal: [f64; 3]| solidcraft_cam_model::SawCut { point, normal, note: String::new() };
+        let from = |cuts| Stock::FromSetup { setup: "op10".into(), cuts };
+        assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [0.0, 0.0, -1.0])])).is_ok());
+        assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [0.0, 0.0, 0.0])])).is_err());
+        assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [f64::NAN, 0.0, 1.0])])).is_err());
+        assert!(check_stock(&from(vec![cut([f64::INFINITY, 2.0, 3.0], [1.0, 0.0, 0.0])])).is_err());
+        assert!(check_stock(&from(vec![cut([0.0; 3], [1.0, 0.0, 0.0]); MAX_SAW_CUTS + 1])).is_err());
+        let mut long = cut([0.0; 3], [1.0, 0.0, 0.0]);
+        long.note = "x".repeat(501);
+        assert!(check_stock(&from(vec![long])).is_err());
         let tube = |outer: f64, inner: f64| Stock::Tube { center: [0.0; 3], outer_radius: outer, inner_radius: inner, z_min: 0.0, z_max: 10.0 };
         assert!(check_stock(&tube(10.0, 6.0)).is_ok());
         for (outer, inner) in [(10.0, 0.0), (10.0, -1.0), (10.0, 10.0), (6.0, 10.0), (f64::NAN, 1.0), (10.0, f64::INFINITY)] {
@@ -813,13 +1388,22 @@ mod tests {
             min_grip: None,
             dovetail: None,
             configs: vec![],
+            datums: vec![],
         };
-        let plain =
-            || FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: Default::default(), on: None, parallels: None };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
+        let plain = || FixtureConfig {
+            name: String::new(),
+            jaw_set: None,
+            opening: Opening::ToStock,
+            grip: None,
+            turn: Default::default(),
+            on: None,
+            parallels: None,
+        };
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None }], &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
         assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
@@ -830,8 +1414,10 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
-            vec![FixtureUse { def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None }],
         ] {
             assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }
@@ -843,6 +1429,53 @@ mod tests {
         assert!(m.is_empty());
         let back: Manufacture = serde_json::from_str("{}").unwrap();
         assert_eq!(back.model_version, solidcraft_cam_model::MODEL_VERSION);
+    }
+
+    /// Passes 20 deep, read as a saved file holds them (so new optional fields take defaults).
+    fn passes() -> Passes {
+        serde_json::from_str(
+            r#"{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
+            "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_bore_needs_depth_a_pitch_and_one_way_and_a_trace_a_real_chamfer() {
+        let bore = |pitch: Option<f64>, finishing_passes: u32, direction: CutDirection, bottom: f64| Strategy::Bore {
+            holes: vec!["part::f3".into()],
+            internal: true,
+            passes: Passes { bottom, ..passes() },
+            pitch,
+            finishing_passes,
+            spring_pass: false,
+            direction,
+        };
+        assert!(check_strategy(&bore(None, 1, CutDirection::Climb, -10.0)).is_ok());
+        assert!(check_strategy(&bore(Some(1.0), 3, CutDirection::Conventional, -10.0)).is_ok());
+        for bad in [
+            bore(Some(0.0), 1, CutDirection::Climb, -10.0),
+            bore(Some(f64::NAN), 1, CutDirection::Climb, -10.0),
+            bore(Some(-1.0), 1, CutDirection::Climb, -10.0),
+            bore(None, 0, CutDirection::Climb, -10.0),
+            bore(None, MAX_BORE_PASSES + 1, CutDirection::Climb, -10.0),
+            bore(None, 1, CutDirection::Both, -10.0),
+            bore(None, 1, CutDirection::Climb, 0.0),
+        ] {
+            assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
+            curves: vec!["sketch1::line2".into()],
+            passes: passes(),
+            axial_offset,
+            chamfer,
+        };
+        use solidcraft_cam_model::TraceChamfer;
+        assert!(check_strategy(&trace(-0.2, Some(TraceChamfer { width: 0.5, tip_offset: 0.1 }))).is_ok());
+        assert!(check_strategy(&trace(f64::INFINITY, None)).is_err());
+        assert!(check_strategy(&trace(0.0, Some(TraceChamfer { width: 0.0, tip_offset: 0.1 }))).is_err());
+        assert!(check_strategy(&trace(0.0, Some(TraceChamfer { width: 0.5, tip_offset: -0.1 }))).is_err());
+        assert!(check_strategy(&Strategy::Trace { curves: vec![" ".into()], passes: passes(), axial_offset: 0.0, chamfer: None }).is_err());
     }
 
     #[test]
@@ -882,5 +1515,68 @@ mod tests {
         assert!(check_edits(&[edit("a", EditKind::DeletePasses { passes: vec![] })]).is_err());
         let many: Vec<_> = (0..=MAX_EDITS).map(|i| edit(&format!("e{i}"), EditKind::Reverse { pass: pass.clone() })).collect();
         assert!(check_edits(&many).is_err());
+    }
+
+    #[test]
+    fn material_and_tool_library_names_are_checked() {
+        assert!(check_material(None, None).is_ok());
+        assert!(check_material(Some("al-6061"), Some("6061-T6")).is_ok());
+        assert!(check_material(Some(" "), None).is_err());
+        assert!(check_material(None, Some(&"x".repeat(MAX_NAME_CHARS + 1))).is_err());
+        assert!(check_tool_library(None).is_ok());
+        for good in ["_VF2ss", "500", "Super Mini Mill 2"] {
+            assert!(check_tool_library(Some(good)).is_ok(), "{good}");
+        }
+        for bad in ["", " 500", "a/b", "a\\b", "K:x", "..", ".", "a\nb"] {
+            assert!(check_tool_library(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_machine_check_refuses_a_tool_library_name_that_leaves_the_folder() {
+        let mut m: Machine = serde_json::from_value(serde_json::json!({
+            "id": "m1", "name": "VF-2SS", "post": "haas-ngc", "head_axes": [], "table_axes": [],
+            "max_spindle_rpm": 12000.0, "max_feed": 16510.0, "rapid_feed": 25400.0, "tool_change_position": null,
+            "tcpc": false, "dynamic_work_offset": false, "models": []
+        }))
+        .unwrap();
+        assert_eq!(check_machine(&m), Ok(()));
+        m.tool_library = Some("_VF2ss".into());
+        assert_eq!(check_machine(&m), Ok(()));
+        m.tool_library = Some("../x".into());
+        assert!(check_machine(&m).is_err());
+    }
+
+    #[test]
+    fn a_library_file_name_never_leaves_the_folder() {
+        assert_eq!(library_file_name("_VF2ss"), Ok("_VF2ss.json".to_string()));
+        for bad in ["../x", "..", "a/b", "C:\\x", ""] {
+            assert!(library_file_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_loaded_design_drops_bad_material_and_library_names_and_keeps_the_rest() {
+        let json = serde_json::json!({
+            "tools": [],
+            "machines": [{"id": "m1", "name": "VF-2SS", "post": "haas-ngc", "head_axes": [], "table_axes": [],
+                          "max_spindle_rpm": 12000.0, "max_feed": 16510.0, "rapid_feed": 25400.0, "tool_change_position": null,
+                          "tcpc": false, "dynamic_work_offset": false, "models": [], "tool_library": "../x"}],
+            "setups": [{"id": "s1", "name": "OP1", "op_number": 1, "machine": "m1",
+                        "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+                        "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                        "fixture_bodies": [], "part_bodies": [], "operations": [],
+                        "material": " ", "material_text": "6061-T6"}]
+        });
+        let mut m: Manufacture = match serde_json::from_value(json) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        assert_eq!(m.setups[0].material, None);
+        assert_eq!(m.setups[0].material_text.as_deref(), Some("6061-T6"));
+        assert_eq!(m.machines[0].tool_library, None);
+        assert!(drop_bad_names(&mut m).is_empty());
     }
 }

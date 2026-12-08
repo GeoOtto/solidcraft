@@ -29,7 +29,7 @@
 
 pub mod font;
 
-use solidcraft_cam_model::{Engrave, EngraveContent, Move, MoveKind, Operation, OperationKind, Strategy, Toolpath};
+use solidcraft_cam_model::{Engrave, EngraveContent, Finding, FindingKind, LeftOutChar, Move, MoveKind, Operation, OperationKind, Strategy, Toolpath};
 
 /// The punctuation a Haas G47 line engraves from its comment, besides letters and digits. Left
 /// out though G47 takes them: `,` `;` `%` `\` `(` `)` `"` `'`, which end, split or escape a
@@ -87,6 +87,28 @@ pub fn check_text(text: &str) -> Result<(), EngraveError> {
 /// Whether one character can be engraved.
 pub fn allowed(c: char) -> bool {
     c.is_ascii_alphanumeric() || NATIVE_PUNCTUATION.contains(c)
+}
+
+/// What an engraving can cut of `content`, and what it leaves out. A text keeps, in order, each
+/// character the cycle and the font take; every other one is listed with its place in the text
+/// (counted from 1). A serial number is kept whole.
+#[must_use]
+pub fn cuttable(content: &EngraveContent) -> (EngraveContent, Vec<(usize, char)>) {
+    match content {
+        EngraveContent::Text { text } => {
+            let mut kept = String::with_capacity(text.len());
+            let mut left_out = Vec::new();
+            for (i, c) in text.chars().enumerate() {
+                if allowed(c) {
+                    kept.push(c);
+                } else {
+                    left_out.push((i + 1, c));
+                }
+            }
+            (EngraveContent::Text { text: kept }, left_out)
+        }
+        EngraveContent::SerialNumber { .. } => (content.clone(), Vec::new()),
+    }
 }
 
 /// Check `content` as a G47 line would.
@@ -212,12 +234,38 @@ pub fn engrave(e: &Engrave, feed: f64, plunge_feed: f64) -> Result<Vec<Move>, En
 
 /// The toolpath for an engraving operation, with the operation's own feeds, speed and coolant.
 /// A 3+2 operation's moves are in its work plane, as for every strategy.
+///
+/// Characters the cycle can't cut (a pasted `\`, a `(`) are left out and the rest is cut, with a
+/// [`FindingKind::EngraveCharsLeftOut`] quoting the text as cut and naming each one and its place
+/// in the text, at the point on the face where the first would have been (George's rule:
+/// toolpaths default to a toolpath). The finding holds the program at Post, since a changed mark
+/// is a wrong part (George's card, 2026-12-07). The text is refused only when nothing cuttable
+/// is left.
 pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
     let (e, work_plane) = match &op.kind {
         OperationKind::ThreeAxis(Strategy::Engrave(e)) => (e, None),
         OperationKind::Positional { origin, x_axis, z_axis, strategy: Strategy::Engrave(e) } => (e, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return Err(EngraveError::MultiAxis(op.id.clone())),
         _ => return Err(EngraveError::NotEngraving(op.id.clone())),
+    };
+    let (content, left_out) = cuttable(&e.content);
+    let mut findings = Vec::new();
+    let kept_engrave;
+    let e = if let (Some(&(first, _)), EngraveContent::Text { text }) = (left_out.first(), &content) {
+        if text.trim().is_empty() {
+            // Nothing cuttable is left: refuse, naming the characters, as the text would be.
+            check_content(&e.content)?;
+            return Err(EngraveError::EmptyText);
+        }
+        let before: String = text.chars().take(first - 1).collect();
+        let along = if before.is_empty() { 0.0 } else { text_length(&before, e.height) };
+        let p = place([along, 0.0], e.start, e.angle);
+        let left_out = left_out.iter().map(|&(place, character)| LeftOutChar { place, character }).collect();
+        findings.push(Finding { at: [p[0], p[1], e.top], kind: FindingKind::EngraveCharsLeftOut { cut: text.clone(), left_out } });
+        kept_engrave = Engrave { content, ..e.clone() };
+        &kept_engrave
+    } else {
+        e
     };
     Ok(Toolpath {
         operation: op.id.clone(),
@@ -226,6 +274,6 @@ pub fn toolpath(op: &Operation) -> Result<Toolpath, EngraveError> {
         coolant: op.coolant,
         work_plane,
         moves: engrave(e, op.cutting_feed, op.plunge_feed)?,
-        findings: vec![],
+        findings,
     })
 }
