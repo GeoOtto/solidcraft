@@ -98,6 +98,15 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// The setup's zero was set from picks (`Setup.zero_from`), and the picked faces, edges or
+    /// fixture places no longer give the zero the setup stores: the part, the stock or the
+    /// fixture changed after the zero was set. `by` is how far the picks' point now is from the
+    /// stored zero (mm), or 0 when the picks can no longer be read at all, and then `why` says
+    /// what is missing in plain words (empty otherwise). The stored zero is still what every
+    /// toolpath and the program use; nothing moves by itself. Post holds a program with one
+    /// until the zero is set again or the picks are dropped (Verify Vera, 2026-12-07; plan "Zero
+    /// from picks on part, stock and fixture"). `at` is the origin of the toolpath that carries it.
+    ZeroPicksMoved { by: f64, why: String },
     /// An imported (locked) toolpath that has not passed the part check under its current key
     /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
     /// fixtures changed since. Post holds it.
@@ -129,7 +138,8 @@ impl FindingKind {
     /// instead of posted with it as a warning. A kind holds when the toolpath was made without
     /// something being checked or done as asked, so cutting may happen where it was not meant to:
     /// a fixture not checked, a hand edit skipped (the trim or delete the person asked for was not
-    /// made), or a kind this build does not know (`Other`: nothing says it is safe). Kinds where
+    /// made), a zero whose picks no longer give it (the program would cut from a zero nobody
+    /// confirmed), or a kind this build does not know (`Other`: nothing says it is safe). Kinds where
     /// cutting is only slowed, warned of or left out post with their warning (George's rule:
     /// toolpaths default to a toolpath).
     ///
@@ -145,6 +155,7 @@ impl FindingKind {
             | Self::LockedMovesMissing
             | Self::LockedHolderUnproved { .. }
             | Self::ProbeCycleLeftOut { .. }
+            | Self::ZeroPicksMoved { .. }
             | Self::Other => true,
             Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
