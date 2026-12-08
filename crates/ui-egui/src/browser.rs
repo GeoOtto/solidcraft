@@ -1620,7 +1620,9 @@ impl Lit {
                     }
                     continue;
                 }
-                Sel::Occurrence { .. } | Sel::Drawing { .. } | Sel::PointCloudPoint { .. } => continue,
+                Sel::Occurrence { .. } | Sel::Drawing { .. } | Sel::PointCloudPoint { .. } | Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } => {
+                    continue;
+                }
             };
             selected.insert(thing);
         }
