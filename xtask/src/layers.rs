@@ -74,6 +74,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("sketch", Class::Layer(1)),
     // CAM tool library files: read, check and write cam-model libraries, compare a re-import by tool id
     ("cam-library", Class::Layer(1)),
+    // CAM: reads a neutral imported-job folder (setups, tools, locked toolpaths) a shop's exporter wrote, on cam-model and cam-library
+    ("cam-import", Class::Layer(1)),
     // one crate a feature area: SolidCraft's own code on plain values and the shared maths, reaching the
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
@@ -199,6 +201,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-engrave", "cam-post"],
     // the edit crate's tests simulate edited toolpaths (a dev-dependency)
     &["cam-sim", "cam-edit"],
+    // an imported job's tools are checked by the tool library's own rules
+    &["cam-library", "cam-import"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],

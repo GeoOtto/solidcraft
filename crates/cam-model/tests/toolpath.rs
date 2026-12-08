@@ -84,6 +84,12 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
             cut: "A-123".into(),
             left_out: vec![solidcraft_cam_model::LeftOutChar { place: 5, character: '\\' }],
         },
+        FindingKind::ZeroPicksMoved { by: 0.5, why: String::new() },
+        FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() },
+        FindingKind::LockedNotChecked,
+        FindingKind::LockedModelChanged { import: "import1".into() },
+        FindingKind::LockedMovesMissing,
+        FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,

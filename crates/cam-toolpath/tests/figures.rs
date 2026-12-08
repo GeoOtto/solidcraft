@@ -48,6 +48,15 @@ fn arcs_and_helices_are_measured_along_the_curve() {
     assert!(cut.points[..cut.points.len() - 1].iter().all(|p| ((p[0] * p[0] + p[1] * p[1]).sqrt() - 5.0).abs() < 1e-9));
     // The helix drops evenly: each point's height follows its angle.
     assert!(cut.points.iter().all(|p| p[2] <= 1e-12 && p[2] >= -3.0 - 1e-12));
+    // Every point names the move that draws the piece ending there: the rapids are moves 0 and
+    // 1, the arcs 3, 4 and 5 (the section, move 2, draws nothing), the line 6.
+    assert!(drawn.iter().all(|p| p.moves.len() == p.points.len()));
+    assert_eq!(drawn[0].moves, vec![1, 1]);
+    assert_eq!(cut.moves.first(), Some(&3));
+    assert_eq!(cut.moves.last(), Some(&6));
+    assert!(cut.moves.windows(2).all(|w| w[0] <= w[1]));
+    assert_eq!(cut.moves.iter().filter(|&&m| m == 6).count(), 1);
+    assert!([3, 4, 5].iter().all(|m| cut.moves.contains(m)));
 }
 
 #[test]

@@ -4,6 +4,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use solidcraft_cam_edit::pass_moves as moves_of_passes;
 use solidcraft_cam_edit::{Context, Edited, apply, pass_refs};
 use solidcraft_cam_model::{
     Boundary, BoundarySeg, Coolant, EditKind, Finding, FindingKind, Keep, LinkKind, Move, MoveKind, PassRef, SkipReason, Toolpath, ToolpathEdit, Vec3,
@@ -591,6 +592,29 @@ fn a_later_edit_names_passes_as_the_edited_toolpath_shows_them() {
     let e = apply(&t, &[split, del], &ctx());
     assert!(skipped(&e).is_empty(), "{:?}", e.toolpath.findings);
     assert_eq!(pass_refs(&e.toolpath).len(), 2);
+}
+
+#[test]
+fn each_pass_names_its_moves_for_picking() {
+    let cycle = Move {
+        kind: MoveKind::Cycle { cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 3.0, retract: RETRACT },
+        to: [30.0, 0.0, 0.0],
+        axis: Z,
+        feed: 200.0,
+    };
+    let t = path(
+        [
+            vec![rapid([0.0, 0.0, CLEAR])],
+            pass_moves([0.0, 0.0], -1.0, vec![line([10.0, 0.0, -1.0])]),
+            pass_moves([20.0, 0.0], -1.0, vec![line([25.0, 0.0, -1.0])]),
+            vec![cycle],
+        ]
+        .concat(),
+    );
+    // Moves: 0 rapid; 1 rapid, 2 plunge, 3 line, 4 rapid; 5 rapid, 6 plunge, 7 line, 8 rapid; 9 cycle.
+    let ranges = moves_of_passes(&t);
+    assert_eq!(ranges, vec![2..4, 6..8, 9..10]);
+    assert_eq!(ranges.len(), pass_refs(&t).len());
 }
 
 #[test]

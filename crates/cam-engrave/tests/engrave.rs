@@ -277,6 +277,7 @@ fn an_operation_becomes_a_toolpath() {
             helix_diameter: None,
             feed_height: None,
             height_refs: None,
+            leads: None,
         },
     };
     assert_eq!(engrave::toolpath(&operation(OperationKind::ThreeAxis(face))), Err(EngraveError::NotEngraving("op-engrave".to_string())));
