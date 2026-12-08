@@ -84,6 +84,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::LockedNotChecked,
         FindingKind::LockedModelChanged { import: "import1".into() },
         FindingKind::LockedMovesMissing,
+        // The whole operation cut nothing (Verify Vera on #324).
+        FindingKind::NotMade { why: "Nothing to cut: nothing is picked".into(), lengths: Vec::new() },
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {

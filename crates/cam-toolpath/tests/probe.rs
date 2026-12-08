@@ -403,7 +403,7 @@ fn generate_makes_a_probing_toolpath_with_no_spindle_or_coolant_and_only_with_a_
     let made = generate(&K, &probe_setup(), &op, &mill, &geo).expect("generate never refuses");
     assert!(made.moves.is_empty());
     assert!(
-        matches!(&made.findings[..], [f] if matches!(&f.kind, solidcraft_cam_model::FindingKind::Note { text, .. } if text.starts_with("No probe cycles made: tool"))),
+        matches!(&made.findings[..], [f] if matches!(&f.kind, solidcraft_cam_model::FindingKind::NotMade { why, .. } if why.starts_with("No probe cycles made: tool"))),
         "{:?}",
         made.findings
     );

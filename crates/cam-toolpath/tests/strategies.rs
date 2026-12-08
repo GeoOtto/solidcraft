@@ -137,13 +137,48 @@ fn turning(points: &[Vec2]) -> f64 {
 
 /// The one finding of an operation `generate` could not make: George's go-through rule (2026-12-08)
 /// gives an empty toolpath with the reason, never a refusal.
+/// The sentence of an operation that cut nothing: no moves, and its first finding a red
+/// `NotMade` (Verify Vera on #324: work not done ranks red, never a plain note).
 fn not_made(made: Result<Toolpath, ToolpathError>) -> String {
     let t = made.expect("generate never refuses");
     assert!(t.moves.is_empty(), "{:?}", t.moves);
-    assert_eq!(t.findings.len(), 1, "{:?}", t.findings);
+    assert!(t.findings.iter().any(|f| f.kind.holds_post()), "{:?}", t.findings);
     match &t.findings[0].kind {
-        FindingKind::Note { text, .. } => text.clone(),
+        FindingKind::NotMade { why, .. } => why.clone(),
         k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
+    use solidcraft_cam_toolpath::not_made as empty;
+    // A value it can't use, through generate: a tool of no diameter.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], ..Default::default() };
+    let face = op(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 5.0) });
+    let mut thin = tool();
+    thin.diameter = 0.0;
+    assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("No toolpath made: the tool diameter"));
+    // Nothing picked, through generate.
+    assert!(not_made(generate(&K, &setup(), &face, &tool(), &Geometry::default())).starts_with("Nothing to cut"));
+    // Too narrow for the tool: the red finding first, its own kind kept at its place after it.
+    let t = empty(&face, &tool(), &geo, &ToolpathError::TooNarrow { x: 3.0, y: 4.0, needs: 2.5 });
+    assert!(t.moves.is_empty());
+    assert!(
+        matches!(&t.findings[..], [a, b]
+        if matches!(&a.kind, FindingKind::NotMade { lengths, .. } if lengths == &[2.5]) && a.at[..2] == [3.0, 4.0]
+            && matches!(b.kind, FindingKind::TooNarrow { needs } if needs == 2.5)),
+        "{:?}",
+        t.findings
+    );
+    for e in [
+        ToolpathError::Parameter { name: "stepover", value: -1.0 },
+        ToolpathError::NoGeometry,
+        ToolpathError::TooNarrow { x: 0.0, y: 0.0, needs: 1.0 },
+        ToolpathError::NoEntry { x: 0.0, y: 0.0, helix_diameter: 5.0 },
+        ToolpathError::Unreached { x: 0.0, y: 0.0 },
+    ] {
+        let t = empty(&face, &tool(), &geo, &e);
+        assert!(t.moves.is_empty() && t.findings.iter().any(|f| f.kind.holds_post()), "{e:?}: {:?}", t.findings);
     }
 }
 
