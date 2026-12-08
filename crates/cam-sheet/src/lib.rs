@@ -671,6 +671,8 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 format!("Probe cycle not posted: {} at {feature} {place} ({why}). The work offset is not checked there.", probe_name(*cycle)),
             )
         }
+        FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => ("scribe_line_left_out", format!("Nothing scribed: {why}")),
+        FindingKind::ScribeLineLeftOut { line, why } => ("scribe_line_left_out", format!("Scribe line {line} not marked: {why}")),
         FindingKind::Note { text, lengths } => {
             ("note", format!("Warning {place}: {}", solidcraft_cam_model::note_text(text, lengths, |mm| length(mm, units, true))))
         }
@@ -680,6 +682,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::EngraveCharsLeftOut { cut, left_out } => {
+            ("engrave_chars_left_out", format!("{} {place}", solidcraft_cam_model::engrave_left_out_text(cut, left_out)))
+        }
+        FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => {
+            ("zero_picks_moved", format!("Zero not confirmed: the faces it was picked from have moved {} since it was set", length(*by, units, true)))
+        }
+        FindingKind::ZeroPicksMoved { why, .. } => ("zero_picks_moved", format!("Zero not confirmed: {why}")),
         FindingKind::LockedNotChecked => {
             ("locked_not_checked", "Imported toolpath not checked against the part, fixtures and stock: check it before posting".to_string())
         }
@@ -846,6 +855,8 @@ fn probe_name(k: solidcraft_cam_model::ProbeKind) -> &'static str {
         K::Boss => "circular boss",
         K::AngleX => "X-plane angle",
         K::AngleY => "Y-plane angle",
+        K::CornerExternal => "outside corner",
+        K::CornerInternal => "inside corner",
     }
 }
 
