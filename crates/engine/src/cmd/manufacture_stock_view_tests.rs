@@ -58,7 +58,9 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     let empty = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [], "passes": passes(20.0, 15.0)}));
     let shown = begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.notes.len(), 1, "{:?}", shown.notes);
-    assert!(shown.notes[0].contains("cuts nothing"), "{:?}", shown.notes);
+    assert!(shown.notes[0].contains("has no toolpath yet") && !shown.notes[0].contains("cam."), "{:?}", shown.notes);
+    // The stock is still shown, uncut: the whole 64 x 44 x 21 box.
+    assert!((volume(&shown) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&shown));
     assert_eq!(begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(true)).unwrap_err(), STOPPED);
     assert!(begin_stock_view(&s, "no such operation").is_err());
     run(&mut s, "cam.operation.update", json!({"operation": empty, "suppressed": true}));
