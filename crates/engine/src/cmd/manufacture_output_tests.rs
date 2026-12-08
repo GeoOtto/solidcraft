@@ -244,6 +244,52 @@ fn a_setup_whose_stock_cannot_be_made_is_said_in_red_and_posted() {
 }
 
 #[test]
+fn an_operation_the_post_leaves_out_is_said_first_in_red_and_the_rest_is_posted() {
+    use solidcraft_doc::manufacture::model::Compensation;
+    let (mut s, setup, op) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    // A second face, compensated at the control: the Haas post has no G41/G42 yet, so it is left
+    // out with a comment where it would have been (#314), and the first face is posted.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    let mut comp = su.operations.iter().find(|o| o.id == op).unwrap().clone();
+    comp.id = "comp".into();
+    comp.name = "Control comp face".into();
+    comp.compensation = Compensation::Control;
+    su.operations.push(comp);
+    let dir = scratch("post-left-out");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(alerts.first().is_some_and(|a| a.starts_with("Control comp face is left out of the program: cutter compensation")), "{r}");
+    let program = std::fs::read_to_string(&path).unwrap();
+    assert!(program.contains("O00020") && program.contains("LEFT OUT"), "{program}");
+    let sheet = std::fs::read_to_string(dir.join("a.sheet.json")).unwrap();
+    assert!(sheet.contains("WARNING: Control comp face is left out of the program"), "the sheet says it: {sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_setup_finding_is_said_in_red_on_post_and_simulate() {
+    use solidcraft_doc::manufacture::model::SetupFinding;
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    su.findings.push(SetupFinding::FixtureMissing { fixture: "vise-1".into() });
+    let said =
+        |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("Fixture vise-1 is not in the fixture library"));
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(said(&sim), "{sim}");
+    let dir = scratch("setup-finding");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert!(said(&r), "{r}");
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn posting_to_a_path_writes_beside_it() {
     let (mut s, setup, _) = session_with_setup("Setup 1");
     with_machine(&mut s, &setup);
