@@ -48,7 +48,8 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Engrave(_)
+            | Strategy::Probe(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
@@ -74,7 +75,8 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Engrave(_)
+            | Strategy::Probe(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,

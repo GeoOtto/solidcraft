@@ -104,10 +104,21 @@ pub enum Strategy {
         edges: Vec<String>,
         width: f64,
         tip_offset: f64,
+        /// Arc on and arc off at each loop's start (George, 2026-12-07). `None` (older files)
+        /// goes straight down beside the edge as before; new operations start with
+        /// [`Leads::for_tool`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leads: Option<Leads>,
     },
     Drill {
         holes: Vec<String>,
         cycle: DrillCycle,
+        /// Chamfer each hole's top edge with a pointed tool (chamfer mill, spot drill,
+        /// countersink) plunged in `cycle` (George, 2026-12-07): the depth is worked out from the
+        /// tool's tip angle and tip diameter so the chamfer comes out the size asked. `None`: an
+        /// ordinary drilling op, each hole to its own depth. Serde default, so older files read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chamfer: Option<HoleChamfer>,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -207,6 +218,10 @@ pub enum Strategy {
         stepdown: f64,
     },
     Engrave(Engrave),
+    /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
+    /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
+    /// speed and no coolant.
+    Probe(crate::probe::Probe),
     /// Follow curves an imported file gives on their own (scribe lines) with the tool tip, on
     /// the part's surface under them, at a fixed tool axis. `curves` are imported-curve
     /// references (`<Import feature id>::<curve name>`, INTERFACES.md); at least one. `depth`
@@ -363,6 +378,39 @@ pub struct Passes {
     /// absolute values are kept. Decided 2026-12-07 (integrator).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_refs: Option<Box<HeightRefs>>,
+    /// Arc on and arc off at each start and end of a cut along a wall (contour, chamfer, trace,
+    /// the wall ring of pocket and adaptive). `Some` wins over `lead_radius`; `None` (older
+    /// files) keeps what `lead_radius` alone did. New operations start with
+    /// [`Leads::for_tool`]. George, 2026-12-07: "usually not something that you have to touch".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads: Option<Leads>,
+}
+
+/// How a cut along a wall is joined on and off: a straight run, then an arc that turns onto the
+/// wall (and the same mirrored at the end when `lead_out`). Lengths in mm, `sweep` in radians.
+/// A strategy that finds no room shrinks the arc, then drops it, and says so in a finding; it
+/// never drops the straight run under cutter compensation (the control turns comp on there).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Leads {
+    /// Radius of the tool centre's arc onto the wall; 0 is no arc (the straight still applies).
+    pub radius: f64,
+    /// How far the arc turns, radians, above 0 and at most a half turn.
+    pub sweep: f64,
+    /// Straight run before the arc (and after the arc off), 0 for none.
+    pub straight: f64,
+    /// Arc off the wall at the end as well as on at the start.
+    pub lead_out: bool,
+}
+
+impl Leads {
+    /// The shop default for a tool of this diameter: arc radius a quarter of the diameter, a
+    /// quarter turn, a straight run a tenth of the diameter, arc off on. The form and the engine
+    /// both start new operations from this, so they never disagree. A diameter that isn't finite
+    /// or above 0 gives zero lengths (no arc, no straight).
+    pub fn for_tool(diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { radius: 0.25 * d, sweep: std::f64::consts::FRAC_PI_2, straight: 0.1 * d, lead_out: true }
+    }
 }
 
 /// The four heights of [`Passes`] as references plus offsets. Every level and offset is measured
@@ -496,6 +544,17 @@ pub enum Side {
     Outside,
     Inside,
     On,
+}
+
+/// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum HoleChamfer {
+    /// The chamfer's width across the top face, measured out from the hole's edge (mm; a
+    /// 0.5 mm chamfer on a 6 mm hole is 7 mm across at the top).
+    Width { width: f64 },
+    /// The chamfer's diameter where it meets the top face (mm).
+    TopDiameter { diameter: f64 },
 }
 
 /// Canned drilling cycles; the post maps each to the control's own code (G81, G83, G84, ...).
