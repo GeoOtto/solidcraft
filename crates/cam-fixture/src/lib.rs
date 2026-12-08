@@ -26,6 +26,8 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_FIXTURES: usize = 5_000;
 /// The most bodies, parts, jaw sets, stations or configurations one fixture may hold.
 pub const MAX_ITEMS: usize = 1_000;
+/// The most datums (named places for a zero) one fixture may hold.
+pub const MAX_DATUMS: usize = 64;
 /// Largest length a fixture may hold, mm (100 m): bounds hostile input, never a real fixture.
 pub const MAX_LENGTH: f64 = 100_000.0;
 /// The file a library folder holds its list in.
@@ -260,6 +262,20 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
     }
     for f in def.stations.iter() {
         frame("station", f)?;
+    }
+    if def.datums.len() > MAX_DATUMS {
+        return Err(format!("more than {MAX_DATUMS} datums"));
+    }
+    for (i, d) in def.datums.iter().enumerate() {
+        text("datum id", &d.id)?;
+        text("datum name", &d.name)?;
+        frame("datum", &d.frame)?;
+        if def.datums[..i].iter().any(|e| e.id == d.id) {
+            return Err(format!("datum id `{}` is used twice", d.id));
+        }
+        if d.moves_with_jaw && def.slide.is_none() {
+            return Err(format!("datum `{}` moves with the jaw, but the fixture has no slide", d.id));
+        }
     }
     if let Some(seat) = &def.seat {
         frame("seat", &seat.frame)?;
