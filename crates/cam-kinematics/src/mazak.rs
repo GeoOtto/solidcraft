@@ -5,12 +5,20 @@
 //!   (410 mm), Z 16.14 in (410 mm); tilt -110 to +40 degrees; C 360 degrees; table 15.75 in
 //!   (400 mm); 12,000 rpm spindle (15,000 and 20,000 optional; the shop's not confirmed);
 //!   rapids 1,260 ipm in X, Y and Z; MAZATROL SmoothEz 5 control.
-//! - NOT from a source: the cutting feed limit (taken as the rapid until read off the machine),
-//!   the pivot, and which way B and C turn. The directions here copy the UMCs' (B about -Y, C
-//!   about -Z) as placeholders until George checks at the machine (proshop-project #25, item 11).
-//!   Whether tool tip point control is installed is not known either, so `tcpc` and
-//!   `dynamic_work_offset` are false: the Mazak post solves no rotary moves and checks only that
-//!   a tilted plane's angles are within B's travel.
+//! - Mazak's operating manual (CD55SG0011E) spec table: B -110 to +40 degrees, C 360 degrees.
+//! - C direction from the shop's own machine (George, 2026-12-07, proshop-project #25): C+ turns
+//!   the table clockwise seen from above, the same as the UMCs, so C is about -Z.
+//! - B direction NOT yet confirmed. The answer on #25 said "B+90 faces the table left", but B+90
+//!   is outside the manual's -110..+40 (the shop's Fusion definition reads -40..+110, the other
+//!   sign), so it may have been read as the UMC's question. B stays about -Y, like the UMCs, as a
+//!   placeholder until George says which way the table faces at B-90.
+//! - Cutting feed 1 to 8,000 mm/min (315 ipm) in X, Y and Z, from the operating manual's table
+//!   1-1 as read on proshop-project #25 (2026-12-07; the text copy's columns may be shifted, so
+//!   likely until checked against the PDF). Rotary speeds read there too: B rapid 40 rpm / cut
+//!   16 rpm, C rapid 50 rpm / cut 31 rpm (not modelled yet).
+//! - NOT from a source: the pivot. Tool tip control (G43.4) is installed (#25), but `tcpc` and
+//!   `dynamic_work_offset` stay false until the Mazak post posts under it: the post solves no
+//!   rotary moves and checks only that a tilted plane's angles are within B's travel.
 //!
 //! The machine is a C-frame vertical with the trunnion on the table. Like the UMCs it is
 //! modelled by relative motion: three linear head axes and the B/C table, which gives the same
@@ -39,8 +47,8 @@ fn rotary(address: char, direction: [f64; 3], pivot: [f64; 3], limits: RotaryLim
 }
 
 /// The Mazak VC-Ez 16X: 705 x 410 x 410 mm travel, B -110 to +40 degrees, C continuous, 400 mm
-/// table, 12,000 rpm, 1,260 ipm rapids, posted by `mazak-smooth`. Rotary directions and the
-/// pivot are placeholders (see the module notes).
+/// table, 12,000 rpm, 1,260 ipm rapids, posted by `mazak-smooth`. C's direction is from the
+/// shop's machine; B's direction and the pivot are placeholders (see the module notes).
 #[must_use]
 pub fn mazak_vc_ez_16x() -> Machine {
     let (x, y, z) = (705.0, 410.0, 410.0);
@@ -57,8 +65,8 @@ pub fn mazak_vc_ez_16x() -> Machine {
             rotary('C', [0.0, 0.0, -1.0], pivot, RotaryLimits { min: None, max: None }),
         ],
         max_spindle_rpm: 12_000.0,
-        // Not published: the rapid until the machine's own limit is read.
-        max_feed: rapid,
+        // 8,000 mm/min cutting feed (operating manual table 1-1, see the module notes).
+        max_feed: 8000.0,
         rapid_feed: rapid,
         // The shop's programs send X to machine X-27. (inches) before a tool change and before the
         // table tilts, for clearance (GeoOtto/proshop-project #25; George, 2026-12-06). The post
@@ -70,7 +78,8 @@ pub fn mazak_vc_ez_16x() -> Machine {
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
-        // The Mazak post refuses control smoothing and parking the table forward.
+        // Smoothing (G61.1 around finishing sections) stays the programmer's choice per program;
+        // the Mazak post refuses parking the table forward.
         post_defaults: PostOptions { smoothing: None, park_table_forward: false, ..PostOptions::default() },
         proshop_resources: Vec::new(),
         tool_library: None,
