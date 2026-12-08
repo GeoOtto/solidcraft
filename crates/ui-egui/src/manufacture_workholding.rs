@@ -98,6 +98,9 @@ pub struct WorkholdingFields {
     pub design_was: Option<Vec<String>>,
     /// Ids fixtures taken out of this form were known by: not given to another fixture.
     pub retired: Vec<String>,
+    /// A fixture standing on the table being dragged in the view: which (an index into `uses`)
+    /// and where on it the press was, from its place (WCS X and Y, mm).
+    pub table_drag: Option<(usize, [f64; 2])>,
 }
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
@@ -149,7 +152,7 @@ fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Optio
 
 /// Whether a fixture holds stock in jaws or on a seat (else it stands on the table, or on
 /// another fixture, by its mounts).
-fn seated(def: &FixtureDef) -> bool {
+pub(crate) fn seated(def: &FixtureDef) -> bool {
     def.seat.is_some() || !def.jaw_sets.is_empty()
 }
 
