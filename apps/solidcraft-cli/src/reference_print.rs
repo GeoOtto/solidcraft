@@ -41,6 +41,9 @@ const CALLOUT_GAP_MM: f64 = 10.0;
 const CALLOUT_LINE_MM: f64 = 6.0;
 /// How nearly a hole's axis lies along a view's line of sight for the view to show it as a circle.
 const ALONG: f64 = 1.0 - 1e-9;
+/// The text height of a hole's tag on its view, and its gap from the hole's rim, in mm on paper.
+const TAG_CAP_MM: f64 = 2.0;
+const TAG_GAP_MM: f64 = 0.5;
 /// The text height of the hole table and of a view's `X0 Y0` mark, in mm on paper.
 const TABLE_CAP_MM: f64 = 2.5;
 /// Between the table's columns, between its blocks of rows, and round it to anything else on the sheet, in mm.
@@ -188,7 +191,7 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
     };
     let mut exec = |cmd: &str, p: Value| s.execute(cmd, &p).map_err(|e| format!("reference-print: {cmd}: {e}"));
     let length_units = if units == Units::Inch { "in" } else { "mm" };
-    let paper = json!({"size": {"custom": {"sides_mm": SHEET_MM}}, "orientation": "landscape"});
+    let paper = json!({"size": {"standard": "ansi_b"}, "orientation": "landscape"});
     let created = exec("drawing.create", json!({"name": name, "units": length_units, "first_sheet_paper": paper.clone()}))?;
     let sheet_id = created["sheets"][0]["id"].clone();
     // The title block first, so the views are fitted to the room it leaves.
@@ -402,7 +405,8 @@ fn callout_text(hole: &Value, count: usize, units: Units) -> Option<String> {
 }
 
 /// One callout for each kind of hole a view sees end-on, on the hole nearest the view's upper right,
-/// lettered A, B and on: `{callouts: [{view, tag, text, count} | {.., left_out}], not_shown}`, and
+/// lettered A, B and on: `{callouts: [{view, tag, text, count} | {.., no_leader}], not_shown}` (`no_leader`: why no rim
+/// took a leader, the callout then standing beside the view on its own), and
 /// a row for each hole called out, tagged A1, A2 and on from the top left, measured from the lower-left
 /// corner of the parts' box as its view sees it (`corners`), which gets an `X0 Y0` mark. The holes
 /// are read from the bodies' exact faces (`inspect.holes`), whatever made them, and grouped as it groups
@@ -467,27 +471,49 @@ fn hole_callouts(
             placed[at] += CALLOUT_LINE_MM * lines;
             let mut entry = json!({"view": view.view["label"], "tag": tag, "text": text, "count": here.len()});
             let content = format!("{tag}: {text}");
-            let added = rim(hole, view).ok_or_else(|| "the hole gave no rim to point at".to_owned()).and_then(|point| {
+            // On the first point that is an edge; with none, beside the view with no leader, the
+            // letters on the holes saying which they are.
+            let mut added = Err("the hole gave no rim to point at".to_owned());
+            for point in rims(hole, view) {
                 let anchor = json!({"edge": {"view": view.view["id"], "edge": point}});
-                exec("drawing.note.add", json!({"anchor": anchor, "at": paper, "at_edge": "picked", "content": content, "cap_mm": CALLOUT_CAP_MM}))
-            });
+                added = exec(
+                    "drawing.note.add",
+                    json!({"anchor": anchor, "at": paper, "at_edge": "picked", "content": content, "cap_mm": CALLOUT_CAP_MM}),
+                );
+                if added.is_ok() {
+                    break;
+                }
+            }
             if let Err(why) = added {
-                entry["left_out"] = json!(why);
+                exec("drawing.note.add", json!({"anchor": {"view": view.view["id"]}, "at": paper, "content": content, "cap_mm": CALLOUT_CAP_MM}))?;
+                entry["no_leader"] = json!(why);
             }
             callouts.push(entry);
 
-            // The rows, from the top left: highest first, then left to right.
-            let mut places: Vec<[f64; 2]> = here
+            // The rows, from the top left: highest first, then left to right, each tag written
+            // just above and right of its hole.
+            let mut places: Vec<([f64; 2], [f64; 3], f64)> = here
                 .iter()
-                .filter_map(|hole| vector(&hole["center"]))
-                .map(|c| [dot(c, view.x) - view.datum[0], dot(c, view.y) - view.datum[1]])
+                .filter_map(|hole| Some((vector(&hole["center"])?, hole["diameter"].as_f64().unwrap_or(0.0))))
+                .map(|(c, d)| ([dot(c, view.x) - view.datum[0], dot(c, view.y) - view.datum[1]], c, d))
                 .collect();
-            places.sort_by(|a, b| (b[1] * 1e6).round().total_cmp(&(a[1] * 1e6).round()).then(a[0].total_cmp(&b[0])));
-            rows.extend(places.into_iter().enumerate().map(|(n, [x, y])| Row { tag: format!("{tag}{}", n + 1), x, y }));
+            places.sort_by(|(a, ..), (b, ..)| (b[1] * 1e6).round().total_cmp(&(a[1] * 1e6).round()).then(a[0].total_cmp(&b[0])));
+            for (n, ([x, y], centre, diameter)) in places.into_iter().enumerate() {
+                let name = format!("{tag}{}", n + 1);
+                let paper = on_paper(centre, view);
+                let off = diameter / 2.0 * view.scale * std::f64::consts::FRAC_1_SQRT_2 + TAG_GAP_MM;
+                exec(
+                    "drawing.note.add",
+                    json!({"anchor": {"view": view.view["id"]}, "at": [paper[0] + off, paper[1] + off], "content": name, "cap_mm": TAG_CAP_MM}),
+                )?;
+                rows.push(Row { tag: name, x, y });
+            }
             if !marked[at] {
                 marked[at] = true;
-                // Just below and left of the corner, so it reads beside it and not over the part.
+                // A cross on the corner, and its name just below and left of it, beside the part.
                 let corner = [(view.datum[0] - view.middle[0]) * view.scale, (view.datum[1] - view.middle[1]) * view.scale];
+                let cross = json!({"anchor": {"view": view.view["id"]}, "at": corner, "align": "centre", "content": "+", "cap_mm": TABLE_CAP_MM});
+                exec("drawing.note.add", cross)?;
                 let mark = json!({"anchor": {"view": view.view["id"]}, "at": [corner[0] - 1.0, corner[1] - 2.0 * TABLE_CAP_MM],
                     "align": "right", "content": "X0 Y0", "cap_mm": TABLE_CAP_MM});
                 exec("drawing.note.add", mark)?;
@@ -612,16 +638,34 @@ fn facing_view(hole: &Value, view: &Seen<'_>) -> bool {
     })
 }
 
-/// A point inside one edge of the rim `view` sees of `hole`: on its mouth, or on a through hole's
-/// far end when the view looks out of it, 50 degrees round from the view's horizontal (a whole
-/// circle is two half edges that meet on that horizontal).
-fn rim(hole: &Value, view: &Seen<'_>) -> Option<[f64; 3]> {
-    let (centre, axis) = (vector(&hole["center"])?, vector(&hole["axis"])?);
-    let into = dot(axis, view.sight) > 0.0;
-    // The mouth's edge is its counterbore's or countersink's when it has one.
+/// Points that may lie inside one edge of a rim of `hole` the view sees, the likeliest first: the
+/// end it looks into (or out of), at its counterbore's or countersink's diameter and then its own,
+/// then the other end, each at 50 degrees round from the view's horizontal and then at three more
+/// angles (a whole circle is two half edges that meet on that horizontal). A hole's ends are not
+/// always plain circles on one face (one that breaks into a pocket floor, a chamfered mouth the hole
+/// finder doesn't name), so the callout tries each until one is an edge.
+fn rims(hole: &Value, view: &Seen<'_>) -> Vec<[f64; 3]> {
+    let (Some(centre), Some(axis), Some(diameter)) = (vector(&hole["center"]), vector(&hole["axis"]), hole["diameter"].as_f64()) else {
+        return Vec::new();
+    };
+    let depth = hole["depth"].as_f64().unwrap_or(0.0);
     let mouth = [&hole["counterbore"]["diameter"], &hole["countersink"]["diameter"]].into_iter().find_map(Value::as_f64);
-    let diameter = if into { mouth.or(hole["diameter"].as_f64())? } else { hole["diameter"].as_f64()? };
-    let depth = if into { 0.0 } else { hole["depth"].as_f64()? };
-    let (cos, sin) = (50.0_f64.to_radians().cos(), 50.0_f64.to_radians().sin());
-    Some(std::array::from_fn(|i| centre[i] + axis[i] * depth + diameter / 2.0 * (cos * view.x[i] + sin * view.y[i])))
+    let near = if dot(axis, view.sight) > 0.0 { 0.0 } else { depth };
+    let ends = [near, depth - near];
+    let mut points = Vec::new();
+    for angle in [50.0_f64, 130.0, 230.0, 310.0] {
+        let (cos, sin) = (angle.to_radians().cos(), angle.to_radians().sin());
+        for (end, along) in ends.iter().enumerate() {
+            let sizes = if end == 0 && near == 0.0 { [mouth, Some(diameter)] } else { [Some(diameter), None] };
+            for size in sizes.into_iter().flatten() {
+                points.push(std::array::from_fn(|i| centre[i] + axis[i] * along + size / 2.0 * (cos * view.x[i] + sin * view.y[i])));
+            }
+        }
+    }
+    points
+}
+
+/// Where a model point is on paper, from its view's centre, in mm.
+fn on_paper(point: [f64; 3], view: &Seen<'_>) -> [f64; 2] {
+    [(dot(point, view.x) - view.middle[0]) * view.scale, (dot(point, view.y) - view.middle[1]) * view.scale]
 }
