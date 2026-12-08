@@ -314,7 +314,7 @@ pub fn pass_moves(t: &Toolpath) -> Vec<std::ops::Range<usize>> {
                 }
             }
             // As `split` does: each is a pass of its own.
-            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
                 out.extend(open.take());
                 out.push(i..i + 1);
             }
