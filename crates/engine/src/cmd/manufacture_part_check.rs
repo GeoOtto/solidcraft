@@ -108,13 +108,14 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Contour3d { .. }
             | Strategy::Scribe { .. }
             | Strategy::Engrave(_)
-            | Strategy::Probe(_) => None,
+            | Strategy::Probe(_)
+            | Strategy::Locked(_) => None,
         }
     }
     let passes = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
-        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
     passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
