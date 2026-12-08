@@ -1,0 +1,431 @@
+//! The fast part: a body's faces as small flat pieces (facets) that stand no further than a stated
+//! `bound` from the true faces, with the three questions of [`crate::search`] answered on them in
+//! closed form (`cam-plan/Plan - CAM speed (2026-12-08).md`).
+//!
+//! **Why it is still safe.** Every point of a true face is within `bound` of some facet. Each tool
+//! piece is grown by a ball of radius `bound` ([`Piece::grown`]) before it is asked anything. If
+//! the grown tool is clear of every facet, the tool itself is at least `bound` from every facet,
+//! so it is clear of every true face. A drop here is therefore **never below** the true height,
+//! and a move called clear is clear of the true part. What is given up is height, not safety: the
+//! tool may stand up to about twice `bound` further from a face than it need (once for the facets
+//! lying inside a bulging face, once for the growth).
+//!
+//! **Why it is exact on the facets.** A tool piece is `{ z >= tip + h(ρ) }` with `h` convex and
+//! never decreasing ([`crate::stack`]). On one triangle the tip height the triangle asks for is
+//! the largest `q.z - h(ρ(q))` over its points `q`: a concave function on a convex set, so its
+//! largest value is at the one place in the triangle's plane where the profile's slope equals the
+//! plane's, when that place is in the triangle, and else on an edge, where it is found in one
+//! variable. A straight move is checked the same way against the triangle swept back along the
+//! move (the convex hull of the triangle and its copy moved by minus the move): the tool at the
+//! move's start meets that hull exactly when it meets the triangle somewhere along the move, and
+//! the hull's skin is the triangle, its copy and the three bands between their edges.
+//!
+//! The answers depend only on the facets, the tool and the point: the same on any thread.
+
+use crate::search::{Drop, Fit, MoveCheck};
+use crate::stack::{Part, Piece, Stack};
+use crate::{Box3, SurfaceError};
+
+/// Most grid cells the index may have.
+const MAX_CELLS: usize = 4_000_000;
+/// A tool this far (mm) into a facet is in it: far above rounding, far below any tolerance.
+const TOUCH: f64 = 1e-9;
+
+type P3 = [f64; 3];
+
+#[derive(Clone, Copy, Debug)]
+struct Tri {
+    p: [P3; 3],
+    /// Unit normal, turned to point up (z >= 0).
+    n: P3,
+    lo: [f64; 2],
+    hi: [f64; 2],
+    zmax: f64,
+    group: u32,
+}
+
+/// A body's faces as facets, indexed by a grid in the toolpath frame's XY.
+#[derive(Clone, Debug)]
+pub struct Facets {
+    tris: Vec<Tri>,
+    bound: f64,
+    origin: [f64; 2],
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    /// Per cell: where its triangles start in `items` (one more entry than cells).
+    starts: Vec<u32>,
+    items: Vec<u32>,
+    /// Per cell: the highest point of its triangles.
+    top: Vec<f64>,
+    bounds: Option<Box3>,
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn normal(p: &[P3; 3]) -> Option<P3> {
+    let (e1, e2) = (sub(p[1], p[0]), sub(p[2], p[0]));
+    let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if !(l.is_finite() && l > 0.0) {
+        return None;
+    }
+    let s = if n[2] < 0.0 { -1.0 / l } else { 1.0 / l };
+    Some([n[0] * s, n[1] * s, n[2] * s])
+}
+
+/// The radius at which a piece's profile has slope `s` (where a plane of that slope touches it).
+fn touch_radius(pc: &Piece, s: f64) -> f64 {
+    if !(s > 0.0) {
+        0.0
+    } else if pc.corner > 0.0 {
+        pc.flat + pc.corner * s / (1.0 + s * s).sqrt()
+    } else if pc.slope > 0.0 && s < pc.slope {
+        pc.flat
+    } else {
+        pc.radius
+    }
+}
+
+fn inside_xy(p: &[P3; 3], x: f64, y: f64) -> bool {
+    let side = |a: P3, b: P3| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    let (d0, d1, d2) = (side(p[0], p[1]), side(p[1], p[2]), side(p[2], p[0]));
+    (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0)
+}
+
+/// The tip height a tool piece at `(x, y)` needs to clear the triangle `p` with upward unit
+/// normal `n`, and the triangle's point that sets it; `None` when the piece is not over it.
+fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)> {
+    // The one place in the triangle's plane where the profile's slope is the plane's.
+    if n[2] > 1e-12 {
+        let nxy = n[0].hypot(n[1]);
+        let rho = touch_radius(pc, nxy / n[2]);
+        let (qx, qy) = if rho > 0.0 && nxy > 0.0 { (x - rho * n[0] / nxy, y - rho * n[1] / nxy) } else { (x, y) };
+        if inside_xy(p, qx, qy) {
+            let qz = p[0][2] - (n[0] * (qx - p[0][0]) + n[1] * (qy - p[0][1])) / n[2];
+            return pc.height(rho.min(pc.radius)).map(|h| (qz - h, [qx, qy, qz]));
+        }
+    }
+    let r = pc.radius;
+    let mut best: Option<(f64, P3)> = None;
+    for k in 0..3 {
+        let (a, b) = (p[k], p[(k + 1) % 3]);
+        let u = sub(b, a);
+        let (wx, wy) = (a[0] - x, a[1] - y);
+        // The stretch of the edge under the piece: |w + t u| <= r.
+        let qa = u[0] * u[0] + u[1] * u[1];
+        let qb = wx * u[0] + wy * u[1];
+        let qc = wx * wx + wy * wy - r * r;
+        let (t0, t1) = if qa <= 1e-24 {
+            if qc > 0.0 {
+                continue;
+            }
+            (0.0, 1.0)
+        } else {
+            let disc = qb * qb - qa * qc;
+            if disc < 0.0 {
+                continue;
+            }
+            let root = disc.sqrt();
+            (((-qb - root) / qa).max(0.0), ((-qb + root) / qa).min(1.0))
+        };
+        if !(t0 <= t1) {
+            continue;
+        }
+        let rho_at = |t: f64| (wx + t * u[0]).hypot(wy + t * u[1]);
+        let t = if pc.corner > 0.0 && pc.flat == 0.0 && qa > 1e-24 {
+            // A ball: where the sphere touches the edge's line, kept to the stretch. With the
+            // sphere's centre at height s above `a`: |w|² - (w·u)²/|u|² = c², w = (wx, wy, -s).
+            let c = pc.corner;
+            let l2 = qa + u[2] * u[2];
+            let fa = 1.0 - u[2] * u[2] / l2;
+            let fb = qb * u[2] / l2;
+            let fc = wx * wx + wy * wy - qb * qb / l2 - c * c;
+            let disc = fb * fb - fa * fc;
+            if fa > 1e-12 && disc >= 0.0 {
+                let s = (-fb + disc.sqrt()) / fa;
+                ((s * u[2] - qb) / l2).clamp(t0, t1)
+            } else {
+                // The line passes the sphere's axis reach only at an end.
+                if u[2] > 0.0 { t1 } else { t0 }
+            }
+        } else if pc.corner == 0.0 && pc.slope == 0.0 {
+            // A flat bottom: the higher end of the stretch.
+            if u[2] > 0.0 { t1 } else { t0 }
+        } else {
+            // The height along the edge is concave: its slope falls from one end to the other.
+            let slope = |t: f64| {
+                let rho = rho_at(t);
+                let pull = if rho > 1e-14 { pc.rate(rho) * (qb + t * qa) / rho } else { 0.0 };
+                let v = u[2] - pull;
+                if v.is_nan() { 0.0 } else { v }
+            };
+            if slope(t0) <= 0.0 {
+                t0
+            } else if slope(t1) >= 0.0 {
+                t1
+            } else {
+                let (mut lo, mut hi) = (t0, t1);
+                for _ in 0..48 {
+                    let m = 0.5 * (lo + hi);
+                    if slope(m) > 0.0 { lo = m } else { hi = m }
+                }
+                0.5 * (lo + hi)
+            }
+        };
+        let Some(h) = pc.height(rho_at(t).min(r)) else { continue };
+        let q = [a[0] + t * u[0], a[1] + t * u[1], a[2] + t * u[2]];
+        let z = q[2] - h;
+        if best.is_none_or(|b| z > b.0) {
+            best = Some((z, q));
+        }
+    }
+    best
+}
+
+/// What a search over the facets found.
+struct Found {
+    z: f64,
+    at: P3,
+    group: usize,
+    by: Part,
+}
+
+impl Facets {
+    /// The facets `triangles` (corners in the toolpath frame, mm, with each one's surface group),
+    /// which stand no further than `bound` (mm, not negative) from the true faces: every point of
+    /// a true face is within `bound` of a facet. Triangles with no area or a corner that is not
+    /// finite are left out.
+    pub fn new(triangles: impl IntoIterator<Item = ([P3; 3], usize)>, bound: f64) -> Result<Facets, SurfaceError> {
+        if !(bound.is_finite() && bound >= 0.0) {
+            return Err(SurfaceError::Parameter { name: "facet bound", value: bound });
+        }
+        let mut tris = Vec::new();
+        let mut bounds: Option<Box3> = None;
+        for (p, group) in triangles {
+            if !p.iter().flatten().all(|v| v.is_finite()) {
+                continue;
+            }
+            let Some(n) = normal(&p) else { continue };
+            let lo = [p[0][0].min(p[1][0]).min(p[2][0]), p[0][1].min(p[1][1]).min(p[2][1])];
+            let hi = [p[0][0].max(p[1][0]).max(p[2][0]), p[0][1].max(p[1][1]).max(p[2][1])];
+            let zmax = p[0][2].max(p[1][2]).max(p[2][2]);
+            let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
+            let b = Box3 { min: [lo[0], lo[1], zmin], max: [hi[0], hi[1], zmax] };
+            bounds = Some(bounds.map_or(b, |o| o.union(&b)));
+            tris.push(Tri { p, n, lo, hi, zmax, group: u32::try_from(group).unwrap_or(0) });
+        }
+        if tris.len() > u32::MAX as usize / 2 {
+            return Err(SurfaceError::Parameter { name: "facet count", value: tris.len() as f64 });
+        }
+        let (origin, w, h) = match bounds {
+            Some(b) => ([b.min[0], b.min[1]], b.max[0] - b.min[0], b.max[1] - b.min[1]),
+            None => ([0.0, 0.0], 0.0, 0.0),
+        };
+        // About one cell per triangle, never more than the cap.
+        let want = tris.len().clamp(1, MAX_CELLS) as f64;
+        let cell = ((w * h / want).sqrt()).max(w.max(h) / 2048.0).max(1e-6);
+        let nx = ((w / cell).floor() as usize + 1).max(1);
+        let ny = ((h / cell).floor() as usize + 1).max(1);
+        let ix = |v: f64, o: f64, n: usize| (((v - o) / cell).floor().max(0.0) as usize).min(n - 1);
+        let mut counts = vec![0u32; nx * ny + 1];
+        let span = |t: &Tri| (ix(t.lo[0], origin[0], nx), ix(t.hi[0], origin[0], nx), ix(t.lo[1], origin[1], ny), ix(t.hi[1], origin[1], ny));
+        for t in &tris {
+            let (i0, i1, j0, j1) = span(t);
+            for i in i0..=i1 {
+                for j in j0..=j1 {
+                    counts[i * ny + j + 1] += 1;
+                }
+            }
+        }
+        for k in 1..counts.len() {
+            counts[k] += counts[k - 1];
+        }
+        let starts = counts;
+        let mut fill = starts.clone();
+        let mut items = vec![0u32; starts.last().copied().unwrap_or(0) as usize];
+        let mut top = vec![f64::NEG_INFINITY; nx * ny];
+        for (k, t) in tris.iter().enumerate() {
+            let (i0, i1, j0, j1) = span(t);
+            for i in i0..=i1 {
+                for j in j0..=j1 {
+                    let c = i * ny + j;
+                    items[fill[c] as usize] = k as u32;
+                    fill[c] += 1;
+                    top[c] = top[c].max(t.zmax);
+                }
+            }
+        }
+        Ok(Facets { tris, bound, origin, cell, nx, ny, starts, items, top, bounds })
+    }
+
+    /// How far the facets may stand from the true faces (mm).
+    pub fn bound(&self) -> f64 {
+        self.bound
+    }
+
+    /// How many facets there are.
+    pub fn len(&self) -> usize {
+        self.tris.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tris.is_empty()
+    }
+
+    /// The box round every facet, grown by the bound (the true faces lie in it).
+    pub fn bounds(&self) -> Option<Box3> {
+        let e = self.bound;
+        self.bounds.map(|b| Box3 { min: [b.min[0] - e, b.min[1] - e, b.min[2] - e], max: [b.max[0] + e, b.max[1] + e, b.max[2] + e] })
+    }
+
+    fn cells(&self, lo: [f64; 2], hi: [f64; 2]) -> Option<(usize, usize, usize, usize)> {
+        let b = self.bounds?;
+        if hi[0] < b.min[0] || hi[1] < b.min[1] || lo[0] > b.max[0] || lo[1] > b.max[1] {
+            return None;
+        }
+        let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
+        Some((ix(lo[0], self.origin[0], self.nx), ix(hi[0], self.origin[0], self.nx), ix(lo[1], self.origin[1], self.ny), ix(hi[1], self.origin[1], self.ny)))
+    }
+
+    /// Each group's pieces, grown by the bound.
+    fn grown(&self, stack: &Stack) -> Vec<Vec<Piece>> {
+        let grow = |v: &[Piece]| v.iter().map(|p| p.grown(self.bound, self.bound)).collect::<Vec<_>>();
+        std::iter::once(grow(&stack.pieces)).chain(stack.groups.iter().map(|g| grow(g))).collect()
+    }
+
+    /// Every triangle whose box meets `lo..hi`, each once, in the index's order, with the cell's
+    /// highest point; `f` answers false to stop.
+    fn each(&self, lo: [f64; 2], hi: [f64; 2], mut f: impl FnMut(f64, &Tri) -> bool) {
+        let Some((i0, i1, j0, j1)) = self.cells(lo, hi) else { return };
+        let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
+        for i in i0..=i1 {
+            for j in j0..=j1 {
+                let c = i * self.ny + j;
+                for &k in &self.items[self.starts[c] as usize..self.starts[c + 1] as usize] {
+                    let t = &self.tris[k as usize];
+                    // A triangle in several cells is taken in the first of them asked about.
+                    if ix(t.lo[0], self.origin[0], self.nx).max(i0) != i || ix(t.lo[1], self.origin[1], self.ny).max(j0) != j {
+                        continue;
+                    }
+                    if t.hi[0] < lo[0] || t.hi[1] < lo[1] || t.lo[0] > hi[0] || t.lo[1] > hi[1] {
+                        continue;
+                    }
+                    if !f(self.top[c], t) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The highest tip height any facet asks for at `(x, y)`; with a `ceiling`, the first found
+    /// above it.
+    fn search(&self, stack: &Stack, x: f64, y: f64, ceiling: Option<f64>) -> Option<Found> {
+        let pieces = self.grown(stack);
+        let reach = pieces.iter().flatten().map(|p| p.radius).fold(0.0, f64::max);
+        let lift = pieces.iter().flatten().map(|p| p.lift).fold(f64::INFINITY, f64::min);
+        let mut best: Option<Found> = None;
+        self.each([x - reach, y - reach], [x + reach, y + reach], |_, t| {
+            let floor = best.as_ref().map_or(f64::NEG_INFINITY, |b| b.z).max(ceiling.unwrap_or(f64::NEG_INFINITY));
+            if t.zmax - lift <= floor {
+                return true;
+            }
+            let group = t.group as usize;
+            for pc in pieces.get(group).unwrap_or(&pieces[0]) {
+                if x + pc.radius < t.lo[0] || x - pc.radius > t.hi[0] || y + pc.radius < t.lo[1] || y - pc.radius > t.hi[1] {
+                    continue;
+                }
+                if let Some((z, at)) = tri_drop(pc, &t.p, t.n, x, y)
+                    && best.as_ref().is_none_or(|b| z > b.z)
+                {
+                    best = Some(Found { z, at, group, by: pc.part });
+                }
+            }
+            !matches!((&best, ceiling), (Some(b), Some(c)) if b.z > c + TOUCH)
+        });
+        best
+    }
+
+    /// The lowest tip height at `(x, y)` with the tool, grown by the bound, out of every facet:
+    /// never below the true height (see the module docs).
+    pub fn drop(&self, stack: &Stack, x: f64, y: f64) -> Result<Drop, SurfaceError> {
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
+        }
+        let f = self.search(stack, x, y, None);
+        Ok(Drop { z: f.as_ref().map(|f| f.z), settled: true, by: f.map_or(Part::Flutes, |f| f.by) })
+    }
+
+    /// Whether the tip may stand at `(x, y, z)`: proved, or the facet point that holds it above.
+    pub fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64) -> Result<Fit, SurfaceError> {
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
+        }
+        if !z.is_finite() {
+            return Err(SurfaceError::Parameter { name: "height", value: z });
+        }
+        Ok(match self.search(stack, x, y, Some(z)) {
+            Some(f) if f.z > z + TOUCH => Fit::Above { at: f.at, group: f.group },
+            _ => Fit::Proved,
+        })
+    }
+
+    /// Whether the tip moving straight from `a` to `b` keeps the tool, grown by the bound, out of
+    /// every facet.
+    pub fn check_move(&self, stack: &Stack, a: P3, b: P3) -> Result<MoveCheck, SurfaceError> {
+        if !a.iter().chain(b.iter()).all(|v| v.is_finite()) {
+            return Err(SurfaceError::Parameter { name: "move end", value: f64::NAN });
+        }
+        let pieces = self.grown(stack);
+        let reach = pieces.iter().flatten().map(|p| p.radius).fold(0.0, f64::max);
+        let lift = pieces.iter().flatten().map(|p| p.lift).fold(f64::INFINITY, f64::min);
+        let m = sub(b, a);
+        let still = m == [0.0; 3];
+        let low = a[2].min(b[2]);
+        let lo = [a[0].min(b[0]) - reach, a[1].min(b[1]) - reach];
+        let hi = [a[0].max(b[0]) + reach, a[1].max(b[1]) + reach];
+        let mut hit = false;
+        self.each(lo, hi, |_, t| {
+            if t.zmax - lift <= low + TOUCH {
+                return true;
+            }
+            let back = |p: P3| sub(p, m);
+            let group = t.group as usize;
+            for pc in pieces.get(group).unwrap_or(&pieces[0]) {
+                let r = pc.radius;
+                if lo[0] + reach - r > t.hi[0] || hi[0] - reach + r < t.lo[0] || lo[1] + reach - r > t.hi[1] || hi[1] - reach + r < t.lo[1] {
+                    continue;
+                }
+                let over = |z: Option<(f64, P3)>| z.is_some_and(|z| z.0 > a[2] + TOUCH);
+                if over(tri_drop(pc, &t.p, t.n, a[0], a[1])) {
+                    hit = true;
+                    return false;
+                }
+                if still {
+                    continue;
+                }
+                let moved = [back(t.p[0]), back(t.p[1]), back(t.p[2])];
+                if over(tri_drop(pc, &moved, t.n, a[0], a[1])) {
+                    hit = true;
+                    return false;
+                }
+                for k in 0..3 {
+                    let (i, j) = (k, (k + 1) % 3);
+                    for band in [[t.p[i], t.p[j], moved[j]], [t.p[i], moved[j], moved[i]]] {
+                        if let Some(n) = normal(&band)
+                            && over(tri_drop(pc, &band, n, a[0], a[1]))
+                        {
+                            hit = true;
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        });
+        Ok(if hit { MoveCheck::Hit } else { MoveCheck::Clear })
+    }
+}
