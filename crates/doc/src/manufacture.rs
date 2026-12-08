@@ -611,7 +611,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
 }
 
 /// Whether `op` is a Manual NC entry (in any kind, so a tilted one is found and refused).
-fn is_manual_nc(op: &Operation) -> bool {
+pub fn is_manual_nc(op: &Operation) -> bool {
     matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. })
 }
 
