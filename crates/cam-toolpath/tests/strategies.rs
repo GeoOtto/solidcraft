@@ -58,6 +58,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -1212,6 +1213,7 @@ fn setup() -> Setup {
         stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0], tenon: None },
         stock_rule: None,
         fixture_bodies: vec![],
+        zero_from: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -2414,7 +2416,7 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) > 5.0 || m.to[2] > z + 1e-9));
     // Through generate: the opening rides in Geometry.openings.
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
-    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
+    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016, leads: None });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
@@ -2990,7 +2992,7 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] + 0.5).abs() < 1e-9).collect();
     assert!(low.iter().any(|m| (v(m.to[0], m.to[1]).dist(v(0.0, 0.0)) - 3.0).abs() < 1e-6), "no pass on the rim");
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
-    let tp = generate(&K, &setup(), &op(Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.0 }), &t, &geo).unwrap();
+    let tp = generate(&K, &setup(), &op(Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.0, leads: None }), &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
 

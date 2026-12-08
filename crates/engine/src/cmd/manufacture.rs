@@ -581,6 +581,9 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         op_number: r.op_number,
         machine,
         wcs,
+        // Made from the form's own zero: picks are not carried, so they can never disagree
+        // with the origin stored here.
+        zero_from: None,
         stock,
         stock_rule,
         fixture_bodies,
@@ -745,6 +748,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         OperationKind::MultiAxis(M::Swarf { .. }) => return "Swarf",
         OperationKind::MultiAxis(M::MultiAxisContour { .. }) => return "Multi-Axis Contour",
         OperationKind::MultiAxis(M::Flow { .. }) => return "Flow",
+        OperationKind::MultiAxis(M::Locked(_)) => return "Imported",
     };
     match s {
         S::Face { .. } => "Face",
@@ -763,6 +767,9 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
         S::Engrave(_) => "Engrave",
+        S::Probe(_) => "Probe",
+        S::Scribe { .. } => "Scribe",
+        S::Locked(_) => "Imported",
     }
 }
 

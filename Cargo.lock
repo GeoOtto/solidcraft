@@ -6307,6 +6307,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-import"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "solidcraft-cam-library",
+ "solidcraft-cam-model",
+]
+
+[[package]]
 name = "solidcraft-cam-kinematics"
 version = "0.56.0"
 dependencies = [
@@ -6357,6 +6368,17 @@ dependencies = [
  "solidcraft-cam-kinematics",
  "solidcraft-cam-model",
  "solidcraft-math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-scribe"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-cam-surface",
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
  "thiserror 2.0.21",
 ]
 
