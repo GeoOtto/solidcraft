@@ -261,6 +261,7 @@ mod manufacture_machines;
 mod manufacture_materials;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
+pub mod manufacture_playback;
 pub mod manufacture_saw_cut;
 mod manufacture_stock_body;
 pub mod manufacture_stock_view;
