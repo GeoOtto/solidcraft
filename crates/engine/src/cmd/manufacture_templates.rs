@@ -220,9 +220,14 @@ fn list(_s: &mut Session, p: &Value) -> Result<Value> {
 
 /// What template `t` fills a new setup with: its `cam.setup.create` parameters, the same as a
 /// setup's JSON, what it named that is not there (as text), and the ids of the fixtures left out.
-fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, Vec<String>) {
+/// The fixtures a template's fill leaves out: those the library lacks (or that stand on one it
+/// lacks), and use ids the template names a second time.
+type LeftOut = (Vec<String>, Vec<String>);
+
+fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, LeftOut) {
     let mut findings = Vec::new();
     let mut missing = Vec::new();
+    let mut twice = Vec::new();
     let mut params = Map::new();
     let machine = match &t.machine {
         Some(m) if super::manufacture_machines::known(s, m) => Some(m.clone()),
@@ -270,6 +275,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         let known_as = if w.id.is_empty() { w.fixture.as_str() } else { w.id.as_str() };
         if uses.iter().any(|u| u.use_id() == known_as) {
             findings.push(format!("fixture {known_as:?} is in the template twice: the setup is made with the first"));
+            twice.push(known_as.to_string());
             continue;
         }
         uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at });
@@ -284,7 +290,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "wcs": Value::Object(wcs),
         "workholding": uses,
     });
-    (params, preview, findings, missing)
+    (params, preview, findings, (missing, twice))
 }
 
 /// A template's stock as the `cam.setup.create` parameter that makes it on a new part: sized
@@ -350,7 +356,7 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.from_template";
     let r: SetupFromTemplateParams = crate::schema::read(CMD, p)?;
     let t = find(CMD, &r.folder, &r.template)?;
-    let (mut params, _, mut findings, missing) = fill_of(s, &r.folder, &t);
+    let (mut params, _, mut findings, (missing, twice)) = fill_of(s, &r.folder, &t);
     match r.setup {
         None | Some(Value::Null) => {}
         Some(Value::Object(over)) => {
@@ -394,8 +400,8 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(id) = made["setup"].as_str()
         && let Some(setup) = super::manufacture::manufacture(s).setups.iter_mut().find(|x| x.id == id)
     {
-        for fixture in missing {
-            let f = SetupFinding::FixtureMissing { fixture };
+        let left_out = missing.into_iter().map(|fixture| SetupFinding::FixtureMissing { fixture });
+        for f in left_out.chain(twice.into_iter().map(|fixture| SetupFinding::FixtureTwiceInTemplate { fixture })) {
             if !setup.findings.contains(&f) {
                 setup.findings.push(f);
             }

@@ -247,6 +247,15 @@ fn solids_where(
             skip(CANCELLED.into());
             continue;
         }
+        // A second fixture on the first one's stock stands where it really is not: nothing here
+        // checks anything against the real one (Verify Vera). Unknown, never placed in the check.
+        if let Some(first) = placed.findings.iter().find_map(|f| match f {
+            SetupFinding::StockHeldTwice { fixture, first } if fixture == id => Some(first),
+            _ => None,
+        }) {
+            skip(format!("it is placed on the same stock as {first}: give it its place on the table"));
+            continue;
+        }
         let Some(folder) = folder else {
             skip("no fixture library folder is set".into());
             continue;
@@ -525,4 +534,4 @@ pub fn box_stock_solid(stock: &Stock) -> Result<Option<Body>, String> {
 
 #[cfg(test)]
 #[path = "manufacture_fixture_solids_tests.rs"]
-mod tests;
+pub(crate) mod tests;

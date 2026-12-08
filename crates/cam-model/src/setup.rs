@@ -95,6 +95,10 @@ impl Setup {
         let workholding = &self.workholding;
         self.findings.retain(|f| match f {
             crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            crate::SetupFinding::FixtureTwiceInTemplate { fixture } => workholding
+                .iter()
+                .find(|u| u.use_id() == fixture)
+                .is_some_and(|kept| workholding.iter().filter(|u| u.def.id == kept.def.id).count() < 2),
             _ => true,
         });
     }
