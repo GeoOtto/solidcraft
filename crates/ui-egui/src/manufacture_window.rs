@@ -156,6 +156,14 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
         "cam.operation.chamfer" => S::Chamfer,
         "cam.operation.drill" => S::Drill,
         "cam.operation.engrave" => S::Engrave,
+        "cam.operation.adaptive" => S::Adaptive,
+        "cam.operation.thread_mill" => S::ThreadMill,
+        "cam.operation.bore" => S::Bore,
+        "cam.operation.trace" => S::Trace,
+        "cam.operation.probe" => S::Probe,
+        "cam.operation.adaptive3d" => S::Adaptive3d,
+        "cam.operation.parallel" => S::Parallel,
+        "cam.operation.steep_shallow" => S::SteepShallow,
         _ => return None,
     })
 }
