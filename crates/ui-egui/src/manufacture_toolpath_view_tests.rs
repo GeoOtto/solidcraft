@@ -129,6 +129,27 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
 }
 
 #[test]
+fn an_operation_says_how_long_its_toolpath_took_to_generate() {
+    assert_eq!(time_text(0.0412), "0.04 s");
+    assert_eq!(time_text(4.24), "4.2 s");
+    assert_eq!(time_text(59.96), "1 min 0 s");
+    assert_eq!(time_text(72.4), "1 min 12 s");
+    assert_eq!(time_text(f64::NAN), "0.00 s");
+    let mut h = Harness::new();
+    assert!(generated_in(&h.app, &["none"]).is_none(), "nothing generated, no time");
+    let op = generated(&mut h);
+    let took = generate_time(&h.app, &op).expect("a generated operation keeps its time");
+    assert!(took > 0.0);
+    assert_eq!(generated_in(&h.app, &[op.as_str()]), Some(tr!("ui.cam.generated_in", time = &time_text(took)).to_string()));
+    // Generated again with nothing changed, it keeps the time it was made in.
+    h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
+    assert_eq!(generate_time(&h.app, &op), Some(took));
+    // Edited, its old toolpath and its time are gone until it is generated again.
+    h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
+    assert!(generated_in(&h.app, &[op.as_str()]).is_none());
+}
+
+#[test]
 fn the_eyes_in_the_manufacture_tree_show_and_hide_each_operation_and_a_whole_setup() {
     let mut h = Harness::new();
     let op = generated(&mut h);
@@ -237,6 +258,7 @@ fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
         paths: std::sync::Arc::new(vec![path(true, 0.0), path(false, 300.0), path(false, 1200.0), path(false, 600.0), path(false, f64::NAN)]),
         axis: None,
         findings: std::sync::Arc::new(Vec::new()),
+        generate_time_s: 0.0,
     };
     // Rapids and unreadable feeds stay out of the range.
     let range = feed_range([&tp]).unwrap();
