@@ -24,6 +24,12 @@ pub const MAX_PLAYED_TRIANGLES: usize = 120_000;
 /// The speed rapids are played at when the setup's machine gives none, mm/min (about 800 ipm).
 const RAPID_RATE: f64 = 20_000.0;
 
+/// The speed a setup's rapids are played at, mm/min: its machine's rapid feed when the setup
+/// names a machine of the program that has a usable one, else [`RAPID_RATE`].
+pub(crate) fn rapid_rate(mfg: &solidcraft_doc::manufacture::Manufacture, machine: Option<&str>) -> f64 {
+    machine.and_then(|id| mfg.machines.iter().find(|m| m.id == id)).map(|m| m.rapid_feed).filter(|r| r.is_finite() && *r > 0.0).unwrap_or(RAPID_RATE)
+}
+
 /// How many straight pieces stand for a ball's quarter circle in the tool's outline.
 const BALL_STEPS: usize = 8;
 
@@ -105,15 +111,13 @@ impl PlaybackJob {
                 None => "nothing to play: this setup has no operation with a toolpath".into(),
             });
         }
+        let rapid = rapid_rate(mfg, mfg.setups.get(si).and_then(|x| x.machine.as_deref()));
         let mut cell = None;
         // A stock too fine to draw many times a second is read again on a grid twice as coarse,
         // twice at most; the grid then stays the same for the whole playback.
         for _ in 0..3 {
-            let options = PlaybackOptions {
-                process: ProcessOptions { cell, ..ProcessOptions::default() },
-                rapid_rate: RAPID_RATE,
-                ..PlaybackOptions::default()
-            };
+            let options =
+                PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate: rapid, ..PlaybackOptions::default() };
             let Some(playback) = Playback::build(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
                 return Err(STOPPED.into());
             };

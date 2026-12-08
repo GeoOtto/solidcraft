@@ -2,7 +2,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
 
-use super::{ToolOutline, begin_playback};
+use super::{RAPID_RATE, ToolOutline, begin_playback, rapid_rate};
 use crate::cmd::manufacture_stock_view::{STOPPED, ShownStock, begin_stock_view};
 use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, run};
 
@@ -86,4 +86,32 @@ fn a_playback_names_an_operation_it_leaves_out_and_refuses_what_it_cannot_play()
         run(&mut s, "cam.operation.update", json!({"operation": id, "suppressed": true}));
     }
     assert!(begin_playback(&s, &setup).is_err());
+}
+
+#[test]
+fn rapids_play_at_the_setups_machine_speed_when_it_has_one() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let go = AtomicBool::new(false);
+    // No machine: the stand-in rate.
+    assert_eq!(rapid_rate(&s.doc.manufacture, None), RAPID_RATE);
+    assert_eq!(rapid_rate(&s.doc.manufacture, Some("no such machine")), RAPID_RATE);
+    let plain = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    // On the VF-2SS (1400 ipm rapids, 35,560 mm/min) the rapids take less time; the feed moves
+    // take the same, so the setup is shorter but not by more than its rapids' share.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "machine": "haas-vf-2ss"}));
+    let vf2 = rapid_rate(&s.doc.manufacture, Some("haas-vf-2ss"));
+    assert!((vf2 - 1400.0 * 25.4).abs() < 1e-6, "{vf2}");
+    let fast = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(fast.duration() < plain.duration(), "{} vs {}", fast.duration(), plain.duration());
+    assert!(fast.duration() > plain.duration() * RAPID_RATE / vf2 - 1e-9);
+    // A machine whose rapid feed is no speed falls back to the stand-in rate.
+    for bad in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let mut mfg = (*s.doc.manufacture).clone();
+        if let Some(m) = mfg.machines.iter_mut().find(|m| m.id == "haas-vf-2ss") {
+            m.rapid_feed = bad;
+        }
+        assert_eq!(rapid_rate(&mfg, Some("haas-vf-2ss")), RAPID_RATE, "{bad}");
+    }
 }
