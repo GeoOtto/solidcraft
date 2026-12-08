@@ -237,7 +237,7 @@ pub fn generate_with<K: Regions>(
             findings.extend(probe::workholding_unchecked(&setup.workholding).into_iter().map(|kind| solidcraft_cam_model::Finding { at, kind }));
         }
         // The setup's fixtures given for the keep-out are not among a probe's obstacles yet
-        // either: each is named as not checked by this strategy, so Post holds the program.
+        // either: each is named as not checked by this strategy, so Post warns about it.
         if let Some(fx) = fixtures {
             let at = moves.iter().find(|m| m.kind != MoveKind::Rapid).or(moves.first()).map_or([0.0, 0.0, clearance], |m| m.to);
             findings.extend(fixtures::unchecked_findings(fx, at));
