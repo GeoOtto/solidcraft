@@ -51,6 +51,9 @@ pub struct SetupForm {
     /// What the engine makes of the zero picks as they stand: the setup parameters and picks it
     /// read, and its reading (`None` when the parameters make no setup).
     pub zero_read: Option<(Value, Vec<Value>, Option<solidcraft_engine::cmd::manufacture_zero::ZeroRead>)>,
+    /// Whether the edited setup's zero still holds on its picks, by the design it was checked on
+    /// (session, revision, setup): checked again only when one of them changes, never each frame.
+    pub zero_moved: Option<((u64, u64, String), Option<String>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -352,6 +355,7 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
         preview: None,
         zero_read: None,
+        zero_moved: None,
         place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         workholding: crate::manufacture_workholding::new_fields(),
@@ -396,6 +400,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         material: crate::manufacture_material::edit_fields(s),
         preview: None,
         zero_read: None,
+        zero_moved: None,
     }
 }
 
@@ -1044,15 +1049,23 @@ pub(crate) fn zero_fixtures(w: &crate::manufacture_workholding::WorkholdingField
 
 /// For a setup being edited whose zero was made from picks: what happened when the picks no
 /// longer give the saved zero, in the shop's words; `None` while they hold.
-fn zero_moved_words(app: &SolveApp, f: &SetupForm) -> Option<String> {
+fn zero_moved_words(app: &SolveApp, f: &mut SetupForm) -> Option<String> {
     use solidcraft_engine::cmd::manufacture_zero::{ZeroCheck, check_setup};
     f.place.zero_was.as_ref()?;
-    let setup = app.session.doc.manufacture.setup(f.editing.as_deref()?)?;
-    match check_setup(&app.session, setup) {
+    let id = f.editing.clone()?;
+    let key = (app.session.uid, app.session.doc_revision(), id);
+    if let Some((was, words)) = &f.zero_moved
+        && *was == key
+    {
+        return words.clone();
+    }
+    let words = app.session.doc.manufacture.setup(&key.2).and_then(|setup| match check_setup(&app.session, setup) {
         ZeroCheck::Holds => None,
         ZeroCheck::Moved { by } => Some(tr!("ui.cam.zero_moved", by = &crate::length_input::shown(&app.session.doc, by)).to_string()),
         ZeroCheck::Unresolved(why) => Some(tr!("ui.cam.zero_unread", why = &why).to_string()),
-    }
+    });
+    f.zero_moved = Some((key, words.clone()));
+    words
 }
 
 /// The parameters of `probe` with zero left where it is (an edit) or on the design's zero (a new
@@ -1238,7 +1251,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let editing = f.editing.is_some();
     let fixtures = zero_fixtures(&f.workholding);
     let read = f.zero_read.as_ref().and_then(|(_, _, read)| read.clone());
-    let moved = zero_moved_words(app, f);
+    let moved = zero_moved_words(app, &mut *f);
     setup_part(ui, "cam_setup_origin", tr!("ui.cam.section_origin"), words.as_deref().unwrap_or_default(), |ui| {
         crate::manufacture_setup::show_origin(ui, &mut f.place, editing, &fixtures, read.as_ref(), moved.as_deref());
         crate::manufacture_setup::show_origin_words(ui, words.as_deref());
