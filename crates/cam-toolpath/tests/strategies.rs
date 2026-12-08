@@ -158,8 +158,7 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
     let mut thin = tool();
     thin.diameter = 0.0;
     assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("No toolpath made: the tool diameter"));
-    // Nothing picked, through generate.
-    assert!(not_made(generate(&K, &setup(), &face, &tool(), &Geometry::default())).starts_with("Nothing to cut"));
+    // Nothing picked, through generate: thread milling with no holes, further down.
     // Too narrow for the tool: the red finding first, its own kind kept at its place after it.
     let t = empty(&face, &tool(), &geo, &ToolpathError::TooNarrow { x: 3.0, y: 4.0, needs: 2.5 });
     assert!(t.moves.is_empty());
