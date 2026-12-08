@@ -289,7 +289,7 @@ fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value, String> {
     let mut out = Vec::with_capacity(f.uses.len());
     for u in &f.uses {
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        let fixture = FixtureUse { def: u.def.clone(), config, at: u.at };
+        let fixture = FixtureUse { id: String::new(), def: u.def.clone(), config, at: u.at };
         out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
     }
     Ok(Value::Array(out))
