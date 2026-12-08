@@ -247,6 +247,50 @@ fn a_level_outline_is_fitted_with_few_pieces_that_take_in_no_more_than_the_slack
 }
 
 #[test]
+fn a_level_outline_round_a_block_has_one_arc_at_each_corner_tangent_to_the_sides() {
+    // A flat end mill of radius 3 beside a block 40 x 30: its centre stays 3 from the block, so
+    // the level's outline is the block's sides moved out by 3 with a quarter circle at each
+    // corner. The fit gives each corner ONE arc that leaves and meets the straight sides without
+    // a change of direction: a join with a kink leaves a tiny piece every time it is offset.
+    use solidcraft_cam_surface::{Stop as SurfaceStop, waterline};
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -15.0, 0.0), Vec3::new(20.0, 15.0, 20.0)));
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&flat_tool(6.0), 0.0).unwrap();
+    let (cell, slack) = (0.1, 0.1);
+    let level = waterline::level(&part, &stack, 10.0, [-40.0, -40.0], [40.0, 40.0], cell, 0.1, SurfaceStop::NEVER).unwrap();
+    let hole = level.loops.iter().find(|lp| lp.iter().all(|p| p[0].abs() < 30.0 && p[1].abs() < 30.0)).expect("the hole round the block");
+    let fitted = fit_outline(hole, slack, 1.5 * cell);
+    let m = fitted.segs.len();
+    assert_eq!(m, 8, "four sides and four corners: {:?}", fitted.segs);
+    // The direction a piece starts and ends in.
+    let dirs = |s: &Seg2| match *s {
+        Seg2::Line { a, b } => {
+            let d = (b - a) * (1.0 / (b - a).length());
+            (d, d)
+        }
+        Seg2::Arc { start, sweep, .. } => {
+            let at = |t: f64| Vec2::new(-t.sin(), t.cos()) * sweep.signum();
+            (at(start), at(start + sweep))
+        }
+        _ => panic!("a fitted outline is lines and arcs"),
+    };
+    for k in 0..m {
+        let (here, next) = (&fitted.segs[k], &fitted.segs[(k + 1) % m]);
+        assert_ne!(matches!(here, Seg2::Arc { .. }), matches!(next, Seg2::Arc { .. }), "sides and corners take turns");
+        assert!((next.start() - here.end()).length() < 1e-9, "a gap after piece {k}");
+        let kink = (dirs(next).0 - dirs(here).1).length();
+        assert!(kink < 1e-9, "the direction jumps by {kink} after piece {k}");
+    }
+    // How far a point is from the block.
+    let away = |p: Vec2| (p.x.abs() - 20.0).max(0.0).hypot((p.y.abs() - 15.0).max(0.0));
+    for p in along(&fitted) {
+        let d = away(p);
+        assert!(d >= 3.0 - slack - 1e-9, "the fit takes in {d}, inside 3 - {slack}");
+        assert!(d <= 3.0 + 2.0 * cell + 0.5 * slack + 1.5 * cell, "the fit leaves out too much: {d}");
+    }
+}
+
+#[test]
 fn holes_go_in_the_smallest_outline_that_holds_them() {
     let sq = |h: f64, ccw: bool| {
         let mut v = vec![[-h, -h], [h, -h], [h, h], [-h, h]];
@@ -454,7 +498,8 @@ fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
     let one = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
     let heard = std::cell::RefCell::new(Vec::new());
     let report = |f: f64| heard.borrow_mut().push(f);
-    let all = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER.with_progress(&report), Some(&on_threads)).unwrap();
+    let all =
+        rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER.with_progress(&report), Some(&on_threads)).unwrap();
     assert!(one.moves.len() > 100);
     assert_eq!(one, all);
     let heard = heard.into_inner();
