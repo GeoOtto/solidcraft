@@ -1,5 +1,6 @@
 //! Program text: blocks, comments and block numbers.
 
+#[derive(Clone)]
 pub(crate) struct Writer {
     lines: Vec<String>,
     step: Option<u32>,

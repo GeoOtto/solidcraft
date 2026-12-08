@@ -194,7 +194,23 @@ fn run_setup(
     options: PostOptions,
     kin: Option<&dyn RotaryKinematics>,
 ) -> Result<String, PostError> {
-    post(&PostJob {
+    run_warned(machine, s, t, paths, options, kin).and_then(|(text, warnings)| match warnings.into_iter().find(|w| w.left_out) {
+        // A left-out operation reads as that operation's refusal here; tests of the program
+        // around it use run_warned.
+        Some(w) => Err(PostError::Toolpath(w.operation.unwrap_or_default(), w.text)),
+        None => Ok(text),
+    })
+}
+
+fn run_warned(
+    machine: &Machine,
+    s: &Setup,
+    t: &[Tool],
+    paths: &[Toolpath],
+    options: PostOptions,
+    kin: Option<&dyn RotaryKinematics>,
+) -> Result<(String, Vec<crate::PostWarning>), PostError> {
+    crate::post_with_warnings(&PostJob {
         program_number: 1001,
         comment: "Test (part)".into(),
         machine,
@@ -455,8 +471,12 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
     let mut mist = path("Mist", "em", 5000.0, ok());
     mist.coolant = Coolant::Mist;
     assert!(err(&vf2(), mist, None).contains("no mist"));
-    assert!(err(&vf2(), path("Fast", "em", 15000.0, ok()), None).contains("above the machine's 12000"));
-    assert!(err(&vf2(), path("Missing", "nope", 5000.0, ok()), None).contains("not in the document's tools"));
+    // Over the machine's top speed posts as asked, with a warning (George, 2026-12-08).
+    let (fast, warnings) = run_warned(&vf2(), &setup(54), &tools(), &[path("Fast", "em", 15000.0, ok())], PostOptions::default(), None)
+        .unwrap_or_default();
+    assert!(fast.contains("S15000 M03"), "{fast}");
+    assert!(matches!(&warnings[..], [w] if !w.left_out && w.text.contains("above the machine's 12000")), "{warnings:?}");
+    assert!(err(&vf2(), path("Missing", "nope", 5000.0, ok()), None).contains("not in the job's tools"));
     assert!(err(&vf2(), path("Plunge", "em", 5000.0, vec![line(p(0.0, 0.0, 0.0), 10.0)]), None).contains("start with a rapid"));
     let tilted = vec![rapid(p(0.0, 0.0, 1.0)), Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [1.0, 0.0, 0.0], feed: 10.0 }];
     assert!(err(&vf2(), path("Tilt", "em", 5000.0, tilted.clone()), None).contains("no tool center point control"));
@@ -768,7 +788,7 @@ fn compensation_at_the_control_is_refused_and_computer_is_posted() {
         let mut s = setup(54);
         s.operations = vec![operation("Contour", comp)];
         let r = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None);
-        assert!(matches!(&r, Err(PostError::Compensation(name, _)) if name == "Contour name"), "{comp:?}: {r:?}");
+        assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Contour" && why.contains("G41/G42")), "{comp:?}: {r:?}");
     }
     let mut s = setup(54);
     s.operations = vec![operation("Contour", Compensation::Computer)];
@@ -861,17 +881,6 @@ M30
         program_names: Vec::new(),
     };
     assert_eq!(post_programs(&job), Err(PostError::ProgramNumber(100_000)));
-}
-
-#[test]
-fn two_tools_with_one_number_in_a_program_are_refused() {
-    // Told apart by T number, two tools sharing one would get no M06 between them.
-    let mut t = tools();
-    t.push(tool("em2", 1, ToolKind::BallEndMill, 0.25 * IN, "1/4 BALL"));
-    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
-    let r = run_setup(&vf2(), &setup(54), &t, &[face("A", "em"), face("B", "em2")], PostOptions::default(), None);
-    let msg = r.err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(msg.contains("T1") && msg.contains("`em`") && msg.contains("`em2`"), "{msg}");
 }
 
 #[test]
@@ -1135,4 +1144,40 @@ fn post_warnings_read_as_comments_and_a_clean_program_has_none() {
     let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
     assert!(text.contains("G01") && warnings.is_empty(), "{text}\n{warnings:?}");
     assert!(crate::post_programs(&job).unwrap_or_default().iter().all(|p| p.warnings.is_empty()));
+}
+
+/// George's go-through rule (2026-12-08): an operation the control has no correct code for is
+/// left out whole, with a comment where it would have been and a warning, and the rest posts as if
+/// it were never there.
+#[test]
+fn an_operation_the_control_cannot_run_is_left_out_and_the_rest_posts() {
+    let ok = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut mist = path("Mist", "drill", 4000.0, ok());
+    mist.coolant = Coolant::Mist;
+    let paths = [path("Face", "em", 5000.0, ok()), mist, path("Tap", "tap", 500.0, ok())];
+    let (text, warnings) = run_warned(&vf2(), &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(matches!(&warnings[..], [w] if w.left_out && w.operation.as_deref() == Some("Mist") && w.text.contains("no mist")), "{warnings:?}");
+    assert!(text.contains("(MIST LEFT OUT: HAAS MILLS HAVE NO MIST COOLANT CODE"), "{text}");
+    // Nothing of the left-out operation: no T2, and the tap's tool change follows the face's.
+    assert!(!text.contains("T2 M06") && !text.contains("(Mist)") && !text.contains("S4000"), "{text}");
+    assert_block(&text, &["T3 M06"]);
+    let face_at = text.find("T1 M06").unwrap_or(usize::MAX);
+    let left_at = text.find("(MIST LEFT OUT").unwrap_or(0);
+    let tap_at = text.find("T3 M06").unwrap_or(0);
+    assert!(face_at < left_at && left_at < tap_at, "{text}");
+    // The same job without the left-out operation posts the same blocks around it.
+    let (clean, none) =
+        run_warned(&vf2(), &setup(54), &tools(), &[paths[0].clone(), paths[2].clone()], PostOptions::default(), None).unwrap_or_default();
+    assert!(none.is_empty());
+    let strip = |t: &str| t.lines().filter(|l| !l.starts_with("(MIST LEFT OUT") && !l.contains("#7 DRILL")).collect::<Vec<_>>().join("\n");
+    assert_eq!(strip(&text), strip(&clean));
+
+    // Two tools with one number: posted, with a warning that names both.
+    let mut t = tools();
+    t.push(tool("em2", 1, ToolKind::FlatEndMill, 0.25 * IN, "1/4 FLAT EM"));
+    let (text, warnings) =
+        run_warned(&vf2(), &setup(54), &t, &[path("A", "em", 5000.0, ok()), path("B", "em2", 6000.0, ok())], PostOptions::default(), None)
+            .unwrap_or_default();
+    assert!(text.contains("S6000"), "{text}");
+    assert!(matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("B") && w.text.contains("`em` and `em2` both have number T1")), "{warnings:?}");
 }

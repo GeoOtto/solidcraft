@@ -170,7 +170,8 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
         for (si, from, to) in &run.ranges {
             let Some(s) = job.setups.get(*si) else { continue };
             for tp in s.toolpaths.get(*from..*to).unwrap_or_default() {
-                let n = find_tool(job.tools, tp)?.number;
+                // A toolpath whose tool is missing is left out when posted.
+                let Ok(n) = find_tool(job.tools, tp).map(|t| t.number) else { continue };
                 if !tools.contains(&n) {
                     tools.push(n);
                 }
@@ -210,8 +211,8 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     let mut runs: Vec<Run> = Vec::new();
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
-            let tool = find_tool(job.tools, tp)?;
-            let key = tool.manual_tool_change.then_some(tool.number);
+            // A toolpath whose tool is missing is left out when posted; it splits nothing.
+            let key = find_tool(job.tools, tp).ok().and_then(|tool| tool.manual_tool_change.then_some(tool.number));
             match runs.last_mut() {
                 Some(run) if run.hand_loaded == key => match run.ranges.last_mut() {
                     Some((last_si, _, end)) if *last_si == si && *end == ti => *end = ti + 1,
@@ -260,6 +261,7 @@ impl Frame {
     }
 }
 
+#[derive(Clone)]
 struct Haas<'a> {
     job: &'a PostJob<'a>,
     w: Writer,
@@ -487,8 +489,10 @@ impl<'a> Haas<'a> {
 
     fn program(&mut self) -> Result<(), PostError> {
         let job = self.job;
-        // Check every toolpath's tool before writing anything.
-        let mut order: Vec<&Tool> = Vec::new();
+        // Every toolpath's tool, or why the toolpath is left out, before anything is written
+        // (George, 2026-12-08: things go through by default; an operation is left out only where
+        // the control has no correct code for it, and the rest is posted).
+        let mut order: Vec<Result<&Tool, String>> = Vec::new();
         for s in &job.setups {
             if let Some(m) = &s.setup.machine
                 && m != &job.machine.id
@@ -497,22 +501,56 @@ impl<'a> Haas<'a> {
             }
             work_offset(s.setup.wcs.offset)?;
             for tp in s.toolpaths {
-                let tool = find_tool(job.tools, tp)?;
-                // Tools are told apart by number: two with one number would get no M06 between.
-                if let Some(other) = order.iter().find(|t| t.number == tool.number && t.id != tool.id) {
-                    return Err(PostError::DuplicateToolNumber(other.id.clone(), tool.id.clone(), tool.number));
-                }
-                order.push(tool);
+                let Ok(tool) = find_tool(job.tools, tp) else {
+                    order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
+                    continue;
+                };
                 // Every toolpath is offset by the computer until its strategy honours another
                 // choice (cam-plan/INTERFACES.md), so G41/G42 is never posted.
                 if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
                     && op.compensation != Compensation::Computer
                 {
-                    return Err(PostError::Compensation(op.name.clone(), format!("{:?}", op.compensation)));
+                    order.push(Err(format!(
+                        "cutter compensation {:?} at the control (G41/G42) is not written by this post yet, and its toolpath is already offset by the computer; set it to Computer",
+                        op.compensation
+                    )));
+                    continue;
+                }
+                // Tools are told apart by number: two with one number get no M06 between them.
+                if let Some(other) = order.iter().flatten().find(|t| t.number == tool.number && t.id != tool.id) {
+                    let text = format!(
+                        "tools `{}` and `{}` both have number T{}: the control can't tell them apart and changes no tool between them",
+                        other.id, tool.id, tool.number
+                    );
+                    if !self.warnings.iter().any(|w| w.text == text) {
+                        self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+                    }
+                }
+                order.push(Ok(tool));
+            }
+        }
+        // A toolpath can turn out to have no correct code only while it is written (its frame,
+        // its moves). It is then marked left out and the program written again from the start,
+        // so nothing before it (the next tool staged, the tool list) counts on it. Each pass
+        // leaves out one more toolpath or is the last.
+        let start = self.clone();
+        loop {
+            match self.write_program(&mut order)? {
+                None => return Ok(()),
+                Some((index, why)) => {
+                    if let Some(slot) = order.get_mut(index) {
+                        *slot = Err(why);
+                    }
+                    *self = start.clone();
                 }
             }
         }
+    }
 
+    /// Writes the program with the toolpaths `order` leaves out. `Some((index, why))` when
+    /// toolpath `index` (counted over the whole job) turned out to have no correct code.
+    fn write_program(&mut self, order: &mut [Result<&'a Tool, String>]) -> Result<Option<(usize, String)>, PostError> {
+        let job = self.job;
         self.w.raw("%");
         let name = comment_text(&job.comment);
         if name.is_empty() {
@@ -522,7 +560,7 @@ impl<'a> Haas<'a> {
         }
         self.w.comment(&job.machine.name);
         let mut listed: Vec<u32> = Vec::new();
-        for t in &order {
+        for t in order.iter().flatten() {
             if !listed.contains(&t.number) {
                 listed.push(t.number);
                 let line = format!("T{} D={} CR={} - {}", t.number, self.len(t.diameter), self.len(t.corner_radius), t.description);
@@ -545,15 +583,38 @@ impl<'a> Haas<'a> {
             self.w.comment(&op);
             let offset = work_offset(s.setup.wcs.offset)?;
             for tp in s.toolpaths {
-                let tool = order.get(index).copied().ok_or_else(|| PostError::Toolpath(tp.operation.clone(), "no tool".into()))?;
+                let tool = match order.get(index) {
+                    Some(Ok(t)) => *t,
+                    Some(Err(why)) => {
+                        index += 1;
+                        self.leave_out(&tp.operation, why.clone());
+                        continue;
+                    }
+                    None => return Err(PostError::Toolpath(tp.operation.clone(), "no tool".into())),
+                };
                 // The next tool is staged only if the changer holds it.
-                let next = order.iter().skip(index + 1).find(|t| t.number != tool.number).filter(|t| !t.manual_tool_change).map(|t| t.number);
+                let next =
+                    order.iter().skip(index + 1).flatten().find(|t| t.number != tool.number).filter(|t| !t.manual_tool_change).map(|t| t.number);
+                if let Err(e) = self.toolpath(tp, tool, next, &offset) {
+                    let why = match e {
+                        PostError::Toolpath(_, why) => why,
+                        other => other.to_string(),
+                    };
+                    return Ok(Some((index, why)));
+                }
                 index += 1;
-                self.toolpath(tp, tool, next, &offset)?;
             }
         }
         self.end();
-        Ok(())
+        Ok(None)
+    }
+
+    /// Operation `operation` is left out because `why`: a comment where it would have been, and
+    /// a warning.
+    fn leave_out(&mut self, operation: &str, why: String) {
+        let w = crate::PostWarning::left_out(operation, why);
+        self.w.comment(&w.comment());
+        self.warnings.push(w);
     }
 
     fn end(&mut self) {
@@ -596,7 +657,11 @@ impl<'a> Haas<'a> {
             return Err(err(format!("spindle speed {rpm} rpm is not a positive number")));
         }
         if max_rpm.is_finite() && max_rpm > 0.0 && rpm > max_rpm + 0.5 {
-            return Err(err(format!("spindle speed {rpm:.0} rpm is above the machine's {max_rpm:.0} rpm")));
+            // Posted as asked: the programmer answers for it (George, 2026-12-08).
+            self.warnings.push(crate::PostWarning::about(
+                &tp.operation,
+                format!("spindle speed {rpm:.0} rpm is above the machine's {max_rpm:.0} rpm; posted as asked"),
+            ));
         }
         if !(1..=200).contains(&tool.length_offset) {
             return Err(err(format!("tool T{} has length offset H{}; Haas takes H1 to H200", tool.number, tool.length_offset)));
