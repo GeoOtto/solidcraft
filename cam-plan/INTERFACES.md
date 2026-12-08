@@ -56,6 +56,17 @@ below it, `retract` the absolute Z of the R plane. Each reader:
 - Simulation: `crates/cam-sim` (stream E). Stock model + collision checks; meshes are allowed here
   only for display, decisions use exact checks where AGENTS.md requires.
 - Library I/O: `crates/cam-library` (stream A).
+- Scribing: `crates/cam-scribe`. `generate(kernel, part, tool, op, curves, ceiling, stop)` makes a
+  `Strategy::Scribe` toolpath: the caller resolves the operation's curve references to `ScribeCurve`s
+  (the exact curve, its interval and its placement into the toolpath frame), reads the part with
+  `cam-surface` in the same frame, and gives `ceiling`, the height with nothing of the stock, part
+  or workholding above it. The tool is lowered with `cam-surface` with its cutter taken as raised by
+  the depth; spot drills and drills (a cone of the tip angle) and flat, ball and bull-nose end
+  mills are modelled, others refused by name. Chamfer mills, countersinks and centre drills are
+  refused until the tool record gives their tip flat or pilot (a sharp cone is not a superset of
+  the real tip). Output is
+  rapid and straight feed moves; a stretch with no part under the tool's axis is lifted over and
+  named `Unreached`.
 - 3D milling: `crates/cam-surface` (stream J). Reads bodies as their records (`kernel-api::record`,
   plain data) into the toolpath frame; decides every height on the exact faces (no mesh): the tool
   stack lowered onto them never below the true height, moves proved clear by the convex sweep of
