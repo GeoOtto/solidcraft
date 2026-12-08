@@ -10,7 +10,7 @@ use solidcraft_cam_sim::PartCheckOptions;
 
 use super::{PartCheck, check_with, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
-use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, mv, passes, plate, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, floor_face, mv, passes, plate, run};
 
 fn never() -> bool {
     false
@@ -254,4 +254,50 @@ fn a_gouge_beside_a_group_cut_under_size_is_still_found() {
     let fine = PartCheckOptions { resolution: 0.1, tolerance: 0.05, pose_step: 2.0, ..PartCheckOptions::default() };
     let check = check_with(&s, &setup, &[(op.clone(), into_the_wall(&op))], &never, &fine).unwrap();
     assert!(check.hits.iter().any(|h| h.operation == op && h.kind == EventKind::Gouge && h.move_index == 3), "{check:?}");
+}
+
+/// A chamfer cut at its own low height (George, 2026-12-07: each picked loop at its own Z) is
+/// still checked where it runs: an edge of the pocket's floor, 5 below the top, chamfered with a
+/// 10 mm chamfer mill puts the tool's body in the pocket's walls, and the check says so (Verify
+/// Vera's condition on the per-loop heights).
+#[test]
+fn a_chamfer_low_in_a_pocket_whose_tool_meets_the_walls_is_found() {
+    let (mut s, setup) = plate();
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let floor_edge = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges
+            .iter()
+            .position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 15.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9))
+            .expect("edge");
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])
+    };
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": [floor_edge], "width": 0.5, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    // The cut is at the floor's height, not the top's.
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let low = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!(low < 15.0 && low > 13.0, "cut at {low}");
+    let check = coarse(&s, &setup, &toolpaths, &never);
+    let hits: Vec<_> = check.hits.iter().filter(|h| h.operation == op && matches!(h.kind, EventKind::Gouge | EventKind::PartCollision { .. })).collect();
+    assert!(!hits.is_empty(), "{check:?}");
+    // In the pocket (x 10 to 30, y 10 to 30), at or under its top.
+    for h in hits {
+        assert!((5.0..=35.0).contains(&h.at.x) && (5.0..=35.0).contains(&h.at.y) && h.at.z <= 20.0 + 1e-6, "{h:?}");
+    }
 }

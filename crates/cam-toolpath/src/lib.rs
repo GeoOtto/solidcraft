@@ -60,7 +60,7 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath, CutDirection, Stock,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -77,6 +77,11 @@ pub struct Geometry {
     pub paths: Vec<Vec<Seg2>>,
     /// The Z of the face the chosen edges are on, for a 2D chamfer (`None`: the stock's top).
     pub top: Option<f64>,
+    /// For a 2D chamfer whose picked edges lie at different heights: the Z of each of `regions`
+    /// and of `openings`, index for index (George, 2026-12-07: each pick is chamfered at its own
+    /// height). Empty, or shorter than its list, the rest are at `top`.
+    pub region_tops: Vec<f64>,
+    pub opening_tops: Vec<f64>,
     /// Holes (or bosses, for an external thread) to thread mill, with their diameters.
     pub threads: Vec<ThreadHole>,
     /// The features a probing operation measures.
@@ -424,22 +429,44 @@ pub fn generate_with<K: Regions>(
             moves
         }
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
-        Strategy::Drill { cycle, tip_through, break_through, .. } => {
+        Strategy::Drill { cycle, chamfer, tip_through, break_through, .. } => {
+            // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
+            let chamfered;
+            let geometry_holes: &[drill::Hole] = match chamfer {
+                Some(c) => {
+                    if matches!(cycle, solidcraft_cam_model::DrillCycle::Tap { .. }) {
+                        return Err(ToolpathError::Unsupported("a hole chamfer in a tapping cycle"));
+                    }
+                    let (holes, found) = drill::chamfer_holes(&geometry.holes, tool, *c)?;
+                    findings.extend(found);
+                    chamfered = holes;
+                    // Every hole named and left out: an empty operation with its findings.
+                    &chamfered
+                }
+                None => &geometry.holes,
+            };
+            let all_left_out = geometry_holes.is_empty() && !geometry.holes.is_empty();
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
-            let extra = drill::extra_depth(*cycle, *tip_through, *break_through, tool)?;
-            let deep: Vec<drill::Hole> = geometry.holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
-            findings =
-                drill::through_findings(&geometry.holes, extra, face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2], has_workholding(setup));
+            // A chamfer's depth is the chamfer's own: going through the part is for drilling.
+            let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
+            let deep: Vec<drill::Hole> = geometry_holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            findings.extend(drill::through_findings(
+                geometry_holes,
+                extra,
+                face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2],
+                has_workholding(setup),
+            ));
             let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge);
             match fixtures {
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
                     let kept = holes_clear_of(kernel, &deep, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
-                    if kept.is_empty() && !deep.is_empty() { Vec::new() } else { drill(&kept, clearance)? }
+                    if kept.is_empty() && (all_left_out || !deep.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
+                None if all_left_out => Vec::new(),
                 None => drill(&deep, clearance)?,
             }
         }
@@ -454,30 +481,45 @@ pub fn generate_with<K: Regions>(
         },
         Strategy::Chamfer2d { width, tip_offset, .. } => {
             let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
-            let mut heights = chamfer::ChamferHeights {
-                top: geometry.top.unwrap_or(stock_top),
-                retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
-                clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
-            };
-            // Among fixtures: the heights raised over them, each loop cut where it would enter one.
+            let levels = chamfer_levels(geometry, geometry.top.unwrap_or(stock_top));
+            // Retract and clearance over the stock and over the highest picked edge.
+            let over = levels.iter().map(|l| l.0).fold(stock_top, f64::max);
+            let mut retract = over + drill::DEFAULT_RETRACT_ABOVE;
+            let mut clearance = over + drill::DEFAULT_CLEARANCE_ABOVE;
+            // Among fixtures: the heights raised over them, each loop cut where it would enter
+            // one. The keep-out is read at every level's own cutting height (`chamfer_around`
+            // takes `K(z)` at that level's top less the chamfer depth).
             let keep = fixtures.map(|fx| {
-                heights.retract = fixtures::KeepOut::clearance_over(fx, heights.retract);
-                heights.clearance = heights.clearance.max(heights.retract);
-                fixtures::KeepOut::for_holes(fx, tool, heights.retract)
+                retract = fixtures::KeepOut::clearance_over(fx, retract);
+                clearance = clearance.max(retract);
+                fixtures::KeepOut::for_holes(fx, tool, retract)
             });
-            let (moves, found) = chamfer::chamfer_around(
-                kernel,
-                &geometry.regions,
-                &geometry.openings,
-                tool,
-                *width,
-                *tip_offset,
-                heights,
-                keep.as_ref(),
-                &feeds,
-                stop,
-            )?;
-            findings = found;
+            let mut moves = Vec::new();
+            // Highest level first, each picked loop at its own height; every level ends at
+            // clearance, so the move to the next comes over everything.
+            for (top, regions, openings) in &levels {
+                let heights = chamfer::ChamferHeights { top: *top, retract, clearance };
+                match chamfer::chamfer_around(kernel, regions, openings, tool, *width, *tip_offset, heights, keep.as_ref(), &feeds, stop) {
+                    Ok((m, found)) => {
+                        moves.extend(m);
+                        findings.extend(found);
+                    }
+                    // A level the tool reaches nowhere is named and the others are cut
+                    // (George's rule: a toolpath, never a refusal); alone, it refuses as before.
+                    Err(ToolpathError::TooNarrow { x, y, needs }) if levels.len() > 1 => {
+                        findings.push(Finding { at: [x, y, *top], kind: FindingKind::TooNarrow { needs } });
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if moves.is_empty() {
+                // Every level too narrow: refused as a single level is.
+                if let Some(f) = findings.iter().find(|f| matches!(f.kind, FindingKind::TooNarrow { .. }))
+                    && let FindingKind::TooNarrow { needs } = f.kind
+                {
+                    return Err(ToolpathError::TooNarrow { x: f.at[0], y: f.at[1], needs });
+                }
+            }
             moves
         }
         Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, .. } => {
@@ -830,6 +872,41 @@ fn strategy_words(s: &Strategy) -> &'static str {
 fn preset_stepover(op: &Operation, tool: &Tool) -> Option<f64> {
     op.preset.and_then(|i| tool.presets.get(i)).and_then(|p| p.stepover).filter(|v| v.is_finite() && *v > 0.0)
 }
+
+/// A 2D chamfer's picks grouped by height, highest first: `(Z, regions, openings)`, each loop
+/// at its `region_tops`/`opening_tops` entry or else at `top`. Heights closer than
+/// [`LEVEL_TOL`] are one level. Always at least one level (empty lists at `top` when nothing
+/// was picked), so the strategy reports as before.
+fn chamfer_levels(g: &Geometry, top: f64) -> Vec<(f64, Vec<Region2>, Vec<Region2>)> {
+    let mut levels: Vec<(f64, Vec<Region2>, Vec<Region2>)> = Vec::new();
+    let mut add = |z: f64, region: &Region2, opening: bool| {
+        let z = if z.is_finite() { z } else { top };
+        let i = match levels.iter().position(|l| (l.0 - z).abs() <= LEVEL_TOL) {
+            Some(i) => i,
+            None => {
+                levels.push((z, Vec::new(), Vec::new()));
+                levels.len() - 1
+            }
+        };
+        if let Some(l) = levels.get_mut(i) {
+            if opening { l.2.push(region.clone()) } else { l.1.push(region.clone()) }
+        }
+    };
+    for (i, r) in g.regions.iter().enumerate() {
+        add(g.region_tops.get(i).copied().unwrap_or(top), r, false);
+    }
+    for (i, r) in g.openings.iter().enumerate() {
+        add(g.opening_tops.get(i).copied().unwrap_or(top), r, true);
+    }
+    if levels.is_empty() {
+        levels.push((top, Vec::new(), Vec::new()));
+    }
+    levels.sort_by(|a, b| b.0.total_cmp(&a.0));
+    levels
+}
+
+/// Two chamfer picks closer in height than this (mm) are cut as one level.
+const LEVEL_TOL: f64 = 1e-6;
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
 /// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.

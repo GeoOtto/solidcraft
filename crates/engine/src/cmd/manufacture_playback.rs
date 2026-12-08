@@ -40,6 +40,17 @@ pub struct PlayerOp {
     pub end: f64,
 }
 
+/// A live operation of the setup that is not played (no toolpath, no tool, or one that could
+/// not be followed), and where on the setup's clock it would have come.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkippedOp {
+    /// The operation's id and its name as the list shows it.
+    pub id: String,
+    pub name: String,
+    /// The end of the last played operation before it, seconds; 0 when none is.
+    pub at: f64,
+}
+
 /// A tool's shape to draw: for each part, its profile as (height above the tip, radius) points,
 /// tip first, mm. Turned about the tool's axis it is the tool.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -117,7 +128,7 @@ impl PlaybackJob {
                 Err(e) => return Err(e.to_string()),
             }
             notes.extend(playback.notes().iter().map(|n| name_in(n, mfg)));
-            let ops = playback
+            let ops: Vec<PlayerOp> = playback
                 .operations()
                 .iter()
                 .map(|o| {
@@ -134,10 +145,25 @@ impl PlaybackJob {
                     }
                 })
                 .collect();
-            return Ok(Player { playback, ops, notes, cell: used });
+            let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
+            return Ok(Player { playback, ops, skipped, notes, cell: used });
         }
         Err("the stock has too much detail to play".into())
     }
+}
+
+/// The live operations of a setup that are not among the played ones, each at the end of the
+/// last played operation before it in the setup's order.
+fn skipped(all: &[solidcraft_doc::manufacture::model::Operation], played: &[PlayerOp]) -> Vec<SkippedOp> {
+    let mut at = 0.0;
+    let mut out = Vec::new();
+    for o in all.iter().filter(|o| !o.suppressed) {
+        match played.iter().find(|p| p.id == o.id) {
+            Some(p) => at = p.end,
+            None => out.push(SkippedOp { id: o.id.clone(), name: o.name.clone(), at }),
+        }
+    }
+    out
 }
 
 /// A cam-sim note, which starts with an operation's id, with the operation's name instead.
@@ -153,6 +179,7 @@ fn name_in(note: &str, mfg: &solidcraft_doc::manufacture::Manufacture) -> String
 pub struct Player {
     playback: Playback,
     ops: Vec<PlayerOp>,
+    skipped: Vec<SkippedOp>,
     notes: Vec<String>,
     cell: f64,
 }
@@ -168,6 +195,13 @@ impl Player {
     #[must_use]
     pub fn operations(&self) -> &[PlayerOp] {
         &self.ops
+    }
+
+    /// The setup's live operations that are not played, in the setup's order. Each is also
+    /// explained in [`Player::notes`].
+    #[must_use]
+    pub fn skipped(&self) -> &[SkippedOp] {
+        &self.skipped
     }
 
     /// What is left out of the playback, in shop words.

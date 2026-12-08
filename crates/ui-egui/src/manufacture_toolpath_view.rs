@@ -194,6 +194,81 @@ pub(crate) fn failure(ctx: &egui::Context, operation: &str) -> Option<String> {
     ctx.data(|d| d.get_temp::<Vec<(String, String)>>(failures_id())).and_then(|f| f.into_iter().find(|(o, _)| o == operation).map(|(_, e)| e))
 }
 
+/// Which of `operation`'s picks `reference` is: the pick list it is in ("edges", "holes", ...)
+/// and its place there, from 1.
+fn pick_of(app: &SolveApp, operation: &str, reference: &str) -> Option<(String, usize)> {
+    fn find(v: &serde_json::Value, reference: &str) -> Option<(String, usize)> {
+        match v {
+            serde_json::Value::Object(m) => m.iter().find_map(|(k, v)| match v {
+                serde_json::Value::Array(items) => items
+                    .iter()
+                    .position(|i| i.as_str() == Some(reference))
+                    .map(|n| (k.clone(), n + 1))
+                    .or_else(|| items.iter().find_map(|i| find(i, reference))),
+                other => find(other, reference),
+            }),
+            serde_json::Value::Array(items) => items.iter().find_map(|i| find(i, reference)),
+            _ => None,
+        }
+    }
+    let mfg = &app.session.doc.manufacture;
+    let (si, oi) = mfg.find_operation(operation)?;
+    let op = mfg.setups.get(si)?.operations.get(oi)?;
+    find(&serde_json::to_value(&op.kind).ok()?, reference)
+}
+
+/// A Generate error said in the shop's words, for an operation's row: [`shop_words_with`] with
+/// the operation's own picks.
+pub(crate) fn shop_words(app: &SolveApp, operation: &str, error: &str) -> String {
+    shop_words_with(error, |r| pick_of(app, operation, r))
+}
+
+/// `error` without the command's name, the operation's stored name or a `(cam....)` hint, and
+/// with each picked face or edge's stored name (`body::name`) said as which pick it is ("picked
+/// edge 2"), from `pick` (the pick list's name and the place in it, from 1).
+pub(crate) fn shop_words_with(error: &str, pick: impl Fn(&str) -> Option<(String, usize)>) -> String {
+    let mut e = error.trim();
+    if let Some(rest) = e.strip_prefix("invalid parameters for `")
+        && let Some(i) = rest.find("`: ")
+    {
+        e = &rest[i + 3..];
+    }
+    if let Some(rest) = e.strip_prefix("operation \"")
+        && let Some(i) = rest.find("\": ")
+    {
+        e = &rest[i + 3..];
+    }
+    let mut out = String::new();
+    let mut rest = e;
+    while let Some(open) = rest.find('`') {
+        let Some(len) = rest[open + 1..].find('`') else { break };
+        let quoted = &rest[open + 1..open + 1 + len];
+        out.push_str(&rest[..open]);
+        if quoted.contains("::") {
+            let words = match pick(quoted) {
+                Some((list, n)) => match list.as_str() {
+                    "edges" | "curves" => tr!("ui.cam.picked_edge", n = &n.to_string()),
+                    "holes" => tr!("ui.cam.picked_hole", n = &n.to_string()),
+                    _ => tr!("ui.cam.picked_face", n = &n.to_string()),
+                },
+                None => tr!("ui.cam.picked_item").to_string(),
+            };
+            out.push_str(&words);
+        } else {
+            out.push_str(quoted);
+        }
+        rest = &rest[open + len + 2..];
+    }
+    out.push_str(rest);
+    // A hint naming a command, such as "(cam.operation.generate)", is for scripts, not the shop.
+    while let Some(i) = out.find("(cam.") {
+        let Some(j) = out[i..].find(')') else { break };
+        let from = if out[..i].ends_with(' ') { i - 1 } else { i };
+        out.replace_range(from..i + j + 1, "");
+    }
+    out
+}
+
 /// The colours and widths an operation's moves are drawn with.
 struct Look {
     cut: Stroke,
@@ -284,31 +359,31 @@ fn millimetres(v: f64) -> String {
     format!("{v:.2}")
 }
 
-/// One finding in words, lengths in a note in mm.
+/// One finding in words, lengths in mm.
 #[cfg_attr(not(test), expect(dead_code, reason = "only the tests call it until the findings list (#137) does; remove this then"))]
 pub(crate) fn finding_text(kind: &FindingKind) -> String {
     finding_text_with(kind, &|mm| format!("{} mm", millimetres(mm)))
 }
 
-/// One finding in words, a note's lengths written by `length` (mm in, the design's units out).
-pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> String) -> String {
+/// One finding in words, every length written by `write` (mm in, the design's units out, with
+/// the unit): an inch job reads inches (George, 2026-12-07).
+pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
         FindingKind::EngagementOverLimit { angle, limit, length } => {
-            tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &millimetres(*length))
-                .to_string()
+            tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &write(*length)).to_string()
         }
-        FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &millimetres(*helix_diameter)).to_string(),
+        FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &write(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
-        FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
+        FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &write(*needs)).to_string(),
         FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
-        FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
-        FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
+        FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &write(*lift)).to_string(),
+        FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &write(*length)).to_string(),
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
         // The strategy's own sentence (cam-model `FindingKind::Note`).
-        FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
+        FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, write),
         FindingKind::FixtureBlocked { fixture, length } => {
-            tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
+            tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
         FindingKind::RestSkipped { operation, .. } => tr!("ui.cam.finding.rest_skipped", operation = operation).to_string(),
@@ -333,6 +408,7 @@ pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) ->
 /// the line was clicked (pick the operation then: its warnings are listed under the tree).
 pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
     if let Some(error) = failure(ui.ctx(), operation) {
+        let error = shop_words(app, operation, &error);
         let r =
             crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
         return r.interact(egui::Sense::click()).clicked();

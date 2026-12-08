@@ -647,6 +647,231 @@ fn a_change_made_while_a_generate_runs_is_never_shown_the_old_toolpath() {
     assert_eq!(made["generated"][0]["reused"], false);
 }
 
+#[test]
+fn a_chamfer_on_a_picked_hole_edge_runs_inside_the_hole() {
+    let (mut s, setup) = plate();
+    let mut mill = end_mill("T2");
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    // The Ø6 hole's top edge, round (45, 20) at the plate's top.
+    let edge = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let on_rim = |p: &Vec3| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6;
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on_rim)).expect("the hole's top edge");
+        format_geometry_ref("Part", &names[i])
+    };
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": [edge], "width": 0.5, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    // Every cutting move below the top is inside the hole (the chamfer is its rim, cut from
+    // inside), not round it on the top face.
+    let cuts: Vec<Move> =
+        moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 20.0 - 1e-6).collect();
+    assert!(!cuts.is_empty());
+    for m in &cuts {
+        let r = ((m.to[0] - 45.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt();
+        assert!(r < 3.0, "{m:?} at {r} from the hole's centre");
+    }
+}
+
+#[test]
+fn a_chamfer_picked_at_two_heights_cuts_each_loop_at_its_own() {
+    // George (2026-12-07): picks at several heights were all cut at the first pick's. The hole's
+    // top edge (Z 20) and an edge of the pocket floor (Z 15) in one chamfer: the hole's rim is
+    // cut 20 - d down and the floor's loop 15 - d (only the heights are checked here).
+    let (mut s, setup) = plate();
+    let mut mill = end_mill("T2");
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let edge = |s: &Session, on: &dyn Fn(&Vec3) -> bool| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("edge");
+        format_geometry_ref("Part", &names[i])
+    };
+    let rim = edge(&s, &|p| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6);
+    let floor = edge(&s, &|p| (p.z - 15.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9);
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let hole_z: Vec<f64> = cuts.iter().filter(|m| ((m.to[0] - 45.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt() < 3.0).map(|m| m.to[2]).collect();
+    let floor_z: Vec<f64> = cuts.iter().filter(|m| m.to[0] < 35.0).map(|m| m.to[2]).collect();
+    let low = |zs: &[f64]| zs.iter().copied().fold(f64::INFINITY, f64::min);
+    let (h, f) = (low(&hole_z), low(&floor_z));
+    assert!(h > 18.0 && h < 20.0, "hole rim cut at {h}");
+    assert!((f - (h - 5.0)).abs() < 1e-6, "floor loop cut at {f}, the rim at {h}");
+}
+
+/// Every edge of the plate's front face (y = 0).
+fn front_face_edges(s: &Session) -> Vec<String> {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let found: Vec<String> = (0..edges.len())
+        .filter(|&i| edges[i].1.len() >= 2 && edges[i].1.iter().all(|p| p.y.abs() < 1e-9))
+        .map(|i| format_geometry_ref("Part", &names[i]))
+        .collect();
+    assert_eq!(found.len(), 4, "{found:?}");
+    found
+}
+
+#[test]
+fn every_edge_of_a_side_face_finds_its_loop_even_through_a_turned_work_plane() {
+    let (mut s, setup) = plate();
+    let edges = front_face_edges(&s);
+    // The front face seen square on, and through a work plane turned 37° about its normal.
+    let a = 37f64.to_radians();
+    for x_axis in [[1.0, 0.0, 0.0], [a.cos(), 0.0, a.sin()]] {
+        for edge in &edges {
+            let strategy = json!({"strategy": "contour2d", "edges": [edge], "passes": passes(0.0, -1.0), "side": "outside"});
+            let kind = json!({"kind": "positional", "origin": [0.0, 0.0, 0.0], "x_axis": x_axis, "z_axis": [0.0, -1.0, 0.0], "strategy": strategy});
+            let op = add_op(&mut s, &setup, kind);
+            let made = s.execute("cam.operation.generate", &json!({"operation": op}));
+            assert!(made.is_ok(), "{edge} with X {x_axis:?}: {made:?}");
+        }
+    }
+}
+
+#[test]
+fn edge_points_a_hair_off_their_loop_still_lie_on_it() {
+    // A 60 x 20 side face's outline; the edge along its bottom read back with 1e-13 mm of noise
+    // either way, as on George's plate.
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+    let outer = Loop2 {
+        segs: vec![
+            line(v(0.0, 0.0), v(60.0, 0.0)),
+            line(v(60.0, 0.0), v(60.0, 20.0)),
+            line(v(60.0, 20.0), v(0.0, 20.0)),
+            line(v(0.0, 20.0), v(0.0, 0.0)),
+        ],
+    };
+    let alone = Region2 { outer, holes: Vec::new() };
+    for noise in [1e-13, -1e-13] {
+        assert!(edge_on_loop(&alone, &[v(0.0, noise), v(60.0, -noise)]), "{noise}");
+        assert!(edge_on_loop(&alone, &[v(60.0 + noise, 0.0), v(60.0 - noise, 20.0)]), "{noise}");
+    }
+    // An edge off the outline (a line across the face, or a step 0.01 away) is not on it.
+    assert!(!edge_on_loop(&alone, &[v(10.0, 10.0), v(50.0, 10.0)]));
+    assert!(!edge_on_loop(&alone, &[v(10.0, 0.01), v(50.0, 0.01)]));
+}
+
+/// The edge of `Part` whose read points all pass `on`.
+fn part_edge(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("the edge");
+    format_geometry_ref("Part", &names[i])
+}
+
+#[test]
+fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_edge_it_replaced() {
+    let (mut s, setup) = plate();
+    // 1 mm chamfers round the plate's top and 0.5 mm round the Ø6 hole's rim, as on an imported
+    // part.
+    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20], [60, 20, 20], [30, 40, 20], [0, 20, 20]], "distance": 1, "body": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[48, 20, 20]], "distance": 0.5, "body": "Part"}));
+    let mut mill = end_mill("T2");
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    let mut sixty = end_mill("T3");
+    sixty["number"] = json!(3);
+    sixty["kind"] = json!("chamfer_mill");
+    sixty["tip_angle"] = json!(60f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [mill, sixty]}));
+    // The chamfers' bottom edges: along the front wall at z 19, round the hole at z 19.5.
+    let front = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9);
+    let rim = part_edge(&s, |p| (p.z - 19.5).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6);
+    let chamfer = |s: &mut Session, tool: &str, edges: Value| {
+        run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": tool, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+                   "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 1.0, "tip_offset": 0.5}}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let op = chamfer(&mut s, "T2", json!([front, rim]));
+    {
+        let st = s.world_state().unwrap();
+        let mfg = &s.doc.manufacture;
+        let (si, oi) = mfg.find_operation(&op).unwrap();
+        let su = &mfg.setups[si];
+        let o = &su.operations[oi];
+        let frame = Frame::of_operation(&su.wcs, o).unwrap();
+        let OperationKind::ThreeAxis(strategy) = &o.kind else { panic!("a three-axis operation") };
+        let (g, _, findings) = geometry(&st, su, &frame, strategy, mfg.tool("T2").unwrap()).unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
+        // Cut at the chamfer's top (the plate's top), round the walls' outline: the plate's
+        // 60 x 40 outline and, from inside, the Ø6 hole.
+        assert_eq!(g.top, Some(20.0));
+        assert_eq!((g.regions.len(), g.openings.len()), (1, 1), "{g:?}");
+        let bounds = |r: &Region2| {
+            let pts: Vec<Vec2> = r.outer.segs.iter().filter_map(|sg| if let Seg2::Line { a, .. } = sg { Some(*a) } else { None }).collect();
+            let xs = pts.iter().map(|p| p.x);
+            let ys = pts.iter().map(|p| p.y);
+            (xs.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max), ys.clone().fold(f64::MAX, f64::min), ys.fold(f64::MIN, f64::max))
+        };
+        let (x0, x1, y0, y1) = bounds(&g.regions[0]);
+        assert!(x0.abs() < 1e-9 && (x1 - 60.0).abs() < 1e-9 && y0.abs() < 1e-9 && (y1 - 40.0).abs() < 1e-9, "{:?}", g.regions[0]);
+        let hole = &g.openings[0].outer.segs;
+        assert!(
+            hole.iter().all(|sg| matches!(sg, Seg2::Arc { center, radius, .. } if (center.x - 45.0).abs() < 1e-9 && (center.y - 20.0).abs() < 1e-9 && (radius - 3.0).abs() < 1e-9)),
+            "{hole:?}"
+        );
+    }
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    // A 60° mill on a 45° chamfer is said, not refused.
+    let other = chamfer(&mut s, "T3", json!([front]));
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": other}));
+    let said = made["generated"][0]["findings"].to_string();
+    assert!(said.contains("45.0° from vertical") && said.contains("this 60° chamfer mill cuts 30.0°") && said.contains("Simulate"), "{said}");
+}
+
+#[test]
+fn a_holes_round_top_edge_reads_as_its_centre_height_and_diameter() {
+    let (s, _) = plate();
+    let rim = part_edge(&s, |p| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6);
+    let front = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let (b, i) = locate(&st, &su.part_bodies, &rim, RefKind::Edge).unwrap();
+    let (at, top, d) = hole_rim(&frame, b, i, &rim).unwrap();
+    assert!((at.x - 45.0).abs() < 1e-9 && (at.y - 20.0).abs() < 1e-9 && (top - 20.0).abs() < 1e-9 && (d - 6.0).abs() < 1e-9, "{at:?} {top} {d}");
+    let (b, i) = locate(&st, &su.part_bodies, &front, RefKind::Edge).unwrap();
+    assert!(hole_rim(&frame, b, i, &front).unwrap_err().contains("not round"));
+}
+
 /// A toolpath made in one setup is not shown once its operation is dragged to a setup with
 /// another zero (Verify Vera, on #220): the setup is part of what the toolpath was made from.
 #[test]
@@ -679,7 +904,7 @@ fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     let setup = &mfg.setups[si];
     let o = &setup.operations[oi];
     let frame = Frame::of_operation(&setup.wcs, o).unwrap();
-    let (mut g, _) = geometry(&st, setup, &frame, strategy_of(o).unwrap())?;
+    let (mut g, _, _) = geometry(&st, setup, &frame, strategy_of(o).unwrap(), mfg.tool(&o.tool).unwrap())?;
     bore_starts(s, &st, setup, oi, &frame, &mut g);
     Ok(g)
 }
@@ -881,6 +1106,116 @@ fn a_bottom_that_is_not_below_the_top_is_refused_in_the_forms_words() {
     }
     let other = ToolpathError::Parameter { name: "stepdown", value: 0.0 }.to_string();
     assert_eq!(height_words(other.clone()), other, "other refusals are left as they are");
+}
+
+/// The edge of Part all of whose points `on` takes.
+fn edge_where(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("the edge");
+    format_geometry_ref("Part", &names[i])
+}
+
+/// Each hole a drill operation on `holes` reads: (top, depth).
+fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<Vec<(f64, f64)>, String> {
+    use solidcraft_doc::manufacture::model::{DrillCycle, HoleChamfer};
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let strategy = Strategy::Drill {
+        holes: holes.to_vec(),
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
+        tip_through: false,
+        break_through: 0.0,
+    };
+    let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
+    let (g, used, _) = geometry(&st, su, &frame, &strategy, &tool)?;
+    assert!(used.iter().all(|b| b == "Part"));
+    Ok(g.holes.iter().map(|h| ((h.top * 1e9).round() / 1e9, (h.depth * 1e9).round() / 1e9)).collect())
+}
+
+/// George (2026-12-07): a drill that chamfers holes takes a hole's round top edge as well as its
+/// wall, and over a modelled countersink sizes the chamfer at the top face.
+#[test]
+fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_countersinks_top() {
+    let (mut s, _) = plate();
+    let wall = hole_face(&s);
+    let ring = |r: f64, z: f64| move |p: &Vec3| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let rim = edge_where(&s, ring(3.0, 20.0));
+    // The Ø6 hole, 10 deep from the top at 20, whether its wall or its top edge is picked.
+    assert_eq!(drilled(&s, std::slice::from_ref(&wall), false), Ok(vec![(20.0, 10.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&rim), false), Ok(vec![(20.0, 10.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&rim), true), Ok(vec![(20.0, 10.0)]));
+    // A straight edge is not a hole.
+    let front = edge_where(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+    assert!(drilled(&s, &[front], true).unwrap_err().contains("not round"));
+    // A 0.5 mm countersink modelled on the rim: the wall now starts 0.5 lower.
+    run(&mut s, "solid.chamfer", json!({"edges": [[48, 20, 20]], "distance": 0.5, "body": "Part"}));
+    let wall = hole_face(&s);
+    let top_rim = edge_where(&s, ring(3.5, 20.0));
+    let low_rim = edge_where(&s, ring(3.0, 19.5));
+    // Plain drilling starts at the wall; a chamfering drill at the top face the countersink
+    // meets, picked by the wall or by either rim.
+    assert_eq!(drilled(&s, std::slice::from_ref(&wall), false), Ok(vec![(19.5, 9.5)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&wall), true), Ok(vec![(20.0, 10.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&top_rim), true), Ok(vec![(20.0, 10.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&low_rim), false), Ok(vec![(19.5, 9.5)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&low_rim), true), Ok(vec![(20.0, 10.0)]));
+    // The blind hole's bottom rim is not its top (Vera, on #270).
+    let bottom_rim = edge_where(&s, ring(3.0, 10.0));
+    assert!(drilled(&s, &[bottom_rim], false).unwrap_err().contains("not the hole's top edge"));
+    // A through hole, chamfered at its exit: neither its exit rim nor the exit chamfer's outer
+    // edge is its top.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 20, "base": [5, 35, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.chamfer", json!({"edges": [[7, 35, 0]], "distance": 0.5, "body": "Part"}));
+    let through = |r: f64, z: f64| move |p: &Vec3| (((p.x - 5.0).powi(2) + (p.y - 35.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let exit = edge_where(&s, through(2.0, 0.5));
+    let exit_outer = edge_where(&s, through(2.5, 0.0));
+    let entry = edge_where(&s, through(2.0, 20.0));
+    assert!(drilled(&s, &[exit], false).unwrap_err().contains("not the hole's top edge"));
+    assert!(drilled(&s, &[exit_outer], true).unwrap_err().contains("not the hole's top edge"));
+    assert_eq!(drilled(&s, &[entry], true), Ok(vec![(20.0, 19.5)]));
+}
+
+/// George (2026-12-07): a hole chamfered by a Drill op picked by its top edge. The wall's
+/// diameter reaches the strategy, so a chamfer width is measured from it: a 0.5 chamfer on the
+/// Ø6 hole is 7 across, 3.5 deep for a sharp 90° chamfer mill, from the top at 20.
+#[test]
+fn a_drill_chamfer_picked_by_the_rim_plunges_as_deep_as_the_width_needs() {
+    let (mut s, setup) = plate();
+    let mut mill = end_mill("T2");
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let rim = edge_where(&s, |p| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "drill", "holes": [rim], "cycle": {"cycle": "drill", "dwell_s": 0.0},
+                        "chamfer": {"by": "width", "width": 0.5}}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    let cycles: Vec<(f64, f64)> = moves_of(&mut s, &op)
+        .into_iter()
+        .filter_map(|m| match m.kind {
+            MoveKind::Cycle { depth, .. } => Some((m.to[2], depth)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cycles.len(), 1, "{cycles:?}");
+    assert!((cycles[0].0 - 20.0).abs() < 1e-9 && (cycles[0].1 - 3.5).abs() < 1e-9, "{cycles:?}");
 }
 
 /// The shop's 6 mm probe, in the CAM model's JSON.

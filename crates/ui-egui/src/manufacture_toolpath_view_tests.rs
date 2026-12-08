@@ -228,18 +228,18 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     assert_eq!(corner, tr!("ui.cam.finding.corner_engagement", angle = "90").to_string());
     let over =
         finding_text(&FindingKind::EngagementOverLimit { angle: std::f64::consts::FRAC_PI_3, limit: std::f64::consts::FRAC_PI_6, length: 2.5 });
-    assert_eq!(over, tr!("ui.cam.finding.engagement_over_limit", angle = "60", limit = "30", length = "2.50").to_string());
-    assert_eq!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }), tr!("ui.cam.finding.no_entry", diameter = "3.00").to_string());
-    assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
+    assert_eq!(over, tr!("ui.cam.finding.engagement_over_limit", angle = "60", limit = "30", length = "2.50 mm").to_string());
+    assert_eq!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }), tr!("ui.cam.finding.no_entry", diameter = "3.00 mm").to_string());
+    assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00 mm").to_string());
     assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
     assert_eq!(
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
-        tr!("ui.cam.finding.edit_left_uncut", length = "12.50").to_string()
+        tr!("ui.cam.finding.edit_left_uncut", length = "12.50 mm").to_string()
     );
     assert_eq!(
         finding_text(&FindingKind::FixtureBlocked { fixture: "vise".into(), length: 12.5 }),
-        tr!("ui.cam.finding.fixture_blocked", fixture = "vise", length = "12.50").to_string()
+        tr!("ui.cam.finding.fixture_blocked", fixture = "vise", length = "12.50 mm").to_string()
     );
     assert_eq!(
         finding_text(&FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() }),
@@ -273,4 +273,18 @@ fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     assert_eq!(feed_colour(&t, 1.0), solidcraft_theme::srgb(fast));
     let empty = ShownToolpath { paths: std::sync::Arc::new(vec![path(true, 0.0)]), ..tp };
     assert!(feed_range([&empty]).is_none(), "no move at feed, no key");
+}
+
+#[test]
+fn a_generate_error_on_an_operations_row_is_said_without_command_names_or_stored_face_names() {
+    let pick = |r: &str| (r == "102936-6120-0039::F3:face:12|F3:face:34").then(|| ("edges".to_string(), 2));
+    let raw = "invalid parameters for `cam.operation.generate`: operation \"EM .5 Chamfer\": `102936-6120-0039::F3:face:12|F3:face:34` borders no flat face at right angles to the tool axis";
+    assert_eq!(shop_words_with(raw, pick), format!("{} borders no flat face at right angles to the tool axis", tr!("ui.cam.picked_edge", n = "2")));
+    // A stored name no pick holds, and a hint naming a command.
+    assert_eq!(
+        shop_words_with("`Part::F1:face:9` has no current toolpath: generate it first (cam.operation.generate)", pick),
+        format!("{} has no current toolpath: generate it first", tr!("ui.cam.picked_item"))
+    );
+    // Plain words pass through.
+    assert_eq!(shop_words_with("pick the holes", pick), "pick the holes");
 }
