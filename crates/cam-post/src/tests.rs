@@ -142,6 +142,7 @@ fn setup(offset: u32) -> Setup {
         stock: Stock::Box { min: [0.0; 3], max: [IN; 3], tenon: None },
         stock_rule: None,
         fixture_bodies: vec![],
+        zero_from: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -995,3 +996,110 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
 }
 
 mod mazak;
+
+/// [`TestTable`] with C kept on the turn nearest the previous angle, as the shop's kinematics
+/// keep a continuous rotary through a wrapped cut, so C winds past 360 degrees.
+struct WindingTable;
+
+impl RotaryKinematics for WindingTable {
+    fn solve(&self, a: [f64; 3], previous: Option<&[f64]>) -> Result<Vec<f64>, String> {
+        let mut angles = TestTable.solve(a, previous)?;
+        if let (Some(c), Some(prev)) = (angles.get_mut(1), previous.and_then(|p| p.get(1).copied())) {
+            *c += std::f64::consts::TAU * ((prev - *c) / std::f64::consts::TAU).round();
+        }
+        Ok(angles)
+    }
+    fn table_rotate(&self, angles: &[f64], v: [f64; 3]) -> [f64; 3] {
+        TestTable.table_rotate(angles, v)
+    }
+}
+
+/// The UMC as the shop runs it: B limited, C continuous.
+fn umc_b_limited() -> Machine {
+    let mut m = umc();
+    for a in &mut m.table_axes {
+        if a.address == 'B' {
+            a.limits = RotaryLimits { min: Some(-35f64.to_radians()), max: Some(120f64.to_radians()) };
+        }
+    }
+    m
+}
+
+/// A cut that turns the tool axis (tilted 45 degrees) about Z by `quarters` quarter turns, one a
+/// move: under the test table, C = -90 degrees per quarter.
+fn spiral(quarters: u32) -> Vec<Move> {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let mut moves = vec![rapid(p(0.0, 0.0, 2.0)), Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: [s, 0.0, s], feed: 0.0 }];
+    for q in 1..=quarters {
+        let t = f64::from(q) * std::f64::consts::FRAC_PI_2;
+        moves.push(Move { kind: MoveKind::Linear, to: p(0.0, 0.0, 1.0), axis: [s * t.cos(), s * t.sin(), s], feed: 10.0 * IN });
+    }
+    moves.push(Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 2.0), axis: moves.last().map_or([0.0, 0.0, 1.0], |m| m.axis), feed: 0.0 });
+    moves
+}
+
+fn run_winding(paths: &[Toolpath]) -> String {
+    match run_with(&umc_b_limited(), 54, paths, PostOptions::default(), Some(&WindingTable)) {
+        Ok(s) => s,
+        Err(e) => panic!("post failed: {e}"),
+    }
+}
+
+#[test]
+fn c_winds_past_360_through_the_cut_and_g28_rewinds_it_the_short_way_at_the_end() {
+    // Five quarter turns: C -90, -180, -270, -360, -450, never wrapped back.
+    let text = run_winding(&[path("Wrap", "em", 8000.0, spiral(5))]);
+    assert_block(
+        &text,
+        &[
+            "G01 Z1. B-45. F1000.",
+            "C-90. F10.",
+            "C-180.",
+            "C-270.",
+            "C-360.",
+            "C-450.",
+            "Z2. F1000.",
+            "G49",
+            "G00 G53 Z0.",
+            "M09",
+            "M05",
+            // Haas Setting 108 (Quick Rotary G28): from C-450 (-90 on the dial) back +90 to zero,
+            // not five quarter turns back; B is limited and never wound, so not named.
+            "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)",
+            "G91 G28 C0.",
+            "G00 G90 B0. C0.",
+            "M30",
+        ],
+    );
+    no_absolute_g28(&text);
+}
+
+/// Every G28 the post writes is incremental (`G91 G28`): under G90 its axis word is an
+/// intermediate point in work coordinates, an ordinary long wind-back move before the return.
+#[track_caller]
+fn no_absolute_g28(text: &str) {
+    for l in text.lines().filter(|l| l.contains("G28") && !l.starts_with('(')) {
+        assert!(l.starts_with("G91 G28 ") && !l.contains("G90"), "{l}\n{text}");
+    }
+}
+
+#[test]
+fn a_wound_c_is_rewound_before_the_next_toolpath_turns_the_table() {
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run_winding(&[path("Wrap", "em", 8000.0, spiral(4)), face]);
+    assert_block(&text, &["(FACE)", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 G54 B0. C0."]);
+    // Once only: the end of the program finds C at zero.
+    assert_eq!(text.lines().filter(|l| l.contains("G28") && !l.starts_with('(')).count(), 1, "{text}");
+    no_absolute_g28(&text);
+}
+
+#[test]
+fn c_within_half_a_turn_of_zero_goes_back_without_g28() {
+    // One quarter turn (C-90) and two (C-180, exactly half): a plain C0. is already the short way.
+    for quarters in [1, 2] {
+        let text = run_winding(&[path("Wrap", "em", 8000.0, spiral(quarters))]);
+        assert!(!text.contains("G28"), "{quarters}: {text}");
+        assert!(!text.contains("UNWIND"), "{quarters}: {text}");
+        assert_block(&text, &["M05", "G00 G90 B0. C0.", "M30"]);
+    }
+}

@@ -1,0 +1,215 @@
+//! A setup's zero from picks: how the picks are written and read, and where they put zero.
+
+use solidcraft_cam_model::zero::{solve, zero_moved};
+use solidcraft_cam_model::{
+    DatumKind, FixtureDatum, Frame, MAX_ZERO_PICKS, Setup, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve,
+};
+
+const X: [f64; 3] = [1.0, 0.0, 0.0];
+const Y: [f64; 3] = [0.0, 1.0, 0.0];
+const Z: [f64; 3] = [0.0, 0.0, 1.0];
+
+fn plane(point: [f64; 3], normal: [f64; 3]) -> ZeroRule {
+    ZeroRule::Plane { point, normal }
+}
+
+fn line(point: [f64; 3], direction: [f64; 3]) -> ZeroRule {
+    ZeroRule::Line { point, direction }
+}
+
+fn pinned(rules: &[ZeroRule]) -> [f64; 3] {
+    match solve(rules).unwrap() {
+        ZeroSolve::Pinned(p) => p,
+        other => panic!("not pinned: {other:?}"),
+    }
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+}
+
+#[test]
+fn three_square_faces_pin_zero_where_they_meet() {
+    // A vise: the fixed jaw face (Y), the bed (Z), the middle of the jaws (X). The points picked
+    // on each face are anywhere on it.
+    let p = pinned(&[plane([40.0, 12.5, 7.0], Y), plane([-3.0, 90.0, 50.8], Z), plane([76.2, 1.0, 2.0], X)]);
+    assert!(near(p, [76.2, 12.5, 50.8]), "{p:?}");
+    // The order of the picks does not change the point.
+    let q = pinned(&[plane([76.2, 1.0, 2.0], X), plane([-3.0, 90.0, 50.8], Z), plane([40.0, 12.5, 7.0], Y)]);
+    assert!(near(q, p), "{q:?}");
+}
+
+#[test]
+fn faces_that_are_not_square_to_each_other_still_meet_in_one_point() {
+    let s = 0.5_f64.sqrt();
+    // x + y = 10 (through (10, 0, 0)), y = 4, z = -2.
+    let p = pinned(&[plane([10.0, 0.0, 0.0], [s, s, 0.0]), plane([0.0, 4.0, 0.0], Y), plane([0.0, 0.0, -2.0], Z)]);
+    assert!(near(p, [6.0, 4.0, -2.0]), "{p:?}");
+    let q = pinned(&[plane([0.0, 4.0, 0.0], Y), plane([0.0, 0.0, -2.0], Z), plane([10.0, 0.0, 0.0], [s, s, 0.0])]);
+    assert!(near(q, p), "{q:?}");
+}
+
+#[test]
+fn a_bore_axis_and_a_face_pin_zero() {
+    // A dowel bore along Z at X25 Y-10 gives X and Y; the plate's top gives Z.
+    let p = pinned(&[line([25.0, -10.0, 300.0], Z), plane([0.0, 0.0, 19.05], Z)]);
+    assert!(near(p, [25.0, -10.0, 19.05]), "{p:?}");
+    let q = pinned(&[plane([0.0, 0.0, 19.05], Z), line([25.0, -10.0, 300.0], [0.0, 0.0, -2.0])]);
+    assert!(near(q, p), "{q:?}");
+}
+
+#[test]
+fn two_axes_that_cross_pin_zero_and_two_that_miss_clash() {
+    let p = pinned(&[line([5.0, 0.0, 3.0], X), line([8.0, 100.0, 3.0], Y)]);
+    assert!(near(p, [8.0, 0.0, 3.0]), "{p:?}");
+    // The second edge runs 0.5 above the first: they never meet.
+    let got = solve(&[line([5.0, 0.0, 3.0], X), line([8.0, 100.0, 3.5], Y)]).unwrap();
+    let ZeroSolve::Clash { first: 0, second: 1, by } = got else { panic!("{got:?}") };
+    assert!((by - 0.5).abs() < 1e-9, "{by}");
+}
+
+#[test]
+fn a_corner_pins_zero_alone_and_a_face_through_it_agrees() {
+    let p = pinned(&[ZeroRule::Point([1.0, 2.0, 3.0])]);
+    assert!(near(p, [1.0, 2.0, 3.0]));
+    let p = pinned(&[ZeroRule::Point([1.0, 2.0, 3.0]), plane([50.0, 60.0, 3.0], Z)]);
+    assert!(near(p, [1.0, 2.0, 3.0]));
+    // A face 0.5 off the corner is named with the distance; nothing is averaged.
+    let got = solve(&[ZeroRule::Point([1.0, 2.0, 3.0]), plane([50.0, 60.0, 3.5], Z)]).unwrap();
+    let ZeroSolve::Clash { second: 1, by, .. } = got else { panic!("{got:?}") };
+    assert!((by - 0.5).abs() < 1e-9, "{by}");
+    // The other way round, the face is first and the corner is the one that disagrees.
+    let got = solve(&[plane([50.0, 60.0, 3.5], Z), ZeroRule::Point([1.0, 2.0, 3.0])]).unwrap();
+    assert!(matches!(got, ZeroSolve::Clash { first: 0, second: 1, .. }), "{got:?}");
+}
+
+#[test]
+fn too_few_picks_say_which_way_zero_can_still_slide() {
+    assert_eq!(solve(&[]).unwrap(), ZeroSolve::Free(vec![X, Y, Z]));
+    let ZeroSolve::Free(free) = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 0.0, 9.0], Z)]).unwrap() else { panic!() };
+    assert_eq!(free.len(), 1);
+    assert!(free[0][0].abs() > 1.0 - 1e-12 && free[0][1].abs() < 1e-12 && free[0][2].abs() < 1e-12, "slides along X: {free:?}");
+    let ZeroSolve::Free(free) = solve(&[plane([0.0, 5.0, 0.0], Y)]).unwrap() else { panic!() };
+    assert_eq!(free.len(), 2);
+    assert!(free.iter().all(|d| d[1].abs() < 1e-12), "slides in the face: {free:?}");
+    // Two faces of the same plane are one pick's worth.
+    let ZeroSolve::Free(free) = solve(&[plane([0.0, 5.0, 0.0], Y), plane([30.0, 5.0, 2.0], [0.0, -1.0, 0.0])]).unwrap() else { panic!() };
+    assert_eq!(free.len(), 2);
+}
+
+#[test]
+fn two_parallel_faces_apart_clash_and_nearly_parallel_faces_are_refused() {
+    let got = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 6.0, 0.0], Y)]).unwrap();
+    let ZeroSolve::Clash { first: 0, second: 1, by } = got else { panic!("{got:?}") };
+    assert!((by - 1.0).abs() < 1e-9);
+    // Within the agreement tolerance they are the same face.
+    assert!(matches!(solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.0 + ZERO_AGREE_TOL * 0.5, 0.0], Y)]).unwrap(), ZeroSolve::Free(_)));
+    // 0.3 degrees apart: the same direction, judged where the second face was picked.
+    let a = 0.3_f64.to_radians();
+    let tilted = [0.0, a.cos(), a.sin()];
+    assert!(matches!(solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.0, 0.0], tilted)]).unwrap(), ZeroSolve::Free(f) if f.len() == 2));
+    assert!(matches!(solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.2, 0.0], tilted)]).unwrap(), ZeroSolve::Clash { .. }));
+    // 2 degrees apart: together they would put zero far away.
+    let a = 2.0_f64.to_radians();
+    let got = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.0, 0.0], [0.0, a.cos(), a.sin()]), plane([1.0, 0.0, 0.0], X)]).unwrap();
+    assert_eq!(got, ZeroSolve::NearlyParallel { first: 0, second: 1 });
+    // A bore 2 degrees off a picked face's normal pins X and Y; its line never agrees with the
+    // face, and is not treated as square to it by accident.
+    let got = solve(&[plane([0.0, 0.0, 9.0], Z), line([1.0, 2.0, 0.0], [a.sin(), 0.0, a.cos()])]).unwrap();
+    assert!(matches!(got, ZeroSolve::Pinned(_)), "{got:?}");
+    // An edge lying 2 degrees out of a picked face is nearly parallel to it.
+    let got = solve(&[plane([0.0, 0.0, 9.0], Z), line([1.0, 2.0, 9.0], [a.cos(), 0.0, a.sin()])]).unwrap();
+    assert_eq!(got, ZeroSolve::NearlyParallel { first: 0, second: 1 });
+}
+
+#[test]
+fn hostile_rules_are_refused_in_words_and_never_panic() {
+    let many = vec![plane([0.0; 3], Z); MAX_ZERO_PICKS + 1];
+    assert!(solve(&many).unwrap_err().contains("at most"));
+    for bad in [
+        plane([0.0; 3], [0.0; 3]),
+        plane([f64::NAN, 0.0, 0.0], Z),
+        plane([0.0; 3], [f64::INFINITY, 0.0, 0.0]),
+        line([0.0; 3], [0.0; 3]),
+        line([0.0, f64::NEG_INFINITY, 0.0], X),
+        ZeroRule::Point([f64::NAN; 3]),
+    ] {
+        assert!(solve(&[bad]).unwrap_err().contains("pick 1"), "{bad:?}");
+        // After zero is pinned, a bad pick is still refused.
+        assert!(solve(&[ZeroRule::Point([0.0; 3]), bad]).unwrap_err().contains("pick 2"), "{bad:?}");
+    }
+    // Huge but finite values give an answer or a refusal, not a panic.
+    let _ = solve(&[plane([1e300, 0.0, 0.0], X), plane([0.0, 1e300, 0.0], Y), plane([0.0, 0.0, -1e300], Z)]);
+}
+
+#[test]
+fn a_stored_zero_has_moved_only_past_the_stated_tolerance() {
+    assert_eq!(zero_moved([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]), None);
+    assert_eq!(zero_moved([1.0, 2.0, 3.0], [1.0, 2.0, 3.0 + ZERO_MOVED_TOL * 0.5]), None);
+    let by = zero_moved([1.0, 2.0, 3.0], [1.0, 2.0, 3.25]).unwrap();
+    assert!((by - 0.25).abs() < 1e-12);
+    assert!(zero_moved([1.0, 2.0, 3.0], [f64::NAN, 2.0, 3.0]).is_some(), "a point that is not a number never counts as unmoved");
+}
+
+#[test]
+fn picks_and_datums_are_written_and_read_by_name() {
+    let picks = vec![
+        ZeroPick::Datum { fixture: "kurt-dx6".into(), datum: "fixed-jaw".into() },
+        ZeroPick::Fixture { fixture: "kurt-dx6".into(), body: "Stationary/Body3".into(), geometry: ZeroGeometry::Face { name: "f12".into() } },
+        ZeroPick::Part { body: "Plate".into(), geometry: ZeroGeometry::Axis { name: "bore1".into() } },
+        ZeroPick::Stock { geometry: ZeroGeometry::MidFaces { a: "-x".into(), b: "+x".into() } },
+        ZeroPick::DesignFixture { body: "Nest".into(), geometry: ZeroGeometry::Point { name: "v3".into() } },
+    ];
+    let text = serde_json::to_string(&picks).unwrap();
+    assert!(text.starts_with(r#"[{"on":"datum","fixture":"kurt-dx6","datum":"fixed-jaw"},{"on":"fixture","fixture":"kurt-dx6","body":"Stationary/Body3","geometry":{"kind":"face","name":"f12"}}"#), "{text}");
+    assert_eq!(serde_json::from_str::<Vec<ZeroPick>>(&text).unwrap(), picks);
+    // A kind of pick from a newer version reads as unknown (so the zero is not checked), not as
+    // an error that loses the setup.
+    let newer: Vec<ZeroPick> = serde_json::from_str(r#"[{"on":"probe_result","cycle":"p1"}]"#).unwrap();
+    assert_eq!(newer, [ZeroPick::Unknown]);
+
+    let datum = FixtureDatum {
+        id: "fixed-jaw".into(),
+        name: "Fixed jaw face".into(),
+        kind: DatumKind::Plane,
+        frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: X, z_axis: Y },
+        moves_with_jaw: false,
+    };
+    let text = serde_json::to_string(&datum).unwrap();
+    assert!(text.contains(r#""kind":"plane""#) && !text.contains("moves_with_jaw"), "{text}");
+    assert_eq!(serde_json::from_str::<FixtureDatum>(&text).unwrap(), datum);
+}
+
+#[test]
+fn a_setup_saved_before_zero_picks_reads_with_none_and_writes_none() {
+    let old = r#"{"id":"s1","name":"OP10","op_number":10,"machine":null,
+        "wcs":{"origin":[0,0,0],"x_axis":[1,0,0],"z_axis":[0,0,1],"offset":{"kind":"standard","number":54}},
+        "stock":{"kind":"box","min":[0,0,0],"max":[1,1,1]},"fixture_bodies":[],"part_bodies":["Part"],"operations":[]}"#;
+    let mut s: Setup = serde_json::from_str(old).unwrap();
+    assert_eq!(s.zero_from, None);
+    assert!(!serde_json::to_string(&s).unwrap().contains("zero_from"));
+    s.zero_from = Some(vec![ZeroPick::Datum { fixture: "kurt-dx6".into(), datum: "bed".into() }]);
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(text.contains(r#""zero_from":[{"on":"datum","fixture":"kurt-dx6","datum":"bed"}]"#), "{text}");
+    assert_eq!(serde_json::from_str::<Setup>(&text).unwrap(), s);
+}
+
+#[test]
+fn a_face_taken_as_agreeing_is_still_held_to_the_zero_far_along_it() {
+    // Two faces 0.4 degrees apart that meet where they were picked count as one direction. With
+    // zero pinned 150 mm along them, the second face is about 1 mm from it: that is named, not
+    // passed over (Verify Vera, review of #277).
+    let a = 0.4_f64.to_radians();
+    let tilted = plane([0.0, 5.0, 0.0], [0.0, a.cos(), a.sin()]);
+    let near = [plane([0.0, 5.0, 0.0], Y), tilted, plane([0.0, 0.0, 0.0], X), plane([0.0, 0.0, 0.0], Z)];
+    assert!(matches!(solve(&near).unwrap(), ZeroSolve::Pinned(p) if p == [0.0, 5.0, 0.0]));
+    let far = [plane([0.0, 5.0, 0.0], Y), tilted, plane([0.0, 0.0, 0.0], X), plane([0.0, 0.0, 150.0], Z)];
+    let got = solve(&far).unwrap();
+    let ZeroSolve::Clash { first: 0, second: 1, by } = got else { panic!("{got:?}") };
+    assert!((by - 150.0 * a.sin()).abs() < 1e-9, "{by}");
+    // An edge taken as lying in a pinned face, but leaving it by 0.3 degrees: the same.
+    let b = 0.3_f64.to_radians();
+    let edge = ZeroRule::Line { point: [0.0, 5.0, 0.0], direction: [0.0, b.sin(), b.cos()] };
+    let got = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 0.0, 0.0], X), edge, plane([0.0, 0.0, 150.0], Z)]).unwrap();
+    assert!(matches!(got, ZeroSolve::Clash { second: 2, by, .. } if by > 0.5), "{got:?}");
+}
