@@ -401,6 +401,40 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
 }
 
+/// The strategy's own toolpath kept for `op`, as stored.
+fn raw_of(s: &Session, op: &str) -> Arc<Toolpath> {
+    store().iter().find(|e| e.session == s.uid && e.operation == op).map(|e| e.raw.clone()).expect("a kept toolpath")
+}
+
+#[test]
+fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let first = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    let raw = raw_of(&s, &op);
+    let pass = run(&mut s, "cam.toolpath.passes", json!({"operation": op}))["passes"][0].clone();
+    let edit = run(&mut s, "cam.toolpath.edit.add", json!({"operation": op, "edit": {"edit": "reverse", "pass": pass}}))["edit"].clone();
+    // The edit alone makes the toolpath out of date.
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": op})).contains("generate it first"));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(g["reused"], json!(false));
+    assert_eq!(g["edits"], json!(1));
+    // The strategy did not run again: the same kept toolpath underneath.
+    assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
+    run(&mut s, "cam.toolpath.edit.update", json!({"operation": op, "edit": edit, "on": false}));
+    let off = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!((off["edits"].clone(), off["stats"].clone()), (json!(0), first["stats"].clone()));
+    assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
+    // Undo to before the edit was added: the unedited toolpath, still current.
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(back["edits"], json!(0));
+    assert_eq!(back["stats"], first["stats"]);
+    assert_eq!(back["reused"], json!(true), "{back}");
+}
+
 /// The shop's 6 mm probe, in the CAM model's JSON.
 fn probe_tool(id: &str) -> Value {
     json!({
@@ -575,4 +609,102 @@ fn a_zero_whose_picks_have_moved_rides_every_toolpath_as_a_finding_that_holds_po
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"][0]["kind"], json!("zero_picks_moved"));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [-5.0, -5.0, 21.0]}}));
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"], json!([]));
+}
+
+/// The edge of Part all of whose points `on` takes.
+fn edge_where(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("the edge");
+    format_geometry_ref("Part", &names[i])
+}
+
+/// Each hole a drill operation on `holes` reads: (top, depth).
+fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<Vec<(f64, f64)>, String> {
+    use solidcraft_doc::manufacture::model::{DrillCycle, HoleChamfer};
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let strategy = Strategy::Drill {
+        holes: holes.to_vec(),
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
+    };
+    let (g, used) = geometry(&st, su, &frame, &strategy)?;
+    assert!(used.iter().all(|b| b == "Part"));
+    Ok(g.holes.iter().map(|h| ((h.top * 1e9).round() / 1e9, (h.depth * 1e9).round() / 1e9)).collect())
+}
+
+/// George (2026-12-07): a drill that chamfers holes takes a hole's round top edge as well as its
+/// wall, and over a modelled countersink sizes the chamfer at the top face.
+#[test]
+fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_countersinks_top() {
+    let (mut s, _) = plate();
+    let wall = hole_face(&s);
+    let ring = |r: f64, z: f64| move |p: &Vec3| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let rim = edge_where(&s, ring(3.0, 20.0));
+    // The Ø6 hole, 10 deep from the top at 20, whether its wall or its top edge is picked.
+    assert_eq!(drilled(&s, std::slice::from_ref(&wall), false), Ok(vec![(20.0, 10.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&rim), false), Ok(vec![(20.0, 10.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&rim), true), Ok(vec![(20.0, 10.0)]));
+    // A straight edge is not a hole.
+    let front = edge_where(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+    assert!(drilled(&s, &[front], true).unwrap_err().contains("not round"));
+    // A 0.5 mm countersink modelled on the rim: the wall now starts 0.5 lower.
+    run(&mut s, "solid.chamfer", json!({"edges": [[48, 20, 20]], "distance": 0.5, "body": "Part"}));
+    let wall = hole_face(&s);
+    let top_rim = edge_where(&s, ring(3.5, 20.0));
+    let low_rim = edge_where(&s, ring(3.0, 19.5));
+    // Plain drilling starts at the wall; a chamfering drill at the top face the countersink
+    // meets, picked by the wall or by either rim.
+    assert_eq!(drilled(&s, std::slice::from_ref(&wall), false), Ok(vec![(19.5, 9.5)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&wall), true), Ok(vec![(20.0, 10.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&top_rim), true), Ok(vec![(20.0, 10.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&low_rim), false), Ok(vec![(19.5, 9.5)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&low_rim), true), Ok(vec![(20.0, 10.0)]));
+    // The blind hole's bottom rim is not its top (Vera, on #270).
+    let bottom_rim = edge_where(&s, ring(3.0, 10.0));
+    assert!(drilled(&s, &[bottom_rim], false).unwrap_err().contains("not the hole's top edge"));
+    // A through hole, chamfered at its exit: neither its exit rim nor the exit chamfer's outer
+    // edge is its top.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 20, "base": [5, 35, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.chamfer", json!({"edges": [[7, 35, 0]], "distance": 0.5, "body": "Part"}));
+    let through = |r: f64, z: f64| move |p: &Vec3| (((p.x - 5.0).powi(2) + (p.y - 35.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let exit = edge_where(&s, through(2.0, 0.5));
+    let exit_outer = edge_where(&s, through(2.5, 0.0));
+    let entry = edge_where(&s, through(2.0, 20.0));
+    assert!(drilled(&s, &[exit], false).unwrap_err().contains("not the hole's top edge"));
+    assert!(drilled(&s, &[exit_outer], true).unwrap_err().contains("not the hole's top edge"));
+    assert_eq!(drilled(&s, &[entry], true), Ok(vec![(20.0, 19.5)]));
+    // A stepped hole whose step is a taper: Ø8 down to 15, a cone to Ø4 at 13, Ø4 down to 5. The
+    // cone meets two walls round one axis. The rim where it meets the small bore is that bore's
+    // top (carried up the taper for a chamfering drill); the rim where it meets the big bore is
+    // not the big bore's top.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 4, "height": 5, "base": [52, 8, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 4, "top_radius": 2, "height": 2, "base": [52, 8, 15], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 8, "base": [52, 8, 13], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let step = |r: f64, z: f64| move |p: &Vec3| (((p.x - 52.0).powi(2) + (p.y - 8.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let small_top = edge_where(&s, step(2.0, 13.0));
+    let taper_top = edge_where(&s, step(4.0, 15.0));
+    assert_eq!(drilled(&s, std::slice::from_ref(&small_top), false), Ok(vec![(13.0, 8.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&small_top), true), Ok(vec![(15.0, 10.0)]));
+    assert!(drilled(&s, &[taper_top], true).unwrap_err().contains("not the hole's top edge"));
 }
