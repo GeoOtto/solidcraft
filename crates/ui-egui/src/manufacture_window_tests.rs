@@ -458,7 +458,11 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     assert_eq!(face.label, solidcraft_ui_text::tr_command("cam.operation.face", "Face"));
     let list: Vec<String> = crate::context_menu::items(&h.app, &crate::context_menu::Target::Viewport).into_iter().map(|i| i.id).collect();
     let ops = menu_operations();
-    assert_eq!(ops.len(), 7, "every operation button on the ribbon: {ops:?}");
+    let mut every: Vec<&str> = solidcraft_engine::cmd::CAM_OPERATION_TYPES.iter().map(|&(id, _, _)| id).collect();
+    let mut on_ribbon = ops.clone();
+    every.sort();
+    on_ribbon.sort();
+    assert_eq!(on_ribbon, every, "every operation type has its button on the ribbon");
     for id in ops.iter().chain(&["cam.setup.create", "cam.tools.import", "edit.undo"]) {
         assert!(list.iter().any(|i| i == id), "{id} in {list:?}");
     }
