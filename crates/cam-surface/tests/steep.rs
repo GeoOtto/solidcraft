@@ -571,3 +571,57 @@ fn contours_round_a_block_with_sharp_corners_name_no_gaps() {
     assert!(gaps.is_empty(), "{} gaps, first {:?}", gaps.len(), gaps.iter().take(5).collect::<Vec<_>>());
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
 }
+
+/// A plate like George's 102936-61200039 (2026-12-08): holes, a through slot, a notch with
+/// rounded corners, side holes; 1/8 in ball, stepdown .05 in, stepover .06 in.
+fn george_plate() -> solidcraft_kernel::Body {
+    use solidcraft_kernel::BoolOp;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let mut b = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -19.0), Vec3::new(100.0, 75.0, 0.0)));
+    let notch = ok(solidcraft_kernel::box_solid(Vec3::new(55.0, 40.0, -25.0), Vec3::new(110.0, 55.0, 5.0)));
+    b = ok(solidcraft_kernel::ops::boolean(&b, &notch, BoolOp::Cut)).expect("notch");
+    for (x, y, r) in [(15.0, 60.0, 5.0), (20.0, 25.0, 3.0), (85.0, 25.0, 3.0)] {
+        let h = ok(solidcraft_kernel::cylinder(Vec3::new(x, y, -25.0), up, r, 30.0));
+        b = ok(solidcraft_kernel::ops::boolean(&b, &h, BoolOp::Cut)).expect("hole");
+    }
+    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(35.0, 20.0, -25.0), Vec3::new(65.0, 30.0, 5.0)));
+    b = ok(solidcraft_kernel::ops::boolean(&b, &slot, BoolOp::Cut)).expect("slot");
+    for x in [35.0, 65.0] {
+        let end = ok(solidcraft_kernel::cylinder(Vec3::new(x, 25.0, -25.0), up, 5.0, 30.0));
+        b = ok(solidcraft_kernel::ops::boolean(&b, &end, BoolOp::Cut)).expect("slot end");
+    }
+    for x in [15.0, 40.0, 65.0, 90.0] {
+        let h = ok(solidcraft_kernel::cylinder(Vec3::new(x, -5.0, -9.5), Vec3::new(0.0, 1.0, 0.0), 3.0, 20.0));
+        b = ok(solidcraft_kernel::ops::boolean(&b, &h, BoolOp::Cut)).expect("side hole");
+    }
+    ok(solidcraft_kernel::fillet_radii(&b, &[(Vec3::new(55.0, 40.0, -9.5), 4.0), (Vec3::new(55.0, 55.0, -9.5), 4.0)]))
+}
+
+#[test]
+#[ignore = "timing: George's plate, 1/8 in ball, coarse (2026-12-08)"]
+fn george_plate_timing() {
+    let part = Part3d::read(&[george_plate().record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(3.175);
+    let tol = 0.01016;
+    let s = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 1.27,
+        stepover: 1.524,
+        overlap: 0.762,
+        shallow_angle: 0.0,
+        top: 0.0,
+        floor: std::env::var("GP_FLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or(-19.0),
+        tolerance: 0.5 * tol,
+        link_z: 10.0,
+        smoothing: Some(0.5 * tol),
+        ..settings()
+    };
+    let region = vec![vec![[-2.0, -2.0], [102.0, -2.0], [102.0, 77.0], [-2.0, 77.0]]];
+    let t0 = std::time::Instant::now();
+    let got = steep_shallow(&part, &stack, &region, &s, Stop::NEVER).unwrap();
+    let mut kinds = std::collections::BTreeMap::new();
+    for f in &got.findings {
+        *kinds.entry(format!("{:?}", f.kind).chars().take(20).collect::<String>()).or_insert(0) += 1;
+    }
+    eprintln!("steep&shallow: {:.1} s, {} moves, findings {kinds:?}", t0.elapsed().as_secs_f64(), got.moves.len());
+}
