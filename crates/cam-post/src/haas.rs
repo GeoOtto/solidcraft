@@ -1375,7 +1375,7 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
                 return Err(format!("move {} is a cutting move without a feed", i + 1));
             }
             MoveKind::Arc { center, normal, .. } if !(finite(center) && finite(normal)) => {
-                return Err(format!("move {}'s arc centre or normal is not a number", i + 1));
+                return Err(format!("move {}'s arc center or normal is not a number", i + 1));
             }
             _ => {}
         }

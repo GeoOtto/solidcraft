@@ -9,7 +9,7 @@
     "ui.cam.origin_words": "{what}: {z}, {y}, {x}",
     "ui.cam.pick_face_or_edge": "Click a face or an edge of the model.",
     "ui.cam.pick_no_x": "No X direction fits this tool axis.",
-    "ui.cam.pick_origin": "Click a corner (an edge near its end), a round edge for its centre, or a flat face for zero's height.",
+    "ui.cam.pick_origin": "Click a corner (an edge near its end), a round edge for its center, or a flat face for zero's height.",
     "ui.cam.pick_origin_tip": "The next click on the model sets where zero is. Hover to see it before you click.",
     "ui.cam.pick_tool_axis": "Click a flat face: the tool comes down square to it, from the side it faces. A straight edge works too.",
     "ui.cam.pick_tool_axis_first": "Set the tool axis first.",
@@ -20,7 +20,7 @@
     "ui.cam.zero_corner": "A corner of the part (the picked edge's end nearer the click)",
     "ui.cam.zero_face_height": "The height of the picked face (X and Y stay)",
     "ui.cam.zero_is_at": "Zero is at",
-    "ui.cam.zero_round_centre": "The centre of the picked round edge"
+    "ui.cam.zero_round_centre": "The center of the picked round edge"
   },
   "de": {
     "ui.cam.as_picked": "Wie gewählt",

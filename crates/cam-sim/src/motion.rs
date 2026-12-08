@@ -208,7 +208,7 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
                 let (ps, pe) = (rs - n * hs, re - n * he);
                 let (radius, radius_end) = (ps.len(), pe.len());
                 if !(radius > 1e-9) || (radius - radius_end).abs() > 1e-3 * radius.max(1.0) + 1e-6 {
-                    return Err(SimError::Move { index, why: format!("the arc's ends are {radius} and {radius_end} mm from its centre") });
+                    return Err(SimError::Move { index, why: format!("the arc's ends are {radius} and {radius_end} mm from its center") });
                 }
                 let x = ps / radius;
                 let y = n.cross(x);

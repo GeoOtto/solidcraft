@@ -817,7 +817,7 @@ fn a_ramped_slot_never_plunges_and_follows_arcs() {
     for q in pts {
         let on_line = q.y.abs() < 1e-6 && (-1e-6..=20.0 + 1e-6).contains(&q.x);
         let on_arc = (q.dist(v(20.0, 10.0)) - 10.0).abs() < 1e-6 && q.x >= 20.0 - 1e-6 && q.y <= 10.0 + 1e-6;
-        assert!(on_line || on_arc, "{q:?} off the centreline");
+        assert!(on_line || on_arc, "{q:?} off the centerline");
     }
 }
 
