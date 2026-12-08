@@ -69,6 +69,13 @@ fn a_playback_names_an_operation_it_leaves_out_and_refuses_what_it_cannot_play()
     let player = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
     assert_eq!(player.operations().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), [op.as_str()]);
     assert!(player.notes().len() == 1 && player.notes()[0].contains("has no toolpath yet"), "{:?}", player.notes());
+    // The empty one comes first in the setup, so it is marked at the very start; a second empty
+    // one after the pocket is marked at the pocket's end.
+    assert!(player.skipped().len() == 1 && player.skipped()[0].id == empty && player.skipped()[0].at == 0.0, "{:?}", player.skipped());
+    let late = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [], "passes": passes(20.0, 15.0)}));
+    let both = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert_eq!(both.skipped().iter().map(|k| (k.id.as_str(), k.at)).collect::<Vec<_>>(), [(empty.as_str(), 0.0), (late.as_str(), both.duration())]);
+    run(&mut s, "cam.operation.update", json!({"operation": late, "suppressed": true}));
     // Stopped while reading and while cutting.
     let stop = AtomicBool::new(true);
     assert_eq!(begin_playback(&s, &setup).unwrap().build(&stop).err().unwrap(), STOPPED);
