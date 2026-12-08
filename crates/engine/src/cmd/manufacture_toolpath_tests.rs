@@ -565,6 +565,80 @@ fn the_rest_roughing_after_an_operation_depends_on_it_and_is_made_with_it() {
 }
 
 #[test]
+fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_after_its_sources() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let other = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    // A second setup that starts from what the first leaves, resting on it, and a third that
+    // starts from its own stock.
+    let second = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}}));
+    let later = add_op(&mut s, second["setup"].as_str().unwrap(), boss_rough(true));
+    let third =
+        run(&mut s, "cam.setup.create", json!({"op_number": 30, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let alone = add_op(&mut s, third["setup"].as_str().unwrap(), boss_rough(false));
+    let ops = [first.clone(), other.clone(), rest.clone(), later.clone(), alone.clone()];
+    let mfg = &s.doc.manufacture;
+    assert_eq!(waves(mfg, &ops), [vec![0, 1, 4], vec![2], vec![3]]);
+    // Asked in another order, still after what each reads; and alone, nothing to wait for.
+    let backwards: Vec<String> = ops.iter().rev().cloned().collect();
+    assert_eq!(waves(mfg, &backwards), [vec![0, 3, 4], vec![2], vec![1]]);
+    assert_eq!(waves(mfg, std::slice::from_ref(&later)), [vec![0]]);
+    assert!(waves(mfg, &[]).is_empty());
+    // An inside bore waits for the operations before it in its setup; a boss bore does not.
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "drill", 2.0)]}));
+    let hole = hole_face(&s);
+    let drill = add_op_with(
+        &mut s,
+        &setup,
+        "T3",
+        json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+    );
+    let bore = |s: &mut Session, internal: bool| {
+        add_op_with(
+            s,
+            &setup,
+            "T2",
+            json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "internal": internal, "passes": passes(20.0, 10.0)}),
+        )
+    };
+    let inside = bore(&mut s, true);
+    let outside = bore(&mut s, false);
+    assert_eq!(waves(&s.doc.manufacture, &[drill, inside, outside]), [vec![0, 2], vec![1]]);
+}
+
+#[test]
+fn a_setup_made_side_by_side_is_the_same_as_its_operations_made_one_at_a_time() {
+    let ops_of = |s: &mut Session, setup: &str| -> Vec<String> {
+        let first = add_op(s, setup, boss_rough(false));
+        let mut other = boss_rough(false);
+        other["passes"]["bottom"] = json!(14.0);
+        let other = add_op(s, setup, other);
+        let rest = add_op(s, setup, boss_rough(true));
+        vec![first, other, rest]
+    };
+    let (mut s, setup) = boss();
+    let ops = ops_of(&mut s, &setup);
+    let made = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(made["generated"].as_array().unwrap().len(), 3, "{made}");
+    let order: Vec<&str> = made["generated"].as_array().unwrap().iter().map(|g| g["operation"].as_str().unwrap()).collect();
+    assert_eq!(order, ops.iter().map(String::as_str).collect::<Vec<_>>(), "listed in program order");
+    let together: Vec<Vec<Move>> = ops.iter().map(|o| moves_of(&mut s, o)).collect();
+    // The same design again, each operation made alone, in program order.
+    let (mut s, setup) = boss();
+    let ops = ops_of(&mut s, &setup);
+    let alone: Vec<Vec<Move>> = ops
+        .iter()
+        .map(|o| {
+            run(&mut s, "cam.operation.generate", json!({"operation": o, "dependents": false}));
+            moves_of(&mut s, o)
+        })
+        .collect();
+    assert_eq!(together, alone);
+}
+
+#[test]
 fn a_generate_job_off_the_window_thread_makes_what_the_command_makes_and_says_how_far_it_got() {
     let (mut s, setup) = boss();
     let first = add_op(&mut s, &setup, boss_rough(false));
@@ -1323,7 +1397,10 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     assert!(
-        matches!(&findings[..], [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]),
+        matches!(
+            &findings[..],
+            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]
+        ),
         "{findings:?}"
     );
 }

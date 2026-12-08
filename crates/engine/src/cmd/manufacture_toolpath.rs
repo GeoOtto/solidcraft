@@ -27,11 +27,11 @@ use serde_json::{Value, json};
 use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, ProcessStock, SetupRun, StockModel};
 use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
+use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
-use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_doc::manufacture::model::ProbeAxis;
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -1537,22 +1537,85 @@ struct Made {
     stopped: Vec<String>,
 }
 
-/// Makes each of `ops` in turn (taking those still current from the session's toolpaths),
-/// stopping when `flag` is set, and telling `progress` which one it is on (its index in `ops`)
-/// and how far that one has got (0 to 1).
-fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBool>, progress: &dyn Fn(usize, f64)) -> Made {
-    let mut made = Made { generated: Vec::new(), failed: Vec::new(), stopped: Vec::new() };
-    for (i, op) in ops.iter().enumerate() {
+/// The order `ops` are made in, as waves: each wave's operations are made side by side, and a
+/// wave starts once the one before it is done. An operation that reads no earlier operation's
+/// toolpath is in the first wave. One that does (rest roughing, through the stock its earlier
+/// operations leave; an inside bore, through their drilling cycles) comes after every operation
+/// of `ops` it reads, so it finds them made. Indexes into `ops`, in `ops` order within a wave.
+fn waves(mfg: &solidcraft_doc::manufacture::Manufacture, ops: &[String]) -> Vec<Vec<usize>> {
+    let place: Vec<Option<(usize, usize)>> = ops.iter().map(|o| mfg.find_operation(o)).collect();
+    // What operation `(si, oi)` reads: the operations before it in the setups of its rest chain,
+    // or, for an inside bore, the operations before it in its own setup.
+    let reads = |si: usize, oi: usize, sj: usize, oj: usize| -> bool {
+        if let Some(chain) = rest_chain(mfg, si, oi)
+            && chain.contains(&sj)
+            && (sj != si || oj < oi)
+        {
+            return true;
+        }
+        sj == si && oj < oi && mfg.setups.get(si).is_some_and(|su| reads_earlier(su, oi))
+    };
+    let mut wave: Vec<usize> = vec![0; ops.len()];
+    // Program order: everything an operation reads runs before it, so its sources' waves are known.
+    let mut order: Vec<usize> = (0..ops.len()).collect();
+    order.sort_by_key(|&i| place[i]);
+    for (n, &i) in order.iter().enumerate() {
+        let Some((si, oi)) = place[i] else { continue };
+        wave[i] = order[..n].iter().filter(|&&j| place[j].is_some_and(|(sj, oj)| reads(si, oi, sj, oj))).map(|&j| wave[j] + 1).max().unwrap_or(0);
+    }
+    let count = wave.iter().copied().max().map_or(0, |w| w + 1);
+    (0..count).map(|w| (0..ops.len()).filter(|&i| wave[i] == w).collect()).filter(|v: &Vec<usize>| !v.is_empty()).collect()
+}
+
+/// How one operation of a generate came out.
+enum Outcome {
+    Made(Generated),
+    Failed(GenerateFailure),
+    Stopped,
+}
+
+/// Makes `ops` (taking those still current from the session's toolpaths), operations that don't
+/// read one another side by side on the machine's cores ([`waves`]), stopping when `flag` is
+/// set, and telling `progress` how far each has got (its index in `ops`, 0 to 1; 1 once it is
+/// done, made or not). Each toolpath is the one made alone, and the answer lists them in `ops`
+/// order, so it is the same on any number of cores.
+fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBool>, progress: &(dyn Fn(usize, f64) + Sync)) -> Made {
+    let one = |i: usize| -> Outcome {
+        let Some(op) = ops.get(i) else { return Outcome::Stopped };
         let report = |f: f64| progress(i, f);
         let stop = flag.map_or(Stop::NEVER, Stop::on).with_progress(&report);
         if stopped(stop) {
-            made.stopped.push(op.clone());
-            continue;
+            return Outcome::Stopped;
         }
-        match toolpath_with(s, st, op, stop) {
-            Ok((t, stats, reused)) => made.generated.push(Generated { operation: op.clone(), reused, stats, findings: t.findings.clone() }),
-            Err(_) if stopped(stop) => made.stopped.push(op.clone()),
-            Err(error) => made.failed.push(GenerateFailure { operation: op.clone(), error }),
+        let out = match toolpath_with(s, st, op, stop) {
+            Ok((t, stats, reused)) => Outcome::Made(Generated { operation: op.clone(), reused, stats, findings: t.findings.clone() }),
+            Err(_) if stopped(stop) => return Outcome::Stopped,
+            Err(error) => Outcome::Failed(GenerateFailure { operation: op.clone(), error }),
+        };
+        progress(i, 1.0);
+        out
+    };
+    let mut outcomes: Vec<Option<Outcome>> = std::iter::repeat_with(|| None).take(ops.len()).collect();
+    for wave in waves(&s.doc.manufacture, ops) {
+        let done = solidcraft_kernel::map_on_threads(&wave, usize::MAX, |&i| one(i));
+        for (&i, out) in wave.iter().zip(done) {
+            let out = out.unwrap_or_else(|| {
+                Outcome::Failed(GenerateFailure {
+                    operation: ops.get(i).cloned().unwrap_or_default(),
+                    error: "the toolpath could not be made".into(),
+                })
+            });
+            if let Some(slot) = outcomes.get_mut(i) {
+                *slot = Some(out);
+            }
+        }
+    }
+    let mut made = Made { generated: Vec::new(), failed: Vec::new(), stopped: Vec::new() };
+    for (op, out) in ops.iter().zip(outcomes) {
+        match out {
+            Some(Outcome::Made(g)) => made.generated.push(g),
+            Some(Outcome::Failed(f)) => made.failed.push(f),
+            Some(Outcome::Stopped) | None => made.stopped.push(op.clone()),
         }
     }
     made
@@ -1637,10 +1700,11 @@ impl GenerateJob {
         &self.operations
     }
 
-    /// Makes them, on any thread; stops (between pieces of work) once `stop` is set, and tells
-    /// `progress` which operation it is on (index in [`Self::operations`]) and how far that one
-    /// has got (0 to 1).
-    pub fn run(self, stop: &AtomicBool, progress: &dyn Fn(usize, f64)) -> GenerateDone {
+    /// Makes them, on any thread, those that don't read one another side by side; stops (between
+    /// pieces of work) once `stop` is set, and tells `progress` how far each operation has got
+    /// (its index in [`Self::operations`], 0 to 1, 1 once it is done). `progress` is called from
+    /// several threads at once.
+    pub fn run(self, stop: &AtomicBool, progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
         let made = make_all(&self.session, &self.state, &self.operations, Some(stop), progress);
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }

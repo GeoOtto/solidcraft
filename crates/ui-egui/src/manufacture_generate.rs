@@ -20,8 +20,9 @@ pub(crate) struct Generating {
     params: Value,
     operations: Vec<String>,
     stop: Arc<AtomicBool>,
-    /// The operation being made (index in `operations`) and how far it has got (0 to 1).
-    at: Arc<Mutex<(usize, f64)>>,
+    /// How far each operation has got (index as in `operations`): `None` until it starts, then 0
+    /// to 1, and 1 once it is done. Several are made at once when they don't read one another.
+    at: Arc<Mutex<Vec<Option<f64>>>>,
     done: mpsc::Receiver<GenerateDone>,
 }
 
@@ -51,13 +52,16 @@ pub(crate) fn start(app: &mut SolveApp, ctx: &egui::Context, params: Value) -> S
         };
         let operations = job.operations().to_vec();
         let stop = Arc::new(AtomicBool::new(false));
-        let at = Arc::new(Mutex::new((0, 0.0)));
+        let at = Arc::new(Mutex::new(vec![None::<f64>; operations.len()]));
         let (tx, rx) = mpsc::channel();
         let (worker_stop, worker_at, worker_ctx) = (stop.clone(), at.clone(), ctx.clone());
         let worker = std::thread::Builder::new().name("generate toolpaths".into()).spawn(move || {
             let progress = |i: usize, f: f64| {
-                if let Ok(mut at) = worker_at.lock() {
-                    *at = (i, f);
+                if let Ok(mut at) = worker_at.lock()
+                    && let Some(slot) = at.get_mut(i)
+                {
+                    // Never back: a piece reported late from another thread can't undo progress.
+                    *slot = Some(slot.map_or(f, |was: f64| was.max(f)));
                 }
                 worker_ctx.request_repaint();
             };
@@ -106,22 +110,64 @@ impl Generating {
         self.stop.load(Ordering::Relaxed)
     }
 
-    /// The operation being made, its place (from 1) among how many, and how far it has got.
-    pub(crate) fn now(&self) -> Option<(&str, usize, usize, f64)> {
-        let (i, f) = self.at.lock().map(|a| *a).unwrap_or((0, 0.0));
-        self.operations.get(i).map(|op| (op.as_str(), i + 1, self.operations.len(), f))
+    /// Where the generate is now ([`Now`]).
+    pub(crate) fn now(&self) -> Now<'_> {
+        let at = self.at.lock().map(|a| a.clone()).unwrap_or_default();
+        now_of(&self.operations, &at)
     }
 
-    /// For an operation's row: how far it has got when it is being made, `Some(None)` while it
+    /// For an operation's row: how far it has got while it is being made, `Some(None)` while it
     /// waits its turn, `None` when this generate does not make it (or has made it).
     pub(crate) fn row(&self, operation: &str) -> Option<Option<f64>> {
-        let (i, f) = self.at.lock().map(|a| *a).unwrap_or((0, 0.0));
         let k = self.operations.iter().position(|o| o == operation)?;
-        match k.cmp(&i) {
-            std::cmp::Ordering::Less => None,
-            std::cmp::Ordering::Equal => Some(Some(f)),
-            std::cmp::Ordering::Greater => Some(None),
+        let f = self.at.lock().ok().and_then(|a| a.get(k).copied()).flatten();
+        match f {
+            None => Some(None),
+            Some(f) if f >= 1.0 => None,
+            Some(f) => Some(Some(f)),
         }
+    }
+}
+
+/// Where a generate is: the operations being made now, how many are done, of how many, and how
+/// far the whole generate has got (each operation counting the same).
+pub(crate) struct Now<'a> {
+    pub(crate) working: Vec<&'a str>,
+    pub(crate) done: usize,
+    pub(crate) count: usize,
+    pub(crate) fraction: f64,
+}
+
+fn now_of<'a>(operations: &'a [String], at: &[Option<f64>]) -> Now<'a> {
+    let f = |i: usize| at.get(i).copied().flatten();
+    let working = operations.iter().enumerate().filter(|(i, _)| f(*i).is_some_and(|f| f < 1.0)).map(|(_, o)| o.as_str()).collect();
+    let done = (0..operations.len()).filter(|i| f(*i).is_some_and(|f| f >= 1.0)).count();
+    let count = operations.len();
+    let sum: f64 = (0..count).filter_map(f).map(|f| f.clamp(0.0, 1.0)).sum();
+    Now { working, done, count, fraction: if count == 0 { 0.0 } else { sum / count as f64 } }
+}
+
+/// The progress line for `now`: the one operation being made by name, or how many are being made
+/// at once. `name` gives an operation's name from its id.
+pub(crate) fn progress_text(now: &Now<'_>, name: impl Fn(&str) -> String) -> String {
+    let percent = percent(now.fraction);
+    match now.working.as_slice() {
+        [one] => tr!(
+            "ui.cam.generating",
+            operation = &name(one),
+            at = &(now.done + 1).min(now.count).to_string(),
+            count = &now.count.to_string(),
+            percent = &percent
+        )
+        .to_string(),
+        working => tr!(
+            "ui.cam.generating_many",
+            working = &working.len().to_string(),
+            done = &now.done.to_string(),
+            count = &now.count.to_string(),
+            percent = &percent
+        )
+        .to_string(),
     }
 }
 
@@ -206,13 +252,55 @@ mod tests {
         assert!(e.contains("nope"), "{e}");
         // Stopped before it starts: nothing made, the operation listed as not made yet.
         let Started::Working(job) = start(&mut h.app, &ctx, json!({"setup": setup})) else { panic!("a worker") };
-        assert!(matches!(job.row(&op), Some(Some(_))));
+        assert!(job.row(&op).is_none_or(|f| f.is_none_or(|f| (0.0..1.0).contains(&f))));
+        assert!(job.row("not in this generate").is_none());
         job.stop();
         assert!(job.stopping());
         let (_, answer, stopped) = finish(Started::Working(job));
         // The worker may have finished before Stop: either it is made or it is listed as stopped.
         let made = answer.unwrap()["generated"].as_array().map_or(0, Vec::len);
         assert_eq!(made + stopped.len(), 1);
+    }
+
+    #[test]
+    fn a_generate_that_fails_ends_at_once_and_leaves_no_progress_showing() {
+        let mut h = Harness::new();
+        let (setup, _) = faced(&mut h);
+        let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": ["Part::no such edge"], "passes": passes, "side": "outside"});
+        let bad = h
+            .app
+            .run(
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+            )
+            .unwrap()["operation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        crate::manufacture_window::open(&mut h.app);
+        let ctx = h.ctx.clone();
+        let Started::Working(job) = start(&mut h.app, &ctx, json!({"operation": bad})) else { panic!("a worker") };
+        let mut job = Some(job);
+        let mut done = None;
+        for _ in 0..60_000 {
+            // Once the operation has failed it shows as done, never stuck part way.
+            if let Some(g) = &job
+                && g.now().done == 1
+            {
+                assert!(g.row(&bad).is_none() && g.now().working.is_empty());
+            }
+            if let Some(d) = tick(&mut job) {
+                done = Some(d);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (_, answer, stopped) = done.expect("the generate ended");
+        assert!(answer.is_err() && stopped.is_empty(), "{answer:?}");
+        // Taken up: nothing left being generated, so no progress line or Stop.
+        assert!(job.is_none());
     }
 
     #[test]
@@ -223,7 +311,7 @@ mod tests {
             params: json!({"setup": "s"}),
             operations: vec!["a".into()],
             stop: Arc::new(AtomicBool::new(false)),
-            at: Arc::new(Mutex::new((0, 0.0))),
+            at: Arc::new(Mutex::new(vec![None])),
             done: rx,
         };
         let (_, answer, stopped) = tick(&mut Some(job)).expect("taken up");
@@ -243,5 +331,27 @@ mod tests {
             w.generating = Some(job);
         }
         assert!(making(&h.app, &op) && !making(&h.app, "other"));
+    }
+
+    #[test]
+    fn the_progress_line_names_the_one_operation_or_counts_those_made_at_once() {
+        let ops: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        let name = |o: &str| format!("op {o}");
+        // Nothing started: no one working, nothing done.
+        let now = now_of(&ops, &[None, None, None, None]);
+        assert!(now.working.is_empty() && now.done == 0 && now.fraction == 0.0);
+        // One at a time: it is named, with its place.
+        let now = now_of(&ops, &[Some(1.0), Some(0.5), None, None]);
+        assert_eq!(now.working, ["b"]);
+        assert_eq!(
+            progress_text(&now, name),
+            tr!("ui.cam.generating", operation = "op b", at = "2", count = "4", percent = &percent(1.5 / 4.0)).to_string()
+        );
+        // Three at once, one done: counted, the whole generate's share done.
+        let now = now_of(&ops, &[Some(1.0), Some(0.5), Some(0.25), Some(0.25)]);
+        assert_eq!(now.working, ["b", "c", "d"]);
+        assert_eq!(now.done, 1);
+        assert!((now.fraction - 0.5).abs() < 1e-12);
+        assert_eq!(progress_text(&now, name), tr!("ui.cam.generating_many", working = "3", done = "1", count = "4", percent = "50").to_string());
     }
 }
