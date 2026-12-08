@@ -581,6 +581,9 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         op_number: r.op_number,
         machine,
         wcs,
+        // Made from the form's own zero: picks are not carried, so they can never disagree
+        // with the origin stored here.
+        zero_from: None,
         stock,
         stock_rule,
         fixture_bodies,
@@ -765,6 +768,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
         S::Probe(_) => "Probe",
+        S::Scribe { .. } => "Scribe",
     }
 }
 
