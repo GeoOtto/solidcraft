@@ -141,3 +141,38 @@ fn an_existing_print_is_left_as_it_is() {
     let units = print(&model, &["--out", &scratch.path("Print.pdf"), "--units", "furlongs"]);
     assert!(!units.status.success() && !std::path::Path::new(&scratch.path("Print.pdf")).exists());
 }
+
+/// Holes get a callout each kind, on the view that looks along them: two through holes from the top
+/// are counted together, a blind hole in the front face gives its depth, and the switch leaves
+/// them all off.
+#[test]
+fn holes_are_called_out_once_a_kind_on_the_view_that_looks_along_them() {
+    let scratch = Scratch::new();
+    let through = |x: f64| ("solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let model = scratch.design(
+        "Drilled.sc",
+        &[
+            ("solid.box", json!({"length": 60, "width": 40, "height": 20})),
+            through(15.0),
+            through(45.0),
+            ("solid.cylinder", json!({"radius": 3, "height": 8, "base": [30, 0, 10], "axis": [0, 1, 0], "operation": "cut"})),
+        ],
+    );
+    let made = report(&print(&model, &["--out", &scratch.path("Drilled.pdf")]));
+    let callouts: Vec<(&str, &str, u64)> = made["holes"]["callouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            assert!(c.get("left_out").is_none(), "{made}");
+            (c["view"].as_str().unwrap(), c["text"].as_str().unwrap(), c["count"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(callouts.len(), 2, "{made}");
+    assert!(callouts.contains(&("Above Front", "2X \u{d8}0.394 [10.00] THRU", 2)), "{made}");
+    assert!(callouts.contains(&("Front", "\u{d8}0.236 [6.00] x 0.315 [8.00] DEEP", 1)), "{made}");
+    assert_eq!(made["holes"]["not_shown"], 0);
+
+    let plain = report(&print(&model, &["--out", &scratch.path("Plain.pdf"), "--no-hole-sizes"]));
+    assert_eq!(plain["holes"], json!({"callouts": [], "not_shown": 0}));
+}
