@@ -261,7 +261,10 @@ mod manufacture_machines;
 mod manufacture_materials;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
+pub mod manufacture_playback;
 pub mod manufacture_saw_cut;
+mod manufacture_stock_body;
+pub mod manufacture_stock_view;
 mod manufacture_templates;
 pub mod manufacture_toolpath;
 pub mod mass_properties;
@@ -845,6 +848,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_machines::COMMANDS.iter());
     v.extend(manufacture_materials::COMMANDS.iter());
     v.extend(manufacture_saw_cut::COMMANDS.iter());
+    v.extend(manufacture_stock_body::COMMANDS.iter());
     v.extend(manufacture_templates::COMMANDS.iter());
     v.extend(manufacture_toolpath::COMMANDS.iter());
     v.extend(delete::COMMANDS.iter());
