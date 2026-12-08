@@ -1,0 +1,164 @@
+//! `cam.job.import`: bring a job exported from another CAM program into the design's machining
+//! program. The bundle (`solidcraft-cam-job/1`, read and checked by `solidcraft-cam-import`) gives
+//! setups, tools and operations; every operation becomes an imported (locked) toolpath whose
+//! moves are kept with the design ([`solidcraft_doc::manufacture_locked`]) and never regenerated.
+//!
+//! Nothing is trusted on the way in: each tool and operation is checked as a hand-made one is,
+//! one that is refused is left out and named in the reply, and an operation arrives unchecked
+//! (`checked: None`), so Post holds it until the part check has run here. The design changes only
+//! when the whole job has been read.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde_json::Value;
+use solidcraft_cam_import as import;
+use solidcraft_doc::manufacture::{self as mfg, model};
+use solidcraft_doc::manufacture_locked as locked;
+
+use super::CommandSpec;
+use super::manufacture::{body_names, check_name, new_id, stock_around};
+use crate::params::bad;
+use crate::schema::manufacture::StockAround;
+use crate::schema::manufacture_job_import::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+const IMPORT: TypedContract<JobImportParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.job.import", "Import CAM Job", crate::checked!("cam.job.import", job_import))
+    .icon("import")
+    .contract(&IMPORT)
+    .output(output_schema_for::<JobImported>)
+    .params("path: the folder of an exported job (job.json, moves/, model) → setups: [id], operations: [id], tools_added, model?, notes: [text]")];
+
+fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.job.import";
+    let r: JobImportParams = crate::schema::read(CMD, p)?;
+    let job = import::read(&import::FolderBundle::new(&r.path)).map_err(|e| bad(CMD, e.to_string()))?;
+    let mut notes: Vec<String> = job.notes.iter().map(ToString::to_string).collect();
+
+    let mut program = (*s.doc.manufacture).clone();
+    let mut stored = s.doc.plugin_data.clone();
+
+    // Tools: one the program already holds unchanged is reused; one whose id is taken by a
+    // different tool comes in under a new id, and its operations follow it.
+    let mut tool_ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut tools_added = 0;
+    for mut tool in job.tools {
+        let theirs = tool.id.clone();
+        if let Err(why) = mfg::check_tool(&tool) {
+            notes.push(format!("Tool {theirs:?} was left out: {why}"));
+            continue;
+        }
+        match program.tool(&theirs) {
+            Some(held) if *held == tool => {}
+            Some(_) => {
+                tool.id = new_id(s, "tool")?;
+                program.tools.push(tool.clone());
+                tools_added += 1;
+            }
+            None => {
+                program.tools.push(tool.clone());
+                tools_added += 1;
+            }
+        }
+        tool_ids.insert(theirs, tool.id);
+    }
+    if program.tools.len() > mfg::MAX_TOOLS {
+        return Err(bad(CMD, "too many tools in the program"));
+    }
+
+    let known = body_names(s)?;
+    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b)).cloned().collect();
+    let mut setup_ids: BTreeMap<String, usize> = BTreeMap::new();
+    let mut made_setups = Vec::new();
+    for theirs in job.setups {
+        let name = check_name(CMD, &theirs.name)?;
+        let mut wcs = theirs.wcs;
+        mfg::check_wcs(&mut wcs).map_err(|e| bad(CMD, format!("setup {name:?}: {e}")))?;
+        let (stock, stock_rule) = match theirs.stock {
+            Some(stock) => {
+                mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("setup {name:?}: {e}")))?;
+                (stock, None)
+            }
+            // The export gave no stock: a box around the part, as a new setup starts with.
+            None if !part_bodies.is_empty() => {
+                let (stock, rule) = stock_around(CMD, s, &wcs, &part_bodies, StockAround::default())?;
+                (stock, Some(rule))
+            }
+            None => {
+                return Err(bad(CMD, format!("setup {name:?} has no stock and this design has no part to size one from: open the job's model first")));
+            }
+        };
+        let id = new_id(s, "setup")?;
+        setup_ids.insert(theirs.id, program.setups.len());
+        made_setups.push(id.clone());
+        program.setups.push(model::Setup {
+            id,
+            name,
+            op_number: None,
+            machine: None,
+            wcs,
+            zero_from: None,
+            stock,
+            stock_rule,
+            fixture_bodies: Vec::new(),
+            workholding: Vec::new(),
+            findings: Vec::new(),
+            part_bodies: part_bodies.clone(),
+            operations: Vec::new(),
+            material: None,
+            material_text: None,
+        });
+    }
+    if program.setups.len() > mfg::MAX_SETUPS {
+        return Err(bad(CMD, "too many setups in the program"));
+    }
+
+    let mut made_operations = Vec::new();
+    for theirs in job.operations {
+        let mut op = theirs.operation;
+        let name = op.name.clone();
+        let bring = || -> std::result::Result<usize, String> {
+            let at = *setup_ids.get(&theirs.setup).ok_or("its setup was not imported")?;
+            op.tool = tool_ids.get(&op.tool).cloned().ok_or("its tool was left out")?;
+            // The item is named by its own checksum, so two jobs never share or overwrite one.
+            match locked::locked_of_mut(&mut op.kind) {
+                Some(l) if l.checked.is_none() => l.moves = format!("{}.json", l.moves_hash),
+                Some(_) => return Err("it claims to be checked already".into()),
+                None => return Err("it is not an imported toolpath".into()),
+            }
+            mfg::check_operation(&mut op)?;
+            let tool = program.tool(&op.tool).ok_or("its tool was left out")?;
+            mfg::check_operation_tool(&op, tool)?;
+            if program.setups[at].operations.len() >= mfg::MAX_OPERATIONS {
+                return Err("its setup is full".into());
+            }
+            let l = locked::locked_of(&op.kind).ok_or("it is not an imported toolpath")?;
+            locked::put(&mut stored, l, theirs.bytes)?;
+            Ok(at)
+        };
+        match bring() {
+            Ok(at) => {
+                op.id = new_id(s, "op")?;
+                made_operations.push(op.id.clone());
+                program.setups[at].operations.push(op);
+            }
+            Err(why) => notes.push(format!("Operation {name:?} was left out: {why}")),
+        }
+    }
+    if made_operations.is_empty() {
+        return Err(bad(CMD, format!("nothing could be imported from this job. {}", notes.join(" "))));
+    }
+
+    let doc = s.doc_mut();
+    doc.manufacture = Arc::new(program);
+    doc.plugin_data = stored;
+    serde_json::to_value(JobImported { setups: made_setups, operations: made_operations, tools_added, model: job.model, notes })
+        .map_err(|e| bad(CMD, e.to_string()))
+}
+
+#[cfg(test)]
+#[path = "manufacture_job_import_tests.rs"]
+mod tests;

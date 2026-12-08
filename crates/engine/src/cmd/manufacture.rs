@@ -91,11 +91,11 @@ pub(super) fn manufacture(s: &mut Session) -> &mut Manufacture {
     Arc::make_mut(&mut s.doc_mut().manufacture)
 }
 
-fn new_id(s: &mut Session, prefix: &str) -> Result<String> {
+pub(super) fn new_id(s: &mut Session, prefix: &str) -> Result<String> {
     Ok(format!("{prefix}-{}", s.doc_mut().allocate_id()?))
 }
 
-fn check_name(cmd: &str, name: &str) -> Result<String> {
+pub(super) fn check_name(cmd: &str, name: &str) -> Result<String> {
     if mfg::name_is_valid(name) {
         Ok(name.trim().to_string())
     } else {
@@ -104,7 +104,7 @@ fn check_name(cmd: &str, name: &str) -> Result<String> {
 }
 
 /// The names of the design's bodies as they stand now.
-fn body_names(s: &Session) -> Result<Vec<String>> {
+pub(super) fn body_names(s: &Session) -> Result<Vec<String>> {
     Ok(s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect())
 }
 
@@ -384,7 +384,7 @@ fn place_origin(cmd: &str, s: &Session, p: Option<&WcsParams>, (wcs, stock, part
 }
 
 /// The stock `around` asks for, with the rule the setup keeps.
-fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
+pub(super) fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
     let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
     let tenon = read_tenon(cmd, "stock_around", shape, tenon.as_ref())?;
     let rule = match shape {
