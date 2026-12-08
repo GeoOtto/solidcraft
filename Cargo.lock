@@ -6556,6 +6556,7 @@ dependencies = [
  "solidcraft-cam-fixture",
  "solidcraft-cam-kinematics",
  "solidcraft-cam-library",
+ "solidcraft-cam-par",
  "solidcraft-cam-part",
  "solidcraft-cam-post",
  "solidcraft-cam-sheet",

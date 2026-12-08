@@ -292,6 +292,39 @@ pub fn chamfer_edges(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
     (!edges.is_empty()).then_some((edges, first))
 }
 
+/// The countersink modelled at a hole a drilling picks (Vera, 2026-12-07): a cone chamfer
+/// facing the tool beside the hole's wall face `face`, or beside the hole's top edge `edge`,
+/// with its size (its `width` is measured out from the wall, as a drill's hole chamfer width is).
+/// `None` when no such chamfer is there.
+pub fn hole_countersink(
+    st: &ModelState,
+    s: &Session,
+    setup: &str,
+    plane: Option<&Plane>,
+    body: &str,
+    face: Option<usize>,
+    edge: Option<usize>,
+) -> Option<ChamferFace> {
+    let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
+    let b = st.body(body)?;
+    let all = b.body.edge_faces_and_points();
+    let mut beside: Vec<usize> = Vec::new();
+    if let Some((faces, _)) = edge.and_then(|e| all.get(e)) {
+        beside.extend(faces.iter().map(|g| *g as usize));
+    }
+    if let Some(face) = face {
+        for (e, _) in b.body.topology().face_edge_loops(face).unwrap_or_default().into_iter().flatten() {
+            if let Some((faces, _)) = all.get(e as usize) {
+                beside.extend(faces.iter().map(|g| *g as usize).filter(|g| *g != face));
+            }
+        }
+    }
+    beside.into_iter().find_map(|g| {
+        let cone = matches!(solidcraft_kernel::face_surface(&b.body, g), Some(FaceSurface::Cone { .. }));
+        if cone { chamfer_at(b, &f, g).map(|(c, _)| c) } else { None }
+    })
+}
+
 /// [`chamfer_edges`] for a click on edge `edge`: the chamfer chain of a modelled chamfer face
 /// beside it, when the edge is on that chain's wall side.
 pub fn chamfer_of_edge(

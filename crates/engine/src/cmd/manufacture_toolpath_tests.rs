@@ -209,6 +209,7 @@ fn measure_gives_heights_in_the_setup_wcs() {
     assert!(z(2, "z_min").abs() < 1e-9 && z(2, "z_max").abs() < 1e-9);
     assert_eq!(items[3]["kind"], "plane");
     assert!((m["part_top"].as_f64().unwrap() - 20.0).abs() < 1e-9);
+    assert!(m["part_bottom"].as_f64().unwrap().abs() < 1e-9);
     assert!((m["stock_top"].as_f64().unwrap() - 21.0).abs() < 1e-9);
     assert!(m["stock_bottom"].as_f64().unwrap().abs() < 1e-9);
     assert!(refused(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": ["Part::no such face"]})).contains("no such face"));
@@ -880,4 +881,114 @@ fn a_bottom_that_is_not_below_the_top_is_refused_in_the_forms_words() {
     }
     let other = ToolpathError::Parameter { name: "stepdown", value: 0.0 }.to_string();
     assert_eq!(height_words(other.clone()), other, "other refusals are left as they are");
+}
+
+/// The shop's 6 mm probe, in the CAM model's JSON.
+fn probe_tool(id: &str) -> Value {
+    json!({
+        "id": id, "number": 24, "length_offset": 24, "diameter_offset": 24,
+        "kind": "probe", "description": "6 mm probe", "vendor": null, "product_id": null,
+        "diameter": 6.0, "corner_radius": 3.0, "tip_angle": null, "flute_length": 30.0,
+        "shoulder_length": 50.0, "body_length": 50.0, "overall_length": 100.0, "shaft_diameter": 6.0,
+        "flutes": 0, "thread_pitch": null, "material": null, "coolant": "off", "holder": null,
+        "presets": []
+    })
+}
+
+#[test]
+fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
+    use solidcraft_cam_toolpath::probe::{ObstacleKind, ProbeFeature};
+    use solidcraft_doc::manufacture::model::ProbeAxis;
+    let (s, _) = plate();
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let b = st.body("Part").unwrap();
+    let feature = |name: String| {
+        let (b, i) = locate(&st, &["Part".to_string()], &name, RefKind::Face).unwrap();
+        probe_target(&frame, b, i, &name).unwrap()
+    };
+    // The +X side: X60, outward +X, Y 0..40, Z 0..20.
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    assert_eq!(feature(east), ProbeFeature::Side { axis: ProbeAxis::X, outward: 1.0, at: 60.0, along: (0.0, 40.0), bottom: 0.0, top: 20.0 });
+    // The pocket's -X wall: X10, facing +X into the pocket, Y 10..30, Z 15..20.
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9));
+    assert_eq!(feature(wall), ProbeFeature::Side { axis: ProbeAxis::X, outward: 1.0, at: 10.0, along: (10.0, 30.0), bottom: 15.0, top: 20.0 });
+    // The 6 mm hole: a bore at (45, 20), Z 10..20.
+    let ProbeFeature::Cylinder { center, diameter, internal, bottom, top } = feature(hole_face(&s)) else { panic!("not a cylinder") };
+    assert!((center.x - 45.0).abs() < 1e-9 && (center.y - 20.0).abs() < 1e-9);
+    assert!((diameter - 6.0).abs() < 1e-9 && internal && (bottom - 10.0).abs() < 1e-9 && (top - 20.0).abs() < 1e-9);
+    // The part: flat faces at Z 0, 10 (the hole's floor), 15 (the pocket's floor) and 20 make three
+    // slabs; the top one has the pocket and the hole cut out of it.
+    let p = prisms(&frame, b, ObstacleKind::Part).unwrap();
+    let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
+    assert_eq!(heights, vec![(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)]);
+    assert_eq!(p[2].regions[0].holes.len(), 2);
+}
+
+#[test]
+fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    // A 60 x 40 x 10 block with a ball of radius 6 joined at (30, 20, 14): the dome stands from the
+    // top at Z10 to Z20, 4.47 across at Z10 (sqrt(36 - 16)) and 6 at its equator, Z14, inside
+    // the one slab 10..20. The sections at the slab's ends (4.47 and nearly 0) miss the equator,
+    // and so would one at its middle (Z15, 5.92); the sphere face's box (X 24..36) holds it.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.sphere", json!({"radius": 6, "center": [30, 20, 14], "operation": "join", "targets": ["Part"]}));
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let dome = p.iter().find(|o| (o.bottom - 10.0).abs() < 1e-6).expect("a slab from Z10");
+    assert!((dome.top - 20.0).abs() < 1e-3, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
+    // A point just inside the equator, at X 35.9: inside the slab's regions.
+    let dot = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(35.89, 19.99), Vec2::new(35.9, 19.99), Vec2::new(35.9, 20.0), Vec2::new(35.89, 20.0)]),
+        holes: vec![],
+    };
+    assert!(dome.regions.iter().any(|r| Solidcore.regions_overlap(&dot, r, 1e-9) == Some(true)));
+    // The block below is its exact section: nothing reaches past X60.
+    let base = p.iter().find(|o| o.bottom.abs() < 1e-6).unwrap();
+    let past = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(60.01, 0.0), Vec2::new(61.0, 0.0), Vec2::new(61.0, 40.0), Vec2::new(60.01, 40.0)]),
+        holes: vec![],
+    };
+    assert!(base.regions.iter().all(|r| Solidcore.regions_overlap(&past, r, 1e-9) == Some(false)));
+}
+
+#[test]
+fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe_op = |s: &mut Session, probe: &str, target: Vec<String>| -> String {
+        run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": target},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // The +X wall at X60 (top Z20): tip 3 + 1 + 3 = 7 under the top, the ball's centre 3 + 5.08
+    // off the wall: start (68.08, 20, 13), measuring X60.
+    let op = probe_op(&mut s, "surface_x", vec![east]);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let moves = moves_of(&mut s, &op);
+    assert_eq!(moves[0].kind, MoveKind::Rapid);
+    let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).expect("a cycle");
+    assert!((cycle.to[0] - 68.08).abs() < 1e-9 && (cycle.to[1] - 20.0).abs() < 1e-9 && (cycle.to[2] - 13.0).abs() < 1e-9, "{cycle:?}");
+    // The 20 mm pocket in X is under 6 + 2 x 10.16 = 26.32: left out, named on the toolpath.
+    let walls = vec![
+        face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9)),
+        face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x < -0.99 && (point.x - 30.0).abs() < 1e-9)),
+    ];
+    let op = probe_op(&mut s, "pocket_x", walls);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    assert!(
+        matches!(&findings[..], [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]),
+        "{findings:?}"
+    );
 }

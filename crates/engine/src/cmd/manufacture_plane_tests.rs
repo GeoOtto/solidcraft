@@ -258,6 +258,15 @@ fn only_chamfers_facing_the_tool_count_and_a_countersink_has_its_size() {
     let (edges, _) = chamfer_edges(&st, &s, &setup, None, "Part", top).expect("its wall edge");
     let all = b.body.edge_faces_and_points();
     assert!(!edges.is_empty() && edges.iter().all(|e| all[*e].1.iter().all(|p| (p.z - 19.0).abs() < 1e-6)), "the hole's edge at the chamfer's foot");
+
+    // A drilling's pick of the hole (its wall, or the countersink's top edge) finds the
+    // countersink, 1 wide out from the wall (Vera, 2026-12-07).
+    let wall = face_index(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+    assert_eq!(hole_countersink(&st, &s, &setup, None, "Part", Some(wall), None).map(|c| c.width), Some(c.width));
+    let rim = all.iter().position(|(fs, pts)| fs.contains(&(top as u32)) && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-6)).expect("top edge");
+    assert_eq!(hole_countersink(&st, &s, &setup, None, "Part", None, Some(rim)).map(|c| c.width), Some(c.width));
+    let side = face_index(&s, |f| matches!(f, FaceSurface::Plane { normal, .. } if normal.x > 0.9));
+    assert_eq!(hole_countersink(&st, &s, &setup, None, "Part", Some(side), None), None, "no countersink beside a side face");
 }
 
 /// A 40 x 30 x 10 boss with its four upright corners rounded 5 mm and its whole top edge

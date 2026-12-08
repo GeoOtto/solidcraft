@@ -91,7 +91,8 @@ fn hand_path(op: &str) -> Toolpath {
             mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0),
             mv(MoveKind::Linear, [0.0, 0.0, 0.0], 600.0),
             mv(MoveKind::Linear, [30.0, 0.0, 0.0], 600.0),
-        ], control_profile: Default::default(), 
+        ],
+        control_profile: Default::default(),
     }
 }
 
