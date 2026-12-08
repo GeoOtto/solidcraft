@@ -635,7 +635,9 @@ impl OperationForm {
             axial_stock: len(0.0),
             clearance: len(top + above(doc).0),
             retract: len(top + above(doc).1),
-            ramp: true,
+            // Straight down by default; a ramp is a box the programmer ticks (George, 2026-12-08:
+            // "please stop having ramp into cut the default on everything"). 3 deg when ticked.
+            ramp: false,
             ramp_angle: "3 deg".into(),
             lead_radius: len(1.0),
             side: 0,
@@ -717,9 +719,8 @@ impl OperationForm {
         if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
-        // A new contour comes straight down, no ramp (George, 2026-12-07); its stepdown is the
-        // tool's (`take_tool`), one full-depth pass when the preset gives none.
-        form.ramp = strategy != StrategyChoice::Contour;
+        // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the preset
+        // gives none (George, 2026-12-07).
         form
     }
 
@@ -846,7 +847,7 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
@@ -1052,10 +1053,9 @@ impl OperationForm {
         let was = self.strategy;
         self.strategy = choice;
         self.note = None;
-        // Into a new contour: no ramp and the tool's stepdown, else one pass; out of one, the
-        // other types' defaults back (George, 2026-12-07).
+        // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
+        // default back (George, 2026-12-07). The ramp box is left as the programmer set it.
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
-            self.ramp = choice != StrategyChoice::Contour;
             let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
                 (_, Some(s), _) => length_input::shown(doc, s),
@@ -1268,6 +1268,7 @@ impl OperationForm {
                 edges: geometry,
                 width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
                 tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+                leads: None,
             },
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
@@ -1322,6 +1323,8 @@ impl OperationForm {
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
             from_stock: self.from_stock,
+            // The work offset; the tool-offset choice comes with its own rows (#308).
+            update: Default::default(),
         })
     }
 
@@ -1578,6 +1581,7 @@ fn blank_passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
