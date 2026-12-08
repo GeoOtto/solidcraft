@@ -164,7 +164,7 @@ fn holes_are_called_out_once_a_kind_on_the_view_that_looks_along_them() {
         .unwrap()
         .iter()
         .map(|c| {
-            assert!(c.get("left_out").is_none(), "{made}");
+            assert!(c.get("left_out").is_none() && c.get("no_leader").is_none(), "{made}");
             (c["view"].as_str().unwrap(), c["text"].as_str().unwrap(), c["count"].as_u64().unwrap())
         })
         .collect();
