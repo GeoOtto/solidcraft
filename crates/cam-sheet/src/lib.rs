@@ -671,6 +671,8 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 format!("Probe cycle not posted: {} at {feature} {place} ({why}). The work offset is not checked there.", probe_name(*cycle)),
             )
         }
+        FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => ("scribe_line_left_out", format!("Nothing scribed: {why}")),
+        FindingKind::ScribeLineLeftOut { line, why } => ("scribe_line_left_out", format!("Scribe line {line} not marked: {why}")),
         FindingKind::Note { text, lengths } => {
             ("note", format!("Warning {place}: {}", solidcraft_cam_model::note_text(text, lengths, |mm| length(mm, units, true))))
         }
@@ -682,6 +684,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         }
         FindingKind::HeightUnresolved { height, why } => {
             ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
+        }
+        FindingKind::EngraveCharsLeftOut { cut, left_out } => {
+            ("engrave_chars_left_out", format!("{} {place}", solidcraft_cam_model::engrave_left_out_text(cut, left_out)))
         }
         FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => {
             ("zero_picks_moved", format!("Zero not confirmed: the faces it was picked from have moved {} since it was set", length(*by, units, true)))
