@@ -1302,10 +1302,18 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
-    let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
+    let outside =
+        Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
     // From outside cuts what the helix entry cuts, with one note saying why (until the fixture
     // sections arrive).
-    let inside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
+    let inside = Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p.clone(),
+        optimal_load: 1.0,
+        from_outside: false,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
     let a = generate(&K, &setup(), &op(outside), &tool(), &geo).unwrap();
     let b = generate(&K, &setup(), &op(inside), &tool(), &geo).unwrap();
     assert_eq!(a.moves, b.moves);
