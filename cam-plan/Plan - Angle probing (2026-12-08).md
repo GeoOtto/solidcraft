@@ -80,3 +80,23 @@ Owner: Post Paul. Reviewer: Verify Vera. Follows step 6 of `Plan - Probing (2026
 - p. 9-38: the angle's sign and its variable, the input words, and whether the cycle itself can write a rotation.
 - On the UMCs: the C-offset method, and how the shop treats a setup origin that is off the C centre.
 - The shop's angle tolerance.
+
+## Conditions from review (Verify Vera on #330, 2026-12-08)
+
+- **The angle's own variable.** Right after P9843, copy the angle from #189 (or as cited) into one #500-range variable that no Renishaw macro writes. It survives a reset and the hand-loaded program split, and the sheet names it. Every `G68 ... R#` and every C write reads that copy.
+- **Angle first.** The angle is measured, and C corrected, before any XY or Z probe sets the origin.
+  - The toolpath and form put the angle probe first in its setup.
+  - A plan where it is not first gets a red warning.
+- **Rotate spans re-open.** G69 goes before every later probe cycle, and G68 is written again after that cycle for the ops that follow in the same setup.
+  - Test: angle, op A, a bore-check probe, op B. A and B run under G68; the probe does not.
+- **G68 centre and sign.**
+  - The centre is X0 Y0 of the active WCS, written only once the WCS is final.
+  - The sign comes from p. 9-38.
+  - Test: a part turned +1 deg cuts with R as cited.
+- **The tolerance alarms in every mode.** Rotate and TurnC alarm past it too, not only CheckOnly. The tolerance shows on the op form and on the setup sheet.
+- **TurnC.**
+  - DWO/TCPC taking the work C must be cited before step 6.
+  - "Off the C centre" is judged against MRZP (255/256), with a stated tolerance, and the cycle is left out with a red warning past it.
+  - The C write is incremental (`G10 G91 L2 P.. C#`, or add to the #5xxx variable), so a second part corrects from where the first left it.
+  - The sign is tested from cam-kinematics (C+ turns the table clockwise from above), not worked out by hand.
+- **Left out under G68:** G254, G234, G47 and uncited cycles are red left-out warnings named by op, through #327's left-out path.
