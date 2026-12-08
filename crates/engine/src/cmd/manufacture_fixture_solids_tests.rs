@@ -424,3 +424,34 @@ fn a_fixture_body_is_given_where_it_stands_with_names_that_do_not_move() {
     let why = fixture_body(&st.workholding, &st.stock, None, &wcs, None, "vise", "Fixed").unwrap_err();
     assert!(why.contains("folder"), "{why}");
 }
+
+#[test]
+fn a_second_vise_on_the_first_ones_stock_is_unchecked_by_name_until_it_has_its_place() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: None });
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(solids.unchecked.len(), 1, "{:?}", solids.unchecked);
+    assert_eq!(solids.unchecked[0].fixture, "vise-2");
+    assert!(solids.unchecked[0].reason.contains("same stock as vise"), "{}", solids.unchecked[0].reason);
+    assert!(solids.solids.iter().all(|s| s.fixture == "vise"), "the first is checked as ever");
+    assert!(solids.findings.contains(&SetupFinding::StockHeldTwice { fixture: "vise-2".into(), first: "vise".into() }));
+    // Given its place, it is checked.
+    st.workholding[1].at = Some(Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty() && solids.findings.is_empty(), "{:?} {:?}", solids.unchecked, solids.findings);
+}
+
+#[test]
+fn no_body_is_given_of_a_vise_standing_on_another_ones_stock() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: None });
+    let wcs = st.wcs.clone();
+    // A zero picked on it would be a made-up zero.
+    let why = fixture_body(&st.workholding, &st.stock, None, &wcs, Some(dir.path()), "vise-2", "Fixed").unwrap_err();
+    assert!(why.contains("same stock as vise") && why.contains("place on the table"), "{why}");
+    assert!(fixture_body(&st.workholding, &st.stock, None, &wcs, Some(dir.path()), "vise", "Fixed").is_ok());
+}
