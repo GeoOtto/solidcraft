@@ -44,7 +44,7 @@
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, ProbeAxis, ProbeCycle, Tool, ToolKind, Toolpath, WorkOffset,
+    AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -974,6 +974,12 @@ impl<'a> Haas<'a> {
             }
         }
         let s = probe_offset_word(offset).map_err(err)?;
+        // What each cycle updates is checked before any line is written.
+        for (i, m) in tp.moves.iter().enumerate() {
+            if let MoveKind::Probe { cycle, update, .. } = &m.kind {
+                self.probe_update_words(cycle, update, &s).map_err(|why| err(format!("move {}: {why}", i + 1)))?;
+            }
+        }
         let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
             self.w.comment(&format!("{} - NO MOVES", tp.operation));
             return Ok(());
@@ -1046,11 +1052,12 @@ impl<'a> Haas<'a> {
                     self.pos = Some(to);
                 }
                 MoveKind::ProbeMove => self.protected(to, m.feed),
-                MoveKind::Probe { cycle, overtravel, clearance, .. } => {
+                MoveKind::Probe { cycle, overtravel, clearance, update, .. } => {
                     if self.pos.is_none_or(|p| (p - to).len() > 1.0e-6) {
                         self.protected(to, m.feed);
                     }
-                    let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &s);
+                    let updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
+                    let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates);
                     self.w.block(&words);
                     self.after_macro();
                     // Every cycle ends back at its start (the manual's cycles return to it).
@@ -1091,7 +1098,7 @@ impl<'a> Haas<'a> {
 
     /// One cycle's macro call (manual chapter 7). Q is the overtravel; R, the clearance outside an
     /// external feature (p. 3-3), is written for webs and bosses only; S names the offset.
-    fn probe_cycle_words(&self, cycle: &ProbeCycle, overtravel: f64, clearance: f64, shift: Vec3, s: &str) -> Vec<String> {
+    fn probe_cycle_words(&self, cycle: &ProbeCycle, overtravel: f64, clearance: f64, shift: Vec3, updates: &[String]) -> Vec<String> {
         let q = format!("Q{}", self.len(overtravel));
         let r = format!("R{}", self.len(clearance));
         let letter = |a: ProbeAxis| match a {
@@ -1127,9 +1134,49 @@ impl<'a> Haas<'a> {
             ProbeCycle::Bore { diameter } => {
                 w.extend(["P9814".into(), format!("D{}", self.len(diameter)), q]);
             }
+            // P9815 (internal, p. 7-13) or P9816 (external, p. 7-17) X Y: the corner's nominal
+            // position. No I or J: two touches, the corner taken as square to the axes.
+            ProbeCycle::Corner { internal, x, y } => {
+                w.extend([
+                    if internal { "P9815" } else { "P9816" }.into(),
+                    format!("X{}", self.len(x + shift.x)),
+                    format!("Y{}", self.len(y + shift.y)),
+                    q,
+                ]);
+            }
         }
-        w.push(s.to_string());
+        w.extend(updates.iter().cloned());
         w
+    }
+
+    /// The words that say what a cycle's result updates: `S` for the setup's work offset, or
+    /// `T<diameter offset>. V<null band>` for a tool's offset (manual p. 3-3: T "is the tool
+    /// offset number to be updated", V "the tolerance zone where no tool offset adjustment
+    /// occurs"; written with a decimal point as in the manual's P9814 line, p. 7-10). A tool
+    /// offset is for a bore or a boss only, of a tool in the job that is not the probe, with a
+    /// diameter offset the control has.
+    fn probe_update_words(&self, cycle: &ProbeCycle, update: &ProbeUpdate, s: &str) -> Result<Vec<String>, String> {
+        match update {
+            ProbeUpdate::WorkOffset => Ok(vec![s.to_string()]),
+            ProbeUpdate::ToolOffset { tool, null_band } => {
+                if !matches!(cycle, ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. }) {
+                    return Err("a probe updates a tool offset only from a bore or a boss".into());
+                }
+                let Some(t) = self.job.tools.iter().find(|t| &t.id == tool) else {
+                    return Err(format!("the tool whose offset the probe updates ({tool}) is not in the job"));
+                };
+                if t.kind == ToolKind::Probe {
+                    return Err(format!("the probe cannot update its own offset (T{})", t.number));
+                }
+                if !(1..=200).contains(&t.diameter_offset) {
+                    return Err(format!("tool T{} has diameter offset D{}; Haas takes D1 to D200", t.number, t.diameter_offset));
+                }
+                if !(null_band.is_finite() && *null_band >= 0.0) {
+                    return Err(format!("the probe's null band must be a length not below 0, not {null_band}"));
+                }
+                Ok(vec![format!("T{}.", t.diameter_offset), format!("V{}", self.len(*null_band))])
+            }
+        }
     }
 
     // ----- moves -------------------------------------------------------------------------------
