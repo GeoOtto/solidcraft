@@ -142,6 +142,7 @@ fn setup(offset: u32) -> Setup {
         stock: Stock::Box { min: [0.0; 3], max: [IN; 3], tenon: None },
         stock_rule: None,
         fixture_bodies: vec![],
+        zero_from: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -575,6 +576,27 @@ fn metric_engraving_writes_millimetres() {
     };
     let text = run_with(&vf2(), 54, &[path("Mark", "em", 10_000.0, vec![rapid([10.0, 5.0, 2.5]), e])], options, None).unwrap_or_default();
     assert_block(&text, &["G47 P0 (A1) X10. Y5. I0. J3. R2.5 Z-0.1 F400. E250.", "G80"]);
+}
+
+#[test]
+fn probe_moves_are_refused_until_probing_is_posted() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let probe = Move {
+        kind: MoveKind::Probe {
+            cycle: ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 },
+            overtravel: 10.16,
+            clearance: 5.08,
+            stylus_radius: 3.0,
+        },
+        to: p(0.0, 0.0, 0.2),
+        axis: UP,
+        feed: 40.0 * IN,
+    };
+    let protected = Move { kind: MoveKind::ProbeMove, ..probe.clone() };
+    for m in [protected, probe] {
+        let r = run_with(&vf2(), 54, &[path("Probe", "em", 0.0, vec![rapid(p(0.0, 0.0, 1.0)), m])], PostOptions::default(), None);
+        assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe" && why.contains("probing")), "{r:?}");
+    }
 }
 
 #[test]
