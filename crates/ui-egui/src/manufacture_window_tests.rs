@@ -493,3 +493,16 @@ fn a_folded_setup_part_says_what_it_holds_in_one_line() {
     m.text = " 6061-T6 ".into();
     assert_eq!(material_summary(&m), "6061-T6");
 }
+
+/// George, from the Preview: the tool list read "Ø0.318898 in" for an 8.1 mm drill.
+#[test]
+fn a_tool_size_reads_to_four_places_in_inch() {
+    let inch = solidcraft_engine::doc::Document { units: "in".into(), ..Default::default() };
+    assert_eq!(tool_size(&inch, 8.1), "0.3189 in");
+    assert_eq!(tool_size(&inch, 16.0), "0.6299 in");
+    assert_eq!(tool_size(&inch, 12.7), "0.5000 in");
+    let metric = solidcraft_engine::doc::Document::default();
+    assert_eq!(tool_size(&metric, 8.1), "8.1 mm");
+    assert_eq!(tool_size(&metric, 10.0), "10 mm");
+    assert_eq!(tool_size(&metric, 3.175), "3.175 mm");
+}
