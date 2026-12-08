@@ -241,7 +241,7 @@ fn span(heights: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
 }
 
 /// A planar face whose outward normal is along `frame`'s +Z: a pocket floor. Its regions.
-fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
+pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
     let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, face) else {
         return Err(format!("`{reference}` is not a flat face"));
     };
@@ -369,6 +369,116 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
         .ok_or_else(|| format!("`{reference}`: the hole's ends could not be read"))?;
     let at = frame.point_in(arr(origin));
     Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo }, 2.0 * radius))
+}
+
+/// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
+fn round_about(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> Option<bool> {
+    let (origin, axis, cylinder) = match solidcraft_kernel::face_surface(&b.body, face)? {
+        FaceSurface::Cylinder { origin, axis, .. } => (origin, axis, true),
+        FaceSurface::Cone { apex, axis, .. } => (apex, axis, false),
+        _ => return None,
+    };
+    let o = frame.point_in(arr(origin));
+    let along = dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9;
+    (along && ((o[0] - at.x).powi(2) + (o[1] - at.y).powi(2)).sqrt() < 1e-6).then_some(cylinder)
+}
+
+/// The faces of `b` that share an edge with `face`, with that edge's points.
+fn neighbours(b: &ModelBody, face: usize) -> Vec<(usize, Vec<Vec3>)> {
+    b.body
+        .edge_faces_and_points()
+        .into_iter()
+        .filter(|(fs, _)| fs.iter().any(|f| *f as usize == face))
+        .flat_map(|(fs, pts)| fs.into_iter().map(|f| f as usize).filter(|f| *f != face).map(move |f| (f, pts.clone())).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The top of a modelled countersink (a cone round the hole's axis) sitting on `wall`'s top
+/// edge at `top`, if there is one: the height where it meets the face above.
+fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64) -> Option<f64> {
+    neighbours(b, wall)
+        .into_iter()
+        .find(|(f, pts)| pts.iter().all(|p| (frame.height(*p) - top).abs() < 1e-6) && round_about(frame, b, *f, at) == Some(false))
+        .and_then(|(cone, _)| span(face_edge_points(&b.body, cone).into_iter().map(|p| frame.height(p))))
+        .map(|(_, hi)| hi)
+}
+
+/// A hole a drill operation names (George, 2026-12-07): a round wall face along the tool
+/// axis, or the hole's round top edge. A top edge stands for the wall it tops (or, over a
+/// modelled countersink, the wall under the countersink), with the hole's top at the edge. For a
+/// chamfering drill a picked wall's top is carried up a modelled countersink to the face above,
+/// so the chamfer is sized where it meets the top face. The hole, its wall's diameter and the
+/// body it is on.
+fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, chamfer: bool) -> std::result::Result<(Hole, f64, String), String> {
+    if let Ok((b, face)) = locate(st, bodies, reference, RefKind::Face) {
+        let (mut h, d) = hole(frame, b, face, reference)?;
+        if chamfer && let Some(top) = countersink_top(frame, b, face, h.at, h.top) {
+            h.depth += top - h.top;
+            h.top = top;
+        }
+        return Ok((h, d, b.name.clone()));
+    }
+    let (b, edge) = locate(st, bodies, reference, RefKind::Edge)?;
+    let (at, top, _) = hole_rim(frame, b, edge, reference)?;
+    let faces: Vec<usize> = b.body.edge_faces_and_points().get(edge).map(|(fs, _)| fs.iter().map(|f| *f as usize).collect()).unwrap_or_default();
+    // The wall this edge tops: its own top edge, or an edge of a countersink sitting on that top
+    // edge. A rim lower down (a through hole's exit, an exit chamfer, a step) is refused (Vera,
+    // on #270), since the hole would be read from there.
+    let lower = || format!("`{reference}` is not the hole's top edge: pick the hole's round top edge");
+    if let Some(wall) = faces.iter().copied().find(|f| round_about(frame, b, *f, at) == Some(true)) {
+        let (mut h, d) = hole(frame, b, wall, reference)?;
+        if (top - h.top).abs() > 1e-6 {
+            return Err(lower());
+        }
+        // As for a picked wall: a chamfering drill sizes at a modelled countersink's top.
+        if chamfer && let Some(up) = countersink_top(frame, b, wall, h.at, h.top) {
+            h.depth += up - h.top;
+            h.top = up;
+        }
+        return Ok((h, d, b.name.clone()));
+    }
+    let mut below = false;
+    for cone in faces.iter().copied().filter(|f| round_about(frame, b, *f, at) == Some(false)) {
+        for (wall, pts) in neighbours(b, cone) {
+            if round_about(frame, b, wall, at) != Some(true) {
+                continue;
+            }
+            let (mut h, d) = hole(frame, b, wall, reference)?;
+            // The cone sits on the wall's top edge, and the picked edge is at or above it.
+            if pts.iter().all(|p| (frame.height(*p) - h.top).abs() < 1e-6) && top >= h.top - 1e-6 {
+                h.depth += top - h.top;
+                h.top = top;
+                return Ok((h, d, b.name.clone()));
+            }
+            // Another wall round the same axis may still be the one this cone sits on (a
+            // chamfered step between two bores): the answer must not depend on face order (Vera).
+            below = true;
+        }
+    }
+    if below {
+        return Err(lower());
+    }
+    Err(format!("`{reference}`: no hole wall meets this edge: pick the hole's wall or its round top edge"))
+}
+
+/// A hole's (or a boss's) round rim picked as an edge: a circle or arc round the tool axis, read
+/// off the edge's own exact curve. Its centre in `frame`'s XY plane, its height and diameter.
+pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<(Vec2, f64, f64), String> {
+    use solidcraft_kernel::api::record::brep::Curve;
+    let exact =
+        b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
+    let Curve::Circle { frame: c, radius } = &exact.curve else {
+        return Err(format!("`{reference}` is not round: pick a hole's round top edge"));
+    };
+    let axis = unit(cross(c.x_axis, c.y_axis))
+        .ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
+    if (dot(axis, frame.z).abs() - 1.0).abs() > 1e-9 {
+        return Err(format!(
+            "`{reference}`: this hole's top edge is tilted to the tool: pick a hole that goes straight down the tool, or use a 3+2 setup"
+        ));
+    }
+    let centre = frame.point_in(c.origin);
+    Ok((Vec2::new(centre[0], centre[1]), centre[2], 2.0 * radius))
 }
 
 /// A picked face as a probing target in `frame` (`cam_toolpath::probe`): a flat face facing up
@@ -523,7 +633,17 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
                 used.push(b.name.clone());
             }
         }
-        Strategy::Drill { holes, .. } | Strategy::ThreadMill { holes, .. } => {
+        Strategy::Drill { holes, chamfer, .. } => {
+            if holes.is_empty() {
+                return Err("pick the holes".into());
+            }
+            for reference in holes {
+                let (h, _, body) = drill_hole(st, bodies, frame, reference, chamfer.is_some())?;
+                g.holes.push(h);
+                used.push(body);
+            }
+        }
+        Strategy::ThreadMill { holes, .. } => {
             if holes.is_empty() {
                 return Err("pick the holes".into());
             }
@@ -573,6 +693,9 @@ pub struct DisplayPath {
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
+    /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
+    /// there (the first point: the first piece's), so a click on a piece names its move.
+    pub moves: Vec<usize>,
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -600,8 +723,14 @@ struct Entry {
     session: u64,
     operation: String,
     setup: String,
-    /// Hash of the operation, its tool and its setup (operations left out).
+    /// Hash of the operation (its hand edits left out), its tool and its setup (operations left
+    /// out): what the strategy's toolpath depends on.
     key: u64,
+    /// Hash of the operation's hand edits: what the edited toolpath also depends on.
+    edits: u64,
+    /// The strategy's own toolpath, before the hand edits: a change of edits alone runs them
+    /// again on it without making it again.
+    raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
     /// The design revision it was last found current at.
@@ -631,12 +760,23 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     let tool = mfg.tool(&op.tool);
     let mut bare = setup.clone();
     bare.operations.clear();
+    let mut op = op.clone();
+    op.edits.clear();
     let mut h = DefaultHasher::new();
-    serde_json::to_string(op).ok()?.hash(&mut h);
+    serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
-    super::manufacture_scribe::curve_key(s, op).hash(&mut h);
+    super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
     Some((h.finish(), setup.id.clone()))
+}
+
+/// Hash of operation `op_id`'s hand edits.
+fn edits_of(s: &Session, op_id: &str) -> Option<u64> {
+    let (si, oi) = s.doc.manufacture.find_operation(op_id)?;
+    let op = s.doc.manufacture.setups.get(si)?.operations.get(oi)?;
+    let mut h = DefaultHasher::new();
+    serde_json::to_string(&op.edits).ok()?.hash(&mut h);
+    Some(h.finish())
 }
 
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
@@ -648,11 +788,22 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     if e.checked == Some(s.doc_revision()) {
         return true;
     }
-    let ok = key_of(s, &e.operation).is_some_and(|(k, setup)| k == e.key && setup == e.setup) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies));
+    let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
         e.checked = Some(s.doc_revision());
     }
     ok
+}
+
+/// Whether the strategy's toolpath in `e` still matches the design (its hand edits aside).
+fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
+    key_of(s, &e.operation).is_some_and(|(k, setup)| k == e.key && setup == e.setup) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+}
+
+/// The current toolpath of `op_id` (hand edits run), when there is one.
+pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>> {
+    let st = s.world_state().ok()?;
+    cached(s, &st, op_id).map(|(t, _)| t)
 }
 
 /// Every generated toolpath of this session's design that is still current, in program order.
@@ -730,34 +881,58 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     if matches!(strategy, Strategy::Locked(_)) {
         return Err("imported toolpaths can't be shown in this version yet".into());
     }
-    let wcs = Frame::of_wcs(&setup.wcs)?;
-    let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    let toolpath = match strategy {
-        // Engraving has its own crate: the text's font and the control's engraving cycle.
-        Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-        // So has scribing: imported curves followed on the part's exact faces.
-        Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
-            Some(made) => {
-                let (toolpath, read) = made?;
-                used.extend(read);
-                toolpath
-            }
-            None => return Err("this scribe operation is not a fixed-axis one".into()),
-        },
-        _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+    // The strategy's toolpath: kept when only the hand edits changed, else made again.
+    let kept_raw = {
+        let kept = store();
+        kept.iter()
+            .filter(|e| e.session == s.uid && e.operation == op_id)
+            .find(|e| strategy_current(s, Some(st), e))
+            .map(|e| (e.raw.clone(), e.bodies.clone()))
     };
+    let (raw, mut used, bodies_read) = match kept_raw {
+        Some((raw, bodies)) => (raw, Vec::new(), Some(bodies)),
+        None => {
+            let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
+            let raw = match strategy {
+                // Engraving has its own crate: the text's font and the control's engraving cycle.
+                Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                // So has scribing: imported curves followed on the part's exact faces.
+                // It never refuses: what it can't scribe is named in its findings.
+                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
+                    Some((toolpath, read)) => {
+                        used.extend(read);
+                        toolpath
+                    }
+                    None => {
+                        super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis")
+                    }
+                },
+                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+            };
+            (Arc::new(raw), used, None)
+        }
+    };
+    // The hand edits, run on it and checked (`manufacture_toolpath_edit`).
+    let toolpath = super::manufacture_toolpath_edit::edited(st, setup, op, tool, &frame, &raw);
+    let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let stats = stats_of(&toolpath);
     let toolpath = Arc::new(toolpath);
-    used.extend(setup.part_bodies.iter().cloned());
-    used.sort();
-    used.dedup();
-    let bodies = used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect();
-    if let Some((key, setup_id)) = key_of(s, op_id) {
+    let bodies = match bodies_read {
+        Some(b) => b,
+        None => {
+            used.extend(setup.part_bodies.iter().cloned());
+            used.sort();
+            used.dedup();
+            used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect()
+        }
+    };
+    if let (Some((key, setup_id)), Some(edits)) = (key_of(s, op_id), edits_of(s, op_id)) {
         let mut kept = store();
-        kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key));
+        kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
+        let raw = raw.clone();
         if kept.len() >= MAX_KEPT {
             let extra = kept.len() + 1 - MAX_KEPT;
             kept.drain(..extra);
@@ -767,6 +942,8 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
             operation: op_id.to_string(),
             setup: setup_id,
             key,
+            edits,
+            raw,
             bodies,
             checked: Some(s.doc_revision()),
             toolpath: toolpath.clone(),
@@ -852,6 +1029,7 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
         .map(|p| DisplayPath {
             rapid: p.rapid,
             feed: p.feed,
+            moves: p.moves,
             points: p
                 .points
                 .into_iter()
@@ -890,6 +1068,11 @@ pub fn wcs_ray_on_plane(s: &Session, setup: &str, origin: Vec3, direction: Vec3,
 // ---------------------------------------------------------------------------------------------
 // Commands
 
+/// How many hand edits are turned on for an operation (0 for an unknown one).
+fn edits_on(s: &Session, op_id: &str) -> usize {
+    s.doc.manufacture.find_operation(op_id).map_or(0, |(si, oi)| s.doc.manufacture.setups[si].operations[oi].edits.iter().filter(|e| e.on).count())
+}
+
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.generate";
     let r: GenerateParams = crate::schema::read(CMD, p)?;
@@ -899,7 +1082,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
             let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
             let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(json!({ "generated": [Generated { operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }))
+            Ok(
+                json!({ "generated": [Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }),
+            )
         }
         (None, Some(setup)) => {
             let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
@@ -908,7 +1093,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             let mut failed = Vec::new();
             for op in ops {
                 match toolpath_of(s, &st, &op) {
-                    Ok((t, stats, reused)) => generated.push(Generated { operation: op, reused, stats, findings: t.findings.clone() }),
+                    Ok((t, stats, reused)) => {
+                        generated.push(Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() })
+                    }
                     Err(error) => failed.push(GenerateFailure { operation: op, error }),
                 }
             }
