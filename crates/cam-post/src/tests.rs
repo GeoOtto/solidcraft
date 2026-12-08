@@ -587,6 +587,7 @@ fn probe_moves_are_refused_until_probing_is_posted() {
             overtravel: 10.16,
             clearance: 5.08,
             stylus_radius: 3.0,
+            update: Default::default(),
         },
         to: p(0.0, 0.0, 0.2),
         axis: UP,
