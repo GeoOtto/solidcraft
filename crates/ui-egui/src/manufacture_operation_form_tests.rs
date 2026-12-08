@@ -362,15 +362,16 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
     assert!(back.stepdown.is_empty() && !back.ramp, "read back as one pass, no ramp");
 
-    // Other types keep their ramp and half-diameter stepdown, also when switched to and back.
+    // Other types keep their half-diameter stepdown, also when switched to and back; no type
+    // starts with a ramp (George, 2026-12-08).
     let mut pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
-    assert!(pocket.ramp);
+    assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
     let tool = program_of(&p).tool("em10").cloned();
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
     assert!(!pocket.ramp && pocket.stepdown.is_empty());
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
-    assert!(pocket.ramp);
+    assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
 }
 

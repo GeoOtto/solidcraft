@@ -719,9 +719,8 @@ impl OperationForm {
         if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
-        // A new contour comes straight down, no ramp (George, 2026-12-07); its stepdown is the
-        // tool's (`take_tool`), one full-depth pass when the preset gives none.
-        form.ramp = strategy != StrategyChoice::Contour;
+        // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the preset
+        // gives none (George, 2026-12-07).
         form
     }
 
@@ -1054,10 +1053,9 @@ impl OperationForm {
         let was = self.strategy;
         self.strategy = choice;
         self.note = None;
-        // Into a new contour: no ramp and the tool's stepdown, else one pass; out of one, the
-        // other types' defaults back (George, 2026-12-07).
+        // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
+        // default back (George, 2026-12-07). The ramp box is left as the programmer set it.
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
-            self.ramp = choice != StrategyChoice::Contour;
             let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
                 (_, Some(s), _) => length_input::shown(doc, s),
