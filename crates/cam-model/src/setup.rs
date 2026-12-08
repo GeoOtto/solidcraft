@@ -15,6 +15,15 @@ pub struct Setup {
     /// Id of the machine in the document's machine list.
     pub machine: Option<String>,
     pub wcs: Wcs,
+    /// The picks `wcs.origin` was made from (faces, edges, axes and corners on the part, the stock
+    /// or a fixture), kept so they can be solved again and compared. `None`: zero was set another
+    /// way. Every reader reads `wcs.origin`, never this, and nothing moves a zero from it by
+    /// itself: when the picks solve somewhere else, or one no longer resolves, the setup's zero
+    /// counts as not checked until a person re-pins it or removes the picks. A command that sets
+    /// or moves zero another way clears this in the same step (or is refused), so a stored
+    /// origin and picks that disagree are never saved together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_from: Option<Vec<crate::ZeroPick>>,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
