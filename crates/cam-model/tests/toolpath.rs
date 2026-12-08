@@ -86,6 +86,9 @@ mod compensation {
         assert!(refused(vec![on(CompSide::Left), line(), rapid(), off(), line()]), "a rapid inside");
         let cycle = mv(MoveKind::Cycle { cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 1.0, retract: 1.0 });
         assert!(refused(vec![on(CompSide::Left), line(), cycle, off(), line()]), "a cycle inside");
+        // A probe move inside a span: that toolpath is refused (its operation left out at Post).
+        assert!(refused(vec![on(CompSide::Left), line(), mv(MoveKind::ProbeMove), off(), line()]), "a protected probe move inside");
+        assert!(compensation_spans(&[rapid(), mv(MoveKind::ProbeMove), rapid()]).is_ok(), "probe moves outside any span are not this check's");
     }
 
     #[test]
