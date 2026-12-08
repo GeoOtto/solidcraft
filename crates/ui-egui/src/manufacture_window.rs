@@ -962,6 +962,8 @@ fn program_view(
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
         crate::manufacture_actions::show(app, ui, target.as_deref());
     }
+    // The simulation plays the same setup Simulate and Post act on.
+    crate::manufacture_playback_view::panel(app, ui, target.as_deref());
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
