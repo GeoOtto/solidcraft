@@ -47,10 +47,16 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Engrave(_)
+            // A probe's moves come from its cycles, a locked toolpath's from its import, and a
+            // scribe reads only clearance and retract, as distances above the stock: no height
+            // here is an absolute one a reference could stand for.
+            | Strategy::Probe(_)
+            | Strategy::Scribe { .. }
+            | Strategy::Locked(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
-        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     }
 }
 
@@ -72,10 +78,16 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Engrave(_)
+            // A probe's moves come from its cycles, a locked toolpath's from its import, and a
+            // scribe reads only clearance and retract, as distances above the stock: no height
+            // here is an absolute one a reference could stand for.
+            | Strategy::Probe(_)
+            | Strategy::Scribe { .. }
+            | Strategy::Locked(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
-        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     }
 }
 
