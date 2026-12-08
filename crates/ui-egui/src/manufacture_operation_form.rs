@@ -256,6 +256,15 @@ const FINISH_STEPOVER: f64 = 0.254;
 /// Clearance and retract heights above the top, mm, when nothing else gives them.
 const CLEARANCE_ABOVE: f64 = 10.0;
 const RETRACT_ABOVE: f64 = 5.0;
+/// The same in an inch design, round in inches: 0.4 in and 0.2 in (George, 2026-12-07).
+const CLEARANCE_ABOVE_INCH: f64 = 0.4 * 25.4;
+const RETRACT_ABOVE_INCH: f64 = 0.2 * 25.4;
+
+/// How far above the top a new operation's clearance and retract heights start, mm: round
+/// numbers in the design's unit.
+fn above(doc: &Document) -> (f64, f64) {
+    if length_input::unit(doc) == "in" { (CLEARANCE_ABOVE_INCH, RETRACT_ABOVE_INCH) } else { (CLEARANCE_ABOVE, RETRACT_ABOVE) }
+}
 
 /// George's engraving defaults (his Fusion add-in Engrave Text (G47), 2026-12-04), mm and mm/min:
 /// 0.125 in letters, 0.005 in deep, the R plane 0.1 in above the face, F15 and E10 in/min.
@@ -624,8 +633,8 @@ impl OperationForm {
             stepover: len(1.0),
             radial_stock: len(0.0),
             axial_stock: len(0.0),
-            clearance: len(top + CLEARANCE_ABOVE),
-            retract: len(top + RETRACT_ABOVE),
+            clearance: len(top + above(doc).0),
+            retract: len(top + above(doc).1),
             ramp: true,
             ramp_angle: "3 deg".into(),
             lead_radius: len(1.0),
@@ -1098,14 +1107,15 @@ impl OperationForm {
         }
         let (top, bottom) = match self.strategy {
             StrategyChoice::Face => (z("stock_top").or(z("part_top")), z("part_top")),
-            // 3D: from the stock's top down to the lowest picked face, else the stock's bottom.
-            s if s.is_3d() => (z("stock_top").or(z("part_top")), lowest.or(z("stock_bottom"))),
+            // 3D: from the stock's top down to the lowest picked face, else the part's bottom
+            // (never left at 0 for stock given as a body; George, 2026-12-07), else the stock's.
+            s if s.is_3d() => (z("stock_top").or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
             _ => (z("part_top"), lowest),
         };
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
-            refill(&mut self.clearance, &mut self.filled.clearance, len(t + CLEARANCE_ABOVE));
-            refill(&mut self.retract, &mut self.filled.retract, len(t + RETRACT_ABOVE));
+            refill(&mut self.clearance, &mut self.filled.clearance, len(t + above(doc).0));
+            refill(&mut self.retract, &mut self.filled.retract, len(t + above(doc).1));
         }
         if let Some(b) = bottom {
             refill(&mut self.bottom, &mut self.filled.bottom, len(b));
@@ -1489,8 +1499,8 @@ impl OperationForm {
             let len = |mm: f64| length_input::shown(doc, mm);
             self.top = len(0.0);
             self.engrave_top = len(0.0);
-            self.clearance = len(CLEARANCE_ABOVE);
-            self.retract = len(RETRACT_ABOVE);
+            self.clearance = len(above(doc).0);
+            self.retract = len(above(doc).1);
         }
     }
 
@@ -2156,7 +2166,7 @@ fn need_note(want: Geometry) -> String {
 
 /// Add the clicked items to the geometry, or take them out when all of them are in already.
 fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
-    use solidcraft_engine::cmd::manufacture_plane::{ChamferFace, chamfer_edges, chamfer_of_edge, edge_loop};
+    use solidcraft_engine::cmd::manufacture_plane::{ChamferFace, chamfer_edges, chamfer_of_edge, edge_loop, hole_countersink};
     let Ok(st) = app.session.world_state() else { return };
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
@@ -2168,10 +2178,20 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     // drills the round wall that meets it (Generate thread, 2026-12-07).
     let rims = into_geometry && form.strategy == StrategyChoice::Drill;
     let mut modelled: Option<ChamferFace> = None;
+    // A hole picked for drilling with a countersink modelled at its top: the hole chamfer's
+    // width comes from it (Vera, 2026-12-07).
+    let mut countersink: Option<ChamferFace> = None;
     let picked = {
         let plane = form.plane();
         let mut items = Vec::new();
         for item in &app.session.selection {
+            if rims && countersink.is_none() {
+                countersink = match item {
+                    Sel::Face { body, index, .. } => hole_countersink(&st, &app.session, &form.setup, plane, body, Some(*index), None),
+                    Sel::Edge { body, index, .. } => hole_countersink(&st, &app.session, &form.setup, plane, body, None, Some(*index)),
+                    _ => None,
+                };
+            }
             let chain = match item {
                 Sel::Face { body, index, .. } if chamfering => chamfer_edges(&st, &app.session, &form.setup, plane, body, *index),
                 Sel::Edge { body, index, .. } if chamfering => chamfer_of_edge(&st, &app.session, &form.setup, plane, body, *index),
@@ -2214,6 +2234,11 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     form.auto_holes = false;
     if let Some(size) = modelled.filter(|_| form.geometry.len() > before) {
         take_chamfer_size(app, form, size);
+    }
+    if let Some(size) = countersink.filter(|_| form.geometry.len() > before) {
+        form.hole_chamfer_by = 0;
+        form.hole_chamfer_size = length_input::shown(&app.session.doc, size.width);
+        form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.hole_chamfer_size).to_string());
     }
 }
 

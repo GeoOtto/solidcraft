@@ -499,6 +499,13 @@ pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
 }
 
+/// A refusal as the Manufacture panels show it: what went wrong, without the engine's
+/// "invalid parameters for `command`: " in front (George, 2026-12-07: errors in shop words,
+/// never command text).
+pub(crate) fn shop_error(error: &str) -> &str {
+    error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text)
+}
+
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
 /// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
 fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -516,7 +523,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut run: Option<(&'static str, Value)> = None;
     with_pinned_buttons(ui, "cam_form", |ui| {
         if let Some(e) = &w.error {
-            ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
+            ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
         }
         match w.form.take() {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
@@ -568,7 +575,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     if w.form.is_none()
         && let Some(e) = &w.error
     {
-        ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
+        ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
     }
     program_view(app, ui, &program, &mut w, &mut run, &mut import);
     let ctx = ui.ctx().clone();
