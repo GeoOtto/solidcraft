@@ -1101,11 +1101,33 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     let p = program(&mut app);
     let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((back.strategy, back.tool.as_str(), back.geometry.clone()), (StrategyChoice::Probe, "probe6", form.geometry.clone()));
-    back.probe_kind = 7; // bore
+    back.probe_kind = 8; // bore
     back.overtravel = "0.3".into();
     let (_, params) = back.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["probe"], "bore");
     assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
+    assert!(params["kind"].get("update").is_none(), "the work offset is the default and is left out");
+
+    // A bore can correct the tool that cut it instead: the tool is named, with its null band.
+    back.probe_update = 1;
+    assert_eq!(back.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_probe_update_no_tool"));
+    back.probe_update_tool = "em10".into();
+    back.probe_null_band = "0.001".into();
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["update"]["set"], "tool_offset");
+    assert_eq!(params["kind"]["update"]["tool"], "em10");
+    assert!((params["kind"]["update"]["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((again.probe_update, again.probe_update_tool.as_str(), again.probe_null_band.as_str()), (1, "em10", "0.001 in"));
+    // Any other type sets the work offset, whatever the choice was left at; the corners are offered.
+    back.probe_kind = 1;
+    let (_, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["probe"], "corner_external");
+    assert!(params["kind"].get("update").is_none());
+    back.probe_kind = 14;
+    assert_eq!(back.command(&app.session.doc).unwrap().1["kind"]["probe"], "corner_internal");
 
     // Leaving probing drops the probe: the tool row then takes the first cutter.
     let probe_tool = p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "probe6").cloned().unwrap();

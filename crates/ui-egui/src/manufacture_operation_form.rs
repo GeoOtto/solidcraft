@@ -25,8 +25,8 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, OperationKind, Passes, Probe, ProbeKind, Setup,
-    Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, OperationKind, Passes, Probe, ProbeKind,
+    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -211,6 +211,8 @@ pub struct GroupForm {
 /// The probe types, in the Type list's order: the shop's, most used first (the model's order).
 const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::SurfaceZ,
+    // The shop finds a part by its outside corner (Post thread, 2026-12-08), so it is near the top.
+    ProbeKind::CornerExternal,
     ProbeKind::RectBoss,
     ProbeKind::WebX,
     ProbeKind::WebY,
@@ -223,6 +225,7 @@ const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::PocketX,
     ProbeKind::PocketY,
     ProbeKind::RectPocket,
+    ProbeKind::CornerInternal,
 ];
 
 /// The surface groups' roles, in the Role list's order.
@@ -467,6 +470,11 @@ pub struct OperationForm {
     pub probe_feed: String,
     pub probe_clearance: String,
     pub from_stock: bool,
+    /// Probing a bore or a boss: what the measurement corrects (0 the work offset, 1 a tool's
+    /// offset), the tool whose offset it is (never a probe) and the null band (a length).
+    pub probe_update: usize,
+    pub probe_update_tool: String,
+    pub probe_null_band: String,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -693,6 +701,9 @@ impl OperationForm {
             boundary_region: None,
             groups: Vec::new(),
             probe_kind: 0,
+            probe_update: 0,
+            probe_update_tool: String::new(),
+            probe_null_band: len(0.0),
             overtravel: len(DEFAULT_OVERTRAVEL),
             probe_feed: mm_per_min(doc, DEFAULT_PROBE_FEED),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
@@ -896,6 +907,14 @@ impl OperationForm {
                 self.probe_feed = mm_per_min(doc, probe.feed);
                 self.probe_clearance = len(probe.clearance);
                 self.from_stock = probe.from_stock;
+                match &probe.update {
+                    ProbeUpdate::WorkOffset => self.probe_update = 0,
+                    ProbeUpdate::ToolOffset { tool, null_band } => {
+                        self.probe_update = 1;
+                        self.probe_update_tool = tool.clone();
+                        self.probe_null_band = len(*null_band);
+                    }
+                }
             }
             Strategy::Engrave(e) => {
                 self.geometry = e.face.iter().cloned().collect();
@@ -1314,14 +1333,26 @@ impl OperationForm {
         let len = |text: &str, label: &str| -> Result<f64, String> {
             length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
+        let probe = PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ);
+        // A tool's offset is corrected only from a bore or a boss; on any other type the choice
+        // is not shown and the work offset is what is set.
+        let update = if self.probe_update == 1 && updates_tool(probe) {
+            if self.probe_update_tool.trim().is_empty() {
+                return Err(tr!("ui.cam_op_probe_update_no_tool").to_string());
+            }
+            ProbeUpdate::ToolOffset { tool: self.probe_update_tool.clone(), null_band: len(&self.probe_null_band, tr!("ui.cam_op_probe_null_band"))? }
+        } else {
+            ProbeUpdate::WorkOffset
+        };
         Ok(Probe {
-            probe: PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ),
+            probe,
             target: if self.from_stock { Vec::new() } else { target },
             overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
             feed: eval_feed(doc, &self.probe_feed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
             from_stock: self.from_stock,
+            update,
         })
     }
 
@@ -3262,11 +3293,18 @@ fn offset_name(offset: WorkOffset) -> String {
     }
 }
 
+/// Whether a probe of this type can correct a tool's offset instead of the work offset: a bore
+/// or a boss only (`ProbeUpdate::check`).
+fn updates_tool(probe: ProbeKind) -> bool {
+    matches!(probe, ProbeKind::Bore | ProbeKind::Boss)
+}
+
 /// The probe's rows: what it measures, from the model or the stock box, the work offset it
 /// updates (the setup's own, shown, not chosen), the overtravel and the feed.
 fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm) {
     let kinds = [
         tr!("ui.cam_op_probe_surface_z"),
+        tr!("ui.cam_op_probe_corner_external"),
         tr!("ui.cam_op_probe_rect_boss"),
         tr!("ui.cam_op_probe_web_x"),
         tr!("ui.cam_op_probe_web_y"),
@@ -3279,6 +3317,7 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
         tr!("ui.cam_op_probe_pocket_x"),
         tr!("ui.cam_op_probe_pocket_y"),
         tr!("ui.cam_op_probe_rect_pocket"),
+        tr!("ui.cam_op_probe_corner_internal"),
     ];
     tip(ui, tr!("ui.cam_op_tip_probe_kind"), |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut form.probe_kind, &kinds)
@@ -3288,7 +3327,34 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
     }
     tip(ui, tr!("ui.cam_op_tip_probe_from_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_probe_from_stock"), &mut form.from_stock));
     let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
-    tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+    // A bore or a boss can correct the tool that cut it instead (Post thread, 2026-12-08).
+    let tool_offset = PROBE_KINDS.get(form.probe_kind).is_some_and(|k| updates_tool(*k));
+    if tool_offset {
+        let updates = [tr!("ui.cam_op_probe_update_work"), tr!("ui.cam_op_probe_update_tool")];
+        tip(ui, tr!("ui.cam_op_tip_probe_update"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update"), "cam_op_probe_update", &mut form.probe_update, &updates)
+        });
+    }
+    if tool_offset && form.probe_update == 1 {
+        let cutters: Vec<&Tool> = p.tools.iter().filter(|t| t.kind != ToolKind::Probe).collect();
+        let names: Vec<String> = cutters.iter().map(|t| format!("T{} {}", t.number, t.description)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        if cutters.is_empty() {
+            ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
+        } else {
+            // The first cutting tool until one is chosen, so what is shown is what is saved.
+            let mut at = cutters.iter().position(|t| t.id == form.probe_update_tool).unwrap_or(0);
+            tip(ui, tr!("ui.cam_op_tip_probe_update_tool"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update_tool_pick"), "cam_op_probe_update_tool", &mut at, &names)
+            });
+            if let Some(t) = cutters.get(at) {
+                form.probe_update_tool = t.id.clone();
+            }
+        }
+        tip(ui, tr!("ui.cam_op_tip_probe_null_band"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_probe_null_band"), &mut form.probe_null_band));
+    } else {
+        tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+    }
     let unit = length_input::unit(&app.session.doc).to_string();
     tip(ui, tr!("ui.cam_op_tip_overtravel"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_overtravel"), &mut form.overtravel));
     tip(ui, tr!("ui.cam_op_tip_probe_feed"), |ui| {
