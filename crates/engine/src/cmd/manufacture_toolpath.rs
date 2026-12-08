@@ -59,7 +59,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<ToolpathResult>)
         .noundo()
         .read_only()
-        .params("operation: id; moves?: bool (true) → operation, stats {moves, cutting_length, rapid_length, holes, feed_time_s, z_min, z_max}, toolpath (refused until generated, or once what it was made from changed)"),
+        .params("operation: id; moves?: bool (true) → operation, stats {moves, cutting_length, rapid_length, holes, feed_time_s, z_min, z_max, generate_time_s}, toolpath (refused until generated, or once what it was made from changed)"),
     CommandSpec::new("cam.geometry.measure", "Measure Machining Geometry", crate::checked!("cam.geometry.measure", measure))
         .contract(&MEASURE)
         .output(output_schema_for::<MeasureResult>)
@@ -1028,6 +1028,8 @@ pub struct ShownToolpath {
     /// What the strategy reported about this toolpath (the toolpath's findings), each placed in
     /// design coordinates.
     pub findings: Arc<Vec<ShownFinding>>,
+    /// How long it took to make, s.
+    pub generate_time_s: f64,
 }
 
 /// One of a toolpath's findings, at its point in design coordinates.
@@ -1221,6 +1223,7 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
                 paths: e.paths.clone(),
                 axis: e.axis,
                 findings: e.findings.clone(),
+                generate_time_s: e.stats.generate_time_s,
             },
         ));
     }
@@ -1260,6 +1263,20 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
 /// [`toolpath_of`], stopping when `stop`'s flag is set ([`STOPPED`]) and telling it how far it
 /// has got.
 fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    toolpath_made(s, st, op_id, stop).map_err(height_words)
+}
+
+/// A strategy's refusal of heights it can't cut between, in the words on the operation's form
+/// (the strategies name the parameter and its value, which reads as nonsense in the shop).
+fn height_words(error: String) -> String {
+    const BOTTOM_NOT_BELOW_TOP: [&str; 3] = ["bottom (below the top)", "bottom (not below the top)", "bottom height (above the top)"];
+    if BOTTOM_NOT_BELOW_TOP.iter().any(|w| error.contains(w)) {
+        return "Bottom height must be below Top height: nothing is left to cut between them. Set Bottom lower, or Top higher.".into();
+    }
+    error
+}
+
+fn toolpath_made(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
         stop.report(1.0);
         return Ok((t, stats, true));
@@ -1267,6 +1284,7 @@ fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     if stopped(stop) {
         return Err(STOPPED.into());
     }
+    let started = web_time::Instant::now();
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
@@ -1347,7 +1365,8 @@ fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
-    let stats = stats_of(&toolpath);
+    let mut stats = stats_of(&toolpath);
+    stats.generate_time_s = started.elapsed().as_secs_f64();
     let toolpath = Arc::new(toolpath);
     used.extend(setup.part_bodies.iter().cloned());
     used.sort();
@@ -1410,6 +1429,7 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
         feed_time_s: f.feed_time_s,
         z_min: f.z_min,
         z_max: f.z_max,
+        generate_time_s: 0.0,
     }
 }
 

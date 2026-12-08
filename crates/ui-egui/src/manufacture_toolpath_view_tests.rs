@@ -70,15 +70,39 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     assert!(painted(&h).is_empty(), "nothing generated, nothing drawn");
     let op = generated(&mut h);
     let t = Tokens::get();
-    let colours = painted(&h);
-    assert!(colours.contains(&t.accent), "cuts in the accent colour");
-    assert!(colours.contains(&t.warning), "rapids in the warning colour");
+    assert!(painted(&h).is_empty(), "a toolpath is hidden until its operation is selected");
+    // Selected, alone: the plain colours, so rapids and cuts read apart.
+    set_selected(&h.ctx, &[op.clone()]);
     set_picked(&h.ctx, Some(op.clone()));
     assert_eq!(picked(&h.ctx), Some(op.clone()));
     let colours = painted(&h);
-    assert!(colours.iter().all(|c| *c == t.sel_edge), "the picked operation in the selection colour");
+    assert!(colours.contains(&t.accent), "cuts in the accent colour");
+    assert!(colours.contains(&t.warning), "rapids in the warning colour");
+    // Among others, the picked one is in the selection colour and the others dimmed.
+    let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    let other = h
+        .app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "T1", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes}, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap()["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.app.run("cam.operation.generate", json!({"operation": other})).unwrap();
+    let alone = painted(&h).len();
+    set_ops_shown(&h.ctx, &[other.as_str()], true);
+    let colours = painted(&h);
+    assert!(colours.len() > alone, "an open eye keeps another toolpath showing");
+    assert!(colours.contains(&t.sel_edge), "the picked operation in the selection colour");
+    assert!(!colours.contains(&t.accent) && !colours.contains(&t.warning), "the others dimmed: {colours:?}");
+    set_ops_shown(&h.ctx, &[other.as_str()], false);
+    // Nothing selected: nothing drawn, until an eye is opened.
     set_picked(&h.ctx, None);
-    set_ops_shown(&h.ctx, &[op.as_str()], false);
+    set_selected(&h.ctx, &[]);
     assert!(painted(&h).is_empty());
     set_ops_shown(&h.ctx, &[op.as_str()], true);
     assert!(!painted(&h).is_empty());
@@ -105,6 +129,27 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
 }
 
 #[test]
+fn an_operation_says_how_long_its_toolpath_took_to_generate() {
+    assert_eq!(time_text(0.0412), "0.04 s");
+    assert_eq!(time_text(4.24), "4.2 s");
+    assert_eq!(time_text(59.96), "1 min 0 s");
+    assert_eq!(time_text(72.4), "1 min 12 s");
+    assert_eq!(time_text(f64::NAN), "0.00 s");
+    let mut h = Harness::new();
+    assert!(generated_in(&h.app, &["none"]).is_none(), "nothing generated, no time");
+    let op = generated(&mut h);
+    let took = generate_time(&h.app, &op).expect("a generated operation keeps its time");
+    assert!(took > 0.0);
+    assert_eq!(generated_in(&h.app, &[op.as_str()]), Some(tr!("ui.cam.generated_in", time = &time_text(took)).to_string()));
+    // Generated again with nothing changed, it keeps the time it was made in.
+    h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
+    assert_eq!(generate_time(&h.app, &op), Some(took));
+    // Edited, its old toolpath and its time are gone until it is generated again.
+    h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
+    assert!(generated_in(&h.app, &[op.as_str()]).is_none());
+}
+
+#[test]
 fn the_eyes_in_the_manufacture_tree_show_and_hide_each_operation_and_a_whole_setup() {
     let mut h = Harness::new();
     let op = generated(&mut h);
@@ -112,21 +157,37 @@ fn the_eyes_in_the_manufacture_tree_show_and_hide_each_operation_and_a_whole_set
     crate::manufacture_window::open(&mut h.app);
     h.frames(3);
     let click = |h: &mut Harness, handle: &str| h.step(&json!({"click": {"handle": handle}})).unwrap_or_else(|e| panic!("{handle}: {e}"));
-    assert!(op_shown(&h.ctx, &op) && setup_shown(&h.ctx, &[op.as_str()]));
-    // The operation's eye hides its toolpath; the setup's eye then reads closed.
+    // Every eye starts closed, and with nothing selected no toolpath is drawn.
+    assert!(!op_shown(&h.ctx, &op) && !setup_shown(&h.ctx, &[op.as_str()]));
+    assert!(painted(&h).is_empty(), "hidden until selected");
+    // Selecting the operation's row shows its toolpath; selecting its setup shows the setup's.
+    click(&mut h, &format!("cam:{op}"));
+    h.frames(2);
+    assert!(!painted(&h).is_empty(), "the selected operation's toolpath shows");
+    assert!(!op_shown(&h.ctx, &op), "its eye stays as it was");
+    click(&mut h, &format!("cam:{setup}"));
+    h.frames(2);
+    assert!(!painted(&h).is_empty(), "a selected setup shows its operations' toolpaths");
+    // Selecting something else hides it again.
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.pick = None;
+    }
+    h.frames(2);
+    assert!(painted(&h).is_empty());
+    // The operation's eye keeps its toolpath showing with nothing selected; the setup's eye then
+    // reads open, and a click on it closes every eye of the setup.
     click(&mut h, &format!("cam:{op}:eye"));
     h.frames(2);
+    assert!(op_shown(&h.ctx, &op) && setup_shown(&h.ctx, &[op.as_str()]));
+    assert!(!painted(&h).is_empty(), "an open eye keeps the toolpath showing");
+    click(&mut h, &format!("cam:{setup}:eye"));
+    h.frames(2);
     assert!(!op_shown(&h.ctx, &op));
-    assert!(!setup_shown(&h.ctx, &[op.as_str()]));
-    assert!(painted(&h).is_empty(), "a hidden toolpath is not drawn");
-    // The setup's eye shows every operation again, and hides them all on the next click.
+    assert!(painted(&h).is_empty());
     click(&mut h, &format!("cam:{setup}:eye"));
     h.frames(2);
     assert!(op_shown(&h.ctx, &op));
     assert!(!painted(&h).is_empty());
-    click(&mut h, &format!("cam:{setup}:eye"));
-    h.frames(2);
-    assert!(!op_shown(&h.ctx, &op));
     // Hiding is only how it is drawn: the toolpath is still current.
     assert_eq!(h.app.run("cam.operation.generate", json!({"operation": op})).unwrap()["generated"][0]["reused"], json!(true));
 }
@@ -134,15 +195,15 @@ fn the_eyes_in_the_manufacture_tree_show_and_hide_each_operation_and_a_whole_set
 #[test]
 fn a_setup_eye_is_open_while_any_of_its_toolpaths_is_shown() {
     let ctx = egui::Context::default();
-    assert!(setup_shown(&ctx, &[]), "no operations: open");
+    assert!(!setup_shown(&ctx, &[]) && !setup_shown(&ctx, &["a", "b"]), "every eye starts closed");
+    set_ops_shown(&ctx, &["a", "b", "c"], true);
     assert!(setup_shown(&ctx, &["a", "b"]));
     set_ops_shown(&ctx, &["a"], false);
-    assert!(setup_shown(&ctx, &["a", "b"]), "one still shown");
+    assert!(setup_shown(&ctx, &["a", "b"]), "one still kept showing");
     set_ops_shown(&ctx, &["b"], false);
     assert!(!setup_shown(&ctx, &["a", "b"]));
     assert!(setup_shown(&ctx, &["c"]), "another setup's operations are untouched");
-    set_ops_shown(&ctx, &["a", "b"], true);
-    assert!(op_shown(&ctx, "a") && op_shown(&ctx, "b"));
+    assert!(!op_shown(&ctx, "a") && !op_shown(&ctx, "b") && op_shown(&ctx, "c"));
 }
 
 #[test]
@@ -197,6 +258,7 @@ fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
         paths: std::sync::Arc::new(vec![path(true, 0.0), path(false, 300.0), path(false, 1200.0), path(false, 600.0), path(false, f64::NAN)]),
         axis: None,
         findings: std::sync::Arc::new(Vec::new()),
+        generate_time_s: 0.0,
     };
     // Rapids and unreadable feeds stay out of the range.
     let range = feed_range([&tp]).unwrap();

@@ -75,6 +75,10 @@ pub struct ToolpathStats {
     /// The lowest and highest Z the tool tip reaches, in the toolpath's frame.
     pub z_min: f64,
     pub z_max: f64,
+    /// How long the toolpath took to make, s (the stock its earlier operations leave included,
+    /// for a rest operation). A toolpath taken again from the session's toolpaths keeps the time
+    /// it was made in.
+    pub generate_time_s: f64,
 }
 
 /// One generated operation in the result of `cam.operation.generate`.

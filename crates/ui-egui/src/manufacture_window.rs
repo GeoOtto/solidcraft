@@ -858,6 +858,11 @@ fn program_view(
         let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
         let mut eye = was;
         let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0, Some(&mut eye));
+        // Hovering a row says how long its toolpaths took to generate (a setup: all of its).
+        let row = match crate::manufacture_toolpath_view::generated_in(app, &ops) {
+            Some(took) => row.on_hover_text(took),
+            None => row,
+        };
         if eye != was {
             crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
         }
@@ -884,6 +889,10 @@ fn program_view(
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
             let mut eye = was;
             let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent, Some(&mut eye));
+            let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {
+                Some(took) => row.on_hover_text(took),
+                None => row,
+            };
             if eye != was {
                 crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &[oid.as_str()], eye);
             }
@@ -937,6 +946,7 @@ fn program_view(
         _ => None,
     };
     if let Some(op) = &picked_operation {
+        crate::manufacture_toolpath_view::generate_time_line(app, ui, op);
         crate::manufacture_toolpath_view::findings_list(app, ui, op);
     }
     // The stock is shown after the picked operation; with a setup picked, after its last
@@ -952,6 +962,16 @@ fn program_view(
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
     crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
+    // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
+    let selected: Vec<String> = match &w.pick {
+        Some(Pick::Setup(id)) => setups
+            .iter()
+            .filter(|s| s["id"] == id.as_str())
+            .flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str().map(str::to_string)))
+            .collect(),
+        _ => picked_operations(w),
+    };
+    crate::manufacture_toolpath_view::set_selected(ui.ctx(), &selected);
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
@@ -995,7 +1015,7 @@ fn program_view(
     // The simulation plays the same setup Simulate and Post act on.
     crate::manufacture_playback_view::panel(app, ui, target.as_deref());
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
-        ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
+        ui_kit::checkbox(ui, tr!("ui.cam.color_by_feed"), &mut w.feed_colours);
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
             crate::manufacture_stock_view::set_shown(ui.ctx(), stock);

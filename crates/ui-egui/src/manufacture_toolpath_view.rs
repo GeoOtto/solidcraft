@@ -1,7 +1,8 @@
 //! Generated toolpaths drawn over the model, in the viewport's overlay pass (no camera of its
 //! own: [`Proj`] is the one `navigation::handle` drives). Rapids are dashed, moves at feed solid;
-//! the operation picked in the Manufacture window is drawn in the selection colour and the others
-//! dimmed. The engine gives the paths already placed in the design (`shown_toolpaths`): nothing
+//! a toolpath is hidden until its operation is selected in the Manufacture window or its eye is
+//! opened there; among several, the picked operation's is drawn in the selection colour and the
+//! others dimmed. The engine gives the paths already placed in the design (`shown_toolpaths`): nothing
 //! here measures or decides geometry.
 //!
 //! With "Colour by feed" on, each move at feed is drawn in the theme's sequential analysis scale
@@ -24,8 +25,12 @@ fn picked_id() -> egui::Id {
     egui::Id::unique("manufacture_toolpath_view.picked")
 }
 
-fn hidden_id() -> egui::Id {
-    egui::Id::unique("manufacture_toolpath_view.hidden")
+fn kept_id() -> egui::Id {
+    egui::Id::unique("manufacture_toolpath_view.kept")
+}
+
+fn selected_id() -> egui::Id {
+    egui::Id::unique("manufacture_toolpath_view.selected")
 }
 
 /// The operation to draw highlighted (the Manufacture window's pick), or none.
@@ -42,41 +47,56 @@ pub(crate) fn picked(ctx: &egui::Context) -> Option<String> {
     ctx.data(|d| d.get_temp::<String>(picked_id()))
 }
 
-fn hidden(ctx: &egui::Context) -> std::collections::BTreeSet<String> {
-    ctx.data(|d| d.get_temp::<std::collections::BTreeSet<String>>(hidden_id()).unwrap_or_default())
+type Ops = std::collections::BTreeSet<String>;
+
+/// The operations whose toolpaths show because they are selected in the Manufacture tree: the
+/// picked operations, or every operation of the picked setup. A toolpath is hidden until its
+/// operation is selected (or its eye is opened).
+pub(crate) fn set_selected(ctx: &egui::Context, operations: &[String]) {
+    ctx.data_mut(|d| d.insert_temp(selected_id(), operations.iter().cloned().collect::<Ops>()));
 }
 
-/// Whether operation `op`'s toolpath is drawn: its eye in the Manufacture tree (shown until
-/// hidden there; kept for the session, not saved in the design).
+fn selected(ctx: &egui::Context) -> Ops {
+    ctx.data(|d| d.get_temp::<Ops>(selected_id()).unwrap_or_default())
+}
+
+fn kept(ctx: &egui::Context) -> Ops {
+    ctx.data(|d| d.get_temp::<Ops>(kept_id()).unwrap_or_default())
+}
+
+/// Operation `op`'s eye in the Manufacture tree: open keeps its toolpath showing whatever is
+/// selected; closed (as every eye starts) shows it only while the operation is selected. Kept
+/// for the session, not saved in the design.
 pub(crate) fn op_shown(ctx: &egui::Context, op: &str) -> bool {
-    !hidden(ctx).contains(op)
+    kept(ctx).contains(op)
 }
 
-/// Shows or hides the toolpaths of `ops` (one operation's eye, or every operation of a setup).
+/// Opens or closes the eyes of `ops` (one operation's eye, or every operation of a setup).
 pub(crate) fn set_ops_shown(ctx: &egui::Context, ops: &[&str], shown: bool) {
-    let mut h = hidden(ctx);
+    let mut k = kept(ctx);
     for op in ops {
         if shown {
-            h.remove(*op);
+            k.insert((*op).to_string());
         } else {
-            h.insert((*op).to_string());
+            k.remove(*op);
         }
     }
-    ctx.data_mut(|d| d.insert_temp(hidden_id(), h));
+    ctx.data_mut(|d| d.insert_temp(kept_id(), k));
 }
 
-/// A setup's eye: open while any of its operations' toolpaths is shown (or it has none), so a
-/// click on it hides them all; closed once all are hidden, and a click shows them all.
+/// A setup's eye: open while any of its operations' eyes is open, so a click on it closes them
+/// all; closed once all are closed, and a click opens them all.
 pub(crate) fn setup_shown(ctx: &egui::Context, ops: &[&str]) -> bool {
-    let h = hidden(ctx);
-    ops.is_empty() || ops.iter().any(|op| !h.contains(*op))
+    let k = kept(ctx);
+    ops.iter().any(|op| k.contains(*op))
 }
 
-/// The toolpaths drawn now: the current ones whose operations' eyes are open. Anything that
-/// picks or measures toolpaths in the view uses this set, so a hidden one can't be clicked.
+/// The toolpaths drawn now: the current ones whose operations are selected or have their eyes
+/// open. Anything that picks or measures toolpaths in the view uses this set, so a hidden one
+/// can't be clicked.
 pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
-    let h = hidden(ctx);
-    shown_toolpaths(&app.session).into_iter().filter(|tp| !h.contains(&tp.operation)).collect()
+    let (k, s) = (kept(ctx), selected(ctx));
+    shown_toolpaths(&app.session).into_iter().filter(|tp| k.contains(&tp.operation) || s.contains(&tp.operation)).collect()
 }
 
 /// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
@@ -274,7 +294,9 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         return;
     }
     let t = Tokens::get();
-    let picked = picked(painter.ctx());
+    // The picked operation stands out only among others: drawn alone it keeps the plain colours,
+    // so its rapids and cuts still read apart.
+    let picked = picked(painter.ctx()).filter(|p| toolpaths.iter().any(|tp| tp.operation != *p));
     let mut budget = MAX_POINTS_PER_FRAME;
     // The feed scale over every current toolpath, as the legend gives it, so hiding one never
     // repaints the others in other colours.
@@ -401,6 +423,39 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
         crate::ui_kit::Text::Report(&format!("cam_findings_{operation}"), true),
     );
     r.interact(egui::Sense::click()).clicked()
+}
+
+/// How long operation `operation`'s current toolpath took to make, s; none while it has none.
+pub(crate) fn generate_time(app: &SolveApp, operation: &str) -> Option<f64> {
+    shown_toolpaths(&app.session).into_iter().find(|tp| tp.operation == operation).map(|tp| tp.generate_time_s)
+}
+
+/// A time to make toolpaths as a person reads it: "0.04 s", "4.2 s", "1 min 12 s".
+pub(crate) fn time_text(seconds: f64) -> String {
+    let s = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    if s < 0.995 {
+        format!("{s:.2} s")
+    } else if s < 59.95 {
+        format!("{s:.1} s")
+    } else {
+        let whole = s.round();
+        format!("{} min {} s", (whole / 60.0).floor(), whole % 60.0)
+    }
+}
+
+/// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
+/// operation's time, or a setup's total. None while none of them is generated.
+pub(crate) fn generated_in(app: &SolveApp, ops: &[&str]) -> Option<String> {
+    let times: Vec<f64> =
+        shown_toolpaths(&app.session).into_iter().filter(|tp| ops.contains(&tp.operation.as_str())).map(|tp| tp.generate_time_s).collect();
+    (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
+}
+
+/// The picked operation's time to generate, a line under the tree. Nothing until generated.
+pub(crate) fn generate_time_line(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
+    if let Some(text) = generated_in(app, &[operation]) {
+        crate::ui_kit::text(ui, &text, crate::ui_kit::Text::Note("cam_generated_in"));
+    }
 }
 
 /// The picked operation's findings, one line each, under the tree. Nothing when it has none.
