@@ -602,6 +602,77 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("depth", *depth)?;
             check_passes(passes)
         }
+        Strategy::Locked(l) => check_locked(l),
+    }
+}
+
+/// Most moves one imported (locked) toolpath holds.
+pub const MAX_LOCKED_MOVES: u32 = 2_000_000;
+/// Largest stored move item of one locked toolpath, uncompressed (bytes). A reader decompresses
+/// as a stream and stops at this, before any count is trusted.
+pub const MAX_LOCKED_ITEM_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest total of every locked toolpath's stored items in one design, uncompressed (bytes).
+pub const MAX_LOCKED_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// Longest `source` text of a locked toolpath, characters.
+pub const MAX_LOCKED_SOURCE_CHARS: usize = 2000;
+
+/// A SHA-256 written as 64 lower-case hex digits.
+fn sha256_hex(name: &str, h: &str) -> Result<(), Refusal> {
+    if h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        Ok(())
+    } else {
+        Err(format!("`{name}` must be a SHA-256 in 64 lower-case hex digits"))
+    }
+}
+
+/// Checks what an imported toolpath stores in the design. Its moves are a separate item, checked
+/// against `moves_hash`, `move_count` and `bounds` when they are read (never here).
+pub fn check_locked(l: &solidcraft_cam_model::LockedToolpath) -> Result<(), Refusal> {
+    if !name_is_valid(&l.moves) {
+        return Err(format!("`moves` must name the stored move list (at most {MAX_NAME_CHARS} characters)"));
+    }
+    sha256_hex("moves_hash", &l.moves_hash)?;
+    if l.move_count == 0 || l.move_count > MAX_LOCKED_MOVES {
+        return Err(format!("an imported toolpath holds 1 to {MAX_LOCKED_MOVES} moves"));
+    }
+    point("bounds", &l.bounds[0])?;
+    point("bounds", &l.bounds[1])?;
+    if (0..3).any(|i| l.bounds[0][i] > l.bounds[1][i]) {
+        return Err("`bounds` must be the lowest corner, then the highest".into());
+    }
+    if let Some(m) = &l.model {
+        if !name_is_valid(&m.import) {
+            return Err("`model.import` must name the import feature".into());
+        }
+        sha256_hex("model.hash", &m.hash)?;
+    }
+    if let Some(k) = &l.checked {
+        for (name, h) in [
+            ("checked.moves", &k.moves),
+            ("checked.model", &k.model),
+            ("checked.tool", &k.tool),
+            ("checked.wcs", &k.wcs),
+            ("checked.stock", &k.stock),
+            ("checked.fixtures", &k.fixtures),
+        ] {
+            sha256_hex(name, h)?;
+        }
+    }
+    if l.source.chars().count() > MAX_LOCKED_SOURCE_CHARS {
+        return Err(format!("`source` must be at most {MAX_LOCKED_SOURCE_CHARS} characters"));
+    }
+    Ok(())
+}
+
+/// Under the control's comp an imported toolpath is a nominal path, and the control must be told
+/// which side: `Outside` or `Inside`, and none under computer comp.
+fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_cam_model::Compensation) -> Result<(), Refusal> {
+    use solidcraft_cam_model::{Compensation, Side};
+    match (comp, l.comp_side) {
+        (Compensation::Computer, None) => Ok(()),
+        (Compensation::Computer, Some(_)) => Err("an imported toolpath under computer comp has no `comp_side`".into()),
+        (_, Some(Side::Outside | Side::Inside)) => Ok(()),
+        (_, _) => Err("an imported toolpath under control or wear comp needs `comp_side` outside or inside".into()),
     }
 }
 
@@ -670,6 +741,12 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
     check_edits(&op.edits)?;
+    match &op.kind {
+        OperationKind::ThreeAxis(Strategy::Locked(l))
+        | OperationKind::Positional { strategy: Strategy::Locked(l), .. }
+        | OperationKind::MultiAxis(solidcraft_cam_model::MultiAxisStrategy::Locked(l)) => check_locked_comp(l, op.compensation)?,
+        _ => {}
+    }
     match &mut op.kind {
         OperationKind::ThreeAxis(s) => check_strategy(s),
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
@@ -695,6 +772,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
                     refs("faces", faces)?;
                     non_negative_length("stepover", *stepover)
                 }
+                MultiAxisStrategy::Locked(l) => check_locked(l),
             }
         }
     }
@@ -946,6 +1024,67 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
 mod tests {
     use super::*;
 
+    fn locked() -> solidcraft_cam_model::LockedToolpath {
+        solidcraft_cam_model::LockedToolpath {
+            moves: "locked/op1".into(),
+            moves_hash: "0".repeat(64),
+            move_count: 3,
+            bounds: [[0.0; 3], [1.0, 2.0, 3.0]],
+            model: None,
+            comp_side: None,
+            spindle_ccw: false,
+            checked: None,
+            source: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_locked_toolpath_is_checked_for_its_hashes_count_and_bounds() {
+        assert!(check_locked(&locked()).is_ok());
+        let bad = [
+            solidcraft_cam_model::LockedToolpath { moves: " ".into(), ..locked() },
+            solidcraft_cam_model::LockedToolpath { moves_hash: "A".repeat(64), ..locked() },
+            solidcraft_cam_model::LockedToolpath { moves_hash: "0".repeat(63), ..locked() },
+            solidcraft_cam_model::LockedToolpath { move_count: 0, ..locked() },
+            solidcraft_cam_model::LockedToolpath { move_count: MAX_LOCKED_MOVES + 1, ..locked() },
+            solidcraft_cam_model::LockedToolpath { bounds: [[2.0, 0.0, 0.0], [1.0, 2.0, 3.0]], ..locked() },
+            solidcraft_cam_model::LockedToolpath { bounds: [[f64::NAN, 0.0, 0.0], [1.0, 2.0, 3.0]], ..locked() },
+            solidcraft_cam_model::LockedToolpath {
+                model: Some(solidcraft_cam_model::LockedModel { import: "i".into(), hash: "x".into() }),
+                ..locked()
+            },
+            solidcraft_cam_model::LockedToolpath {
+                checked: Some(solidcraft_cam_model::LockedCheckKey {
+                    moves: "0".repeat(64),
+                    model: "0".repeat(64),
+                    tool: "0".repeat(64),
+                    wcs: "0".repeat(64),
+                    stock: "short".into(),
+                    fixtures: "0".repeat(64),
+                }),
+                ..locked()
+            },
+            solidcraft_cam_model::LockedToolpath { source: "x".repeat(MAX_LOCKED_SOURCE_CHARS + 1), ..locked() },
+        ];
+        for l in &bad {
+            assert!(check_locked(l).is_err(), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_toolpath_under_control_comp_needs_a_side() {
+        use solidcraft_cam_model::{Compensation, Side};
+        assert!(check_locked_comp(&locked(), Compensation::Computer).is_ok());
+        let sided = |s| solidcraft_cam_model::LockedToolpath { comp_side: Some(s), ..locked() };
+        assert!(check_locked_comp(&sided(Side::Outside), Compensation::Computer).is_err());
+        for comp in [Compensation::Control, Compensation::Wear, Compensation::InverseWear] {
+            assert!(check_locked_comp(&locked(), comp).is_err());
+            assert!(check_locked_comp(&sided(Side::On), comp).is_err());
+            assert!(check_locked_comp(&sided(Side::Outside), comp).is_ok());
+            assert!(check_locked_comp(&sided(Side::Inside), comp).is_ok());
+        }
+    }
+
     fn wcs() -> Wcs {
         Wcs { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], z_axis: [0.0, 0.0, 3.0], offset: solidcraft_cam_model::WorkOffset::G54 }
     }
@@ -1127,7 +1266,8 @@ mod tests {
             height_refs: None,
             leads: None,
         };
-        let scribe = |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
+        let scribe =
+            |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.127)).is_ok());
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.0)).is_ok());
         let none = check_strategy(&scribe(&[], 0.127)).unwrap_err();
