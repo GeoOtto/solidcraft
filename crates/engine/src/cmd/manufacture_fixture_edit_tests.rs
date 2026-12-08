@@ -199,7 +199,7 @@ fn a_save_changes_only_its_own_fixture_and_refuses_a_stale_edit() {
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
     assert_eq!(listed["hashes"][0], saved["entry"]);
     assert_eq!(listed["fixed_jaw_back"], json!([false]));
-    assert_eq!(listed["fixtures"][0]["proshop"], "https://millmold.adionsystems.com/procnc/fixtures/FX-1");
+    assert_eq!(listed["fixtures"][0]["proshop"], "https://example.com/fixtures/FX-1");
     // A new fixture with an id the library has is refused: it would replace someone's fixture.
     assert!(refused(&mut s, "cam.fixtures.save", save_params(&dir, &vise_def(), None)).contains("already has"));
     // Two people edit it; the second save is refused, and the first's change is kept.
@@ -289,7 +289,7 @@ fn setup_holding(def: &FixtureDef) -> Setup {
     setup.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
     let config =
         FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
-    setup.workholding = vec![FixtureUse { def: def.clone(), config, at: None }];
+    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None }];
     setup
 }
 
