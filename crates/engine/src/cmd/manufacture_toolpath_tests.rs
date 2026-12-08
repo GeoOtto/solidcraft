@@ -401,6 +401,40 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
 }
 
+/// The strategy's own toolpath kept for `op`, as stored.
+fn raw_of(s: &Session, op: &str) -> Arc<Toolpath> {
+    store().iter().find(|e| e.session == s.uid && e.operation == op).map(|e| e.raw.clone()).expect("a kept toolpath")
+}
+
+#[test]
+fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let first = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    let raw = raw_of(&s, &op);
+    let pass = run(&mut s, "cam.toolpath.passes", json!({"operation": op}))["passes"][0].clone();
+    let edit = run(&mut s, "cam.toolpath.edit.add", json!({"operation": op, "edit": {"edit": "reverse", "pass": pass}}))["edit"].clone();
+    // The edit alone makes the toolpath out of date.
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": op})).contains("generate it first"));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(g["reused"], json!(false));
+    assert_eq!(g["edits"], json!(1));
+    // The strategy did not run again: the same kept toolpath underneath.
+    assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
+    run(&mut s, "cam.toolpath.edit.update", json!({"operation": op, "edit": edit, "on": false}));
+    let off = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!((off["edits"].clone(), off["stats"].clone()), (json!(0), first["stats"].clone()));
+    assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
+    // Undo to before the edit was added: the unedited toolpath, still current.
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(back["edits"], json!(0));
+    assert_eq!(back["stats"], first["stats"]);
+    assert_eq!(back["reused"], json!(true), "{back}");
+}
+
 /// The shop's 6 mm probe, in the CAM model's JSON.
 fn probe_tool(id: &str) -> Value {
     json!({
