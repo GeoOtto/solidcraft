@@ -1000,7 +1000,8 @@ mod tests {
             feed_height: None,
             height_refs: None,
         };
-        let scribe = |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
+        let scribe =
+            |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.127)).is_ok());
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.0)).is_ok());
         let none = check_strategy(&scribe(&[], 0.127)).unwrap_err();
