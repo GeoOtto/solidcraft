@@ -55,6 +55,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&APP_BAR_RESET_CONTRACT)
         .output(crate::schema::output_schema_for::<crate::schema::edit::AppBarResetResult>)
         .params("Reset the saved application bar layout in the connected app; returns {reset: true}. Headless sessions validate the request only; no dialog or design change"),
+    CommandSpec::new("ui.key_tips", "Key Tips", crate::checked!("ui.key_tips", key_tips))
+        .any_part()
+        .key("F7")
+        .noundo()
+        .doc_only()
+        .contract(&KEY_TIPS_CONTRACT)
+        .output(crate::schema::output_schema_for::<crate::schema::edit::KeyTipsResult>)
+        .params("Show or hide the letters on the top-bar tabs and buttons in the app (the same as tapping Alt, for a desktop that keeps Alt). Headless calls are refused without changing the design"),
     CommandSpec::new("ui.palette", "Search Commands", crate::checked!("ui.palette", palette))
         .icon("zoom")
         .key("S")
@@ -422,6 +430,12 @@ const PALETTE_CONTRACT: crate::schema::TypedContract<crate::schema::edit::Palett
 
 /// Command search (#12190) is the app's: it opens in `SolveApp::start`, and its key can be moved
 /// in Preferences › Shortcuts like any other command's.
+const KEY_TIPS_CONTRACT: crate::schema::TypedContract<crate::schema::edit::KeyTipsParams> = crate::schema::TypedContract::new();
+
+fn key_tips(_s: &mut Session, _p: &Value) -> Result<Value> {
+    Err(EngineError::Other("ui.key_tips shows letters on the app's top bar; there is no top bar in a headless session".into()))
+}
+
 fn palette(_s: &mut Session, _p: &Value) -> Result<Value> {
     Err(EngineError::Other("ui.palette opens command search in the app; there is no search box in a headless session".into()))
 }
