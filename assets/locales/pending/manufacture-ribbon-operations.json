@@ -16,7 +16,9 @@
     "help.cam.operation.steep_shallow": "Starts a steep and shallow finish: contour passes on steep walls and parallel passes on flatter areas. Its form opens with Steep and Shallow picked; the type can still be changed there.",
     "help.cam.operation.thread_mill": "Starts a thread milling operation: cuts a thread in picked holes or on bosses with a thread mill. Its form opens with Thread Mill picked; the type can still be changed there.",
     "help.cam.operation.trace": "Starts a trace: the tool follows picked edges at a set depth, for scribing, grooves or deburring. Its form opens with Trace picked; the type can still be changed there.",
-    "ui.cam.ribbon_steep_shallow": "Steep/Shallow"
+    "ui.cam.ribbon_steep_shallow": "Steep/Shallow",
+    "ui.heading_3d": "3D",
+    "ui.heading_probing": "PROBING"
   },
   "ar": {
     "cmd.cam.operation.adaptive": "تفريغ تكيفي ثنائي الأبعاد",
@@ -35,7 +37,9 @@
     "help.cam.operation.steep_shallow": "يبدأ عملية «شديد الميل ومنبسط». يُفتح نموذجها بهذا النوع، ويمكن تغييره هناك.",
     "help.cam.operation.thread_mill": "يبدأ عملية «تفريز اللولب». يُفتح نموذجها بهذا النوع، ويمكن تغييره هناك.",
     "help.cam.operation.trace": "يبدأ عملية «تتبع». يُفتح نموذجها بهذا النوع، ويمكن تغييره هناك.",
-    "ui.cam.ribbon_steep_shallow": "شديد الميل ومنبسط"
+    "ui.cam.ribbon_steep_shallow": "شديد الميل ومنبسط",
+    "ui.heading_3d": "3D",
+    "ui.heading_probing": "الفحص"
   },
   "de": {
     "cmd.cam.operation.adaptive": "2D-adaptiv",
@@ -54,7 +58,9 @@
     "help.cam.operation.steep_shallow": "Beginnt eine Bearbeitung „Steil und flach“. Das Formular öffnet sich mit dieser Art; dort lässt sie sich noch ändern.",
     "help.cam.operation.thread_mill": "Beginnt eine Bearbeitung „Gewindefräsen“. Das Formular öffnet sich mit dieser Art; dort lässt sie sich noch ändern.",
     "help.cam.operation.trace": "Beginnt eine Bearbeitung „Kurve folgen“. Das Formular öffnet sich mit dieser Art; dort lässt sie sich noch ändern.",
-    "ui.cam.ribbon_steep_shallow": "Steil und flach"
+    "ui.cam.ribbon_steep_shallow": "Steil und flach",
+    "ui.heading_3d": "3D",
+    "ui.heading_probing": "ANTASTEN"
   },
   "he": {
     "cmd.cam.operation.adaptive": "אדפטיבי דו-ממדי",
@@ -73,7 +79,9 @@
     "help.cam.operation.steep_shallow": "מתחיל פעולת „תלול ושטוח”. הטופס נפתח עם סוג זה, ואפשר לשנות אותו שם.",
     "help.cam.operation.thread_mill": "מתחיל פעולת „כרסום הברגה”. הטופס נפתח עם סוג זה, ואפשר לשנות אותו שם.",
     "help.cam.operation.trace": "מתחיל פעולת „מעקב”. הטופס נפתח עם סוג זה, ואפשר לשנות אותו שם.",
-    "ui.cam.ribbon_steep_shallow": "תלול ושטוח"
+    "ui.cam.ribbon_steep_shallow": "תלול ושטוח",
+    "ui.heading_3d": "3D",
+    "ui.heading_probing": "גישוש"
   },
   "ja": {
     "cmd.cam.operation.adaptive": "2D アダプティブ",
@@ -92,7 +100,9 @@
     "help.cam.operation.steep_shallow": "「急斜面と緩斜面」加工を開始します。この種類でフォームが開き、そこで変更もできます。",
     "help.cam.operation.thread_mill": "「ねじ切りフライス」加工を開始します。この種類でフォームが開き、そこで変更もできます。",
     "help.cam.operation.trace": "「トレース」加工を開始します。この種類でフォームが開き、そこで変更もできます。",
-    "ui.cam.ribbon_steep_shallow": "急斜面と緩斜面"
+    "ui.cam.ribbon_steep_shallow": "急斜面と緩斜面",
+    "ui.heading_3d": "3D",
+    "ui.heading_probing": "プロービング"
   },
   "ko": {
     "cmd.cam.operation.adaptive": "2D 어댑티브",
@@ -111,7 +121,9 @@
     "help.cam.operation.steep_shallow": "\"급경사와 완경사\" 가공을 시작합니다. 이 종류로 양식이 열리며, 그곳에서 바꿀 수도 있습니다.",
     "help.cam.operation.thread_mill": "\"나사 밀링\" 가공을 시작합니다. 이 종류로 양식이 열리며, 그곳에서 바꿀 수도 있습니다.",
     "help.cam.operation.trace": "\"트레이스\" 가공을 시작합니다. 이 종류로 양식이 열리며, 그곳에서 바꿀 수도 있습니다.",
-    "ui.cam.ribbon_steep_shallow": "급경사와 완경사"
+    "ui.cam.ribbon_steep_shallow": "급경사와 완경사",
+    "ui.heading_3d": "3D",
+    "ui.heading_probing": "프로빙"
   },
   "vi": {
     "cmd.cam.operation.adaptive": "Thích ứng 2D",
@@ -130,7 +142,9 @@
     "help.cam.operation.steep_shallow": "Bắt đầu nguyên công \"Dốc và thoải\". Biểu mẫu mở với kiểu này và vẫn có thể đổi tại đó.",
     "help.cam.operation.thread_mill": "Bắt đầu nguyên công \"Phay ren\". Biểu mẫu mở với kiểu này và vẫn có thể đổi tại đó.",
     "help.cam.operation.trace": "Bắt đầu nguyên công \"Theo đường\". Biểu mẫu mở với kiểu này và vẫn có thể đổi tại đó.",
-    "ui.cam.ribbon_steep_shallow": "Dốc và thoải"
+    "ui.cam.ribbon_steep_shallow": "Dốc và thoải",
+    "ui.heading_3d": "3D",
+    "ui.heading_probing": "ĐO DÒ"
   },
   "zh": {
     "cmd.cam.operation.adaptive": "二维自适应",
@@ -149,6 +163,8 @@
     "help.cam.operation.steep_shallow": "开始“陡峭与平坦”加工。表单以此类型打开，仍可在其中更改。",
     "help.cam.operation.thread_mill": "开始“螺纹铣”加工。表单以此类型打开，仍可在其中更改。",
     "help.cam.operation.trace": "开始“跟踪”加工。表单以此类型打开，仍可在其中更改。",
-    "ui.cam.ribbon_steep_shallow": "陡峭与平坦"
+    "ui.cam.ribbon_steep_shallow": "陡峭与平坦",
+    "ui.heading_3d": "3D",
+    "ui.heading_probing": "探测"
   }
 }
