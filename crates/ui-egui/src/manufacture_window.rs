@@ -922,6 +922,16 @@ fn program_view(
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
     crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
+    // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
+    let selected: Vec<String> = match &w.pick {
+        Some(Pick::Setup(id)) => setups
+            .iter()
+            .filter(|s| s["id"] == id.as_str())
+            .flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str().map(str::to_string)))
+            .collect(),
+        _ => picked_operations(w),
+    };
+    crate::manufacture_toolpath_view::set_selected(ui.ctx(), &selected);
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }

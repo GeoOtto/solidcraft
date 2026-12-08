@@ -27,8 +27,8 @@
     "ui.cam.generate_waiting": "Waiting to be made",
     "ui.cam.generating": "Making {operation} ({at} of {count}): {percent}%",
     "ui.cam.generating_row": "Making: {percent}%",
-    "ui.cam.hide_toolpaths": "Hide toolpaths",
-    "ui.cam.show_toolpaths": "Show toolpaths",
+    "ui.cam.hide_toolpaths": "Shown always: click to show only while selected",
+    "ui.cam.show_toolpaths": "Shown only while selected: click to keep showing",
     "ui.cam.stop_generate": "Stop",
     "ui.cam.toolpath_failed": "Toolpath not made: {error}"
   },
