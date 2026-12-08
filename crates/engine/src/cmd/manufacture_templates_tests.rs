@@ -53,6 +53,7 @@ fn vise() -> FixtureDef {
         min_grip: Some(5.0),
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -177,7 +178,9 @@ fn a_missing_fixture_or_machine_is_a_finding_and_the_setup_is_still_made() {
 fn a_machines_default_template_comes_first() {
     let dir = folder();
     std::fs::create_dir_all(dir.path().join("templates")).unwrap();
-    for (id, name, machine, default) in [("b", "B", "umc-500", false), ("c", "C", "umc-500", true), ("a", "A", "umc-500", false), ("z", "Z", "vf-2ss", false)] {
+    for (id, name, machine, default) in
+        [("b", "B", "umc-500", false), ("c", "C", "umc-500", true), ("a", "A", "umc-500", false), ("z", "Z", "vf-2ss", false)]
+    {
         let t = json!({"id": id, "name": name, "machine": machine, "default": default});
         std::fs::write(dir.path().join(format!("templates/{id}.json")), t.to_string()).unwrap();
     }

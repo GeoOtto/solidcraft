@@ -267,10 +267,17 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
         match solidcraft_kernel::face_surface(&b.body, i) {
-            Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 => {
+            Some(solidcraft_kernel::FaceSurface::Plane { normal, point })
+                if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 =>
+            {
                 return Ok([0.0, 0.0, to_wcs(wcs, [point.x, point.y, point.z])[2]]);
             }
-            _ => return Err(bad(cmd, format!("{field}: face {name:?} is not a flat face square to the tool axis: pick one to put zero on its height"))),
+            _ => {
+                return Err(bad(
+                    cmd,
+                    format!("{field}: face {name:?} is not a flat face square to the tool axis: pick one to put zero on its height"),
+                ));
+            }
         }
     } else {
         return Err(bad(cmd, format!("{field}: no vertex, edge or face {name:?} on body {body:?}")));
@@ -298,11 +305,7 @@ fn origin_point(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, part_bodies: &
         OriginAt::Point { geometry, near } => geometry_point(cmd, s, wcs, geometry, *near)?,
         OriginAt::Design => to_wcs(wcs, [0.0; 3]),
     };
-    if p.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) {
-        Ok(p)
-    } else {
-        Err(bad(cmd, "`wcs.origin_at` gives no usable point"))
-    }
+    if p.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) { Ok(p) } else { Err(bad(cmd, "`wcs.origin_at` gives no usable point")) }
 }
 
 /// `stock` (in `from`'s coordinates) in `to`'s, unmoved in the design. A box stays a box when the
@@ -395,7 +398,8 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
         (_, Some(_)) => return Err(bad(cmd, "`stock_around.inner_diameter` is only for a tube")),
         (_, None) => None,
     };
-    let stock = rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
+    let stock =
+        rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok((stock, rule))
 }
@@ -577,6 +581,9 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         op_number: r.op_number,
         machine,
         wcs,
+        // Made from the form's own zero: picks are not carried, so they can never disagree
+        // with the origin stored here.
+        zero_from: None,
         stock,
         stock_rule,
         fixture_bodies,
@@ -700,7 +707,9 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
         Stock::Box { tenon, .. } => (None, tenon),
         _ => (None, None),
     };
-    let stock = rule.stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
+    let stock = rule
+        .stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon)
+        .map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     if stock == setup.stock {
         return Err(bad(CMD, "the stock already fits the part"));
@@ -757,6 +766,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
         S::Engrave(_) => "Engrave",
+        S::Probe(_) => "Probe",
+        S::Scribe { .. } => "Scribe",
     }
 }
 
