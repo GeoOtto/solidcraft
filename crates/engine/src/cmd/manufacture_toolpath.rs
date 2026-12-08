@@ -899,6 +899,10 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
+    // Its moves are stored in the design, never made; reading them comes with the job import.
+    if matches!(strategy, Strategy::Locked(_)) {
+        return Err("imported toolpaths can't be shown in this version yet".into());
+    }
     let (mut geometry, mut used) = geometry(st, setup, &frame, strategy)?;
     bore_starts(s, st, setup, oi, &frame, &mut geometry);
     let mut toolpath = match strategy {
