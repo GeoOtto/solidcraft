@@ -128,7 +128,7 @@ impl PlaybackJob {
                 Err(e) => return Err(e.to_string()),
             }
             notes.extend(playback.notes().iter().map(|n| name_in(n, mfg)));
-            let ops = playback
+            let ops: Vec<PlayerOp> = playback
                 .operations()
                 .iter()
                 .map(|o| {
@@ -154,7 +154,7 @@ impl PlaybackJob {
 
 /// The live operations of a setup that are not among the played ones, each at the end of the
 /// last played operation before it in the setup's order.
-fn skipped(all: &[solidcraft_cam_model::Operation], played: &[PlayerOp]) -> Vec<SkippedOp> {
+fn skipped(all: &[solidcraft_doc::manufacture::model::Operation], played: &[PlayerOp]) -> Vec<SkippedOp> {
     let mut at = 0.0;
     let mut out = Vec::new();
     for o in all.iter().filter(|o| !o.suppressed) {
