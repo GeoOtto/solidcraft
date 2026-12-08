@@ -254,20 +254,70 @@ fn station_from_holes(_s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// What a save found when it went to write.
-enum Wrote {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Wrote {
     Done,
     /// Another PC saved the library between this read and this write: nothing was written.
     ChangedMeanwhile,
 }
 
-/// Write `text` as the library: to a temp file, a last look that the file is still `before`,
-/// the old file copied to [`BACKUP_FILE`], then the temp renamed over it. Where the rename is
-/// refused (some WebDAV mounts will not rename over a file), the text is written into the file
-/// itself and read back.
-fn write_text(cmd: &str, folder: &str, before: &Option<Vec<u8>>, text: &str) -> Result<Wrote> {
+/// The two disk steps of a save that a shared drive can refuse, so a test can refuse them too.
+pub(crate) struct Disk<'a> {
+    /// Move the temp file over the library file.
+    pub rename: &'a dyn Fn(&Path, &Path) -> std::io::Result<()>,
+    /// Write the library file in place.
+    pub write: &'a dyn Fn(&Path, &[u8]) -> std::io::Result<()>,
+}
+
+/// The real disk.
+pub(crate) const DISK: Disk<'static> = Disk { rename: &|from, to| std::fs::rename(from, to), write: &|path, bytes| std::fs::write(path, bytes) };
+
+/// A temp file left by a save or a model copy that never finished is removed by the next one
+/// once it is this old.
+const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// A temp file's name beside `file`, ending `.ext`: unique to this PC, this run of the program
+/// and this call, so two PCs saving into one shared folder at once never write the same temp file
+/// (one would then move the other's text into place and report its own save as done).
+fn temp_beside(file: &Path, ext: &str) -> PathBuf {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let pc: String = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(32)
+        .collect();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    file.with_file_name(format!("{name}.{pc}-{}-{now:x}-{n}.{ext}", std::process::id()))
+}
+
+/// Remove the temp files beside `file` (its name, then anything, then `.ext`) that are older than
+/// [`STALE_TEMP`]: what a save or copy that was cut off left behind. Never fails.
+fn remove_stale_temps(file: &Path, ext: &str) {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name().map(|f| f.to_string_lossy().into_owned())) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let found = entry.file_name().to_string_lossy().into_owned();
+        let ours = found.len() > name.len() + ext.len() + 1 && found.starts_with(&format!("{name}.")) && found.ends_with(&format!(".{ext}"));
+        let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE_TEMP);
+        if ours && old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Write `text` as the library: to a temp file of this save's own, a last look that the file is
+/// still `before`, the old file copied to [`BACKUP_FILE`], then the temp renamed over it. Where
+/// the rename is refused (some WebDAV mounts will not rename over a file), the text is written
+/// into the file itself and read back.
+pub(crate) fn write_text(cmd: &str, folder: &str, before: &Option<Vec<u8>>, text: &str, disk: &Disk<'_>) -> Result<Wrote> {
     use std::io::Write as _;
     let path = library_path(cmd, folder)?;
-    let tmp = path.with_extension("json.saving");
+    remove_stale_temps(&path, "saving");
+    let tmp = temp_beside(&path, "saving");
     let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
     let gone = |e: String| {
         let _ = std::fs::remove_file(&tmp);
@@ -283,11 +333,11 @@ fn write_text(cmd: &str, folder: &str, before: &Option<Vec<u8>>, text: &str) -> 
     if let Some(old) = before {
         std::fs::write(path.with_file_name(BACKUP_FILE), old).map_err(|e| gone(format!("can't keep the old library as {BACKUP_FILE}: {e}")))?;
     }
-    if std::fs::rename(&tmp, &path).is_ok() {
+    if (disk.rename)(&tmp, &path).is_ok() {
         return Ok(Wrote::Done);
     }
     let _ = std::fs::remove_file(&tmp);
-    std::fs::write(&path, text.as_bytes()).map_err(|e| bad(cmd, format!("can't save {path:?}: {e} (the old library is in {BACKUP_FILE})")))?;
+    (disk.write)(&path, text.as_bytes()).map_err(|e| bad(cmd, format!("can't save {path:?}: {e} (the old library is in {BACKUP_FILE})")))?;
     match library_bytes(cmd, &path)? {
         Some(now) if now == text.as_bytes() => Ok(Wrote::Done),
         _ => Err(bad(cmd, format!("{path:?} did not read back as saved; the old library is in {BACKUP_FILE}"))),
@@ -311,7 +361,7 @@ fn change_library<T>(cmd: &str, folder: &str, mut change: impl FnMut(&mut Fixtur
         let mut library = read.imported.library.clone();
         let out = change(&mut library).map_err(|e| bad(cmd, e))?;
         let text = fixture::write(&library).map_err(|e| bad(cmd, e.to_string()))?;
-        match write_text(cmd, folder, &read.bytes, &text)? {
+        match write_text(cmd, folder, &read.bytes, &text, &DISK)? {
             Wrote::Done => return Ok(out),
             Wrote::ChangedMeanwhile => {}
         }
@@ -442,7 +492,8 @@ fn import_model(_s: &mut Session, p: &Value) -> Result<Value> {
                 _ => continue,
             }
         }
-        let tmp = target.with_extension("copying");
+        remove_stale_temps(&target, "copying");
+        let tmp = temp_beside(&target, "copying");
         let copied = std::fs::write(&tmp, &bytes).and_then(|()| {
             if target.exists() {
                 return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "a file of that name appeared meanwhile"));
