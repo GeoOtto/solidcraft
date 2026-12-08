@@ -123,7 +123,9 @@ pub(crate) fn edited(st: &ModelState, setup: &Setup, op: &Operation, tool: &Tool
 fn context(op: &Operation, tool: &Tool, raw: &Toolpath) -> Context {
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => Some(s),
-        OperationKind::MultiAxis(_) => None,
+        // A 4th-axis toolpath's heights are in its own tilted frames, not the WCS: edits read its
+        // highest point instead, like a multi-axis one.
+        OperationKind::MultiAxis(_) | OperationKind::RotaryIndexed { .. } | OperationKind::Wrapped { .. } => None,
     };
     let passes = strategy.and_then(|s| match s {
         Strategy::Face { passes }

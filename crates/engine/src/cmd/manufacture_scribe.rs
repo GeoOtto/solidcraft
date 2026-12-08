@@ -175,6 +175,7 @@ pub(crate) fn nothing_scribed(op: &Operation, why: &str) -> Toolpath {
         work_plane: None,
         moves: Vec::new(),
         findings: vec![Finding { at: [0.0; 3], kind: FindingKind::ScribeLineLeftOut { line: String::new(), why: why.to_owned() } }],
+        rotary_lock: None,
     }
 }
 
