@@ -1,0 +1,388 @@
+//! Probing: a spindle probe measures the part and updates the setup's work offset, so the
+//! operations after it cut from where the part really is. Plan: `cam-plan/Plan - Probing
+//! (2026-12-06).md` (Verify Vera OK at 51354b1d).
+//!
+//! The cycles are the ones the Renishaw Inspection Plus macros measure (*Inspection Plus software
+//! for Haas machining centres, programming manual*, Renishaw H-2000-6222, 2008, the copy Haas
+//! publishes; "the manual" below, cited by chapter-page). A post turns a [`ProbeCycle`] into its
+//! control's macro call; everything that checks a probe path (the strategy's clearance check,
+//! simulation, the program reader) checks [`ProbeCycle::expanded`], the moves the stylus really
+//! makes, never only the nominal touch.
+
+use serde::{Deserialize, Serialize};
+
+use crate::Vec3;
+use crate::toolpath::{Move, MoveKind};
+
+/// The shop's overtravel on every probing operation (0.4 in, Fusion usage survey section 4), mm.
+pub const DEFAULT_OVERTRAVEL: f64 = 10.16;
+/// The shop's measuring feed on every probing operation (40 in/min), mm/min.
+pub const DEFAULT_PROBE_FEED: f64 = 1016.0;
+/// The radial clearance outside an external feature before the drop to the measuring height:
+/// the manual's default R (p. 3-3, "5 mm (0.200 in)"), taken at its inch value because the shop
+/// works in inches. mm.
+pub const DEFAULT_PROBE_CLEARANCE: f64 = 5.08;
+/// How far short of a touch's expected contact the part may be met without counting as the
+/// probe tripping early on another surface, mm ([`ProbeCycle::expanded_touches`]). Above the
+/// simulation's part-check tolerance and resolution (0.01 + 0.05), so a surface exactly where
+/// it is expected never reads as early; small beside the shop's 10.16 mm overtravel and below
+/// anything a programmer would mean as a different surface.
+pub const TOUCH_TOL: f64 = 0.1;
+
+/// What a probing operation measures: the 12 types the shop uses (survey, in order of use) plus
+/// the rectangular pocket that pairs with the rectangular boss. The size of a web, pocket, bore or
+/// boss is read from the picked geometry, so it is on the [`ProbeCycle`], not here. The angle
+/// types are kept so a form can show them, but no post emits them until the manual's P9843 page
+/// is cited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeKind {
+    SurfaceZ,
+    /// A rectangular boss: a web in X, then a web in Y (two cycles).
+    RectBoss,
+    WebX,
+    WebY,
+    AngleX,
+    SurfaceX,
+    SurfaceY,
+    Bore,
+    AngleY,
+    Boss,
+    PocketX,
+    PocketY,
+    /// A rectangular hole: a pocket in X, then a pocket in Y (two cycles).
+    RectPocket,
+    /// An outside corner of the part: the Y face, then the X face (manual p. 7-17, P9816). The
+    /// shop's VF-2SS programs find a part's corner this way.
+    CornerExternal,
+    /// An inside corner (manual p. 7-13, P9815).
+    CornerInternal,
+}
+
+/// What a probing operation's measurement updates on the control.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "set", rename_all = "snake_case")]
+pub enum ProbeUpdate {
+    /// The setup's work offset (the manual's S, p. 3-3: "The work offset number which will be
+    /// set"). The default, and what every file saved before this choice existed reads as.
+    #[default]
+    WorkOffset,
+    /// A tool's offset (the manual's T, p. 3-3: "This is the tool offset number to be updated"):
+    /// a bore or boss cut by `tool` is measured and that tool's diameter offset is corrected by
+    /// the error, so the next part comes out on size. No work offset is set. Only on a bore or a
+    /// boss (P9814's format line, p. 7-10); the other cycles' T inputs are not cited yet.
+    ToolOffset {
+        /// The id of the tool in the job whose offset is updated (never the probe itself). The
+        /// post writes that tool's diameter offset number as T.
+        tool: String,
+        /// The manual's V (p. 3-3): "the tolerance zone where no tool offset adjustment
+        /// occurs", plus or minus, mm. 0 (the manual's default) updates on any error.
+        #[serde(default)]
+        null_band: f64,
+    },
+}
+
+impl ProbeUpdate {
+    pub(crate) fn is_work_offset(&self) -> bool {
+        matches!(self, ProbeUpdate::WorkOffset)
+    }
+
+    /// Whether `probe` can carry this update, and its values are usable: a tool offset only on
+    /// a bore or a boss, naming a tool, with a null band that is a number not below 0.
+    pub fn check(&self, probe: ProbeKind) -> Result<(), String> {
+        match self {
+            ProbeUpdate::WorkOffset => Ok(()),
+            ProbeUpdate::ToolOffset { tool, null_band } => {
+                if !matches!(probe, ProbeKind::Bore | ProbeKind::Boss) {
+                    return Err("a probe updates a tool offset only from a bore or a boss".into());
+                }
+                if tool.trim().is_empty() {
+                    return Err("name the tool whose offset the probe updates".into());
+                }
+                if !(null_band.is_finite() && *null_band >= 0.0) {
+                    return Err(format!("probe null band must be a number not below 0, not {null_band}"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A probing operation's settings (`Strategy::Probe`). Lengths mm, feeds mm/min.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Probe {
+    /// What is measured. Named `probe`, not `kind`: an operation's JSON already has a `kind`
+    /// (three axis or positional) beside the strategy's fields.
+    pub probe: ProbeKind,
+    /// The picked faces or edges, spelled `<body>::<name>` like every other strategy's picks.
+    pub target: Vec<String>,
+    /// How far past the expected surface each touch may run before the control alarms (the
+    /// manual's Q). Default [`DEFAULT_OVERTRAVEL`].
+    #[serde(default = "default_overtravel")]
+    pub overtravel: f64,
+    /// The protected-move and measuring feed. Default [`DEFAULT_PROBE_FEED`].
+    #[serde(default = "default_feed")]
+    pub feed: f64,
+    /// The manual's R: the clearance outside an external feature before the drop, and the
+    /// distance a surface cycle starts off its face. Default [`DEFAULT_PROBE_CLEARANCE`].
+    #[serde(default = "default_clearance")]
+    pub clearance: f64,
+    /// Measure the setup's stock box instead of the model (10 of 317 operations in the survey).
+    #[serde(default)]
+    pub from_stock: bool,
+    /// What the measurement updates: the setup's work offset (default) or a tool's offset. Left
+    /// out of the file when it is the work offset, so older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "ProbeUpdate::is_work_offset")]
+    pub update: ProbeUpdate,
+}
+
+fn default_overtravel() -> f64 {
+    DEFAULT_OVERTRAVEL
+}
+fn default_feed() -> f64 {
+    DEFAULT_PROBE_FEED
+}
+fn default_clearance() -> f64 {
+    DEFAULT_PROBE_CLEARANCE
+}
+
+/// A linear axis of the toolpath's frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeAxis {
+    X,
+    Y,
+    Z,
+}
+
+impl ProbeAxis {
+    fn index(self) -> usize {
+        match self {
+            ProbeAxis::X => 0,
+            ProbeAxis::Y => 1,
+            ProbeAxis::Z => 2,
+        }
+    }
+}
+
+/// One measuring cycle. Points are the probe's tip, like every move's `to`: the lowest point of
+/// the stylus ball, the point its length offset is set to; the ball's centre is the stylus radius
+/// above it. The cycle starts where the `MoveKind::Probe` move's `to` puts the tip (the protected
+/// move before it took it there):
+/// - `Surface`: on the face's normal, off the face (manual p. 7-2: "adjacent to the surface");
+///   `target` is the expected surface's coordinate on `axis`, and the cycle moves toward it.
+/// - `Web` and `Boss`: on the feature's centre line, above the feature (manual pp. 7-5, 7-9);
+///   `z` is the absolute measuring height (pp. 7-6, 7-10).
+/// - `Pocket` and `Bore`: at the feature's centre, already at the measuring height.
+/// - `Corner`: already at the measuring height (the manual's examples, pp. 7-16 and 7-20, go
+///   down with a protected move first), off the corner on its diagonal: outside both faces for
+///   an external corner, inside both for an internal one. `x` and `y` are the corner's nominal
+///   position (the manual's X and Y inputs, pp. 7-14, 7-18). The second touch on each face (the
+///   manual's I and J) is not used: two touches, the corner taken as square to the axes
+///   (p. 7-13), which is how the shop calls it.
+///
+/// `axis` of a `Web` or `Pocket` is X or Y, never Z.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cycle", rename_all = "snake_case")]
+pub enum ProbeCycle {
+    Surface { axis: ProbeAxis, target: f64 },
+    Web { axis: ProbeAxis, width: f64, z: f64 },
+    Pocket { axis: ProbeAxis, width: f64 },
+    Bore { diameter: f64 },
+    Boss { diameter: f64, z: f64 },
+    Corner { internal: bool, x: f64, y: f64 },
+}
+
+/// Why a probe cycle was left out of its toolpath (`FindingKind::ProbeCycleLeftOut`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeLeftOut {
+    /// No clear way down to the start point or the measuring height.
+    NoClearApproach,
+    /// The wall does not reach 1 mm below the stylus's contact height.
+    WallTooShort,
+    /// The expanded cycle meets something other than its target (a vise jaw, the part's far side).
+    Collision,
+    /// The feature is too narrow for the stylus and twice the overtravel.
+    TooNarrow,
+    /// A cycle no post emits yet (the angle cycles, until P9843 is cited).
+    NotSupported,
+}
+
+fn finite_positive(name: &str, v: f64) -> Result<(), String> {
+    if v.is_finite() && v > 0.0 { Ok(()) } else { Err(format!("probe {name} must be a positive number, not {v}")) }
+}
+
+fn lin(to: Vec3, feed: f64) -> Move {
+    Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed }
+}
+
+fn with(p: Vec3, i: usize, v: f64) -> Vec3 {
+    let mut q = p;
+    q[i] = v;
+    q
+}
+
+impl ProbeCycle {
+    /// The tip's moves for the whole cycle, as `Linear` moves at `feed`, starting from
+    /// `start` (the probe move's `to`) and ending back there. `stylus_radius` is half the probe
+    /// tool's ball, `overtravel` the manual's Q and `clearance` its R. Every touch is taken to run
+    /// its full overtravel past the expected surface, the farthest the stylus can go before the
+    /// control alarms, so the moves bound every place the stylus can be.
+    ///
+    /// - Surface: one move along `axis` toward `target`, to the ball touching the surface plus Q
+    ///   past it, and back. Across X or Y the ball touches with the tip one stylus radius short of
+    ///   the surface; coming down onto a Z face the tip touches it; coming up under one, the tip is
+    ///   a ball diameter below it.
+    /// - Web (both sides) and boss (+X, -X, +Y, -Y): out at the start height to the feature's
+    ///   half width + R + the stylus radius, down to `z`, in to the wall plus Q, back out, up
+    ///   (R before the Z move, manual p. 3-3; Fig. 7.6). The manual does not list the order of
+    ///   the sides; the moves cover both sides and both directions, so a checker that sweeps all
+    ///   of them misses nothing whatever order the control uses.
+    /// - Pocket (both sides) and bore (four directions): from the centre out to the wall plus Q,
+    ///   and back. No Z move.
+    /// - Corner: the Y face first, then the X face, then back to the start (manual pp. 7-13,
+    ///   7-17). Internal: from the start straight at each face, to the face plus Q, and back.
+    ///   External: along X past the corner by as far as the start is short of it (Fig. on
+    ///   p. 7-17: "a and b are equal", "The start point establishes the distance to the first
+    ///   measuring position"), in at the Y face plus Q, back out and back to the start; then
+    ///   the same along Y for the X face ("c and d are equal"). No Z move. The manual does not
+    ///   draw the way between the two faces; back through the start is the only way round the
+    ///   outside of the corner that stays off the part, and it is what is checked.
+    ///
+    /// Refuses (Err) a value that is not a positive number, a web or pocket on Z, a surface start
+    /// already at or past the touch point, a web or boss whose `z` is not below the start,
+    /// a pocket or bore too narrow for the stylus, and a corner whose start is not more than
+    /// the stylus radius off both faces.
+    pub fn expanded(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<Move>, String> {
+        finite_positive("stylus radius", stylus_radius)?;
+        finite_positive("overtravel", overtravel)?;
+        finite_positive("clearance", clearance)?;
+        finite_positive("feed", feed)?;
+        if !start.iter().all(|v| v.is_finite()) {
+            return Err("probe start point must be finite".into());
+        }
+        let (r, q, rc) = (stylus_radius, overtravel, clearance);
+        let mut out = Vec::new();
+        match *self {
+            ProbeCycle::Surface { axis, target } => {
+                if !target.is_finite() {
+                    return Err("probe surface target must be finite".into());
+                }
+                let i = axis.index();
+                let gap = target - start[i];
+                let dir = gap.signum();
+                // Where the tip is when the ball touches, short of `target` along `dir`.
+                let short = match axis {
+                    ProbeAxis::Z if dir < 0.0 => 0.0,
+                    ProbeAxis::Z => 2.0 * r,
+                    _ => r,
+                };
+                if gap.abs() <= short {
+                    return Err(format!("probe starts {:.4} mm from the surface, already at or past where the stylus touches it", gap.abs()));
+                }
+                out.push(lin(with(start, i, target - dir * short + dir * q), feed));
+                out.push(lin(start, feed));
+            }
+            ProbeCycle::Web { axis, width, z } => {
+                let i = external_axis(axis)?;
+                finite_positive("web width", width)?;
+                external(&mut out, start, &[i], width, z, r, q, rc, feed)?;
+            }
+            ProbeCycle::Boss { diameter, z } => {
+                finite_positive("boss diameter", diameter)?;
+                external(&mut out, start, &[0, 1], diameter, z, r, q, rc, feed)?;
+            }
+            ProbeCycle::Pocket { axis, width } => {
+                let i = external_axis(axis)?;
+                finite_positive("pocket width", width)?;
+                internal(&mut out, start, &[i], width, r, q, feed)?;
+            }
+            ProbeCycle::Bore { diameter } => {
+                finite_positive("bore diameter", diameter)?;
+                internal(&mut out, start, &[0, 1], diameter, r, q, feed)?;
+            }
+            ProbeCycle::Corner { internal, x, y } => {
+                if !(x.is_finite() && y.is_finite()) {
+                    return Err("probe corner position must be finite".into());
+                }
+                let corner = [x, y];
+                // How far the start is short of the corner on each axis, and which way the
+                // corner lies.
+                let gap = [corner[0] - start[0], corner[1] - start[1]];
+                for (i, name) in [(0, "X"), (1, "Y")] {
+                    if gap[i].abs() <= r {
+                        return Err(format!(
+                            "probe starts {:.4} mm from the corner in {name}, not clear of it by more than the stylus radius {r} mm",
+                            gap[i].abs()
+                        ));
+                    }
+                }
+                // The Y face first (touched moving in Y), then the X face.
+                for (touch, along) in [(1, 0), (0, 1)] {
+                    let dir = gap[touch].signum();
+                    // An external corner's face is reached past the corner; an internal one's
+                    // is straight ahead of the start.
+                    let from = if internal { start } else { with(start, along, corner[along] + gap[along]) };
+                    if !internal {
+                        out.push(lin(from, feed));
+                    }
+                    // Ball touching the face is centred one radius short of it; Q past that.
+                    out.push(lin(with(from, touch, corner[touch] - dir * r + dir * q), feed));
+                    out.push(lin(from, feed));
+                    if !internal {
+                        out.push(lin(start, feed));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn external_axis(axis: ProbeAxis) -> Result<usize, String> {
+    match axis {
+        ProbeAxis::Z => Err("a web or pocket is measured in X or Y, not Z".into()),
+        a => Ok(a.index()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn external(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, z: f64, r: f64, q: f64, rc: f64, feed: f64) -> Result<(), String> {
+    if !z.is_finite() || z >= start[2] {
+        return Err(format!("probe measuring height {z} must be below the start height {}", start[2]));
+    }
+    let half = width / 2.0;
+    for &i in axes {
+        for dir in [-1.0, 1.0] {
+            let c = start[i];
+            let outside = with(start, i, c + dir * (half + rc + r));
+            out.push(lin(outside, feed));
+            let low = with(outside, 2, z);
+            out.push(lin(low, feed));
+            // Ball touching the wall at c + dir*half is centred at c + dir*(half + r); Q past it
+            // is Q further in.
+            out.push(lin(with(low, i, c + dir * (half + r - q)), feed));
+            out.push(lin(low, feed));
+            out.push(lin(outside, feed));
+        }
+    }
+    out.push(lin(start, feed));
+    Ok(())
+}
+
+fn internal(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, r: f64, q: f64, feed: f64) -> Result<(), String> {
+    let half = width / 2.0;
+    if half <= r {
+        return Err(format!("a feature {width} mm across has no room for a stylus of radius {r} mm"));
+    }
+    for &i in axes {
+        for dir in [-1.0, 1.0] {
+            let c = start[i];
+            // Ball touching the wall at c + dir*half is centred at c + dir*(half - r).
+            out.push(lin(with(start, i, c + dir * (half - r + q)), feed));
+            out.push(lin(start, feed));
+        }
+    }
+    Ok(())
+}
