@@ -67,18 +67,24 @@ pub struct ToolBand {
 /// are read only where a fixture library folder is given, and probing is not given one yet.
 pub const WORKHOLDING_NOT_PASSED: &str = "library workholding isn't passed to probing yet";
 
-/// One [`FindingKind::FixtureUnchecked`] per fixture in the setup's `workholding` (by id, each
-/// once, in order), which holds Post until the probe's moves are checked against it. Workholding
-/// with no ids is named once as "workholding"; no workholding gives none.
+/// One [`FindingKind::FixtureUnchecked`] per fixture in the setup's `workholding`, named by its
+/// use id (`FixtureUse::use_id`, INTERFACES: everything that names a fixture inside a setup
+/// names the use id), each once, in order: it holds Post until the probe's moves are checked
+/// against it. Uses with no id at all are named together, once, as "workholding", also beside
+/// named ones, so none is passed over; no workholding gives none.
 #[must_use]
 pub fn workholding_unchecked(workholding: &[solidcraft_cam_model::FixtureUse]) -> Vec<FindingKind> {
     let mut ids: Vec<String> = Vec::new();
+    let mut unnamed = false;
     for u in workholding {
-        if !u.def.id.is_empty() && !ids.contains(&u.def.id) {
-            ids.push(u.def.id.clone());
+        let id = u.use_id();
+        if id.is_empty() {
+            unnamed = true;
+        } else if !ids.iter().any(|known| known == id) {
+            ids.push(id.to_string());
         }
     }
-    if ids.is_empty() && !workholding.is_empty() {
+    if unnamed {
         ids.push("workholding".to_string());
     }
     ids.into_iter().map(|fixture| FindingKind::FixtureUnchecked { fixture, reason: WORKHOLDING_NOT_PASSED.to_string() }).collect()

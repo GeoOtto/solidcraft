@@ -528,15 +528,37 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     assert!(tp.findings[0].kind.holds_post());
     close(tp.findings[0].at, [50.0, 25.0, 5.08]);
 
-    // Workholding with no id is still named, once, as "workholding".
-    let mut bare = vise;
+    // Two of the same vise in one setup are two fixtures: each is named by its own use id. A use
+    // with no id of its own goes by its definition's.
+    let fixtures = |tp: &solidcraft_cam_model::Toolpath| -> Vec<String> {
+        tp.findings
+            .iter()
+            .map(|f| match &f.kind {
+                FindingKind::FixtureUnchecked { fixture, .. } => fixture.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    held.workholding = vec![
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into() },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into() },
+    ];
+    let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
+    assert_eq!(fixtures(&tp), ["vise-6", "vise-6#2"]);
+
+    // Workholding with no id is still named, once, as "workholding", also beside a named one.
+    let mut bare = vise.clone();
     bare.id = String::new();
     held.workholding = vec![
         FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
-        FixtureUse { def: bare, config, at: None, id: String::new() },
+        FixtureUse { def: bare, config: config.clone(), at: None, id: String::new() },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
     assert!(matches!(&tp.findings[0].kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"));
     assert!(tp.findings[0].kind.holds_post());
+    held.workholding.push(FixtureUse { def: vise, config: held.workholding[0].config.clone(), at: Some(Frame::IDENTITY), id: String::new() });
+    let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
+    assert_eq!(fixtures(&tp), ["vise-6", "workholding"]);
 }
