@@ -227,24 +227,7 @@ pub fn generate_with<K: Regions>(
 /// reader writes them in the design's units; Post holds it. A hole too narrow, a piece with no
 /// room to enter or floor not reached also keep their own kind at their own place.
 pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathError) -> Toolpath {
-    use solidcraft_math::prelude::*;
-    let work_plane = match &op.kind {
-        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
-        _ => None,
-    };
     let z = geometry.top.unwrap_or(0.0);
-    let first = geometry
-        .regions
-        .first()
-        .and_then(|r| r.outer.segs.first())
-        .map(|s| s.start())
-        .or_else(|| geometry.holes.first().map(|h| h.at))
-        .or_else(|| geometry.paths.first().and_then(|p| p.first()).map(|s| s.start()))
-        .map_or([0.0, 0.0, z], |p| [p.x, p.y, z]);
-    // Each case: the sentence (lengths as `{}`), and, where the refusal named a place and a kind
-    // of its own, that finding too. The whole operation cutting nothing always ranks red
-    // (`NotMade`, Verify Vera on #324); TooNarrow, NoEntry and Unreached alone are for part of
-    // an operation left uncut.
     let note = |text: String, lengths: &[f64]| (text, lengths.to_vec(), None);
     let (why, lengths, own): (String, Vec<f64>, Option<Finding>) = match e {
         ToolpathError::TooNarrow { x, y, needs } => (
@@ -289,7 +272,36 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
         ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
         ToolpathError::Cancelled => note("No toolpath made: stopped".into(), &[]),
     };
-    let at = own.as_ref().map_or(first, |f| f.at);
+    let mut t = nothing_made(op, tool, geometry, why, lengths);
+    if let Some(own) = own {
+        if let Some(f) = t.findings.first_mut() {
+            f.at = own.at;
+        }
+        t.findings.push(own);
+    }
+    t
+}
+
+/// The empty toolpath of `op` (no moves, spindle 0, coolant off, the op's work plane) with one
+/// red [`FindingKind::NotMade`] saying `why`: one plain sentence, each length a `{}` read from
+/// `lengths` (mm). It sits at the first point of `geometry` (a region's start, else a hole, else a
+/// path's start) at its top, else at the frame's origin. For a caller that can't even read the
+/// operation's geometry, and for [`not_made`].
+pub fn nothing_made(op: &Operation, tool: &Tool, geometry: &Geometry, why: String, lengths: Vec<f64>) -> Toolpath {
+    use solidcraft_math::prelude::*;
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let z = geometry.top.unwrap_or(0.0);
+    let at = geometry
+        .regions
+        .first()
+        .and_then(|r| r.outer.segs.first())
+        .map(|s| s.start())
+        .or_else(|| geometry.holes.first().map(|h| h.at))
+        .or_else(|| geometry.paths.first().and_then(|p| p.first()).map(|s| s.start()))
+        .map_or([0.0, 0.0, z], |p| [p.x, p.y, z]);
     Toolpath {
         operation: op.id.clone(),
         tool: tool.id.clone(),
@@ -297,7 +309,7 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
         coolant: Coolant::Off,
         work_plane,
         moves: Vec::new(),
-        findings: std::iter::once(Finding { at, kind: FindingKind::NotMade { why, lengths } }).chain(own).collect(),
+        findings: vec![Finding { at, kind: FindingKind::NotMade { why, lengths } }],
     }
 }
 
