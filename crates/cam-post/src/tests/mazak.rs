@@ -58,7 +58,7 @@ fn a_contour_posts_a_whole_three_axis_mazak_program() {
 (MAZAK VCN)
 (T1 D=0.5 CR=0. - 1/2 FLAT EM)
 G20
-G00 G17 G40 G49 G69 G80 G90 G94 G98
+G00 G17 G40 G49 G64 G69 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
 T1 T0 M06
@@ -267,7 +267,7 @@ fn block_numbers_and_metric_follow_the_options() {
         Ok(t) => t,
         Err(e) => panic!("post failed: {e}"),
     };
-    assert_block(&text, &["N10 G21", "N20 G00 G17 G40 G49 G69 G80 G90 G94 G98"]);
+    assert_block(&text, &["N10 G21", "N20 G00 G17 G40 G49 G64 G69 G80 G90 G94 G98"]);
     // 1 in and 2 in are 25.4 mm and 50.8 mm; 10 in/min is 254 mm/min.
     assert!(text.contains(" G00 G90 G54 X25.4 Y50.8 S6000 M03\n"), "{text}");
     assert!(text.contains(" G01 Z-6.35 F254.\n"), "{text}");
@@ -575,7 +575,7 @@ fn smoothing_wraps_finishing_sections_in_g61_1_and_g64() {
     assert_eq!(text.matches("G64\n").count(), 2, "{text}");
     // Without the option nothing is written, whatever the sections say.
     let text = run(&mill(), &[a, b]);
-    assert!(!text.contains("G61.1") && !text.contains("G64"), "{text}");
+    assert!(!text.contains("G61.1") && !text.contains("\nG64\n"), "{text}");
 }
 
 #[test]
