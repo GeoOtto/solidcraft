@@ -208,7 +208,7 @@ fn a_new_setup_starts_in_the_default_fixture_with_the_fixture_part_folded() {
     let choose = tr!("ui.cam.fix_library_choose").to_string();
     assert!(h.widget(&choose).is_some(), "the Fixture part starts open");
     // Fold it: egui keeps the fold for the next setup form.
-    let heading = crate::scenario::rect_of(&format!("dialog:heading:{}", tr!("ui.cam.fix_heading"))).expect("the Fixture heading");
+    let heading = crate::scenario::rect_of(&format!("dialog:section:{}", tr!("ui.cam.fix_heading"))).expect("the Fixture heading");
     let c = heading.center();
     h.step(&json!({"click": [c.x, c.y]})).unwrap();
     h.frames(2);
