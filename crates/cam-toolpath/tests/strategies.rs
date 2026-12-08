@@ -135,6 +135,18 @@ fn turning(points: &[Vec2]) -> f64 {
 
 // ---- offsets -------------------------------------------------------------------------------
 
+/// The one finding of an operation `generate` could not make: George's go-through rule (2026-12-08)
+/// gives an empty toolpath with the reason, never a refusal.
+fn not_made(made: Result<Toolpath, ToolpathError>) -> String {
+    let t = made.expect("generate never refuses");
+    assert!(t.moves.is_empty(), "{:?}", t.moves);
+    assert_eq!(t.findings.len(), 1, "{:?}", t.findings);
+    match &t.findings[0].kind {
+        FindingKind::Note { text, .. } => text.clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
 #[test]
 fn offsets_of_a_rectangle_are_exact() {
     let r = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
@@ -1269,10 +1281,9 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
         }),
         &tool(),
         &geo,
-    )
-    .unwrap_err();
+    );
     // Thread milling is built: with no holes to thread there is nothing to cut.
-    assert_eq!(e, ToolpathError::NoGeometry);
+    assert!(not_made(e).starts_with("Nothing to cut"));
     let engrave = Engrave {
         content: EngraveContent::Text { text: "A".into() },
         start: [0.0, 0.0],
@@ -1284,22 +1295,20 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
         clearance: 2.0,
         sharp_corners: true,
     };
-    let e = generate(&K, &setup(), &op(Strategy::Engrave(engrave)), &tool(), &geo).unwrap_err();
-    assert_eq!(e, ToolpathError::Unsupported("engraving here (the engraving crate makes it)"));
-    // A tapered tool is refused, naming it; a taper of exactly 0 is a straight tool.
+    let e = not_made(generate(&K, &setup(), &op(Strategy::Engrave(engrave)), &tool(), &geo));
+    assert_eq!(e, "No toolpath made: engraving here (the engraving crate makes it) is not built yet");
+    // A tapered tool cuts nothing, naming it; a taper of exactly 0 is a straight tool.
     let mut tapered = tool();
     tapered.taper_angle = Some(1f64.to_radians());
-    let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo)
-        .unwrap_err();
-    assert_eq!(e, ToolpathError::TaperedTool { tool: "t1".into(), number: 1 });
-    assert!(e.to_string().contains("tool 1 (t1)"));
+    let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo);
+    assert_eq!(not_made(e), "No toolpath made: tool 1 is tapered; this operation takes straight tools");
     tapered.taper_angle = Some(0.0);
     assert!(
         generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo).is_ok()
     );
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });
     with_preset.preset = Some(3);
-    assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));
+    assert!(not_made(generate(&K, &setup(), &with_preset, &tool(), &geo)).starts_with("No toolpath made: tool t1 has no preset 4"));
 }
 
 #[test]
@@ -1330,7 +1339,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         q.helix_diameter = Some(bad);
         let s =
             Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Parameter { .. })), "{bad}");
+        assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("No toolpath made: the helix diameter"), "{bad}");
     }
     // A 16 mm hole with a 10 mm tool: the helix's centre path has radius 3.
     let mut q = p.clone();
@@ -1993,14 +2002,14 @@ fn no_stay_down_link_buries_the_tool_in_uncut_stock() {
 }
 
 #[test]
-fn a_rest_pocket_or_adaptive_is_refused_until_generate_is_given_the_stock() {
+fn a_rest_pocket_or_adaptive_cuts_nothing_and_says_why_until_generate_is_given_the_stock() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     for s in [
         Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: true },
         Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: true },
     ] {
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+        assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).ends_with("is not built yet"));
     }
 }
 
@@ -2937,7 +2946,7 @@ fn a_picked_start_takes_its_lead_there_or_says_there_is_no_room() {
 }
 
 #[test]
-fn generate_bores_a_picked_hole_and_refuses_cutting_both_ways() {
+fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
     // A 20 mm hole at (30, 20), 10 deep, from solid, with the 10 mm mill: the tool centre never
     // goes past radius 5 from the hole's centre, and it reaches it at the bottom.
     use solidcraft_cam_model::CutDirection;
@@ -2961,7 +2970,7 @@ fn generate_bores_a_picked_hole_and_refuses_cutting_both_ways() {
     assert!(!cuts.is_empty());
     assert!(cuts.iter().all(|m| reach(m) <= 5.0 + 1e-6), "a move past the wall");
     assert!(cuts.iter().any(|m| (reach(m) - 5.0).abs() < 1e-6 && (m.to[2] + 10.0).abs() < 1e-6), "the wall not reached at the bottom");
-    assert!(matches!(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    assert!(not_made(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo)).ends_with("is not built yet"));
 }
 
 #[test]
@@ -2994,12 +3003,12 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
 }
 
 #[test]
-fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
+fn a_set_feed_height_cuts_nothing_and_says_why_until_the_strategies_are_built_for_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
     p.feed_height = Some(2.54);
     let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
-    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).ends_with("is not built yet"));
 }
 
 #[test]

@@ -196,8 +196,97 @@ pub fn generate_until<K: Regions>(
 /// [`generate_until`] given `remaining`, the stock the operations before `op` left (from the
 /// conservative in-process stock only: [`remaining`]), which a 2D pocket or adaptive with
 /// `rest` on clears only where it holds material ([`rest`]). Every other strategy ignores it.
-/// A rest operation with no `remaining` is refused, never cut as a whole pocket.
+/// A rest operation with no `remaining` is not cut as a whole pocket.
+///
+/// Never refuses (George, 2026-12-08: "I want things to go through by default, the programmer
+/// takes all responsibility for what gets sent out ... Same goes for generating toolpaths"):
+/// whatever stops a strategy (a value it can't use, a tool that doesn't suit it, a strategy not
+/// built yet, nothing to cut) gives an empty toolpath with one finding saying why, at the first
+/// point of the geometry ([`not_made`]). Only a stop asked for ([`ToolpathError::Cancelled`]) is
+/// an error.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_with<K: Regions>(
+    kernel: &K,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    geometry: &Geometry,
+    remaining: Option<&dyn remaining::Remaining>,
+    fixtures: Option<&dyn fixtures::Fixtures>,
+    stop: Stop,
+) -> Result<Toolpath, ToolpathError> {
+    match made(kernel, setup, op, tool, geometry, remaining, fixtures, stop) {
+        Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
+        Err(e) => Ok(not_made(op, tool, geometry, &e)),
+        Ok(t) => Ok(t),
+    }
+}
+
+/// The empty toolpath of `op` that `e` stopped, with one finding saying why: a hole too narrow,
+/// a piece with no room to enter or floor not reached keep their own kinds at their own place;
+/// every other reason is a note in shop words ("No toolpath made: ..."), its lengths kept out of
+/// the words so each reader writes them in the design's units.
+pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathError) -> Toolpath {
+    use solidcraft_math::prelude::*;
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let z = geometry.top.unwrap_or(0.0);
+    let first = geometry
+        .regions
+        .first()
+        .and_then(|r| r.outer.segs.first())
+        .map(|s| s.start())
+        .or_else(|| geometry.holes.first().map(|h| h.at))
+        .or_else(|| geometry.paths.first().and_then(|p| p.first()).map(|s| s.start()))
+        .map_or([0.0, 0.0, z], |p| [p.x, p.y, z]);
+    let note = |text: String, lengths: &[f64]| (first, FindingKind::note(text, lengths));
+    let (at, kind) = match e {
+        ToolpathError::TooNarrow { x, y, needs } => ([*x, *y, z], FindingKind::TooNarrow { needs: *needs }),
+        ToolpathError::NoEntry { x, y, helix_diameter } => ([*x, *y, z], FindingKind::NoEntry { helix_diameter: *helix_diameter }),
+        ToolpathError::Unreached { x, y } => ([*x, *y, z], FindingKind::Unreached),
+        ToolpathError::Parameter { name, .. } => note(format!("No toolpath made: the {name} can't be used"), &[]),
+        ToolpathError::NoPreset { tool, preset } => {
+            note(format!("No toolpath made: tool {tool} has no preset {}, so its feeds and speeds are unknown", preset + 1), &[])
+        }
+        ToolpathError::Unsupported(what) => note(format!("No toolpath made: {what} is not built yet"), &[]),
+        ToolpathError::FreeForm => {
+            note("No toolpath made: the picked geometry has a free-form curve; this operation follows lines and arcs".into(), &[])
+        }
+        ToolpathError::TaperedTool { number, .. } => {
+            note(format!("No toolpath made: tool {number} is tapered; this operation takes straight tools"), &[])
+        }
+        ToolpathError::NoGeometry => note("Nothing to cut: nothing is picked, or nothing picked is left to cut".into(), &[]),
+        ToolpathError::ToolDoesNotFit => note(format!("Nothing cut: tool {} does not fit anywhere in the picked area", tool.number), &[]),
+        ToolpathError::NotAThreadMill { number, .. } => note(format!("No toolpath made: tool {number} is not a thread mill"), &[]),
+        ToolpathError::ToothPitch { number, tooth_pitch, pitch, .. } => {
+            note(format!("No toolpath made: tool {number}'s teeth are {{}} apart, and the thread's pitch is {{}}"), &[*tooth_pitch, *pitch])
+        }
+        ToolpathError::ProfileAngle { number, degrees, .. } => {
+            note(format!("No toolpath made: tool {number} has a {degrees}° profile; the default thread depth is for 60°, so give the depth"), &[])
+        }
+        ToolpathError::TooManyPasses => note("No toolpath made: it would take too many passes; check the stepdown and stepover".into(), &[]),
+        ToolpathError::Kernel(why) => note(format!("No toolpath made: a step of the geometry could not be worked out ({why})"), &[]),
+        ToolpathError::Probe(why) => note(format!("No probe cycles made: {why}"), &[]),
+        ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the operations before could not be read ({why})"), &[]),
+        ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
+        ToolpathError::Cancelled => note("No toolpath made: stopped".into(), &[]),
+    };
+    Toolpath {
+        operation: op.id.clone(),
+        tool: tool.id.clone(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane,
+        moves: Vec::new(),
+        findings: vec![Finding { at, kind }],
+    }
+}
+
+/// [`generate_with`] before its refusals become findings.
+#[allow(clippy::too_many_arguments)]
+fn made<K: Regions>(
     kernel: &K,
     setup: &Setup,
     op: &Operation,
