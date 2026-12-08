@@ -90,6 +90,10 @@ pub struct FixtureDef {
     /// and on the setup sheet. Nothing else reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proshop: Option<String>,
+    /// Named places a setup's zero can be put on with one click (a vise's fixed jaw face, its
+    /// bed, the middle of its jaws), in the model's frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datums: Vec<crate::FixtureDatum>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,8 +254,9 @@ pub enum QuarterTurn {
 /// A station of another fixture in the setup's workholding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mount {
-    /// The other fixture's `FixtureUse.def.id`. A fixture's id is used once in a setup's
-    /// workholding (placing refuses it twice), so this names one fixture.
+    /// The other fixture's [`FixtureUse::use_id`]: its own id in the setup, or its definition's
+    /// id where it has none. A use id is used once in a setup's workholding, so this names one
+    /// fixture even when the same library fixture stands in the setup several times.
     pub fixture: String,
     /// Its station, from 1.
     pub station: u32,
@@ -263,12 +268,29 @@ pub struct Mount {
 /// A fixture in a setup: a copy of its definition and how it is set up.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FixtureUse {
+    /// This use's own name within its setup, so that the same library fixture can stand in a
+    /// setup more than once (three of one vise on a table, one per work offset). It never
+    /// changes once given and does not depend on the fixture's place in the list. Left empty by
+    /// files and callers from before it existed: such a use is known by its definition's id, so
+    /// always read it through [`FixtureUse::use_id`]. Two uses in one setup never share one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub def: FixtureDef,
     pub config: FixtureConfig,
     /// For a fixture with no seat that stands on the table (a base plate): where its mount is, in
     /// the setup's WCS. A fixture with a seat is placed by the stock instead.
     #[serde(default)]
     pub at: Option<Frame>,
+}
+
+impl FixtureUse {
+    /// The name this use is known by in its setup: its own [`FixtureUse::id`], or its
+    /// definition's id where it has none (a file from before uses had ids). Zero picks
+    /// ([`crate::ZeroPick`]) name a fixture by this, never by its place in the list.
+    #[must_use]
+    pub fn use_id(&self) -> &str {
+        if self.id.is_empty() { &self.def.id } else { &self.id }
+    }
 }
 
 /// A dovetail tenon on the bottom of box stock, in the stock's frame (the setup's WCS, the frame of
