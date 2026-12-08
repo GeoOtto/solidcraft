@@ -496,6 +496,22 @@ fn each_operation_type_has_its_own_command_that_fills_in_its_strategy() {
     for &(id, _, _) in super::OPERATION_TYPES {
         assert!(crate::command_specs().iter().any(|c| c.id == id), "{id}");
     }
+    // The two lists agree row for row, so no button lacks its command or names another's.
+    let rows: Vec<(&str, &str)> = super::OPERATION_TYPES.iter().map(|&(id, _, label)| (id, label)).collect();
+    let commands: Vec<(&str, &str)> = super::TYPED_OPERATIONS.iter().map(|c| (c.id, c.label)).collect();
+    assert_eq!(rows, commands);
+    for &(id, tag, _) in super::OPERATION_TYPES {
+        // Each tag is a strategy the model knows: read alone, it lacks settings, never its name.
+        let alone = serde_json::from_value::<solidcraft_doc::manufacture::model::Strategy>(json!({"strategy": tag}));
+        if let Err(e) = alone {
+            assert!(!e.to_string().contains("unknown variant"), "{id}: {tag} is not a strategy: {e}");
+        }
+        // Another type's tag is refused as another strategy, by name.
+        let other = super::OPERATION_TYPES.iter().map(|&(_, t, _)| t).find(|t| *t != tag).unwrap();
+        let e = s.execute(id, &json!({"setup": setup, "tool": "em10", "kind": {"strategy": other}})).unwrap_err().to_string();
+        assert!(e.contains(&format!("is a \"{other}\" operation")), "{id}: {e}");
+    }
+    assert_eq!(s.doc.manufacture, before);
 }
 
 fn origin(s: &mut Session, setup: usize) -> [f64; 3] {
