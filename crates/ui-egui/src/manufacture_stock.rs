@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 
+use crate::SolveApp;
 use crate::length_input;
 use crate::ui_kit;
-use crate::SolveApp;
 
 /// The stock types, in the picker's order, with their label ids.
 pub const STOCK_TYPES: [(StockType, &str); 10] = [
@@ -478,7 +478,8 @@ fn saw_cuts(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
 /// The one flat face of the part that is selected, as a geometry reference.
 fn selected_face(app: &SolveApp) -> Result<String, String> {
     let st = app.session.world_state().map_err(|e| e.to_string())?;
-    let picked = crate::manufacture_operation_form::refs_from_selection(&st, &app.session.selection, crate::manufacture_operation_form::Geometry::Floors);
+    let picked =
+        crate::manufacture_operation_form::refs_from_selection(&st, &app.session.selection, crate::manufacture_operation_form::Geometry::Floors);
     match picked.refs.as_slice() {
         [one] => Ok(one.clone()),
         _ => Err(tr!("ui.cam.saw_cut_need_face").to_string()),

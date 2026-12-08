@@ -45,6 +45,7 @@ fn vise() -> FixtureDef {
         min_grip: Some(5.0),
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -188,7 +189,7 @@ fn workholding_is_kept_through_undo_and_checked_again_when_the_stock_changes() {
     let setup = setup_in_vise(&mut s, &hash_of(b"vise model"));
     let program = run(&mut s, "cam.program", json!({}))["program"].clone();
     assert_eq!(program["setups"][0]["workholding"][0]["def"]["id"], "vise");
-    // A stock wider than the vise opens is still placed (opening clamped, a finding), not refused.
+    // A stock wider than the vise is listed to open is still placed (jaws open to it, a warning), not refused.
     run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 250, 0]}}));
     let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
     assert_eq!(placed["findings"][0]["kind"], "opening_out_of_range", "{placed}");
