@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun};
+use solidcraft_cam_sim::process::{self, InProcessStock, OperationRun, ProcessOptions, SetupRun};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 
@@ -107,7 +107,8 @@ impl StockViewJob {
             let stock =
                 done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or("this setup's stock could not be worked out")?;
             let used = stock.dexels.cell();
-            match stock.solid_mesh(MAX_SHOWN_TRIANGLES) {
+            // Drawn with the dovetail's undercut; the stock the run worked with is untouched.
+            match drawn(gathered.tenon(), stock).solid_mesh(MAX_SHOWN_TRIANGLES) {
                 Ok(mesh) => return Ok(shown(&self.operation, &mesh, used, these)),
                 Err(SimError::TooMuchWork(_)) => cell = Some(used * 2.0),
                 Err(e) => return Err(e.to_string()),
@@ -126,7 +127,43 @@ pub(crate) struct Gathered<'a> {
     pub(crate) notes: Vec<String>,
 }
 
+/// A dovetail tenon to show on a drawn stock: the box it is on and its sizes, in the frame of
+/// the first setup of the chain (the frame the stock keeps through the setups after it).
+///
+/// DISPLAY ONLY. The simulated stock keeps the wedges beside a tenon as material on purpose
+/// (the safe side for every check); this takes them out of the copy that is turned into the
+/// picture, and of nothing else.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DrawnTenon {
+    min: [f64; 3],
+    max: [f64; 3],
+    tenon: solidcraft_doc::manufacture::model::Tenon,
+}
+
+impl DrawnTenon {
+    /// The stock to draw for `stock`: the same, with the tenon's undercut showing.
+    pub(crate) fn draw(&self, stock: &InProcessStock) -> InProcessStock {
+        InProcessStock { dexels: stock.dexels.drawn_with_tenon(self.min, self.max, &self.tenon), frame: stock.frame }
+    }
+}
+
+/// The stock to draw for `stock`, with `tenon`'s undercut when there is one.
+pub(crate) fn drawn(tenon: Option<DrawnTenon>, stock: &InProcessStock) -> std::borrow::Cow<'_, InProcessStock> {
+    match tenon {
+        Some(t) => std::borrow::Cow::Owned(t.draw(stock)),
+        None => std::borrow::Cow::Borrowed(stock),
+    }
+}
+
 impl Gathered<'_> {
+    /// The dovetail tenon on the blank the chain starts from, to show on the drawn stock.
+    pub(crate) fn tenon(&self) -> Option<DrawnTenon> {
+        match &self.made.first()?.0.stock {
+            Stock::Box { min, max, tenon: Some(tenon) } => Some(DrawnTenon { min: *min, max: *max, tenon: *tenon }),
+            _ => None,
+        }
+    }
+
     /// The setups in the order they run, the last one the setup asked for.
     pub(crate) fn runs(&self) -> Vec<SetupRun<'_>> {
         self.made

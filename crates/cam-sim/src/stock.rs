@@ -254,6 +254,48 @@ impl DexelStock {
         Ok(removed * self.cell * self.cell)
     }
 
+    /// FOR DRAWING ONLY: a copy of this stock with the two wedges beside a dovetail tenon taken
+    /// out, so a picture shows the undercut. `min` and `max` are the box the tenon is on and
+    /// `tenon` its sizes ([`solidcraft_cam_model::Tenon`]), in this stock's frame; the tenon is
+    /// centered across the box.
+    ///
+    /// The simulated stock keeps the wedges on purpose (more material is the safe side for every
+    /// check), so nothing that decides anything may read this copy: no gouge or collision check,
+    /// no rest machining, no stock handed to a later setup. A column is cut where its center is
+    /// in a wedge, so the flank is drawn in steps one cell wide.
+    #[must_use]
+    pub fn drawn_with_tenon(&self, min: [f64; 3], max: [f64; 3], tenon: &solidcraft_cam_model::Tenon) -> DexelStock {
+        let mut out = self.clone();
+        let (half, height, tan) = (0.5 * tenon.width, tenon.height, tenon.angle.tan());
+        let fits = [half, height, tan].iter().all(|v| v.is_finite()) && half > 0.0 && height > 0.0 && tan >= 0.0;
+        let fits = fits && min.iter().chain(&max).all(|v| v.is_finite());
+        if !fits {
+            return out;
+        }
+        let across = match tenon.along {
+            solidcraft_cam_model::StockAxis::X => 1,
+            solidcraft_cam_model::StockAxis::Y => 0,
+        };
+        let middle = 0.5 * (min[across] + max[across]);
+        let (bottom, top) = (min[2], min[2] + height);
+        for j in 0..out.ny {
+            for i in 0..out.nx {
+                let (cx, cy) = out.center(i, j);
+                let beside = (if across == 1 { cy } else { cx } - middle).abs() - half;
+                if beside <= 0.0 {
+                    continue;
+                }
+                // The flank widens downward: this far beside the tenon's top it is reached
+                // `beside / tan` below the top. Under that there is tenon; above it, air.
+                let from = if tan > 1e-12 { (top - beside / tan).max(bottom) } else { bottom };
+                if let Some(col) = out.columns.get_mut(j * out.nx + i) {
+                    subtract(col, &mut [(from, top)]);
+                }
+            }
+        }
+        out
+    }
+
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
     pub fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let cell = self.cell;
