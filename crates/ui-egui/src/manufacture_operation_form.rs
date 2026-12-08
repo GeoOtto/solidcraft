@@ -185,6 +185,9 @@ pub struct OperationForm {
     pub peck: String,
     pub dwell: String,
     pub rigid: bool,
+    /// A drill op's hole chamfer, kept as it was saved until the form shows it (the forms thread
+    /// adds its fields), so an edit never drops it.
+    pub drill_chamfer: Option<solidcraft_engine::doc::manufacture::model::HoleChamfer>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Engrave a serial number the control counts (else the text).
@@ -275,6 +278,7 @@ impl OperationForm {
             peck: len(1.0),
             dwell: "0".into(),
             rigid: true,
+            drill_chamfer: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -352,13 +356,14 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle } => {
+            Strategy::Drill { holes, cycle, chamfer } => {
                 self.geometry = holes.clone();
+                self.drill_chamfer = *chamfer;
                 let (index, peck, dwell, rigid) = match *cycle {
                     DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
                     DrillCycle::Peck { peck } => (1, Some(peck), None, None),
@@ -527,6 +532,7 @@ impl OperationForm {
                 edges: geometry,
                 width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
                 tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+                leads: None,
             },
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
@@ -542,7 +548,7 @@ impl OperationForm {
                     "bore" => DrillCycle::Bore { dwell_s: dwell()? },
                     _ => DrillCycle::Drill { dwell_s: dwell()? },
                 };
-                Strategy::Drill { holes: geometry, cycle }
+                Strategy::Drill { holes: geometry, cycle, chamfer: self.drill_chamfer }
             }
         };
         let kind = match self.work_plane {
@@ -671,6 +677,7 @@ fn blank_passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 

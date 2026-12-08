@@ -684,6 +684,16 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             ("zero_picks_moved", format!("Zero not confirmed: the faces it was picked from have moved {} since it was set", length(*by, units, true)))
         }
         FindingKind::ZeroPicksMoved { why, .. } => ("zero_picks_moved", format!("Zero not confirmed: {why}")),
+        FindingKind::LockedNotChecked => {
+            ("locked_not_checked", "Imported toolpath not checked against the part, fixtures and stock: check it before posting".to_string())
+        }
+        FindingKind::LockedModelChanged { import } => {
+            ("locked_model_changed", format!("Imported toolpath made for an older version of model {import}: not checked against this model"))
+        }
+        FindingKind::LockedMovesMissing => {
+            ("locked_moves_missing", "Imported toolpath's moves are missing or damaged: import the job again".to_string())
+        }
+        FindingKind::LockedHolderUnproved { reason } => ("locked_holder_unproved", format!("Holder clearance not proved ({reason})")),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
@@ -788,6 +798,7 @@ fn strategy_words(op: &Operation) -> String {
                 MultiAxisStrategy::Swarf { .. } => "Swarf",
                 MultiAxisStrategy::MultiAxisContour { .. } => "Multi-axis contour",
                 MultiAxisStrategy::Flow { .. } => "Flow",
+                MultiAxisStrategy::Locked(_) => "Imported toolpath (multi-axis)",
             }
             .to_string();
         }
@@ -817,6 +828,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
+        Strategy::Locked(_) => "Imported toolpath",
     }
     .to_string()
 }
