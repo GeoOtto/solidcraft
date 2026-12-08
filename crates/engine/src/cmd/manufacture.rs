@@ -748,6 +748,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         OperationKind::MultiAxis(M::Swarf { .. }) => return "Swarf",
         OperationKind::MultiAxis(M::MultiAxisContour { .. }) => return "Multi-Axis Contour",
         OperationKind::MultiAxis(M::Flow { .. }) => return "Flow",
+        OperationKind::MultiAxis(M::Locked(_)) => return "Imported",
     };
     match s {
         S::Face { .. } => "Face",
@@ -766,7 +767,9 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
         S::Engrave(_) => "Engrave",
+        S::Probe(_) => "Probe",
         S::Scribe { .. } => "Scribe",
+        S::Locked(_) => "Imported",
     }
 }
 
