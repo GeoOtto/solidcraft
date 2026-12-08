@@ -1088,7 +1088,13 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
     let tp = generate(
         &K,
         &s,
-        &positional(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 0.0 }),
+        &positional(Strategy::Drill {
+            holes: vec![],
+            cycle: DrillCycle::Drill { dwell_s: 0.0 },
+            chamfer: None,
+            tip_through: false,
+            break_through: 0.0,
+        }),
         &tool(),
         &geo,
     )
@@ -1318,10 +1324,18 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
-    let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
+    let outside =
+        Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
     // From outside cuts what the helix entry cuts, with one note saying why (until the fixture
     // sections arrive).
-    let inside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
+    let inside = Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p.clone(),
+        optimal_load: 1.0,
+        from_outside: false,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
     let a = generate(&K, &setup(), &op(outside), &tool(), &geo).unwrap();
     let b = generate(&K, &setup(), &op(inside), &tool(), &geo).unwrap();
     assert_eq!(a.moves, b.moves);
@@ -3251,7 +3265,8 @@ fn a_drill_op_with_a_chamfer_plunges_each_hole_as_deep_as_the_chamfer_needs() {
     t.tip_angle = Some(PI / 2.0);
     let geo = Geometry { holes: vec![Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: Some(6.0) }], ..Default::default() };
     let run = |t: &Tool, c: HoleChamfer| {
-        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0 };
+        let s =
+            Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0 };
         generate(&K, &setup(), &op(s), t, &geo).unwrap()
     };
     let depth = |tp: &Toolpath| {
@@ -3304,12 +3319,24 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     // A top no wider than the tool's flat: left out, named.
     let mut flat = t.clone();
     flat.tip_diameter = Some(8.0);
-    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 7.0 }), tip_through: false, break_through: 0.0 };
+    let s = Strategy::Drill {
+        holes: vec![],
+        cycle: dwell,
+        chamfer: Some(HoleChamfer::TopDiameter { diameter: 7.0 }),
+        tip_through: false,
+        break_through: 0.0,
+    };
     let tp = generate(&K, &setup(), &op(s), &flat, &Geometry { holes: vec![hole(Some(6.0))], ..Default::default() }).unwrap();
     assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
     // A flat wider than the hole (8 over a 6 mm hole) would cut a ledge in the top face round
     // it at any depth: that hole is left out and named, a wider hole beside it chamfered.
-    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 9.5 }), tip_through: false, break_through: 0.0 };
+    let s = Strategy::Drill {
+        holes: vec![],
+        cycle: dwell,
+        chamfer: Some(HoleChamfer::TopDiameter { diameter: 9.5 }),
+        tip_through: false,
+        break_through: 0.0,
+    };
     let holes = vec![hole(Some(6.0)), Hole { at: v(40.0, 20.0), ..hole(Some(9.0)) }];
     let tp = generate(&K, &setup(), &op(s), &flat, &Geometry { holes, ..Default::default() }).unwrap();
     assert_eq!((cycles(&tp), notes(&tp)), (1, 1));
