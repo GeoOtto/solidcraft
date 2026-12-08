@@ -630,6 +630,11 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // An imported toolpath also depends on its stored moves being there (their content is named by
+    // the operation's checksum).
+    if let Some(l) = solidcraft_doc::manufacture_locked::locked_of(&op.kind) {
+        solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
+    }
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -694,20 +699,24 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
     let tool = mfg.tool(&op.tool).ok_or_else(|| format!("its tool {:?} is not in the program", op.tool))?;
-    let frame = Frame::of_operation(&setup.wcs, op)?;
-    let strategy = match &op.kind {
-        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
-        OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
-    };
-    // Its moves are stored in the design, never made; reading them comes with the job import.
-    if matches!(strategy, Strategy::Locked(_)) {
-        return Err("imported toolpaths can't be shown in this version yet".into());
-    }
-    let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    let toolpath = match strategy {
-        // Engraving has its own crate: the text's font and the control's engraving cycle.
-        Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-        _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+    // An imported toolpath is read from the design, never made: its findings hold Post until the
+    // part check has passed with the design as it is now.
+    let (toolpath, mut used) = match solidcraft_doc::manufacture_locked::toolpath(&s.doc.plugin_data, setup, op, tool, None) {
+        Some(t) => (t, Vec::new()),
+        None => {
+            let frame = Frame::of_operation(&setup.wcs, op)?;
+            let strategy = match &op.kind {
+                OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+                OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
+            };
+            let (geometry, used) = geometry(st, setup, &frame, strategy)?;
+            let toolpath = match strategy {
+                // Engraving has its own crate: the text's font and the control's engraving cycle.
+                Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+            };
+            (toolpath, used)
+        }
     };
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));

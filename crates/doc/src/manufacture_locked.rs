@@ -118,6 +118,74 @@ pub fn put(data: &mut BTreeMap<String, Blob>, l: &LockedToolpath, bytes: Vec<u8>
     Ok(())
 }
 
+/// The key a part check of `l` passes under, as the design is now: the hashes of its moves, the
+/// imported model's stored file (`model_hash`, empty when it has none), the tool as used, the
+/// setup's WCS and work offset, its stock and saw cuts, and its fixtures. A stored
+/// `LockedToolpath::checked` that differs from this means the check must run again. Only the
+/// engine's part check writes `checked`; a key read from a file never skips Post's own check.
+pub fn check_key(l: &LockedToolpath, setup: &solidcraft_cam_model::Setup, tool: &solidcraft_cam_model::Tool, model_hash: &str) -> solidcraft_cam_model::LockedCheckKey {
+    let hash = |v: serde_json::Result<String>| sha256_hex(v.unwrap_or_default().as_bytes());
+    solidcraft_cam_model::LockedCheckKey {
+        moves: l.moves_hash.clone(),
+        model: model_hash.to_string(),
+        tool: hash(serde_json::to_string(tool)),
+        wcs: hash(serde_json::to_string(&setup.wcs)),
+        stock: hash(serde_json::to_string(&(&setup.stock, &setup.stock_rule))),
+        fixtures: hash(serde_json::to_string(&(&setup.fixture_bodies, &setup.workholding))),
+    }
+}
+
+/// The toolpath of an imported operation `op` of `setup`, from the design's stored moves `data`:
+/// never made, only read. Its findings say what holds Post: moves missing or damaged (then it
+/// has none), no holder to prove clear, the imported model changed, and not checked as the design
+/// is now. `model_hash` is the imported model's stored file hash, when the design still has it.
+pub fn toolpath(
+    data: &BTreeMap<String, Blob>,
+    setup: &solidcraft_cam_model::Setup,
+    op: &solidcraft_cam_model::Operation,
+    tool: &solidcraft_cam_model::Tool,
+    model_hash: Option<&str>,
+) -> Option<solidcraft_cam_model::Toolpath> {
+    use solidcraft_cam_model::{Finding, FindingKind};
+    let l = locked_of(&op.kind)?;
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let (moves, mut findings) = match read(data, l) {
+        Ok(moves) => (moves, Vec::new()),
+        Err(_) => (Vec::new(), vec![Finding { at: [0.0; 3], kind: FindingKind::LockedMovesMissing }]),
+    };
+    let at = moves.first().map(|m| m.to).unwrap_or([0.0; 3]);
+    if tool.holder.is_none() {
+        findings.push(Finding { at, kind: FindingKind::LockedHolderUnproved { reason: "the tool has no holder".into() } });
+    }
+    let model_now = match (&l.model, model_hash) {
+        (Some(m), Some(now)) if m.hash != now => {
+            findings.push(Finding { at, kind: FindingKind::LockedModelChanged { import: m.import.clone() } });
+            now.to_string()
+        }
+        (_, Some(now)) => now.to_string(),
+        (Some(m), None) => {
+            findings.push(Finding { at, kind: FindingKind::LockedModelChanged { import: m.import.clone() } });
+            String::new()
+        }
+        (None, None) => String::new(),
+    };
+    if l.checked.as_ref() != Some(&check_key(l, setup, tool, &model_now)) {
+        findings.push(Finding { at, kind: FindingKind::LockedNotChecked });
+    }
+    Some(solidcraft_cam_model::Toolpath {
+        operation: op.id.clone(),
+        tool: op.tool.clone(),
+        spindle_rpm: op.spindle_rpm,
+        coolant: op.coolant,
+        work_plane,
+        moves,
+        findings,
+    })
+}
+
 /// Drops the stored items no operation of `m` names (after an operation or setup is deleted).
 /// Answers how many it dropped.
 pub fn prune(data: &mut BTreeMap<String, Blob>, m: &Manufacture) -> usize {
@@ -191,6 +259,51 @@ mod tests {
         let mut data = BTreeMap::new();
         assert!(put(&mut data, &LockedToolpath { moves: "../x".into(), ..l }, bytes).is_err());
         assert!(data.is_empty());
+    }
+
+    #[test]
+    fn an_imported_toolpath_is_read_never_made_and_holds_post_until_checked_as_it_is_now() {
+        use solidcraft_cam_model::{FindingKind, Operation};
+        let (l, bytes) = sample();
+        let mut data = BTreeMap::new();
+        put(&mut data, &l, bytes).unwrap();
+        let setup: solidcraft_cam_model::Setup = serde_json::from_value(serde_json::json!({
+            "id": "s", "name": "OP10", "wcs": {"origin": [0,0,0], "x_axis": [1,0,0], "z_axis": [0,0,1], "offset": {"kind": "standard", "number": 54}},
+            "stock": {"kind": "box", "min": [0,0,-5], "max": [50,20,0]}, "fixture_bodies": [], "part_bodies": [], "operations": []
+        }))
+        .unwrap();
+        let tool: solidcraft_cam_model::Tool = serde_json::from_value(serde_json::json!({
+            "id": "t", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "t",
+            "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 20.0,
+            "shoulder_length": 20.0, "body_length": 30.0, "overall_length": 60.0, "shaft_diameter": 6.0, "flutes": 3,
+            "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+        }))
+        .unwrap();
+        let mut op: Operation = serde_json::from_value(serde_json::json!({
+            "id": "o", "name": "o", "tool": "t", "preset": null, "spindle_rpm": 8000.0, "cutting_feed": 900.0,
+            "plunge_feed": 300.0, "coolant": "flood", "kind": OperationKind::ThreeAxis(Strategy::Locked(l.clone())), "suppressed": false
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+        op.kind = OperationKind::ThreeAxis(Strategy::Locked(l.clone()));
+        let kinds = |t: &solidcraft_cam_model::Toolpath| t.findings.iter().map(|f| f.kind.clone()).collect::<Vec<_>>();
+
+        let t = toolpath(&data, &setup, &op, &tool, None).unwrap();
+        assert_eq!(t.moves.len(), 3);
+        assert!(kinds(&t).contains(&FindingKind::LockedNotChecked));
+        assert!(kinds(&t).iter().any(|k| matches!(k, FindingKind::LockedHolderUnproved { .. })));
+
+        // Checked as it is now: that finding goes; any change to the setup brings it back.
+        let key = check_key(&l, &setup, &tool, "");
+        op.kind = OperationKind::ThreeAxis(Strategy::Locked(LockedToolpath { checked: Some(key), ..l.clone() }));
+        assert!(!kinds(&toolpath(&data, &setup, &op, &tool, None).unwrap()).contains(&FindingKind::LockedNotChecked));
+        let mut moved = setup.clone();
+        moved.wcs.origin = [1.0, 0.0, 0.0];
+        assert!(kinds(&toolpath(&data, &moved, &op, &tool, None).unwrap()).contains(&FindingKind::LockedNotChecked));
+
+        // Moves gone: no moves, and Post is held.
+        let t = toolpath(&BTreeMap::new(), &setup, &op, &tool, None).unwrap();
+        assert!(t.moves.is_empty() && kinds(&t).contains(&FindingKind::LockedMovesMissing));
+        assert!(t.findings.iter().all(|f| f.kind.holds_post()));
     }
 
     #[test]

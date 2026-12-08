@@ -85,7 +85,7 @@ fn a_job_folder_becomes_a_setup_with_unchecked_imported_operations_and_stored_mo
     assert_eq!((s.doc.manufacture.setups.len(), s.doc.manufacture.tools.len(), s.doc.plugin_data.len()), (2, 2, files));
 
     // One undo takes the second import away whole.
-    s.undo().unwrap();
+    run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.doc.manufacture.setups.len(), 1);
 }
 
@@ -120,4 +120,26 @@ fn with_a_part_in_the_design_a_job_with_no_stock_gets_a_box_around_it() {
     assert_eq!(setup.part_bodies, ["Part"]);
     assert!(setup.stock_rule.is_some(), "the stock follows the part");
     assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("no stock")), "{r}");
+}
+
+#[test]
+fn an_imported_operation_generates_from_its_stored_moves_and_holds_post_until_checked() {
+    let mut s = Session::default();
+    let dir = folder(&[("o1", "em")], true);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let op = r["operations"][0].as_str().unwrap().to_string();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"].as_array().map(Vec::len), Some(1), "{g}");
+    let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+    let moves = t["toolpath"]["moves"].as_array().unwrap();
+    assert_eq!(moves.len(), 3, "{t}");
+    let kinds: Vec<&str> = t["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str()).collect();
+    assert!(kinds.contains(&"locked_not_checked") && kinds.contains(&"locked_holder_unproved"), "{kinds:?}");
+
+    // The stored moves taken away: no moves, and Post is held.
+    s.doc_mut().plugin_data.clear();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+    assert!(t["toolpath"]["moves"].as_array().unwrap().is_empty(), "{t}");
+    assert!(t["toolpath"]["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "locked_moves_missing"), "{t}");
 }
