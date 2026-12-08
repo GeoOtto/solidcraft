@@ -1480,6 +1480,7 @@ mod tests {
                 helix_diameter: None,
                 feed_height: None,
                 height_refs: None,
+                leads: None,
             },
         };
         let op = |kind: OperationKind| Operation {
