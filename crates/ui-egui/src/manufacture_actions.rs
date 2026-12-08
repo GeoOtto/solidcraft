@@ -410,6 +410,11 @@ pub(crate) fn running_words(r: &Running, setup: &str) -> String {
     }
 }
 
+/// Where the frame time a run was first shown at is kept.
+fn since_id() -> egui::Id {
+    egui::Id::new("sc_cam_output_since")
+}
+
 /// Draws the two buttons for `setup` and the last answer for it under them. With no setup picked
 /// (several setups, none chosen) the buttons are greyed and say to pick one, and a Simulate or
 /// Post already running still shows its line and Stop.
@@ -445,18 +450,25 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         // With nothing picked the line speaks for the setup that is running.
         let words = running_words(r, setup.unwrap_or(&r.setup));
+        // How long it has run, counted from the first frame that showed it.
+        let now = ui.input(|i| i.time);
+        let since = ui.data_mut(|d| *d.get_temp_mut_or(since_id(), now));
+        // Stop first, on a line of its own: beside a long line in a narrow docked panel it was
+        // pushed out of sight, and a check that runs long then looked like a lock-up.
         let mut stop = false;
         ui.horizontal(|ui| {
-            ui_kit::status_line(ui, &words, ui_kit::StatusTone::Dim);
             if !r.stopping() {
                 stop = ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked();
             }
+            ui_kit::status_line(ui, &clock(now - since), ui_kit::StatusTone::Dim);
         });
+        ui_kit::status_line(ui, &words, ui_kit::StatusTone::Dim);
         if stop {
             stop_pressed(&mut app.manufacture_actions);
         }
         return;
     }
+    ui.data_mut(|d| d.remove::<f64>(since_id()));
     let Some(setup) = setup else {
         ui_kit::status_line(ui, tr!("manufacture.output.pick_setup"), ui_kit::StatusTone::Dim);
         return;
