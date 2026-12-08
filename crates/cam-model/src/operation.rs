@@ -297,6 +297,19 @@ pub enum Strategy {
     /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
     /// speed and no coolant.
     Probe(crate::probe::Probe),
+    /// Follow curves an imported file gives on their own (scribe lines) with the tool tip, on
+    /// the part's surface under them, at a fixed tool axis. `curves` are imported-curve
+    /// references (`<Import feature id>::<curve name>`, INTERFACES.md); at least one. `depth`
+    /// (mm, zero or more) is how far below the surface point the tip runs, along the tool axis.
+    /// From `passes` only `clearance_height` and `retract_height` are read, as distances above
+    /// the top of the stock and part in the operation's frame (so a rapid between cuts is above
+    /// everything, however tall the part is elsewhere); its top, bottom, steps and stock to
+    /// leave are not. Made by `solidcraft-cam-scribe`. Decided 2026-12-06 (integrator).
+    Scribe {
+        curves: Vec<String>,
+        depth: f64,
+        passes: Passes,
+    },
 }
 
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
