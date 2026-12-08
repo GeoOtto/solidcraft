@@ -196,8 +196,114 @@ pub fn generate_until<K: Regions>(
 /// [`generate_until`] given `remaining`, the stock the operations before `op` left (from the
 /// conservative in-process stock only: [`remaining`]), which a 2D pocket or adaptive with
 /// `rest` on clears only where it holds material ([`rest`]). Every other strategy ignores it.
-/// A rest operation with no `remaining` is refused, never cut as a whole pocket.
+/// A rest operation with no `remaining` is not cut as a whole pocket.
+///
+/// Never refuses (George, 2026-12-08: "I want things to go through by default, the programmer
+/// takes all responsibility for what gets sent out ... Same goes for generating toolpaths"):
+/// whatever stops a strategy (a value it can't use, a tool that doesn't suit it, a strategy not
+/// built yet, nothing to cut) gives an empty toolpath with a red [`FindingKind::NotMade`] saying
+/// why, at the first point of the geometry ([`not_made`]). Only a stop asked for
+/// ([`ToolpathError::Cancelled`]) is an error.
+#[expect(clippy::too_many_arguments, reason = "the operation's setup, tool, geometry, stock left and fixtures, the kernel and a stop")]
 pub fn generate_with<K: Regions>(
+    kernel: &K,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    geometry: &Geometry,
+    remaining: Option<&dyn remaining::Remaining>,
+    fixtures: Option<&dyn fixtures::Fixtures>,
+    stop: Stop,
+) -> Result<Toolpath, ToolpathError> {
+    match made(kernel, setup, op, tool, geometry, remaining, fixtures, stop) {
+        Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
+        Err(e) => Ok(not_made(op, tool, geometry, &e)),
+        Ok(t) => Ok(t),
+    }
+}
+
+/// The empty toolpath of `op` that `e` stopped. It always carries one [`FindingKind::NotMade`]
+/// saying why in shop words ("No toolpath made: ..."), its lengths kept out of the words so each
+/// reader writes them in the design's units; Post holds it. A hole too narrow, a piece with no
+/// room to enter or floor not reached also keep their own kind at their own place.
+pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathError) -> Toolpath {
+    use solidcraft_math::prelude::*;
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let z = geometry.top.unwrap_or(0.0);
+    let first = geometry
+        .regions
+        .first()
+        .and_then(|r| r.outer.segs.first())
+        .map(|s| s.start())
+        .or_else(|| geometry.holes.first().map(|h| h.at))
+        .or_else(|| geometry.paths.first().and_then(|p| p.first()).map(|s| s.start()))
+        .map_or([0.0, 0.0, z], |p| [p.x, p.y, z]);
+    // Each case: the sentence (lengths as `{}`), and, where the refusal named a place and a kind
+    // of its own, that finding too. The whole operation cutting nothing always ranks red
+    // (`NotMade`, Verify Vera on #324); TooNarrow, NoEntry and Unreached alone are for part of
+    // an operation left uncut.
+    let note = |text: String, lengths: &[f64]| (text, lengths.to_vec(), None);
+    let (why, lengths, own): (String, Vec<f64>, Option<Finding>) = match e {
+        ToolpathError::TooNarrow { x, y, needs } => (
+            "Nothing cut: the picked area is too narrow for the tool (it needs {})".into(),
+            vec![*needs],
+            Some(Finding { at: [*x, *y, z], kind: FindingKind::TooNarrow { needs: *needs } }),
+        ),
+        ToolpathError::NoEntry { x, y, helix_diameter } => (
+            "Nothing cut: there is no room to enter (the smallest helix tried cuts a {} hole)".into(),
+            vec![*helix_diameter],
+            Some(Finding { at: [*x, *y, z], kind: FindingKind::NoEntry { helix_diameter: *helix_diameter } }),
+        ),
+        ToolpathError::Unreached { x, y } => (
+            "Nothing cut: the tool could not reach the picked floor".into(),
+            Vec::new(),
+            Some(Finding { at: [*x, *y, z], kind: FindingKind::Unreached }),
+        ),
+        ToolpathError::Parameter { name, .. } => note(format!("No toolpath made: the {name} can't be used"), &[]),
+        ToolpathError::NoPreset { tool, preset } => {
+            note(format!("No toolpath made: tool {tool} has no preset {}, so its feeds and speeds are unknown", preset + 1), &[])
+        }
+        ToolpathError::Unsupported(what) => note(format!("No toolpath made: {what} is not built yet"), &[]),
+        ToolpathError::FreeForm => {
+            note("No toolpath made: the picked geometry has a free-form curve; this operation follows lines and arcs".into(), &[])
+        }
+        ToolpathError::TaperedTool { number, .. } => {
+            note(format!("No toolpath made: tool {number} is tapered; this operation takes straight tools"), &[])
+        }
+        ToolpathError::NoGeometry => note("Nothing to cut: nothing is picked, or nothing picked is left to cut".into(), &[]),
+        ToolpathError::ToolDoesNotFit => note(format!("Nothing cut: tool {} does not fit anywhere in the picked area", tool.number), &[]),
+        ToolpathError::NotAThreadMill { number, .. } => note(format!("No toolpath made: tool {number} is not a thread mill"), &[]),
+        ToolpathError::ToothPitch { number, tooth_pitch, pitch, .. } => {
+            note(format!("No toolpath made: tool {number}'s teeth are {{}} apart, and the thread's pitch is {{}}"), &[*tooth_pitch, *pitch])
+        }
+        ToolpathError::ProfileAngle { number, degrees, .. } => {
+            note(format!("No toolpath made: tool {number} has a {degrees}° profile; the default thread depth is for 60°, so give the depth"), &[])
+        }
+        ToolpathError::TooManyPasses => note("No toolpath made: it would take too many passes; check the stepdown and stepover".into(), &[]),
+        ToolpathError::Kernel(why) => note(format!("No toolpath made: a step of the geometry could not be worked out ({why})"), &[]),
+        ToolpathError::Probe(why) => note(format!("No probe cycles made: {why}"), &[]),
+        ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the operations before could not be read ({why})"), &[]),
+        ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
+        ToolpathError::Cancelled => note("No toolpath made: stopped".into(), &[]),
+    };
+    let at = own.as_ref().map_or(first, |f| f.at);
+    Toolpath {
+        operation: op.id.clone(),
+        tool: tool.id.clone(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane,
+        moves: Vec::new(),
+        findings: std::iter::once(Finding { at, kind: FindingKind::NotMade { why, lengths } }).chain(own).collect(),
+    }
+}
+
+/// [`generate_with`] before its refusals become findings.
+#[expect(clippy::too_many_arguments, reason = "the same inputs as generate_with, which it serves")]
+fn made<K: Regions>(
     kernel: &K,
     setup: &Setup,
     op: &Operation,
@@ -237,7 +343,7 @@ pub fn generate_with<K: Regions>(
             findings.extend(probe::workholding_unchecked(&setup.workholding).into_iter().map(|kind| solidcraft_cam_model::Finding { at, kind }));
         }
         // The setup's fixtures given for the keep-out are not among a probe's obstacles yet
-        // either: each is named as not checked by this strategy, so Post holds the program.
+        // either: each is named as not checked by this strategy, so Post warns about it.
         if let Some(fx) = fixtures {
             let at = moves.iter().find(|m| m.kind != MoveKind::Rapid).or(moves.first()).map_or([0.0, 0.0, clearance], |m| m.to);
             findings.extend(fixtures::unchecked_findings(fx, at));
@@ -279,6 +385,8 @@ pub fn generate_with<K: Regions>(
             | Strategy::Adaptive2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
+            | Strategy::Bore { .. }
+            | Strategy::Trace { .. }
     );
     let moves = match strategy {
         Strategy::Face { passes } => {
@@ -543,13 +651,38 @@ pub fn generate_with<K: Regions>(
                 climb,
                 ae_limit: preset_stepover(op, tool),
             };
-            let (moves, found) = bore::bore(&geometry.bores, &spec, passes, tool, &feeds, stop)?;
-            findings = found;
-            moves
+            // Among fixtures: the heights raised over them, and each hole cut only when every
+            // tool centre of its own moves stays out of the keep-out at its deepest point, as
+            // drilled and thread-milled holes are ([`holes_clear_of`]).
+            let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
+            let passes = lifted.as_ref().unwrap_or(passes);
+            let cut = |holes: &[bore::BoreHole]| bore::bore(holes, &spec, passes, tool, &feeds, stop);
+            let kept = match fixtures {
+                Some(fx) => {
+                    let keep = fixtures::KeepOut::new(fx, tool, passes);
+                    holes_clear_of(kernel, &geometry.bores, |h| h.at, |one| cut(one).map(|(m, _)| m), &keep, &mut findings, stop)?
+                }
+                None => geometry.bores.clone(),
+            };
+            // Every hole skipped for a fixture: the operation is still made, with no moves.
+            if kept.is_empty() && !geometry.bores.is_empty() {
+                Vec::new()
+            } else {
+                let (moves, found) = cut(&kept)?;
+                findings.extend(found);
+                moves
+            }
         }
         Strategy::Trace { passes, axial_offset, chamfer, .. } => {
             let spec = trace::TraceSpec { axial_offset: *axial_offset, chamfer: chamfer.map(|c| (c.width, c.tip_offset)) };
-            let (moves, found) = trace::trace(&geometry.paths, &spec, passes, tool, &feeds, stop)?;
+            let (moves, found) = match fixtures {
+                Some(fx) => {
+                    let lifted = fixtures::KeepOut::lift(fx, passes);
+                    let keep = fixtures::KeepOut::new(fx, tool, &lifted);
+                    trace::trace_around(kernel, &geometry.paths, &spec, &lifted, tool, &keep, &feeds, stop)?
+                }
+                None => trace::trace(&geometry.paths, &spec, passes, tool, &feeds, stop)?,
+            };
             findings = found;
             moves
         }

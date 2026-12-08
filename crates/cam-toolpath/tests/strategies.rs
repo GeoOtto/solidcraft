@@ -135,6 +135,52 @@ fn turning(points: &[Vec2]) -> f64 {
 
 // ---- offsets -------------------------------------------------------------------------------
 
+/// The one finding of an operation `generate` could not make: George's go-through rule (2026-12-08)
+/// gives an empty toolpath with the reason, never a refusal.
+/// The sentence of an operation that cut nothing: no moves, and its first finding a red
+/// `NotMade` (Verify Vera on #324: work not done ranks red, never a plain note).
+fn not_made(made: Result<Toolpath, ToolpathError>) -> String {
+    let t = made.expect("generate never refuses");
+    assert!(t.moves.is_empty(), "{:?}", t.moves);
+    assert!(t.findings.iter().any(|f| f.kind.holds_post()), "{:?}", t.findings);
+    match &t.findings[0].kind {
+        FindingKind::NotMade { why, .. } => why.clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
+    use solidcraft_cam_toolpath::not_made as empty;
+    // A value it can't use, through generate: a tool of no diameter.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], ..Default::default() };
+    let face = op(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 5.0) });
+    let mut thin = tool();
+    thin.diameter = 0.0;
+    assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("No toolpath made: the tool diameter"));
+    // Nothing picked, through generate: thread milling with no holes, further down.
+    // Too narrow for the tool: the red finding first, its own kind kept at its place after it.
+    let t = empty(&face, &tool(), &geo, &ToolpathError::TooNarrow { x: 3.0, y: 4.0, needs: 2.5 });
+    assert!(t.moves.is_empty());
+    assert!(
+        matches!(&t.findings[..], [a, b]
+        if matches!(&a.kind, FindingKind::NotMade { lengths, .. } if lengths == &[2.5]) && a.at[..2] == [3.0, 4.0]
+            && matches!(b.kind, FindingKind::TooNarrow { needs } if needs == 2.5)),
+        "{:?}",
+        t.findings
+    );
+    for e in [
+        ToolpathError::Parameter { name: "stepover", value: -1.0 },
+        ToolpathError::NoGeometry,
+        ToolpathError::TooNarrow { x: 0.0, y: 0.0, needs: 1.0 },
+        ToolpathError::NoEntry { x: 0.0, y: 0.0, helix_diameter: 5.0 },
+        ToolpathError::Unreached { x: 0.0, y: 0.0 },
+    ] {
+        let t = empty(&face, &tool(), &geo, &e);
+        assert!(t.moves.is_empty() && t.findings.iter().any(|f| f.kind.holds_post()), "{e:?}: {:?}", t.findings);
+    }
+}
+
 #[test]
 fn offsets_of_a_rectangle_are_exact() {
     let r = [region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
@@ -1272,10 +1318,9 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
         }),
         &tool(),
         &geo,
-    )
-    .unwrap_err();
+    );
     // Thread milling is built: with no holes to thread there is nothing to cut.
-    assert_eq!(e, ToolpathError::NoGeometry);
+    assert!(not_made(e).starts_with("Nothing to cut"));
     let engrave = Engrave {
         content: EngraveContent::Text { text: "A".into() },
         start: [0.0, 0.0],
@@ -1287,22 +1332,20 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
         clearance: 2.0,
         sharp_corners: true,
     };
-    let e = generate(&K, &setup(), &op(Strategy::Engrave(engrave)), &tool(), &geo).unwrap_err();
-    assert_eq!(e, ToolpathError::Unsupported("engraving here (the engraving crate makes it)"));
-    // A tapered tool is refused, naming it; a taper of exactly 0 is a straight tool.
+    let e = not_made(generate(&K, &setup(), &op(Strategy::Engrave(engrave)), &tool(), &geo));
+    assert_eq!(e, "No toolpath made: engraving here (the engraving crate makes it) is not built yet");
+    // A tapered tool cuts nothing, naming it; a taper of exactly 0 is a straight tool.
     let mut tapered = tool();
     tapered.taper_angle = Some(1f64.to_radians());
-    let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo)
-        .unwrap_err();
-    assert_eq!(e, ToolpathError::TaperedTool { tool: "t1".into(), number: 1 });
-    assert!(e.to_string().contains("tool 1 (t1)"));
+    let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo);
+    assert_eq!(not_made(e), "No toolpath made: tool 1 is tapered; this operation takes straight tools");
     tapered.taper_angle = Some(0.0);
     assert!(
         generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo).is_ok()
     );
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) });
     with_preset.preset = Some(3);
-    assert!(matches!(generate(&K, &setup(), &with_preset, &tool(), &geo), Err(ToolpathError::NoPreset { .. })));
+    assert!(not_made(generate(&K, &setup(), &with_preset, &tool(), &geo)).starts_with("No toolpath made: tool t1 has no preset 4"));
 }
 
 #[test]
@@ -1333,7 +1376,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         q.helix_diameter = Some(bad);
         let s =
             Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Parameter { .. })), "{bad}");
+        assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("No toolpath made: the helix diameter"), "{bad}");
     }
     // A 16 mm hole with a 10 mm tool: the helix's centre path has radius 3.
     let mut q = p.clone();
@@ -1996,14 +2039,14 @@ fn no_stay_down_link_buries_the_tool_in_uncut_stock() {
 }
 
 #[test]
-fn a_rest_pocket_or_adaptive_is_refused_until_generate_is_given_the_stock() {
+fn a_rest_pocket_or_adaptive_cuts_nothing_and_says_why_until_generate_is_given_the_stock() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     for s in [
         Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: true },
         Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: true },
     ] {
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+        assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).ends_with("is not built yet"));
     }
 }
 
@@ -2940,7 +2983,7 @@ fn a_picked_start_takes_its_lead_there_or_says_there_is_no_room() {
 }
 
 #[test]
-fn generate_bores_a_picked_hole_and_refuses_cutting_both_ways() {
+fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
     // A 20 mm hole at (30, 20), 10 deep, from solid, with the 10 mm mill: the tool centre never
     // goes past radius 5 from the hole's centre, and it reaches it at the bottom.
     use solidcraft_cam_model::CutDirection;
@@ -2964,7 +3007,7 @@ fn generate_bores_a_picked_hole_and_refuses_cutting_both_ways() {
     assert!(!cuts.is_empty());
     assert!(cuts.iter().all(|m| reach(m) <= 5.0 + 1e-6), "a move past the wall");
     assert!(cuts.iter().any(|m| (reach(m) - 5.0).abs() < 1e-6 && (m.to[2] + 10.0).abs() < 1e-6), "the wall not reached at the bottom");
-    assert!(matches!(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    assert!(not_made(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo)).ends_with("is not built yet"));
 }
 
 #[test]
@@ -2997,12 +3040,12 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
 }
 
 #[test]
-fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
+fn a_set_feed_height_cuts_nothing_and_says_why_until_the_strategies_are_built_for_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
     p.feed_height = Some(2.54);
     let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
-    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).ends_with("is not built yet"));
 }
 
 #[test]
@@ -3173,4 +3216,69 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::Width { width: 0.5 }) };
     let tp = generate(&K, &setup(), &op(s), &mill, &Geometry { holes: vec![hole(Some(6.0)), hole(Some(8.0))], ..Default::default() }).unwrap();
     assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
+}
+
+#[test]
+fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
+    // Two 20 mm holes, 10 deep, with the 10 mm mill: one at (30, 20) in the open, one at
+    // (80, 20) beside a clamp (x 86..100, top -2). The second hole's tool centres reach x = 85,
+    // within the tool's radius plus the clearance of the clamp: it is skipped whole and named.
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let hole = |x: f64| BoreHole { at: Vec2::new(x, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true };
+    let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
+    let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let s = Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: CutDirection::Climb,
+    };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let low: Vec<&Move> = tp.moves.iter().filter(|m| m.to[2] < -2.0).collect();
+    assert!(!low.is_empty());
+    assert!(low.iter().all(|m| m.to[0] < 50.0), "nothing cut at the second hole");
+    let named: Vec<_> = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "clamp")).collect();
+    assert_eq!(named.len(), 1, "{:?}", tp.findings);
+    assert!((named[0].at[0] - 80.0).abs() < 1e-9);
+    // Every move is clear of the clamp: over it only above its top plus the clearance.
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    for m in &tp.moves {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01 || m.to[2] >= clamp.2[2] + keep, "{:?}", m.to);
+    }
+}
+
+#[test]
+fn a_trace_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
+    // The slot test's line and clamp, traced: the same stretch is left out and named.
+    let geo = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 20.0), b: v(100.0, 20.0) }]], ..Default::default() };
+    let clamp = ("clamp", [45.0, 25.0, -50.0], [55.0, 40.0, -3.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let mut p = passes(0.0, -5.0, 2.5, 1.0);
+    p.ramp_angle = Some(5f64.to_radians());
+    let s = Strategy::Trace { curves: vec![], passes: p, axial_offset: 0.0, chamfer: None };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -2.0).collect();
+    assert!(!cuts.is_empty());
+    for m in &cuts {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01, "a cut at {:?}", m.to);
+    }
+    assert!(tp.moves.iter().any(|m| m.to[2] <= -5.0 + 1e-9 && m.to[0] < 40.0));
+    assert!(tp.moves.iter().any(|m| m.to[2] <= -5.0 + 1e-9 && m.to[0] > 60.0));
+    let lens: Vec<f64> = tp
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, length } if fixture == "clamp" => Some(*length),
+            _ => None,
+        })
+        .collect();
+    let expect = 10.0 + 2.0 * (6.05f64.powi(2) - 25.0).sqrt();
+    assert!(matches!(lens.as_slice(), [l] if (l - expect).abs() < 0.1), "{lens:?}, expected {expect}");
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
 }
