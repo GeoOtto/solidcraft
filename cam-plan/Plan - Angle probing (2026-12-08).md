@@ -1,0 +1,82 @@
+# Plan: angle probing and the rotation it corrects (2026-12-08)
+
+Owner: Post Paul. Reviewer: Verify Vera. Follows step 6 of `Plan - Probing (2026-12-06).md`.
+
+## What George asked
+
+- He asked: "for probing, do we have angle probing working?" Today the answer is no. `ProbeKind::AngleX`/`AngleY` can be picked, but the toolpath leaves the cycle out (`ProbeLeftOut::NotSupported`).
+- His answer to "check only, or correct?" (2026-12-08): **"rotation or turning c"**.
+  - On the Haas verticals, the measured angle turns the program with G68.
+  - On the UMCs, it turns C.
+- The shop's Fusion survey counts 36 angle probes: X-plane 28 and Y-plane 8. That makes it the fifth most-used probing type.
+
+## Sources (nothing posted until each is cited)
+
+1. **Renishaw Inspection Plus manual H-2000-6222, section "Angle measurement in the X or Y plane - macro O9843", p. 9-38.**
+   - It is cut off when read from here.
+   - The variable chart (p. 4-2) appears to give `#189` = angle and `#194` = angle error for P9843. It must be read on 9-38 itself.
+   - Asked on proshop-project #38, together with any shop program that already uses P9843 and the UMC C method.
+2. **Haas mill operator's manual pages:**
+   - G68/G69 rotation: the R word, the centre taken from X Y on the G68 line, and what G68 refuses (G254 DWO, G234 TCPC, G47?).
+   - How a macro writes a work offset's C value (G10 L2 P.. C.., or the #5xxx variable).
+   - Cited the same way as the earlier Haas pages; the WebFetch copy of the workbook is the first try.
+
+## Contract (cam-model)
+
+- **The cycle:**
+  - Add `ProbeCycle::Angle { axis: ProbeAxis, spacing: f64, nominal: f64 }`.
+  - `axis` is the direction the probe moves to touch the face: X for an X-plane angle, Y for a Y-plane one.
+  - `spacing` is the distance between the two touches along the face. It is read from the picked face's length, less a margin at each end.
+  - `nominal` is the face's designed angle in degrees, normally 0.
+  - `expanded_touches` gives the two touches. Simulation and the collision checks run them like any other probe move, with the part at nominal.
+- **What happens with the angle:** add `Operation.probe.angle_use: AngleUse { Rotate, TurnC, CheckOnly }`, with serde default `CheckOnly` for files saved before this.
+  - `Rotate`: the post turns every following operation of that setup with G68, about the setup's WCS origin.
+  - `TurnC`: the post adds the measured error to the work offset's C. This needs a machine whose table turns about Z (C). The post leaves the cycle out with a warning on any other machine.
+  - `CheckOnly`: alarm only, when the error passes the tolerance (manual's tolerance word).
+- **Default for a new angle probe:** `TurnC` on a machine with a C table (UMC-750, UMC-500), `Rotate` on every other Haas (George's answer).
+- **The tolerance:** a number in the op, default 0.5 deg, until the shop gives its number. The machine alarms past it rather than cutting a part that badly turned.
+
+## Post (Haas NGC)
+
+- **The cycle:** `G65 P9843` with the words from p. 9-38. The cycle follows the other probe cycles' rules: protected move to the start, P9832 on before and P9833 off after.
+- **Rotate (verticals), after the probe's last cycle in that setup:**
+  - Write `G68 X<origin x> Y<origin y> R#<angle var>`. The centre is the WCS origin, normally `X0. Y0.`, and the sign comes from p. 9-38.
+  - `G69` is written before the next setup's work offset, before any probe cycle (the probe must measure unrotated), and at the end of the program.
+  - An operation in a rotated span that needs DWO (G254) or TCPC (G234), or any other code the Haas page says G68 refuses, is left out under the go-through rule ("<op>: G68 rotation is active, and the control can't run <code> under it").
+  - A drilling cycle and G47 engraving run under G68 only if the Haas page says so. Otherwise they are left out the same way.
+- **TurnC (UMCs):**
+  - Write the work offset's C, `C + measured error`, with the cited method. The program then re-reads that offset (`G54`, or `G154 P..`).
+  - Every rotary move after it is posted as usual. The control turns them by the new C zero.
+  - DWO and TCPC already compute the part frame from the offset, so no second correction is written. Vera to check this against the Haas page before it is built.
+  - The work offset's XY must sit on the C axis's centre for a turn of C to leave the part's origin in place. If the setup's origin is off the C centre, the post leaves the cycle out and warns, until the shop says how it handles that case.
+- **CheckOnly:** nothing more than the cycle with its tolerance word.
+- **Mazak:** P9843 is a Renishaw macro, and it is not cited for the Mazak control. The cycle is left out with a warning, the same as the other probe cycles there.
+
+## Simulation and sheet
+
+- **Simulation:** it runs the nominal part, angle 0, as it does for every probe cycle.
+- **Rotated spans:** the sheet and Post list them in plain words: "Ops 3-7 turn with the part's measured angle (G68)", or "C zero is corrected by the measured angle".
+
+## Toolpath (cam-toolpath, mine)
+
+- Replace the `NotSupported` step with the two touches on the picked face.
+- `spacing` is the face length less twice the stylus radius plus 1 mm.
+- The face must be straight and vertical. A face too short for two touches is left out with `ProbeLeftOut::TooNarrow`.
+
+## Steps (each its own PR)
+
+1. **This plan.** Then the citations, from #38 and the Haas manual.
+2. **Contract:** `ProbeCycle::Angle`, `AngleUse` and the tolerance, plus every exhaustive arm.
+3. **Toolpath:** the two touches.
+4. **Haas post:** P9843 and CheckOnly.
+5. **Haas post:** Rotate (G68/G69 spans, left-out rules).
+6. **Haas post:** TurnC on the UMCs.
+7. **Form:** the "use the angle" choice (forms thread) and the sheet line.
+
+**Nothing runs on a machine before:** George's OK, and a first program single-blocked with the rotation read back on the control's offsets page.
+
+## Open questions
+
+- p. 9-38: the angle's sign and its variable, the input words, and whether the cycle itself can write a rotation.
+- On the UMCs: the C-offset method, and how the shop treats a setup origin that is off the C centre.
+- The shop's angle tolerance.
