@@ -177,6 +177,11 @@ impl PartSolid {
     /// (never shallower) inside.
     fn exact(&self, m: &Member, p: Vec3) -> Result<f64, ObstacleError> {
         let class = m.body.classify_point(p).map_err(|e| failed("point classification", e))?;
+        self.located(m, p, class)
+    }
+
+    /// The signed distance of `p` once the kernel has said where it lies.
+    fn located(&self, m: &Member, p: Vec3, class: PointClass) -> Result<f64, ObstacleError> {
         if class == PointClass::OnBoundary {
             return Ok(0.0);
         }
@@ -184,11 +189,7 @@ impl PartSolid {
             return Ok(self.outside(m, p).max(box_gap(p, m.lo, m.hi)));
         }
         let near = m.body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))?;
-        let d = near.map(|c| c.distance).ok_or_else(|| ObstacleError::Failed(format!("the kernel found no nearest point to {p:?}")))?;
-        if !(d.is_finite() && d >= 0.0) {
-            return Err(ObstacleError::Failed(format!("the kernel's distance {d} at {p:?}")));
-        }
-        Ok(-d)
+        inside_depth(p, near.map(|c| c.distance))
     }
 
     /// A lower bound of the distance from `p` (outside) to the body's faces: the least over the
@@ -229,6 +230,57 @@ impl Obstacle for PartSolid {
         Ok(best)
     }
 
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        if let Some(p) = points.iter().find(|p| !p.is_finite()) {
+            return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
+        }
+        let mut best = vec![f64::INFINITY; points.len()];
+        for m in &self.members {
+            // The points this body's box could still bring nearer, and of those the ones near
+            // enough for its exact faces: classified together, one classification of the body.
+            let mut exact: Vec<usize> = Vec::new();
+            for (i, (p, b)) in points.iter().zip(best.iter_mut()).enumerate() {
+                let gap = box_gap(*p, m.lo, m.hi);
+                if gap >= *b {
+                    continue;
+                }
+                if gap > self.exact_within {
+                    *b = gap;
+                } else {
+                    exact.push(i);
+                }
+            }
+            if exact.is_empty() {
+                continue;
+            }
+            let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
+            let classes = m.body.classify_points(&at).map_err(|e| failed("point classification", e))?;
+            if classes.len() != at.len() {
+                return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
+            }
+            // Inside points need the kernel's nearest point; asked together, one shape of the
+            // faces and one set of the body's search objects serve them all.
+            let inside: Vec<[f64; 3]> = at.iter().zip(&classes).filter(|&(_, c)| *c == PointClass::Inside).map(|(p, _)| [p.x, p.y, p.z]).collect();
+            let mut nearest = if inside.is_empty() {
+                Vec::new()
+            } else {
+                m.body.closest_to_points(&m.faces, &[], &inside).map_err(|e| failed("nearest point", e))?
+            }
+            .into_iter();
+            for ((&i, &p), class) in exact.iter().zip(&at).zip(classes) {
+                let d = if class == PointClass::Inside {
+                    inside_depth(p, nearest.next().flatten().map(|c| c.distance))?
+                } else {
+                    self.located(m, p, class)?
+                };
+                if let Some(b) = best.get_mut(i) {
+                    *b = b.min(d);
+                }
+            }
+        }
+        Ok(best)
+    }
+
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         // Without asking the kernel: a box clear of every body's box is at least that far from
         // the bodies. One that reaches into a body's box goes no deeper into the body than it
@@ -247,6 +299,16 @@ impl Obstacle for PartSolid {
     fn bounds(&self) -> (Vec3, Vec3) {
         (self.lo, self.hi)
     }
+}
+
+/// The signed distance of `p`, inside, from the kernel's distance to the nearest point of the
+/// faces.
+fn inside_depth(p: Vec3, distance: Option<f64>) -> Result<f64, ObstacleError> {
+    let d = distance.ok_or_else(|| ObstacleError::Failed(format!("the kernel found no nearest point to {p:?}")))?;
+    if !(d.is_finite() && d >= 0.0) {
+        return Err(ObstacleError::Failed(format!("the kernel's distance {d} at {p:?}")));
+    }
+    Ok(-d)
 }
 
 /// How far box `a` reaches into box `b` at most, for boxes that touch or overlap: the least over
