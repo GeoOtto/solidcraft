@@ -72,7 +72,7 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     let t = Tokens::get();
     assert!(painted(&h).is_empty(), "a toolpath is hidden until its operation is selected");
     // Selected, alone: the plain colours, so rapids and cuts read apart.
-    set_selected(&h.ctx, &[op.clone()]);
+    set_selected(&h.ctx, std::slice::from_ref(&op));
     set_picked(&h.ctx, Some(op.clone()));
     assert_eq!(picked(&h.ctx), Some(op.clone()));
     let colours = painted(&h);

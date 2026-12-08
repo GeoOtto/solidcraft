@@ -426,6 +426,7 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
 }
 
 /// How long operation `operation`'s current toolpath took to make, s; none while it has none.
+#[cfg(test)]
 pub(crate) fn generate_time(app: &SolveApp, operation: &str) -> Option<f64> {
     shown_toolpaths(&app.session).into_iter().find(|tp| tp.operation == operation).map(|tp| tp.generate_time_s)
 }
