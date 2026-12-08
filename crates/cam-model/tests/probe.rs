@@ -4,7 +4,7 @@
 //! Every test uses a 6 mm stylus (r = 3), the shop's Q = 10.16 (0.4 in) and R = 5.08 (0.2 in).
 
 use solidcraft_cam_model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
-use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, Strategy};
+use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Strategy};
 
 const R: f64 = 3.0;
 const Q: f64 = 10.16;
@@ -132,7 +132,7 @@ fn impossible_cycles_are_refused() {
 #[test]
 fn a_probe_move_gives_its_expanded_path_and_other_moves_none() {
     let m = Move {
-        kind: MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, overtravel: Q, clearance: RC, stylus_radius: R },
+        kind: MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, overtravel: Q, clearance: RC, stylus_radius: R, update: Default::default() },
         to: [-8.08, 0.0, -4.0],
         axis: [0.0, 0.0, 1.0],
         feed: F,
@@ -156,7 +156,8 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
             overtravel: 10.16,
             feed: 1016.0,
             clearance: 5.08,
-            from_stock: false
+            from_stock: false,
+            update: ProbeUpdate::WorkOffset,
         }
     );
     assert_eq!((DEFAULT_OVERTRAVEL, DEFAULT_PROBE_FEED, DEFAULT_PROBE_CLEARANCE), (0.4 * 25.4, 40.0 * 25.4, 0.2 * 25.4));
@@ -167,7 +168,7 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
 #[test]
 fn probe_moves_and_the_left_out_finding_round_trip() {
     let m = Move {
-        kind: MoveKind::Probe { cycle: ProbeCycle::Web { axis: ProbeAxis::Y, width: 20.0, z: -4.0 }, overtravel: Q, clearance: RC, stylus_radius: R },
+        kind: MoveKind::Probe { cycle: ProbeCycle::Web { axis: ProbeAxis::Y, width: 20.0, z: -4.0 }, overtravel: Q, clearance: RC, stylus_radius: R, update: Default::default() },
         to: [0.0, 0.0, 10.0],
         axis: [0.0, 0.0, 1.0],
         feed: F,
@@ -196,4 +197,102 @@ fn a_probe_operation_round_trips_inside_an_operation() {
     assert_eq!((p.probe, p.overtravel), (ProbeKind::SurfaceZ, DEFAULT_OVERTRAVEL));
     let back: solidcraft_cam_model::Operation = serde_json::from_str(&serde_json::to_string(&op).unwrap()).unwrap();
     assert_eq!(back, op);
+}
+
+#[test]
+fn an_external_corner_touches_the_y_face_then_the_x_face_each_as_far_past_the_corner_as_the_start_is_short() {
+    // The part fills X >= 0, Y >= 0; its corner is at X0 Y0. The tip starts 10 short in X and 8
+    // short in Y, at the measuring height (manual p. 7-20: down first with a protected move).
+    // Y face first (p. 7-17): along X to 10 past the corner ("a and b are equal"), in at the face:
+    // the ball meets Y0 with the tip at Y-3, Q past is Y7.16; out, back to the start. Then along
+    // Y to 8 past the corner, in at the X face to X7.16, out, back to the start.
+    let c = ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 };
+    close(
+        &points(&c, [-10.0, -8.0, -5.0]),
+        &[
+            [10.0, -8.0, -5.0],
+            [10.0, 7.16, -5.0],
+            [10.0, -8.0, -5.0],
+            [-10.0, -8.0, -5.0],
+            [-10.0, 8.0, -5.0],
+            [7.16, 8.0, -5.0],
+            [-10.0, 8.0, -5.0],
+            [-10.0, -8.0, -5.0],
+        ],
+    );
+    // The opposite corner of a part that ends at X50 Y40, from 6 and 5 outside it: everything
+    // mirrors. 50 - 6 = 44; the ball meets Y40 with the tip at Y43, Q past is Y32.84; 40 - 5 = 35;
+    // X50 is met at X53, Q past is X42.84.
+    let c = ProbeCycle::Corner { internal: false, x: 50.0, y: 40.0 };
+    close(
+        &points(&c, [56.0, 45.0, -5.0]),
+        &[
+            [44.0, 45.0, -5.0],
+            [44.0, 32.84, -5.0],
+            [44.0, 45.0, -5.0],
+            [56.0, 45.0, -5.0],
+            [56.0, 35.0, -5.0],
+            [42.84, 35.0, -5.0],
+            [56.0, 35.0, -5.0],
+            [56.0, 45.0, -5.0],
+        ],
+    );
+}
+
+#[test]
+fn an_internal_corner_touches_each_face_straight_from_the_start() {
+    // The manual's own example (p. 7-16): corner at X20 Y20, start at X10 Y10. Y face first: the
+    // ball meets Y20 with the tip at Y17, Q past is Y27.16; back; then the X face the same.
+    let c = ProbeCycle::Corner { internal: true, x: 20.0, y: 20.0 };
+    close(&points(&c, [10.0, 10.0, -5.0]), &[[10.0, 27.16, -5.0], [10.0, 10.0, -5.0], [27.16, 10.0, -5.0], [10.0, 10.0, -5.0]]);
+}
+
+#[test]
+fn a_corner_start_not_clear_of_both_faces_is_refused() {
+    // 3 mm short in X with a 3 mm stylus radius: the ball is on the face's plane already.
+    for internal in [false, true] {
+        let c = ProbeCycle::Corner { internal, x: 0.0, y: 0.0 };
+        assert!(c.expanded([-3.0, -8.0, -5.0], R, Q, RC, F).is_err());
+        assert!(c.expanded([-10.0, 2.0, -5.0], R, Q, RC, F).is_err());
+        assert!(c.expanded([-10.0, -8.0, -5.0], R, Q, RC, F).is_ok());
+    }
+    assert!(ProbeCycle::Corner { internal: false, x: f64::NAN, y: 0.0 }.expanded([-10.0, -8.0, -5.0], R, Q, RC, F).is_err());
+}
+
+#[test]
+fn a_tool_offset_update_is_for_a_bore_or_boss_and_names_a_tool() {
+    let tool = |tool: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: tool.into(), null_band };
+    assert!(tool("t6", 0.0).check(ProbeKind::Bore).is_ok());
+    assert!(tool("t6", 0.0127).check(ProbeKind::Boss).is_ok());
+    for kind in [ProbeKind::SurfaceZ, ProbeKind::WebX, ProbeKind::RectBoss, ProbeKind::CornerExternal] {
+        assert!(tool("t6", 0.0).check(kind).is_err(), "{kind:?}");
+        assert!(ProbeUpdate::WorkOffset.check(kind).is_ok());
+    }
+    assert!(tool(" ", 0.0).check(ProbeKind::Bore).is_err());
+    assert!(tool("t6", -0.01).check(ProbeKind::Bore).is_err());
+    assert!(tool("t6", f64::NAN).check(ProbeKind::Bore).is_err());
+}
+
+#[test]
+fn the_update_is_left_out_of_the_file_when_it_is_the_work_offset() {
+    // A file saved before the choice existed reads as the work offset, and writes back the same.
+    let old = r#"{"probe":"bore","target":["part::hole"]}"#;
+    let p: Probe = serde_json::from_str(old).unwrap();
+    assert_eq!(p.update, ProbeUpdate::WorkOffset);
+    assert!(!serde_json::to_string(&p).unwrap().contains("update"));
+    let new = r#"{"probe":"bore","target":["part::hole"],"update":{"set":"tool_offset","tool":"t6"}}"#;
+    let p: Probe = serde_json::from_str(new).unwrap();
+    assert_eq!(p.update, ProbeUpdate::ToolOffset { tool: "t6".into(), null_band: 0.0 });
+    let text = serde_json::to_string(&p).unwrap();
+    assert!(text.contains(r#""update":{"set":"tool_offset","tool":"t6","null_band":0.0}"#), "{text}");
+    // The same on a toolpath's probe move.
+    let old = r#"{"kind":"probe","cycle":{"cycle":"bore","diameter":20.0},"overtravel":10.16,"clearance":5.08,"stylus_radius":3.0}"#;
+    let k: MoveKind = serde_json::from_str(old).unwrap();
+    assert!(matches!(&k, MoveKind::Probe { update: ProbeUpdate::WorkOffset, .. }));
+    assert!(!serde_json::to_string(&k).unwrap().contains("update"));
+    // The corner types and cycle, by their file names.
+    assert_eq!(serde_json::to_string(&ProbeKind::CornerExternal).unwrap(), r#""corner_external""#);
+    assert_eq!(serde_json::to_string(&ProbeKind::CornerInternal).unwrap(), r#""corner_internal""#);
+    let c: ProbeCycle = serde_json::from_str(r#"{"cycle":"corner","internal":false,"x":0.0,"y":0.0}"#).unwrap();
+    assert_eq!(c, ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 });
 }
