@@ -178,6 +178,27 @@ fn outside_the_value_is_never_above_the_true_distance() {
     assert!(n > 600);
 }
 
+/// Many points asked together give what each asked alone gives (one classification of the body
+/// for the batch instead of one a point), across two bodies, inside, outside, on a face and far.
+#[test]
+fn points_asked_together_measure_as_each_alone() {
+    let bar = cylinder(Vec3::new(100.0, 0.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap();
+    let part = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(), bar]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..40 {
+        let t = f64::from(i) / 40.0;
+        points.push(Vec3::new(-5.0 + 120.0 * t, 15.0 * (t * 7.0).sin(), 25.0 * (t * 5.0).cos()));
+    }
+    points.extend([Vec3::new(25.0, 0.0, 10.0), Vec3::new(25.0, 15.0, 10.0), Vec3::new(500.0, 0.0, 0.0), Vec3::new(108.0, 0.0, 5.0)]);
+    let together = part.signed_distances(&points).unwrap();
+    assert_eq!(together.len(), points.len());
+    for (p, got) in points.iter().zip(together) {
+        let alone = part.signed_distance(*p).unwrap();
+        assert!((got - alone).abs() < 1e-12, "{p:?}: {got} together, {alone} alone");
+    }
+    assert!(part.signed_distances(&[Vec3::new(f64::NAN, 0.0, 0.0)]).is_err());
+}
+
 /// A pass with the tool's tip at height `z` over the block (top at 20), along X at `y`.
 fn pass_at(y: f64, z: f64) -> Toolpath {
     let mut t = wall_pass(y);

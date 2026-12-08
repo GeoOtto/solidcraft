@@ -395,3 +395,49 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     pick_operation(&mut w, "d", PickHow::One, &order);
     assert_eq!(picked_operations(&w), ["d"], "a plain click picks one");
 }
+
+/// On the MANUFACTURE tab the right-click ring and list offer setups and operations, not the
+/// modelling commands (George, 2026-12-07), and Program shows and hides the program tree.
+#[test]
+fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_toggles_the_tree() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let modelling = crate::context_menu::radial_items(&h.app);
+    assert!(modelling.iter().any(|i| i.id == "solid.extrude"));
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let ring: Vec<String> = crate::context_menu::radial_items(&h.app).into_iter().map(|i| i.id).collect();
+    assert_eq!(ring.len(), 8);
+    assert!(ring.iter().any(|i| i == "cam.setup.create") && ring.iter().any(|i| i == "cam.operation.face"), "{ring:?}");
+    assert!(!ring.iter().any(|i| i.starts_with("solid.") || i.starts_with("sketch.")), "{ring:?}");
+    assert!(!ring.iter().any(|i| i == "ui.delete"), "no Delete of the picked face or body on this tab: {ring:?}");
+    // Labels are the commands' own, translated.
+    let face = crate::context_menu::radial_items(&h.app).into_iter().find(|i| i.id == "cam.operation.face").unwrap();
+    assert_eq!(face.label, solidcraft_ui_text::tr_command("cam.operation.face", "Face"));
+    let list: Vec<String> = crate::context_menu::items(&h.app, &crate::context_menu::Target::Viewport).into_iter().map(|i| i.id).collect();
+    let ops = menu_operations();
+    assert_eq!(ops.len(), 7, "every operation button on the ribbon: {ops:?}");
+    for id in ops.iter().chain(&["cam.setup.create", "cam.tools.import", "edit.undo"]) {
+        assert!(list.iter().any(|i| i == id), "{id} in {list:?}");
+    }
+    assert!(!list.iter().any(|i| i.starts_with("solid.") || i.starts_with("sketch.")), "{list:?}");
+    assert!(!list.iter().any(|i| i == "cam.operation.generate"), "nothing picked, nothing to generate");
+    // With a setup picked the list generates its toolpaths.
+    let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(s.clone()));
+    let list = crate::context_menu::items(&h.app, &crate::context_menu::Target::Viewport);
+    let generate = list.iter().find(|i| i.id == "cam.operation.generate").expect("generate");
+    assert_eq!(generate.params, Some(json!({ "setup": s })));
+    // Program hides the open tree and shows it again.
+    assert!(panel_available(&h.app));
+    h.app.start("cam.program");
+    assert!(!panel_available(&h.app), "Program hides the tree when it is showing");
+    h.frames(1);
+    assert!(!panel_available(&h.app), "and it stays hidden on the tab");
+    h.app.start("cam.program");
+    assert!(panel_available(&h.app));
+    // Back on the design tabs the ring is the modelling one.
+    h.app.ui.tab = "MODEL".into();
+    assert!(crate::context_menu::radial_items(&h.app).iter().any(|i| i.id == "solid.extrude"));
+}
