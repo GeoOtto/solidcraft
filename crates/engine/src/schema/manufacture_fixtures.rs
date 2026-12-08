@@ -96,6 +96,12 @@ pub struct FixtureLibraryListing {
     pub newer: bool,
     /// The fixture a new setup starts with, by id; `None` when none is set or it was left out.
     pub default_fixture: Option<String>,
+    /// Each fixture's entry hash, in the order of `fixtures`: the `was` of a save or removal.
+    pub hashes: Vec<String>,
+    /// For each fixture, in the order of `fixtures`: true when a vise's fixed jaw is at the back
+    /// of the machine set down unturned, false when it is toward the operator, null for a
+    /// fixture with no jaws.
+    pub fixed_jaw_back: Vec<Option<bool>>,
 }
 
 /// A fixture added to a library.
@@ -138,4 +144,172 @@ pub struct SetupPlacement {
     /// nothing checked them.
     #[schemars(with = "Vec<Value>")]
     pub unchecked: Vec<Value>,
+}
+
+/// A face picked on a fixture's model: the body's name and the face's number in it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FaceRef {
+    /// The body's name in the model; it must name exactly one body.
+    pub body: String,
+    /// The face's number in the body.
+    pub face: usize,
+}
+
+/// Add a fixture to a library folder or change one, re-reading the library and changing only
+/// this fixture.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureSaveParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The fixture in the CAM model's form. Its model's `sha256` is worked out from the file,
+    /// which must be a STEP file in the folder at `model.path`; every body it names must be the
+    /// name of exactly one body in it.
+    #[schemars(with = "Value")]
+    pub fixture: Value,
+    /// The entry's `hash` as `cam.fixtures.library` listed it when editing began; omitted for a
+    /// new fixture. A save is refused when the entry has changed since.
+    #[serde(default)]
+    pub was: Option<String>,
+    /// Make it the fixture a new setup starts with.
+    #[serde(default)]
+    pub make_default: bool,
+}
+
+/// Remove a fixture from a library folder. Its model file stays.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureRemoveParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The fixture's id.
+    pub id: String,
+    /// The entry's `hash` as listed; when given, the removal is refused if it changed since.
+    #[serde(default)]
+    pub was: Option<String>,
+}
+
+/// Copy a STEP file into the library folder, under a folder for its kind.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureImportModelParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The STEP file's path. A file already inside the folder is not copied.
+    pub from: String,
+    /// The fixture's kind: `vise`, `plate`, `dovetail` or `custom`.
+    #[schemars(with = "String")]
+    pub kind: solidcraft_doc::manufacture::model::FixtureKind,
+}
+
+/// Work out a fixture's seat from two flat faces of its model.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureSeatFromFacesParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The model file's path inside the folder.
+    pub path: String,
+    /// The fixed jaw's clamping face (the one toward the stock).
+    pub jaw: FaceRef,
+    /// The floor the stock sits on (the jaw floor or the parallel rest).
+    pub floor: FaceRef,
+    /// A vise's moving jaw's clamping face: when given, the opening the model is drawn at is
+    /// measured too.
+    #[serde(default)]
+    pub moving: Option<FaceRef>,
+}
+
+/// Work out a station (where another fixture is fastened) from a top face and the holes or
+/// studs of one spot.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureStationFromHolesParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The model file's path inside the folder.
+    pub path: String,
+    /// The flat face the other fixture stands on.
+    pub top: FaceRef,
+    /// 1 to 4 round faces of holes or studs.
+    pub holes: Vec<FaceRef>,
+}
+
+/// A fixture saved in a library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureSaved {
+    /// The fixture's id.
+    pub fixture: String,
+    /// True when it replaced one with the same id.
+    pub replaced: bool,
+    /// Its model file's SHA-256.
+    pub sha256: String,
+    /// The saved entry's hash: the `was` of its next save.
+    pub entry: String,
+}
+
+/// A fixture removed from a library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureRemoved {
+    pub removed: String,
+}
+
+/// A model file in the library folder.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureModelImported {
+    /// Its path inside the folder, as a fixture names it.
+    pub path: String,
+    /// The file's SHA-256.
+    pub sha256: String,
+    /// Each body's name, in the file's order (a name can repeat).
+    pub bodies: Vec<String>,
+    /// False when the file was already in the folder (the same bytes) and nothing was copied.
+    pub copied: bool,
+}
+
+/// A seat worked out from faces.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureSeatFound {
+    /// The CAM model's seat: frame, jaw height, jaw width.
+    #[schemars(with = "Value")]
+    pub seat: Value,
+    /// The way the moving jaw opens: the seat's +Y.
+    pub slide_axis: [f64; 3],
+    /// With `moving`: the gap between the jaw faces as the model is drawn, mm.
+    pub model_opening: Option<f64>,
+}
+
+/// A station worked out from holes.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureStationFound {
+    /// The CAM model's frame: origin, x_axis, z_axis.
+    #[schemars(with = "Value")]
+    pub frame: Value,
+    /// Each hole's centre on the top face, in the order picked.
+    pub centres: Vec<[f64; 3]>,
+    /// What to look at: 4 holes that are not a rectangle, two holes with one centre.
+    pub warnings: Vec<String>,
+}
+
+/// A ray fired at a fixture's model, to pick a face in the editor.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixturePickParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The model file's path inside the folder.
+    pub path: String,
+    /// Where the ray starts, in the model's coordinates.
+    pub origin: [f64; 3],
+    /// Which way it goes.
+    pub direction: [f64; 3],
+}
+
+/// What a ray met on a fixture's model.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixturePicked {
+    /// `{body, face, surface: plane|round|other, point}`, or null when it met nothing.
+    #[schemars(with = "Option<Value>")]
+    pub hit: Option<Value>,
 }

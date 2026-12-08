@@ -14,6 +14,7 @@ fn inch_doc() -> Document {
 
 fn vise() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "kurt6".into(),
         name: "6 in Kurt".into(),
         kind: FixtureKind::Vise,
