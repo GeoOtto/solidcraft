@@ -31,8 +31,24 @@ use solidcraft_kernel::Solidcore;
 use super::manufacture_ceiling::setup_ceiling;
 use super::manufacture_toolpath::{Frame, RefKind, locate};
 
+/// The largest square a section of the stock left is sampled in when the stock is too big for
+/// the tolerance asked (mm): 4 million squares of it cover 100 m x 100 m.
+const MAX_SAMPLE: f64 = 50.0;
+
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
 const PLUNGE_FROM: f64 = 2.54;
+
+/// 3D adaptive roughing's levels worked out at the same time (George, 2026-12-07: a 10 x 8 in
+/// plate sat for minutes, one level after another on one core): one level per core on the
+/// kernel's own threads, since a level's clearing calls the kernel. The cores a level does not
+/// take are shared out to the searches inside each level.
+fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync)) -> Vec<Option<rough3d::LevelDone>> {
+    let cores = solidcraft_cam_par::threads().max(1);
+    let lanes = cores.min(n).max(1);
+    let inside = (cores / lanes).max(1);
+    let items: Vec<usize> = (0..n).collect();
+    solidcraft_kernel::map_on_threads(&items, lanes, |&i| solidcraft_cam_par::with_threads(inside, || job(i)))
+}
 
 /// The 3D toolpath of `op` (with `tool`, in `setup`), and the bodies it read (for keeping it until
 /// one of them changes); `None` when `op` is not a 3D strategy. `stock`: the material the
@@ -102,7 +118,8 @@ pub(crate) fn generate_3d(
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop).map_err(|e| e.to_string())?;
+            let got = rough3d::rough_spread(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once))
+                .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
@@ -299,7 +316,17 @@ impl Remaining for StockLeft<'_> {
     }
 
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
-        let regions = self.view.section_between(low, high, tol).map_err(|e| e.to_string())?;
+        // Never refused for size (George, 2026-12-07: a 10 x 8 in plate at 0.004 in was): a
+        // section too big to sample at `tol` is sampled in larger squares. Every square touching
+        // material is still taken whole, so the answer stays a superset of the material, only
+        // up to a square wider; the heights are read exactly as before.
+        let mut sample = tol;
+        let regions = loop {
+            match self.view.section_between(low, high, sample) {
+                Err(solidcraft_cam_sim::SimError::TooMuchWork(_)) if sample < MAX_SAMPLE => sample = (sample * 1.5).min(MAX_SAMPLE),
+                other => break other.map_err(|e| e.to_string())?,
+            }
+        };
         // The section comes as lines along the cells; fitted with lines and arcs that leave
         // nothing of it out (a superset stays a superset), so the clearing's region operations
         // take it.
