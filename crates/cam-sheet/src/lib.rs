@@ -690,6 +690,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             ("locked_moves_missing", "Imported toolpath's moves are missing or damaged: import the job again".to_string())
         }
         FindingKind::LockedHolderUnproved { reason } => ("locked_holder_unproved", format!("Holder clearance not proved ({reason})")),
+        FindingKind::ManualPassThrough { lines, moves } => (
+            "manual_pass_through",
+            if *moves {
+                format!("{lines} typed NC lines posted as typed, not checked or simulated. They can move the machine or change the tool: Post holds until Post anyway")
+            } else {
+                format!("{lines} typed NC lines posted as typed, not checked or simulated")
+            },
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
@@ -825,8 +833,30 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
         Strategy::Locked(_) => "Imported toolpath",
+        Strategy::ManualNc(m) => return manual_name(&m.action),
     }
     .to_string()
+}
+
+/// A Manual NC entry in shop words: "Stop: FLIP PART", "Optional stop", "Dwell 2 s",
+/// "Comment: ...", "Typed NC lines (3)".
+fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
+    use solidcraft_cam_model::ManualAction as A;
+    match a {
+        A::Comment { text } => format!("Comment: {}", text.trim().to_uppercase()),
+        A::Stop { text } if text.trim().is_empty() => "Stop".to_string(),
+        A::Stop { text } => format!("Stop: {}", text.trim().to_uppercase()),
+        A::OptionalStop => "Optional stop".to_string(),
+        A::Dwell { seconds } => format!("Dwell {} s", trim_number(*seconds)),
+        A::PassThrough { lines } => format!("Typed NC lines ({})", lines.len()),
+    }
+}
+
+/// A number with at most three decimals and no trailing zeros ("2", "0.5").
+fn trim_number(v: f64) -> String {
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0');
+    s.trim_end_matches('.').to_string()
 }
 
 /// A probe type in the words the shop's probing forms use.

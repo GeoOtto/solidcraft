@@ -112,6 +112,11 @@ pub enum FindingKind {
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
     /// Post holds it.
     LockedHolderUnproved { reason: String },
+    /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
+    /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
+    /// then Post holds (unchecked motion, Verify Vera 2026-12-08), else it posts with this listed
+    /// on the setup sheet and the Post summary.
+    ManualPassThrough { lines: u32, moves: bool },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -146,6 +151,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::Other => true,
+            Self::ManualPassThrough { moves, .. } => *moves,
             Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
@@ -259,6 +265,14 @@ pub enum MoveKind {
         overtravel: f64,
         clearance: f64,
         stylus_radius: f64,
+    },
+    /// A Manual NC entry ([`crate::ManualNc`]), the only move of its toolpath; `to`, `axis` and
+    /// `feed` are not read. Before it (all but a comment) the post finishes the operation before
+    /// as before a tool change (spindle and coolant off, Z to machine home); after it the next
+    /// operation starts from nothing. A simulation leaves the tool at machine Z home and removes
+    /// nothing; a dwell adds its seconds to the time.
+    Manual {
+        action: crate::manual::ManualAction,
     },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {

@@ -162,6 +162,13 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
         }
         // Engraved text runs as its strokes (cam-model: rapids and lines only, in this move's
         // frame); a control's own engraving cycle draws its own font, close to these.
+        // A Manual NC entry: no motion of its own. Before it the post took Z to machine home and
+        // stopped the spindle; where the tool is after it is not known here, so the next move
+        // starts afresh (the program's join puts the tool at machine Z home between toolpaths).
+        if matches!(m.kind, MoveKind::Manual { .. }) {
+            at = None;
+            continue;
+        }
         if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
             for s in strokes {
                 let rapid = match s.kind {
@@ -196,7 +203,7 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
             feed: if rapid { 0.0 } else { feed },
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
             MoveKind::Rapid => push(&mut out, span(from, to, axis_from, axis, true))?,
             // A protected probe move is a feed move the control stops on a touch.
             MoveKind::Linear | MoveKind::ProbeMove => push(&mut out, span(from, to, axis_from, axis, false))?,

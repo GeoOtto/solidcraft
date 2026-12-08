@@ -231,8 +231,9 @@ pub(crate) fn split_moves(moves: &[Move]) -> Split {
                 None if seen_cut => link.push(mv.clone()),
                 None => head.push(mv.clone()),
             },
-            // A probe move is kept whole, like a cycle (no edit applies to probing anyway).
-            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+            // A probe move is kept whole, like a cycle (no edit applies to probing anyway), and so
+            // is a Manual NC entry.
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
                 close(&mut open, &mut passes);
                 if !seen_cut {
                     seen_cut = true;

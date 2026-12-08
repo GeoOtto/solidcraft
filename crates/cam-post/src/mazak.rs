@@ -682,6 +682,8 @@ impl<'a> Mazak<'a> {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));
             }
+            // Refused by `runs` before any line is written.
+            MoveKind::Manual { .. } => return Err(err(crate::haas::MANUAL_NOT_YET.into())),
             MoveKind::Section { name, finishing } => {
                 self.w.comment(name);
                 self.shape_mode(*finishing);
