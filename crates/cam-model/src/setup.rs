@@ -373,13 +373,15 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         }
         // Heights and places come from the picked geometry each time the toolpath is made.
         // A scribe's heights are distances above the top of the stock and part, not WCS heights.
+        // A probe stores picked geometry and distances (overtravel, clearance), no WCS place.
         S::Chamfer2d { .. }
         | S::Drill { .. }
         | S::Parallel3d { .. }
         | S::Scallop3d { .. }
         | S::Pencil3d { .. }
         | S::Contour3d { .. }
-        | S::Scribe { .. } => {}
+        | S::Scribe { .. }
+        | S::Probe(_) => {}
         // Refused by `shift_operation` before it gets here (its moves are a stored item).
         S::Locked(_) => {}
     }

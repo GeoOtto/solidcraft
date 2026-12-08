@@ -207,6 +207,10 @@ pub enum Strategy {
         stepdown: f64,
     },
     Engrave(Engrave),
+    /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
+    /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
+    /// speed and no coolant.
+    Probe(crate::probe::Probe),
     /// Follow curves an imported file gives on their own (scribe lines) with the tool tip, on
     /// the part's surface under them, at a fixed tool axis. `curves` are imported-curve
     /// references (`<Import feature id>::<curve name>`, INTERFACES.md); at least one. `depth`

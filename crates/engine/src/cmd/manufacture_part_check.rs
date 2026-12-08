@@ -108,6 +108,7 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Contour3d { .. }
             | Strategy::Scribe { .. }
             | Strategy::Engrave(_)
+            | Strategy::Probe(_)
             | Strategy::Locked(_) => None,
         }
     }
