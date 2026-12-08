@@ -1,5 +1,6 @@
 //! Program text: blocks, comments and block numbers.
 
+#[derive(Clone)]
 pub(crate) struct Writer {
     lines: Vec<String>,
     step: Option<u32>,
@@ -51,6 +52,16 @@ impl Writer {
             }
             None => self.lines.push(body),
         }
+    }
+
+    /// How many lines are written so far.
+    pub(crate) fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// The lines written from line `from` on (counted from 0).
+    pub(crate) fn lines_from(&self, from: usize) -> &[String] {
+        self.lines.get(from..).unwrap_or(&[])
     }
 
     pub(crate) fn finish(self) -> String {

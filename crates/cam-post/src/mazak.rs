@@ -65,10 +65,22 @@
 //! high-speed mode never). Roughing sections stay in `G64`. The option's levels are Haas G187
 //! numbers and are not read here; a corner tolerance has no word on this control and is refused.
 //!
-//! Refused for now, each with its reason in the message: a toolpath whose tool axis changes
-//! (tool tip point control, `G43.4`: installed on the shop's machine, not built here yet), boring
-//! with a dwell (`G89` is not confirmed), a smoothing corner tolerance, and `park_table_forward`
-//! (a Haas table move).
+//! Nothing holds the program (George's rule, 2026-12-08: "the programmer takes all
+//! responsibility for what gets sent out"). What used to be refused is now one of two things,
+//! each listed in the program's warnings ([`crate::PostWarning`]):
+//! - Posted with a warning: spindle speed over the machine's, two tools with one T number, a
+//!   setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
+//!   cannot solve or with no kinematics given (posted without the `EXPECT` comment; the control
+//!   solves B and C itself and alarms if it cannot), and the options this control has no code for
+//!   (a smoothing corner tolerance, `park_table_forward`), which are not used.
+//! - Left out, with the reason written in the program where the toolpath would have been and
+//!   everything else posted: what the control has no correct code for here. A toolpath whose tool
+//!   axis changes (tool tip point control, `G43.4`, is installed on the shop's machine but its
+//!   frame is not proved), boring with a dwell (`G89` not confirmed), probing, a serial number to
+//!   engrave, cutter compensation other than Computer (no `G41`/`G42` here, and the toolpath is the
+//!   part's nominal path, so posting it would cut one tool radius into the part), a value that is not a number, H0 or T0, a work offset the control does not have, and
+//!   a block longer than 248 characters. The post's state goes back to how it stood before that
+//!   toolpath, so no half of it is left in the program.
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
@@ -78,12 +90,14 @@ use crate::arc::Arc;
 use crate::format::{comment_text, int, num};
 use crate::haas::{MM_PER_INCH, find_tool, orthonormal, principal_plane, runs, same_dir, validate};
 use crate::writer::Writer;
-use crate::{PostError, PostJob, Units};
+use crate::{PostError, PostJob, PostWarning, Units};
 
 /// The most additional work offsets (`G54.1 P`) the control has (HT14PB0100E 14-10).
 const MAX_ADDITIONAL_OFFSET: u16 = 300;
 /// The longest dwell word: `P` is 1 to 99999999 thousandths of a second (HT14PB0100E 8-1).
 const MAX_DWELL_MS: f64 = 99_999_999.0;
+/// The most characters one comment line keeps (`format::comment_text` cuts there).
+const COMMENT_WIDTH: usize = 60;
 /// The largest block the control reads, characters (HA12PB0013E 3-1).
 const MAX_BLOCK: usize = 248;
 /// Why a Manual NC entry is refused here.
@@ -92,6 +106,11 @@ const MANUAL_NOT_YET: &str = "this post does not write Manual NC entries (stops,
 /// Post `job` for a Mazak Smooth control as one program. A job with a hand-loaded tool makes
 /// several programs and is refused here: use [`post_programs`].
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
+    post_with_warnings(job).map(|(text, _)| text)
+}
+
+/// [`post`], with the program's warnings ([`crate::PostWarning`]).
+pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     let runs = runs(job)?;
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
@@ -105,33 +124,29 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
     crate::haas::post_programs_with(job, post_one)
 }
 
-fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<String, PostError> {
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
+    let mut p = Mazak::new(job);
+    // Options this control has no code for are left unused, and the programmer is told.
     if job.options.smoothing.is_some_and(|s| s.tolerance.is_some()) {
-        return Err(PostError::Options(
-            "`smoothing.tolerance` is a Haas G187 word (E), which a Mazak control does not have; leave the tolerance out for this machine".into(),
-        ));
+        p.warn(None, "the smoothing corner tolerance is a Haas G187 word (E) that a Mazak control does not have; it is not used");
     }
     if job.options.park_table_forward {
-        return Err(PostError::Options("`park_table_forward` is a Haas table move; turn it off for this machine".into()));
+        p.warn(None, "parking the table forward at the end is a Haas move; this program does not make it");
     }
-    // Manual NC entries need a Mazak manual page for each code before this post writes them.
-    for tp in job.setups.iter().flat_map(|s| s.toolpaths.iter()) {
-        if crate::haas::is_manual(tp) {
-            return Err(PostError::Toolpath(tp.operation.clone(), MANUAL_NOT_YET.into()));
-        }
-    }
-    let mut p = Mazak::new(job);
     p.handover = handover.flatten();
     p.program()?;
+    let warnings = std::mem::take(&mut p.warnings);
     let text = p.w.finish();
+    // Only the opening lines can still be too long here (each toolpath is checked as it is
+    // written): the O line's name or a tool's description.
     if let Some(long) = text.lines().find(|l| l.chars().count() > MAX_BLOCK) {
         let start: String = long.chars().take(40).collect();
         return Err(PostError::Options(format!("a block is longer than the {MAX_BLOCK} characters the control reads: `{start}...`")));
     }
-    Ok(text)
+    Ok((text, warnings))
 }
 
 /// How a toolpath's own coordinates become the words posted.
@@ -143,12 +158,16 @@ enum Frame {
     Flat { origin: Vec3, x: Vec3, y: Vec3, z: Vec3 },
     /// A tilted work plane under `G68.2`: points are posted in the plane's own coordinates.
     /// `euler` is its Eulerian angles in degrees; `expect` the rotary angles (radians, one per
-    /// rotary axis) the machine's kinematics gives for it, written as a comment for the operator.
-    Tilted { origin: Vec3, euler: [f64; 3], expect: Vec<f64> },
+    /// rotary axis) the machine's kinematics gives for it, written as a comment for the operator;
+    /// `None` when the kinematics could not give them (the program then says so in a warning).
+    Tilted { origin: Vec3, euler: [f64; 3], expect: Option<Vec<f64>> },
 }
 
+#[derive(Clone)]
 struct Mazak<'a> {
     job: &'a PostJob<'a>,
+    /// What the programmer is told beside the program (George's go-through rule: nothing holds).
+    warnings: Vec<PostWarning>,
     w: Writer,
     units: Units,
     rotaries: Vec<char>,
@@ -191,6 +210,7 @@ impl<'a> Mazak<'a> {
             .collect();
         Self {
             job,
+            warnings: Vec::new(),
             w: Writer::new(job.options.sequence_numbers),
             units: job.options.units,
             rotaries,
@@ -368,27 +388,29 @@ impl<'a> Mazak<'a> {
 
     fn program(&mut self) -> Result<(), PostError> {
         let job = self.job;
-        let mut order: Vec<&Tool> = Vec::new();
+        // The tool of each toolpath, in order; `None` where the toolpath names no tool in the job.
+        let mut order: Vec<Option<&Tool>> = Vec::new();
         for s in &job.setups {
             if let Some(m) = &s.setup.machine
                 && m != &job.machine.id
             {
-                return Err(PostError::Toolpath(s.setup.name.clone(), format!("the setup is for machine `{m}`, not `{}`", job.machine.id)));
+                self.warn(Some(&s.setup.name), &format!("the setup is for machine `{m}`, not `{}`; posted for this machine anyway", job.machine.id));
             }
-            work_offset(s.setup.wcs.offset).map_err(|m| PostError::Toolpath(s.setup.name.clone(), m))?;
             for tp in s.toolpaths {
-                let tool = find_tool(job.tools, tp)?;
-                if let Some(other) = order.iter().find(|t| t.number == tool.number && t.id != tool.id) {
-                    return Err(PostError::DuplicateToolNumber(other.id.clone(), tool.id.clone(), tool.number));
+                let tool = find_tool(job.tools, tp).ok();
+                if let Some(tool) = tool
+                    && let Some(other) = order.iter().flatten().find(|t| t.number == tool.number && t.id != tool.id)
+                {
+                    let text = format!(
+                        "tools `{}` and `{}` are both T{} in this program; the machine will load whichever sits in pocket {}",
+                        other.id, tool.id, tool.number, tool.number
+                    );
+                    self.warn(Some(&tp.operation), &text);
                 }
                 order.push(tool);
-                if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
-                    && op.compensation != Compensation::Computer
-                {
-                    return Err(PostError::Compensation(op.name.clone(), format!("{:?}", op.compensation)));
-                }
             }
         }
+        let tools: Vec<&Tool> = order.iter().flatten().copied().collect();
 
         // One O line opens the program, with no % line before it, as on the shop's machine.
         let name = comment_text(&job.comment);
@@ -399,7 +421,7 @@ impl<'a> Mazak<'a> {
         }
         self.w.comment(&job.machine.name);
         let mut listed: Vec<u32> = Vec::new();
-        for t in &order {
+        for t in &tools {
             if !listed.contains(&t.number) {
                 listed.push(t.number);
                 let line = format!("T{} D={} CR={} - {}", t.number, self.len(t.diameter), self.len(t.corner_radius), t.description);
@@ -410,7 +432,7 @@ impl<'a> Mazak<'a> {
             Units::Inch => "G20",
             Units::Millimetre => "G21",
         }]);
-        self.w.block(&["G00", "G17", "G40", "G49", "G69", "G80", "G90", "G94", "G98"]);
+        self.w.block(&["G00", "G17", "G40", "G49", "G64", "G69", "G80", "G90", "G94", "G98"]);
         self.motion = Some("G00");
 
         let mut index = 0usize;
@@ -420,16 +442,89 @@ impl<'a> Mazak<'a> {
                 None => s.setup.name.clone(),
             };
             self.w.comment(&op);
-            let offset = work_offset(s.setup.wcs.offset).map_err(|m| PostError::Toolpath(s.setup.name.clone(), m))?;
+            let offset = work_offset(s.setup.wcs.offset);
             for tp in s.toolpaths {
-                let tool = order.get(index).copied().ok_or_else(|| PostError::Toolpath(tp.operation.clone(), "no tool".into()))?;
-                let next = order.iter().skip(index + 1).find(|t| t.number != tool.number).filter(|t| !t.manual_tool_change).map(|t| t.number);
+                let tool = order.get(index).copied().flatten();
+                let next = order
+                    .iter()
+                    .skip(index + 1)
+                    .flatten()
+                    .find(|t| tool.is_none_or(|tool| t.number != tool.number))
+                    .filter(|t| !t.manual_tool_change)
+                    .map(|t| t.number);
                 index += 1;
-                self.toolpath(tp, tool, next, &offset)?;
+                let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
+                let posted = match (tool, &offset) {
+                    // Needs a Mazak manual page for each code first: left out, and a stop says the
+                    // program does not stop there.
+                    _ if crate::haas::is_manual(tp) => Err(crate::haas::left_out_why(tp, MANUAL_NOT_YET)),
+                    (None, _) => Err(format!("its tool `{}` is not in the job's tool list", tp.tool)),
+                    (_, Err(why)) => Err(why.clone()),
+                    _ if comp.is_some_and(|c| c != Compensation::Computer) => Err(format!(
+                        "{:?} cutter compensation needs G41/G42, which this post does not write; the toolpath is the part's nominal path, so posting it would cut one tool radius into the part",
+                        comp.unwrap_or(Compensation::Computer)
+                    )),
+                    (Some(tool), Ok(offset)) => self.toolpath_or_leave_out(tp, tool, next, offset),
+                };
+                if let Err(why) = posted {
+                    let w = PostWarning::left_out(&tp.operation, why);
+                    self.long_comment(&w.comment());
+                    self.warnings.push(w);
+                }
             }
         }
         self.end();
         Ok(())
+    }
+
+    /// Writes one toolpath, or, when the control has no correct code for it, nothing at all:
+    /// the program and the post's state go back to how they stood before it, so the rest of the
+    /// program is posted as if it were not there. The caller writes the comment that says so.
+    fn toolpath_or_leave_out(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), String> {
+        let before = self.clone();
+        let from = self.w.line_count();
+        let result = match self.toolpath(tp, tool, next, offset) {
+            Err(e) => Err(left_out_reason(e)),
+            Ok(()) => match self.w.lines_from(from).iter().find(|l| l.chars().count() > MAX_BLOCK) {
+                Some(long) => {
+                    let start: String = long.chars().take(40).collect();
+                    Err(format!("a block is longer than the {MAX_BLOCK} characters the control reads (`{start}...`)"))
+                }
+                None => Ok(()),
+            },
+        };
+        if result.is_err() {
+            let warnings = std::mem::take(&mut self.warnings);
+            *self = before;
+            // Warnings about a left-out toolpath go with it; the others stay.
+            self.warnings = warnings.into_iter().filter(|w| w.operation.as_deref() != Some(tp.operation.as_str())).collect();
+        }
+        result
+    }
+
+    /// A comment too long for one comment line, written whole over as many lines as it takes,
+    /// broken between words.
+    fn long_comment(&mut self, text: &str) {
+        let mut line = String::new();
+        for word in text.split_whitespace() {
+            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > COMMENT_WIDTH {
+                self.w.comment(&line);
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        self.w.comment(&line);
+    }
+
+    /// One warning, listed once however many times it comes up.
+    fn warn(&mut self, operation: Option<&str>, text: &str) {
+        let w = PostWarning { operation: operation.map(str::to_string), text: text.to_string(), left_out: false };
+        if !self.warnings.contains(&w) {
+            self.warnings.push(w);
+        }
     }
 
     fn end(&mut self) {
@@ -456,13 +551,21 @@ impl<'a> Mazak<'a> {
     fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         validate(tp).map_err(err)?;
+        // The Renishaw macro calls are written by the Haas post only; probing on this control
+        // waits on its own sources (the Mazak's probe cycles are not cited yet).
+        if let Some(i) = tp.moves.iter().position(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. })) {
+            return Err(err(format!("move {} is a probe move; this post does not write probing yet", i + 1)));
+        }
         let rpm = tp.spindle_rpm;
         let max_rpm = self.machine().max_spindle_rpm;
         if !(rpm.is_finite() && rpm > 0.0) {
             return Err(err(format!("spindle speed {rpm} rpm is not a positive number")));
         }
         if max_rpm.is_finite() && max_rpm > 0.0 && rpm > max_rpm + 0.5 {
-            return Err(err(format!("spindle speed {rpm:.0} rpm is above the machine's {max_rpm:.0} rpm")));
+            self.warn(
+                Some(&tp.operation),
+                &format!("spindle speed {rpm:.0} rpm is above the machine's {max_rpm:.0} rpm; posted as programmed, the control decides"),
+            );
         }
         if tool.length_offset == 0 {
             return Err(err(format!("tool T{} has length offset H0, which takes no tool length", tool.number)));
@@ -526,22 +629,34 @@ impl<'a> Mazak<'a> {
         // machine's kinematics is still required: it refuses a plane past a limit here and not as
         // an alarm at the machine, it gives the angles the operator is told to expect before the
         // table moves, and the machine simulation of the posted program reads those same angles.
-        let kin = self.job.kinematics.ok_or_else(|| {
-            err(format!(
-                "the work plane tilts the tool, and no rotary kinematics was given for machine `{}`: the post needs it to check the table can \
-                 reach the plane and to tell the operator which B and C to expect",
-                self.machine().id
-            ))
-        })?;
-        let expect = kin.solve(z.into(), self.angles.as_deref()).map_err(|e| PostError::Unreachable(tp.operation.clone(), e))?;
-        if expect.len() != self.rotaries.len() || expect.iter().any(|a| !a.is_finite()) {
-            return Err(PostError::Unreachable(
-                tp.operation.clone(),
-                format!("the kinematics gave {} angles for {} rotary axes", expect.len(), self.rotaries.len()),
-            ));
-        }
-        self.angles = Some(expect.clone());
+        // Without them the plane is still posted: the control solves B and C at G53.1 and alarms if
+        // it cannot reach. The programmer is told, and the program carries no EXPECT comment.
         let euler = euler_angles(x, y, z).map_err(err)?;
+        let solved = match self.job.kinematics {
+            None => Err(format!(
+                "no rotary kinematics was given for machine `{}`, so the post could not check the table reaches this work plane or say which B and C to expect",
+                self.machine().id
+            )),
+            Some(kin) => match kin.solve(z.into(), self.angles.as_deref()) {
+                Err(e) => Err(format!("the table may not reach this work plane ({e}); the control will alarm at G53.1 if it cannot")),
+                Ok(a) if a.len() != self.rotaries.len() || a.iter().any(|v| !v.is_finite()) => Err(format!(
+                    "the kinematics gave {} angles for {} rotary axes, so no B and C to expect are written",
+                    a.len(),
+                    self.rotaries.len()
+                )),
+                Ok(a) => Ok(a),
+            },
+        };
+        let expect = match solved {
+            Ok(a) => {
+                self.angles = Some(a.clone());
+                Some(a)
+            }
+            Err(why) => {
+                self.warn(Some(&tp.operation), &why);
+                None
+            }
+        };
         Ok(Frame::Tilted { origin, euler, expect })
     }
 
@@ -633,8 +748,10 @@ impl<'a> Mazak<'a> {
                 // What the table should do at the next block, for the operator to check in single
                 // block before anything cuts: a different turn means the control reads the plane's
                 // angles another way than this post writes them.
-                let turn: Vec<String> = self.rotaries.iter().zip(expect.iter()).map(|(r, a)| format!("{r}{}", num(a.to_degrees(), 3))).collect();
-                self.w.comment(&format!("EXPECT {}", turn.join(" ")));
+                if let Some(expect) = expect {
+                    let turn: Vec<String> = self.rotaries.iter().zip(expect.iter()).map(|(r, a)| format!("{r}{}", num(a.to_degrees(), 3))).collect();
+                    self.w.comment(&format!("EXPECT {}", turn.join(" ")));
+                }
                 // Turns B and C until the tool stands along the plane's Z. Z is at home.
                 self.w.block(&["G53.1"]);
                 self.inclined = true;
@@ -791,11 +908,18 @@ impl<'a> Mazak<'a> {
                 }
                 // The cycle reaches R at rapid, so an R below the hole's top would rapid the tool
                 // into the part.
-                if !(retract.is_finite() && *retract >= to.z - 1.0e-6) {
-                    return Err(err(format!(
-                        "a drilling cycle's R plane (Z {retract:.4} mm) is below the hole's top (Z {:.4} mm); the cycle would rapid into the part",
-                        to.z
-                    )));
+                if !retract.is_finite() {
+                    return Err(err("a drilling cycle's R plane is not a number".into()));
+                }
+                if *retract < to.z - 1.0e-6 {
+                    self.warn(
+                        Some(&tp.operation),
+                        &format!(
+                            "a drilling cycle's R plane ({}) is below the hole's top ({}): the cycle rapids into the part there",
+                            self.len(*retract),
+                            self.len(to.z)
+                        ),
+                    );
                 }
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
@@ -920,6 +1044,14 @@ impl<'a> Mazak<'a> {
 }
 
 // ----- helpers -------------------------------------------------------------------------------------
+
+/// What a toolpath's error says, as the reason it was left out of the program.
+fn left_out_reason(e: PostError) -> String {
+    match e {
+        PostError::Toolpath(_, why) | PostError::Unreachable(_, why) => why,
+        other => other.to_string(),
+    }
+}
 
 /// The words that select a work offset: `G54`-`G59`, or `G54.1 P` for the additional ones.
 fn work_offset(offset: WorkOffset) -> Result<Vec<String>, String> {

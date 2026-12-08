@@ -194,7 +194,23 @@ fn run_setup(
     options: PostOptions,
     kin: Option<&dyn RotaryKinematics>,
 ) -> Result<String, PostError> {
-    post(&PostJob {
+    run_warned(machine, s, t, paths, options, kin).and_then(|(text, warnings)| match warnings.into_iter().find(|w| w.left_out) {
+        // A left-out operation reads as that operation's refusal here; tests of the program
+        // around it use run_warned.
+        Some(w) => Err(PostError::Toolpath(w.operation.unwrap_or_default(), w.text)),
+        None => Ok(text),
+    })
+}
+
+fn run_warned(
+    machine: &Machine,
+    s: &Setup,
+    t: &[Tool],
+    paths: &[Toolpath],
+    options: PostOptions,
+    kin: Option<&dyn RotaryKinematics>,
+) -> Result<(String, Vec<crate::PostWarning>), PostError> {
+    crate::post_with_warnings(&PostJob {
         program_number: 1001,
         comment: "Test (part)".into(),
         machine,
@@ -455,8 +471,12 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
     let mut mist = path("Mist", "em", 5000.0, ok());
     mist.coolant = Coolant::Mist;
     assert!(err(&vf2(), mist, None).contains("no mist"));
-    assert!(err(&vf2(), path("Fast", "em", 15000.0, ok()), None).contains("above the machine's 12000"));
-    assert!(err(&vf2(), path("Missing", "nope", 5000.0, ok()), None).contains("not in the document's tools"));
+    // Over the machine's top speed posts as asked, with a warning (George, 2026-12-08).
+    let (fast, warnings) =
+        run_warned(&vf2(), &setup(54), &tools(), &[path("Fast", "em", 15000.0, ok())], PostOptions::default(), None).unwrap_or_default();
+    assert!(fast.contains("S15000 M03"), "{fast}");
+    assert!(matches!(&warnings[..], [w] if !w.left_out && w.text.contains("above the machine's 12000")), "{warnings:?}");
+    assert!(err(&vf2(), path("Missing", "nope", 5000.0, ok()), None).contains("not in the job's tools"));
     assert!(err(&vf2(), path("Plunge", "em", 5000.0, vec![line(p(0.0, 0.0, 0.0), 10.0)]), None).contains("start with a rapid"));
     let tilted = vec![rapid(p(0.0, 0.0, 1.0)), Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [1.0, 0.0, 0.0], feed: 10.0 }];
     assert!(err(&vf2(), path("Tilt", "em", 5000.0, tilted.clone()), None).contains("no tool center point control"));
@@ -469,10 +489,9 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
     let mut no_dwo = umc();
     no_dwo.dynamic_work_offset = false;
     assert!(err(&no_dwo, side, Some(&TestTable)).contains("dynamic work offset"));
-    assert_eq!(
-        run_with(&vf2(), 60, &[path("A", "em", 5000.0, ok())], PostOptions::default(), None),
-        Err(PostError::WorkOffset("Standard { number: 60 }".into()))
-    );
+    // A work offset the control doesn't have: that setup's operations are left out.
+    let r = run_with(&vf2(), 60, &[path("A", "em", 5000.0, ok())], PostOptions::default(), None);
+    assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "A" && why.contains("does not exist")), "{r:?}");
     let mut other = vf2();
     other.post = "fanuc".into();
     assert!(matches!(run_with(&other, 54, &[], PostOptions::default(), None), Err(PostError::UnknownPost(_))));
@@ -578,25 +597,262 @@ fn metric_engraving_writes_millimetres() {
     assert_block(&text, &["G47 P0 (A1) X10. Y5. I0. J3. R2.5 Z-0.1 F400. E250.", "G80"]);
 }
 
+// ----- probing ----------------------------------------------------------------------------------
+// Expected G65 lines follow the formats in Renishaw's Inspection Plus manual for Haas (H-2000-6222):
+// P9832 / P9833 pp. 9-22 / 9-23, P9810 p. 5-2, P9811 p. 7-2, P9812 pp. 7-5 / 7-6, P9814
+// pp. 7-9 / 7-10, S for the offset updated p. 3-2. Lengths are the moves' own numbers / 25.4.
+
+/// The shop's probe tool: T24, a 6 mm stylus.
+fn probe_tools() -> Vec<Tool> {
+    let mut t = tools();
+    t.push(tool("probe", 24, ToolKind::Probe, 6.0, "OMP40-2 6MM PROBE"));
+    t
+}
+
+/// A protected move at the shop's 40 in/min.
+fn guarded(to: [f64; 3]) -> Move {
+    Move { kind: MoveKind::ProbeMove, to, axis: UP, feed: 40.0 * IN }
+}
+
+/// A cycle starting at `to`, with the shop's 0.4 in overtravel and the manual's 0.2 in clearance.
+fn probe_at(to: [f64; 3], cycle: solidcraft_cam_model::ProbeCycle) -> Move {
+    probe_updating(to, cycle, solidcraft_cam_model::ProbeUpdate::WorkOffset)
+}
+
+/// The same cycle, updating what `update` says.
+fn probe_updating(to: [f64; 3], cycle: solidcraft_cam_model::ProbeCycle, update: solidcraft_cam_model::ProbeUpdate) -> Move {
+    Move { kind: MoveKind::Probe { cycle, overtravel: 0.4 * IN, clearance: 0.2 * IN, stylus_radius: 3.0, update }, to, axis: UP, feed: 40.0 * IN }
+}
+
+fn probe_path(op: &str, moves: Vec<Move>) -> Toolpath {
+    let mut tp = path(op, "probe", 0.0, moves);
+    tp.coolant = Coolant::Off;
+    tp
+}
+
+fn post_probe(offset: u32, tp: Toolpath, options: PostOptions) -> Result<String, PostError> {
+    run_setup(&vf2(), &setup(offset), &probe_tools(), &[tp], options, None)
+}
+
 #[test]
-fn probe_moves_are_refused_until_probing_is_posted() {
+fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups_offset_and_turns_it_off() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
-    let probe = Move {
-        kind: MoveKind::Probe {
-            cycle: ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 },
-            overtravel: 10.16,
-            clearance: 5.08,
-            stylus_radius: 3.0,
-        },
-        to: p(0.0, 0.0, 0.2),
-        axis: UP,
-        feed: 40.0 * IN,
-    };
-    let protected = Move { kind: MoveKind::ProbeMove, ..probe.clone() };
-    for m in [protected, probe] {
-        let r = run_with(&vf2(), 54, &[path("Probe", "em", 0.0, vec![rapid(p(0.0, 0.0, 1.0)), m])], PostOptions::default(), None);
-        assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe" && why.contains("probing")), "{r:?}");
+    // The block's top at Z0: down to 0.4 in above it protected, then P9811 Z0. with Q0.4 (10.16 mm),
+    // S2 because the setup cuts from G55 (p. 3-2).
+    let moves = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+    ];
+    let text = post_probe(55, probe_path("Probe top", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &[
+            "G00 G53 Z0.",
+            "T24 M06",
+            "(OMP40-2 6MM PROBE)",
+            "(PROBE TOP)",
+            "G00 G90 G55 X1. Y1.",
+            "G43 H24 Z1.",
+            "G55",
+            "G65 P9832",
+            "G65 P9810 X1. Y1. Z0.4 F40.",
+            "G65 P9811 Z0. Q0.4 S2",
+            // Up again still protected: the probe is on until P9833.
+            "G65 P9810 X1. Y1. Z1. F40.",
+            "G65 P9833",
+        ],
+    );
+    // Never the spindle, coolant or an M19 of the post's own (the macros orient the spindle).
+    for word in ["M03", "M08", "M19", "S0"] {
+        assert!(!text.split_whitespace().any(|w| w == word), "{word} in:\n{text}");
     }
+}
+
+#[test]
+fn webs_pockets_bosses_and_bores_post_their_cycles_and_an_extended_offset_is_s154() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // G154 P3 -> S154.03 (p. 3-2). A web 2 in wide measured 0.25 in down, a 1 in pocket, a 0.75 in
+    // bore, a 1.5 in boss. R0.2 (5.08 mm) goes on the external ones only (p. 3-3). A cycle that
+    // starts somewhere the probe is not gets a protected move there first.
+    let moves = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        guarded(p(0.0, 0.0, 0.25)),
+        probe_at(p(0.0, 0.0, 0.25), ProbeCycle::Web { axis: ProbeAxis::X, width: 2.0 * IN, z: -0.25 * IN }),
+        probe_at(p(0.0, 0.0, -0.25), ProbeCycle::Pocket { axis: ProbeAxis::Y, width: IN }),
+        probe_at(p(0.0, 0.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }),
+        guarded(p(0.0, 0.0, 1.0)),
+        probe_at(p(3.0, 0.0, 0.25), ProbeCycle::Boss { diameter: 1.5 * IN, z: -0.25 * IN }),
+        rapid(p(3.0, 0.0, 1.0)),
+    ];
+    let text = post_probe(1543, probe_path("Probe features", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G90 G154 P3 X0. Y0.", "G43 H24 Z1.", "G154 P3", "G65 P9832", "G65 P9810 X0. Y0. Z0.25 F40."]);
+    assert_block(
+        &text,
+        &[
+            "G65 P9812 X2. Z-0.25 Q0.4 R0.2 S154.03",
+            "G65 P9810 X0. Y0. Z-0.25 F40.",
+            "G65 P9812 Y1. Q0.4 S154.03",
+            "G65 P9814 D0.75 Q0.4 S154.03",
+            "G65 P9810 X0. Y0. Z1. F40.",
+            "G65 P9810 X3. Y0. Z0.25 F40.",
+            "G65 P9814 D1.5 Z-0.25 Q0.4 R0.2 S154.03",
+            // The last rapid up, still with the probe on: protected at the probe feed before it.
+            "G65 P9810 X3. Y0. Z1. F40.",
+            "G65 P9833",
+        ],
+    );
+}
+
+#[test]
+fn corners_post_p9816_and_p9815_with_the_corners_position() {
+    use solidcraft_cam_model::ProbeCycle;
+    // An outside corner at X0 Y0 from half an inch off both faces, a quarter inch down (P9816
+    // X Y, manual p. 7-17), then an inside corner at X1 Y1 from X0.5 Y0.5 (P9815, p. 7-13). No I
+    // or J: two touches each. Q is the 0.4 in overtravel; S1 because the setup cuts from G54.
+    let moves = vec![
+        rapid(p(-0.5, -0.5, 1.0)),
+        guarded(p(-0.5, -0.5, -0.25)),
+        probe_at(p(-0.5, -0.5, -0.25), ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 }),
+        guarded(p(-0.5, -0.5, 1.0)),
+        rapid(p(0.5, 0.5, 1.0)),
+        guarded(p(0.5, 0.5, -0.25)),
+        probe_at(p(0.5, 0.5, -0.25), ProbeCycle::Corner { internal: true, x: IN, y: IN }),
+        guarded(p(0.5, 0.5, 1.0)),
+    ];
+    let text = post_probe(54, probe_path("Probe corners", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &[
+            "G65 P9832",
+            "G65 P9810 X-0.5 Y-0.5 Z-0.25 F40.",
+            "G65 P9816 X0. Y0. Q0.4 S1",
+            "G65 P9810 X-0.5 Y-0.5 Z1. F40.",
+            // Between spots: a protected move, not G00 (the shop's VF-2SS programs, ProShop #18).
+            "G65 P9810 X0.5 Y0.5 Z1. F40.",
+            "G65 P9810 X0.5 Y0.5 Z-0.25 F40.",
+            "G65 P9815 X1. Y1. Q0.4 S1",
+            "G65 P9810 X0.5 Y0.5 Z1. F40.",
+            "G65 P9833",
+        ],
+    );
+    // A start not clear of the corner by more than the stylus radius is refused before a line is
+    // written (0.1 in = 2.54 mm, under the 3 mm radius).
+    let bad = vec![
+        rapid(p(-0.1, -0.5, 1.0)),
+        guarded(p(-0.1, -0.5, -0.25)),
+        probe_at(p(-0.1, -0.5, -0.25), ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 }),
+    ];
+    let r = post_probe(54, probe_path("Probe corner", bad), PostOptions::default());
+    assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe corner" && why.contains("move 3")), "{r:?}");
+}
+
+#[test]
+fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle, ProbeUpdate};
+    // A 3/4 in bore cut by the 1/2 in end mill (T1, diameter offset 1) is measured and T1's offset
+    // corrected: T1. (manual p. 3-3, written as on p. 7-10) and the null band V, here half a
+    // thousandth (0.0127 mm). No S: the work offset is not touched.
+    let bore = |update: ProbeUpdate| {
+        vec![
+            rapid(p(2.0, 1.0, 1.0)),
+            guarded(p(2.0, 1.0, -0.25)),
+            probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, update),
+            guarded(p(2.0, 1.0, 1.0)),
+        ]
+    };
+    let tool = |id: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: id.into(), null_band };
+    let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0127))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G65 P9810 X2. Y1. Z-0.25 F40.", "G65 P9814 D0.75 Q0.4 T1. V0.0005", "G65 P9810 X2. Y1. Z1. F40."]);
+    assert!(!text.contains("P9814 D0.75 Q0.4 S"), "{text}");
+    // The manual's default null band, 0: every error corrects the tool.
+    let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G65 P9814 D0.75 Q0.4 T1. V0."]);
+    // Refused before a line is written: a tool that is not in the job, the probe's own offset, a
+    // null band below 0, and a tool offset from anything but a bore or a boss.
+    for (update, word) in [(tool("nope", 0.0), "not in the job"), (tool("probe", 0.0), "its own offset"), (tool("em", -0.1), "null band")] {
+        let r = post_probe(54, probe_path("Check bore", bore(update)), PostOptions::default());
+        assert!(
+            matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Check bore" && why.contains("move 3") && why.contains(word)),
+            "{word}: {r:?}"
+        );
+    }
+    let surface = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_updating(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }, tool("em", 0.0)),
+    ];
+    let r = post_probe(54, probe_path("Check top", surface), PostOptions::default());
+    assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("bore or a boss")), "{r:?}");
+}
+
+#[test]
+fn metric_probing_writes_millimetres_and_a_shifted_plane_shifts_the_target() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // The plane sits 1 in along +X from the setup's origin, square to it: the face at plane X0.5 in
+    // is at setup X 1.5 in = 38.1 mm; the start at plane (-0.5, 0, -0.25) in is setup (12.7, 0, -6.35) mm.
+    let mut tp = probe_path(
+        "Probe side",
+        vec![
+            rapid(p(-0.5, 0.0, 0.5)),
+            guarded(p(-0.5, 0.0, -0.25)),
+            probe_at(p(-0.5, 0.0, -0.25), ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.5 * IN }),
+            guarded(p(-0.5, 0.0, 0.5)),
+        ],
+    );
+    tp.work_plane = Some((p(1.0, 0.0, 0.0), [1.0, 0.0, 0.0], UP));
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let text = post_probe(54, tp, options).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G21"]);
+    assert_block(
+        &text,
+        &["G00 G90 G54 X12.7 Y0.", "G43 H24 Z12.7", "G54", "G65 P9832", "G65 P9810 X12.7 Y0. Z-6.35 F1016.", "G65 P9811 X38.1 Q10.16 S1"],
+    );
+    assert_block(&text, &["G65 P9810 X12.7 Y0. Z12.7 F1016.", "G65 P9833"]);
+}
+
+#[test]
+fn probing_that_cannot_run_safely_is_refused_with_its_reason() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let ok = || {
+        vec![rapid(p(0.0, 0.0, 1.0)), guarded(p(0.0, 0.0, 0.4)), probe_at(p(0.0, 0.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 })]
+    };
+    let why = |tp: Toolpath| match post_probe(54, tp, PostOptions::default()) {
+        Err(PostError::Toolpath(_, why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(post_probe(54, probe_path("Probe", ok()), PostOptions::default()).is_ok());
+    let mut spin = probe_path("Probe", ok());
+    spin.spindle_rpm = 1000.0;
+    assert!(why(spin).contains("spindle"));
+    let mut wet = probe_path("Probe", ok());
+    wet.coolant = Coolant::Flood;
+    assert!(why(wet).contains("coolant"));
+    let mut em = probe_path("Probe", ok());
+    em.tool = "em".into();
+    assert!(why(em).contains("probe tool"));
+    let mut cut = ok();
+    cut.push(line(p(1.0, 0.0, 0.4), 10.0));
+    assert!(why(probe_path("Probe", cut)).contains("only those"));
+    let mut turned = probe_path("Probe", ok());
+    turned.work_plane = Some(([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    assert!(why(turned).contains("turned"));
+    // A bore narrower than the stylus cannot be run at all.
+    let narrow = vec![rapid(p(0.0, 0.0, 1.0)), probe_at(p(0.0, 0.0, -0.25), ProbeCycle::Bore { diameter: 5.0 })];
+    assert!(why(probe_path("Probe", narrow)).contains("cannot run"));
+    // After P9832 a rapid may not go below the height the probe was turned on at (1 in here):
+    // move 3 drops to 0.5 in as a G00 and is refused by number.
+    let low = vec![rapid(p(0.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 0.5))];
+    let w = why(probe_path("Probe", low));
+    assert!(w.contains("move 3 is a rapid below"), "{w}");
+    // At or above it, rapids stay rapids.
+    let high = vec![rapid(p(0.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 1.5)), rapid(p(2.0, 0.0, 1.0))];
+    assert!(post_probe(54, probe_path("Probe", high), PostOptions::default()).is_ok());
+    // A tilted tool axis would need TCPC, which probing never uses.
+    let mut tilted = ok();
+    tilted.push(Move { axis: [0.0, 1.0, 0.0], ..rapid(p(0.0, 0.0, 1.0)) });
+    assert!(why(probe_path("Probe", tilted)).contains("tilt"));
 }
 
 #[test]
@@ -615,8 +871,12 @@ fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
     assert!(refuse(engrave(text("A (B)"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, 0.1, false)).contains("can't cut ( )"));
     assert!(refuse(engrave(text("  "), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, 0.1, false)).contains("type the text"));
     assert!(refuse(engrave(EngraveContent::SerialNumber { digits: 0 }, p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, 0.1, false)).contains("1 to 9 digits"));
-    // An R plane below the face: the cycle reaches R at rapid.
-    assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, -0.1, false)).contains("below the face"));
+    // An R plane below the face: the cycle reaches R at rapid. Posted as asked, with a warning
+    // (George's go-through rule, 2026-12-08).
+    let low = path("Mark", "em", 10_000.0, vec![rapid(p(0.0, 0.0, 0.1)), engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.005, -0.1, false)]);
+    let (text_low, warnings) = run_warned(&vf2(), &setup(54), &tools(), &[low], PostOptions::default(), None).unwrap_or_default();
+    assert!(text_low.contains("G47"), "{text_low}");
+    assert!(matches!(&warnings[..], [w] if !w.left_out && w.text.contains("below the face")), "{warnings:?}");
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.0001, 0.0, 0.005, 0.1, false)).contains("0.001 in"));
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 400.0, 0.005, 0.1, false)).contains("-360 to 360"));
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.0, 0.1, false)).contains("depth"));
@@ -659,12 +919,14 @@ fn a_cycle_r_plane_is_an_absolute_height_at_or_above_the_hole_top() {
     let drill = DrillCycle::Drill { dwell_s: 0.0 };
     let text = run(&vf2(), &[path("Step hole", "drill", 2000.0, vec![rapid(p(0.0, 0.0, 1.0)), cycle(p(0.0, 0.0, -0.25), drill, 0.5, 0.1, 5.0)])]);
     assert_block(&text, &["G43 H2 Z1. M08", "G98 G81 X0. Y0. Z-0.75 R0.1 F5."]);
-    // The cycle reaches R at rapid: an R between the top and the bottom, or at the bottom, would
-    // rapid the drill into the part, so both are refused. An R exactly at the top is allowed.
+    // The cycle reaches R at rapid: an R between the top and the bottom, or at the bottom,
+    // rapids the drill into the part. Posted as asked, with a warning (George's go-through rule,
+    // 2026-12-08). An R exactly at the top gets none.
     for r in [-0.5, -0.1] {
-        let bad =
-            run_with(&vf2(), 54, &[path("Bad", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), drill, 0.5, r, 5.0)])], PostOptions::default(), None);
-        assert!(bad.err().map(|e| e.to_string()).unwrap_or_default().contains("below the hole's top"), "R {r}");
+        let bad = [path("Bad", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), drill, 0.5, r, 5.0)])];
+        let (text, warnings) = run_warned(&vf2(), &setup(54), &tools(), &bad, PostOptions::default(), None).unwrap_or_default();
+        assert!(text.contains("G81"), "R {r}: {text}");
+        assert!(matches!(&warnings[..], [w] if !w.left_out && w.text.contains("below the hole's top")), "R {r}: {warnings:?}");
     }
     let flush =
         run_with(&vf2(), 54, &[path("Flush", "drill", 2000.0, vec![cycle(p(0.0, 0.0, 0.0), drill, 0.5, 0.0, 5.0)])], PostOptions::default(), None);
@@ -768,7 +1030,7 @@ fn compensation_at_the_control_is_refused_and_computer_is_posted() {
         let mut s = setup(54);
         s.operations = vec![operation("Contour", comp)];
         let r = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None);
-        assert!(matches!(&r, Err(PostError::Compensation(name, _)) if name == "Contour name"), "{comp:?}: {r:?}");
+        assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Contour" && why.contains("G41/G42")), "{comp:?}: {r:?}");
     }
     let mut s = setup(54);
     s.operations = vec![operation("Contour", Compensation::Computer)];
@@ -864,22 +1126,47 @@ M30
 }
 
 #[test]
-fn two_tools_with_one_number_in_a_program_are_refused() {
-    // Told apart by T number, two tools sharing one would get no M06 between them.
-    let mut t = tools();
-    t.push(tool("em2", 1, ToolKind::BallEndMill, 0.25 * IN, "1/4 BALL"));
-    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
-    let r = run_setup(&vf2(), &setup(54), &t, &[face("A", "em"), face("B", "em2")], PostOptions::default(), None);
-    let msg = r.err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(msg.contains("T1") && msg.contains("`em`") && msg.contains("`em2`"), "{msg}");
-}
-
-#[test]
 fn an_extended_work_offset_posts_g154_p() {
     let text =
         run_with(&vf2(), 1540 + 42, &[path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0))])], PostOptions::default(), None).unwrap_or_default();
     assert_block(&text, &["G00 G90 G154 P42 X0. Y0. S5000 M03"]);
-    assert!(matches!(run_with(&vf2(), 1540 + 100, &[], PostOptions::default(), None), Err(PostError::WorkOffset(_))));
+    // P100 is past the control's P99: that setup's operations are left out, nothing else fails.
+    let r = run_with(&vf2(), 1540 + 100, &[path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0))])], PostOptions::default(), None);
+    assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Face" && why.contains("does not exist")), "{r:?}");
+}
+
+/// Verify Vera on #314: a work offset the control doesn't have leaves out only that setup, and a
+/// setup made for another machine posts with a warning.
+#[test]
+fn a_setup_the_control_cannot_run_is_left_out_and_another_machines_setup_warns() {
+    let ok = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let (m, t) = (vf2(), tools());
+    let (good, mut bad) = (setup(54), setup(60));
+    bad.name = "Side".into();
+    let (a, b) = ([path("Face", "em", 5000.0, ok())], [path("Side face", "em", 5000.0, ok())]);
+    let job = PostJob {
+        program_number: 1,
+        comment: "TWO SETUPS".into(),
+        machine: &m,
+        tools: &t,
+        setups: vec![PostSetup { setup: &bad, toolpaths: &b }, PostSetup { setup: &good, toolpaths: &a }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
+    assert!(
+        matches!(&warnings[..], [w] if w.left_out && w.operation.as_deref() == Some("Side face") && w.text.contains("does not exist")),
+        "{warnings:?}"
+    );
+    assert!(text.contains("(SIDE FACE LEFT OUT") && text.contains("G54 X0. Y0. S5000 M03"), "{text}");
+
+    let mut other = setup(54);
+    other.machine = Some("umc-750".into());
+    let job = PostJob { setups: vec![PostSetup { setup: &other, toolpaths: &a }], ..job };
+    let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
+    assert!(text.contains("S5000 M03"), "{text}");
+    assert!(matches!(&warnings[..], [w] if !w.left_out && w.operation.is_none() && w.text.contains("`umc-750`")), "{warnings:?}");
 }
 
 #[test]
@@ -1282,8 +1569,37 @@ fn a_manual_entry_with_a_cut_in_it_or_a_bad_dwell_is_refused() {
     assert!(run_with(&vf2(), 54, &[cut("Face", "em"), short], PostOptions::default(), None).is_err());
 }
 
+/// Go-through: a broken Manual NC stop on the Haas is left out with a warning that says the
+/// program does NOT stop there, and the operations around it still post.
 #[test]
-fn the_mazak_post_refuses_a_manual_entry_by_name() {
+fn a_broken_manual_stop_is_left_out_and_says_the_program_does_not_stop() {
+    use solidcraft_cam_model::ManualAction;
+    let mut odd = manual_nc("Flip", ManualAction::Stop { text: "flip".into() });
+    odd.moves.push(line(p(1.0, 0.0, 0.0), 10.0));
+    let (m, s0) = (vf2(), setup(54));
+    let paths = [cut("Face", "em"), odd, cut("Contour", "em")];
+    let job = PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m,
+        tools: &tools(),
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let (nc, warnings) = crate::haas::post_with_warnings(&job).unwrap();
+    let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+    assert_eq!(left.len(), 1, "{warnings:?}");
+    assert_eq!(left[0].operation.as_deref(), Some("Flip"));
+    assert!(left[0].text.contains("does NOT stop"), "{}", left[0].text);
+    assert!(nc.contains("FLIP LEFT OUT"), "{nc}");
+    assert!(!nc.contains("M00"), "{nc}");
+    assert!(nc.contains("(CONTOUR)") || nc.to_uppercase().contains("CONTOUR"), "{nc}");
+}
+
+#[test]
+fn the_mazak_post_leaves_out_a_manual_entry_by_name() {
     use solidcraft_cam_model::ManualAction;
     let mut m = vf2();
     m.post = "mazak-smooth".into();
@@ -1299,6 +1615,86 @@ fn the_mazak_post_refuses_a_manual_entry_by_name() {
         options: PostOptions::default(),
         program_names: Vec::new(),
     };
-    let e = crate::mazak::post(&job).map(|_| ()).unwrap_err().to_string();
-    assert!(e.contains("Flip") && e.contains("Manual NC"), "{e}");
+    // George's go-through rule: the typed lines are left out with a warning, the rest posts.
+    let (nc, warnings) = crate::mazak::post_with_warnings(&job).unwrap();
+    let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+    assert_eq!(left.len(), 1, "{warnings:?}");
+    assert_eq!(left[0].operation.as_deref(), Some("Flip"));
+    assert!(left[0].text.contains("Manual NC"), "{}", left[0].text);
+    // A left-out Stop must say plainly the program will not stop there.
+    assert!(left[0].text.contains("does NOT stop"), "{}", left[0].text);
+    assert!(nc.contains("FLIP LEFT OUT"), "{nc}");
+    assert!(!nc.contains("M00") && !nc.contains("M0\n"), "{nc}");
+    assert!(nc.contains("M30"), "{nc}");
+}
+
+/// George's go-through rule (2026-12-08): a post lists what the programmer must know beside the
+/// program, and the comment for a left-out operation says which one and why.
+#[test]
+fn post_warnings_read_as_comments_and_a_clean_program_has_none() {
+    let left = crate::PostWarning::left_out("Probe 1", "no probing cycle on this control");
+    assert!(left.left_out);
+    assert_eq!(left.comment(), "PROBE 1 LEFT OUT: NO PROBING CYCLE ON THIS CONTROL");
+    let warn = crate::PostWarning::about("Face", "feed cut to the machine's maximum");
+    assert!(!warn.left_out);
+    assert_eq!(warn.comment(), "WARNING FACE: FEED CUT TO THE MACHINE'S MAXIMUM");
+    let whole = crate::PostWarning { operation: None, text: "part check was not run".into(), left_out: false };
+    assert_eq!(whole.comment(), "WARNING PROGRAM: PART CHECK WAS NOT RUN");
+
+    // A clean program posts with an empty list, on both posts.
+    let t = tools();
+    let paths = [path("Face", "em", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)])];
+    let (m0, s0) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1,
+        comment: "CLEAN".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
+    assert!(text.contains("G01") && warnings.is_empty(), "{text}\n{warnings:?}");
+    assert!(crate::post_programs(&job).unwrap_or_default().iter().all(|p| p.warnings.is_empty()));
+}
+
+/// George's go-through rule (2026-12-08): an operation the control has no correct code for is
+/// left out whole, with a comment where it would have been and a warning, and the rest posts as if
+/// it were never there.
+#[test]
+fn an_operation_the_control_cannot_run_is_left_out_and_the_rest_posts() {
+    let ok = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut mist = path("Mist", "drill", 4000.0, ok());
+    mist.coolant = Coolant::Mist;
+    let paths = [path("Face", "em", 5000.0, ok()), mist, path("Tap", "tap", 500.0, ok())];
+    let (text, warnings) = run_warned(&vf2(), &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(matches!(&warnings[..], [w] if w.left_out && w.operation.as_deref() == Some("Mist") && w.text.contains("no mist")), "{warnings:?}");
+    assert!(text.contains("(MIST LEFT OUT: HAAS MILLS HAVE NO MIST COOLANT CODE"), "{text}");
+    // Nothing of the left-out operation: no T2, and the tap's tool change follows the face's.
+    assert!(!text.contains("T2 M06") && !text.contains("(Mist)") && !text.contains("S4000"), "{text}");
+    assert_block(&text, &["T3 M06"]);
+    let face_at = text.find("T1 M06").unwrap_or(usize::MAX);
+    let left_at = text.find("(MIST LEFT OUT").unwrap_or(0);
+    let tap_at = text.find("T3 M06").unwrap_or(0);
+    assert!(face_at < left_at && left_at < tap_at, "{text}");
+    // The same job without the left-out operation posts the same blocks around it.
+    let (clean, none) =
+        run_warned(&vf2(), &setup(54), &tools(), &[paths[0].clone(), paths[2].clone()], PostOptions::default(), None).unwrap_or_default();
+    assert!(none.is_empty());
+    let strip = |t: &str| t.lines().filter(|l| !l.starts_with("(MIST LEFT OUT") && !l.contains("#7 DRILL")).collect::<Vec<_>>().join("\n");
+    assert_eq!(strip(&text), strip(&clean));
+
+    // Two tools with one number: posted, with a warning that names both.
+    let mut t = tools();
+    t.push(tool("em2", 1, ToolKind::FlatEndMill, 0.25 * IN, "1/4 FLAT EM"));
+    let (text, warnings) =
+        run_warned(&vf2(), &setup(54), &t, &[path("A", "em", 5000.0, ok()), path("B", "em2", 6000.0, ok())], PostOptions::default(), None)
+            .unwrap_or_default();
+    assert!(text.contains("S6000"), "{text}");
+    assert!(
+        matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("B") && w.text.contains("`em` and `em2` both have number T1")),
+        "{warnings:?}"
+    );
 }
