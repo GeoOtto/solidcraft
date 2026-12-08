@@ -202,8 +202,11 @@ fn feeds_and_lengths_are_typed_in_the_design_unit() {
     let passes = &params["kind"]["passes"];
     assert!((passes["top"].as_f64().unwrap() - 20.32).abs() < 1e-9);
     assert!((passes["bottom"].as_f64().unwrap() - 19.05).abs() < 1e-9);
-    assert!((passes["ramp_angle"].as_f64().unwrap() - 3f64.to_radians()).abs() < 1e-12);
+    assert!(passes["ramp_angle"].is_null(), "straight down unless the ramp box is ticked (George, 2026-12-08)");
     run(&mut app, "cam.operation.create", params);
+    form.ramp = true;
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert!((params["kind"]["passes"]["ramp_angle"].as_f64().unwrap() - 3f64.to_radians()).abs() < 1e-12, "3 deg when ticked");
 }
 
 #[test]

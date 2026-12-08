@@ -53,6 +53,11 @@ pub struct ExportParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub stamp: Option<bool>,
+    /// PDF only: the file's Keywords property (its Info dictionary's `Keywords`), 1 to 200
+    /// characters, for whatever files the PDF to tell what kind of print it is. None when not given.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub keywords: Option<String>,
 }
 
 /// Print the whole open drawing: its PDF, written to a file or returned.

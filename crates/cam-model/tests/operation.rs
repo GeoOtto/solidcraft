@@ -63,6 +63,23 @@ fn passes_saved_before_feed_height_read_with_none() {
 }
 
 #[test]
+fn passes_saved_before_leads_read_with_none_and_tool_defaults_round_trip() {
+    let json = r#"{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":1}"#;
+    let p: solidcraft_cam_model::Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.leads, None);
+    assert!(!serde_json::to_string(&p).unwrap().contains("leads"), "None is not written");
+    let l = solidcraft_cam_model::Leads::for_tool(10.0);
+    assert_eq!((l.radius, l.straight, l.lead_out), (2.5, 1.0, true));
+    assert!((l.sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    let none = solidcraft_cam_model::Leads::for_tool(f64::NAN);
+    assert_eq!((none.radius, none.straight), (0.0, 0.0));
+    let chamfer: Strategy = serde_json::from_str(r#"{"strategy":"chamfer2d","edges":["e1"],"width":0.5,"tip_offset":0.2}"#).unwrap();
+    assert!(matches!(chamfer, Strategy::Chamfer2d { leads: None, .. }), "{chamfer:?}");
+    let set = solidcraft_cam_model::Passes { leads: Some(l), ..p };
+    assert_eq!(serde_json::from_value::<solidcraft_cam_model::Passes>(serde_json::to_value(&set).unwrap()).unwrap(), set);
+}
+
+#[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
     let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
     let s: Strategy = serde_json::from_str(json).unwrap();
@@ -223,6 +240,7 @@ fn passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -240,4 +258,42 @@ fn a_scribe_strategy_round_trips_under_its_own_tag() {
     let tilted = OperationKind::Positional { origin: [1.0, 2.0, 3.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.6, 0.8], strategy: scribe };
     let json = serde_json::to_string(&tilted).unwrap();
     assert_eq!(serde_json::from_str::<OperationKind>(&json).unwrap(), tilted);
+}
+
+fn locked() -> solidcraft_cam_model::LockedToolpath {
+    let h = "a".repeat(64);
+    solidcraft_cam_model::LockedToolpath {
+        moves: "locked/op1".into(),
+        moves_hash: h.clone(),
+        move_count: 12,
+        bounds: [[-10.0, -5.0, -3.0], [10.0, 5.0, 25.0]],
+        model: Some(solidcraft_cam_model::LockedModel { import: "import1".into(), hash: h.clone() }),
+        comp_side: None,
+        spindle_ccw: false,
+        checked: None,
+        source: "OP50 Z rough".into(),
+    }
+}
+
+#[test]
+fn a_locked_toolpath_round_trips_under_every_operation_kind() {
+    use solidcraft_cam_model::{MultiAxisStrategy, OperationKind};
+    for kind in [
+        OperationKind::ThreeAxis(Strategy::Locked(locked())),
+        OperationKind::Positional { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], strategy: Strategy::Locked(locked()) },
+        OperationKind::MultiAxis(MultiAxisStrategy::Locked(locked())),
+    ] {
+        let v = serde_json::to_value(&kind).unwrap();
+        assert_eq!(serde_json::from_value::<OperationKind>(v).unwrap(), kind);
+    }
+    let v = serde_json::to_value(Strategy::Locked(locked())).unwrap();
+    assert_eq!(v["strategy"], "locked");
+    assert_eq!(v["moves"], "locked/op1");
+}
+
+#[test]
+fn a_locked_toolpath_without_its_optional_fields_reads_unchecked() {
+    let json = format!(r#"{{"strategy":"locked","moves":"k","moves_hash":"{}","move_count":1,"bounds":[[0,0,0],[1,1,1]]}}"#, "b".repeat(64));
+    let Strategy::Locked(l) = serde_json::from_str::<Strategy>(&json).unwrap() else { panic!("not locked") };
+    assert_eq!((l.model, l.comp_side, l.spindle_ccw, l.checked, l.source.as_str()), (None, None, false, None, ""));
 }
