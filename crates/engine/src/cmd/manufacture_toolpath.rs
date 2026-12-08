@@ -437,6 +437,7 @@ fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str
         }
         return Ok((h, d, b.name.clone()));
     }
+    let mut below = false;
     for cone in faces.iter().copied().filter(|f| round_about(frame, b, *f, at) == Some(false)) {
         for (wall, pts) in neighbours(b, cone) {
             if round_about(frame, b, wall, at) != Some(true) {
@@ -449,8 +450,13 @@ fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str
                 h.top = top;
                 return Ok((h, d, b.name.clone()));
             }
-            return Err(lower());
+            // Another wall round the same axis may still be the one this cone sits on (a
+            // chamfered step between two bores): the answer must not depend on face order (Vera).
+            below = true;
         }
+    }
+    if below {
+        return Err(lower());
     }
     Err(format!("`{reference}`: no hole wall meets this edge: pick the hole's wall or its round top edge"))
 }
