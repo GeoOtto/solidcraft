@@ -1,0 +1,58 @@
+{
+  "en": {
+    "help.cam.show_stock": "Shows the material left, see-through over the part. Click an operation to see the stock after that operation. Click a setup, or nothing, to see it after the last operation. It is worked out from the toolpaths, so it follows your edits.",
+    "ui.cam.show_stock": "Show stock as cut",
+    "ui.cam.stock_crashed": "the calculation stopped unexpectedly",
+    "ui.cam.stock_failed": "The stock can't be shown: {why}",
+    "ui.cam.stock_working": "Working out the stock…"
+  },
+  "ar": {
+    "help.cam.show_stock": "يعرض المادة المتبقية شفافةً فوق القطعة. انقر عملية لرؤية الخامة بعد تلك العملية. انقر إعدادًا، أو لا شيء، لرؤيتها بعد آخر عملية. تُحسب من مسارات الأدوات، فتتبع تعديلاتك.",
+    "ui.cam.show_stock": "عرض الخامة بعد القطع",
+    "ui.cam.stock_crashed": "توقف الحساب بشكل غير متوقع",
+    "ui.cam.stock_failed": "لا يمكن عرض الخامة: {why}",
+    "ui.cam.stock_working": "جارٍ حساب الخامة…"
+  },
+  "de": {
+    "help.cam.show_stock": "Zeigt das verbleibende Material durchscheinend über dem Teil. Klicken Sie einen Arbeitsgang an, um das Rohteil nach diesem Arbeitsgang zu sehen. Klicken Sie eine Aufspannung oder nichts an, um es nach dem letzten Arbeitsgang zu sehen. Es wird aus den Werkzeugwegen berechnet und folgt daher Ihren Änderungen.",
+    "ui.cam.show_stock": "Rohteil nach dem Schnitt zeigen",
+    "ui.cam.stock_crashed": "die Berechnung wurde unerwartet abgebrochen",
+    "ui.cam.stock_failed": "Das Rohteil kann nicht gezeigt werden: {why}",
+    "ui.cam.stock_working": "Rohteil wird berechnet…"
+  },
+  "he": {
+    "help.cam.show_stock": "מציג את החומר שנותר, שקוף מעל החלק. לחצו על פעולה כדי לראות את חומר הגלם אחריה. לחצו על הצבה, או על שום דבר, כדי לראות אותו אחרי הפעולה האחרונה. הוא מחושב ממסלולי הכלים, ולכן עוקב אחר העריכות שלכם.",
+    "ui.cam.show_stock": "הצג את חומר הגלם לאחר העיבוד",
+    "ui.cam.stock_crashed": "החישוב נעצר באופן לא צפוי",
+    "ui.cam.stock_failed": "לא ניתן להציג את חומר הגלם: {why}",
+    "ui.cam.stock_working": "מחשב את חומר הגלם…"
+  },
+  "ja": {
+    "help.cam.show_stock": "残っている素材を部品の上に半透明で表示します。工程をクリックすると、その工程の後の素材が表示されます。段取りをクリックするか何も選択しないと、最後の工程の後の素材が表示されます。ツールパスから計算されるため、編集に追従します。",
+    "ui.cam.show_stock": "加工後の素材を表示",
+    "ui.cam.stock_crashed": "計算が予期せず停止しました",
+    "ui.cam.stock_failed": "素材を表示できません: {why}",
+    "ui.cam.stock_working": "素材を計算中…"
+  },
+  "ko": {
+    "help.cam.show_stock": "남은 소재를 부품 위에 반투명하게 표시합니다. 작업을 클릭하면 그 작업 후의 소재가 보입니다. 셋업을 클릭하거나 아무것도 선택하지 않으면 마지막 작업 후의 소재가 보입니다. 공구 경로에서 계산되므로 편집을 따라갑니다.",
+    "ui.cam.show_stock": "가공된 소재 표시",
+    "ui.cam.stock_crashed": "계산이 예기치 않게 중단되었습니다",
+    "ui.cam.stock_failed": "소재를 표시할 수 없습니다: {why}",
+    "ui.cam.stock_working": "소재 계산 중…"
+  },
+  "vi": {
+    "help.cam.show_stock": "Hiện vật liệu còn lại, trong suốt trên chi tiết. Nhấp một nguyên công để xem phôi sau nguyên công đó. Nhấp một lần gá, hoặc không chọn gì, để xem phôi sau nguyên công cuối. Phôi được tính từ các đường chạy dao nên theo sát chỉnh sửa của bạn.",
+    "ui.cam.show_stock": "Hiện phôi sau khi cắt",
+    "ui.cam.stock_crashed": "phép tính dừng đột ngột",
+    "ui.cam.stock_failed": "Không thể hiện phôi: {why}",
+    "ui.cam.stock_working": "Đang tính phôi…"
+  },
+  "zh": {
+    "help.cam.show_stock": "以半透明方式在零件上显示剩余材料。单击某个工序可查看该工序之后的毛坯。单击某个装夹或不选择任何项，可查看最后一道工序之后的毛坯。它由刀具路径计算得出，因此会随您的编辑而更新。",
+    "ui.cam.show_stock": "显示切削后的毛坯",
+    "ui.cam.stock_crashed": "计算意外停止",
+    "ui.cam.stock_failed": "无法显示毛坯：{why}",
+    "ui.cam.stock_working": "正在计算毛坯…"
+  }
+}
