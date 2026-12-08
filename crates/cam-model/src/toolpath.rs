@@ -98,18 +98,127 @@ pub enum FindingKind {
     /// cut is left: later passes and later operations meet it. `at` is the middle of the stretch
     /// removed, `length` its length at feed (mm).
     EditLeftUncut { edit: String, length: f64 },
+    /// A probe cycle the strategy left out of the toolpath (George's rule: a finding, never a
+    /// refusal). Later operations trust the offset the probe sets, so a reader that shows the
+    /// toolpath must show this one loudly, and the setup sheet prints it on its own line: "probe
+    /// cycle not posted: <cycle> at <feature>". `at` is the cycle's nominal point; `feature` the
+    /// picked geometry it was for.
+    ProbeCycleLeftOut { cycle: crate::probe::ProbeKind, feature: String, why: crate::probe::ProbeLeftOut },
     /// A warning a strategy states in words because no named kind fits it yet (a blind hole drilled
     /// deeper, stock left standing past a contour, a pass dropped, nothing to face...). `text` is
-    /// one plain sentence for the machinist, saying what is wrong and what was cut or left
-    /// ("Drilled 0.150 in past the floor of a blind hole"); lengths in mm, as every field here, are
-    /// the reader's to convert. Readers show the text as written. A case that recurs gets its own
-    /// named kind later. Decided 2026-12-06 (integrator), after Bench Ben found seven meanings
-    /// behind `Other`. Strategies must not emit `Other`: it is only what an unknown kind reads as.
-    Note { text: String },
+    /// one plain sentence for the machinist, saying what is wrong and what was cut or left. A
+    /// length is never written into the words: it goes in `lengths` (mm) and the text holds `{}`
+    /// where it is read, one `{}` per length in order ("Drilled {} past the floor of a blind
+    /// hole", `[3.81]`), so each reader writes it in the design's units (the shop works in inch).
+    /// Build one with [`FindingKind::note`]; read one with [`note_text`]. A case that recurs gets
+    /// its own named kind later. Decided 2026-12-06 (integrator), after Bench Ben found seven
+    /// meanings behind `Other`. Strategies must not emit `Other`: it is only what an unknown kind
+    /// reads as.
+    Note {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lengths: Vec<f64>,
+    },
+    /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
+    /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
+    /// like fixtures is told from the others). `length` is the path left
+    /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
+    /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
+    FixtureBlocked { fixture: String, length: f64 },
+    /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has
+    /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
+    /// program with one until it is checked.
+    FixtureUnchecked { fixture: String, reason: String },
+    /// The setup's zero was set from picks (`Setup.zero_from`), and the picked faces, edges or
+    /// fixture places no longer give the zero the setup stores: the part, the stock or the
+    /// fixture changed after the zero was set. `by` is how far the picks' point now is from the
+    /// stored zero (mm), or 0 when the picks can no longer be read at all, and then `why` says
+    /// what is missing in plain words (empty otherwise). The stored zero is still what every
+    /// toolpath and the program use; nothing moves by itself. Post holds a program with one
+    /// until the zero is set again or the picks are dropped (Verify Vera, 2026-12-07; plan "Zero
+    /// from picks on part, stock and fixture"). `at` is the origin of the toolpath that carries it.
+    ZeroPicksMoved { by: f64, why: String },
+    /// An imported (locked) toolpath that has not passed the part check under its current key
+    /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
+    /// fixtures changed since. Post holds it.
+    LockedNotChecked,
+    /// The imported model `import` changed after the locked toolpath was imported (its stored
+    /// file's hash differs): the moves were made for another model. Post holds it.
+    LockedModelChanged { import: String },
+    /// The locked toolpath's stored moves are missing or don't match the operation's hash, count
+    /// or bounds; the operation has no moves. Post holds it.
+    LockedMovesMissing,
+    /// The tool's holder is unknown, or the shop library's stick-out differs from the source's,
+    /// so the part check can't prove the holder clear. `reason` says which, in plain words.
+    /// Post holds it.
+    LockedHolderUnproved { reason: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
     Other,
+}
+
+impl FindingKind {
+    /// A [`FindingKind::Note`]: `text` with one `{}` for each of `lengths` (mm).
+    #[must_use]
+    pub fn note(text: impl Into<String>, lengths: &[f64]) -> Self {
+        Self::Note { text: text.into(), lengths: lengths.to_vec() }
+    }
+
+    /// Whether a program carrying this finding is held at Post (posted only by "Post anyway")
+    /// instead of posted with it as a warning. A kind holds when the toolpath was made without
+    /// something being checked or done as asked, so cutting may happen where it was not meant to:
+    /// a fixture not checked, a hand edit skipped (the trim or delete the person asked for was not
+    /// made), a zero whose picks no longer give it (the program would cut from a zero nobody
+    /// confirmed), or a kind this build does not know (`Other`: nothing says it is safe). Kinds where
+    /// cutting is only slowed, warned of or left out post with their warning (George's rule:
+    /// toolpaths default to a toolpath).
+    ///
+    /// Every kind is listed without a catch-all, so a new kind must choose here (Verify Vera,
+    /// 2026-12-07).
+    #[must_use]
+    pub fn holds_post(&self) -> bool {
+        match self {
+            Self::FixtureUnchecked { .. }
+            | Self::EditSkipped { .. }
+            | Self::LockedNotChecked
+            | Self::LockedModelChanged { .. }
+            | Self::LockedMovesMissing
+            | Self::LockedHolderUnproved { .. }
+            | Self::ProbeCycleLeftOut { .. }
+            | Self::ZeroPicksMoved { .. }
+            | Self::Other => true,
+            Self::CornerEngagement { .. }
+            | Self::EngagementOverLimit { .. }
+            | Self::NoEntry { .. }
+            | Self::Unreached
+            | Self::TooNarrow { .. }
+            | Self::EditLeftUncut { .. }
+            | Self::Note { .. }
+            | Self::FixtureBlocked { .. } => false,
+        }
+    }
+}
+
+/// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
+/// takes mm and gives the reader's units, with the unit). A `{}` with no length left reads "?",
+/// and lengths with no `{}` left are added at the end in brackets, so nothing is dropped.
+#[must_use]
+pub fn note_text(text: &str, lengths: &[f64], length: impl Fn(f64) -> String) -> String {
+    let mut out = String::with_capacity(text.len() + 8 * lengths.len());
+    let mut values = lengths.iter();
+    let mut rest = text;
+    while let Some(i) = rest.find("{}") {
+        out.push_str(&rest[..i]);
+        out.push_str(&values.next().map_or_else(|| "?".to_string(), |v| length(*v)));
+        rest = &rest[i + 2..];
+    }
+    out.push_str(rest);
+    let left: Vec<String> = values.map(|v| length(*v)).collect();
+    if !left.is_empty() {
+        out.push_str(&format!(" ({})", left.join(", ")));
+    }
+    out
 }
 
 /// One move of the tool tip. `axis` is the unit tool axis (tip to shank) in the toolpath's frame;
@@ -121,6 +230,20 @@ pub struct Move {
     pub axis: Vec3,
     /// mm/min; ignored for rapids.
     pub feed: f64,
+}
+
+impl Move {
+    /// For a `Probe` move: the tip's moves for the whole cycle (`ProbeCycle::expanded` from this
+    /// move's `to`, at its feed), or why its values cannot make one. `None` for any other move.
+    /// Every checker (strategy, simulation, the program reader) walks these instead of the move.
+    pub fn probe_path(&self) -> Option<Result<Vec<Move>, String>> {
+        match &self.kind {
+            MoveKind::Probe { cycle, overtravel, clearance, stylus_radius, .. } => {
+                Some(cycle.expanded(self.to, *stylus_radius, *overtravel, *clearance, self.feed))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,6 +287,23 @@ pub enum MoveKind {
         plunge_feed: f64,
         sharp_corners: bool,
         strokes: Vec<Move>,
+    },
+    /// A protected positioning move of a spindle probe (Renishaw P9810, manual p. 5-2): a straight
+    /// line at `feed` that the control stops, with an alarm, if the stylus touches anything on
+    /// the way. A checker treats it as a feed move with the stylus ball.
+    ProbeMove,
+    /// One probe measuring cycle, starting at `to` (where the probe move before it left the
+    /// tip). `overtravel` (Q), `clearance` (R) and `stylus_radius` (half the probe tool's ball)
+    /// are mm. What the stylus really sweeps is `Move::probe_path`, and that, not the nominal
+    /// touch, is what every checker checks. The result updates the setup's work offset, or the
+    /// tool offset `update` names (left out of the file when it is the work offset).
+    Probe {
+        cycle: crate::probe::ProbeCycle,
+        overtravel: f64,
+        clearance: f64,
+        stylus_radius: f64,
+        #[serde(default, skip_serializing_if = "crate::probe::ProbeUpdate::is_work_offset")]
+        update: crate::probe::ProbeUpdate,
     },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {
@@ -250,6 +390,7 @@ pub fn compensation_spans(moves: &[Move]) -> Result<Vec<CompSpan>, String> {
             (MoveKind::Rapid, Some(_)) => return Err(format!("move {n}: a rapid move while compensation is on")),
             (MoveKind::Cycle { .. }, Some(_)) => return Err(format!("move {n}: a drilling cycle while compensation is on")),
             (MoveKind::TextEngrave { .. }, Some(_)) => return Err(format!("move {n}: engraving while compensation is on")),
+            (MoveKind::ProbeMove | MoveKind::Probe { .. }, Some(_)) => return Err(format!("move {n}: a probe move while compensation is on")),
             (_, None) => {}
         }
         i = n;
@@ -269,4 +410,7 @@ pub enum Coolant {
     Mist,
     ThroughTool,
     Air,
+    /// Air blown through the spindle and out of the tool (Haas Through-Tool Air Blast). Saved as
+    /// `air_through_tool`.
+    AirThroughTool,
 }

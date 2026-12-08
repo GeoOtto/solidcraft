@@ -122,9 +122,81 @@ mod compensation {
 }
 
 #[test]
-fn a_note_finding_carries_its_sentence_and_round_trips() {
-    let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::Note { text: "Drilled 3.81 mm past the floor of a blind hole".into() } };
+fn air_through_the_tool_is_saved_as_air_through_tool() {
+    assert_eq!(serde_json::to_string(&Coolant::AirThroughTool).unwrap(), r#""air_through_tool""#);
+    assert_eq!(serde_json::from_str::<Coolant>(r#""air_through_tool""#).unwrap(), Coolant::AirThroughTool);
+    // The older choices keep their names.
+    assert_eq!(serde_json::from_str::<Coolant>(r#""air""#).unwrap(), Coolant::Air);
+}
+
+#[test]
+fn a_note_finding_carries_its_sentence_and_lengths_and_round_trips() {
+    use solidcraft_cam_model::note_text;
+    let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]) };
     let json = serde_json::to_string(&f).unwrap();
-    assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"note","text":"Drilled 3.81 mm past the floor of a blind hole"}"#);
+    assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"note","text":"Drilled {} past the floor of a blind hole","lengths":[3.81]}"#);
     assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), f);
+    let inch = |mm: f64| format!("{:.4}\"", mm / 25.4);
+    let FindingKind::Note { text, lengths } = &f.kind else { unreachable!() };
+    assert_eq!(note_text(text, lengths, inch), "Drilled 0.1500\" past the floor of a blind hole");
+    // A note with no lengths reads as before, and a missing or extra length is never dropped.
+    let plain: Finding = serde_json::from_str(r#"{"at":[0.0,0.0,0.0],"kind":"note","text":"Nothing to face"}"#).unwrap();
+    assert_eq!(plain.kind, FindingKind::note("Nothing to face", &[]));
+    assert_eq!(note_text("{} and {}", &[25.4], inch), "1.0000\" and ?");
+    assert_eq!(note_text("Left", &[25.4], inch), "Left (1.0000\")");
+}
+
+#[test]
+fn fixture_findings_name_the_fixture_and_round_trip() {
+    let blocked = Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::FixtureBlocked { fixture: "vise".into(), length: 12.5 } };
+    let json = serde_json::to_string(&blocked).unwrap();
+    assert_eq!(json, r#"{"at":[1.0,2.0,-3.0],"kind":"fixture_blocked","fixture":"vise","length":12.5}"#);
+    assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), blocked);
+    let unchecked = Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() } };
+    let json = serde_json::to_string(&unchecked).unwrap();
+    assert_eq!(json, r#"{"at":[0.0,0.0,0.0],"kind":"fixture_unchecked","fixture":"clamp","reason":"its model is missing"}"#);
+    assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), unchecked);
+}
+
+#[test]
+fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
+    use solidcraft_cam_model::SkipReason;
+    let holds = [
+        FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() },
+        FindingKind::EditSkipped { edit: "e1".into(), why: SkipReason::PassNotFound },
+        FindingKind::ZeroPicksMoved { by: 0.5, why: String::new() },
+        FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() },
+        FindingKind::LockedNotChecked,
+        FindingKind::LockedModelChanged { import: "import1".into() },
+        FindingKind::LockedMovesMissing,
+        FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
+        // Later operations trust the offset this cycle would have checked.
+        FindingKind::ProbeCycleLeftOut {
+            cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
+            feature: "Body1::Face3".into(),
+            why: solidcraft_cam_model::ProbeLeftOut::Collision,
+        },
+        FindingKind::Other,
+    ];
+    for k in &holds {
+        assert!(k.holds_post(), "{k:?} holds");
+    }
+    let warns = [
+        FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
+        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 },
+        FindingKind::NoEntry { helix_diameter: 12.0 },
+        FindingKind::Unreached,
+        FindingKind::TooNarrow { needs: 0.4 },
+        FindingKind::EditLeftUncut { edit: "e1".into(), length: 3.0 },
+        FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]),
+        FindingKind::FixtureBlocked { fixture: "clamp".into(), length: 0.0 },
+    ];
+    for k in &warns {
+        assert!(!k.holds_post(), "{k:?} posts with a warning");
+    }
+    // A finding read from a newer file holds: nothing says it is safe.
+    let json = r#"{"operation":"op","tool":"t","spindle_rpm":1000.0,"coolant":"flood","work_plane":null,"moves":[],
+        "findings":[{"at":[0.0,0.0,0.0],"kind":"something_new"}]}"#;
+    let t: Toolpath = serde_json::from_str(json).unwrap();
+    assert!(t.findings[0].kind.holds_post());
 }

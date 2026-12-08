@@ -1,0 +1,363 @@
+//! Playback: one setup's toolpaths as motion in time, and the stock as it stands at any moment
+//! of it. For a picture only (the tool moving over the stock it has cut so far): nothing here
+//! checks anything, and a clean playback is not a passed simulation.
+//!
+//! The clock is a display clock: a feed span takes its length over its feed, a rapid its length
+//! over the rapid rate, and dwells and tool changes take no time. The stock is cut with the tool
+//! as it is ([`StockModel::Centre`](crate::StockModel)), span by span in order, so the stock at
+//! the end is the one [`process::run`](crate::process::run) leaves after the setup.
+//!
+//! Going back in time never cuts again from the start: copies of the stock (keyframes) are kept
+//! along the way, and [`Playback::stock_at`] copies the nearest one before the asked time and cuts
+//! on from there. A keyframe is the exact stock after a whole number of spans, so the answer is
+//! the same whichever keyframes exist.
+
+use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
+
+use crate::cutter::Cutter;
+use crate::motion::{Pose, Span, spans};
+use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
+use crate::stock::DexelStock;
+use crate::{MAX_POSES, Obstacle, SimError};
+
+/// The longest one span may take on the display clock, seconds (a day). A span that would take
+/// longer (a feed that is next to nothing) is played at the rapid rate instead and noted.
+const LONGEST_SPAN: f64 = 86_400.0;
+
+/// How often the caller is asked whether to stop, in spans.
+const CANCEL_EVERY: usize = 64;
+
+/// How a [`Playback`] is built.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaybackOptions {
+    /// The stock's grid and the chord tolerance, as for [`process::run`](crate::process::run).
+    /// Its `model` is not read: playback always cuts with the tool as it is.
+    pub process: ProcessOptions,
+    /// The speed rapids are played at, mm/min.
+    pub rapid_rate: f64,
+    /// The speed a tool that tilts is played at, degrees/min: a span takes the longer of its
+    /// travel's time and its tilt's, so a tilt in place takes time too.
+    pub rotary_rate: f64,
+    /// The most memory the kept copies of the stock may take, bytes (estimated): a cap. The
+    /// uncut stock is always kept and is not counted.
+    pub keyframe_bytes: usize,
+}
+
+impl Default for PlaybackOptions {
+    fn default() -> Self {
+        PlaybackOptions { process: ProcessOptions::default(), rapid_rate: 20_000.0, rotary_rate: 3_000.0, keyframe_bytes: 256 << 20 }
+    }
+}
+
+/// One operation of the played setup, in time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayedOp {
+    /// The operation's id (its toolpath's `operation`).
+    pub operation: String,
+    /// When it starts and ends, seconds from the setup's start.
+    pub start: f64,
+    pub end: f64,
+    /// Its spans among the playback's: the first, and one past the last.
+    first: usize,
+    last: usize,
+    /// The tool as it cuts and is drawn.
+    cutter: Cutter,
+}
+
+/// Where the tool is at a time, in the design's coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayedPose {
+    /// The operation being run: an index into [`Playback::operations`].
+    pub operation: usize,
+    /// The tip, the axis (tip to shank), the move it belongs to and whether it is a rapid.
+    pub pose: Pose,
+    /// The feed of the span, mm/min; 0 on a rapid.
+    pub feed: f64,
+}
+
+/// A setup ready to be played. Owns everything it needs, so it can live on another thread.
+#[derive(Clone, Debug)]
+pub struct Playback {
+    /// The stock's frame as a motion to the design's.
+    frame: Rigid3,
+    /// Every span of the setup in order, in the stock's frame.
+    spans: Vec<Span>,
+    /// The time each span ends at, seconds; never falls.
+    ends: Vec<f64>,
+    ops: Vec<PlayedOp>,
+    /// The stock after this many spans, in rising order; the first is the uncut stock (0 spans).
+    keys: Vec<(usize, DexelStock)>,
+    /// The estimated size of the kept copies after the first, bytes.
+    kept_bytes: usize,
+    notes: Vec<String>,
+    /// The operations left out, by id.
+    left_out: Vec<String>,
+}
+
+/// The seconds a span takes on the display clock, and whether its feed had to be replaced: the
+/// longer of its travel at its feed (a rapid's at the rapid rate) and its tilt at the rotary rate.
+fn span_seconds(span: &Span, rapid_rate: f64, rotary_rate: f64) -> (f64, bool) {
+    let length = span.length();
+    let length = if length.is_finite() && length > 0.0 { length } else { 0.0 };
+    let tilt = span.axis_from.dot(span.axis_to).clamp(-1.0, 1.0).acos().to_degrees();
+    let tilting = if tilt.is_finite() && !span.fixed_axis() { tilt / rotary_rate * 60.0 } else { 0.0 };
+    let at_rapid = length / rapid_rate * 60.0;
+    if span.rapid || length <= 0.0 {
+        return (at_rapid.max(tilting), false);
+    }
+    let fed = length / span.feed * 60.0;
+    if span.feed.is_finite() && span.feed > 0.0 && fed.is_finite() && fed <= LONGEST_SPAN {
+        (fed.max(tilting), false)
+    } else {
+        (at_rapid.max(tilting), true)
+    }
+}
+
+/// A rough size of a stock in memory, bytes.
+fn stock_bytes(stock: &DexelStock) -> usize {
+    let (nx, ny) = stock.dims();
+    let mut intervals = 0usize;
+    for j in 0..ny {
+        for i in 0..nx {
+            intervals += stock.column(i, j).len();
+        }
+    }
+    nx.saturating_mul(ny).saturating_mul(24).saturating_add(intervals.saturating_mul(16)).max(1)
+}
+
+impl Playback {
+    /// Reads the last of `setups` for playing; the setups before it are cut whole first (they
+    /// give its starting stock when it carries on from one). `bodies` is as for
+    /// [`process::run`](crate::process::run). `cancel` is asked now and then; once it answers
+    /// true the answer is `None`.
+    ///
+    /// An operation that cannot be followed (a tool that cannot be simulated, a bad move) is left
+    /// out and named in [`Playback::notes`]; the rest still plays.
+    ///
+    /// # Errors
+    /// [`SimError`] for no setup, a stock that cannot be made, a rapid rate that is not above
+    /// zero, or more spans than [`MAX_POSES`].
+    pub fn build(
+        setups: &[SetupRun<'_>],
+        bodies: &[(&str, &dyn Obstacle)],
+        options: &PlaybackOptions,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<Playback>, SimError> {
+        let rapid_rate = crate::positive("rapid_rate", options.rapid_rate)?;
+        let rotary_rate = crate::positive("rotary_rate", options.rotary_rate)?;
+        let process = ProcessOptions { model: StockModel::Centre, ..options.process.clone() };
+        let Some((played, earlier)) = setups.split_last() else {
+            return Err(SimError::Stock("there is no setup to play".into()));
+        };
+        let before = run(earlier, bodies, &process, cancel)?;
+        if !before.complete || cancel() {
+            return Ok(None);
+        }
+        let start = start_stock(played.setup, &before.setups, bodies, &process)?;
+        let frame = start.frame;
+        let mut all: Vec<Span> = Vec::new();
+        let mut ends: Vec<f64> = Vec::new();
+        let mut ops: Vec<PlayedOp> = Vec::new();
+        let mut notes = Vec::new();
+        let mut left_out = Vec::new();
+        let mut now = 0.0_f64;
+        for op in &played.operations {
+            if cancel() {
+                return Ok(None);
+            }
+            let name = &op.toolpath.operation;
+            let made = Cutter::from_tool(op.tool).and_then(|cutter| {
+                let tp = into_stock(op.toolpath, &played.setup.wcs, &frame)?;
+                Ok((cutter, spans(&tp, process.sim.start, process.sim.chord_tol)?))
+            });
+            let (cutter, these) = match made {
+                Ok(x) => x,
+                Err(e) => {
+                    notes.push(format!("{name}: left out of the playback ({e})"));
+                    left_out.push(name.clone());
+                    continue;
+                }
+            };
+            if all.len().saturating_add(these.len()) > MAX_POSES {
+                return Err(SimError::TooMuchWork(format!("the setup has more than {MAX_POSES} straight pieces of motion to play")));
+            }
+            let (first, begins) = (all.len(), now);
+            let mut replaced = 0usize;
+            for s in these {
+                let (dt, bad) = span_seconds(&s, rapid_rate, rotary_rate);
+                replaced += usize::from(bad);
+                now += dt;
+                all.push(s);
+                ends.push(now);
+            }
+            if replaced > 0 {
+                notes.push(format!("{name}: {replaced} feed moves have no usable feed and are played at the rapid rate"));
+            }
+            ops.push(PlayedOp { operation: name.clone(), start: begins, end: now, first, last: all.len(), cutter });
+        }
+        // Cut once from start to end, keeping copies of the stock on the way: evenly by span, as
+        // many as the memory is likely to allow, and at each operation's start while that still
+        // fits. Each copy's size is added up as it is kept, and no copy is kept that would take
+        // the sum past the budget: the budget is a cap, whatever the cuts do to the stock's size.
+        let room = (options.keyframe_bytes / stock_bytes(&start.dexels)).clamp(1, 4096);
+        let every = all.len().div_ceil(room).max(1);
+        let at_ops = ops.len() * 2 <= room;
+        let mut stock = start.dexels;
+        let mut keys = vec![(0usize, stock.clone())];
+        let mut kept_bytes = 0usize;
+        for op in &ops {
+            for k in op.first..op.last {
+                if k % CANCEL_EVERY == 0 && cancel() {
+                    return Ok(None);
+                }
+                let wanted = k > 0 && (k % every == 0 || (at_ops && k == op.first));
+                if wanted && keys.last().is_some_and(|(n, _)| *n < k) {
+                    let size = stock_bytes(&stock);
+                    if kept_bytes.saturating_add(size) <= options.keyframe_bytes {
+                        kept_bytes += size;
+                        keys.push((k, stock.clone()));
+                    }
+                }
+                if let Some(s) = all.get(k).filter(|s| !s.rapid) {
+                    stock.cut_span(&op.cutter, s);
+                }
+            }
+        }
+        Ok(Some(Playback { frame, spans: all, ends, ops, keys, kept_bytes, notes, left_out }))
+    }
+
+    /// The setup's length on the display clock, seconds.
+    #[must_use]
+    pub fn duration(&self) -> f64 {
+        self.ends.last().copied().unwrap_or(0.0)
+    }
+
+    /// The operations played, in order.
+    #[must_use]
+    pub fn operations(&self) -> &[PlayedOp] {
+        &self.ops
+    }
+
+    /// What was left out or replaced, in words.
+    #[must_use]
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// The operations left out of the playback (each also has a note), by id, in order.
+    #[must_use]
+    pub fn left_out(&self) -> &[String] {
+        &self.left_out
+    }
+
+    /// The estimated size of the kept copies of the stock after the uncut one, bytes: never over
+    /// the options' `keyframe_bytes`.
+    #[must_use]
+    pub fn kept_bytes(&self) -> usize {
+        self.kept_bytes
+    }
+
+    /// How many copies of the stock are kept.
+    #[must_use]
+    pub fn keyframes(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// `t` brought into the playback: a time that is not a number counts as the start.
+    fn clamp(&self, t: f64) -> f64 {
+        if t.is_nan() { 0.0 } else { t.clamp(0.0, self.duration()) }
+    }
+
+    /// How many spans are wholly done at `t` (every span that ends at or before it, so a span
+    /// that takes no time is done the moment it is reached), and how far along the next one the
+    /// tool is (0..1); `None` for the second when every span is done.
+    fn progress(&self, t: f64) -> (usize, Option<f64>) {
+        let t = self.clamp(t);
+        let done = self.ends.partition_point(|e| *e <= t);
+        let Some(end) = self.ends.get(done).copied() else { return (done, None) };
+        let begin = done.checked_sub(1).and_then(|p| self.ends.get(p).copied()).unwrap_or(0.0);
+        // The span under way ends after t, so it takes time.
+        (done, Some(if end > begin { ((t - begin) / (end - begin)).clamp(0.0, 1.0) } else { 0.0 }))
+    }
+
+    /// The span the tool is on at `t` and how far along it (0..=1): the one under way, or the
+    /// last one at its end once all are done.
+    fn span_at(&self, t: f64) -> Option<(usize, f64)> {
+        match self.progress(t) {
+            (done, Some(f)) => Some((done, f)),
+            (done, None) => Some((done.checked_sub(1)?, 1.0)),
+        }
+    }
+
+    /// The operation span `k` belongs to.
+    fn op_of(&self, k: usize) -> Option<usize> {
+        let i = self.ops.partition_point(|o| o.last <= k);
+        self.ops.get(i).filter(|o| o.first <= k).map(|_| i)
+    }
+
+    /// Where the tool is at `t` (clamped into the playback), in the design's coordinates; `None`
+    /// when nothing moves.
+    #[must_use]
+    pub fn pose_at(&self, t: f64) -> Option<PlayedPose> {
+        let (k, f) = self.span_at(t)?;
+        let span = self.spans.get(k)?;
+        let p = span.at(f);
+        let pose = Pose { tip: self.frame.point(p.tip), axis: self.frame.vector(p.axis), ..p };
+        Some(PlayedPose { operation: self.op_of(k)?, pose, feed: span.feed })
+    }
+
+    /// The tool in the spindle at `t`.
+    #[must_use]
+    pub fn tool_at(&self, t: f64) -> Option<&Cutter> {
+        let (k, _) = self.span_at(t)?;
+        self.ops.get(self.op_of(k)?).map(|o| &o.cutter)
+    }
+
+    /// The stock as cut up to `t` (clamped into the playback): the nearest kept copy before it,
+    /// cut on to `t`, the span under way only as far as the tool has come. `cancel` is asked now
+    /// and then; once it answers true the answer is `None`.
+    #[must_use]
+    pub fn stock_at(&self, t: f64, cancel: &dyn Fn() -> bool) -> Option<InProcessStock> {
+        let (whole, part) = self.progress(t);
+        let part = part.map(|f| (whole, f));
+        let from = self.keys.partition_point(|(n, _)| *n <= whole).checked_sub(1)?;
+        let (done, key) = self.keys.get(from)?;
+        let mut stock = key.clone();
+        for k in *done..whole {
+            if k % CANCEL_EVERY == 0 && cancel() {
+                return None;
+            }
+            self.cut(&mut stock, k, 1.0);
+        }
+        if let Some((k, f)) = part.filter(|(_, f)| *f > 0.0) {
+            self.cut(&mut stock, k, f);
+        }
+        Some(InProcessStock { dexels: stock, frame: self.frame })
+    }
+
+    /// Cuts span `k` from its start to the fraction `f` of it.
+    fn cut(&self, stock: &mut DexelStock, k: usize, f: f64) {
+        let (Some(span), Some(op)) = (self.spans.get(k), self.op_of(k).and_then(|i| self.ops.get(i))) else { return };
+        if span.rapid {
+            return;
+        }
+        if f >= 1.0 {
+            stock.cut_span(&op.cutter, span);
+        } else {
+            let to = span.at(f);
+            stock.cut_span(&op.cutter, &Span { to: to.tip, axis_to: to.axis, ..*span });
+        }
+    }
+
+    /// The stock's frame as a motion to the design's.
+    #[must_use]
+    pub fn frame(&self) -> Rigid3 {
+        self.frame
+    }
+
+    /// The tool tip's path through the design, one point per span end, for a trail.
+    #[must_use]
+    pub fn tip_path(&self) -> Vec<Vec3> {
+        self.spans.iter().map(|s| self.frame.point(s.to)).collect()
+    }
+}

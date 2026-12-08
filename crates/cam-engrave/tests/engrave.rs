@@ -2,7 +2,7 @@
 //! the font's own grid (capitals 6 units tall, 1.5 units between letters).
 
 use solidcraft_cam_engrave::{self as engrave, EngraveError, font};
-use solidcraft_cam_model::{Compensation, Coolant, Engrave, EngraveContent, MoveKind, Operation, OperationKind, Passes, Strategy};
+use solidcraft_cam_model::{Compensation, Coolant, Engrave, EngraveContent, FindingKind, MoveKind, Operation, OperationKind, Passes, Strategy};
 
 const EPS: f64 = 1e-9;
 
@@ -275,9 +275,76 @@ fn an_operation_becomes_a_toolpath() {
             ramp_angle: None,
             lead_radius: 0.0,
             helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: None,
         },
     };
     assert_eq!(engrave::toolpath(&operation(OperationKind::ThreeAxis(face))), Err(EngraveError::NotEngraving("op-engrave".to_string())));
+}
+
+#[test]
+fn a_character_the_cycle_cannot_cut_is_left_out_and_the_rest_is_cut() {
+    // George pasted a backslash: the toolpath cuts "AB" and says what it left out, and where.
+    let tp = match engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text("A\\B")))))) {
+        Ok(tp) => tp,
+        Err(e) => panic!("{e}"),
+    };
+    let MoveKind::TextEngrave { content, strokes, .. } = &tp.moves[1].kind else { panic!("{:?}", tp.moves[1].kind) };
+    assert_eq!(content, &text("AB"));
+    let clean = engrave::engrave(&job(text("AB")), 380.0, 250.0).unwrap_or_default();
+    let MoveKind::TextEngrave { strokes: clean_strokes, .. } = &clean[1].kind else { panic!("{clean:?}") };
+    assert_eq!(strokes, clean_strokes);
+    assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
+    let FindingKind::Note { text: note, lengths } = &tp.findings[0].kind else { panic!("{:?}", tp.findings[0].kind) };
+    assert_eq!(note, "Engraving \"AB\" (left out: \\ (character 2); the engraving cycle can't cut it).");
+    assert!(lengths.is_empty());
+    // At the face, where the backslash would have started: after "A" along the baseline.
+    let after_a = engrave::text_length("A", 6.0);
+    assert!(close(tp.findings[0].at, [10.0 + after_a, 20.0, 5.0]), "{:?}", tp.findings[0].at);
+    assert!(!tp.findings[0].kind.holds_post());
+
+    // Several, a tab among them, each named with its place; a turned baseline turns the point.
+    let mut e = job(text("(A\tB),"));
+    e.angle = std::f64::consts::FRAC_PI_2;
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(e)))).unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(&tp.moves[1].kind, MoveKind::TextEngrave { content, .. } if *content == text("AB")));
+    let FindingKind::Note { text: note, .. } = &tp.findings[0].kind else { panic!() };
+    assert_eq!(
+        note,
+        "Engraving \"AB\" (left out: ( (character 1), '\\t' (character 3), ) (character 5), , (character 6); the engraving cycle can't cut them)."
+    );
+    assert!(close(tp.findings[0].at, [10.0, 20.0, 5.0]));
+
+    // A long run is counted past ten.
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text(&format!("A{}", "°".repeat(12)))))))).unwrap_or_else(|e| panic!("{e}"));
+    let FindingKind::Note { text: note, .. } = &tp.findings[0].kind else { panic!() };
+    assert!(note.contains("° (character 11), and 2 more;"), "{note}");
+
+    // A serial-style mark: the note says exactly what the part will read.
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text("A-12\\3")))))).unwrap_or_else(|e| panic!("{e}"));
+    let FindingKind::Note { text: note, lengths } = &tp.findings[0].kind else { panic!() };
+    assert_eq!(note, "Engraving \"A-123\" (left out: \\ (character 5); the engraving cycle can't cut it).");
+    // A `{}` in the kept text survives the note's length filling, read as typed.
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text("{}\\")))))).unwrap_or_else(|e| panic!("{e}"));
+    let FindingKind::Note { text: braces, lengths: none } = &tp.findings[0].kind else { panic!() };
+    assert_eq!(solidcraft_cam_model::note_text(braces, none, |mm| format!("{mm} mm")).replace('\u{2060}', ""), "Engraving \"{}\" (left out: \\ (character 3); the engraving cycle can't cut it).");
+    assert!(lengths.is_empty());
+
+    // Clean text has no finding.
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text("MMT")))))).unwrap_or_else(|e| panic!("{e}"));
+    assert!(tp.findings.is_empty());
+}
+
+#[test]
+fn an_engraving_with_nothing_cuttable_left_is_refused_by_name() {
+    let refused = |t: &str| engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text(t)))))).err();
+    assert_eq!(refused("\\"), Some(EngraveError::Characters("\\".to_string())));
+    assert_eq!(refused(" (,) "), Some(EngraveError::Characters("( ) ,".to_string())));
+    assert_eq!(refused("   "), Some(EngraveError::EmptyText));
+    // The shop's 60-character rule counts what is cut.
+    assert!(refused(&format!("{}\\", "A".repeat(60))).is_none());
+    assert_eq!(refused(&"A".repeat(61)), Some(EngraveError::TooLong(61)));
 }
 
 #[test]

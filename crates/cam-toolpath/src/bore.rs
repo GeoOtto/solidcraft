@@ -242,9 +242,7 @@ pub fn bore(
             // The way down beside the boss is not checked against stock: it assumes it is cut.
             findings.push(Finding {
                 at: [hole.at.x + outer + r + LEAD_CLEARANCE, hole.at.y, top],
-                kind: FindingKind::Note {
-                    text: "The way down beside the boss is not checked against stock: it assumes the stock there is already cut".into(),
-                },
+                kind: FindingKind::note("The way down beside the boss is not checked against stock: it assumes the stock there is already cut", &[]),
             });
         }
         path.section("bore", false);
