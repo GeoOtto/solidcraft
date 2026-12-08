@@ -2513,7 +2513,16 @@ fn a_clamp_taller_than_the_retract_height_lifts_every_link_over_it() {
     let with = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let without = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let high = 30.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
-    assert!(with.moves.iter().all(|m| m.to[2] <= 1e-9 || m.to[2] >= high - 1e-9), "a move between the stock and the clamp top");
+    // A descent stops at the feed height on its way down (straight down, where it would have
+    // passed anyway): every other move above the stock top runs at the clamp top plus the
+    // clearance or higher, so nothing goes sideways below it.
+    let mut at = [f64::NAN; 3];
+    for m in &with.moves {
+        let between = m.to[2] > 1e-9 && m.to[2] < high - 1e-9;
+        let straight_down = (m.to[0] - at[0]).abs() < 1e-9 && (m.to[1] - at[1]).abs() < 1e-9 && m.to[2] < at[2];
+        assert!(!between || straight_down, "a move between the stock and the clamp top: {at:?} -> {:?}", m.to);
+        at = m.to;
+    }
     // The only finding: this tool has no holder, so only its flutes and shank were kept out.
     assert!(
         with.findings.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("The tool has no holder"))),
