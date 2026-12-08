@@ -350,10 +350,11 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
         &[
             "T2 M06",
             "(#7 DRILL)",
-            "T3",
             "(DRILL)",
             "G00 G90 G54 X0. Y0. S2000 M03",
             "G43 H2 Z0.1 M08",
+            // The next tool is staged after the length offset, as the shop's programs do.
+            "T3",
             "G98 G83 X0. Y0. Z-0.5 R0.1 Q0.1 F5.",
             "X1. Y0.",
             "G80",
@@ -1058,7 +1059,8 @@ fn a_hand_loaded_tool_gets_a_program_of_its_own_in_machining_order() {
     assert_eq!(summary, [(1001, "Plate", None), (1002, "Plate - T9 BY HAND", Some(9)), (1003, "Plate", None)]);
     let [first, hand, last] = [&programs[0].text, &programs[1].text, &programs[2].text];
     // The changer program never stages the hand-loaded tool.
-    assert_block(first, &["T1 M06", "(1/2 FLAT EM)", "T2", "(ROUGH)"]);
+    assert_block(first, &["T1 M06", "(1/2 FLAT EM)", "(ROUGH)"]);
+    assert_block(first, &["G43 H1 Z1. M08", "T2"]);
     assert_block(first, &["T2 M06", "(#7 DRILL)", "(SPOT)"]);
     assert!(!first.contains("T9") && !first.contains("T3"), "{first}");
     let expected = "%
@@ -1440,7 +1442,19 @@ fn an_operation_the_control_cannot_run_is_left_out_and_the_rest_posts() {
     let (clean, none) =
         run_warned(&vf2(), &setup(54), &tools(), &[paths[0].clone(), paths[2].clone()], PostOptions::default(), None).unwrap_or_default();
     assert!(none.is_empty());
-    let strip = |t: &str| t.lines().filter(|l| !l.starts_with("(MIST LEFT OUT") && !l.contains("#7 DRILL")).collect::<Vec<_>>().join("\n");
+    // The reason is written whole, over as many comment lines as it takes.
+    let reason: Vec<&str> = text.lines().skip_while(|l| !l.starts_with("(MIST LEFT OUT")).take_while(|l| l.starts_with('(')).collect();
+    assert!(reason.len() > 1 && reason.iter().all(|l| l.len() <= 62), "{text}");
+    let strip = |t: &str| {
+        let mut in_reason = false;
+        t.lines()
+            .filter(|l| {
+                in_reason = l.starts_with("(MIST LEFT OUT") || (in_reason && l.starts_with('(') && !l.starts_with("(FACE") && !l.starts_with("(TAP"));
+                !in_reason && !l.contains("#7 DRILL")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     assert_eq!(strip(&text), strip(&clean));
 
     // Two tools with one number: posted, with a warning that names both.
