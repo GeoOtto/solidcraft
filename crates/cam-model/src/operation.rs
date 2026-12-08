@@ -93,6 +93,13 @@ pub enum Strategy {
         edges: Vec<String>,
         passes: Passes,
     },
+    /// A chamfer mill's flank on the picked `edges`, `width` wide (mm), the tip `tip_offset`
+    /// below the chamfer's lower edge. Depth is measured from the operation's top.
+    ///
+    /// The wall-side edge of a chamfer already modelled in the part: the engine passes the sharp edge the
+    /// chamfer replaced (the wall-side edge carried up to the top face's plane), so the strategy
+    /// cuts the same chamfer it would on an unchamfered part, with `width` the modelled chamfer's
+    /// (#237, integrator 2026-12-07).
     Chamfer2d {
         edges: Vec<String>,
         width: f64,
@@ -269,6 +276,23 @@ pub enum Strategy {
         direction: CutDirection,
     },
     Engrave(Engrave),
+    /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
+    /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
+    /// speed and no coolant.
+    Probe(crate::probe::Probe),
+    /// Follow curves an imported file gives on their own (scribe lines) with the tool tip, on
+    /// the part's surface under them, at a fixed tool axis. `curves` are imported-curve
+    /// references (`<Import feature id>::<curve name>`, INTERFACES.md); at least one. `depth`
+    /// (mm, zero or more) is how far below the surface point the tip runs, along the tool axis.
+    /// From `passes` only `clearance_height` and `retract_height` are read, as distances above
+    /// the top of the stock and part in the operation's frame (so a rapid between cuts is above
+    /// everything, however tall the part is elsewhere); its top, bottom, steps and stock to
+    /// leave are not. Made by `solidcraft-cam-scribe`. Decided 2026-12-06 (integrator).
+    Scribe {
+        curves: Vec<String>,
+        depth: f64,
+        passes: Passes,
+    },
 }
 
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).

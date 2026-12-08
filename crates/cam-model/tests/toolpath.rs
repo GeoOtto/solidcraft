@@ -81,6 +81,12 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     let holds = [
         FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() },
         FindingKind::EditSkipped { edit: "e1".into(), why: SkipReason::PassNotFound },
+        // Later operations trust the offset this cycle would have checked.
+        FindingKind::ProbeCycleLeftOut {
+            cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
+            feature: "Body1::Face3".into(),
+            why: solidcraft_cam_model::ProbeLeftOut::Collision,
+        },
         FindingKind::Other,
     ];
     for k in &holds {

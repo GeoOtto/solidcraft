@@ -72,6 +72,12 @@ pub enum FindingKind {
     /// cut is left: later passes and later operations meet it. `at` is the middle of the stretch
     /// removed, `length` its length at feed (mm).
     EditLeftUncut { edit: String, length: f64 },
+    /// A probe cycle the strategy left out of the toolpath (George's rule: a finding, never a
+    /// refusal). Later operations trust the offset the probe sets, so a reader that shows the
+    /// toolpath must show this one loudly, and the setup sheet prints it on its own line: "probe
+    /// cycle not posted: <cycle> at <feature>". `at` is the cycle's nominal point; `feature` the
+    /// picked geometry it was for.
+    ProbeCycleLeftOut { cycle: crate::probe::ProbeKind, feature: String, why: crate::probe::ProbeLeftOut },
     /// A warning a strategy states in words because no named kind fits it yet (a blind hole drilled
     /// deeper, stock left standing past a contour, a pass dropped, nothing to face...). `text` is
     /// one plain sentence for the machinist, saying what is wrong and what was cut or left. A
@@ -88,11 +94,12 @@ pub enum FindingKind {
         lengths: Vec<f64>,
     },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
-    /// own heights) would reach the setup's fixture `fixture` (its id). `length` is the path left
+    /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
+    /// like fixtures is told from the others). `length` is the path left
     /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
     /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
     FixtureBlocked { fixture: String, length: f64 },
-    /// The setup's fixture `fixture` could not be checked (`reason`: its model is missing, has
+    /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
@@ -122,7 +129,10 @@ impl FindingKind {
     #[must_use]
     pub fn holds_post(&self) -> bool {
         match self {
-            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::Other => true,
+            Self::FixtureUnchecked { .. }
+            | Self::EditSkipped { .. }
+            | Self::ProbeCycleLeftOut { .. }
+            | Self::Other => true,
             Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
@@ -168,6 +178,20 @@ pub struct Move {
     pub feed: f64,
 }
 
+impl Move {
+    /// For a `Probe` move: the tip's moves for the whole cycle (`ProbeCycle::expanded` from this
+    /// move's `to`, at its feed), or why its values cannot make one. `None` for any other move.
+    /// Every checker (strategy, simulation, the program reader) walks these instead of the move.
+    pub fn probe_path(&self) -> Option<Result<Vec<Move>, String>> {
+        match &self.kind {
+            MoveKind::Probe { cycle, overtravel, clearance, stylus_radius } => {
+                Some(cycle.expanded(self.to, *stylus_radius, *overtravel, *clearance, self.feed))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MoveKind {
@@ -209,6 +233,20 @@ pub enum MoveKind {
         plunge_feed: f64,
         sharp_corners: bool,
         strokes: Vec<Move>,
+    },
+    /// A protected positioning move of a spindle probe (Renishaw P9810, manual p. 5-2): a straight
+    /// line at `feed` that the control stops, with an alarm, if the stylus touches anything on
+    /// the way. A checker treats it as a feed move with the stylus ball.
+    ProbeMove,
+    /// One probe measuring cycle, starting at `to` (where the probe move before it left the
+    /// tip). `overtravel` (Q), `clearance` (R) and `stylus_radius` (half the probe tool's ball)
+    /// are mm. What the stylus really sweeps is `Move::probe_path`, and that, not the nominal
+    /// touch, is what every checker checks. The result updates the setup's work offset.
+    Probe {
+        cycle: crate::probe::ProbeCycle,
+        overtravel: f64,
+        clearance: f64,
+        stylus_radius: f64,
     },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {

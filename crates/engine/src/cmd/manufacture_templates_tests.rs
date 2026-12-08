@@ -1,0 +1,236 @@
+//! Setup templates: a saved setup's choices make the same setup on another part, a missing
+//! fixture or machine is a finding with the setup still made, unknown fields survive, and hostile
+//! names never reach a path.
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixturePart, Frame, ModelRef, PartRole, Seat, Slide};
+
+use super::template_id;
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, &params) {
+        Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn folder() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("solidcraft-templates-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn path(dir: &tempfile::TempDir) -> String {
+    dir.path().to_string_lossy().into_owned()
+}
+
+/// A vise: jaw floor 50 mm up, jaws 40 mm high, opening along +Y up to 200 mm.
+fn vise() -> FixtureDef {
+    FixtureDef {
+        id: "vise".into(),
+        name: "6 in vise".into(),
+        kind: FixtureKind::Vise,
+        source: "test".into(),
+        model: ModelRef { path: "vise.step".into(), sha256: String::new() },
+        parts: vec![
+            FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::Base },
+            FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
+            FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
+        ],
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        jaw_sets: vec![],
+        seat: Some(Seat {
+            frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
+            jaw_height: 40.0,
+            jaw_width: None,
+        }),
+        mounts: vec![],
+        stations: vec![],
+        min_grip: Some(5.0),
+        dovetail: None,
+        configs: vec![],
+        datums: vec![],
+    }
+}
+
+/// A library folder holding the vise.
+fn library() -> tempfile::TempDir {
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), b"vise model").unwrap();
+    let mut s = Session::default();
+    run(&mut s, "cam.fixtures.add", json!({"folder": path(&dir), "fixture": serde_json::to_value(vise()).unwrap()}));
+    dir
+}
+
+fn with_part(length: f64) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": length, "width": 30, "height": 20, "body_name": "Part"}));
+    s
+}
+
+/// The vise as the library has it, closed on the stock and turned a quarter.
+fn vise_use(dir: &tempfile::TempDir) -> Value {
+    let mut s = Session::default();
+    let def = run(&mut s, "cam.fixtures.library", json!({"folder": path(dir)}))["fixtures"][0].clone();
+    json!({"def": def, "config": {"turn": "r90"}})
+}
+
+/// A setup sized around the part, turned onto its side with X along the design's -Y, in G55, in
+/// the vise.
+fn setup_params(dir: &tempfile::TempDir) -> Value {
+    json!({
+        "wcs": {"z_axis": [0, -1, 0], "x_axis": [1, 0, 0], "offset": {"kind": "standard", "number": 55}},
+        "stock_around": {"side": 2, "top": 1, "bottom": 3, "round_to": 5},
+        "workholding": [vise_use(dir)],
+    })
+}
+
+fn only_setup(s: &Session) -> &solidcraft_doc::manufacture::model::Setup {
+    &s.doc.manufacture.setups[0]
+}
+
+#[test]
+fn a_saved_template_makes_the_same_setup_on_another_part() {
+    let dir = library();
+    let mut a = with_part(40.0);
+    let made = run(&mut a, "cam.setup.create", setup_params(&dir))["setup"].as_str().unwrap().to_string();
+    let saved = run(&mut a, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "UMC-500 A: Vise, G55"}));
+    assert_eq!(saved, json!({"template": "umc-500-a-vise-g55", "replaced": false}));
+    assert!(dir.path().join("templates/umc-500-a-vise-g55.json").is_file());
+    // Another part: the template and the same choices typed into the form make the same setup.
+    let mut b = with_part(70.0);
+    let from = run(&mut b, "cam.setup.from_template", json!({"folder": path(&dir), "template": "umc-500-a-vise-g55"}));
+    assert_eq!(from["findings"], json!([]));
+    let mut c = with_part(70.0);
+    run(&mut c, "cam.setup.create", setup_params(&dir));
+    let (b, c) = (only_setup(&b), only_setup(&c));
+    assert_eq!(b.stock, c.stock);
+    assert_eq!(b.stock_rule, c.stock_rule);
+    assert_eq!(b.wcs, c.wcs);
+    assert_eq!(b.workholding, c.workholding);
+    // The list shows it with its fixture.
+    let mut s = Session::default();
+    let listed = run(&mut s, "cam.setup.templates", json!({"folder": path(&dir)}));
+    assert_eq!(listed["templates"][0]["name"], "UMC-500 A: Vise, G55");
+    assert_eq!(listed["templates"][0]["fixtures"], json!(["vise"]));
+    // The form's fill: the create parameters and the setup's choices, nothing made.
+    let fill = run(&mut s, "cam.setup.template_params", json!({"folder": path(&dir), "template": "UMC-500-A-VISE-G55"}));
+    assert_eq!(fill["params"]["stock_around"]["side"], 2.0);
+    assert_eq!(fill["preview"]["workholding"][0]["def"]["id"], "vise");
+    assert_eq!(fill["preview"]["stock_rule"]["kind"], "relative_box");
+    assert!(s.doc.manufacture.setups.is_empty());
+}
+
+#[test]
+fn what_the_job_types_wins_over_the_template() {
+    let dir = library();
+    let mut a = with_part(40.0);
+    let made = run(&mut a, "cam.setup.create", setup_params(&dir))["setup"].as_str().unwrap().to_string();
+    run(&mut a, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "A"}));
+    let mut b = with_part(40.0);
+    let over = json!({"name": "OP20", "wcs": {"offset": {"kind": "standard", "number": 56}}, "stock_fixed": {"size": [80, 40, 30]}});
+    run(&mut b, "cam.setup.from_template", json!({"folder": path(&dir), "template": "a", "setup": over}));
+    let s = only_setup(&b);
+    assert_eq!(s.name, "OP20");
+    // The offset typed for the job, the template's axes kept.
+    assert_eq!(serde_json::to_value(s.wcs.offset).unwrap(), json!({"kind": "standard", "number": 56}));
+    assert_eq!(s.wcs.z_axis, [0.0, -1.0, 0.0]);
+    // The stock typed replaces the template's rule.
+    assert_eq!(s.stock_rule, None);
+}
+
+#[test]
+fn a_missing_fixture_or_machine_is_a_finding_and_the_setup_is_still_made() {
+    let dir = library();
+    std::fs::create_dir_all(dir.path().join("templates")).unwrap();
+    let template = json!({
+        "id": "umc-750-a", "name": "UMC-750 A", "machine": "umc-750",
+        "workholding": [
+            {"fixture": "riser-4816", "config": {}},
+            {"fixture": "vise", "config": {"on": {"fixture": "riser-4816", "station": 1}}},
+        ],
+    });
+    std::fs::write(dir.path().join("templates/umc-750-a.json"), template.to_string()).unwrap();
+    let mut s = with_part(40.0);
+    let made = run(&mut s, "cam.setup.from_template", json!({"folder": path(&dir), "template": "umc-750-a"}));
+    let findings: Vec<&str> = made["findings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(findings.len(), 3, "{made}");
+    assert!(findings[0].contains("umc-750"), "{made}");
+    assert!(findings[1].contains("riser-4816"), "{made}");
+    assert!(findings[2].contains("stands on"), "{made}");
+    assert_eq!(s.doc.manufacture.setups.len(), 1);
+    assert!(only_setup(&s).workholding.is_empty());
+    // The template's machine is not known and the program has none: no machine is guessed.
+    assert_eq!(only_setup(&s).machine, None);
+    // Both fixtures left out stay on the setup, for its sheet and simulation.
+    use solidcraft_doc::manufacture::model::SetupFinding;
+    assert_eq!(
+        only_setup(&s).findings,
+        vec![SetupFinding::FixtureMissing { fixture: "riser-4816".into() }, SetupFinding::FixtureMissing { fixture: "vise".into() }]
+    );
+}
+
+#[test]
+fn a_machines_default_template_comes_first() {
+    let dir = folder();
+    std::fs::create_dir_all(dir.path().join("templates")).unwrap();
+    for (id, name, machine, default) in
+        [("b", "B", "umc-500", false), ("c", "C", "umc-500", true), ("a", "A", "umc-500", false), ("z", "Z", "vf-2ss", false)]
+    {
+        let t = json!({"id": id, "name": name, "machine": machine, "default": default});
+        std::fs::write(dir.path().join(format!("templates/{id}.json")), t.to_string()).unwrap();
+    }
+    std::fs::write(dir.path().join("templates/broken.json"), "{ not json").unwrap();
+    let mut s = Session::default();
+    let listed = run(&mut s, "cam.setup.templates", json!({"folder": path(&dir), "machine": "umc-500"}));
+    let ids: Vec<&str> = listed["templates"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
+    assert_eq!(ids, ["c", "a", "b"]);
+    // An unreadable file is listed as a problem; the rest are still read.
+    assert_eq!(listed["problems"][0]["file"], "broken.json");
+}
+
+#[test]
+fn saving_keeps_what_a_newer_build_wrote_and_ids_are_one_file_whatever_their_case() {
+    let dir = library();
+    std::fs::create_dir_all(dir.path().join("templates")).unwrap();
+    let newer = json!({"id": "UMC-A", "name": "Old", "probe_cycle": {"kind": "boss"}, "operations": [{"kind": "probe"}]});
+    std::fs::write(dir.path().join("templates/UMC-A.json"), newer.to_string()).unwrap();
+    let mut s = with_part(40.0);
+    let made = run(&mut s, "cam.setup.create", setup_params(&dir))["setup"].as_str().unwrap().to_string();
+    let e = refused(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "New", "id": "umc-a"}));
+    assert!(e.contains("Replace"), "{e}");
+    let saved = run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "New", "id": "umc-a", "replace": true}));
+    assert_eq!(saved["replaced"], true);
+    let files: Vec<String> =
+        std::fs::read_dir(dir.path().join("templates")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(files, ["umc-a.json"]);
+    let text = std::fs::read_to_string(dir.path().join("templates/umc-a.json")).unwrap();
+    let back: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(back["name"], "New");
+    assert_eq!(back["probe_cycle"]["kind"], "boss");
+    assert_eq!(back["operations"][0]["kind"], "probe");
+}
+
+#[test]
+fn hostile_template_calls_never_reach_a_path() {
+    assert_eq!(template_id("../../etc/passwd").as_deref(), Some("etc-passwd"));
+    assert_eq!(template_id("C:\\Windows").as_deref(), Some("c-windows"));
+    assert_eq!(template_id("  ...  "), None);
+    assert_eq!(template_id(&"x".repeat(81)), None);
+    let dir = library();
+    let mut s = with_part(40.0);
+    let made = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    assert!(refused(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "", "id": "a"})).contains("name"));
+    assert!(refused(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "x", "id": "/"})).contains("id"));
+    assert!(refused(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": "nope", "name": "x"})).contains("nope"));
+    assert!(refused(&mut s, "cam.setup.templates", json!({"folder": "/no/such/folder"})).contains("not a folder"));
+    assert!(refused(&mut s, "cam.setup.from_template", json!({"folder": path(&dir), "template": "../x"})).contains("no template"));
+    assert!(refused(&mut s, "cam.setup.from_template", json!({"folder": path(&dir), "template": "x", "setup": 3})).contains("no template"));
+    // Saving never writes outside the templates folder.
+    run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "../../escape"}));
+    assert!(dir.path().join("templates/escape.json").is_file());
+}
