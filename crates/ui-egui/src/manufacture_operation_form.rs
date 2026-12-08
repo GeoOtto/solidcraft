@@ -2006,7 +2006,7 @@ fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool>, Vec<&Too
 
 /// The tool list's label for `tool`: its number and code (`T29 BM .0625`), made from the tool
 /// itself, never its description (George, 2026-12-08).
-fn tool_label(doc: &Document, tool: &Tool) -> String {
+pub(crate) fn tool_label(doc: &Document, tool: &Tool) -> String {
     tr!("ui.cam_op_tool_choice", number = &tool.number.to_string(), code = &tool_code(doc, tool))
 }
 
