@@ -202,8 +202,11 @@ fn feeds_and_lengths_are_typed_in_the_design_unit() {
     let passes = &params["kind"]["passes"];
     assert!((passes["top"].as_f64().unwrap() - 20.32).abs() < 1e-9);
     assert!((passes["bottom"].as_f64().unwrap() - 19.05).abs() < 1e-9);
-    assert!((passes["ramp_angle"].as_f64().unwrap() - 3f64.to_radians()).abs() < 1e-12);
+    assert!(passes["ramp_angle"].is_null(), "straight down unless the ramp box is ticked (George, 2026-12-08)");
     run(&mut app, "cam.operation.create", params);
+    form.ramp = true;
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert!((params["kind"]["passes"]["ramp_angle"].as_f64().unwrap() - 3f64.to_radians()).abs() < 1e-12, "3 deg when ticked");
 }
 
 #[test]
@@ -359,15 +362,16 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
     assert!(back.stepdown.is_empty() && !back.ramp, "read back as one pass, no ramp");
 
-    // Other types keep their ramp and half-diameter stepdown, also when switched to and back.
+    // Other types keep their half-diameter stepdown, also when switched to and back; no type
+    // starts with a ramp (George, 2026-12-08).
     let mut pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
-    assert!(pocket.ramp);
+    assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
     let tool = program_of(&p).tool("em10").cloned();
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
     assert!(!pocket.ramp && pocket.stepdown.is_empty());
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
-    assert!(pocket.ramp);
+    assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
 }
 
@@ -1183,7 +1187,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.tool = "spot".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Drill);
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "SP .5 Drill", "the description's code before the bracket");
+    assert_eq!(form.name, "SP .5 Drill", "from the tool itself, never its description");
     form.tool = "m16".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
     form.name_by_default(&app.session.doc, &p);
@@ -1198,12 +1202,50 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.name_by_default(&app.session.doc, &p);
     assert_eq!(form.name, "SPOT ALL HOLES");
 
-    // An operation being edited keeps its saved name.
+    // An operation being edited follows its tool and type too while its name is the form's
+    // (George, 2026-12-08), without counting itself as taken.
     let op = p["setups"][0]["operations"][0]["id"].as_str().unwrap().to_string();
     let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    edit.name_by_default(&app.session.doc, &p);
+    assert_eq!(edit.name, "EM .5 R.03 Face", "opened as saved");
     edit.tool = "ball".into();
     edit.name_by_default(&app.session.doc, &p);
-    assert_eq!(edit.name, "EM .5 R.03 Face");
+    assert_eq!(edit.name, "BM .25 Face");
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    run(&mut app, "cam.operation.update", params);
+    p = program(&mut app);
+
+    // A name typed over is kept through an edit.
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    edit.name = "TOP FACE".into();
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    run(&mut app, "cam.operation.update", params);
+    p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    edit.tool = "bull".into();
+    edit.name_by_default(&app.session.doc, &p);
+    assert_eq!(edit.name, "TOP FACE");
+
+    // The tool list names the tool once, from the tool: number, kind and size.
+    let ball: solidcraft_engine::doc::manufacture::model::Tool =
+        serde_json::from_value(p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "ball").cloned().unwrap()).unwrap();
+    assert_eq!(super::tool_label(&app.session.doc, &ball), format!("T{} BM .25", ball.number));
+
+    // In a millimetre design an inch tool keeps its inch size, and a name an older form made
+    // with the size in mm is the form's and is made again.
+    run(&mut app, "document.units", json!({"units": "mm"}));
+    run(&mut app, "cam.tools.add", json!({"tools": [tool("b16th", "ball_end_mill", "BM.0625 (2FL)", 1.5875, 0.79375)]}));
+    p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive3d);
+    form.tool = "b16th".into();
+    form.name = "BM 1.5875 3D Adaptive".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let made = run(&mut app, "cam.operation.create", params);
+    p = program(&mut app);
+    let old = made["operation"].as_str().unwrap().to_string();
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &old).unwrap();
+    edit.name_by_default(&app.session.doc, &p);
+    assert_eq!(edit.name, "BM .0625 3D Adaptive");
 }
 
 #[test]

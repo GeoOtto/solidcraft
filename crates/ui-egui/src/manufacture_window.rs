@@ -593,6 +593,11 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
     }
+    // Saving a form with nothing changed is a save: the form closes quietly (George, 2026-12-08).
+    let result = match result {
+        Err(e) if e.contains("nothing to change") => Ok(Value::Null),
+        other => other,
+    };
     match result {
         Ok(v) => {
             w.error = None;
