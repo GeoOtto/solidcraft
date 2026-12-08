@@ -156,11 +156,18 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     if !stock.complete {
         out.unchecked.push("the stock check was stopped before every operation was checked".into());
     }
+    // Setups whose stock could not be made: none of their operations was cut, so the stock this
+    // setup starts from (or its own) is not checked. Said, never read as clear.
+    for n in &stock.not_run {
+        let named = s.doc.manufacture.setup(&n.setup).map_or_else(|| n.setup.clone(), |x| x.name.clone());
+        out.unchecked.push(format!("{named} could not be simulated against the stock: {}", n.why));
+    }
+    let own_not_run = stock.not_run.iter().any(|n| n.setup == setup.id);
     let done = stock.setups.iter().find(|x| x.setup == setup.id);
     for (op, _) in own {
         let name = name_of(setup, op);
         let Some(record) = done.and_then(|d| d.operations.iter().find(|o| o.operation == *op)) else {
-            if stock.complete && ran.contains(&op.as_str()) {
+            if stock.complete && !own_not_run && ran.contains(&op.as_str()) {
                 out.unchecked.push(format!("{name} was not simulated against the stock"));
             }
             continue;
@@ -183,6 +190,9 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         if report.truncated {
             out.notes.push(format!("{name} has more problems than are listed"));
         }
+        // Moves the simulation could not follow: not checked against the stock.
+        let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
+        out.unchecked.extend(left_out.into_iter().map(|w| format!("{name}, against the stock: {w}")));
     }
     out
 }
