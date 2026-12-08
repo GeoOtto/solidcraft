@@ -591,7 +591,7 @@ fn hole_table(
             }
             x += TABLE_BLOCK_GAP_MM - TABLE_COLUMN_GAP_MM;
         }
-        let heading = "HOLE LOCATIONS: X AND Y FROM X0 Y0";
+        let heading = "HOLE LOCATIONS: X AND Y FROM THE + X0 Y0 MARK ON EACH VIEW";
         let text = add(exec, [0.0, bounds[3] + 2.0 * TABLE_CAP_MM], heading.to_owned())?;
         bounds = grow(bounds, text);
         let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
