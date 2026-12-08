@@ -639,7 +639,9 @@ impl OperationForm {
             axial_stock: len(0.0),
             clearance: len(top + above(doc).0),
             retract: len(top + above(doc).1),
-            ramp: true,
+            // Straight down by default; a ramp is a box the programmer ticks (George, 2026-12-08:
+            // "please stop having ramp into cut the default on everything"). 3 deg when ticked.
+            ramp: false,
             ramp_angle: "3 deg".into(),
             lead_radius: len(1.0),
             side: 0,
@@ -723,9 +725,8 @@ impl OperationForm {
         if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
-        // A new contour comes straight down, no ramp (George, 2026-12-07); its stepdown is the
-        // tool's (`take_tool`), one full-depth pass when the preset gives none.
-        form.ramp = strategy != StrategyChoice::Contour;
+        // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the
+        // preset gives none (George, 2026-12-07).
         form
     }
 
@@ -740,6 +741,7 @@ impl OperationForm {
         form.filled = Filled::default();
         form.name = o.name.clone();
         form.tool = o.tool.clone();
+
         form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
@@ -763,6 +765,11 @@ impl OperationForm {
                 form.work_plane = None;
                 form.orientation = 0;
             }
+        }
+        // A saved name the form made is the form's: it follows the tool and type, and an old
+        // one (the size in mm, the description's lead) is made again on opening.
+        if form.kept_kind.is_none() && made_name(doc, p.tool(&o.tool), form.strategy, &o.name) {
+            form.auto_name = o.name.clone();
         }
         Some(form)
     }
@@ -1027,12 +1034,9 @@ impl OperationForm {
     /// A new operation's name, the shop's way (George, 2026-12-06): the tool's code and what the
     /// operation does, `EM .5 Face`, then `EM .5 Face 1`, `2`... when the setup already has one.
     /// Made again when the tool or type changes, as long as the name box still holds the name made
-    /// last (or nothing); a name typed in is never replaced. An operation being edited keeps its
-    /// saved name.
+    /// last (or nothing); a name typed in is never replaced. An operation being edited follows the
+    /// same rule when its saved name is one the form made (George, 2026-12-08).
     pub(crate) fn name_by_default(&mut self, doc: &Document, program: &Value) {
-        if self.editing.is_some() {
-            return;
-        }
         let key = (self.tool.clone(), self.strategy);
         if self.named_for.as_ref() == Some(&key) {
             return;
@@ -1043,7 +1047,11 @@ impl OperationForm {
             return;
         }
         let p = program_of(program);
-        let taken: Vec<&str> = p.setup(&self.setup).map(|s| s.operations.iter().map(|o| o.name.as_str()).collect()).unwrap_or_default();
+        let editing = self.editing.as_deref();
+        let taken: Vec<&str> = p
+            .setup(&self.setup)
+            .map(|s| s.operations.iter().filter(|o| Some(o.id.as_str()) != editing).map(|o| o.name.as_str()).collect())
+            .unwrap_or_default();
         let name = default_name(doc, p.tool(&self.tool), self.strategy, &taken);
         self.name = name.clone();
         self.auto_name = name;
@@ -1060,10 +1068,9 @@ impl OperationForm {
         let was = self.strategy;
         self.strategy = choice;
         self.note = None;
-        // Into a new contour: no ramp and the tool's stepdown, else one pass; out of one, the
-        // other types' defaults back (George, 2026-12-07).
+        // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
+        // default back (George, 2026-12-07). The ramp box is left as the programmer set it.
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
-            self.ramp = choice != StrategyChoice::Contour;
             let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
                 (_, Some(s), _) => length_input::shown(doc, s),
@@ -1814,17 +1821,18 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
     }
 }
 
-/// A tool size as a tool code writes it, in the tool's own wording (George, 2026-12-07): a
-/// metric tool in an inch design is `16mm` (radius `R1.5`), an inch size to four places with no
-/// leading zero (`.5`, `.6299`); in millimetres, to three places (`12`, `12.7`).
+/// A tool size as a tool code writes it, in the tool's own unit whatever the design's unit
+/// (George, 2026-12-08): an inch tool to four places with no leading zero (`.5`, `.0625`), a
+/// metric tool in millimetres to three places, marked `mm` in an inch design (`16mm`, `R1.5`).
 fn code_length(doc: &Document, mm: f64, metric_tool: bool) -> String {
     let trim = |v: f64, places: usize| {
         let text = format!("{v:.places$}");
         let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
         if text == "-0" || text.is_empty() { "0".to_string() } else { text }
     };
-    if length_input::unit(doc) != "in" || metric_tool {
-        return trim(mm, 3);
+    if metric_tool {
+        let unit = if length_input::unit(doc) == "in" { "mm" } else { "" };
+        return format!("{}{unit}", trim(mm, 3));
     }
     let text = trim(mm / 25.4, 4);
     match text.strip_prefix("0.") {
@@ -1840,16 +1848,10 @@ fn metric_size(mm: f64) -> bool {
     mm > 0.0 && whole(mm * 10.0) && !whole(mm / 25.4 * 1000.0)
 }
 
-/// The shop's short code for `tool`: what its description holds before a `(`
-/// (`EM .5 (3FL Harvey)` is `EM .5`), else its kind's letters and its size, with the corner
-/// radius on a bull nose (`EM .5 R.03`, `BM .25`, `BH 1.`, `DR .201`).
+/// The shop's short code for `tool`, made from the tool itself: its kind's letters and its size,
+/// with the corner radius on a bull nose (`EM .5 R.03`, `BM .0625`, `BH 1`, `DR .201`). The tool's
+/// description is left out: a size typed there by hand would name it twice (George, 2026-12-08).
 fn tool_code(doc: &Document, tool: &Tool) -> String {
-    if let Some((lead, _)) = tool.description.split_once('(') {
-        let lead = lead.trim();
-        if !lead.is_empty() {
-            return lead.to_string();
-        }
-    }
     let letters = match tool.kind {
         ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => "EM",
         ToolKind::BallEndMill => "BM",
@@ -1871,14 +1873,54 @@ fn tool_code(doc: &Document, tool: &Tool) -> String {
         ToolKind::Probe => "PR",
         ToolKind::Other => "T",
     };
-    let metric = length_input::unit(doc) == "in" && metric_size(tool.diameter);
-    let mm = if metric { "mm" } else { "" };
-    let mut code = format!("{letters} {}{mm}", code_length(doc, tool.diameter, metric));
+    let metric = metric_size(tool.diameter) || (length_input::unit(doc) != "in" && !inch_size(tool.diameter));
+    let mut code = format!("{letters} {}", code_length(doc, tool.diameter, metric));
     let radius = tool.corner_radius;
     if radius > 0.0 && !matches!(tool.kind, ToolKind::BallEndMill) && radius < tool.diameter / 2.0 {
-        code.push_str(&format!(" R{}", code_length(doc, radius, metric)));
+        code.push_str(&format!(" R{}", code_length(doc, radius, metric).trim_end_matches("mm")));
     }
     code
+}
+
+/// Whether a diameter is an inch size: a whole ten-thousandth of an inch.
+fn inch_size(mm: f64) -> bool {
+    let v = mm / 25.4 * 10_000.0;
+    mm > 0.0 && (v - v.round()).abs() < 1e-6
+}
+
+/// Whether `name` is one the form would make for `tool` and `choice` (numbered or not), or one an
+/// earlier form made (the size in the design's unit, or the description's lead): such a name is
+/// the form's, and follows the tool and type when they change.
+fn made_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, name: &str) -> bool {
+    let word = strategy_word(choice);
+    let base = match name.rsplit_once(' ') {
+        Some((head, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => head,
+        _ => name,
+    };
+    let Some(code) = base.strip_suffix(word).map(str::trim_end) else { return false };
+    if code.is_empty() {
+        return tool.is_none();
+    }
+    let Some(t) = tool else { return false };
+    let mut codes = vec![tool_code(doc, t)];
+    if let Some((lead, _)) = t.description.split_once('(') {
+        codes.push(lead.trim().to_string());
+    }
+    let letters = tool_code(doc, t).split(' ').next().unwrap_or_default().to_string();
+    let size = length_input::shown(doc, t.diameter);
+    codes.push(format!("{letters} {}", size.trim_end_matches(" mm").trim_end_matches(" in").trim_end_matches('"')));
+    codes.push(format!("{letters} {}", code_length_in(doc, t.diameter)));
+    codes.iter().any(|c| c == code)
+}
+
+/// A size as the first named forms wrote it: in the design's unit.
+fn code_length_in(doc: &Document, mm: f64) -> String {
+    if length_input::unit(doc) == "in" {
+        code_length(doc, mm, false)
+    } else {
+        let text = format!("{mm:.3}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
 }
 
 /// A new operation's name: the tool's code and what the operation does, numbered 1, 2... when the
@@ -1953,20 +1995,16 @@ pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut 
     }
 }
 
-/// The tool list's label for `tool`: its number, description and diameter.
 /// The program's tools a strategy may use, split into those suited to it and the rest, each in
 /// the program's order.
 fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool>, Vec<&Tool>) {
     p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t))
 }
 
+/// The tool list's label for `tool`: its number and code (`T29 BM .0625`), made from the tool
+/// itself, never its description (George, 2026-12-08).
 fn tool_label(doc: &Document, tool: &Tool) -> String {
-    tr!(
-        "ui.cam_op_tool_choice",
-        number = &tool.number.to_string(),
-        description = &tool.description,
-        diameter = &length_input::shown(doc, tool.diameter)
-    )
+    tr!("ui.cam_op_tool_choice", number = &tool.number.to_string(), code = &tool_code(doc, tool))
 }
 
 /// A fresh press of Enter alone this frame, taken so nothing else acts on it too.
