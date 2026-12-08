@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use solidcraft_cam_sim::process::ProcessOptions;
 use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
 
-use super::manufacture_stock_view::{STOPPED, ShownStock, gather, shown};
+use super::manufacture_stock_view::{DrawnTenon, STOPPED, ShownStock, drawn, gather, shown};
 use crate::Session;
 
 /// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
@@ -119,7 +119,7 @@ impl PlaybackJob {
             };
             let Some(end) = playback.stock_at(playback.duration(), &cancel) else { return Err(STOPPED.into()) };
             let used = end.dexels.cell();
-            match end.solid_mesh(MAX_PLAYED_TRIANGLES) {
+            match drawn(gathered.tenon(), &end).solid_mesh(MAX_PLAYED_TRIANGLES) {
                 Ok(_) => {}
                 Err(SimError::TooMuchWork(_)) => {
                     cell = Some(used * 2.0);
@@ -146,7 +146,7 @@ impl PlaybackJob {
                 })
                 .collect();
             let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
-            return Ok(Player { playback, ops, skipped, notes, cell: used });
+            return Ok(Player { playback, ops, skipped, notes, cell: used, tenon: gathered.tenon() });
         }
         Err("the stock has too much detail to play".into())
     }
@@ -182,6 +182,8 @@ pub struct Player {
     skipped: Vec<SkippedOp>,
     notes: Vec<String>,
     cell: f64,
+    /// The blank's dovetail tenon, shown on the drawn stock only.
+    tenon: Option<DrawnTenon>,
 }
 
 impl Player {
@@ -256,7 +258,7 @@ impl Player {
         let cancel = || stop.load(Ordering::Relaxed);
         let Some(stock) = self.playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let mesh = drawn(self.tenon, &stock).solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
         Ok(shown(&operation, &mesh, self.cell, Vec::new()))
     }

@@ -2038,3 +2038,36 @@ fn a_playback_shows_a_tilted_operations_tool_on_the_surface_it_has_just_cut() {
     assert!(s.dexels.contains(Vec3::new(80.0, tip.y + 0.75 * axis.y, tip.z + 0.75 * axis.z)));
     assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
 }
+
+#[test]
+fn a_stock_drawn_with_its_dovetail_shows_the_undercut_and_leaves_the_stock_alone() {
+    use solidcraft_cam_model::{StockAxis, Tenon};
+    // A 100 × 40 × 20 block at a 0.5 grid whose bottom 5 mm is a tenon along X, 20 wide at its
+    // top, flanks at 45°: at the bottom it is 30 wide. Each wedge is a 100 long prism whose
+    // section is the 10 × 5 strip beside the tenon's top less the flank's 5 × 5 / 2 triangle.
+    let s = DexelStock::boxed([0.0; 3], [100.0, 40.0, 20.0], 0.5).unwrap();
+    let tenon = Tenon { width: 20.0, height: 5.0, angle: 45f64.to_radians(), along: StockAxis::X };
+    let drawn = s.drawn_with_tenon([0.0; 3], [100.0, 40.0, 20.0], &tenon);
+    assert!(near(s.volume(), 80_000.0, 1e-6), "the stock itself changed");
+    let wedge = 100.0 * (10.0 * 5.0 - 12.5);
+    // Stepped by the grid: within one cell's strip along each flank (100 × 0.5 × 5 at most).
+    assert!((s.volume() - drawn.volume() - 2.0 * wedge).abs() < 2.0 * 250.0, "{}", s.volume() - drawn.volume());
+    // Inside the tenon and the block above: material. Beside the tenon's top: air, on both sides.
+    for (y, z, material) in [(20.0, 2.0, true), (12.0, 4.0, true), (28.0, 4.0, true), (8.0, 4.0, false), (32.0, 4.0, false), (3.0, 1.0, false)] {
+        assert_eq!(drawn.contains(Vec3::new(50.0, y, z)), material, "y {y} z {z}");
+    }
+    // Under the flank (y = 7 is 3 beside the tenon's top: the flank is at z = 2) there is tenon.
+    assert!(drawn.contains(Vec3::new(50.0, 7.0, 1.0)) && !drawn.contains(Vec3::new(50.0, 7.0, 3.0)));
+    // The block above the tenon is whole to its edges.
+    assert!(drawn.contains(Vec3::new(50.0, 1.0, 6.0)) && drawn.contains(Vec3::new(50.0, 39.0, 19.0)));
+    // Along Y the wedges are beside it in X; straight flanks take the whole strip.
+    let square = Tenon { width: 20.0, height: 5.0, angle: 0.0, along: StockAxis::Y };
+    let d = s.drawn_with_tenon([0.0; 3], [100.0, 40.0, 20.0], &square);
+    assert!(near(s.volume() - d.volume(), 80.0 * 40.0 * 5.0, 1e-6));
+    assert!(d.contains(Vec3::new(50.0, 3.0, 2.0)) && !d.contains(Vec3::new(20.0, 20.0, 2.0)));
+    // Sizes that are no tenon draw the stock as it is.
+    for bad in [Tenon { width: f64::NAN, ..tenon }, Tenon { height: -1.0, ..tenon }, Tenon { angle: 2.0, ..tenon }, Tenon { width: 0.0, ..tenon }] {
+        assert_eq!(s.drawn_with_tenon([0.0; 3], [100.0, 40.0, 20.0], &bad), s, "{bad:?}");
+    }
+    assert_eq!(s.drawn_with_tenon([f64::NAN; 3], [100.0, 40.0, 20.0], &tenon), s);
+}
