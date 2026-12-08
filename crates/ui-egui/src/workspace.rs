@@ -1059,7 +1059,7 @@ pub const SECTIONS: &[Section] = &[
     Section { tab: "WELDMENTS", panel: "MODIFY", promoted: 1, ids: &["frame.rotate_member", "frame.trim"] },
     Section { tab: "WELDMENTS", panel: "CONFIGURE", promoted: 2, ids: CONFIGURE },
     // The machining program: its window (setups and operations), a new setup, the tools.
-    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 3, ids: &["cam.setup.create", "cam.setup.from_template", "cam.program"] },
+    Section { tab: "MANUFACTURE", panel: "SETUP", promoted: 2, ids: &["cam.setup.create", "cam.setup.from_template"] },
     Section {
         tab: "MANUFACTURE",
         panel: "2D",
@@ -1068,12 +1068,21 @@ pub const SECTIONS: &[Section] = &[
             "cam.operation.face",
             "cam.operation.pocket",
             "cam.operation.contour",
+            "cam.operation.adaptive",
             "cam.operation.slot",
             "cam.operation.chamfer",
+            "cam.operation.trace",
             "cam.operation.engrave",
         ],
     },
-    Section { tab: "MANUFACTURE", panel: "DRILLING", promoted: 1, ids: &["cam.operation.drill"] },
+    Section { tab: "MANUFACTURE", panel: "DRILLING", promoted: 1, ids: &["cam.operation.drill", "cam.operation.bore", "cam.operation.thread_mill"] },
+    Section {
+        tab: "MANUFACTURE",
+        panel: "3D",
+        promoted: 3,
+        ids: &["cam.operation.adaptive3d", "cam.operation.parallel", "cam.operation.steep_shallow"],
+    },
+    Section { tab: "MANUFACTURE", panel: "PROBING", promoted: 1, ids: &["cam.operation.probe"] },
     Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.import", "cam.fixtures.library"] },
 ];
 
@@ -1151,7 +1160,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("render.camera.get", "Camera"),
     ("render.preset.resolve", "Studios"),
     ("render.settings.get", "Shots"),
-    ("cam.program", "Program"),
+    ("cam.operation.steep_shallow", "Steep/Shallow"),
     ("cam.setup.from_template", "From Template"),
     ("render.library.appearance.apply", "Materials"),
     ("render.library.surface.bind", "Surface Maps"),

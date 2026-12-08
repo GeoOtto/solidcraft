@@ -136,7 +136,7 @@ fn an_avoided_boss_is_kept_its_clearance_further_off() {
 }
 
 #[test]
-fn strategies_not_built_yet_say_so_and_2d_ones_are_left_to_the_toolpath_command() {
+fn strategies_not_built_yet_give_an_empty_toolpath_that_says_so_and_2d_ones_are_left_to_the_toolpath_command() {
     let (mut s, setup) = boss();
     let scallop = add_op(
         &mut s,
@@ -145,8 +145,10 @@ fn strategies_not_built_yet_say_so_and_2d_ones_are_left_to_the_toolpath_command(
                "passes": {"top": 21.0, "bottom": 11.0, "stepdown": 2.5, "stepover": 1.0, "radial_stock_to_leave": 0.0,
                           "axial_stock_to_leave": 0.0, "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0}}),
     );
-    let e = made(&s, &scallop).unwrap_err();
-    assert!(e.contains("not built yet"), "{e}");
+    // Generate never refuses (George, 2026-12-08): no moves, and a finding that says why.
+    let (t, _) = made(&s, &scallop).unwrap().expect("a 3D strategy");
+    assert!(t.moves.is_empty());
+    assert!(t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("not built yet"))), "{:?}", t.findings);
     let face = add_op(
         &mut s,
         &setup,
@@ -155,6 +157,19 @@ fn strategies_not_built_yet_say_so_and_2d_ones_are_left_to_the_toolpath_command(
                           "axial_stock_to_leave": 0.0, "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0}}),
     );
     assert!(made(&s, &face).unwrap().is_none());
+}
+
+#[test]
+fn picked_faces_go_ahead_on_the_whole_part_and_say_so() {
+    let (mut s, setup) = boss();
+    let faces = boss_faces(&s);
+    let mut op = adaptive(json!([]));
+    op["faces"] = json!(faces);
+    let op = add_op(&mut s, &setup, op);
+    // Generate never refuses (George, 2026-12-08): the whole part is cut, with a note.
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    assert!(!t.moves.is_empty());
+    assert!(t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("not built yet"))), "{:?}", t.findings);
 }
 
 /// Feed length (chords for arcs: enough to compare two toolpaths).
@@ -408,4 +423,35 @@ fn the_stock_left_on_a_big_plate_is_read_at_a_fine_tolerance() {
     // The whole stock (-2..254, -2..204) is inside, and nothing reaches far past it.
     assert!(lo[0] <= -2.0 + 1e-6 && lo[1] <= -2.0 + 1e-6 && hi[0] >= 254.0 - 1e-6 && hi[1] >= 204.0 - 1e-6, "{lo:?} {hi:?}");
     assert!(lo[0] >= -3.0 && lo[1] >= -3.0 && hi[0] <= 255.0 && hi[1] <= 205.0, "{lo:?} {hi:?}");
+}
+
+/// The part's outline as the boundary (George, 2026-12-08: "It should just be the profile of the
+/// part"): a 10 mm block in stock 20 mm bigger all round is cut only within its outline grown by
+/// a tool width, never out over the rest of the stock; the stock boundary goes out to it.
+#[test]
+fn the_part_outline_boundary_keeps_the_tool_round_the_part_not_over_the_whole_stock() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [15, 15, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 20.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let mut op = adaptive(json!([]));
+    op["passes"]["top"] = json!(11.0);
+    op["passes"]["bottom"] = json!(5.0);
+    let farthest = |t: &Toolpath| t.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| off_boss(m.to)).fold(0.0, f64::max);
+    let mut part = op.clone();
+    part["boundary"] = json!({"boundary": "part"});
+    let part = add_op(&mut s, &setup, part);
+    let (t, _) = made(&s, &part).unwrap().expect("a 3D strategy");
+    assert!(t.moves.iter().any(|m| m.kind == MoveKind::Linear), "it cuts");
+    // The block is 15..25 square like the boss; the outline grown by 10 mm, plus a cell or two.
+    let d = farthest(&t);
+    assert!(d <= 10.0 + 1.0, "a cut {d} mm off the block, outside its outline grown by a tool width");
+    let stock = add_op(&mut s, &setup, op);
+    let (all, _) = made(&s, &stock).unwrap().expect("a 3D strategy");
+    assert!(farthest(&all) > 15.0, "the stock boundary goes out over the stock: {}", farthest(&all));
 }

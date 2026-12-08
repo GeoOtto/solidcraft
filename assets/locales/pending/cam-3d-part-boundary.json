@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam_op_boundary_part": "The part outline (plus a tool width)"
+  },
+  "ar": {
+    "ui.cam_op_boundary_part": "محيط القطعة (مع عرض أداة)"
+  },
+  "de": {
+    "ui.cam_op_boundary_part": "Bauteilumriss (plus eine Werkzeugbreite)"
+  },
+  "he": {
+    "ui.cam_op_boundary_part": "קו המתאר של החלק (ועוד רוחב כלי)"
+  },
+  "ja": {
+    "ui.cam_op_boundary_part": "部品の外形（＋工具径）"
+  },
+  "ko": {
+    "ui.cam_op_boundary_part": "부품 외곽(+공구 지름)"
+  },
+  "vi": {
+    "ui.cam_op_boundary_part": "Đường bao chi tiết (cộng một đường kính dao)"
+  },
+  "zh": {
+    "ui.cam_op_boundary_part": "零件轮廓（加一个刀具直径）"
+  }
+}

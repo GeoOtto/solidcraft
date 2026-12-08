@@ -1023,10 +1023,10 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     let (_, params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["faces"], json!([]));
     assert_eq!(params["kind"]["passes"]["stepover"], params["kind"]["optimal_load"], "each level cleared at the load");
-    assert_eq!(params["kind"]["boundary"]["boundary"], "stock");
+    assert_eq!(params["kind"]["boundary"]["boundary"], "part", "a new 3D operation stays round the part (George, 2026-12-08)");
 
     // Bounded by the top face's outline, the hole wall kept off by 0.5 mm.
-    form.boundary = 1;
+    form.boundary = 2;
     assert!(form.command(&app.session.doc).is_err(), "a face boundary needs faces");
     form.boundary_faces = top_face.clone();
     form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: "0.5 mm".into(), second: String::new() });
@@ -1040,7 +1040,7 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     assert_eq!(kind["boundary"], json!({"boundary": "faces", "faces": top_face}));
     assert_eq!(kind["surfaces"], json!([{"faces": wall, "role": {"role": "avoid", "clearance": 0.5}}]));
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
-    assert_eq!((back.strategy, back.boundary, back.boundary_faces.clone()), (StrategyChoice::Adaptive3d, 1, top_face.clone()));
+    assert_eq!((back.strategy, back.boundary, back.boundary_faces.clone()), (StrategyChoice::Adaptive3d, 2, top_face.clone()));
     assert_eq!(back.groups, form.groups);
 
     // Switching to a finishing strategy takes the finishing tolerance; Steep and Shallow starts

@@ -493,7 +493,7 @@ fn each_operation_type_has_its_own_command_that_fills_in_its_strategy() {
     }
     assert_eq!(s.doc.manufacture, before);
     // Every type is a command of its own, so each can have a button and a shortcut.
-    for (id, _, _) in super::OPERATION_TYPES {
+    for &(id, _, _) in super::OPERATION_TYPES {
         assert!(crate::command_specs().iter().any(|c| c.id == id), "{id}");
     }
 }

@@ -25,6 +25,7 @@ pub mod path;
 pub mod plane;
 pub mod region;
 pub mod search;
+pub mod silhouette;
 pub mod smooth;
 pub mod stack;
 pub mod steep;

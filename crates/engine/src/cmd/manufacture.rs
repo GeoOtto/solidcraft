@@ -789,14 +789,22 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The one-click operation types: each is `cam.operation.create` with its strategy filled in, so
 /// the ribbon has a button (and a keyboard shortcut) per type. `(command, strategy tag, label)`.
-pub const OPERATION_TYPES: [(&str, &str, &str); 7] = [
+pub const OPERATION_TYPES: &[(&str, &str, &str)] = &[
     ("cam.operation.face", "face", "Face"),
     ("cam.operation.contour", "contour2d", "2D Contour"),
     ("cam.operation.pocket", "pocket2d", "2D Pocket"),
+    ("cam.operation.adaptive", "adaptive2d", "2D Adaptive"),
     ("cam.operation.slot", "slot", "Slot"),
     ("cam.operation.chamfer", "chamfer2d", "2D Chamfer"),
     ("cam.operation.drill", "drill", "Drill"),
+    ("cam.operation.thread_mill", "thread_mill", "Thread Mill"),
+    ("cam.operation.bore", "bore", "Bore"),
+    ("cam.operation.trace", "trace", "Trace"),
+    ("cam.operation.probe", "probe", "Probe"),
     ("cam.operation.engrave", "engrave", "Engrave"),
+    ("cam.operation.adaptive3d", "adaptive3d", "3D Adaptive"),
+    ("cam.operation.parallel", "parallel3d", "Parallel"),
+    ("cam.operation.steep_shallow", "steep_shallow3d", "Steep and Shallow"),
 ];
 
 /// `cam.operation.<type>`: `kind` names this type's strategy (its `strategy` tag may be left
@@ -847,6 +855,14 @@ typed_operations! {
     "cam.operation.chamfer", "2D Chamfer", operation_chamfer;
     "cam.operation.drill", "Drill", operation_drill;
     "cam.operation.engrave", "Engrave", operation_engrave;
+    "cam.operation.adaptive", "2D Adaptive", operation_adaptive;
+    "cam.operation.thread_mill", "Thread Mill", operation_thread_mill;
+    "cam.operation.bore", "Bore", operation_bore;
+    "cam.operation.trace", "Trace", operation_trace;
+    "cam.operation.probe", "Probe", operation_probe;
+    "cam.operation.adaptive3d", "3D Adaptive", operation_adaptive3d;
+    "cam.operation.parallel", "Parallel", operation_parallel;
+    "cam.operation.steep_shallow", "Steep and Shallow", operation_steep_shallow;
 }
 
 fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
