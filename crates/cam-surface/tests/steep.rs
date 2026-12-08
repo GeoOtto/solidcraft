@@ -368,3 +368,161 @@ fn george_plate_timing() {
     }
     eprintln!("steep&shallow: {:.1} s, {} moves, findings {kinds:?}", t0.elapsed().as_secs_f64(), got.moves.len());
 }
+
+#[test]
+#[ignore = "speed bench (scratch)"]
+fn speed_bench() {
+    use solidcraft_cam_surface::search::{check_move, drop, fits};
+    let body = george_plate();
+    let rec = body.record();
+    let mut kinds = std::collections::BTreeMap::new();
+    for f in &rec.faces {
+        let k = format!("{:?}", f.surface).chars().take_while(|c| c.is_alphanumeric()).collect::<String>();
+        *kinds.entry(k).or_insert(0) += 1;
+    }
+    let t = std::time::Instant::now();
+    let part = Part3d::read(&[rec], &Frame::IDENTITY).unwrap();
+    eprintln!("faces {} kinds {kinds:?} patches {} read {:.3} s", rec.faces.len(), part.patches.len(), t.elapsed().as_secs_f64());
+    let stack = ball(3.175);
+    let tol = 0.005;
+    let mut n = 0;
+    let t = std::time::Instant::now();
+    let mut zs = Vec::new();
+    for i in 0..100 {
+        for j in 0..75 {
+            let (x, y) = (i as f64 + 0.3, j as f64 + 0.3);
+            let d = drop(&part, &stack, x, y, tol, Stop::NEVER).unwrap();
+            zs.push(d.z.unwrap_or(-19.0));
+            n += 1;
+        }
+    }
+    let dt = t.elapsed().as_secs_f64();
+    eprintln!("drop: {n} in {dt:.2} s = {:.1} us each", dt / n as f64 * 1e6);
+    let t = std::time::Instant::now();
+    let mut k = 0;
+    for i in 0..100 {
+        for j in 0..75 {
+            let (x, y) = (i as f64 + 0.3, j as f64 + 0.3);
+            let z = zs[i * 75 + j];
+            let _ = fits(&part, &stack, x, y, z + 0.0003, 0.0003, Stop::NEVER).unwrap();
+            k += 1;
+        }
+    }
+    let dt = t.elapsed().as_secs_f64();
+    eprintln!("fits near contact tol .0003: {k} in {dt:.2} s = {:.1} us each", dt / k as f64 * 1e6);
+    let t = std::time::Instant::now();
+    let mut m = 0;
+    for i in 0..99 {
+        for j in (0..75).step_by(5) {
+            let a = [i as f64 + 0.3, j as f64 + 0.3, zs[i * 75 + j] + 0.01];
+            let b = [i as f64 + 1.3, j as f64 + 0.3, zs[(i + 1) * 75 + j] + 0.01];
+            let _ = check_move(&part, &stack, a, b, 0.003, Stop::NEVER).unwrap();
+            m += 1;
+        }
+    }
+    let dt = t.elapsed().as_secs_f64();
+    eprintln!("check_move 1mm: {m} in {dt:.2} s = {:.1} us each", dt / m as f64 * 1e6);
+}
+
+fn facets_of(body: &solidcraft_kernel::Body, chord: f64) -> solidcraft_cam_surface::facets::Facets {
+    let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
+    solidcraft_cam_surface::facets::Facets::new(
+        m.triangles.iter().map(|t| {
+            (t.map(|i| {
+                let p = m.positions[i as usize];
+                [p.x, p.y, p.z]
+            }), 0)
+        }),
+        chord,
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "speed bench (scratch)"]
+fn facets_bench() {
+    use solidcraft_cam_surface::search::{MoveCheck, check_move, drop, fits};
+    let body = george_plate();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    for (name, stack) in [("ball 3.175", ball(3.175)), ("flat 6.35", Stack::of(&tool(ToolKind::FlatEndMill, 6.35, 0.0), 0.0).unwrap()), ("bull 6.35 r0.8", Stack::of(&tool(ToolKind::BullNoseEndMill, 6.35, 0.8), 0.0).unwrap())] {
+        let chord = 0.0025;
+        let t = std::time::Instant::now();
+        let f = facets_of(&body, chord);
+        eprintln!("{name}: {} facets in {:.3} s", f.len(), t.elapsed().as_secs_f64());
+        let pts: Vec<(f64, f64)> = (0..100).flat_map(|i| (0..75).map(move |j| (i as f64 + 0.31, j as f64 + 0.37))).collect();
+        let t = std::time::Instant::now();
+        let zs: Vec<Option<f64>> = pts.iter().map(|&(x, y)| f.drop(&stack, x, y).unwrap().z).collect();
+        let dt = t.elapsed().as_secs_f64();
+        eprintln!("  drop {:.2} us", dt / pts.len() as f64 * 1e6);
+        let t = std::time::Instant::now();
+        let ex: Vec<Option<f64>> = pts.iter().map(|&(x, y)| drop(&part, &stack, x, y, 0.001, Stop::NEVER).unwrap().z).collect();
+        eprintln!("  exact drop (tol .001) {:.2} us", t.elapsed().as_secs_f64() / pts.len() as f64 * 1e6);
+        let (mut lo, mut hi, mut miss) = (f64::MAX, f64::MIN, 0);
+        for (k, (a, b)) in zs.iter().zip(&ex).enumerate() {
+            match (a, b) {
+                (Some(a), Some(b)) => {
+                    if a - b < lo {
+                        lo = a - b;
+                    }
+                    if a - b > 0.05 {
+                        eprintln!("    far above at {:?}: facets {a:.4} exact {b:.4}", pts[k]);
+                    }
+                    hi = hi.max(a - b);
+                }
+                (None, None) => {}
+                _ => miss += 1,
+            }
+        }
+        eprintln!("  facets - exact: {lo:.5} .. {hi:.5} mm, one-sided {miss}");
+        // fits just above / just below
+        let t = std::time::Instant::now();
+        let mut bad = 0;
+        for (&(x, y), z) in pts.iter().zip(&zs) {
+            let Some(z) = z else { continue };
+            if f.fits(&stack, x, y, z + 1e-6).unwrap() != solidcraft_cam_surface::search::Fit::Proved {
+                bad += 1;
+            }
+            if f.fits(&stack, x, y, z - 1e-6).unwrap() == solidcraft_cam_surface::search::Fit::Proved {
+                bad += 1;
+            }
+        }
+        eprintln!("  fits {:.2} us (pair), wrong {bad}", t.elapsed().as_secs_f64() / pts.len() as f64 * 1e6);
+        let _ = fits;
+        // moves along rows at the drop height + 0.02: compare with exact
+        let mut pairs = Vec::new();
+        for i in 0..99 {
+            for j in 0..75 {
+                if let (Some(za), Some(zb)) = (zs[i * 75 + j], zs[(i + 1) * 75 + j]) {
+                    let (a, b) = (pts[i * 75 + j], pts[(i + 1) * 75 + j]);
+                    pairs.push(([a.0, a.1, za + 0.02], [b.0, b.1, zb + 0.02]));
+                }
+            }
+        }
+        let t = std::time::Instant::now();
+        let got: Vec<MoveCheck> = pairs.iter().map(|&(a, b)| f.check_move(&stack, a, b).unwrap()).collect();
+        eprintln!("  check_move {:.2} us", t.elapsed().as_secs_f64() / pairs.len() as f64 * 1e6);
+        let t = std::time::Instant::now();
+        let want: Vec<MoveCheck> = pairs.iter().map(|&(a, b)| check_move(&part, &stack, a, b, 0.002, Stop::NEVER).unwrap()).collect();
+        eprintln!("  exact check_move {:.2} us", t.elapsed().as_secs_f64() / pairs.len() as f64 * 1e6);
+        let mut tally = std::collections::BTreeMap::new();
+        for (g, w) in got.iter().zip(&want) {
+            *tally.entry(format!("facets {g:?} / exact {w:?}")).or_insert(0) += 1;
+        }
+        eprintln!("  {tally:?}");
+        // a move called clear by facets, sampled finely against facet drops (self-consistency)
+        let mut worst = 0.0f64;
+        for (k, &(a, b)) in pairs.iter().enumerate().step_by(7) {
+            if got[k] != MoveCheck::Clear {
+                continue;
+            }
+            for s in 0..=20 {
+                let u = s as f64 / 20.0;
+                let p = [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), a[2] + u * (b[2] - a[2])];
+                if let Some(z) = f.drop(&stack, p[0], p[1]).unwrap().z {
+                    worst = worst.max(z - p[2]);
+                }
+            }
+        }
+        eprintln!("  clear moves: deepest sample below the facet drop {worst:.2e}");
+    }
+}

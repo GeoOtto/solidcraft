@@ -19,6 +19,7 @@
 pub mod bezier;
 mod boxes;
 mod error;
+pub mod facets;
 pub mod parallel;
 pub mod part;
 pub mod path;
