@@ -25,7 +25,9 @@ use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{Boundary3d, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath};
+use solidcraft_doc::manufacture::model::{
+    Boundary3d, Finding, FindingKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+};
 use solidcraft_kernel::Solidcore;
 
 use super::manufacture_ceiling::setup_ceiling;
@@ -55,9 +57,51 @@ fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync), 
 /// one of them changes); `None` when `op` is not a 3D strategy. `stock`: the material the
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
 /// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
-/// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1). An error says why, in the person's
-/// words.
+/// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1).
+///
+/// It never refuses (George, 2026-12-08: "I want things to go through by default, the programmer
+/// takes all responsibility for what gets sent out ... Same goes for generating toolpaths"): what
+/// stops a 3D operation being made (a value it can't use, a strategy not built yet, a body it
+/// can't read) gives an empty toolpath with a finding that says why, in the person's words. The
+/// one error left is a stop: the person pressed Stop.
 pub(crate) fn generate_3d(
+    st: &ModelState,
+    setups: &[Setup],
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    stock: Option<&dyn Remaining>,
+    stop: Stop<'_>,
+) -> Result<Option<(Toolpath, Vec<String>)>, String> {
+    let stopped = stop.flag();
+    match make_3d(st, setups, setup, op, tool, stock, stop) {
+        Err(why) if !stopped.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) => Ok(Some((nothing_made(op, tool, &why), Vec::new()))),
+        other => other,
+    }
+}
+
+/// The toolpath of an operation that could not be made: no moves, and one finding saying why.
+fn nothing_made(op: &Operation, tool: &Tool, why: &str) -> Toolpath {
+    let (spindle_rpm, coolant) = Feeds::of(op, tool).map_or((op.spindle_rpm, op.coolant), |f| (f.spindle_rpm, f.coolant));
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let text = format!("Nothing was cut: {why}");
+    Toolpath {
+        operation: op.id.clone(),
+        tool: op.tool.clone(),
+        spindle_rpm,
+        coolant,
+        work_plane,
+        moves: Vec::new(),
+        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) }],
+        control_profile: None,
+    }
+}
+
+/// [`generate_3d`]'s work; an error says why nothing could be made.
+fn make_3d(
     st: &ModelState,
     setups: &[Setup],
     setup: &Setup,
@@ -80,8 +124,12 @@ pub(crate) fn generate_3d(
         Strategy::Contour3d { .. } => return Err("3D contour finishing is not built yet".into()),
         _ => return Ok(None),
     };
+    // Warnings about what was asked for and done another way.
+    let mut asked = Vec::new();
     if !faces.is_empty() {
-        return Err("choosing faces to machine is not built yet: leave the face list empty to machine the whole part, and use surface groups to keep the tool off faces".into());
+        asked.push(
+            "Choosing faces to machine is not built yet: the whole part was machined. Use surface groups to keep the tool off faces".to_string(),
+        );
     }
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(format!("the tolerance {tolerance} is not usable"));
@@ -93,7 +141,26 @@ pub(crate) fn generate_3d(
     };
     let (part, used) = read_part(st, setup, surfaces, &frame)?;
     let stack = tool_stack(tool, passes, surfaces)?;
-    let region = boundary_loops(setup, boundary, work_plane.as_ref())?;
+    let region = match boundary {
+        Boundary3d::Part => {
+            // The tool's centre may go a tool width (and the radial stock) outside the part's
+            // outline: the outside walls are finished, and roughing has room to clear round
+            // them (with only a radius there would be no room beside a wall).
+            let grow = tool.diameter + passes.radial_stock_to_leave.max(0.0);
+            let loops = solidcraft_cam_surface::silhouette::outline(&part, grow, stop).map_err(|e| e.to_string())?;
+            if loops.is_empty() {
+                asked.push("The part's outline could not be read: the stock was used as the boundary".to_string());
+                boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
+            } else {
+                loops
+            }
+        }
+        Boundary3d::Faces { .. } => {
+            asked.push("A boundary from the silhouette of faces is not built yet: the stock was used as the boundary".to_string());
+            boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
+        }
+        _ => boundary_loops(setup, boundary, work_plane.as_ref())?,
+    };
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
     // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
     // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
@@ -103,7 +170,7 @@ pub(crate) fn generate_3d(
         None => passes.retract_height,
     };
 
-    let (moves, findings) = match strategy {
+    let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
@@ -168,6 +235,8 @@ pub(crate) fn generate_3d(
         }
         _ => return Ok(None),
     };
+    let at = moves.first().map_or([0.0; 3], |m| m.to);
+    findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
     let toolpath = Toolpath {
         operation: op.id.clone(),
         tool: op.tool.clone(),
@@ -270,6 +339,7 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
             Ok(loops.clone())
         }
         Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
+        Boundary3d::Part => Err("the part's outline is read with the part".into()),
     }
 }
 

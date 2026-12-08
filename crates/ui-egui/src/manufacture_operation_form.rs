@@ -458,8 +458,9 @@ pub struct OperationForm {
     pub cut_direction: usize,
     pub parallel_angle: String,
     pub slope: String,
-    /// Where the tool's centre may go: 0 the stock outline, 1 the silhouette of
-    /// `boundary_faces`, 2 a drawn region read back (kept as saved; the form draws none yet).
+    /// Where the tool's centre may go: 0 the part's outline grown by a tool width (a new
+    /// operation's choice, George 2026-12-08), 1 the stock outline, 2 the silhouette of
+    /// `boundary_faces`, 3 a drawn region read back (kept as saved; the form draws none yet).
     pub boundary: usize,
     pub boundary_faces: Vec<String>,
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
@@ -958,9 +959,10 @@ impl OperationForm {
             self.cut_direction = CUT_DIRECTIONS.iter().position(|c| *c == d).unwrap_or(0);
         }
         (self.boundary, self.boundary_faces, self.boundary_region) = match boundary {
-            Boundary3d::Stock => (0, Vec::new(), None),
-            Boundary3d::Faces { faces } => (1, faces.clone(), None),
-            Boundary3d::Region { loops } => (2, Vec::new(), Some(loops.clone())),
+            Boundary3d::Part => (0, Vec::new(), None),
+            Boundary3d::Stock => (1, Vec::new(), None),
+            Boundary3d::Faces { faces } => (2, faces.clone(), None),
+            Boundary3d::Region { loops } => (3, Vec::new(), Some(loops.clone())),
         };
         self.groups = surfaces
             .iter()
@@ -1363,10 +1365,11 @@ impl OperationForm {
         };
         let tolerance = len(&self.tolerance, tr!("ui.cam_op_tolerance"))?;
         let boundary = match (self.boundary, &self.boundary_region) {
-            (1, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
-            (1, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
-            (2, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
-            _ => Boundary3d::Stock,
+            (2, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
+            (2, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
+            (3, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
+            (1, _) => Boundary3d::Stock,
+            _ => Boundary3d::Part,
         };
         let mut surfaces = Vec::new();
         for (i, g) in self.groups.iter().enumerate() {
@@ -3369,7 +3372,7 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
             ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
         });
     }
-    let mut boundaries = vec![tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces")];
+    let mut boundaries = vec![tr!("ui.cam_op_boundary_part"), tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces")];
     if form.boundary_region.is_some() {
         boundaries.push(tr!("ui.cam_op_boundary_region"));
     }
@@ -3380,7 +3383,7 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
     if form.boundary != before && form.pick_into == PickInto::Boundary {
         press = Press::PickInto(PickInto::Geometry);
     }
-    if form.boundary == 1 {
+    if form.boundary == 2 {
         let count = form.boundary_faces.len().to_string();
         ui_kit::value_row(ui, "", &tr!("ui.cam_op_faces_picked", count = &count));
         if form.pick_into == PickInto::Boundary {
