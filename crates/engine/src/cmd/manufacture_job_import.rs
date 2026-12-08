@@ -118,18 +118,22 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let mut made_operations = Vec::new();
+    let mut cleared = Vec::new();
     for theirs in job.operations {
         let mut op = theirs.operation;
         let name = op.name.clone();
+        let mut claimed = false;
         let bring = || -> std::result::Result<usize, String> {
             let at = *setup_ids.get(&theirs.setup).ok_or("its setup was not imported")?;
             op.tool = tool_ids.get(&op.tool).cloned().ok_or("its tool was left out")?;
-            // The item is named by its own checksum, so two jobs never share or overwrite one.
-            match locked::locked_of_mut(&mut op.kind) {
-                Some(l) if l.checked.is_none() => l.moves = format!("{}.json", l.moves_hash),
-                Some(_) => return Err("it claims to be checked already".into()),
-                None => return Err("it is not an imported toolpath".into()),
-            }
+            // The item is named by its own checksum, so two jobs never share or overwrite one. A
+            // job's word that it was checked, or which model it was made for, is never taken: only
+            // this design's own part check sets `checked`, and the model is set once one is
+            // imported here and its hash is known.
+            let l = locked::locked_of_mut(&mut op.kind).ok_or("it is not an imported toolpath")?;
+            l.moves = format!("{}.json", l.moves_hash);
+            l.model = None;
+            claimed = l.checked.take().is_some();
             mfg::check_operation(&mut op)?;
             let tool = program.tool(&op.tool).ok_or("its tool was left out")?;
             mfg::check_operation_tool(&op, tool)?;
@@ -137,11 +141,14 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err("its setup is full".into());
             }
             let l = locked::locked_of(&op.kind).ok_or("it is not an imported toolpath")?;
-            locked::put(&mut stored, l, theirs.bytes)?;
+            locked::put(&mut stored, l, theirs.bytes, matches!(op.kind, model::OperationKind::MultiAxis(_)))?;
             Ok(at)
         };
         match bring() {
             Ok(at) => {
+                if claimed {
+                    cleared.push(name.clone());
+                }
                 op.id = new_id(s, "op")?;
                 made_operations.push(op.id.clone());
                 program.setups[at].operations.push(op);
@@ -149,6 +156,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             Err(why) => notes.push(format!("Operation {name:?} was left out: {why}")),
         }
     }
+    notes.extend(cleared.iter().map(|name| format!("Operation {name:?} said it was already checked; that was cleared, so it shows as not checked until this design's part check runs")));
     if made_operations.is_empty() {
         return Err(bad(CMD, format!("nothing could be imported from this job. {}", notes.join(" "))));
     }

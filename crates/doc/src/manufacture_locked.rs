@@ -21,6 +21,8 @@ use crate::manufacture::{MAX_LENGTH, MAX_LOCKED_ITEM_BYTES, MAX_LOCKED_MOVES, MA
 pub const STORE: &str = "cam-locked";
 /// How far a stored list's bounds may differ from the operation's, mm (number text read back).
 const BOUNDS_TOLERANCE: f64 = 1e-6;
+/// How far a stored tool axis may be from unit length, or from +Z on a 3-axis or 3+2 operation.
+const AXIS_TOLERANCE: f64 = 1e-9;
 
 /// The plugin-data key of the stored item an operation names `moves`; `None` when `moves` is not
 /// a plain file name (letters, digits, `.`, `_`, `-`).
@@ -56,8 +58,9 @@ pub fn locked_of_mut(kind: &mut OperationKind) -> Option<&mut LockedToolpath> {
 
 /// Checks `bytes` as the stored moves of `l` and answers them: the size before anything is
 /// parsed, then the hash, the count, that every move is a rapid, line, arc or drilling cycle with
-/// finite values, and the bounds.
-pub fn check(l: &LockedToolpath, bytes: &[u8]) -> Result<Vec<Move>, Refusal> {
+/// finite values, that every cutting move has a feed above zero, that the tool axis stays +Z
+/// unless the operation is simultaneous multi-axis (`multi_axis`), and the bounds.
+pub fn check(l: &LockedToolpath, bytes: &[u8], multi_axis: bool) -> Result<Vec<Move>, Refusal> {
     if bytes.len() as u64 > MAX_LOCKED_ITEM_BYTES {
         return Err(format!("its stored moves are over {} MB", MAX_LOCKED_ITEM_BYTES / (1024 * 1024)));
     }
@@ -82,6 +85,16 @@ pub fn check(l: &LockedToolpath, bytes: &[u8]) -> Result<Vec<Move>, Refusal> {
         if !(kind_ok && fine(&m.to) && fine(&m.axis) && m.feed.is_finite()) {
             return Err(format!("stored move {n} holds a value that is not a usable number"));
         }
+        if !matches!(m.kind, MoveKind::Rapid) && !(m.feed > 0.0 && m.feed <= crate::manufacture::MAX_RATE) {
+            return Err(format!("stored move {n} cuts with no feed"));
+        }
+        let length = m.axis.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if (length - 1.0).abs() > AXIS_TOLERANCE {
+            return Err(format!("stored move {n}'s tool axis is not a unit direction"));
+        }
+        if !multi_axis && (m.axis[2] - 1.0).abs() > AXIS_TOLERANCE {
+            return Err(format!("stored move {n} tilts the tool, but the operation is not simultaneous multi-axis"));
+        }
         for a in 0..3 {
             lo[a] = lo[a].min(m.to[a]);
             hi[a] = hi[a].max(m.to[a]);
@@ -95,17 +108,17 @@ pub fn check(l: &LockedToolpath, bytes: &[u8]) -> Result<Vec<Move>, Refusal> {
 
 /// The moves of the locked toolpath `l`, from the design's plugin data `data`, checked
 /// ([`check`]); why not, when the item is missing or differs from what the operation names.
-pub fn read(data: &BTreeMap<String, Blob>, l: &LockedToolpath) -> Result<Vec<Move>, Refusal> {
+pub fn read(data: &BTreeMap<String, Blob>, l: &LockedToolpath, multi_axis: bool) -> Result<Vec<Move>, Refusal> {
     let blob = key(&l.moves).and_then(|k| data.get(&k)).ok_or_else(|| Refusal::from("its stored moves are missing from this design"))?;
-    check(l, blob.as_bytes())
+    check(l, blob.as_bytes(), multi_axis)
 }
 
 /// Keeps `bytes` as the stored moves of `l`, once they check against it ([`check`]) and the
 /// design has room: every imported toolpath's items together stay within
 /// [`MAX_LOCKED_TOTAL_BYTES`], and the design's plugin files within their count.
-pub fn put(data: &mut BTreeMap<String, Blob>, l: &LockedToolpath, bytes: Vec<u8>) -> Result<(), Refusal> {
+pub fn put(data: &mut BTreeMap<String, Blob>, l: &LockedToolpath, bytes: Vec<u8>, multi_axis: bool) -> Result<(), Refusal> {
     let key = key(&l.moves).ok_or_else(|| Refusal::from("`moves` must be a plain file name"))?;
-    check(l, &bytes)?;
+    check(l, &bytes, multi_axis)?;
     let prefix = format!("{STORE}/");
     let held: u64 = data.iter().filter(|(k, _)| k.starts_with(&prefix) && **k != key).map(|(_, b)| b.len() as u64).sum();
     if held + bytes.len() as u64 > MAX_LOCKED_TOTAL_BYTES {
@@ -152,7 +165,8 @@ pub fn toolpath(
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
     };
-    let (moves, mut findings) = match read(data, l) {
+    let multi_axis = matches!(op.kind, OperationKind::MultiAxis(_));
+    let (moves, mut findings) = match read(data, l, multi_axis) {
         Ok(moves) => (moves, Vec::new()),
         Err(_) => (Vec::new(), vec![Finding { at: [0.0; 3], kind: FindingKind::LockedMovesMissing }]),
     };
@@ -226,19 +240,26 @@ mod tests {
     fn stored_moves_read_back_only_when_they_are_the_ones_the_operation_names() {
         let (l, bytes) = sample();
         let mut data = BTreeMap::new();
-        assert!(read(&data, &l).unwrap_err().contains("missing"));
-        put(&mut data, &l, bytes.clone()).unwrap();
+        assert!(read(&data, &l, false).unwrap_err().contains("missing"));
+        put(&mut data, &l, bytes.clone(), false).unwrap();
         assert_eq!(data.keys().collect::<Vec<_>>(), ["cam-locked/blobs/op1.json"]);
-        assert_eq!(read(&data, &l).unwrap().len(), 3);
+        assert_eq!(read(&data, &l, false).unwrap().len(), 3);
 
         // One changed byte, a different count and different bounds are each refused.
         let mut edited = bytes.clone();
         let at = edited.iter().position(|b| *b == b'9').unwrap();
         edited[at] = b'8';
-        assert!(check(&l, &edited).unwrap_err().contains("checksum"));
-        assert!(check(&LockedToolpath { move_count: 4, ..l.clone() }, &bytes).unwrap_err().contains("3 moves"));
+        assert!(check(&l, &edited, false).unwrap_err().contains("checksum"));
+        assert!(check(&LockedToolpath { move_count: 4, ..l.clone() }, &bytes, false).unwrap_err().contains("3 moves"));
         let shifted = LockedToolpath { bounds: [[0.0, 0.0, -1.5], [41.0, 12.7, 25.0]], ..l.clone() };
-        assert!(check(&shifted, &bytes).unwrap_err().contains("size"));
+        assert!(check(&shifted, &bytes, false).unwrap_err().contains("size"));
+        // A tilted axis on a 3-axis operation, and a cut with no feed.
+        let tilted = br#"[{"kind":{"kind":"linear"},"to":[0,0,0],"axis":[0,0.6,0.8],"feed":100}]"#;
+        let still = br#"[{"kind":{"kind":"linear"},"to":[0,0,0],"axis":[0,0,1],"feed":0}]"#;
+        let one = |b: &[u8]| LockedToolpath { moves_hash: sha256_hex(b), move_count: 1, bounds: [[0.0; 3], [0.0; 3]], ..l.clone() };
+        assert!(check(&one(tilted), tilted, false).unwrap_err().contains("tilts"));
+        assert!(check(&one(tilted), tilted, true).is_ok(), "a simultaneous operation may tilt");
+        assert!(check(&one(still), still, true).unwrap_err().contains("no feed"));
         // A hand-made item whose hash is right but whose moves are not ours to run.
         for bad in [
             r#"[{"kind":{"kind":"section","name":"x"},"to":[0,0,0],"axis":[0,0,1],"feed":0}]"#,
@@ -246,7 +267,7 @@ mod tests {
             "not json",
         ] {
             let forged = LockedToolpath { moves_hash: sha256_hex(bad.as_bytes()), move_count: 1, ..l.clone() };
-            assert!(check(&forged, bad.as_bytes()).is_err(), "{bad}");
+            assert!(check(&forged, bad.as_bytes(), false).is_err(), "{bad}");
         }
     }
 
@@ -257,7 +278,7 @@ mod tests {
         }
         let (l, bytes) = sample();
         let mut data = BTreeMap::new();
-        assert!(put(&mut data, &LockedToolpath { moves: "../x".into(), ..l }, bytes).is_err());
+        assert!(put(&mut data, &LockedToolpath { moves: "../x".into(), ..l }, bytes, false).is_err());
         assert!(data.is_empty());
     }
 
@@ -266,7 +287,7 @@ mod tests {
         use solidcraft_cam_model::{FindingKind, Operation};
         let (l, bytes) = sample();
         let mut data = BTreeMap::new();
-        put(&mut data, &l, bytes).unwrap();
+        put(&mut data, &l, bytes, false).unwrap();
         let setup: solidcraft_cam_model::Setup = serde_json::from_value(serde_json::json!({
             "id": "s", "name": "OP10", "wcs": {"origin": [0,0,0], "x_axis": [1,0,0], "z_axis": [0,0,1], "offset": {"kind": "standard", "number": 54}},
             "stock": {"kind": "box", "min": [0,0,-5], "max": [50,20,0]}, "fixture_bodies": [], "part_bodies": [], "operations": []
@@ -310,7 +331,7 @@ mod tests {
     fn prune_drops_only_our_items_no_operation_names() {
         let (l, bytes) = sample();
         let mut data = BTreeMap::new();
-        put(&mut data, &l, bytes).unwrap();
+        put(&mut data, &l, bytes, false).unwrap();
         data.insert("gear-maker/data.json".into(), Blob::from(b"{}".as_slice()));
         assert_eq!(prune(&mut data, &Manufacture::default()), 1);
         assert_eq!(data.keys().collect::<Vec<_>>(), ["gear-maker/data.json"]);

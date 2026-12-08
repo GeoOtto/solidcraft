@@ -72,7 +72,7 @@ fn a_job_folder_becomes_a_setup_with_unchecked_imported_operations_and_stored_mo
         let l = locked::locked_of(&o.kind).expect("an imported toolpath");
         assert!(l.checked.is_none(), "an imported operation arrives unchecked");
         assert_eq!(l.moves, format!("{}.json", l.moves_hash));
-        let moves = locked::read(&s.doc.plugin_data, l).expect("its moves are in the design");
+        let moves = locked::read(&s.doc.plugin_data, l, false).expect("its moves are in the design");
         // Inches became millimetres.
         assert!((moves[2].to[0] - 25.4).abs() < 1e-9 && (moves[1].to[2] + 6.35).abs() < 1e-9, "{moves:?}");
     }
