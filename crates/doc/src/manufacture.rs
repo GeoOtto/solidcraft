@@ -1093,9 +1093,9 @@ mod tests {
         .unwrap());
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
-}
+    }
 
-#[test]
+    #[test]
     fn a_feed_height_must_be_finite_and_not_negative() {
         let mut p = Passes {
             top: 0.0,

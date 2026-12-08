@@ -428,6 +428,11 @@ impl<'a> Mazak<'a> {
     fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         validate(tp).map_err(err)?;
+        // The Renishaw macro calls are written by the Haas post only; probing on this control
+        // waits on its own sources (the Mazak's probe cycles are not cited yet).
+        if let Some(i) = tp.moves.iter().position(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. })) {
+            return Err(err(format!("move {} is a probe move; this post does not write probing yet", i + 1)));
+        }
         let rpm = tp.spindle_rpm;
         let max_rpm = self.machine().max_spindle_rpm;
         if !(rpm.is_finite() && rpm > 0.0) {
