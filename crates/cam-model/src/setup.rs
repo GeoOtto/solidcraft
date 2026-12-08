@@ -299,6 +299,10 @@ fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Resul
         return Err(format!("operation {:?} has toolpath edits, which would not follow the new zero: remove them first, or {otherwise}", op.name));
     }
     match &mut op.kind {
+        // Imported moves are stored, not made: they can't be moved without a new item and hash.
+        crate::OperationKind::ThreeAxis(crate::Strategy::Locked(_)) => {
+            return Err(format!("operation {:?} is an imported toolpath, which can't follow a new zero: {otherwise}", op.name));
+        }
         crate::OperationKind::ThreeAxis(strategy) => shift_strategy(strategy, d),
         // A tilted plane's own heights are measured from its origin: only the origin moves.
         crate::OperationKind::Positional { origin, .. } => {
@@ -378,5 +382,7 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Contour3d { .. }
         | S::Scribe { .. }
         | S::Probe(_) => {}
+        // Refused by `shift_operation` before it gets here (its moves are a stored item).
+        S::Locked(_) => {}
     }
 }
