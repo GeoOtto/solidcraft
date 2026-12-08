@@ -337,6 +337,9 @@ impl Frame {
                     "engraved text on a 4th-axis indexed operation is not made yet: engrave each face as a 3+2 operation".into(),
                 ));
             }
+            MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+                return Err(IndexedError::Unsupported("probing on a 4th-axis indexed operation is not made yet: probe in its own setup".into()));
+            }
         };
         Ok(Move { kind, to: self.point(m.to), axis: self.vector(m.axis), feed: m.feed })
     }
