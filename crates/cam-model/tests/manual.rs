@@ -55,8 +55,8 @@ fn comments_and_stop_notes_take_only_what_a_control_comment_holds() {
     assert!(check(ManualAction::Comment { text: "  ".into() }).is_err());
     assert!(check(ManualAction::Comment { text: "a (b)".into() }).is_err());
     assert!(check(ManualAction::Comment { text: "50%".into() }).is_err());
-    assert!(check(ManualAction::Comment { text: "x".repeat(81) }).is_err());
-    assert!(check(ManualAction::Comment { text: "x".repeat(80) }).is_ok());
+    assert!(check(ManualAction::Comment { text: "x".repeat(61) }).is_err());
+    assert!(check(ManualAction::Comment { text: "x".repeat(60) }).is_ok());
     assert!(check(ManualAction::Stop { text: String::new() }).is_ok());
     assert!(check(ManualAction::Stop { text: "é".into() }).is_err());
     assert!(check(ManualAction::OptionalStop).is_ok());

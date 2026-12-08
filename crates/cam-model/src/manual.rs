@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Coolant, Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Strategy, Toolpath};
 
-/// Most characters in a comment or a stop's note.
-pub const MANUAL_TEXT_MAX: usize = 80;
+/// Most characters in a comment or a stop's note: the posts write a comment of at most 60.
+pub const MANUAL_TEXT_MAX: usize = 60;
 /// Most typed lines in one pass-through entry.
 pub const MANUAL_LINES_MAX: usize = 50;
 /// Most characters in one typed line.
