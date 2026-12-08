@@ -16,6 +16,7 @@ pub const DOCUMENTED: &[&str] = &[
     "appearance.assign",
     "assembly.bom",
     "assembly.constraint.create",
+    "cam.fixtures.library",
     "cam.operation.chamfer",
     "cam.operation.contour",
     "cam.operation.create",

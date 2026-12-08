@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use solidcraft_cam_fixture::{PlacedParallel, StockBox, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{Frame, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureDef, Frame, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -55,7 +55,7 @@ fn trim_kept<T>(kept: &mut Vec<Kept<T>>) {
 }
 
 /// The model at `file` with hash `sha256`, read again only when it isn't kept.
-fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
+pub(crate) fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
     if let Ok(kept) = MODELS.lock()
         && let Some((_, _, _, import)) = kept.iter().find(|(f, h, _, _)| f == file && h == sha256)
     {
@@ -69,6 +69,37 @@ fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft
         trim_kept(&mut kept);
     }
     Ok(import)
+}
+
+/// A file's size and modified time.
+type Stamp = (u64, std::time::SystemTime);
+
+/// Files that read with a hash at a stamp, newest last: [`MODELS_KEPT`] of them.
+static STAMPS: Mutex<Vec<(PathBuf, Stamp, String)>> = Mutex::new(Vec::new());
+
+/// `file`'s size and modified time, when the drive gives them.
+fn file_stamp(file: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Remember that `file` at `stamp` read with hash `sha256`.
+fn keep_stamp(file: &Path, stamp: Stamp, sha256: &str) {
+    if let Ok(mut s) = STAMPS.lock() {
+        s.retain(|(f, _, _)| f != file);
+        s.push((file.to_path_buf(), stamp, sha256.to_string()));
+        let over = s.len().saturating_sub(MODELS_KEPT);
+        s.drain(..over);
+    }
+}
+
+/// The kept import of `file` when it still has the stamp it had when it read with hash `sha256`.
+fn kept_unchanged(file: &Path, stamp: Stamp, sha256: &str) -> Option<Arc<solidcraft_kernel::StepImport>> {
+    let same = STAMPS.lock().ok()?.iter().any(|(f, st, h)| f == file && *st == stamp && h == sha256);
+    if !same {
+        return None;
+    }
+    MODELS.lock().ok()?.iter().find(|(f, h, _, _)| f == file && h == sha256).map(|k| k.3.clone())
 }
 
 /// What a cancelled check leaves a fixture.
@@ -130,8 +161,67 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// # Errors
 /// The placement's refusal (`cam-fixture`'s [`place`]), in words.
 pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, cancel: &dyn Fn() -> bool) -> Result<FixtureSolids, String> {
+    solids_of(setup, folder, stock_box, cancel, false)
+}
+
+/// The library in `folder` as it is now; `None` when it has none or it can't be read (a
+/// fixture is then held to its own copy alone, as before the library had one).
+fn library_now(folder: &Path) -> Option<solidcraft_doc::manufacture::model::FixtureLibrary> {
+    let bytes = crate::slicer_icon::read_capped(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64)?;
+    solidcraft_cam_fixture::read(&bytes).ok().map(|i| i.library)
+}
+
+/// The library's entry is what the setup copied, in everything that places or shapes the
+/// fixture. Its name, where its numbers come from and its ProShop link are words about it, and
+/// its saved configurations are other setups' (a setup holds its own): none of them changes
+/// what this setup holds, so a renamed fixture or a link added to it stays checked.
+///
+/// Every field is named here, so a field added to [`FixtureDef`] must be put on one side.
+pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
+    let held = |def: &FixtureDef| {
+        let FixtureDef {
+            id,
+            name: _,
+            kind,
+            source: _,
+            model,
+            parts,
+            slide,
+            jaw_sets,
+            seat,
+            mounts,
+            stations,
+            min_grip,
+            dovetail,
+            configs: _,
+            proshop: _,
+        } = def.clone();
+        (id, kind, model, parts, slide, jaw_sets, seat, mounts, stations, min_grip, dovetail)
+    };
+    held(library) == held(copy)
+}
+
+/// What a setup's workholding is, as a key for anything worked out from it (fixture checks,
+/// toolpaths that keep out of the fixtures): SHA-256 of every fixture's whole definition and
+/// configuration, so any edit to any of them gives another key.
+pub fn workholding_key(setup: &Setup) -> String {
+    sha256_hex(&serde_json::to_vec(&setup.workholding).unwrap_or_default())
+}
+
+/// [`fixture_solids`]; with `by_stamp`, a model whose file still has the size and time it had when
+/// it last read with the right hash is taken from the kept models without reading it again (for
+/// drawing only: checks always read and hash the file).
+pub(crate) fn solids_of(
+    setup: &Setup,
+    folder: Option<&Path>,
+    stock_box: Option<StockBox>,
+    cancel: &dyn Fn() -> bool,
+    by_stamp: bool,
+) -> Result<FixtureSolids, String> {
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids { solids: Vec::new(), parallels: placed.parallels.clone(), findings: placed.findings.clone(), unchecked: Vec::new() };
+    // Checks hold each fixture to the library's entry as it is now (drawing does not).
+    let library = if by_stamp { None } else { folder.and_then(library_now) };
     for u in &setup.workholding {
         let id = &u.def.id;
         let path = &u.def.model.path;
@@ -144,31 +234,55 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
             skip("no fixture library folder is set".into());
             continue;
         };
+        if let Some(lib) = &library {
+            match lib.fixtures.iter().find(|f| &f.id == id) {
+                None => {
+                    skip("it was removed from the fixture library; pick a fixture again".into());
+                    continue;
+                }
+                Some(now) if !same_fixture(now, &u.def) => {
+                    skip("it was changed in the fixture library since it was added; add it again".into());
+                    continue;
+                }
+                Some(_) => {}
+            }
+        }
         if !solidcraft_cam_fixture::model_path_is_valid(path) {
             skip(format!("its model path {path:?} is not inside the library folder"));
             continue;
         }
-        let Some(bytes) = crate::slicer_icon::read_capped(&folder.join(path), MAX_MODEL_TEXT) else {
-            out.findings.push(SetupFinding::ModelMissing { fixture: id.clone(), path: path.clone() });
-            out.unchecked.push(Unchecked { fixture: id.clone(), reason: format!("its model {path:?} is missing or can't be read") });
-            continue;
-        };
         let file = folder.join(path);
-        if sha256_hex(&bytes) != u.def.model.sha256 {
-            out.findings.push(SetupFinding::ModelChanged { fixture: id.clone(), path: path.clone() });
-            out.unchecked.push(Unchecked { fixture: id.clone(), reason: format!("its model {path:?} changed since it was added; add it again") });
-            continue;
-        }
-        let lower = path.to_ascii_lowercase();
-        if !(lower.ends_with(".step") || lower.ends_with(".stp")) {
-            skip(format!("its model {path:?} is not a STEP file; only STEP models are read so far"));
-            continue;
-        }
-        let imported = match import_model(&file, &u.def.model.sha256, &bytes) {
-            Ok(i) => i,
-            Err(e) => {
-                skip(format!("its model {path:?} does not read: {e}"));
+        let stamp = file_stamp(&file);
+        let unchanged = if by_stamp { stamp.and_then(|st| kept_unchanged(&file, st, &u.def.model.sha256)) } else { None };
+        let imported = if let Some(i) = unchanged {
+            i
+        } else {
+            let Some(bytes) = crate::slicer_icon::read_capped(&file, MAX_MODEL_TEXT) else {
+                out.findings.push(SetupFinding::ModelMissing { fixture: id.clone(), path: path.clone() });
+                out.unchecked.push(Unchecked { fixture: id.clone(), reason: format!("its model {path:?} is missing or can't be read") });
                 continue;
+            };
+            if sha256_hex(&bytes) != u.def.model.sha256 {
+                out.findings.push(SetupFinding::ModelChanged { fixture: id.clone(), path: path.clone() });
+                out.unchecked.push(Unchecked { fixture: id.clone(), reason: format!("its model {path:?} changed since it was added; add it again") });
+                continue;
+            }
+            let lower = path.to_ascii_lowercase();
+            if !(lower.ends_with(".step") || lower.ends_with(".stp")) {
+                skip(format!("its model {path:?} is not a STEP file; only STEP models are read so far"));
+                continue;
+            }
+            match import_model(&file, &u.def.model.sha256, &bytes) {
+                Ok(i) => {
+                    if let Some(st) = stamp {
+                        keep_stamp(&file, st, &u.def.model.sha256);
+                    }
+                    i
+                }
+                Err(e) => {
+                    skip(format!("its model {path:?} does not read: {e}"));
+                    continue;
+                }
             }
         };
         let mut mine = Vec::new();
@@ -176,6 +290,11 @@ pub fn fixture_solids(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
         for b in placed.bodies.iter().filter(|b| &b.fixture == id) {
             if cancel() {
                 why = Some(CANCELLED.to_string());
+                break;
+            }
+            let same = imported.bodies.iter().filter(|i| i.name == b.body).count();
+            if same > 1 {
+                why = Some(format!("{same} bodies of its model are named {:?}; give each its own name", b.body));
                 break;
             }
             let Some(found) = imported.bodies.iter().find(|i| i.name == b.body) else {

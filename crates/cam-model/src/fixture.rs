@@ -86,6 +86,10 @@ pub struct FixtureDef {
     /// Ways the shop sets this fixture up, saved under names.
     #[serde(default)]
     pub configs: Vec<FixtureConfig>,
+    /// The fixture's record page in ProShop (`https://` only), shown beside it in the setup form
+    /// and on the setup sheet. Nothing else reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proshop: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
