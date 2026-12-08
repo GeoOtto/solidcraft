@@ -650,6 +650,11 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     } else {
         app.run(id, params)
     };
+    // Saving a form with nothing changed is a save: the form closes quietly (George, 2026-12-08).
+    let result = match result {
+        Err(e) if e.contains("nothing to change") => Ok(Value::Null),
+        other => other,
+    };
     match result {
         Ok(v) => {
             w.error = None;
