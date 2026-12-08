@@ -924,7 +924,7 @@ impl<'a> Haas<'a> {
 
     /// A probing toolpath (plan: `cam-plan/Plan - Probing (2026-12-06).md`). After the tool change
     /// and `G43 H`: the setup's work offset again, `G65 P9832` (probe on, manual pp. 9-22), then
-    /// rapids as `G00`, protected moves as `G65 P9810` (p. 5-2) and each cycle as its macro, every
+    /// every move as a protected move `G65 P9810` (p. 5-2) and each cycle as its macro, every
     /// one with `S` naming the setup's offset so the measured error lands in it (p. 3-2); last,
     /// `G65 P9833` (probe off, p. 9-23). No spindle, no coolant, no M19 (the shop's posted program
     /// on ProShop #18 has none: the macros orient the spindle).
@@ -1043,14 +1043,24 @@ impl<'a> Haas<'a> {
         self.w.block(&["G65", "P9832"]);
         self.after_macro();
 
-        for m in tp.moves.iter().skip(first + 1) {
+        // While the probe is on, the shop moves only with protected moves (its VF-2SS programs,
+        // ProShop #18): a rapid between spots goes as P9810 at the feed of the probe move that
+        // follows it (else the one before), so a stylus that meets something stops.
+        let probe_feed = |from: usize| {
+            let is_probe = |m: &&Move| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. });
+            tp.moves.iter().skip(from).find(is_probe).or_else(|| tp.moves.iter().take(from).rev().find(is_probe)).map(|m| m.feed)
+        };
+        for (i, m) in tp.moves.iter().enumerate().skip(first + 1) {
             let to = Vec3::from(m.to) + shift;
             match &m.kind {
                 MoveKind::Section { name, .. } => self.w.comment(name),
-                MoveKind::Rapid => {
-                    self.rapid(to);
-                    self.pos = Some(to);
-                }
+                MoveKind::Rapid => match probe_feed(i) {
+                    Some(feed) => self.protected(to, feed),
+                    None => {
+                        self.rapid(to);
+                        self.pos = Some(to);
+                    }
+                },
                 MoveKind::ProbeMove => self.protected(to, m.feed),
                 MoveKind::Probe { cycle, overtravel, clearance, update, .. } => {
                     if self.pos.is_none_or(|p| (p - to).len() > 1.0e-6) {
