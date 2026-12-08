@@ -92,10 +92,11 @@ fn contour() -> Toolpath {
 }
 
 #[test]
-fn a_toolpath_with_a_locked_rotary_is_refused_until_the_post_honours_it() {
+fn a_toolpath_with_a_locked_rotary_is_left_out_until_the_post_honours_it() {
+    // Never posted: the go-through rule leaves the toolpath out with its reason, never cuts it.
     let mut tp = contour();
     tp.rotary_lock = Some(RotaryLock { address: 'B', angle: 0.5 });
-    let why = refused(&vcez(), 54, &[tp], PostOptions::default());
+    let why = left_out(&vcez(), &[tp], PostOptions::default());
     assert!(why.contains("rotary B locked"), "{why}");
 }
 

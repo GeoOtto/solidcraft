@@ -226,6 +226,7 @@ pub fn generate_until<K: Regions>(
             work_plane,
             moves,
             findings,
+            rotary_lock: None,
         });
     }
     // INTERFACES: a setting this crate does not honour yet is refused, never ignored.

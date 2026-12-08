@@ -232,7 +232,10 @@ fn asked(op: &Operation) -> Result<Asked<'_>, ScribeError> {
     let (strategy, plane) = match &op.kind {
         OperationKind::ThreeAxis(s) => (s, None),
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
-        OperationKind::MultiAxis(_) => return Err(ScribeError::NotScribe(op.id.clone())),
+        // Multi-axis and 4th-axis operations are made by cam-multiaxis, never as a fixed-axis scribe.
+        OperationKind::MultiAxis(_) | OperationKind::RotaryIndexed { .. } | OperationKind::Wrapped { .. } => {
+            return Err(ScribeError::NotScribe(op.id.clone()));
+        }
     };
     match strategy {
         Strategy::Scribe { depth, passes, .. } => Ok((*depth, passes, plane)),
@@ -384,5 +387,14 @@ pub fn generate<K: Curves>(
         // Straight up from the cut's end: clear for the same reason.
         moves.push(rapid([end[0], end[1], if n + 1 == cuts.len() { clearance_z } else { retract_z }]));
     }
-    Ok(Toolpath { operation: op.id.clone(), tool: op.tool.clone(), spindle_rpm: op.spindle_rpm, coolant: op.coolant, work_plane, moves, findings })
+    Ok(Toolpath {
+        operation: op.id.clone(),
+        tool: op.tool.clone(),
+        spindle_rpm: op.spindle_rpm,
+        coolant: op.coolant,
+        work_plane,
+        moves,
+        findings,
+        rotary_lock: None,
+    })
 }
