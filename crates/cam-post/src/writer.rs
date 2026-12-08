@@ -31,7 +31,8 @@ impl Writer {
         if line.is_empty() {
             return;
         }
-        let numbered = solidcraft_cam_model::manual::words(line).ok().and_then(|w| w.first().copied()).is_some_and(|w| w.letter == 'N' && w.number.is_some());
+        let numbered =
+            solidcraft_cam_model::manual::words(line).ok().and_then(|w| w.first().copied()).is_some_and(|w| w.letter == 'N' && w.number.is_some());
         if numbered { self.lines.push(line.to_string()) } else { self.block(&[line]) }
     }
 

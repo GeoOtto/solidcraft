@@ -1178,8 +1178,26 @@ fn typed_lines_are_posted_as_typed_and_the_tool_is_called_again_after_them() {
     use solidcraft_cam_model::ManualAction;
     let lines = ManualAction::PassThrough { lines: vec![" M50 ".into(), "G04 P1.".into()] };
     let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Typed", lines), cut("Contour", "em")]);
-    assert_block(&text, &["G00 G53 Z0.", "(MANUAL NC - 2 LINES AS TYPED)", "M50", "G04 P1.", "G00 G53 Z0.", "T1 M06"]);
+    assert_block(&text, &["G00 G53 Z0.", "(MANUAL NC - 2 LINES AS TYPED)", "M50", "G04 P1.", "G20", "G00 G17 G40 G49 G80 G90 G94 G98"]);
     assert_eq!(text.matches("T1 M06").count(), 2, "{text}");
+}
+
+/// Verify Vera on #313: typed lines may leave the control in another mode (metric, incremental,
+/// inverse-time feed); the program's safe-start block goes again before the next operation, so it
+/// still reads inch, absolute, feed per minute.
+#[test]
+fn after_typed_lines_the_safe_start_block_is_written_again() {
+    use solidcraft_cam_model::ManualAction;
+    let lines = ManualAction::PassThrough { lines: vec!["G21 G91 G93".into()] };
+    let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Typed", lines), cut("Contour", "em")]);
+    let typed_at = text.lines().position(|l| l == "G21 G91 G93").unwrap_or(usize::MAX);
+    let after: Vec<&str> = text.lines().skip(typed_at.saturating_add(1)).collect();
+    assert_eq!(after.first().copied(), Some("G20"), "{text}");
+    assert_eq!(after.get(1).copied(), Some("G00 G17 G40 G49 G80 G90 G94 G98"), "{text}");
+    // The contour after it is cut in inch, absolute, per minute, with its tool called again.
+    assert_block(&text, &["T1 M06"]);
+    assert!(after.iter().any(|l| *l == "G01 X1. F10."), "{text}");
+    assert!(!after.iter().skip(2).any(|l| l.contains("G21") || l.contains("G91") || l.contains("G93")), "{text}");
 }
 
 #[test]

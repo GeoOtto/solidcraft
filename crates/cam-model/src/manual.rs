@@ -144,9 +144,10 @@ fn is(w: &Word, letter: char, numbers: &[f64]) -> bool {
     w.letter == letter && w.number.is_some_and(|n| numbers.contains(&n))
 }
 
-/// Whether any of `lines` can move the machine or change the tool: an axis word (`X Y Z A B C U
-/// V W`), `G28`, `G30` or `G53`, a `T` word or `M06`, or a call whose moves are unseen (`G65`,
-/// `M97`, `M98`). A line that does not read (unbalanced brackets) counts as moving: it is refused
+/// Whether any of `lines` can move the machine, change the tool, or change where zero is or how
+/// numbers read (so the warning says to run them single block first): an axis word (`X Y Z A B C
+/// U V W`), `G28`, `G30` or `G53`, a `T` word or `M06`, a call whose moves are unseen (`G65`,
+/// `M97`, `M98`), or `G10`, `G20`/`G21`, `G51`, `G52`, `G68`, `G92`, `G93` (Verify Vera on #312). A line that does not read (unbalanced brackets) counts as moving: it is refused
 /// by [`ManualNc::check`] anyway.
 #[must_use]
 pub fn moves(lines: &[String]) -> bool {
@@ -154,7 +155,7 @@ pub fn moves(lines: &[String]) -> bool {
         Err(_) => true,
         Ok(ws) => ws.iter().any(|w| {
             matches!(w.letter, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C' | 'U' | 'V' | 'W' | 'T')
-                || is(w, 'G', &[28.0, 30.0, 53.0, 65.0])
+                || is(w, 'G', &[10.0, 20.0, 21.0, 28.0, 30.0, 51.0, 52.0, 53.0, 65.0, 68.0, 92.0, 93.0])
                 || is(w, 'M', &[6.0, 97.0, 98.0])
         }),
     })

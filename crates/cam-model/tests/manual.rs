@@ -2,9 +2,7 @@
 //! word reader and the toolpath.
 
 use solidcraft_cam_model::manual::{Word, moves, words};
-use solidcraft_cam_model::{
-    Compensation, Coolant, FeedsSource, FindingKind, ManualAction, ManualNc, MoveKind, Operation, OperationKind, Strategy,
-};
+use solidcraft_cam_model::{Compensation, Coolant, FeedsSource, FindingKind, ManualAction, ManualNc, MoveKind, Operation, OperationKind, Strategy};
 
 fn op(action: ManualAction) -> Operation {
     Operation {
@@ -84,11 +82,10 @@ fn words_are_read_not_searched_for() {
     assert_eq!(w("(M30 X1.) M50"), vec![Word { letter: 'M', number: Some(50.0) }]);
     assert_eq!(w("#101=[ABS[#100]+1.]"), vec![]);
     assert_eq!(w("X#101"), vec![Word { letter: 'X', number: None }]);
-    assert_eq!(w("G01 X-1.5 F10."), vec![
-        Word { letter: 'G', number: Some(1.0) },
-        Word { letter: 'X', number: Some(-1.5) },
-        Word { letter: 'F', number: Some(10.0) }
-    ]);
+    assert_eq!(
+        w("G01 X-1.5 F10."),
+        vec![Word { letter: 'G', number: Some(1.0) }, Word { letter: 'X', number: Some(-1.5) }, Word { letter: 'F', number: Some(10.0) }]
+    );
     for bad in ["(open", "close)", "( a ( b )", "[1+2", "1]", "[ (x) ]"] {
         assert!(words(bad).is_err(), "{bad}");
     }
@@ -123,7 +120,8 @@ fn typed_lines_are_refused_only_for_what_ends_or_breaks_the_program() {
     assert!(ManualNc { action: ManualAction::PassThrough { lines: vec!["M50".into(); 51] } }.check().is_err());
 }
 
-/// Verify Vera: lines that can move the machine or change the tool hold Post.
+/// Verify Vera: lines that can move the machine, change the tool, or change where zero is or how
+/// numbers read are found (the warning then says to run them single block first).
 #[test]
 fn lines_that_can_move_the_machine_or_change_the_tool_are_found() {
     let m = |ls: &[&str]| moves(&ls.iter().map(|l| (*l).to_string()).collect::<Vec<_>>());
@@ -138,6 +136,14 @@ fn lines_that_can_move_the_machine_or_change_the_tool_are_found() {
         &["M06"],
         &["M6"],
         &["G65 P9853 T5"],
+        &["G92"],
+        &["G10 L2 P1"],
+        &["G52"],
+        &["G21"],
+        &["G20"],
+        &["G68 R30."],
+        &["G51 P2."],
+        &["G93"],
         &["M97 P100"],
         &["M98 P1000"],
         &["x1."],

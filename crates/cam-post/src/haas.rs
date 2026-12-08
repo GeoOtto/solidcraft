@@ -564,12 +564,7 @@ impl<'a> Haas<'a> {
                 self.w.comment(&line);
             }
         }
-        self.w.block(&[match self.units {
-            Units::Inch => "G20",
-            Units::Millimetre => "G21",
-        }]);
-        self.w.block(&["G00", "G17", "G40", "G49", "G80", "G90", "G94", "G98"]);
-        self.motion = Some("G00");
+        self.safe_start();
 
         let mut index = 0usize;
         for s in &job.setups {
@@ -593,6 +588,18 @@ impl<'a> Haas<'a> {
         }
         self.end();
         Ok(())
+    }
+
+    /// The program's units and safe-start block: written at the top, and again after typed lines,
+    /// which may have left any of these modes changed (Verify Vera on #313).
+    fn safe_start(&mut self) {
+        self.w.block(&[match self.units {
+            Units::Inch => "G20",
+            Units::Millimetre => "G21",
+        }]);
+        self.w.block(&["G00", "G17", "G40", "G49", "G80", "G90", "G94", "G98"]);
+        self.motion = Some("G00");
+        self.plane_code = "G17";
     }
 
     fn end(&mut self) {
@@ -854,6 +861,9 @@ impl<'a> Haas<'a> {
                 self.stopped = false;
             }
         }
+        // Typed lines may leave units, plane, comp, length offset, cycle, absolute/incremental,
+        // feed mode or return plane changed: the safe-start block goes again.
+        let typed = matches!(action, ManualAction::PassThrough { .. });
         // Forget everything modal: the next operation states it all again.
         self.motion = None;
         self.lin = [None, None, None];
@@ -865,6 +875,9 @@ impl<'a> Haas<'a> {
         self.angles = None;
         self.pos = None;
         self.axis = None;
+        if typed {
+            self.safe_start();
+        }
         // The operator may jog Z during a stop, and typed lines may move it: Z home is written
         // again before the next operation. A dwell moves nothing.
         self.retracted = matches!(action, ManualAction::Dwell { .. });
