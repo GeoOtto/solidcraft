@@ -86,7 +86,8 @@ impl Category {
             | Sel::Profile { .. } => Category::Sketch,
             Sel::Face { .. } | Sel::Feature { .. } => Category::Faces,
             Sel::Edge { .. } => Category::Edges,
-            Sel::Vertex { .. } | Sel::PointCloudPoint { .. } => Category::Vertices,
+            Sel::Vertex { .. } | Sel::PointCloudPoint { .. } | Sel::ToolpathPoint { .. } => Category::Vertices,
+            Sel::ToolpathMove { .. } => Category::Edges,
             Sel::Body { .. } | Sel::Occurrence { .. } => Category::Bodies,
             Sel::Plane { .. } | Sel::Axis { .. } | Sel::ConstructionPoint { .. } | Sel::Drawing { .. } => Category::Construction,
         }
@@ -403,7 +404,8 @@ fn rank(s: &Sel, sketching: bool) -> (u8, u8) {
         Sel::SketchPoint { .. } | Sel::SketchMidpoint { .. } | Sel::ExternalSketchPoint { .. } | Sel::PlacedSketchPoint { .. } => 0,
         Sel::SketchCurve { .. } | Sel::ExternalSketchCurve { .. } => 1,
         Sel::SketchConstraint { .. } => 2,
-        Sel::Vertex { .. } | Sel::ConstructionPoint { .. } | Sel::PointCloudPoint { .. } => 3,
+        Sel::Vertex { .. } | Sel::ConstructionPoint { .. } | Sel::PointCloudPoint { .. } | Sel::ToolpathPoint { .. } => 3,
+        Sel::ToolpathMove { .. } => 4,
         Sel::Edge { .. } => 4,
         Sel::Face { .. } | Sel::Feature { .. } => 5,
         Sel::Body { .. } | Sel::Occurrence { .. } => 6,
@@ -507,6 +509,7 @@ pub fn label(app: &SolveApp, sel: &Sel) -> String {
             let name = app.session.doc.point_clouds.iter().find(|c| c.id == *cloud).map(|c| c.name.as_str()).unwrap_or("Point Cloud");
             format!("Point {index} · {name}")
         }
+        Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } => crate::manufacture_toolpath_pick::item_label(&app.session, sel),
         Sel::Edge { body, index, .. } => format!("Edge {} · {body}", index + 1),
         Sel::Face { body, index, .. } => format!("Face {} · {body}", index + 1),
         Sel::Body { name } => format!("Body · {name}"),
@@ -542,7 +545,9 @@ fn icon(app: &SolveApp, sel: &Sel) -> &'static str {
         | Sel::PlacedSketchPoint { .. }
         | Sel::Vertex { .. }
         | Sel::ConstructionPoint { .. }
-        | Sel::PointCloudPoint { .. } => "point",
+        | Sel::PointCloudPoint { .. }
+        | Sel::ToolpathPoint { .. } => "point",
+        Sel::ToolpathMove { .. } => "line",
         Sel::SketchCurve { id, .. } => curve(app.session.active_sketch, id),
         Sel::ExternalSketchCurve { sketch, id } => curve(Some(*sketch), id),
         Sel::SketchConstraint { .. } => "dimension",
@@ -698,7 +703,13 @@ fn hierarchy_for(app: &SolveApp, sel: &Sel) -> Vec<GroupSeg> {
             let comp = app.session.doc.feature(*id).map(|f| f.component).unwrap_or(0);
             component_chain(app, comp)
         }
-        Sel::Plane { .. } | Sel::Axis { .. } | Sel::ConstructionPoint { .. } | Sel::PointCloudPoint { .. } | Sel::Drawing { .. } => Vec::new(),
+        Sel::Plane { .. }
+        | Sel::Axis { .. }
+        | Sel::ConstructionPoint { .. }
+        | Sel::PointCloudPoint { .. }
+        | Sel::Drawing { .. }
+        | Sel::ToolpathPoint { .. }
+        | Sel::ToolpathMove { .. } => Vec::new(),
     }
 }
 
