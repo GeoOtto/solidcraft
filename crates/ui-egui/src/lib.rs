@@ -194,6 +194,7 @@ pub mod manufacture_setup;
 pub mod manufacture_stock;
 mod manufacture_stock_view;
 pub mod manufacture_templates;
+mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
 pub mod manufacture_window;
