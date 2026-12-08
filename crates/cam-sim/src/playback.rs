@@ -12,13 +12,17 @@
 //! on from there. A keyframe is the exact stock after a whole number of spans, so the answer is
 //! the same whichever keyframes exist.
 
-use solidcraft_math::{Rigid3, Vec3};
+use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::cutter::Cutter;
 use crate::motion::{Pose, Span, spans};
 use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
 use crate::stock::DexelStock;
 use crate::{MAX_POSES, Obstacle, SimError};
+
+/// The longest one span may take on the display clock, seconds (a day). A span that would take
+/// longer (a feed that is next to nothing) is played at the rapid rate instead and noted.
+const LONGEST_SPAN: f64 = 86_400.0;
 
 /// How often the caller is asked whether to stop, in spans.
 const CANCEL_EVERY: usize = 64;
@@ -31,13 +35,17 @@ pub struct PlaybackOptions {
     pub process: ProcessOptions,
     /// The speed rapids are played at, mm/min.
     pub rapid_rate: f64,
-    /// The most memory the kept copies of the stock may take, bytes (estimated).
+    /// The speed a tool that tilts is played at, degrees/min: a span takes the longer of its
+    /// travel's time and its tilt's, so a tilt in place takes time too.
+    pub rotary_rate: f64,
+    /// The most memory the kept copies of the stock may take, bytes (estimated): a cap. The
+    /// uncut stock is always kept and is not counted.
     pub keyframe_bytes: usize,
 }
 
 impl Default for PlaybackOptions {
     fn default() -> Self {
-        PlaybackOptions { process: ProcessOptions::default(), rapid_rate: 20_000.0, keyframe_bytes: 256 << 20 }
+        PlaybackOptions { process: ProcessOptions::default(), rapid_rate: 20_000.0, rotary_rate: 3_000.0, keyframe_bytes: 256 << 20 }
     }
 }
 
@@ -79,19 +87,30 @@ pub struct Playback {
     ops: Vec<PlayedOp>,
     /// The stock after this many spans, in rising order; the first is the uncut stock (0 spans).
     keys: Vec<(usize, DexelStock)>,
+    /// The estimated size of the kept copies after the first, bytes.
+    kept_bytes: usize,
     notes: Vec<String>,
+    /// The operations left out, by id.
+    left_out: Vec<String>,
 }
 
-/// The seconds a span takes on the display clock, and whether its feed had to be replaced.
-fn span_seconds(span: &Span, rapid_rate: f64) -> (f64, bool) {
+/// The seconds a span takes on the display clock, and whether its feed had to be replaced: the
+/// longer of its travel at its feed (a rapid's at the rapid rate) and its tilt at the rotary rate.
+fn span_seconds(span: &Span, rapid_rate: f64, rotary_rate: f64) -> (f64, bool) {
     let length = span.length();
-    if !length.is_finite() || length <= 0.0 {
-        return (0.0, false);
+    let length = if length.is_finite() && length > 0.0 { length } else { 0.0 };
+    let tilt = span.axis_from.dot(span.axis_to).clamp(-1.0, 1.0).acos().to_degrees();
+    let tilting = if tilt.is_finite() && !span.fixed_axis() { tilt / rotary_rate * 60.0 } else { 0.0 };
+    let at_rapid = length / rapid_rate * 60.0;
+    if span.rapid || length <= 0.0 {
+        return (at_rapid.max(tilting), false);
     }
-    if span.rapid {
-        return (length / rapid_rate * 60.0, false);
+    let fed = length / span.feed * 60.0;
+    if span.feed.is_finite() && span.feed > 0.0 && fed.is_finite() && fed <= LONGEST_SPAN {
+        (fed.max(tilting), false)
+    } else {
+        (at_rapid.max(tilting), true)
     }
-    if span.feed.is_finite() && span.feed > 0.0 { (length / span.feed * 60.0, false) } else { (length / rapid_rate * 60.0, true) }
 }
 
 /// A rough size of a stock in memory, bytes.
@@ -125,6 +144,7 @@ impl Playback {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<Playback>, SimError> {
         let rapid_rate = crate::positive("rapid_rate", options.rapid_rate)?;
+        let rotary_rate = crate::positive("rotary_rate", options.rotary_rate)?;
         let process = ProcessOptions { model: StockModel::Centre, ..options.process.clone() };
         let Some((played, earlier)) = setups.split_last() else {
             return Err(SimError::Stock("there is no setup to play".into()));
@@ -139,6 +159,7 @@ impl Playback {
         let mut ends: Vec<f64> = Vec::new();
         let mut ops: Vec<PlayedOp> = Vec::new();
         let mut notes = Vec::new();
+        let mut left_out = Vec::new();
         let mut now = 0.0_f64;
         for op in &played.operations {
             if cancel() {
@@ -153,6 +174,7 @@ impl Playback {
                 Ok(x) => x,
                 Err(e) => {
                     notes.push(format!("{name}: left out of the playback ({e})"));
+                    left_out.push(name.clone());
                     continue;
                 }
             };
@@ -162,24 +184,27 @@ impl Playback {
             let (first, begins) = (all.len(), now);
             let mut replaced = 0usize;
             for s in these {
-                let (dt, bad) = span_seconds(&s, rapid_rate);
+                let (dt, bad) = span_seconds(&s, rapid_rate, rotary_rate);
                 replaced += usize::from(bad);
                 now += dt;
                 all.push(s);
                 ends.push(now);
             }
             if replaced > 0 {
-                notes.push(format!("{name}: {replaced} feed moves have no feed above zero and are played at the rapid rate"));
+                notes.push(format!("{name}: {replaced} feed moves have no usable feed and are played at the rapid rate"));
             }
             ops.push(PlayedOp { operation: name.clone(), start: begins, end: now, first, last: all.len(), cutter });
         }
-        // Cut once from start to end, keeping copies of the stock on the way: evenly by span,
-        // as many as the memory allows, and at each operation's start while that still fits.
+        // Cut once from start to end, keeping copies of the stock on the way: evenly by span, as
+        // many as the memory is likely to allow, and at each operation's start while that still
+        // fits. Each copy's size is added up as it is kept, and no copy is kept that would take
+        // the sum past the budget: the budget is a cap, whatever the cuts do to the stock's size.
         let room = (options.keyframe_bytes / stock_bytes(&start.dexels)).clamp(1, 4096);
         let every = all.len().div_ceil(room).max(1);
         let at_ops = ops.len() * 2 <= room;
         let mut stock = start.dexels;
         let mut keys = vec![(0usize, stock.clone())];
+        let mut kept_bytes = 0usize;
         for op in &ops {
             for k in op.first..op.last {
                 if k % CANCEL_EVERY == 0 && cancel() {
@@ -187,14 +212,18 @@ impl Playback {
                 }
                 let wanted = k > 0 && (k % every == 0 || (at_ops && k == op.first));
                 if wanted && keys.last().is_some_and(|(n, _)| *n < k) {
-                    keys.push((k, stock.clone()));
+                    let size = stock_bytes(&stock);
+                    if kept_bytes.saturating_add(size) <= options.keyframe_bytes {
+                        kept_bytes += size;
+                        keys.push((k, stock.clone()));
+                    }
                 }
                 if let Some(s) = all.get(k).filter(|s| !s.rapid) {
                     stock.cut_span(&op.cutter, s);
                 }
             }
         }
-        Ok(Some(Playback { frame, spans: all, ends, ops, keys, notes }))
+        Ok(Some(Playback { frame, spans: all, ends, ops, keys, kept_bytes, notes, left_out }))
     }
 
     /// The setup's length on the display clock, seconds.
@@ -215,6 +244,19 @@ impl Playback {
         &self.notes
     }
 
+    /// The operations left out of the playback (each also has a note), by id, in order.
+    #[must_use]
+    pub fn left_out(&self) -> &[String] {
+        &self.left_out
+    }
+
+    /// The estimated size of the kept copies of the stock after the uncut one, bytes: never over
+    /// the options' `keyframe_bytes`.
+    #[must_use]
+    pub fn kept_bytes(&self) -> usize {
+        self.kept_bytes
+    }
+
     /// How many copies of the stock are kept.
     #[must_use]
     pub fn keyframes(&self) -> usize {
@@ -226,14 +268,25 @@ impl Playback {
         if t.is_nan() { 0.0 } else { t.clamp(0.0, self.duration()) }
     }
 
-    /// The span being run at `t` and how far along it the tool is (0..=1).
-    fn span_at(&self, t: f64) -> Option<(usize, f64)> {
+    /// How many spans are wholly done at `t` (every span that ends at or before it, so a span
+    /// that takes no time is done the moment it is reached), and how far along the next one the
+    /// tool is (0..1); `None` for the second when every span is done.
+    fn progress(&self, t: f64) -> (usize, Option<f64>) {
         let t = self.clamp(t);
-        let k = self.ends.partition_point(|e| *e < t).min(self.spans.len().checked_sub(1)?);
-        let end = self.ends.get(k).copied()?;
-        let begin = k.checked_sub(1).and_then(|p| self.ends.get(p).copied()).unwrap_or(0.0);
-        let f = if end > begin { ((t - begin) / (end - begin)).clamp(0.0, 1.0) } else { 1.0 };
-        Some((k, f))
+        let done = self.ends.partition_point(|e| *e <= t);
+        let Some(end) = self.ends.get(done).copied() else { return (done, None) };
+        let begin = done.checked_sub(1).and_then(|p| self.ends.get(p).copied()).unwrap_or(0.0);
+        // The span under way ends after t, so it takes time.
+        (done, Some(if end > begin { ((t - begin) / (end - begin)).clamp(0.0, 1.0) } else { 0.0 }))
+    }
+
+    /// The span the tool is on at `t` and how far along it (0..=1): the one under way, or the
+    /// last one at its end once all are done.
+    fn span_at(&self, t: f64) -> Option<(usize, f64)> {
+        match self.progress(t) {
+            (done, Some(f)) => Some((done, f)),
+            (done, None) => Some((done.checked_sub(1)?, 1.0)),
+        }
     }
 
     /// The operation span `k` belongs to.
@@ -265,13 +318,8 @@ impl Playback {
     /// and then; once it answers true the answer is `None`.
     #[must_use]
     pub fn stock_at(&self, t: f64, cancel: &dyn Fn() -> bool) -> Option<InProcessStock> {
-        let at = self.span_at(t);
-        // Spans wholly done at t: all before the one under way, and that one too at its end.
-        let (whole, part) = match at {
-            Some((k, f)) if f >= 1.0 => (k + 1, None),
-            Some((k, f)) => (k, Some((k, f))),
-            None => (0, None),
-        };
+        let (whole, part) = self.progress(t);
+        let part = part.map(|f| (whole, f));
         let from = self.keys.partition_point(|(n, _)| *n <= whole).checked_sub(1)?;
         let (done, key) = self.keys.get(from)?;
         let mut stock = key.clone();
