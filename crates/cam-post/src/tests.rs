@@ -1196,7 +1196,7 @@ fn after_typed_lines_the_safe_start_block_is_written_again() {
     assert_eq!(after.get(1).copied(), Some("G00 G17 G40 G49 G80 G90 G94 G98"), "{text}");
     // The contour after it is cut in inch, absolute, per minute, with its tool called again.
     assert_block(&text, &["T1 M06"]);
-    assert!(after.iter().any(|l| *l == "G01 X1. F10."), "{text}");
+    assert!(after.contains(&"G01 X1. F10."), "{text}");
     assert!(!after.iter().skip(2).any(|l| l.contains("G21") || l.contains("G91") || l.contains("G93")), "{text}");
 }
 
