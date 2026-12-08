@@ -93,12 +93,13 @@ impl StockViewJob {
                     return Err(STOPPED.into());
                 }
                 let Some(tool) = mfg.tool(&o.tool) else {
-                    notes.push(format!("{}: its tool is missing from the job's tool list, so it cuts nothing here", o.name));
+                    notes.push(format!("'{}' has no tool in the job's tool list, so the stock is shown without its cut", o.name));
                     continue;
                 };
                 match toolpath_of(s, &st, &o.id) {
                     Ok((t, _, _)) => runs.push((t, tool)),
-                    Err(e) => notes.push(format!("{}: no toolpath ({e}), so it cuts nothing here", o.name)),
+                    // Why it has none is on the operation's own row; here it is said in shop words.
+                    Err(_) => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
                 }
             }
             made.push((su, runs));
@@ -127,13 +128,16 @@ impl StockViewJob {
             let mut these = notes.clone();
             for ss in &done.setups {
                 for op in &ss.operations {
-                    if let Err(e) = &op.report {
+                    if op.report.is_err() {
                         let name = mfg.find_operation(&op.operation).map_or(op.operation.clone(), |(a, b)| mfg.setups[a].operations[b].name.clone());
-                        these.push(format!("{name}: the simulation stopped part way ({e})"));
+                        these.push(format!("'{name}' could not be followed to its end, so the stock shows only part of its cut"));
                     }
                 }
             }
-            let stock = done.after(&setup.id, &self.operation).ok_or("the simulation did not reach this operation")?;
+            // The picked operation itself may have been left out (no toolpath yet): the stock is
+            // then the one after the last operation before it that cut, or the uncut stock.
+            let stock =
+                done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or("this setup's stock could not be worked out")?;
             let used = stock.dexels.cell();
             match stock.solid_mesh(MAX_SHOWN_TRIANGLES) {
                 Ok(mesh) => return Ok(shown(&self.operation, &mesh, used, these)),
