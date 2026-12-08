@@ -280,7 +280,9 @@ impl OperationForm {
             axial_stock: len(0.0),
             clearance: len(top + CLEARANCE_ABOVE),
             retract: len(top + RETRACT_ABOVE),
-            ramp: true,
+            // Straight down by default; a ramp is a box the programmer ticks (George, 2026-12-08:
+            // "please stop having ramp into cut the default on everything"). 3 deg when ticked.
+            ramp: false,
             ramp_angle: "3 deg".into(),
             lead_radius: len(1.0),
             side: 0,
