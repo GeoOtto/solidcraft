@@ -640,7 +640,8 @@ fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups
             "G65 P9832",
             "G65 P9810 X1. Y1. Z0.4 F40.",
             "G65 P9811 Z0. Q0.4 S2",
-            "G00 Z1.",
+            // Up again still protected: the probe is on until P9833.
+            "G65 P9810 X1. Y1. Z1. F40.",
             "G65 P9833",
         ],
     );
@@ -678,7 +679,8 @@ fn webs_pockets_bosses_and_bores_post_their_cycles_and_an_extended_offset_is_s15
             "G65 P9810 X0. Y0. Z1. F40.",
             "G65 P9810 X3. Y0. Z0.25 F40.",
             "G65 P9814 D1.5 Z-0.25 Q0.4 R0.2 S154.03",
-            "G00 Z1.",
+            // The last rapid up, still with the probe on: protected at the probe feed before it.
+            "G65 P9810 X3. Y0. Z1. F40.",
             "G65 P9833",
         ],
     );
@@ -708,7 +710,8 @@ fn corners_post_p9816_and_p9815_with_the_corners_position() {
             "G65 P9810 X-0.5 Y-0.5 Z-0.25 F40.",
             "G65 P9816 X0. Y0. Q0.4 S1",
             "G65 P9810 X-0.5 Y-0.5 Z1. F40.",
-            "G00 X0.5 Y0.5",
+            // Between spots: a protected move, not G00 (the shop's VF-2SS programs, ProShop #18).
+            "G65 P9810 X0.5 Y0.5 Z1. F40.",
             "G65 P9810 X0.5 Y0.5 Z-0.25 F40.",
             "G65 P9815 X1. Y1. Q0.4 S1",
             "G65 P9810 X0.5 Y0.5 Z1. F40.",
