@@ -11,12 +11,12 @@
 use solidcraft_cam_smooth::{Arc, Guard, P};
 
 use crate::path::widened;
-use crate::search::{self, MoveCheck};
-use crate::{Part3d, Stack, Stop, SurfaceError};
+use crate::search::MoveCheck;
+use crate::{search::Surface, Stack, Stop, SurfaceError};
 
 /// The proof a 3D strategy hands the fitter.
 pub struct SurfaceGuard<'a> {
-    pub part: &'a Part3d,
+    pub part: &'a dyn Surface,
     pub stack: &'a Stack,
     /// The loops a cutting move's tool centre must stay in, if any.
     pub region: Option<&'a [Vec<[f64; 2]>]>,
@@ -36,7 +36,7 @@ impl Guard for SurfaceGuard<'_> {
 
 /// [`SurfaceGuard`] for fitting on several cores at once: the stop flag alone, no progress report.
 pub(crate) struct SharedGuard<'a> {
-    pub part: &'a Part3d,
+    pub part: &'a dyn Surface,
     pub stack: &'a Stack,
     pub region: Option<&'a [Vec<[f64; 2]>]>,
     pub tolerance: f64,
@@ -54,7 +54,7 @@ impl Guard for SharedGuard<'_> {
 
 /// Whether a cutting line is proved clear and inside `region`.
 pub(crate) fn line_clear(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: Option<&[Vec<[f64; 2]>]>,
     a: P,
@@ -67,12 +67,12 @@ pub(crate) fn line_clear(
     {
         return Ok(false);
     }
-    Ok(search::check_move(part, stack, a, b, 0.25 * tol, stop)? == MoveCheck::Clear)
+    Ok(part.check_move(stack, a, b, 0.25 * tol, stop)? == MoveCheck::Clear)
 }
 
 /// Whether a cutting arc is proved clear and inside `region`.
 pub(crate) fn arc_clear(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: Option<&[Vec<[f64; 2]>]>,
     from: P,
@@ -103,7 +103,7 @@ pub(crate) fn arc_clear(
         stop.check()?;
         p[c] = if k + 1 == n { arc.to[c] } else { from[c] + (arc.to[c] - from[c]) * (k + 1) as f64 / n as f64 };
         let low = |q: P| [q[0], q[1], q[2] - sag];
-        if search::check_move(part, &grown, low(at), low(p), 0.25 * tol, stop)? != MoveCheck::Clear {
+        if part.check_move(&grown, low(at), low(p), 0.25 * tol, stop)? != MoveCheck::Clear {
             return Ok(false);
         }
         at = p;

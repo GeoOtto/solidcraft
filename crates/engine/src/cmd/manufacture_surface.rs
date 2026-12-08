@@ -19,6 +19,8 @@ use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::steep::{self, SteepShallow};
+use solidcraft_cam_surface::facets::Facets;
+use solidcraft_cam_surface::search::Surface;
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -139,7 +141,13 @@ fn make_3d(
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
         None => wcs,
     };
-    let (part, used) = read_part(st, setup, surfaces, &frame)?;
+    let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
+    // The fast part where it could be made (George, 2026-12-08), else the exact faces.
+    let exact = part;
+    let part: &dyn Surface = match &facets {
+        Some(f) => f,
+        None => &exact,
+    };
     let stack = tool_stack(tool, passes, surfaces)?;
     let region = match boundary {
         Boundary3d::Part => {
@@ -147,7 +155,7 @@ fn make_3d(
             // outline: the outside walls are finished, and roughing has room to clear round
             // them (with only a radius there would be no room beside a wall).
             let grow = tool.diameter + passes.radial_stock_to_leave.max(0.0);
-            let loops = solidcraft_cam_surface::silhouette::outline(&part, grow, stop).map_err(|e| e.to_string())?;
+            let loops = solidcraft_cam_surface::silhouette::outline(part, grow, stop).map_err(|e| e.to_string())?;
             if loops.is_empty() {
                 asked.push("The part's outline could not be read: the stock was used as the boundary".to_string());
                 boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
@@ -186,7 +194,7 @@ fn make_3d(
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough_spread(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once))
+            let got = rough3d::rough_spread(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once))
                 .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
@@ -206,7 +214,7 @@ fn make_3d(
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
             };
-            let got = parallel::parallel(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         Strategy::SteepShallow3d { slope, direction, .. } => {
@@ -230,7 +238,7 @@ fn make_3d(
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
             };
-            let got = steep::steep_shallow(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         _ => return Ok(None),
@@ -253,7 +261,17 @@ fn make_3d(
 /// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`
 /// for `surfaces[g - 1]`), and the names of the bodies read. A helper body named only by a `Ride`
 /// group is read whole, every face of it ridden on.
-fn read_part(st: &ModelState, setup: &Setup, surfaces: &[SurfaceGroup], frame: &Frame) -> Result<(Part3d, Vec<String>), String> {
+///
+/// With them, the same faces as facets no further than `bound` from the true ones
+/// ([`Facets`]), from the kernel's own mesher; `None` when any face could not be meshed (the
+/// exact faces are then used: a face left out of the facets would be cut through).
+fn read_part(
+    st: &ModelState,
+    setup: &Setup,
+    surfaces: &[SurfaceGroup],
+    frame: &Frame,
+    bound: f64,
+) -> Result<(Part3d, Option<Facets>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in &setup.part_bodies {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -305,7 +323,40 @@ fn read_part(st: &ModelState, setup: &Setup, surfaces: &[SurfaceGroup], frame: &
     let tagged: Vec<(&solidcraft_kernel_api::record::brep::Brep, &[usize])> = records.iter().map(|(b, g)| (b.record(), &g[..])).collect();
     let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
     let part = Part3d::read_grouped(&tagged, &surface_frame).map_err(|e| e.to_string())?;
-    Ok((part, bodies.into_iter().map(|(n, _)| n).collect()))
+    let facets = facets_of(&records, &surface_frame, bound);
+    Ok((part, facets, bodies.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// The share of an operation's tolerance its facets may stand off the true faces: the tool is
+/// grown by as much again, so the two together take a quarter of the tolerance.
+const FACET_SHARE: f64 = 0.125;
+
+/// `bodies`' faces as facets in `frame`, each in its face's group; `None` when a body has a face
+/// the mesher left out, or could not be meshed.
+fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Option<Facets> {
+    if !(bound.is_finite() && bound > 0.0) {
+        return None;
+    }
+    let mut triangles = Vec::new();
+    for (body, groups) in bodies {
+        let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).ok()?;
+        let faces = body.record().faces.len();
+        let mut seen = vec![false; faces];
+        let at = |i: u32| {
+            let p = mesh.positions.get(i as usize)?;
+            let q = frame.map([p.x, p.y, p.z, 1.0]);
+            Some([q[0], q[1], q[2]])
+        };
+        for (t, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+            let face = *face as usize;
+            *seen.get_mut(face)? = true;
+            triangles.push(([at(t[0])?, at(t[1])?, at(t[2])?], groups.get(face).copied().unwrap_or(0)));
+        }
+        if mesh.triangles.len() != mesh.tri_face.len() || seen.iter().any(|s| !s) {
+            return None;
+        }
+    }
+    Facets::new(triangles, bound).ok()
 }
 
 /// The tool with the operation's stock to leave on the part, and each surface group's own.

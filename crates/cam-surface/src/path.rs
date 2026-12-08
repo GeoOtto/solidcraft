@@ -2,9 +2,9 @@
 //! of tip points whose every move is proved clear of the part. The building block of the 3D
 //! strategies (parallel passes, links, ramps).
 
-use crate::search::{self, MoveCheck};
+use crate::search::MoveCheck;
 use crate::stack::{Part, Stack};
-use crate::{Part3d, Stop, SurfaceError};
+use crate::{search::Surface, Stop, SurfaceError};
 
 /// Halvings of one line before a stretch is bridged over the top instead.
 const MAX_SPLIT: u32 = 20;
@@ -31,7 +31,7 @@ pub(crate) fn widened(stack: &Stack, d: f64) -> Stack {
 /// `tolerance` above the lowest the tool may go where settled. Every move of the result is proved
 /// clear; a stretch that can't be proved by halving is bridged: up at its start, across at a height
 /// proved above the whole stretch, down at its end.
-pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64, tolerance: f64, stop: Stop) -> Result<Followed, SurfaceError> {
+pub fn follow(part: &dyn Surface, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64, tolerance: f64, stop: Stop) -> Result<Followed, SurfaceError> {
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(SurfaceError::Parameter { name: "tolerance", value: tolerance });
     }
@@ -41,7 +41,7 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
     let half = 0.5 * tolerance;
     let mut out = Followed::default();
     let tip = |x: f64, y: f64, out: &mut Followed| -> Result<[f64; 3], SurfaceError> {
-        let d = search::drop(part, stack, x, y, half, stop)?;
+        let d = part.drop(stack, x, y, half, stop)?;
         // Lifted by half the tolerance, so a move between neighbours has room to be proved.
         let z = d.z.map_or(floor, |z| (z + half).max(floor));
         let p = [x, y, z];
@@ -66,12 +66,12 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
         let mut lift = 0.0;
         while lift <= 8.0 * tolerance {
             let q = [p[0], p[1], p[2] + lift];
-            if search::check_move(part, stack, q, q, half * 0.5, stop)? == MoveCheck::Clear {
+            if part.check_move(stack, q, q, half * 0.5, stop)? == MoveCheck::Clear {
                 return Ok(q);
             }
             lift = if lift == 0.0 { 0.25 * tolerance } else { 2.0 * lift };
         }
-        let d = search::drop(part, &wide, p[0], p[1], 0.25 * tolerance, stop)?;
+        let d = part.drop(&wide, p[0], p[1], 0.25 * tolerance, stop)?;
         Ok([p[0], p[1], d.z.map_or(floor, |z| (z + room).max(floor)).max(p[2])])
     };
     let pa = proved(tip(a[0], a[1], &mut out)?)?;
@@ -87,7 +87,7 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
             Some((old, new)) if old == p => new,
             _ => p,
         };
-        match search::check_move(part, stack, p, q, half * 0.5, stop)? {
+        match part.check_move(stack, p, q, half * 0.5, stop)? {
             // Clear, but in a hollow the chord can stand off the surface by more than the
             // tolerance between its ends (it sags away from a concave surface, into the air):
             // halve it too, so the path keeps the tolerance both ways.
@@ -115,7 +115,7 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
                 // Bridge: the widened tool's drop at the middle is above every placement along it.
                 let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
                 let w = widened(stack, 0.5 * len + room);
-                let d = search::drop(part, &w, 0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), half, stop)?;
+                let d = part.drop(&w, 0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), half, stop)?;
                 let landing = proved(q)?;
                 if landing != q {
                     moved = Some((q, landing));

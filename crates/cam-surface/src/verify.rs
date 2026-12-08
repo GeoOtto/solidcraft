@@ -8,13 +8,13 @@
 
 use solidcraft_cam_model::{Move, MoveKind};
 
-use crate::search::{self, MoveCheck};
-use crate::{Part3d, Stack, Stop, SurfaceError};
+use crate::search::MoveCheck;
+use crate::{search::Surface, Stack, Stop, SurfaceError};
 
 /// Checks `moves` from `start` (the tool's place before the first move, if known). `region`: the
 /// loops the tool's centre must stay inside on cutting moves, `None` for no boundary.
 pub fn verify(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: Option<&[Vec<[f64; 2]>]>,
     moves: &[Move],
@@ -63,7 +63,7 @@ pub fn verify(
         } else {
             (p, q)
         };
-        if search::check_move(part, stack, from, to, 0.25 * tolerance, stop)? != MoveCheck::Clear {
+        if part.check_move(stack, from, to, 0.25 * tolerance, stop)? != MoveCheck::Clear {
             return Err(unsafe_at("a move not proved clear of the surfaces"));
         }
         if m.kind == MoveKind::Linear

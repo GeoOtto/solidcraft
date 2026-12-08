@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use crate::path::widened;
 use crate::search;
-use crate::{Part3d, Stack, Stop, SurfaceError};
+use crate::{search::Surface, Stack, Stop, SurfaceError};
 
 /// Shortest line the straightening makes when it can (mm).
 pub const MIN_SEGMENT: f64 = 0.05;
@@ -64,7 +64,7 @@ impl Grid {
 /// (XY), resolved to `cell` (mm). `tolerance` is the drops' tolerance.
 #[allow(clippy::too_many_arguments)]
 pub fn level(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     z: f64,
     min: [f64; 2],
@@ -145,7 +145,7 @@ struct Walk {
 /// less is not worked through but listed in `deferred`, in the order the walk comes to it.
 #[allow(clippy::too_many_arguments)]
 fn walk(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     z: f64,
     min: [f64; 2],
@@ -183,14 +183,14 @@ fn walk(
         // distance, and a point in the cell is at most `reach` further from it).
         if s > 1 {
             let reach = half * std::f64::consts::SQRT_2;
-            if let search::Fit::Above { at, group } = search::fits(part, stack, centre[0], centre[1], z, tolerance, stop)? {
+            if let search::Fit::Above { at, group } = part.fits(stack, centre[0], centre[1], z, tolerance, stop)? {
                 let rho = (at[0] - centre[0]).hypot(at[1] - centre[1]) + reach;
                 if stack.group(group).iter().filter_map(|p| p.height(rho)).any(|h| at[2] - h > z) {
                     continue;
                 }
             }
         }
-        match search::fits(part, wide, centre[0], centre[1], z, tolerance, stop)? {
+        match part.fits(wide, centre[0], centre[1], z, tolerance, stop)? {
             search::Fit::Proved => {
                 out.allowed.push((i, j, s));
                 continue;
