@@ -54,6 +54,7 @@ mod plugin;
 mod preview;
 mod profiling;
 mod recipe;
+mod reference_print;
 mod render;
 mod spatial;
 mod textconv;
@@ -82,6 +83,8 @@ const USAGE_SKILL: &str = "  solidcraft-cli skill [NAME [FILE]]\n      (the guid
 const USAGE_EVAL: &str = "  solidcraft-cli eval <script.json|design.sc|part.step> [--in design.sc|part.step] [--json-out FILE] [--allow-errors] [--quiet] [--profile] [--profile-out trace.json] [--validation each_step|each_feature|off]     (alias: inspect)\n  solidcraft-cli eval --in <script.json|design.sc|part.step> [--json-out FILE]\n      (with both inputs, runs the positional script on --in before measuring; does not automatically save the modified design)\n      (--json-out FILE writes the JSON that run (with --results, else the measurement) and eval print to FILE instead of stdout,\n       as plain UTF-8: a shell's > can re-encode it, e.g. Windows PowerShell adds a byte-order mark)\n      (--profile, --profile-out and --validation as for run; --quiet prints no report to stdout, as for run: the exit status\n       still says whether a feature failed or a body could not be measured, and a --json-out file is still written)\n      (a body the kernel cannot measure is left out of the totals, so they are not the whole part: eval names it on stderr\n       and exits 1, as a failed feature does; --allow-errors exits 0 anyway)\n";
 /// `check`'s lines in the usage.
 const USAGE_CHECK: &str = "  solidcraft-cli check <design.sc|script.json> [--drawing ID|NAME] [--sheet ID|NAME] [--json-out FILE]\n      (Check Drawing, drawing.check, on each drawing of the design, or the one --drawing names, by id or name: prints\n       {drawings: [{id, name, check: drawing.check's reply}], findings: the total}, or writes it to --json-out FILE;\n       --sheet checks that sheet only; exits with 1 when anything is found, after the report, and on an error, with none)\n";
+/// `reference-print`'s lines in the usage.
+const USAGE_REFERENCE_PRINT: &str = "  solidcraft-cli reference-print <part.step|design.sc> --out PRINT.pdf [--part NUMBER] [--rev REV] [--name TEXT] [--material TEXT]\n                     [--customer CODE] [--work-order NUMBER] [--date TEXT] [--company TEXT] [--logo FILE.png|.jpg]\n                     [--title-block FILE.json] [--units in|mm] [--keywords TEXT] [--json-out FILE]\n      (a basic reference print of a part that has none, made from the model with no window: one 11 x 17 in sheet with\n       the front, top and right views in third angle, an isometric view, the overall sizes in both units (--units leads,\n       default in) and a title block that says it is for reference only; prints {pdf, drawing, body, overall_mm,\n       dimensions, notes}, or writes it to --json-out FILE;\n       a PRINT.pdf that exists is never written over: the run fails and the file stays as it is;\n       --title-block: a title block definition as drawing.sheet.set takes it, in place of the built-in one; its cells\n       named customer, work_order, date, units, overall and logo are the ones filled;\n       --keywords: the PDF's Keywords property, default `reference print`;\n       a size with no two flat faces to measure between is left off the views and stays in the overall size cell)\n";
 /// `script`'s lines in the usage.
 const USAGE_SCRIPT: &str = "  solidcraft-cli script <design.sc|script.json> [--out script.json]\n      (the design's history as a command script that eval and run replay)\n";
 /// `textconv`'s lines in the usage.
@@ -163,6 +166,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "eval", usage: USAGE_EVAL, listed: true },
     Command { name: "inspect", usage: USAGE_EVAL, listed: false },
     Command { name: "check", usage: USAGE_CHECK, listed: true },
+    Command { name: "reference-print", usage: USAGE_REFERENCE_PRINT, listed: true },
     Command { name: "script", usage: USAGE_SCRIPT, listed: true },
     Command { name: "textconv", usage: USAGE_TEXTCONV, listed: true },
     Command { name: "export-snapshot", usage: USAGE_EXPORT_SNAPSHOT, listed: true },
@@ -377,6 +381,7 @@ fn run_command(args: &[String]) -> Result<(), String> {
         Some("run") => cmd_run(&args[1..]),
         Some("eval" | "inspect") => cmd_eval(&args[1..]),
         Some("check") => check::run(&args[1..]),
+        Some("reference-print") => reference_print::run(&args[1..]),
         Some("script") => cmd_script(&args[1..]),
         Some("textconv") => textconv::run(&args[1..]),
         Some("export-snapshot") => cmd_export_snapshot(&args[1..]),
