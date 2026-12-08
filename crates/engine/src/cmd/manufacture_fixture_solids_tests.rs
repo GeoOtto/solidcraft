@@ -17,14 +17,14 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
-fn folder() -> tempfile::TempDir {
+pub(crate) fn folder() -> tempfile::TempDir {
     tempfile::Builder::new().prefix("solidcraft-fixture-solids-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// A vise of three boxes, written as `vise.step` in `dir`: the base below the jaw floor (z 50), the
 /// fixed jaw behind y = 0, the moving jaw from y 50 (the drawn opening), jaws 40 high, 120 long.
 /// Returns the file's hash.
-fn write_vise(dir: &std::path::Path) -> String {
+pub(crate) fn write_vise(dir: &std::path::Path) -> String {
     let mut s = Session::default();
     for (name, corner, size) in
         [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
@@ -40,7 +40,7 @@ fn write_vise(dir: &std::path::Path) -> String {
     sha256_hex(&std::fs::read(&path).unwrap())
 }
 
-fn vise(sha256: &str) -> FixtureDef {
+pub(crate) fn vise(sha256: &str) -> FixtureDef {
     FixtureDef {
         proshop: None,
         id: "vise".into(),
@@ -69,12 +69,12 @@ fn vise(sha256: &str) -> FixtureDef {
     }
 }
 
-fn plain() -> FixtureConfig {
+pub(crate) fn plain() -> FixtureConfig {
     FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
 }
 
 /// A setup with the default WCS (the design's), `stock`, and the vise in `config`.
-fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
+pub(crate) fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
     run(&mut s, "cam.setup.create", json!({}));
@@ -84,7 +84,7 @@ fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
     setup
 }
 
-fn near(a: Vec3, b: [f64; 3]) -> bool {
+pub(crate) fn near(a: Vec3, b: [f64; 3]) -> bool {
     (a.x - b[0]).abs() < 1e-6 && (a.y - b[1]).abs() < 1e-6 && (a.z - b[2]).abs() < 1e-6
 }
 
