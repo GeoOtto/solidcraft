@@ -49,10 +49,12 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
-            | Strategy::Probe(_) => None,
+            | Strategy::Probe(_)
+            // An imported toolpath's heights are in its stored moves.
+            | Strategy::Locked(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
-        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     }
 }
 
@@ -76,10 +78,12 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
-            | Strategy::Probe(_) => None,
+            | Strategy::Probe(_)
+            // An imported toolpath's heights are in its stored moves.
+            | Strategy::Locked(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
-        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     }
 }
 

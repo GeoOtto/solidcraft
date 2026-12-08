@@ -340,7 +340,7 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
 /// each kind that holds the post ([`FindingKind::holds_post`]). A post holds on each like an
 /// unchecked part check (Verify Vera, 2026-12-07).
-pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> Vec<String> {
+pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: DisplayUnits) -> Vec<String> {
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
     let mut out = Vec::new();
@@ -357,14 +357,41 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::EditSkipped { edit, .. } => {
                     format!("{op}: the hand edit {edit} could not be made, so the toolpath is not the one that was edited")
                 }
+                // The setup's, not the operation's: said once whichever toolpaths carry it.
+                kind @ FindingKind::ZeroPicksMoved { .. } => zero_line(kind, units).unwrap_or_default(),
+                FindingKind::LockedNotChecked => {
+                    format!("{op} is an imported toolpath not yet checked against the part, fixtures and stock as they are now")
+                }
+                FindingKind::LockedModelChanged { import } => {
+                    format!("{op} is an imported toolpath made for an older version of model {import}")
+                }
+                FindingKind::LockedMovesMissing => format!("{op} is an imported toolpath whose moves are missing or damaged"),
+                FindingKind::LockedHolderUnproved { reason } => {
+                    format!("{op} is an imported toolpath whose holder is not proved clear ({reason})")
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
-            if !out.contains(&line) {
+            if !line.is_empty() && !out.contains(&line) {
                 out.push(line);
             }
         }
     }
     out
+}
+
+/// The hold line for a setup whose zero picks no longer give its stored zero, in the design's
+/// units; `None` for any other finding.
+pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<String> {
+    let FindingKind::ZeroPicksMoved { by, why } = kind else { return None };
+    Some(if why.is_empty() {
+        let by = match units {
+            DisplayUnits::Inches => format!("{:.4}\"", by / 25.4),
+            DisplayUnits::Millimetres => format!("{by:.3} mm"),
+        };
+        format!("the zero is not confirmed: the faces it was picked from have moved {by} since it was set; set the zero again")
+    } else {
+        format!("the zero is not confirmed: {why}; set the zero again")
+    })
 }
 
 fn owned(paths: Vec<(String, Arc<Toolpath>)>) -> Vec<Toolpath> {
@@ -396,7 +423,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let shared = setup_toolpaths(s, &setup.id).map_err(|e| bad(CMD, e.to_string()))?;
     let stock = stock_issues(s, &setup, &shared, w);
     let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w);
-    unchecked.extend(finding_holds(&setup, &shared));
+    unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
     let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None);
     let mut out = report(&setup, &sheet, &toolpaths, stock);
@@ -525,7 +552,14 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
-    unchecked.extend(finding_holds(&setup, &shared));
+    unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
+    // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
+    // changed after it was made.
+    if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, display_units(s)))
+        && !unchecked.contains(&line)
+    {
+        unchecked.push(line);
+    }
     warnings.splice(0..0, part_notes.into_iter().chain(stock.notes));
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, even when posted anyway, since the person asked it to stop.
