@@ -144,8 +144,12 @@ fn box_bounds_hold_without_asking_the_kernel() {
     // Clear of the block by 3 in X: at least 3 (the true least is 3); touching it: no claim.
     let b = part.box_bounds(Vec3::new(53.0, 0.0, 0.0), Vec3::new(60.0, 10.0, 10.0)).unwrap().unwrap();
     assert!((b.0 - 3.0).abs() < 1e-9 && b.1 == f64::INFINITY);
+    // Reaching 10 into the block's box: no point of it is more than 10 inside the block.
     let b = part.box_bounds(Vec3::new(40.0, 0.0, 0.0), Vec3::new(60.0, 10.0, 10.0)).unwrap().unwrap();
-    assert!(b.0 == f64::NEG_INFINITY);
+    assert!((-10.0 - 1e-3..=-10.0).contains(&b.0), "{}", b.0);
+    // Lying on its top (or a hair into it): not in it by more than that hair.
+    let b = part.box_bounds(Vec3::new(10.0, 10.0, 20.0 - 1e-9), Vec3::new(20.0, 20.0, 25.0)).unwrap().unwrap();
+    assert!((-1e-3..=0.0).contains(&b.0), "{}", b.0);
 }
 
 #[test]
@@ -173,4 +177,31 @@ fn outside_the_value_is_never_above_the_true_distance() {
         }
     }
     assert!(n > 600);
+}
+
+/// A pass with the tool's tip at height `z` over the block (top at 20), along X at `y`.
+fn pass_at(y: f64, z: f64) -> Toolpath {
+    let mut t = wall_pass(y);
+    for m in &mut t.moves {
+        if m.to[2] < 25.0 {
+            m.to[2] = z;
+        }
+    }
+    t
+}
+
+#[test]
+fn a_flat_tool_flush_on_the_parts_top_is_cleared_with_little_work() {
+    // A face pass at the model's top: the flat of the tool lies on the flat of the part all
+    // over, which a search by distance alone cannot prune.
+    let part = block();
+    let opts = PartCheckOptions { pose_step: 5.0, ..PartCheckOptions::default() };
+    let r = check_part(&pass_at(15.0, 20.0), &flat(10.0), Some(&part), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()), "{:?}", r.min_clearance);
+    assert!(r.cells_searched < 2_000, "{} cells", r.cells_searched);
+    // 0.1 into the top it is still a gouge, 0.1 deep.
+    let r = check_part(&pass_at(15.0, 19.9), &flat(10.0), Some(&part), None, &opts).unwrap();
+    let e = r.first_gouge().unwrap();
+    assert!((0.1 - opts.resolution..=0.1 + 1e-6).contains(&e.depth), "{}", e.depth);
 }
