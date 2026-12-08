@@ -268,6 +268,7 @@ mod manufacture_stock_body;
 pub mod manufacture_stock_view;
 mod manufacture_templates;
 pub mod manufacture_toolpath;
+pub mod manufacture_zero;
 pub mod mass_properties;
 mod material_properties;
 mod materials;

@@ -692,6 +692,27 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 /// The toolpath of operation `op_id`, made now or taken from the session's toolpaths when nothing
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
+    Ok((with_zero_finding(s, op_id, toolpath), stats, reused))
+}
+
+/// `toolpath` with a [`FindingKind::ZeroPicksMoved`](solidcraft_doc::manufacture::model::FindingKind)
+/// added when its setup's zero was set from picks that no longer give it. It is asked afresh every
+/// time a toolpath is handed out, kept toolpaths too, because the faces picked may belong to a
+/// body no toolpath reads (a fixture, the stock), so no toolpath's key notices them moving.
+fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some(finding) = mfg.find_operation(op_id).and_then(|(si, _)| mfg.setups.get(si)).and_then(|setup| super::manufacture_zero::finding(s, setup))
+    else {
+        return toolpath;
+    };
+    let mut held = (*toolpath).clone();
+    held.findings.push(finding);
+    Arc::new(held)
+}
+
+/// [`toolpath_of`] before the setup's zero is looked at.
+fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
         return Ok((t, stats, true));
     }
