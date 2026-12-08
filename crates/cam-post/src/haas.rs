@@ -108,7 +108,13 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
     if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
         let (text, warnings) = post_one(job, None)?;
-        return Ok(vec![crate::Program { number: job.program_number, name: program_name(&job.comment, hand), text, hand_loaded_tool: hand, warnings }]);
+        return Ok(vec![crate::Program {
+            number: job.program_number,
+            name: program_name(&job.comment, hand),
+            text,
+            hand_loaded_tool: hand,
+            warnings,
+        }]);
     }
     if !job.program_names.is_empty() && job.program_names.len() != runs.len() {
         return Err(PostError::ProgramNames { given: job.program_names.len(), pieces: runs.len() });
