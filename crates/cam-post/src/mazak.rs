@@ -90,6 +90,11 @@ const MAX_BLOCK: usize = 248;
 /// Post `job` for a Mazak Smooth control as one program. A job with a hand-loaded tool makes
 /// several programs and is refused here: use [`post_programs`].
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
+    post_with_warnings(job).map(|(text, _)| text)
+}
+
+/// [`post`], with the program's warnings ([`crate::PostWarning`]).
+pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     let runs = runs(job)?;
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
@@ -103,7 +108,7 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
     crate::haas::post_programs_with(job, post_one)
 }
 
-fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<String, PostError> {
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
@@ -123,7 +128,7 @@ fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<String, 
         let start: String = long.chars().take(40).collect();
         return Err(PostError::Options(format!("a block is longer than the {MAX_BLOCK} characters the control reads: `{start}...`")));
     }
-    Ok(text)
+    Ok((text, Vec::new()))
 }
 
 /// How a toolpath's own coordinates become the words posted.

@@ -1104,3 +1104,35 @@ fn c_within_half_a_turn_of_zero_goes_back_without_g28() {
         assert_block(&text, &["M05", "G00 G90 B0. C0.", "M30"]);
     }
 }
+
+/// George's go-through rule (2026-12-08): a post lists what the programmer must know beside the
+/// program, and the comment for a left-out operation says which one and why.
+#[test]
+fn post_warnings_read_as_comments_and_a_clean_program_has_none() {
+    let left = crate::PostWarning::left_out("Probe 1", "no probing cycle on this control");
+    assert!(left.left_out);
+    assert_eq!(left.comment(), "PROBE 1 LEFT OUT: NO PROBING CYCLE ON THIS CONTROL");
+    let warn = crate::PostWarning::about("Face", "feed cut to the machine's maximum");
+    assert!(!warn.left_out);
+    assert_eq!(warn.comment(), "WARNING FACE: FEED CUT TO THE MACHINE'S MAXIMUM");
+    let whole = crate::PostWarning { operation: None, text: "part check was not run".into(), left_out: false };
+    assert_eq!(whole.comment(), "WARNING PROGRAM: PART CHECK WAS NOT RUN");
+
+    // A clean program posts with an empty list, on both posts.
+    let t = tools();
+    let paths = [path("Face", "em", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)])];
+    let (m0, s0) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1,
+        comment: "CLEAN".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
+    assert!(text.contains("G01") && warnings.is_empty(), "{text}\n{warnings:?}");
+    assert!(crate::post_programs(&job).unwrap_or_default().iter().all(|p| p.warnings.is_empty()));
+}

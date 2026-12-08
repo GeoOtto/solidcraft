@@ -70,6 +70,11 @@ const AXIS_TOLERANCE: f64 = 1.0e-7;
 /// Post `job` for a Haas NGC mill as one program. A job with a hand-loaded tool makes several
 /// programs and is refused here: use [`post_programs`].
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
+    post_with_warnings(job).map(|(text, _)| text)
+}
+
+/// [`post`], with the program's warnings ([`crate::PostWarning`]).
+pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     let runs = runs(job)?;
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
@@ -93,7 +98,8 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
 
 /// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
 /// and holds the changer tool the control believes is in the spindle, if any.
-pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>) -> Result<String, PostError>;
+/// It returns the text and the program's warnings.
+pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError>;
 
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
 /// each in its control's words.
@@ -101,12 +107,8 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
     let runs = runs(job)?;
     if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
-        return Ok(vec![crate::Program {
-            number: job.program_number,
-            name: program_name(&job.comment, hand),
-            text: post_one(job, None)?,
-            hand_loaded_tool: hand,
-        }]);
+        let (text, warnings) = post_one(job, None)?;
+        return Ok(vec![crate::Program { number: job.program_number, name: program_name(&job.comment, hand), text, hand_loaded_tool: hand, warnings }]);
     }
     if !job.program_names.is_empty() && job.program_names.len() != runs.len() {
         return Err(PostError::ProgramNames { given: job.program_names.len(), pieces: runs.len() });
@@ -147,11 +149,11 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
             kinematics: job.kinematics,
             options: job.options.clone(),
         };
-        let text = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None })?;
+        let (text, warnings) = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None })?;
         if run.hand_loaded.is_none() {
             in_spindle = last_tool(job, run).or(in_spindle);
         }
-        out.push(crate::Program { number, name, text, hand_loaded_tool: run.hand_loaded });
+        out.push(crate::Program { number, name, text, hand_loaded_tool: run.hand_loaded, warnings });
     }
     Ok(out)
 }
@@ -224,14 +226,14 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
 
 /// One program. `handover` is `Some` for a hand-loaded tool's program: the changer tool the
 /// control believes is in the spindle, if any.
-fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<String, PostError> {
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
     let mut p = Haas::new(job);
     p.handover = handover.flatten();
     p.program()?;
-    Ok(p.w.finish())
+    Ok((p.w.finish(), p.warnings))
 }
 
 /// How a toolpath's own coordinates become the words posted.
@@ -292,6 +294,8 @@ struct Haas<'a> {
     handover: Option<u32>,
     /// The tool in the spindle was loaded by hand.
     hand_loaded: Option<u32>,
+    /// What the programmer must know about this program, in program order.
+    warnings: Vec<crate::PostWarning>,
 }
 
 impl<'a> Haas<'a> {
@@ -326,6 +330,7 @@ impl<'a> Haas<'a> {
             clamp_noted: false,
             handover: None,
             hand_loaded: None,
+            warnings: Vec::new(),
         }
     }
 
