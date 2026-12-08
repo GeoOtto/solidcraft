@@ -247,9 +247,13 @@ pub(crate) fn tool_size(doc: &solidcraft_engine::doc::Document, mm: f64) -> Stri
     format!("{} {unit}", if text == "-0" { "0" } else { text })
 }
 
-/// A tool as one line: `T1  Ø0.5000 in  1/2 3 flute`.
+/// A tool as one line, as the operation form's tool list names it: `T17 DR .3189`, made from the
+/// tool itself so a size typed in its description is not named twice (George, 2026-12-08).
 pub(crate) fn tool_line(app: &SolveApp, t: &Value) -> String {
-    format!("T{}  Ø{}  {}", t["number"], tool_size(&app.session.doc, number(&t["diameter"])), text(&t["description"]))
+    match serde_json::from_value::<solidcraft_engine::doc::manufacture::model::Tool>(t.clone()) {
+        Ok(tool) => crate::manufacture_operation_form::tool_label(&app.session.doc, &tool),
+        Err(_) => format!("T{}  Ø{}", t["number"], tool_size(&app.session.doc, number(&t["diameter"]))),
+    }
 }
 
 /// A work offset as the control's code: `G54`, or `G154 P1` for an extended one.
