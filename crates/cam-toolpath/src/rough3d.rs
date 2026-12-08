@@ -11,7 +11,7 @@
 //! whose moves fail that proof, is left out and named as a finding; the rest is still made.
 
 use solidcraft_cam_model::{Finding, FindingKind, Move};
-use solidcraft_cam_surface::{Part3d, Stack, SurfaceError, verify::verify, waterline};
+use solidcraft_cam_surface::{search::Surface, Stack, SurfaceError, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
@@ -148,7 +148,7 @@ pub type Spread<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) -> LevelDone + Sync)) ->
 #[allow(clippy::too_many_arguments)]
 pub fn rough<K: Regions + Sync>(
     kernel: &K,
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     cutter: Cutter,
     boundary: &[Region2],
@@ -173,7 +173,7 @@ pub fn rough<K: Regions + Sync>(
 #[allow(clippy::too_many_arguments)]
 pub fn rough_spread<K: Regions + Sync>(
     kernel: &K,
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     cutter: Cutter,
     boundary: &[Region2],
@@ -282,7 +282,7 @@ pub fn rough_spread<K: Regions + Sync>(
 /// What every level of one roughing shares.
 struct Job<'a, K: Regions + Sync> {
     kernel: &'a K,
-    part: &'a Part3d,
+    part: &'a dyn Surface,
     stack: &'a Stack,
     cutter: Cutter,
     boundary: &'a [Region2],
