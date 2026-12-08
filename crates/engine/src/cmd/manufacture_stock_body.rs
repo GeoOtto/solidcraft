@@ -18,6 +18,7 @@ use serde_json::Value;
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun, snapshot_growth};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
+use solidcraft_doc::manufacture::ShortStockBody;
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 use solidcraft_doc::{Document, FeatureKind, MeshConvertMethod, MeshData};
 
@@ -224,36 +225,89 @@ fn fit_bound(cell: f64, diagonal: f64) -> f64 {
     (2.0 * cell).max(1e-3 * diagonal)
 }
 
-/// The stock as the closed mesh to convert, the growth it was made with and the fit bound it
-/// allows for. The growth depends on the mesh's size (through the fit bound), so it is sized
-/// from the stock before any cut (which holds every later stock), then checked on the mesh.
-fn stock_mesh(p: &Planned, cell: f64, warnings: &mut Vec<String>, cancel: &dyn Fn() -> bool) -> std::result::Result<(ClosedMesh, f64, f64), Failed> {
+/// How many times a mesh that came out bigger than its growth was sized for is made again, grown
+/// more (Verify Vera, 2026-12-08: grow more rather than settle for a body inside the stock).
+const MAX_REGROWS: usize = 2;
+
+/// What [`grown_to_fit`] made: the thing, the growth and fit bound it was made with, and how far
+/// it may still sit inside the real stock (0 when its fit bound covers it).
+struct Fitted<M> {
+    made: M,
+    grow: f64,
+    fit: f64,
+    short_by: f64,
+}
+
+/// The fit bound for a stock `d0` mm across before growth, grown by the growth that bound asks
+/// for: growing by g moves each face of the box out by g, so the diagonal grows by at most 2·√3·g.
+fn sized_fit(cell: f64, d0: f64) -> f64 {
+    let mut fit = fit_bound(cell, d0);
+    for _ in 0..3 {
+        fit = fit.max(fit_bound(cell, d0 + 2.0 * 3f64.sqrt() * snapshot_growth(cell, fit)));
+    }
+    fit
+}
+
+/// Makes the stock's mesh with `make(grow)` (the mesh and its diagonal), the growth sized for a
+/// stock `d0` mm across. When the mesh comes out bigger than that, so `mesh.convert` may put a
+/// face further off than the growth allows, it is made again grown for the size it came out
+/// (plus a hundredth of a cell), at most [`MAX_REGROWS`] times; what still falls short is
+/// returned in `short_by`, never hidden.
+fn grown_to_fit<M>(cell: f64, d0: f64, mut make: impl FnMut(f64) -> std::result::Result<(M, f64), Failed>) -> std::result::Result<Fitted<M>, Failed> {
+    let mut fit = sized_fit(cell, d0);
+    let mut tries = 0;
+    loop {
+        let grow = snapshot_growth(cell, fit);
+        let (made, d) = make(grow)?;
+        let wanted = fit_bound(cell, d);
+        if wanted <= fit || tries == MAX_REGROWS {
+            return Ok(Fitted { made, grow, fit, short_by: (wanted - fit).max(0.0) });
+        }
+        tries += 1;
+        // The mesh is `d` across at this growth; growing it more by Δ adds at most 2·√3·Δ.
+        let mut next = wanted;
+        for _ in 0..3 {
+            next = next.max(fit_bound(cell, d + 2.0 * 3f64.sqrt() * (snapshot_growth(cell, next) - grow)));
+        }
+        fit = next + cell / 100.0;
+    }
+}
+
+/// The stock as the closed mesh to convert, the growth it was made with, the fit bound it allows
+/// for, and how far it may still sit inside the real stock (0 when covered). The growth depends
+/// on the mesh's size (through the fit bound), so it is sized from the stock before any cut
+/// (which holds every later stock), then checked on the mesh and grown again when short.
+fn stock_mesh(
+    p: &Planned,
+    cell: f64,
+    warnings: &mut Vec<String>,
+    cancel: &dyn Fn() -> bool,
+) -> std::result::Result<(ClosedMesh, f64, f64, f64), Failed> {
     let start = simulate(p, cell, 0.0, false, &mut Vec::new(), cancel)?;
     let (lo, hi) = start.bounds().ok_or_else(|| bad(CMD, "the stock has no material"))?;
     let d0 = diagonal([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
-    // Growing by g moves each face of the box out by g, so the diagonal grows by at most 2·√3·g.
-    let mut fit = fit_bound(cell, d0);
-    for _ in 0..3 {
-        fit = fit_bound(cell, d0 + 2.0 * 3f64.sqrt() * snapshot_growth(cell, fit));
-    }
-    let grow = snapshot_growth(cell, fit);
     let mut these = Vec::new();
-    let stock = simulate(p, cell, grow, true, &mut these, cancel)?;
-    let mesh = stock.solid_mesh(MAX_TRIANGLES).map_err(|e| match e {
-        SimError::TooMuchWork(why) => Failed::TooFine(why),
-        e => Failed::Other(bad(CMD, e.to_string())),
+    let fitted = grown_to_fit(cell, d0, |grow| {
+        these.clear();
+        let stock = simulate(p, cell, grow, true, &mut these, cancel)?;
+        let mesh = stock.solid_mesh(MAX_TRIANGLES).map_err(|e| match e {
+            SimError::TooMuchWork(why) => Failed::TooFine(why),
+            e => Failed::Other(bad(CMD, e.to_string())),
+        })?;
+        let (lo, hi) = mesh_box(&mesh);
+        let d = diagonal(lo, hi);
+        Ok((mesh, d))
     })?;
-    let (lo, hi) = mesh_box(&mesh);
-    let d = diagonal(lo, hi);
-    let wanted = fit_bound(cell, d);
-    if wanted > fit {
-        these.push(format!(
-            "the stock came out {d:.3} mm across, more than the {d0:.3} mm its growth was sized for: the body may sit up to {:.3} mm inside the real stock",
-            wanted - fit
-        ));
+    if fitted.short_by > 0.0 {
+        these.push(short_words(fitted.short_by));
     }
     warnings.append(&mut these);
-    Ok((mesh, grow, fit))
+    Ok((fitted.made, fitted.grow, fitted.fit, fitted.short_by))
+}
+
+/// The warning for a stock body that may be `short_by` mm inside the real stock, in shop words.
+pub(crate) fn short_words(short_by: f64) -> String {
+    format!("the stock body may be up to {short_by:.3} mm smaller than the real stock: heights, air moves and links that use it may reach into metal")
 }
 
 /// The closed mesh as a solid, converted by `mesh.convert` (reconstruct) in a scratch design of
@@ -323,7 +377,7 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
             Err(Failed::Other(e)) => return Err(e),
         }
     }
-    let Some((mesh, grow, fit)) = made else {
+    let Some((mesh, grow, fit, short_by)) = made else {
         return Err(bad(CMD, format!("the stock has too much detail for a body, even at a {} mm grid ({why})", cell / 2.0)));
     };
     if cell > r.cell.unwrap_or(DEFAULT_CELL) {
@@ -348,6 +402,11 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
         // The root component: the mesh was made in design coordinates.
         f.component = 0;
         f.body_names = vec![name.clone()];
+    }
+    // A body that may be short travels with that shortfall: every setup cutting from it warns.
+    if short_by > 0.0 {
+        let mfg = Arc::make_mut(&mut doc.manufacture);
+        mfg.short_stock_bodies.push(ShortStockBody { feature, short_by });
     }
     s.set_doc(doc);
     s.selection.clear();

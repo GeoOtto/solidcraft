@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
-use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -724,7 +724,50 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
-    Ok((with_zero_finding(s, op_id, toolpath), stats, reused))
+    Ok((with_short_stock_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+}
+
+/// How far the stock a setup cuts from may sit inside the real stock: its stock body's, when that
+/// body was recorded as possibly short (`Manufacture::short_stock_bodies`), followed back through
+/// setups whose stock comes from an earlier one. `None` when nothing is recorded.
+pub(crate) fn short_stock(s: &Session, setup: &str) -> Option<f64> {
+    let mfg = &s.doc.manufacture;
+    if mfg.short_stock_bodies.is_empty() {
+        return None;
+    }
+    let mut at = mfg.setup(setup)?;
+    // Each step goes to another setup; a loop stops after as many steps as there are setups.
+    for _ in 0..=mfg.setups.len() {
+        match &at.stock {
+            Stock::FromSetup { setup: earlier, .. } => at = mfg.setup(earlier)?,
+            Stock::Body { body } => {
+                let feature = s.doc.features.iter().find(|f| f.body_names.iter().any(|n| n == body))?;
+                return mfg.short_stock_bodies.iter().filter(|r| r.feature == feature.id).map(|r| r.short_by).reduce(f64::max);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// `toolpath` with a warning added when its setup cuts from a stock body that may be smaller than
+/// the real stock ([`short_stock`]): its heights, air moves and links read that body as holding
+/// all the material. Asked afresh every time a toolpath is handed out, like the zero's finding.
+fn with_short_stock_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some(short_by) = mfg.find_operation(op_id).and_then(|(si, _)| mfg.setups.get(si)).and_then(|setup| short_stock(s, &setup.id)) else {
+        return toolpath;
+    };
+    let mut held = (*toolpath).clone();
+    let at = held.moves.first().map_or([0.0; 3], |m| m.to);
+    held.findings.push(Finding {
+        at,
+        kind: FindingKind::note(
+            "the stock body may be up to {} smaller than the real stock: heights, air moves and links that use it may reach into metal",
+            &[short_by],
+        ),
+    });
+    Arc::new(held)
 }
 
 /// `toolpath` with a [`FindingKind::ZeroPicksMoved`](solidcraft_doc::manufacture::model::FindingKind)
