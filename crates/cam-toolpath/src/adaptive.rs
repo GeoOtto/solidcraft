@@ -1019,7 +1019,7 @@ fn cut_plan<K: Regions>(
     }
     let moves = path.finish(passes.clearance_height);
     let bottom = levels.last().copied().unwrap_or(passes.bottom);
-    let found = findings_of(kernel, regions, plan, &measured, cutter.radius, ae, bottom, stop)?;
+    let found = grouped(findings_of(kernel, regions, plan, &measured, cutter.radius, ae, bottom, stop)?);
     Ok((moves, found))
 }
 
@@ -1409,7 +1409,7 @@ pub fn bound_area(r: f64, ae: f64) -> f64 {
 /// rest), at height `z`: each piece with no room for the helix and each piece with floor the
 /// fronts did not reach (left uncut), each inside corner where the engagement or the uncut area
 /// is over the limit, and each stretch of path outside the corner zones whose engagement is over
-/// the limit (cut anyway). Engagement is measured by [`measure`] at [`sample_spacing`], on every
+/// the limit by more than [`slow_tolerance`] (cut anyway, its feed slowed). Engagement is measured by [`measure`] at [`sample_spacing`], on every
 /// front and the finish ring, so no stretch longer than a sample is missed.
 pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, ae: f64, z: f64, stop: Stop) -> Result<Vec<Finding>, ToolpathError> {
     let spacing = sample_spacing(r);
@@ -1434,6 +1434,9 @@ fn findings_of<K: Regions>(
         plan.no_entry.iter().map(|n| Finding { at: at3(n.at), kind: FindingKind::NoEntry { helix_diameter: n.helix_diameter } }).collect();
     let limit = side_cut_angle(ae, r);
     let over = |angle: f64| angle > limit + ANGLE_SLACK;
+    // A stretch is named where the feed is slowed for it ([`slow_stretches`]): a curved front
+    // bites a hair more than a straight side cut all the way round, which is no problem spot.
+    let named = |angle: f64| angle > limit + slow_tolerance(limit);
     let zone = corner_zone(ae);
     let spacing = sample_spacing(r);
     for (piece, samples) in plan.pieces.iter().zip(measured) {
@@ -1472,7 +1475,7 @@ fn findings_of<K: Regions>(
             }
         };
         for sm in samples {
-            let counts = over(sm.angle) && in_zone(sm.at).is_none();
+            let counts = named(sm.angle) && in_zone(sm.at).is_none();
             match (&mut run, counts) {
                 (Some((first, last, worst)), true) if first.front == sm.front && first.chain == sm.chain => {
                     *last = *sm;
@@ -1490,6 +1493,38 @@ fn findings_of<K: Regions>(
         flush(&mut run, &mut out);
     }
     Ok(out)
+}
+
+/// The findings of one clearing with its [`FindingKind::EngagementOverLimit`] stretches folded
+/// into one: the worst angle, at its place, and the stretches' whole length. A big open area at
+/// a small width has a stretch on nearly every pass (hundreds a level), which would bury every
+/// other finding; the per-stretch list stays with [`findings`]. The one finding stands where the
+/// first stretch stood.
+pub fn grouped(found: Vec<Finding>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::with_capacity(found.len());
+    let mut one: Option<usize> = None;
+    for f in found {
+        let FindingKind::EngagementOverLimit { angle, length, .. } = f.kind else {
+            out.push(f);
+            continue;
+        };
+        match one.and_then(|i| out.get_mut(i)) {
+            Some(kept) => {
+                if let FindingKind::EngagementOverLimit { angle: worst, length: total, .. } = &mut kept.kind {
+                    *total += length;
+                    if angle > *worst {
+                        *worst = angle;
+                        kept.at = f.at;
+                    }
+                }
+            }
+            None => {
+                one = Some(out.len());
+                out.push(f);
+            }
+        }
+    }
+    out
 }
 
 /// Engagement above the limit by more than this (radians) is over it: rounding, not geometry.
