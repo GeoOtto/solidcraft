@@ -47,9 +47,9 @@ pub struct PartCheck {
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
-struct Framed<'a> {
-    inner: &'a dyn Obstacle,
-    frame: Frame,
+pub(crate) struct Framed<'a> {
+    pub(crate) inner: &'a dyn Obstacle,
+    pub(crate) frame: Frame,
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -88,7 +88,7 @@ impl Obstacle for Framed<'_> {
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
-fn stock_to_leave(op: &Operation) -> (f64, f64) {
+pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     fn strategy_passes(st: &Strategy) -> Option<&Passes> {
         match st {
             Strategy::Face { passes }
@@ -260,11 +260,27 @@ fn check_inner(
                 if report.truncated {
                     out.unchecked.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
                 }
+                // Moves the check could not follow or measure: said, never read as clear.
+                out.unchecked.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
             }
             Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
         }
     }
     Ok(out)
+}
+
+/// The most moves left out that are each named; the rest are counted.
+const LEFT_OUT_NAMED: usize = 10;
+
+/// Moves a check or a simulation could not follow, in shop words: one line per move (counted from
+/// 1, as the program's lines are read), the first [`LEFT_OUT_NAMED`], then how many more.
+pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Vec<String> {
+    let mut out: Vec<String> =
+        left_out.iter().take(LEFT_OUT_NAMED).map(|l| format!("move {} was not checked: {}", l.move_index + 1, l.why)).collect();
+    if left_out.len() > LEFT_OUT_NAMED {
+        out.push(format!("{} more moves were not checked", left_out.len() - LEFT_OUT_NAMED));
+    }
+    out
 }
 
 #[cfg(test)]

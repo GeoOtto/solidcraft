@@ -49,6 +49,13 @@ pub enum OriginAt {
     },
     /// The design origin.
     Design,
+    /// The point pinned by picks on the part, the stock or a fixture: CAM-model zero picks
+    /// (`{"on": "part" | "stock" | "fixture" | "design_fixture" | "datum", ...}`), at most 8. The
+    /// setup keeps them, so they can be checked again later.
+    Picks {
+        #[schemars(with = "Vec<Value>")]
+        picks: Vec<Value>,
+    },
 }
 
 /// Which side of a box along one WCS axis.

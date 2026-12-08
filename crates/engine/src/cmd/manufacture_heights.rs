@@ -39,6 +39,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Slot { passes, .. }
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. }
+            | Strategy::Scribe { passes, .. }
             | Strategy::Adaptive3d { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
@@ -48,11 +49,8 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
-            // A probe's moves come from its cycles, a locked toolpath's from its import, and a
-            // scribe reads only clearance and retract, as distances above the stock: no height
-            // here is an absolute one a reference could stand for.
             | Strategy::Probe(_)
-            | Strategy::Scribe { .. }
+            // An imported toolpath's heights are in its stored moves.
             | Strategy::Locked(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
@@ -70,6 +68,7 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Slot { passes, .. }
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. }
+            | Strategy::Scribe { passes, .. }
             | Strategy::Adaptive3d { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
@@ -79,11 +78,8 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
-            // A probe's moves come from its cycles, a locked toolpath's from its import, and a
-            // scribe reads only clearance and retract, as distances above the stock: no height
-            // here is an absolute one a reference could stand for.
             | Strategy::Probe(_)
-            | Strategy::Scribe { .. }
+            // An imported toolpath's heights are in its stored moves.
             | Strategy::Locked(_) => None,
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
