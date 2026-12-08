@@ -64,6 +64,7 @@ fn vise(sha256: &str) -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -78,7 +79,7 @@ fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
     run(&mut s, "cam.setup.create", json!({}));
     let mut setup = s.doc.manufacture.setups[0].clone();
     setup.stock = stock;
-    setup.workholding = vec![FixtureUse { def, config, at: None }];
+    setup.workholding = vec![FixtureUse { id: String::new(), def, config, at: None }];
     setup
 }
 
