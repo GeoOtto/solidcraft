@@ -32,6 +32,22 @@ pub struct Frame {
 impl Frame {
     /// The frame with the given origin and the axes of the frame it is given in.
     pub const IDENTITY: Frame = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+
+    /// This frame moved to `origin` and turned `turn` about its own Z (counter-clockwise seen
+    /// from +Z). The axes are taken as they are; a frame that is not square stays so.
+    #[must_use]
+    pub fn turned(&self, origin: Vec3, turn: QuarterTurn) -> Frame {
+        let (x, z) = (self.x_axis, self.z_axis);
+        // Z × X: X turned a quarter about Z.
+        let quarter = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+        let x_axis = match turn {
+            QuarterTurn::R0 => x,
+            QuarterTurn::R90 => quarter,
+            QuarterTurn::R180 => [-x[0], -x[1], -x[2]],
+            QuarterTurn::R270 => [-quarter[0], -quarter[1], -quarter[2]],
+        };
+        Frame { origin, x_axis, z_axis: z }
+    }
 }
 
 /// A fixture library: the fixtures a shop has. Saved as JSON in the fixture library folder beside

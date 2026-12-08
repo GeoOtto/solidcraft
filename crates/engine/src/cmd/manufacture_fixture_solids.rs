@@ -384,6 +384,43 @@ pub fn fixture_body(
     Ok(solidcraft_doc::ModelBody::new(body.to_string(), placed, 0))
 }
 
+/// Gap left between two fixtures standing side by side on the table (mm, about 1 in).
+pub const TABLE_GAP: f64 = 25.4;
+
+/// How far along X one fixture's place moves another of the same size, when its model can't be
+/// read to measure it (mm, about 10 in).
+pub const TABLE_STEP_UNMEASURED: f64 = 254.0;
+
+/// Where a fixture added to stand idle on the table starts: on the table beside use `beside`
+/// of the setup the setup form's parameters `params` make, moved along the WCS's X past it by
+/// its own width (its model's exact box, read from `folder`) and [`TABLE_GAP`], or by
+/// [`TABLE_STEP_UNMEASURED`] when the model can't be read. A place to start from, typed over
+/// or dragged afterwards; nothing changes.
+///
+/// # Errors
+/// In words: the parameters refused, `beside` not in the workholding, or not placed.
+pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str, folder: Option<&Path>) -> Result<Frame, String> {
+    let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
+    let stock_box = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.setup.create", s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
+    };
+    let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
+    let at = solidcraft_cam_fixture::mount_place(&setup.workholding, &placed, beside)
+        .ok_or_else(|| format!("fixture {beside:?} is not placed in this setup"))?;
+    let read = |o: &FixtureUse| o.use_id() == beside;
+    let width = solids_where(&setup.workholding, &setup.stock, folder, stock_box, &|| false, true, &read).ok().and_then(|solids| {
+        let mut span: Option<(f64, f64)> = None;
+        for b in solids.solids.iter().filter(|x| x.fixture == beside) {
+            let bb = b.solid.exact_bounds().ok()?;
+            span = Some(span.map_or((bb.min.x, bb.max.x), |(lo, hi)| (lo.min(bb.min.x), hi.max(bb.max.x))));
+        }
+        span.map(|(lo, hi)| hi - lo)
+    });
+    let step = width.map_or(TABLE_STEP_UNMEASURED, |w| w + TABLE_GAP);
+    Ok(Frame { origin: [at.origin[0] + step, at.origin[1], at.origin[2]], ..at })
+}
+
 /// The workholding as `cam-sim` obstacles: one per fixture (the union of its bodies), then one
 /// per parallel, each with the fixture's id.
 ///
