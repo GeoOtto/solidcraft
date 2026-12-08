@@ -46,6 +46,60 @@ pub enum ProbeKind {
     PocketY,
     /// A rectangular hole: a pocket in X, then a pocket in Y (two cycles).
     RectPocket,
+    /// An outside corner of the part: the Y face, then the X face (manual p. 7-17, P9816). The
+    /// shop's VF-2SS programs find a part's corner this way.
+    CornerExternal,
+    /// An inside corner (manual p. 7-13, P9815).
+    CornerInternal,
+}
+
+/// What a probing operation's measurement updates on the control.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "set", rename_all = "snake_case")]
+pub enum ProbeUpdate {
+    /// The setup's work offset (the manual's S, p. 3-3: "The work offset number which will be
+    /// set"). The default, and what every file saved before this choice existed reads as.
+    #[default]
+    WorkOffset,
+    /// A tool's offset (the manual's T, p. 3-3: "This is the tool offset number to be updated"):
+    /// a bore or boss cut by `tool` is measured and that tool's diameter offset is corrected by
+    /// the error, so the next part comes out on size. No work offset is set. Only on a bore or a
+    /// boss (P9814's format line, p. 7-10); the other cycles' T inputs are not cited yet.
+    ToolOffset {
+        /// The id of the tool in the job whose offset is updated (never the probe itself). The
+        /// post writes that tool's diameter offset number as T.
+        tool: String,
+        /// The manual's V (p. 3-3): "the tolerance zone where no tool offset adjustment
+        /// occurs", plus or minus, mm. 0 (the manual's default) updates on any error.
+        #[serde(default)]
+        null_band: f64,
+    },
+}
+
+impl ProbeUpdate {
+    pub(crate) fn is_work_offset(&self) -> bool {
+        matches!(self, ProbeUpdate::WorkOffset)
+    }
+
+    /// Whether `probe` can carry this update, and its values are usable: a tool offset only on
+    /// a bore or a boss, naming a tool, with a null band that is a number not below 0.
+    pub fn check(&self, probe: ProbeKind) -> Result<(), String> {
+        match self {
+            ProbeUpdate::WorkOffset => Ok(()),
+            ProbeUpdate::ToolOffset { tool, null_band } => {
+                if !matches!(probe, ProbeKind::Bore | ProbeKind::Boss) {
+                    return Err("a probe updates a tool offset only from a bore or a boss".into());
+                }
+                if tool.trim().is_empty() {
+                    return Err("name the tool whose offset the probe updates".into());
+                }
+                if !(null_band.is_finite() && *null_band >= 0.0) {
+                    return Err(format!("probe null band must be a number not below 0, not {null_band}"));
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// A probing operation's settings (`Strategy::Probe`). Lengths mm, feeds mm/min.
@@ -70,6 +124,10 @@ pub struct Probe {
     /// Measure the setup's stock box instead of the model (10 of 317 operations in the survey).
     #[serde(default)]
     pub from_stock: bool,
+    /// What the measurement updates: the setup's work offset (default) or a tool's offset. Left
+    /// out of the file when it is the work offset, so older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "ProbeUpdate::is_work_offset")]
+    pub update: ProbeUpdate,
 }
 
 fn default_overtravel() -> f64 {
@@ -110,6 +168,12 @@ impl ProbeAxis {
 /// - `Web` and `Boss`: on the feature's centre line, above the feature (manual pp. 7-5, 7-9);
 ///   `z` is the absolute measuring height (pp. 7-6, 7-10).
 /// - `Pocket` and `Bore`: at the feature's centre, already at the measuring height.
+/// - `Corner`: already at the measuring height (the manual's examples, pp. 7-16 and 7-20, go
+///   down with a protected move first), off the corner on its diagonal: outside both faces for
+///   an external corner, inside both for an internal one. `x` and `y` are the corner's nominal
+///   position (the manual's X and Y inputs, pp. 7-14, 7-18). The second touch on each face (the
+///   manual's I and J) is not used: two touches, the corner taken as square to the axes
+///   (p. 7-13), which is how the shop calls it.
 ///
 /// `axis` of a `Web` or `Pocket` is X or Y, never Z.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,6 +184,7 @@ pub enum ProbeCycle {
     Pocket { axis: ProbeAxis, width: f64 },
     Bore { diameter: f64 },
     Boss { diameter: f64, z: f64 },
+    Corner { internal: bool, x: f64, y: f64 },
 }
 
 /// Why a probe cycle was left out of its toolpath (`FindingKind::ProbeCycleLeftOut`).
@@ -170,10 +235,19 @@ impl ProbeCycle {
     ///   of them misses nothing whatever order the control uses.
     /// - Pocket (both sides) and bore (four directions): from the centre out to the wall plus Q,
     ///   and back. No Z move.
+    /// - Corner: the Y face first, then the X face, then back to the start (manual pp. 7-13,
+    ///   7-17). Internal: from the start straight at each face, to the face plus Q, and back.
+    ///   External: along X past the corner by as far as the start is short of it (Fig. on
+    ///   p. 7-17: "a and b are equal", "The start point establishes the distance to the first
+    ///   measuring position"), in at the Y face plus Q, back out and back to the start; then
+    ///   the same along Y for the X face ("c and d are equal"). No Z move. The manual does not
+    ///   draw the way between the two faces; back through the start is the only way round the
+    ///   outside of the corner that stays off the part, and it is what is checked.
     ///
     /// Refuses (Err) a value that is not a positive number, a web or pocket on Z, a surface start
     /// already at or past the touch point, a web or boss whose `z` is not below the start,
-    /// and a pocket or bore too narrow for the stylus.
+    /// a pocket or bore too narrow for the stylus, and a corner whose start is not more than
+    /// the stylus radius off both faces.
     pub fn expanded(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<Move>, String> {
         finite_positive("stylus radius", stylus_radius)?;
         finite_positive("overtravel", overtravel)?;
@@ -221,6 +295,39 @@ impl ProbeCycle {
             ProbeCycle::Bore { diameter } => {
                 finite_positive("bore diameter", diameter)?;
                 internal(&mut out, start, &[0, 1], diameter, r, q, feed)?;
+            }
+            ProbeCycle::Corner { internal, x, y } => {
+                if !(x.is_finite() && y.is_finite()) {
+                    return Err("probe corner position must be finite".into());
+                }
+                let corner = [x, y];
+                // How far the start is short of the corner on each axis, and which way the
+                // corner lies.
+                let gap = [corner[0] - start[0], corner[1] - start[1]];
+                for (i, name) in [(0, "X"), (1, "Y")] {
+                    if gap[i].abs() <= r {
+                        return Err(format!(
+                            "probe starts {:.4} mm from the corner in {name}, not clear of it by more than the stylus radius {r} mm",
+                            gap[i].abs()
+                        ));
+                    }
+                }
+                // The Y face first (touched moving in Y), then the X face.
+                for (touch, along) in [(1, 0), (0, 1)] {
+                    let dir = gap[touch].signum();
+                    // An external corner's face is reached past the corner; an internal one's
+                    // is straight ahead of the start.
+                    let from = if internal { start } else { with(start, along, corner[along] + gap[along]) };
+                    if !internal {
+                        out.push(lin(from, feed));
+                    }
+                    // Ball touching the face is centred one radius short of it; Q past that.
+                    out.push(lin(with(from, touch, corner[touch] - dir * r + dir * q), feed));
+                    out.push(lin(from, feed));
+                    if !internal {
+                        out.push(lin(start, feed));
+                    }
+                }
             }
         }
         Ok(out)

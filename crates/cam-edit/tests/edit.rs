@@ -603,6 +603,7 @@ fn a_probing_toolpath_is_never_edited() {
             overtravel: 10.16,
             clearance: 5.08,
             stylus_radius: 3.0,
+            update: Default::default(),
         },
         to: [-8.08, 0.0, -4.0],
         axis: Z,

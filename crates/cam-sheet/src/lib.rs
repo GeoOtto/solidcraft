@@ -834,6 +834,8 @@ fn probe_name(k: solidcraft_cam_model::ProbeKind) -> &'static str {
         K::Boss => "circular boss",
         K::AngleX => "X-plane angle",
         K::AngleY => "Y-plane angle",
+        K::CornerExternal => "outside corner",
+        K::CornerInternal => "inside corner",
     }
 }
 
