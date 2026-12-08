@@ -5,7 +5,8 @@
 //!
 //! Nothing is trusted on the way in: each tool and operation is checked as a hand-made one is,
 //! one that is refused is left out and named in the reply, and an operation arrives unchecked
-//! (`checked: None`), so Post holds it until the part check has run here. The design changes only
+//! (`checked: None`), so it carries a "not checked" warning until the part check has run here; it
+//! still posts, with that warning (George, 2026-12-08). The design changes only
 //! when the whole job has been read.
 
 use std::collections::BTreeMap;

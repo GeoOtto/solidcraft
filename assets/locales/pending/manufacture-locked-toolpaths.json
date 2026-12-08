@@ -4,6 +4,6 @@
     "ui.cam.finding.locked_holder_unproved": "The holder can't be proved clear ({reason}).",
     "ui.cam.finding.locked_model_changed": "This imported toolpath was made for an older version of {model}. It has not been checked against this model.",
     "ui.cam.finding.locked_moves_missing": "This imported toolpath's moves are missing or damaged. Import the job again.",
-    "ui.cam.finding.locked_not_checked": "This imported toolpath has not been checked against the part, fixtures and stock. Check it before posting."
+    "ui.cam.finding.locked_not_checked": "This imported toolpath has not been checked against the part, fixtures and stock."
   }
 }

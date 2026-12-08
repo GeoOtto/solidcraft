@@ -94,7 +94,8 @@ pub enum Note {
     ToolRefused { tool: String, why: String },
     /// A tool came with no holder: the part check can't prove the holder clear until one is set.
     NoHolder { tool: String },
-    /// A setup came with no stock: Post holds until stock is set and the part check is run.
+    /// A setup came with no stock: its imported toolpaths stay "not checked" until stock is set and
+    /// the part check is run.
     NoStock { setup: String },
 }
 

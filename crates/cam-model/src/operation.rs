@@ -361,12 +361,13 @@ pub enum MultiAxisStrategy {
 /// - The moves are never regenerated. Generate returns the stored moves with findings.
 /// - The moves are the tool **tip** (bottom centre), millimetres, in the operation's frame, like
 ///   every toolpath. An importer converts a source that gives the ball's centre, and units, once.
-/// - The operation holds at Post ([`crate::FindingKind::LockedNotChecked`]) until the part check
-///   (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`.
+/// - The operation carries the warning [`crate::FindingKind::LockedNotChecked`] until the part
+///   check (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`. It
+///   posts with the warning (George, 2026-12-08: the programmer takes the responsibility).
 /// - The moves live outside the design's main JSON, as a stored item named by `moves`, checked
 ///   against `moves_hash`, `move_count` and `bounds` when read; any mismatch refuses the load.
 /// - Every edit (`Operation::edits`) that changes the moves makes a new item and a new hash, so
-///   it re-holds; nothing touches another operation's item.
+///   it is unchecked again; nothing touches another operation's item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LockedToolpath {
     /// Key of the stored move list in the design's CAM store.

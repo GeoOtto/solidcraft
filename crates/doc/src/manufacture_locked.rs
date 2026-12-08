@@ -136,7 +136,7 @@ pub fn check_key(l: &LockedToolpath, setup: &solidcraft_cam_model::Setup, tool: 
 }
 
 /// The toolpath of an imported operation `op` of `setup`, from the design's stored moves `data`:
-/// never made, only read. Its findings say what holds Post: moves missing or damaged (then it
+/// never made, only read. Its findings are warnings that post with it: moves missing or damaged (then it
 /// has none), no holder to prove clear, the imported model changed, and not checked as the design
 /// is now. `model_hash` is the imported model's stored file hash, when the design still has it.
 pub fn toolpath(
@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn an_imported_toolpath_is_read_never_made_and_holds_post_until_checked_as_it_is_now() {
+    fn an_imported_toolpath_is_read_never_made_and_warns_until_checked_as_it_is_now() {
         use solidcraft_cam_model::{FindingKind, Operation};
         let (l, bytes) = sample();
         let mut data = BTreeMap::new();
@@ -300,10 +300,10 @@ mod tests {
         moved.wcs.origin = [1.0, 0.0, 0.0];
         assert!(kinds(&toolpath(&data, &moved, &op, &tool, None).unwrap()).contains(&FindingKind::LockedNotChecked));
 
-        // Moves gone: no moves, and Post is held.
+        // Moves gone: no moves, and a warning that says so. Every warning posts (George, 2026-12-08).
         let t = toolpath(&BTreeMap::new(), &setup, &op, &tool, None).unwrap();
         assert!(t.moves.is_empty() && kinds(&t).contains(&FindingKind::LockedMovesMissing));
-        assert!(t.findings.iter().all(|f| f.kind.holds_post()));
+        assert!(t.findings.iter().all(|f| !f.kind.holds_post()));
     }
 
     #[test]

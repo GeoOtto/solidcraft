@@ -100,17 +100,18 @@ pub enum FindingKind {
     FixtureUnchecked { fixture: String, reason: String },
     /// An imported (locked) toolpath that has not passed the part check under its current key
     /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
-    /// fixtures changed since. Post holds it.
+    /// fixtures changed since. Posts with this warning (George, 2026-12-08: Post goes through and
+    /// the programmer takes the responsibility).
     LockedNotChecked,
     /// The imported model `import` changed after the locked toolpath was imported (its stored
-    /// file's hash differs): the moves were made for another model. Post holds it.
+    /// file's hash differs): the moves were made for another model. Posts with this warning.
     LockedModelChanged { import: String },
     /// The locked toolpath's stored moves are missing or don't match the operation's hash, count
-    /// or bounds; the operation has no moves. Post holds it.
+    /// or bounds; the operation has no moves, so it posts nothing, with this warning.
     LockedMovesMissing,
     /// The tool's holder is unknown, or the shop library's stick-out differs from the source's,
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
-    /// Post holds it.
+    /// Posts with this warning.
     LockedHolderUnproved { reason: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
@@ -140,10 +141,6 @@ impl FindingKind {
         match self {
             Self::FixtureUnchecked { .. }
             | Self::EditSkipped { .. }
-            | Self::LockedNotChecked
-            | Self::LockedModelChanged { .. }
-            | Self::LockedMovesMissing
-            | Self::LockedHolderUnproved { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::Other => true,
             Self::CornerEngagement { .. }
@@ -153,7 +150,14 @@ impl FindingKind {
             | Self::TooNarrow { .. }
             | Self::EditLeftUncut { .. }
             | Self::Note { .. }
-            | Self::FixtureBlocked { .. } => false,
+            | Self::FixtureBlocked { .. }
+            // Imported toolpaths post with their warnings: George (2026-12-08), "I want things to
+            // go through by default, the programmer takes all responsibility for what gets sent
+            // out". The warning names what was not checked.
+            | Self::LockedNotChecked
+            | Self::LockedModelChanged { .. }
+            | Self::LockedMovesMissing
+            | Self::LockedHolderUnproved { .. } => false,
         }
     }
 }
