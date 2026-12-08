@@ -402,7 +402,7 @@ impl<'a> Mazak<'a> {
             Units::Inch => "G20",
             Units::Millimetre => "G21",
         }]);
-        self.w.block(&["G00", "G17", "G40", "G49", "G69", "G80", "G90", "G94", "G98"]);
+        self.w.block(&["G00", "G17", "G40", "G49", "G64", "G69", "G80", "G90", "G94", "G98"]);
         self.motion = Some("G00");
 
         let mut index = 0usize;
