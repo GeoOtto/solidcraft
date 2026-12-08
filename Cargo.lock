@@ -6308,6 +6308,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-import"
+version = "0.56.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "solidcraft-cam-library",
+ "solidcraft-cam-model",
+]
+
+[[package]]
 name = "solidcraft-cam-kinematics"
 version = "0.56.0"
 dependencies = [
@@ -6565,8 +6576,10 @@ dependencies = [
  "solidcraft-cam-library",
  "solidcraft-cam-part",
  "solidcraft-cam-post",
+ "solidcraft-cam-scribe",
  "solidcraft-cam-sheet",
  "solidcraft-cam-sim",
+ "solidcraft-cam-surface",
  "solidcraft-cam-toolpath",
  "solidcraft-color",
  "solidcraft-control",

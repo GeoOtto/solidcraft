@@ -207,6 +207,11 @@ impl Frame {
         add(self.origin, self.dir_out(p))
     }
 
+    /// A design direction in this frame's coordinates.
+    pub(crate) fn dir_in(&self, d: [f64; 3]) -> [f64; 3] {
+        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
+    }
+
     pub(crate) fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
         add(add(scale(self.x, d[0]), scale(self.y, d[1])), scale(self.z, d[2]))
     }
@@ -630,6 +635,7 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    super::manufacture_scribe::curve_key(s, op).hash(&mut h);
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -685,7 +691,28 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 
 /// The toolpath of operation `op_id`, made now or taken from the session's toolpaths when nothing
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
-fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
+    Ok((with_zero_finding(s, op_id, toolpath), stats, reused))
+}
+
+/// `toolpath` with a [`FindingKind::ZeroPicksMoved`](solidcraft_doc::manufacture::model::FindingKind)
+/// added when its setup's zero was set from picks that no longer give it. It is asked afresh every
+/// time a toolpath is handed out, kept toolpaths too, because the faces picked may belong to a
+/// body no toolpath reads (a fixture, the stock), so no toolpath's key notices them moving.
+fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some(finding) = mfg.find_operation(op_id).and_then(|(si, _)| mfg.setups.get(si)).and_then(|setup| super::manufacture_zero::finding(s, setup))
+    else {
+        return toolpath;
+    };
+    let mut held = (*toolpath).clone();
+    held.findings.push(finding);
+    Arc::new(held)
+}
+
+/// [`toolpath_of`] before the setup's zero is looked at.
+fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
         return Ok((t, stats, true));
     }
@@ -703,10 +730,24 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
+    // Its moves are stored in the design, never made; reading them comes with the job import.
+    if matches!(strategy, Strategy::Locked(_)) {
+        return Err("imported toolpaths can't be shown in this version yet".into());
+    }
+    let wcs = Frame::of_wcs(&setup.wcs)?;
     let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
     let mut toolpath = match strategy {
         // Engraving has its own crate: the text's font and the control's engraving cycle.
         Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+        // So has scribing: imported curves followed on the part's exact faces.
+        Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
+            Some(made) => {
+                let (toolpath, read) = made?;
+                used.extend(read);
+                toolpath
+            }
+            None => return Err("this scribe operation is not a fixed-axis one".into()),
+        },
         _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
     };
     if let Some(u) = unresolved {
@@ -717,7 +758,6 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     if let Stock::Body { body } = &setup.stock {
         used.push(body.clone());
     }
-    let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));

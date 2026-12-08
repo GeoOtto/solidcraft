@@ -751,7 +751,7 @@ fn a_toolpath_made_without_an_unchecked_fixture_holds_the_post() {
     let missing = Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: "clamp-1".into(), reason: "its model is missing".into() } };
     // Two findings for the same fixture read as one line.
     t.findings = vec![missing.clone(), missing];
-    let found = finding_holds(&su, &[(op.clone(), Arc::new(t))]);
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(t))], DisplayUnits::Millimetres);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("clamp-1") && found[0].contains("its model is missing"), "{found:?}");
     // A height given as a reference that could not be worked out holds too.
@@ -760,12 +760,62 @@ fn a_toolpath_made_without_an_unchecked_fixture_holds_the_post() {
         at: [0.0; 3],
         kind: FindingKind::HeightUnresolved { height: "top".into(), why: "the picked face is no longer on the part".into() },
     }];
-    let found = finding_holds(&su, &[(op.clone(), Arc::new(lost))]);
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(lost))], DisplayUnits::Millimetres);
     assert!(found.len() == 1 && found[0].contains("top") && found[0].contains("no longer on the part"), "{found:?}");
     // Other findings never hold.
     let mut fine = hand_path(&op);
     fine.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::TooNarrow { needs: 3.0 } }];
-    assert!(finding_holds(&su, &[(op, Arc::new(fine))]).is_empty());
+    assert!(finding_holds(&su, &[(op.clone(), Arc::new(fine))], DisplayUnits::Millimetres).is_empty());
+    // Zero picks that moved are the setup's: one line however many toolpaths carry it, in the
+    // design's units, and the same line Post's own fresh check gives.
+    let moved = Finding { at: [0.0; 3], kind: FindingKind::ZeroPicksMoved { by: 2.54, why: String::new() } };
+    let mut a = hand_path(&op);
+    a.findings = vec![moved.clone()];
+    let b = a.clone();
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(a)), ("other".into(), Arc::new(b))], DisplayUnits::Inches);
+    assert_eq!(found, vec![zero_line(&moved.kind, DisplayUnits::Inches).unwrap()]);
+    assert!(found[0].contains("0.1000\"") && found[0].contains("set the zero again"), "{found:?}");
+    let unread = FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() };
+    assert!(zero_line(&unread, DisplayUnits::Millimetres).unwrap().contains("vise-1 is no longer in the setup"));
+    assert_eq!(zero_line(&FindingKind::Unreached, DisplayUnits::Millimetres), None);
+    // An imported toolpath that was not checked holds, named by its operation.
+    let mut locked = hand_path(&op);
+    locked.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::LockedHolderUnproved { reason: "no holder given".into() } }];
+    let found = finding_holds(&su, &[(op, Arc::new(locked))], DisplayUnits::Millimetres);
+    assert!(found.len() == 1 && found[0].contains("no holder given") && found[0].contains("imported"), "{found:?}");
+}
+
+#[test]
+fn zero_picks_that_moved_hold_the_post_once_and_setting_the_zero_again_clears_it() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, passes, plate};
+    let (mut s, setup) = plate();
+    // Zero picked on the stock's top corner, then the stock grows: the zero stays where it was
+    // stored, and the corner it was picked on is now elsewhere.
+    let corner = json!([{"on": "stock", "geometry": {"kind": "point", "name": "-x-y+z"}}]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(0.0, -0.5)}));
+    with_machine(&mut s, &setup);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 5.0, "top": 1.0, "bottom": 0.0}}));
+    // Only the zero is looked at: the part check is left out (it is slow on the plate in a debug
+    // build until the kernel answers many points at once). The stock box stays as stored.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let Some(su) = m.setups.iter_mut().find(|x| x.id == setup) {
+        su.part_bodies.clear();
+    }
+    let zero_lines =
+        |v: &Value| v["unchecked"].as_array().unwrap().iter().filter(|u| u.as_str().unwrap().contains("the zero is not confirmed")).count();
+    let dir = scratch("zero-moved");
+    let path = dir.join("OP10.nc");
+    // Held, said once: the toolpath's finding and Post's own fresh check give the same line.
+    let held = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(held["held"], json!(true), "{held}");
+    assert_eq!(zero_lines(&held), 1, "{held}");
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written while held");
+    // Zero set again from the same picks: nothing about the zero holds it any more.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    let again = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(zero_lines(&again), 0, "{again}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
