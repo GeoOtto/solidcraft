@@ -87,6 +87,10 @@ solidcraft-cam-engrave = { workspace = true }
 solidcraft-cam-kinematics = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-cam-fixture = { workspace = true }
+# the shop's machines a new program starts with (cam.machines.shop)
+solidcraft-cam-kinematics = { workspace = true }
+# the shop's materials file the setup form's Material row lists (cam.materials)
+solidcraft-cam-library = { workspace = true }
 solidcraft-cam-part = { workspace = true }
 solidcraft-cam-sim = { workspace = true }
 solidcraft-math = { workspace = true }
