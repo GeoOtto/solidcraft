@@ -740,7 +740,11 @@ fn corners_post_p9816_and_p9815_with_the_corners_position() {
     );
     // A start not clear of the corner by more than the stylus radius is refused before a line is
     // written (0.1 in = 2.54 mm, under the 3 mm radius).
-    let bad = vec![rapid(p(-0.1, -0.5, 1.0)), guarded(p(-0.1, -0.5, -0.25)), probe_at(p(-0.1, -0.5, -0.25), ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 })];
+    let bad = vec![
+        rapid(p(-0.1, -0.5, 1.0)),
+        guarded(p(-0.1, -0.5, -0.25)),
+        probe_at(p(-0.1, -0.5, -0.25), ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 }),
+    ];
     let r = post_probe(54, probe_path("Probe corner", bad), PostOptions::default());
     assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe corner" && why.contains("move 3")), "{r:?}");
 }
@@ -770,7 +774,10 @@ fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
     // null band below 0, and a tool offset from anything but a bore or a boss.
     for (update, word) in [(tool("nope", 0.0), "not in the job"), (tool("probe", 0.0), "its own offset"), (tool("em", -0.1), "null band")] {
         let r = post_probe(54, probe_path("Check bore", bore(update)), PostOptions::default());
-        assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Check bore" && why.contains("move 3") && why.contains(word)), "{word}: {r:?}");
+        assert!(
+            matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Check bore" && why.contains("move 3") && why.contains(word)),
+            "{word}: {r:?}"
+        );
     }
     let surface = vec![
         rapid(p(1.0, 1.0, 1.0)),
@@ -1468,4 +1475,30 @@ fn an_operation_the_control_cannot_run_is_left_out_and_the_rest_posts() {
         matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("B") && w.text.contains("`em` and `em2` both have number T1")),
         "{warnings:?}"
     );
+}
+
+/// Go-through (Verify Vera, 2026-12-08): Generate hands out a toolpath with no moves when it
+/// could make nothing. Both posts leave that operation out by name, with no tool change, spindle
+/// or tool-list line for it, and post the rest.
+#[test]
+fn an_operation_with_no_moves_is_left_out_on_both_posts() {
+    let ok = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut mazak = vf2();
+    mazak.post = "mazak-smooth".into();
+    for machine in [vf2(), mazak] {
+        // Only section marks count as no moves too.
+        let empty = path("Spot", "drill", 4000.0, vec![]);
+        let marks = path("Chamfer", "drill", 3000.0, vec![section("Pass 1", false)]);
+        let paths = [path("Face", "em", 5000.0, ok()), empty, marks, path("Tap", "tap", 500.0, ok())];
+        let (text, warnings) = run_warned(&machine, &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap();
+        let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+        assert_eq!(left.len(), 2, "{}: {warnings:?}", machine.post);
+        assert_eq!(left[0].operation.as_deref(), Some("Spot"));
+        assert_eq!(left[0].text, "Spot has no moves");
+        assert_eq!(left[1].text, "Chamfer has no moves");
+        assert!(text.contains("SPOT LEFT OUT: SPOT HAS NO MOVES"), "{text}");
+        // Nothing of the drill: no tool change, no staging, no tool-list line, no spindle.
+        assert!(!text.contains("T2") && !text.contains("S4000") && !text.contains("S3000"), "{}: {text}", machine.post);
+        assert!(text.contains("T1") && text.contains("T3"), "{text}");
+    }
 }
