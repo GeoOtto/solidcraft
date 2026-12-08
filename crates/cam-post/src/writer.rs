@@ -25,6 +25,16 @@ impl Writer {
         }
     }
 
+    /// A line typed by hand (a Manual NC entry), written as typed. With block numbers on it gets
+    /// one, unless it already starts with an `N` word (Verify Vera: no second `N`).
+    pub(crate) fn typed(&mut self, line: &str) {
+        if line.is_empty() {
+            return;
+        }
+        let numbered = solidcraft_cam_model::manual::words(line).ok().and_then(|w| w.first().copied()).is_some_and(|w| w.letter == 'N' && w.number.is_some());
+        if numbered { self.lines.push(line.to_string()) } else { self.block(&[line]) }
+    }
+
     /// One block of words; empty words are left out, and an empty block writes nothing.
     pub(crate) fn block<S: AsRef<str>>(&mut self, words: &[S]) {
         let body = words.iter().map(AsRef::as_ref).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");

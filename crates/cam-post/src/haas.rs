@@ -39,7 +39,9 @@
 //!   one `#` per digit; then `G80`. No date mode until a Haas page for one is cited.
 
 use cad_values::Vec3;
-use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
+use solidcraft_cam_model::{
+    AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, Tool, Toolpath, WorkOffset,
+};
 use solidcraft_math::Vec3Geom;
 
 use crate::arc::Arc;
@@ -64,8 +66,11 @@ struct Engraving<'m> {
 }
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
-/// Why a Manual NC entry is refused until the posts write them.
-pub(crate) const MANUAL_NOT_YET: &str = "Manual NC entries (stops, dwells, comments, typed lines) are not posted yet";
+
+/// Whether `tp` is a Manual NC entry's toolpath (it holds a [`MoveKind::Manual`] move).
+pub(crate) fn is_manual(tp: &Toolpath) -> bool {
+    tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Manual { .. }))
+}
 /// How far a unit vector may be from another and still count as the same direction.
 const AXIS_TOLERANCE: f64 = 1.0e-7;
 
@@ -169,7 +174,7 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
         let mut tools: Vec<u32> = Vec::new();
         for (si, from, to) in &run.ranges {
             let Some(s) = job.setups.get(*si) else { continue };
-            for tp in s.toolpaths.get(*from..*to).unwrap_or_default() {
+            for tp in s.toolpaths.get(*from..*to).unwrap_or_default().iter().filter(|tp| !is_manual(tp)) {
                 let n = find_tool(job.tools, tp)?.number;
                 if !tools.contains(&n) {
                     tools.push(n);
@@ -181,11 +186,12 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
     Ok(out)
 }
 
-/// The number of the last tool a run uses.
+/// The number of the last tool a run uses (Manual NC entries, which have none, are passed over).
 fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
-    let (si, _, end) = run.ranges.last()?;
-    let tp = job.setups.get(*si)?.toolpaths.get(end.checked_sub(1)?)?;
-    job.tools.iter().find(|t| t.id == tp.tool).map(|t| t.number)
+    run.ranges.iter().rev().find_map(|(si, from, to)| {
+        let toolpaths = job.setups.get(*si)?.toolpaths.get(*from..*to)?;
+        toolpaths.iter().rev().filter(|tp| !is_manual(tp)).find_map(|tp| job.tools.iter().find(|t| t.id == tp.tool).map(|t| t.number))
+    })
 }
 
 fn program_name(comment: &str, hand: Option<u32>) -> String {
@@ -208,23 +214,39 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     // Every entry point (post, post_programs, plan_programs) comes through here first.
     job.options.check().map_err(PostError::Options)?;
     let mut runs: Vec<Run> = Vec::new();
+    // Manual NC entries before the first tool: they go at the top of the first program.
+    let mut lead: Vec<(usize, usize, usize)> = Vec::new();
+    let extend = |ranges: &mut Vec<(usize, usize, usize)>, si: usize, ti: usize| match ranges.last_mut() {
+        Some((last_si, _, end)) if *last_si == si && *end == ti => *end = ti + 1,
+        _ => ranges.push((si, ti, ti + 1)),
+    };
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
-            // Manual NC entries (plan "Manual NC") are posted from the next post change on; until
-            // then one is refused by name, before its missing tool is.
-            if tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Manual { .. })) {
-                return Err(PostError::Toolpath(tp.operation.clone(), MANUAL_NOT_YET.into()));
+            // A Manual NC entry has no tool: it goes in the program of the operation before it
+            // (plan "Manual NC").
+            if is_manual(tp) {
+                match runs.last_mut() {
+                    Some(run) => extend(&mut run.ranges, si, ti),
+                    None => extend(&mut lead, si, ti),
+                }
+                continue;
             }
             let tool = find_tool(job.tools, tp)?;
             let key = tool.manual_tool_change.then_some(tool.number);
             match runs.last_mut() {
-                Some(run) if run.hand_loaded == key => match run.ranges.last_mut() {
-                    Some((last_si, _, end)) if *last_si == si && *end == ti => *end = ti + 1,
-                    _ => run.ranges.push((si, ti, ti + 1)),
-                },
-                _ => runs.push(Run { hand_loaded: key, ranges: vec![(si, ti, ti + 1)] }),
+                Some(run) if run.hand_loaded == key => extend(&mut run.ranges, si, ti),
+                Some(_) => runs.push(Run { hand_loaded: key, ranges: vec![(si, ti, ti + 1)] }),
+                None => {
+                    let mut ranges = std::mem::take(&mut lead);
+                    extend(&mut ranges, si, ti);
+                    runs.push(Run { hand_loaded: key, ranges });
+                }
             }
         }
+    }
+    // Only Manual NC entries: one program of them.
+    if runs.is_empty() && !lead.is_empty() {
+        runs.push(Run { hand_loaded: None, ranges: lead });
     }
     Ok(runs)
 }
@@ -299,6 +321,11 @@ struct Haas<'a> {
     handover: Option<u32>,
     /// The tool in the spindle was loaded by hand.
     hand_loaded: Option<u32>,
+    /// A tool has been called in this program (so an optional stop before a tool change is due).
+    tools_seen: bool,
+    /// A Manual NC stop or optional stop was the last thing written: a tool change right after
+    /// it writes no second `M01`.
+    stopped: bool,
 }
 
 impl<'a> Haas<'a> {
@@ -333,6 +360,8 @@ impl<'a> Haas<'a> {
             clamp_noted: false,
             handover: None,
             hand_loaded: None,
+            tools_seen: false,
+            stopped: false,
         }
     }
 
@@ -499,6 +528,10 @@ impl<'a> Haas<'a> {
             }
             work_offset(s.setup.wcs.offset)?;
             for tp in s.toolpaths {
+                if is_manual(tp) {
+                    validate(tp).map_err(|e| PostError::Toolpath(tp.operation.clone(), e))?;
+                    continue;
+                }
                 let tool = find_tool(job.tools, tp)?;
                 // Tools are told apart by number: two with one number would get no M06 between.
                 if let Some(other) = order.iter().find(|t| t.number == tool.number && t.id != tool.id) {
@@ -547,6 +580,10 @@ impl<'a> Haas<'a> {
             self.w.comment(&op);
             let offset = work_offset(s.setup.wcs.offset)?;
             for tp in s.toolpaths {
+                if let Some(MoveKind::Manual { action }) = tp.moves.iter().map(|m| &m.kind).find(|k| matches!(k, MoveKind::Manual { .. })) {
+                    self.manual(action);
+                    continue;
+                }
                 let tool = order.get(index).copied().ok_or_else(|| PostError::Toolpath(tp.operation.clone(), "no tool".into()))?;
                 // The next tool is staged only if the changer holds it.
                 let next = order.iter().skip(index + 1).find(|t| t.number != tool.number).filter(|t| !t.manual_tool_change).map(|t| t.number);
@@ -634,6 +671,8 @@ impl<'a> Haas<'a> {
                 _ => self.move_3x(tp, tool, m, &frame)?,
             }
         }
+        // A stop before this operation is behind us: the next tool change gets its own M01.
+        self.stopped = false;
         self.cancel_cycle();
         if matches!(frame, Frame::Tcpc { .. }) {
             self.w.block(&["G49"]);
@@ -738,10 +777,12 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
-        if self.job.options.optional_stop && self.tool.is_some() {
+        if self.job.options.optional_stop && self.tools_seen && !self.stopped {
             // Haas M01: stops like M00 (spindle and coolant off) only while Optional Stop is on.
             self.w.block(&["M01"]);
         }
+        self.tools_seen = true;
+        self.stopped = false;
         if tool.manual_tool_change {
             // Its own program (`post_programs`): the operator has put it in the spindle before
             // cycle start, so no T word and no M06. G43 H still takes its length offset.
@@ -766,6 +807,67 @@ impl<'a> Haas<'a> {
         self.tool = Some(tool.number);
         self.lin = [None, None, None];
         self.pos = None;
+    }
+
+    /// A Manual NC entry between two operations (plan "Manual NC", Verify Vera's rulings; Haas
+    /// Mill Programming Workbook: `M00`/`M01` p. 19, `G04` p. 48, comments p. 23).
+    ///
+    /// A comment is written where it stands and changes nothing. Every other action first
+    /// finishes the operation before it as before a tool change (cycle cancelled, coolant off,
+    /// `M05`, `G255`, Z to machine home), writes itself, then forgets everything modal: the next
+    /// operation writes its whole start again (work offset, rotaries, `S M03`, `G43 H`, coolant)
+    /// from machine Z home, since the operator may jog, unclamp or change things during a stop.
+    /// After typed lines the tool in the spindle is forgotten too (a typed `M06` or a macro may
+    /// have changed it), so the next operation always writes `T M06`.
+    fn manual(&mut self, action: &ManualAction) {
+        if let ManualAction::Comment { text } = action {
+            self.w.comment(text);
+            return;
+        }
+        self.cancel_cycle();
+        self.coolant_off();
+        self.w.block(&["M05"]);
+        if self.dwo {
+            self.w.block(&["G255"]);
+            self.dwo = false;
+        }
+        self.retract_z();
+        match action {
+            ManualAction::Comment { .. } => {}
+            ManualAction::Stop { text } => {
+                self.w.comment(text);
+                self.w.block(&["M00"]);
+                self.stopped = true;
+            }
+            ManualAction::OptionalStop => {
+                self.w.block(&["M01"]);
+                self.stopped = true;
+            }
+            // Always with a decimal point, so the control reads seconds, never milliseconds.
+            ManualAction::Dwell { seconds } => self.w.block(&["G04".to_string(), format!("P{}", num(*seconds, 3))]),
+            ManualAction::PassThrough { lines } => {
+                self.w.comment(&format!("MANUAL NC - {} LINES AS TYPED", lines.len()));
+                for line in lines {
+                    self.w.typed(line.trim());
+                }
+                self.tool = None;
+                self.stopped = false;
+            }
+        }
+        // Forget everything modal: the next operation states it all again.
+        self.motion = None;
+        self.lin = [None, None, None];
+        self.rot = vec![None; self.rotaries.len()];
+        self.feed = None;
+        self.cycle = None;
+        self.coolant = Coolant::Off;
+        self.smoothing = None;
+        self.angles = None;
+        self.pos = None;
+        self.axis = None;
+        // The operator may jog Z during a stop, and typed lines may move it: Z home is written
+        // again before the next operation. A dwell moves nothing.
+        self.retracted = matches!(action, ManualAction::Dwell { .. });
     }
 
     fn smoothing_block(&mut self, finishing: bool) {
@@ -933,8 +1035,8 @@ impl<'a> Haas<'a> {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));
             }
-            // Refused by `runs` before any line is written.
-            MoveKind::Manual { .. } => return Err(err(MANUAL_NOT_YET.into())),
+            // A Manual NC entry's toolpath never reaches here (`program` writes it).
+            MoveKind::Manual { .. } => return Err(err("a Manual NC entry inside a toolpath that cuts".into())),
             MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
                 self.cancel_cycle();
                 let e = Engraving {
@@ -1368,6 +1470,21 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
         && !(finite(o) && finite(x) && finite(z))
     {
         return Err("the work plane has a coordinate that is not a number".into());
+    }
+    // A Manual NC entry's toolpath holds that one move (and sections), nothing that cuts.
+    if is_manual(tp) {
+        let others = tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).count();
+        if others != 1 {
+            return Err("a Manual NC entry must be its toolpath's only move".into());
+        }
+        if let Some(ManualAction::Dwell { seconds }) = tp.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Manual { action } => Some(action),
+            _ => None,
+        }) && !(seconds.is_finite() && (solidcraft_cam_model::DWELL_MIN..=solidcraft_cam_model::DWELL_MAX).contains(seconds))
+        {
+            return Err(format!("a dwell of {seconds} s is outside P.001 to P1000. (Haas)"));
+        }
+        return Ok(());
     }
     for (i, m) in tp.moves.iter().enumerate() {
         if matches!(m.kind, MoveKind::Section { .. }) {

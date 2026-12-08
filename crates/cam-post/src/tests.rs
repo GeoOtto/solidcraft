@@ -1104,3 +1104,183 @@ fn c_within_half_a_turn_of_zero_goes_back_without_g28() {
         assert_block(&text, &["M05", "G00 G90 B0. C0.", "M30"]);
     }
 }
+
+// ----- Manual NC entries (plan "Manual NC"; Haas Mill Programming Workbook: M00/M01 p. 19, G04
+// p. 48, comments p. 23) ---------------------------------------------------------------------
+
+fn manual_nc(op: &str, action: solidcraft_cam_model::ManualAction) -> Toolpath {
+    Toolpath {
+        operation: op.into(),
+        tool: String::new(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves: vec![Move { kind: MoveKind::Manual { action }, to: [0.0; 3], axis: UP, feed: 0.0 }],
+        findings: vec![],
+    }
+}
+
+fn cut(op: &str, tool: &str) -> Toolpath {
+    path(op, tool, 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)])
+}
+
+#[test]
+fn a_stop_between_two_operations_of_one_tool_ends_the_first_and_starts_the_second_afresh() {
+    use solidcraft_cam_model::ManualAction;
+    let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Flip", ManualAction::Stop { text: "flip part".into() }), cut("Contour", "em")]);
+    // Before the stop: coolant off, spindle stopped, Z home. After it the same tool writes no
+    // tool change, but Z home, the work offset, S M03, G43 H and coolant are all written again.
+    assert_block(
+        &text,
+        &[
+            "G01 X1. F10.",
+            "M09",
+            "M05",
+            "G00 G53 Z0.",
+            "(FLIP PART)",
+            "M00",
+            "(CONTOUR)",
+            "G00 G53 Z0.",
+            "G00 G90 G54 X0. Y0. S5000 M03",
+            "G43 H1 Z1. M08",
+            "G01 X1. F10.",
+        ],
+    );
+    assert_eq!(text.matches("M06").count(), 1, "{text}");
+}
+
+#[test]
+fn a_comment_between_two_operations_changes_nothing() {
+    use solidcraft_cam_model::ManualAction;
+    let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Note", ManualAction::Comment { text: "check jaws".into() }), cut("Contour", "em")]);
+    assert_block(&text, &["G01 X1. F10.", "(CHECK JAWS)", "(CONTOUR)"]);
+    // Only the program's end stops the spindle.
+    assert_eq!(text.matches("M05").count(), 1, "{text}");
+}
+
+#[test]
+fn a_dwell_is_always_written_in_seconds_with_a_decimal_point() {
+    use solidcraft_cam_model::ManualAction;
+    let text = run(
+        &vf2(),
+        &[
+            cut("Face", "em"),
+            manual_nc("Wait", ManualAction::Dwell { seconds: 2.0 }),
+            manual_nc("Wait more", ManualAction::Dwell { seconds: 0.5 }),
+            cut("Contour", "em"),
+        ],
+    );
+    assert_block(&text, &["M09", "M05", "G00 G53 Z0.", "G04 P2.", "M05", "G04 P0.5"]);
+}
+
+#[test]
+fn typed_lines_are_posted_as_typed_and_the_tool_is_called_again_after_them() {
+    use solidcraft_cam_model::ManualAction;
+    let lines = ManualAction::PassThrough { lines: vec![" M50 ".into(), "G04 P1.".into()] };
+    let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Typed", lines), cut("Contour", "em")]);
+    assert_block(&text, &["G00 G53 Z0.", "(MANUAL NC - 2 LINES AS TYPED)", "M50", "G04 P1.", "G00 G53 Z0.", "T1 M06"]);
+    assert_eq!(text.matches("T1 M06").count(), 2, "{text}");
+}
+
+#[test]
+fn a_typed_line_that_has_its_own_block_number_gets_no_second_one() {
+    use solidcraft_cam_model::ManualAction;
+    let lines = ManualAction::PassThrough { lines: vec!["N900 M50".into(), "M51".into()] };
+    let options = PostOptions { sequence_numbers: Some(10), ..PostOptions::default() };
+    let text = run_with(&vf2(), 54, &[cut("Face", "em"), manual_nc("Typed", lines)], options, None).unwrap_or_default();
+    assert!(text.lines().any(|l| l == "N900 M50"), "{text}");
+    assert!(text.lines().any(|l| l.starts_with('N') && l.ends_with(" M51") && !l.contains("N900")), "{text}");
+}
+
+#[test]
+fn an_optional_stop_before_a_tool_change_is_written_once() {
+    use solidcraft_cam_model::ManualAction;
+    let options = PostOptions { optional_stop: true, ..PostOptions::default() };
+    let paths = [cut("Face", "em"), manual_nc("Check", ManualAction::OptionalStop), cut("Spot", "drill"), cut("Tap", "tap")];
+    let text = run_with(&vf2(), 54, &paths, options, None).unwrap_or_default();
+    // The operator may have jogged during the stop: Z home again before the tool change.
+    assert_block(&text, &["M05", "G00 G53 Z0.", "M01", "G00 G53 Z0.", "T2 M06"]);
+    // One M01 for the entry before T2, and the option's own before T3.
+    assert_eq!(text.matches("M01").count(), 2, "{text}");
+}
+
+#[test]
+fn a_stop_first_in_the_program_comes_before_the_first_tool() {
+    use solidcraft_cam_model::ManualAction;
+    let text = run(&vf2(), &[manual_nc("Load", ManualAction::Stop { text: "load part".into() }), cut("Face", "em")]);
+    assert_block(&text, &["(OP10 - TOP)", "M05", "G00 G53 Z0.", "(LOAD PART)", "M00", "G00 G53 Z0.", "T1 M06"]);
+}
+
+#[test]
+fn after_a_stop_a_tilted_operation_turns_the_table_and_invokes_dwo_again() {
+    use solidcraft_cam_model::ManualAction;
+    let side = || {
+        let mut tp = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+        tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        tp
+    };
+    let text = run(&umc(), &[side(), manual_nc("Chips", ManualAction::Stop { text: "blow chips".into() }), side()]);
+    assert_block(&text, &["G80", "M09", "M05", "G255", "G00 G53 Z0.", "(BLOW CHIPS)", "M00"]);
+    assert_eq!(text.matches("G00 G90 G54 B-90. C0.").count(), 2, "{text}");
+    assert_eq!(text.matches("G254").count(), 2, "{text}");
+}
+
+#[test]
+fn a_manual_entry_goes_in_the_program_of_the_operation_before_it() {
+    use solidcraft_cam_model::ManualAction;
+    let mut t = tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let paths = [cut("Rough", "em"), manual_nc("Flip", ManualAction::Stop { text: "flip".into() }), cut("Face", "big"), cut("Spot", "drill")];
+    let (m0, s0) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let pieces = plan_programs(&job).unwrap_or_default();
+    assert_eq!(pieces.iter().map(|p| p.tools.clone()).collect::<Vec<_>>(), [vec![1], vec![9], vec![2]]);
+    let programs = post_programs(&job).unwrap_or_default();
+    assert_eq!(programs.len(), 3);
+    assert!(programs[0].text.contains("(FLIP)\nM00"), "{}", programs[0].text);
+    assert!(!programs[1].text.contains("M00"), "{}", programs[1].text);
+    // The hand-loaded program still knows T1 is the changer tool in the spindle.
+    assert!(programs[1].text.contains("(PUT T1 AWAY, LOAD T9 BY HAND)"), "{}", programs[1].text);
+}
+
+#[test]
+fn a_manual_entry_with_a_cut_in_it_or_a_bad_dwell_is_refused() {
+    use solidcraft_cam_model::ManualAction;
+    let mut mixed = manual_nc("Odd", ManualAction::OptionalStop);
+    mixed.moves.push(line(p(1.0, 0.0, 0.0), 10.0));
+    assert!(run_with(&vf2(), 54, &[cut("Face", "em"), mixed], PostOptions::default(), None).is_err());
+    let short = manual_nc("Short", ManualAction::Dwell { seconds: 0.0001 });
+    assert!(run_with(&vf2(), 54, &[cut("Face", "em"), short], PostOptions::default(), None).is_err());
+}
+
+#[test]
+fn the_mazak_post_refuses_a_manual_entry_by_name() {
+    use solidcraft_cam_model::ManualAction;
+    let mut m = vf2();
+    m.post = "mazak-smooth".into();
+    let s0 = setup(54);
+    let paths = [cut("Face", "em"), manual_nc("Flip", ManualAction::Stop { text: String::new() })];
+    let job = PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m,
+        tools: &tools(),
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let e = crate::mazak::post(&job).map(|_| ()).unwrap_err().to_string();
+    assert!(e.contains("Flip") && e.contains("Manual NC"), "{e}");
+}
