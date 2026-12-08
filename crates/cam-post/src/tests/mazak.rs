@@ -549,3 +549,16 @@ fn a_drilling_dwell_posts_g82_with_p_in_whole_milliseconds() {
     let why = refused(&mill(), 54, &[spot(1.0e6)], PostOptions::default());
     assert!(why.contains("dwell"), "{why}");
 }
+
+#[test]
+fn probing_is_refused_on_the_mazak_until_its_cycles_are_cited() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let moves = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+    ];
+    let r = run_setup(&mill(), &setup(54), &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), Some(&TestTable));
+    assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe top" && why.contains("move 2 is a probe move")), "{r:?}");
+}
