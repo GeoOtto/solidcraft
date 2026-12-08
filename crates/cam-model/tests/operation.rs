@@ -131,6 +131,21 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
 }
 
+#[test]
+fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips() {
+    let old: Strategy = serde_json::from_str(r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"drill","dwell_s":0.0}}"#).unwrap();
+    assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
+    assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
+    for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
+        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c) };
+        assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
+    }
+    let w: Strategy =
+        serde_json::from_str(r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"drill","dwell_s":0.0},"chamfer":{"by":"width","width":0.5}}"#)
+            .unwrap();
+    assert!(matches!(w, Strategy::Drill { chamfer: Some(solidcraft_cam_model::HoleChamfer::Width { .. }), .. }));
+}
+
 fn passes() -> Passes {
     Passes {
         top: 0.0,
