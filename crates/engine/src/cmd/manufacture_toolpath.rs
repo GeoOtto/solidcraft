@@ -26,12 +26,10 @@ use serde_json::{Value, json};
 
 use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, ProcessStock, SetupRun, StockModel};
 use solidcraft_cam_surface::Stop;
+use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_cam_toolpath::bore::BoreHole;
-use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs, MoveKind, Tool,
-};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::{ModelBody, ModelState};
