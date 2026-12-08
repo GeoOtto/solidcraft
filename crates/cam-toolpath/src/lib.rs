@@ -53,7 +53,9 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, CutDirection, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
+};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -367,6 +369,7 @@ pub fn generate_until<K: Regions>(
         Strategy::Probe(_) => return Err(ToolpathError::Unsupported("probing here (made above)")),
         // Scribing drops imported curves onto the part's surface: `solidcraft-cam-scribe` makes it.
         Strategy::Scribe { .. } => return Err(ToolpathError::Unsupported("scribing here (the scribing crate makes it)")),
+        Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }
