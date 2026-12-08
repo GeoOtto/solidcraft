@@ -260,8 +260,11 @@ pub const MAX_SAW_CUTS: usize = 20;
 /// The most fixtures one setup's workholding may hold.
 pub const MAX_WORKHOLDING: usize = 50;
 
+/// The most characters in a fixture's own id within its setup (`FixtureUse.id`).
+pub const MAX_FIXTURE_USE_ID: usize = 64;
+
 /// A setup's workholding: each fixture's definition checked as a library entry would be
-/// (`solidcraft_cam_fixture::check_fixture`), each id once, and every reference it makes (jaw
+/// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
 /// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
 /// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
 /// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
@@ -272,6 +275,12 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
     }
     for (i, u) in workholding.iter().enumerate() {
         solidcraft_cam_fixture::check_fixture(&u.def).map_err(|e| format!("`workholding[{i}]` ({}): {e}", u.def.id))?;
+        if u.id.chars().count() > MAX_FIXTURE_USE_ID || u.id.chars().any(char::is_control) {
+            return Err(format!("`workholding[{i}].id` must be at most {MAX_FIXTURE_USE_ID} characters, none of them control characters"));
+        }
+        if workholding[..i].iter().any(|o| o.use_id() == u.use_id()) {
+            return Err(format!("`workholding[{i}]`: two fixtures in a setup can not both be known as `{}`", u.use_id()));
+        }
         if let Some(at) = &u.at {
             solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
             point("workholding.at", &at.origin)?;
@@ -1146,6 +1155,7 @@ mod tests {
             min_grip: None,
             dovetail: None,
             configs: vec![],
+            datums: vec![],
         };
         let plain = || FixtureConfig {
             name: String::new(),
@@ -1156,10 +1166,11 @@ mod tests {
             on: None,
             parallels: None,
         };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None }], &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
         assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
@@ -1170,8 +1181,10 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
-            vec![FixtureUse { def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None }],
         ] {
             assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }
