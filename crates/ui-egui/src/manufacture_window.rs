@@ -206,9 +206,23 @@ pub(crate) fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_default()
 }
 
-/// A tool as one line: `T1  Ø10 mm  10 mm 3 flute`.
+/// A tool's size as the shop reads it in a list, in the design's unit: four places in inch
+/// (`0.3189 in` for an 8.1 mm drill, never the six the conversion gives), a thousandth
+/// at most otherwise.
+pub(crate) fn tool_size(doc: &solidcraft_engine::doc::Document, mm: f64) -> String {
+    let unit = length_input::unit(doc);
+    if unit == "in" {
+        return solidcraft_engine::doc::display_units::format_length(mm, unit, 4);
+    }
+    // Other units keep to a thousandth with the zeros dropped: `10 mm`, `8.1 mm`.
+    let text = solidcraft_engine::doc::display_units::length_number(mm, unit, 3);
+    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
+    format!("{} {unit}", if text == "-0" { "0" } else { text })
+}
+
+/// A tool as one line: `T1  Ø0.5000 in  1/2 3 flute`.
 pub(crate) fn tool_line(app: &SolveApp, t: &Value) -> String {
-    format!("T{}  Ø{}  {}", t["number"], length_input::shown(&app.session.doc, number(&t["diameter"])), text(&t["description"]))
+    format!("T{}  Ø{}  {}", t["number"], tool_size(&app.session.doc, number(&t["diameter"])), text(&t["description"]))
 }
 
 /// A work offset as the control's code: `G54`, or `G154 P1` for an extended one.

@@ -388,7 +388,7 @@ fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, picked: bool) -
     let line = format!(
         "T{}  Ø{}  {}",
         t["number"],
-        length_input::shown(&app.session.doc, num(&t["diameter"])),
+        crate::manufacture_window::tool_size(&app.session.doc, num(&t["diameter"])),
         t["description"].as_str().unwrap_or_default()
     );
     let style = if picked { ui_kit::Text::SelectedNameCell } else { ui_kit::Text::NameCell(false) };

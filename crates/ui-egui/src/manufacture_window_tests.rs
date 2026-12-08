@@ -395,3 +395,16 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     pick_operation(&mut w, "d", PickHow::One, &order);
     assert_eq!(picked_operations(&w), ["d"], "a plain click picks one");
 }
+
+/// George, from the Preview: the tool list read "Ø0.318898 in" for an 8.1 mm drill.
+#[test]
+fn a_tool_size_reads_to_four_places_in_inch() {
+    let inch = inch_doc();
+    assert_eq!(tool_size(&inch, 8.1), "0.3189 in");
+    assert_eq!(tool_size(&inch, 16.0), "0.6299 in");
+    assert_eq!(tool_size(&inch, 12.7), "0.5000 in");
+    let metric = solidcraft_engine::doc::Document::default();
+    assert_eq!(tool_size(&metric, 8.1), "8.1 mm");
+    assert_eq!(tool_size(&metric, 10.0), "10 mm");
+    assert_eq!(tool_size(&metric, 3.175), "3.175 mm");
+}
