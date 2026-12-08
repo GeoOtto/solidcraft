@@ -302,6 +302,9 @@ struct Haas<'a> {
     handover: Option<u32>,
     /// The tool in the spindle was loaded by hand.
     hand_loaded: Option<u32>,
+    /// The next tool to stage, written after the new tool's `G43 H` (or `G234 H`) block, as the
+    /// shop's programs do, so the changer finds it while the spindle is already cutting.
+    stage: Option<u32>,
     /// What the programmer must know about this program, in program order.
     warnings: Vec<crate::PostWarning>,
 }
@@ -337,6 +340,7 @@ impl<'a> Haas<'a> {
             retracted: false,
             clamp_noted: false,
             handover: None,
+            stage: None,
             hand_loaded: None,
             warnings: Vec::new(),
         }
@@ -619,7 +623,7 @@ impl<'a> Haas<'a> {
     /// a warning.
     fn leave_out(&mut self, operation: &str, why: String) {
         let w = crate::PostWarning::left_out(operation, why);
-        self.w.comment(&w.comment());
+        self.w.long_comment(&w.comment());
         self.warnings.push(w);
     }
 
@@ -820,6 +824,7 @@ impl<'a> Haas<'a> {
             }
             self.w.comment(&format!("T{} IN THE SPINDLE - {}", tool.number, tool.description));
             self.hand_loaded = Some(tool.number);
+            self.stage = None;
             self.tool = Some(tool.number);
             self.lin = [None, None, None];
             self.pos = None;
@@ -827,11 +832,7 @@ impl<'a> Haas<'a> {
         }
         self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
         self.w.comment(&tool.description);
-        if self.job.options.prestage_next_tool
-            && let Some(n) = next
-        {
-            self.w.block(&[format!("T{n}")]);
-        }
+        self.stage = next.filter(|_| self.job.options.prestage_next_tool);
         self.tool = Some(tool.number);
         self.lin = [None, None, None];
         self.pos = None;
@@ -924,6 +925,7 @@ impl<'a> Haas<'a> {
                 }
                 self.w.block(&z);
                 self.coolant = tp.coolant;
+                self.stage_next();
                 // Turn to the first tool axis about the tool tip.
                 let axis = Frame::plane_to_wcs(plane, Vec3::from(first.axis), false);
                 let axis = axis.normalized().ok_or_else(|| err("a move's tool axis has no direction".into()))?;
@@ -956,10 +958,18 @@ impl<'a> Haas<'a> {
                 }
                 self.w.block(&z);
                 self.coolant = tp.coolant;
+                self.stage_next();
                 self.pos = Some(start);
             }
         }
         Ok(())
+    }
+
+    /// The next tool's `T` word, once, after the length offset block that follows a tool change.
+    fn stage_next(&mut self) {
+        if let Some(n) = self.stage.take() {
+            self.w.block(&[format!("T{n}")]);
+        }
     }
 
     fn force_motion(&mut self, g: &'static str) -> String {
