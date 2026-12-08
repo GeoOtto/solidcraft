@@ -1785,3 +1785,190 @@ fn a_stock_mesh_lands_in_design_coordinates_through_tilted_setups_and_saw_cuts()
     assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 5.0, 6.0]), "{lo:?} {hi:?}");
     assert!(near(m.volume(), 4.0 * 5.0 * 6.0, 1e-9));
 }
+
+// ---- Playback ----
+
+/// The 100 × 40 × 20 plate at a 0.5 grid with two slots: at y = 10 down to z = 15, then at
+/// y = 30 down to z = 12. Rapids at 6000 mm/min, so on the display clock each slot is:
+/// rapid down from 30 (15 or 18 mm: 0.15 or 0.18 s), a 120 mm feed at 1000 (7.2 s), rapid up.
+fn two_slots(keyframe_bytes: usize) -> (Playback, f64) {
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let (a, b) = (slot("a", 10.0, 15.0), slot("b", 30.0, 12.0));
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
+    let process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let end = process::run(&runs, &[], &process, &|| false).unwrap().after_setup("op1").unwrap().volume();
+    let options = PlaybackOptions { process, rapid_rate: 6000.0, keyframe_bytes };
+    (Playback::build(&runs, &[], &options, &|| false).unwrap().unwrap(), end)
+}
+
+#[test]
+fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock() {
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let (a, b) = (slot("a", 10.0, 15.0), slot("b", 30.0, 12.0));
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
+    let process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let done = process::run(&runs, &[], &process, &|| false).unwrap();
+    let p = Playback::build(&runs, &[], &PlaybackOptions { process, rapid_rate: 6000.0, keyframe_bytes: 64 << 20 }, &|| false).unwrap().unwrap();
+    assert!(p.notes().is_empty(), "{:?}", p.notes());
+    // Slot a: 0.15 + 7.2 + 0.15 = 7.5 s. The move to slot b's start is b's first move, which only
+    // places the tool (no time). Slot b: 0.18 + 7.2 + 0.18 = 7.56 s.
+    let ops = p.operations();
+    assert_eq!(ops.iter().map(|o| o.operation.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert!(near(ops[0].start, 0.0, 1e-12) && near(ops[0].end, 7.5, 1e-9), "{ops:?}");
+    assert!(near(ops[1].start, 7.5, 1e-9) && near(ops[1].end, 15.06, 1e-9), "{:?}", (ops[1].start, ops[1].end));
+    assert!(near(p.duration(), 15.06, 1e-9));
+    // Column for column the stock the process leaves, at the end and at the operation's end.
+    let none = || false;
+    assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
+    assert_eq!(p.stock_at(7.5, &none).unwrap().dexels, done.after("op1", "a").unwrap().dexels);
+    assert_eq!(p.stock_at(0.0, &none).unwrap().dexels, done.start("op1").unwrap().dexels);
+}
+
+#[test]
+fn a_playback_finds_the_tool_and_cuts_only_as_far_as_it_has_come() {
+    let (p, end) = two_slots(64 << 20);
+    let none = || false;
+    // Half way along slot a's feed: 0.15 + 3.6 s. The tip is at x = −10 + 60 = 50, y 10, z 15.
+    let at = p.pose_at(3.75).unwrap();
+    assert_eq!(at.operation, 0);
+    assert!(!at.pose.rapid && near(at.feed, 1000.0, 1e-12));
+    assert!(near(at.pose.tip.x, 50.0, 1e-9) && near(at.pose.tip.y, 10.0, 1e-9) && near(at.pose.tip.z, 15.0, 1e-9), "{:?}", at.pose.tip);
+    assert!(near(at.pose.axis.z, 1.0, 1e-12));
+    // The slot is cut behind the tool (x = 20) and not yet ahead of it (x = 80): its far side is
+    // at x = 55, the tool's radius ahead of the tip.
+    let s = p.stock_at(3.75, &none).unwrap();
+    assert!(!s.dexels.contains(Vec3::new(20.0, 10.0, 17.5)) && s.dexels.contains(Vec3::new(80.0, 10.0, 17.5)));
+    assert!(!s.dexels.contains(Vec3::new(54.0, 10.0, 17.5)) && s.dexels.contains(Vec3::new(56.0, 10.0, 17.5)));
+    // Half the slot inside the plate (x 0..55 of 100) is gone: 55 × 10 × 5 less the corners the
+    // round tool leaves at its front (10 × 5 × (10 − 25π/4 ÷ ... ) is under 6 mm² × 5 deep).
+    let cut = 80_000.0 - s.volume();
+    assert!(cut > 55.0 * 10.0 * 5.0 - 60.0 - 30.0 && cut < 55.0 * 10.0 * 5.0 + 30.0, "{cut}");
+    // On the rapid down into slot b (7.5 + 0.09 s: 9 of 18 mm), the tool is a rapid in b.
+    let at = p.pose_at(7.59).unwrap();
+    assert!(at.operation == 1 && at.pose.rapid && near(at.pose.tip.z, 21.0, 1e-9) && at.feed == 0.0, "{at:?}");
+    assert!(p.tool_at(7.59).is_some());
+    // The stock never grows as time goes on, and ends at the process's.
+    let mut last = f64::INFINITY;
+    for k in 0..=40 {
+        let v = p.stock_at(p.duration() * f64::from(k) / 40.0, &none).unwrap().volume();
+        assert!(v <= last + 1e-9, "at step {k}: {v} after {last}");
+        last = v;
+    }
+    assert!(near(last, end, 1e-9));
+}
+
+#[test]
+fn a_playback_gives_the_same_stock_whatever_copies_it_keeps() {
+    // With no room for copies only the uncut stock is kept, and every answer is cut from the
+    // start; with room, from the nearest copy. Both must agree at any time.
+    let ((few, _), (many, _)) = (two_slots(1), two_slots(usize::MAX));
+    assert_eq!(few.keyframes(), 1);
+    assert!(many.keyframes() >= 3, "{}", many.keyframes());
+    let none = || false;
+    // Times from a fixed sequence (a multiplicative step modulo 1), ends and boundaries included.
+    let mut times = vec![0.0, 0.15, 7.35, 7.5, 7.68, 15.06];
+    let mut x = 0.137_f64;
+    for _ in 0..12 {
+        x = (x * 7.31 + 0.211).fract();
+        times.push(x * few.duration());
+    }
+    for t in times {
+        assert_eq!(few.stock_at(t, &none).unwrap().dexels, many.stock_at(t, &none).unwrap().dexels, "at {t}");
+    }
+}
+
+#[test]
+fn a_playback_takes_any_time_and_stops_when_asked() {
+    let (p, end) = two_slots(1);
+    let none = || false;
+    // Times that are no number, before the start or past the end are brought into the playback.
+    let start = p.pose_at(0.0).unwrap();
+    for t in [f64::NAN, -5.0, f64::NEG_INFINITY] {
+        assert_eq!(p.pose_at(t), Some(start), "{t}");
+        assert!(near(p.stock_at(t, &none).unwrap().volume(), 80_000.0, 1e-6), "{t}");
+    }
+    let last = p.pose_at(p.duration()).unwrap();
+    for t in [1e99, f64::INFINITY] {
+        assert_eq!(p.pose_at(t), Some(last), "{t}");
+        assert!(near(p.stock_at(t, &none).unwrap().volume(), end, 1e-9), "{t}");
+    }
+    // Asked to stop: no stock (there are spans to cut from the one copy), and no playback.
+    assert!(p.stock_at(p.duration(), &|| true).is_none());
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let a = slot("a", 10.0, 15.0);
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &a, tool: &tool }] }];
+    assert!(Playback::build(&runs, &[], &PlaybackOptions::default(), &|| true).unwrap().is_none());
+    // Refused in words: no setup, a rapid rate of nothing.
+    assert!(matches!(Playback::build(&[], &[], &PlaybackOptions::default(), &none), Err(SimError::Stock(_))));
+    let zero = PlaybackOptions { rapid_rate: 0.0, ..PlaybackOptions::default() };
+    assert!(matches!(Playback::build(&runs, &[], &zero, &none), Err(SimError::Option { name: "rapid_rate", .. })));
+    // A setup with no operation plays nothing: no pose, the uncut stock.
+    let empty = [SetupRun { setup: &plate, operations: vec![] }];
+    let half = PlaybackOptions { process: ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() }, ..PlaybackOptions::default() };
+    let p = Playback::build(&empty, &[], &half, &none).unwrap().unwrap();
+    assert!(p.duration() == 0.0 && p.pose_at(0.0).is_none() && p.tool_at(0.0).is_none());
+    assert!(near(p.stock_at(3.0, &none).unwrap().volume(), 80_000.0, 1e-6));
+}
+
+#[test]
+fn a_playback_names_what_it_leaves_out_and_plays_the_rest() {
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    // A tool with no diameter cannot be simulated; a feed move with no feed has no speed.
+    let broken = flat(0.0);
+    let a = slot("a", 10.0, 15.0);
+    let mut unfed = path(vec![rapid([-10.0, 30.0, 30.0]), rapid([-10.0, 30.0, 12.0]), mv(MoveKind::Linear, [110.0, 30.0, 12.0], 0.0)]);
+    unfed.operation = "unfed".into();
+    let mut bad = slot("bad", 20.0, 15.0);
+    bad.operation = "bad".into();
+    let runs = [SetupRun {
+        setup: &plate,
+        operations: vec![
+            OperationRun { toolpath: &a, tool: &tool },
+            OperationRun { toolpath: &bad, tool: &broken },
+            OperationRun { toolpath: &unfed, tool: &tool },
+        ],
+    }];
+    let options =
+        PlaybackOptions { process: ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() }, rapid_rate: 6000.0, keyframe_bytes: 1 << 20 };
+    let p = Playback::build(&runs, &[], &options, &|| false).unwrap().unwrap();
+    assert_eq!(p.operations().iter().map(|o| o.operation.as_str()).collect::<Vec<_>>(), ["a", "unfed"]);
+    assert_eq!(p.notes().len(), 2, "{:?}", p.notes());
+    assert!(p.notes()[0].starts_with("bad: left out of the playback"), "{:?}", p.notes());
+    assert!(p.notes()[1].starts_with("unfed: 1 feed moves have no feed"), "{:?}", p.notes());
+    // The unfed 120 mm is played at the rapid rate: 0.18 + 1.2 s after slot a's 7.5.
+    assert!(near(p.duration(), 7.5 + 0.18 + 1.2, 1e-9), "{}", p.duration());
+    // Both played slots are cut; the left-out one is not.
+    let s = p.stock_at(p.duration(), &|| false).unwrap();
+    assert!(!s.dexels.contains(Vec3::new(50.0, 10.0, 17.5)) && !s.dexels.contains(Vec3::new(50.0, 30.0, 14.0)));
+    assert!(s.dexels.contains(Vec3::new(50.0, 20.0, 17.5)));
+}
+
+#[test]
+fn a_playback_of_a_flipped_setup_starts_from_the_stock_the_first_left() {
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let tool = flat(10.0);
+    let (a, b) = (slot("slot-top", 20.0, 15.0), slot("slot-bottom", 20.0, -5.0));
+    let runs = [
+        SetupRun { setup: &top, operations: vec![OperationRun { toolpath: &a, tool: &tool }] },
+        SetupRun { setup: &flip, operations: vec![OperationRun { toolpath: &b, tool: &tool }] },
+    ];
+    let done = process::run(&runs, &[], &opts, &|| false).unwrap();
+    let p = Playback::build(&runs, &[], &PlaybackOptions { process: opts, rapid_rate: 6000.0, keyframe_bytes: 1 << 20 }, &|| false).unwrap().unwrap();
+    // Only the flipped setup is played, from the stock with the top slot already in it.
+    assert_eq!(p.operations().len(), 1);
+    let none = || false;
+    assert_eq!(p.stock_at(0.0, &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
+    assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op2").unwrap().dexels);
+    // The tool is shown where it is in the design: under the plate, pointing down. Half way
+    // along the feed its tip is at WCS (50, 20, −5), which is design (50, 40 − 20, 5).
+    let feed_mid = p.operations()[0].start + (p.duration() - p.operations()[0].start) / 2.0;
+    let at = p.pose_at(feed_mid).unwrap();
+    assert!(near(at.pose.tip.x, 50.0, 1e-9) && near(at.pose.tip.y, 20.0, 1e-9) && near(at.pose.tip.z, 5.0, 1e-9), "{:?}", at.pose.tip);
+    assert!(near(at.pose.axis.z, -1.0, 1e-12), "{:?}", at.pose.axis);
+}
