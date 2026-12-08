@@ -95,6 +95,7 @@ solidcraft-cam-fixture = { workspace = true }
 # the shop's machines a new program starts with (cam.machines.shop)
 # the shop's materials file the setup form's Material row lists (cam.materials)
 solidcraft-cam-library = { workspace = true }
+solidcraft-cam-par = { workspace = true }
 solidcraft-cam-part = { workspace = true }
 solidcraft-cam-sim = { workspace = true }
 solidcraft-math = { workspace = true }

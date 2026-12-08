@@ -148,6 +148,9 @@ pub struct MeasureResult {
     /// The highest point of the setup's part bodies in its WCS (or the work plane); null without
     /// part bodies. Measured on their exact boxes' corners, so it can lie above a tilted part.
     pub part_top: Option<f64>,
+    /// The lowest point of the setup's part bodies, measured the same way; null without part
+    /// bodies. A new 3D operation cuts down to it when nothing lower is picked.
+    pub part_bottom: Option<f64>,
     /// The stock's top and bottom in the WCS; null for stock given as a body or an earlier setup,
     /// and when measured in a work plane.
     pub stock_top: Option<f64>,

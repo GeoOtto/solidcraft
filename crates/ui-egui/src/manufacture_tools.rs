@@ -623,7 +623,7 @@ fn headers(ui: &mut egui::Ui, order: &mut ToolOrder) {
 /// A length for the list: blank when not known (0).
 fn length_cell(doc: &Document, v: &Value) -> String {
     let mm = num(v);
-    if mm > 0.0 { length_input::shown(doc, mm) } else { String::new() }
+    if mm > 0.0 { crate::manufacture_window::tool_size(doc, mm) } else { String::new() }
 }
 
 /// One tool row, its cells as the setup sheet's tool table. Returns whether it was clicked.

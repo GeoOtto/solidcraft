@@ -268,7 +268,12 @@ fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> 
 }
 
 /// A setup's starting stock.
-fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacle)], options: &ProcessOptions) -> Result<InProcessStock, SimError> {
+pub(crate) fn start_stock(
+    setup: &Setup,
+    done: &[SetupStock],
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+) -> Result<InProcessStock, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
     let frame = wcs_frame(&setup.wcs)?;
     let g = crate::finite("grow", options.grow)?.max(0.0);
@@ -366,7 +371,7 @@ impl Obstacle for Grown<'_> {
 
 /// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the
 /// motion from its own frame to the stock's, so cycles and arcs keep their meaning.
-fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -> Result<Toolpath, SimError> {
+pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -> Result<Toolpath, SimError> {
     let m = toolpath_frame(wcs, toolpath)?.then(&stock_frame.inverse());
     let a = |v: Vec3| [v.x, v.y, v.z];
     Ok(Toolpath { work_plane: Some((a(m.shift), a(m.x), a(m.z))), ..toolpath.clone() })

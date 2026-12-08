@@ -1496,3 +1496,33 @@ fn speeds_and_feeds_show_rounded_and_save_exact() {
     assert!((params["cutting_feed"].as_f64().unwrap() - 1016.0).abs() < 1e-9, "a typed feed is what was typed");
     assert_eq!(params["spindle_rpm"].as_f64(), Some(3819.718634));
 }
+
+#[test]
+fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 20]], "distance": 1.27, "body": "Part"}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.hole_chamfer = true;
+    // The round edge where the countersink meets the hole's wall stands for the hole.
+    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 18.73).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
+    assert_eq!((form.hole_chamfer_by, form.hole_chamfer_size.as_str()), (0, "1.27 mm"), "the countersink's width out from the wall");
+}
+
+#[test]
+fn a_new_3d_operation_cuts_to_the_parts_bottom_and_inch_heights_start_round() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive3d);
+    // Stock given as a body has no top or bottom of its own: the part's are used.
+    form.take_heights(&app.session.doc, &json!({"items": [], "part_top": 0.0, "part_bottom": -25.4, "stock_top": null, "stock_bottom": null}));
+    assert_eq!((form.top.as_str(), form.bottom.as_str()), ("0 in", "-1 in"));
+    assert_eq!((form.clearance.as_str(), form.retract.as_str()), ("0.4 in", "0.2 in"), "round in inches, not 10 mm and 5 mm converted");
+    // A real measure of the job's part gives its bottom too.
+    measure(&mut app, &mut form);
+    assert_eq!(form.bottom, "0 in", "the part's bottom at Z0 of this job");
+    assert_eq!(form.top, crate::length_input::shown(&app.session.doc, 21.0), "the stock's top");
+}

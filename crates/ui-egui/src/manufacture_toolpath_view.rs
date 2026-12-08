@@ -388,7 +388,7 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
     if let Some(error) = failure(ui.ctx(), operation) {
         let error = shop_words(app, operation, &error);
         let r =
-            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = &error), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
+            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
         return r.interact(egui::Sense::click()).clicked();
     }
     let found = findings_count(app, operation);

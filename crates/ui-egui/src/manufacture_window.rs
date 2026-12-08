@@ -218,9 +218,23 @@ pub(crate) fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_default()
 }
 
-/// A tool as one line: `T1  Ø10 mm  10 mm 3 flute`.
+/// A tool's size as the shop reads it in a list, in the design's unit: four places in inch
+/// (`0.3189 in` for an 8.1 mm drill, never the six the conversion gives), a thousandth at most
+/// otherwise.
+pub(crate) fn tool_size(doc: &solidcraft_engine::doc::Document, mm: f64) -> String {
+    let unit = length_input::unit(doc);
+    if unit == "in" {
+        return solidcraft_engine::doc::display_units::format_length(mm, unit, 4);
+    }
+    // Other units keep to a thousandth with the zeros dropped: `10 mm`, `8.1 mm`.
+    let text = solidcraft_engine::doc::display_units::length_number(mm, unit, 3);
+    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
+    format!("{} {unit}", if text == "-0" { "0" } else { text })
+}
+
+/// A tool as one line: `T1  Ø0.5000 in  1/2 3 flute`.
 pub(crate) fn tool_line(app: &SolveApp, t: &Value) -> String {
-    format!("T{}  Ø{}  {}", t["number"], length_input::shown(&app.session.doc, number(&t["diameter"])), text(&t["description"]))
+    format!("T{}  Ø{}  {}", t["number"], tool_size(&app.session.doc, number(&t["diameter"])), text(&t["description"]))
 }
 
 /// A work offset as the control's code: `G54`, or `G154 P1` for an extended one.
@@ -516,6 +530,13 @@ pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
 }
 
+/// A refusal as the Manufacture panels show it: what went wrong, without the engine's
+/// "invalid parameters for `command`: " in front (George, 2026-12-07: errors in shop words,
+/// never command text).
+pub(crate) fn shop_error(error: &str) -> &str {
+    error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text)
+}
+
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
 /// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
 fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -533,7 +554,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut run: Option<(&'static str, Value)> = None;
     with_pinned_buttons(ui, "cam_form", |ui| {
         if let Some(e) = &w.error {
-            ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
+            ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
         }
         match w.form.take() {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
@@ -585,7 +606,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     if w.form.is_none()
         && let Some(e) = &w.error
     {
-        ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
+        ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
     }
     program_view(app, ui, &program, &mut w, &mut run, &mut import);
     let ctx = ui.ctx().clone();
@@ -962,6 +983,8 @@ fn program_view(
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
         crate::manufacture_actions::show(app, ui, target.as_deref());
     }
+    // The simulation plays the same setup Simulate and Post act on.
+    crate::manufacture_playback_view::panel(app, ui, target.as_deref());
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());

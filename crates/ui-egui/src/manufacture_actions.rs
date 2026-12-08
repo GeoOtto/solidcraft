@@ -412,7 +412,7 @@ pub(crate) fn running_words(r: &Running, setup: &str) -> String {
 
 /// Where the frame time a run was first shown at is kept.
 fn since_id() -> egui::Id {
-    egui::Id::new("sc_cam_output_since")
+    egui::Id::unique("sc_cam_output_since")
 }
 
 /// Draws the two buttons for `setup` and the last answer for it under them. With no setup picked
