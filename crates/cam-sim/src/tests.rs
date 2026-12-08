@@ -232,7 +232,9 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     // A 6 mm stylus, Q 10.16, R 5.08; protected move to X-8.08 (r + R off a face at X0), then a
     // single-surface X touch: to X7.16 (r short of the face plus Q) and back (cam-model's
     // probe tests derive these).
-    let probe = |cycle: ProbeCycle, to: [f64; 3]| mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0);
+    let probe = |cycle: ProbeCycle, to: [f64; 3]| {
+        mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0)
+    };
     let p = path(vec![
         rapid([-8.08, 0.0, 20.0]),
         mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0], 1016.0),
@@ -522,6 +524,51 @@ fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     let r = check_part(&wall_pass(-5.2), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
     assert!(r.events.is_empty(), "{:?}", r.events);
     assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
+}
+
+/// A solid that counts how it is asked: one call per batch when `batched`, else one per point.
+struct Counting<'a> {
+    inner: &'a dyn Obstacle,
+    batched: bool,
+    calls: std::cell::Cell<usize>,
+    points: std::cell::Cell<usize>,
+}
+
+impl Obstacle for Counting<'_> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.calls.set(self.calls.get() + 1);
+        self.points.set(self.points.get() + 1);
+        self.inner.signed_distance(p)
+    }
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        if !self.batched {
+            return points.iter().map(|&p| self.signed_distance(p)).collect();
+        }
+        self.calls.set(self.calls.get() + 1);
+        self.points.set(self.points.get() + points.len());
+        self.inner.signed_distances(points)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.inner.bounds()
+    }
+}
+
+/// The search asks a solid for many points at once (a kernel-backed part classifies a batch
+/// with one copy of the body), and finds exactly what it finds asking one point at a time.
+#[test]
+fn the_gouge_search_asks_the_solid_in_batches_and_finds_the_same() {
+    let block = part_block();
+    let run = |batched: bool| {
+        let solid = Counting { inner: &block, batched, calls: 0.into(), points: 0.into() };
+        let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&solid), None, &PartCheckOptions::default()).unwrap();
+        (r.events, r.min_clearance, solid.calls.get(), solid.points.get())
+    };
+    let (one_events, one_clear, one_calls, _) = run(false);
+    let (events, clear, calls, points) = run(true);
+    assert_eq!(events, one_events);
+    assert_eq!(clear, one_clear);
+    assert!(calls * 4 < points, "{calls} calls for {points} points");
+    assert!(calls * 4 < one_calls, "{calls} batched calls against {one_calls} one at a time");
 }
 
 /// The shop finishes with negative stock to leave. The flat bottom of the tool, at mid-depth beside
@@ -1602,6 +1649,143 @@ fn a_move_that_cannot_be_sampled_ends_the_simulation_with_the_moves_before_it_cu
     assert_eq!(s.column(100, 40), &[(0.0, 20.0)]);
 }
 
+// ---- The stock as a closed mesh (stock to solid body) ----
+
+/// Every edge is used once each way (or, where the solid touches itself, as often one way as
+/// the other), and no triangle is degenerate.
+fn assert_closed(m: &ClosedMesh) {
+    let mut directed: std::collections::HashMap<(u32, u32), i64> = std::collections::HashMap::new();
+    for t in &m.triangles {
+        assert!(t[0] != t[1] && t[1] != t[2] && t[2] != t[0], "{t:?}");
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *directed.entry((a, b)).or_default() += 1;
+        }
+    }
+    for (&(a, b), &n) in &directed {
+        assert_eq!(directed.get(&(b, a)).copied().unwrap_or(0), n, "edge {a}-{b} is open");
+        if !m.self_touching {
+            assert_eq!(n, 1, "edge {a}-{b} used {n} times");
+        }
+    }
+}
+
+fn mesh_bounds(m: &ClosedMesh) -> ([f64; 3], [f64; 3]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in &m.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (lo, hi)
+}
+
+#[test]
+fn a_stock_becomes_a_closed_mesh_of_exactly_its_material() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let m = s.solid_mesh(1_000_000).unwrap();
+    assert_closed(&m);
+    assert!(!m.self_touching);
+    assert!(near(m.volume(), s.volume(), 1e-9 * s.volume()), "{} vs {}", m.volume(), s.volume());
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(lo.iter().zip([0.0, 0.0, 0.0]).chain(hi.iter().zip([100.0, 40.0, 20.0])).all(|(a, b)| near(*a, b, 1e-9)), "{lo:?} {hi:?}");
+    // Flats are merged: the block with one slot through it is a few rectangles, not 16000 columns'.
+    assert!(m.triangles.len() < 400, "{}", m.triangles.len());
+    // Refused, before it is built, past the triangle cap.
+    let n = m.triangles.len();
+    let e = s.solid_mesh(10).unwrap_err().to_string();
+    assert!(e.contains(&format!("{n} triangles, more than 10")), "{e}");
+    let suggested = crate::solid::coarser_cell(s.cell(), n, 10);
+    assert!(e.contains(&format!("a cell of {suggested:.2} mm")), "{e}");
+    assert!(suggested >= s.cell() * n as f64 / 10.0 && suggested < s.cell() * n as f64 / 10.0 + 0.01, "{suggested}");
+    assert_eq!(crate::solid::coarser_cell(0.05, 50, 100), 0.05, "a mesh under the cap keeps its cell");
+    // The material's box: the block, which the slot does not reach the ends of.
+    let (lo, hi) = s.bounds().unwrap();
+    assert!(near(lo.x, 0.0, 1e-9) && near(lo.y, 0.0, 1e-9) && near(lo.z, 0.0, 1e-9), "{lo:?}");
+    assert!(near(hi.x, 100.0, 1e-9) && near(hi.y, 40.0, 1e-9) && near(hi.z, 20.0, 1e-9), "{hi:?}");
+}
+
+#[test]
+fn a_stock_touching_itself_along_an_edge_stays_closed_and_says_so() {
+    // Four 1 mm columns; the two on one diagonal plunged out: what is left meets along the
+    // vertical edge at (1, 1).
+    let mut s = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    let pin = tool(ToolKind::FlatEndMill, 0.5, 0.0, 20.0, 30.0, 0.5);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(0.5, 1.5, -1.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(1.5, 0.5, -1.0), Vec3::Z);
+    let m = s.solid_mesh(1000).unwrap();
+    assert!(m.self_touching);
+    assert_closed(&m);
+    assert!(near(m.volume(), 2.0, 1e-12));
+}
+
+#[test]
+fn a_grown_stock_holds_the_real_material_with_room_for_the_fit() {
+    // A 60 × 40 × 20 block with a flat 10 slot along X at Y20, floor at Z15: the real air is
+    // |y − 20| < 5 above Z15. Grown for a 0.25 fit at a 0.5 cell, the dexel solid holds every
+    // point within 0.25 of the real material; the plain copy loses some of them.
+    let cell = 0.5;
+    let fit = 0.25;
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [60.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let cut = slot("slot", 20.0, 15.0);
+    let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &cut, tool: &tool }] }];
+    let near_real = [
+        // Off each slot wall, off the floor, off the top, off the block's ends and sides.
+        [30.0, 15.0 + fit - 1e-4, 17.0],
+        [30.0, 25.0 - fit + 1e-4, 17.0],
+        [30.0, 20.0, 15.0 + fit - 1e-4],
+        [30.0, 5.0, 20.0 + fit - 1e-4],
+        [-fit + 1e-4, 5.0, 10.0],
+        [60.0 + fit - 1e-4, 5.0, 10.0],
+        [30.0, -fit + 1e-4, 10.0],
+        [30.0, 5.0, -fit + 1e-4],
+    ];
+    let held = |grow: f64| {
+        let opts = ProcessOptions { cell: Some(cell), grow, ..ProcessOptions::default() };
+        let done = process::run(&runs, &[], &opts, &|| false).unwrap();
+        let end = done.after_setup("op1").unwrap();
+        near_real.iter().filter(|p| end.dexels.contains(Vec3::new(p[0], p[1], p[2]))).count()
+    };
+    assert_eq!(held(snapshot_growth(cell, fit)), near_real.len());
+    assert!(held(0.0) < near_real.len());
+}
+
+#[test]
+fn a_stock_mesh_lands_in_design_coordinates_through_tilted_setups_and_saw_cuts() {
+    // A setup whose WCS has X along design Y and Z along design X (so its Y is design Z), its
+    // origin at design (10, 0, 0): a 10 × 6 × 4 box in it is design X 10..14, Y 0..10, Z 0..6.
+    let opts = ProcessOptions { cell: Some(1.0), ..ProcessOptions::default() };
+    let tilted =
+        setup("op1", [10.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], SetupStockKind::Box { min: [0.0; 3], max: [10.0, 6.0, 4.0], tenon: None });
+    // The next setup takes that stock less a saw cut at design Y5, the offcut at Y > 5.
+    let sawn = setup(
+        "op2",
+        [0.0; 3],
+        [1.0, 0.0, 0.0],
+        Z,
+        SetupStockKind::FromSetup {
+            setup: "op1".into(),
+            cuts: vec![solidcraft_cam_model::SawCut { point: [0.0, 5.0, 0.0], normal: [0.0, 1.0, 0.0], note: String::new() }],
+        },
+    );
+    let runs = [SetupRun { setup: &tilted, operations: vec![] }, SetupRun { setup: &sawn, operations: vec![] }];
+    let done = process::run(&runs, &[], &opts, &|| false).unwrap();
+    let close3 = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| near(a[k], b[k], 1e-9));
+    let m = done.after_setup("op1").unwrap().solid_mesh(10_000).unwrap();
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 10.0, 6.0]), "{lo:?} {hi:?}");
+    // The stock's own box, moved into the design, is the same box here (the turn is square).
+    let (blo, bhi) = done.after_setup("op1").unwrap().bounds().unwrap();
+    assert!(close3([blo.x, blo.y, blo.z], lo) && close3([bhi.x, bhi.y, bhi.z], hi), "{blo:?} {bhi:?}");
+    let m = done.after_setup("op2").unwrap().solid_mesh(10_000).unwrap();
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 5.0, 6.0]), "{lo:?} {hi:?}");
+    assert!(near(m.volume(), 4.0 * 5.0 * 6.0, 1e-9));
+}
+
 // ---- Playback ----
 
 /// The 100 × 40 × 20 plate at a 0.5 grid with two slots: at y = 10 down to z = 15, then at
@@ -1926,4 +2110,48 @@ fn a_playback_shows_a_tilted_operations_tool_on_the_surface_it_has_just_cut() {
     // Ahead of the tool (x = 80) the same spot above the floor is still stock.
     assert!(s.dexels.contains(Vec3::new(80.0, tip.y + 0.75 * axis.y, tip.z + 0.75 * axis.z)));
     assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
+}
+
+/// A solid that answers only its distance and its box, like a part read from the model: no flat
+/// disc measured whole, no boxes bounded.
+struct DistanceOnly<S>(S);
+
+impl<S: Obstacle> Obstacle for DistanceOnly<S> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+#[test]
+fn a_flat_tool_on_a_floor_and_along_a_wall_of_a_distance_only_solid_takes_bounded_work() {
+    // A 100 × 60 block, top at z = 20, that answers distance alone. A 12 mm flat end mill comes
+    // down onto the top and runs 40 mm with its bottom lying on it: the flat is the same
+    // distance from the top all over (113 mm² of it), coming down and along. By the distance at
+    // the cells' centres alone that took 6 023 332 cells (cells as small as the resolution all
+    // over the flat at every pose within reach); measured from inside the tool, 342 205.
+    let block = DistanceOnly(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(100.0, 60.0, 20.0) });
+    let floor = |z: f64| path(vec![rapid([30.0, 30.0, 40.0]), rapid([30.0, 30.0, z]), line([70.0, 30.0, z]), rapid([70.0, 30.0, 40.0])]);
+    let opts = PartCheckOptions::default();
+    let r = check_part(&floor(20.0), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()), "{:?}", r.min_clearance[2]);
+    assert!(r.cells_searched < 400_000, "{} cells", r.cells_searched);
+    // 0.03 into the top is still found, to the resolution and never deeper than it is.
+    let r = check_part(&floor(19.97), &flat(12.0), Some(&block), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth) && depth > opts.tolerance, "{depth}");
+    // Just inside what is allowed (0.009 deep, tolerance 0.01): no gouge.
+    let r = check_part(&floor(19.991), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // Its side along the y = 0 wall, 10 mm of flute on it: clear, touching; 0.03 in: found.
+    let wall = |y: f64| path(vec![rapid([30.0, y, 40.0]), rapid([30.0, y, 10.0]), line([70.0, y, 10.0]), rapid([70.0, y, 40.0])]);
+    let r = check_part(&wall(-6.0), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 400_000, "{} cells", r.cells_searched);
+    let r = check_part(&wall(-5.97), &flat(12.0), Some(&block), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth), "{depth}");
 }

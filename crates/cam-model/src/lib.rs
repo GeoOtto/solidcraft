@@ -36,14 +36,14 @@ pub use fixture::{
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef,
-    HeightRefs, HoleChamfer, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
-    ThreadHand, TraceChamfer, UnresolvedHeight,
+    HeightRefs, HoleChamfer, Leads, LockedCheckKey, LockedModel, LockedToolpath, MultiAxisStrategy, Operation, OperationKind, Passes,
+    ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
 pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
-pub use toolpath::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath, note_text};
+pub use toolpath::{Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, Toolpath, engrave_left_out_text, note_text};
 pub use zero::{
     DatumKind, FixtureDatum, MAX_ZERO_PICKS, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick,
     ZeroRule, ZeroSolve,
