@@ -544,16 +544,14 @@ fn hole_table(
         // and moved together to the first place with room for all of them.
         let mut notes: Vec<(Value, [f64; 2])> = Vec::new();
         let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-        let mut add = |exec: &mut dyn FnMut(&str, Value) -> Result<Value, String>, at: [f64; 2], content: String| -> Result<f64, String> {
+        // A note added, and the box its text takes.
+        let mut add = |exec: &mut dyn FnMut(&str, Value) -> Result<Value, String>, at: [f64; 2], content: String| -> Result<[f64; 4], String> {
             let added = exec("drawing.note.add", json!({"anchor": {"sheet": sheet}, "at": at, "content": content, "cap_mm": TABLE_CAP_MM}))?;
-            let corners: Vec<[f64; 2]> = added["layout"]["text_box"].as_array().into_iter().flatten().filter_map(pair).collect();
             notes.push((added["note"].clone(), at));
-            let right = corners.iter().map(|c| c[0]).fold(at[0], f64::max);
-            for c in corners {
-                bounds = [bounds[0].min(c[0]), bounds[1].min(c[1]), bounds[2].max(c[0]), bounds[3].max(c[1])];
-            }
-            Ok(right)
+            let corners: Vec<[f64; 2]> = added["layout"]["text_box"].as_array().into_iter().flatten().filter_map(pair).collect();
+            Ok(corners.iter().fold([at[0], at[1], at[0], at[1]], |b, c| [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[0]), b[3].max(c[1])]))
         };
+        let grow = |b: [f64; 4], c: [f64; 4]| [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[2]), b[3].max(c[3])];
         let mut x = 0.0;
         for chunk in rows.chunks(per) {
             for cells in [
@@ -561,13 +559,15 @@ fn hole_table(
                 column("X", &mut chunk.iter().map(|row| units.dual(row.x))),
                 column("Y", &mut chunk.iter().map(|row| units.dual(row.y))),
             ] {
-                x = add(exec, [x, 0.0], cells)? + TABLE_COLUMN_GAP_MM;
+                let text = add(exec, [x, 0.0], cells)?;
+                bounds = grow(bounds, text);
+                x = text[2] + TABLE_COLUMN_GAP_MM;
             }
             x += TABLE_BLOCK_GAP_MM - TABLE_COLUMN_GAP_MM;
         }
         let heading = "HOLE LOCATIONS: X AND Y FROM X0 Y0";
-        let top = bounds[3];
-        add(exec, [0.0, top + 2.0 * TABLE_CAP_MM], heading.to_owned())?;
+        let text = add(exec, [0.0, bounds[3] + 2.0 * TABLE_CAP_MM], heading.to_owned())?;
+        bounds = grow(bounds, text);
         let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
         // From the lower right of the room up and to the left: just above the title block first.
         let mut place = None;
