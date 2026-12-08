@@ -81,41 +81,9 @@ impl StockViewJob {
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let (si, oi) = mfg.find_operation(&self.operation).ok_or_else(|| format!("no operation {:?}", self.operation))?;
-        let chain = chain(&mfg.setups, si)?;
-        let mut notes = Vec::new();
-        let mut made: Vec<(&Setup, Vec<(Arc<Toolpath>, &Tool)>)> = Vec::new();
-        for &k in &chain {
-            let su = &mfg.setups[k];
-            let ops = if k == si { &su.operations[..=oi] } else { &su.operations[..] };
-            let mut runs = Vec::new();
-            for o in ops.iter().filter(|o| !o.suppressed) {
-                if cancel() {
-                    return Err(STOPPED.into());
-                }
-                let Some(tool) = mfg.tool(&o.tool) else {
-                    notes.push(format!("'{}' has no tool in the job's tool list, so the stock is shown without its cut", o.name));
-                    continue;
-                };
-                match toolpath_of(s, &st, &o.id) {
-                    Ok((t, _, _)) => runs.push((t, tool)),
-                    // Why it has none is on the operation's own row; here it is said in shop words.
-                    Err(_) => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
-                }
-            }
-            made.push((su, runs));
-        }
-        let mut solids = Vec::new();
-        for &k in &chain {
-            if let Stock::Body { body } = &mfg.setups[k].stock {
-                let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-                solids.push((body.clone(), PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?));
-            }
-        }
-        let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
-        let runs: Vec<SetupRun<'_>> = made
-            .iter()
-            .map(|(setup, ops)| SetupRun { setup, operations: ops.iter().map(|(t, tool)| OperationRun { toolpath: t, tool }).collect() })
-            .collect();
+        let gathered = gather(s, &st, si, Some(oi), &cancel)?;
+        let notes = gathered.notes.clone();
+        let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let setup = &mfg.setups[si];
         let mut cell = None;
         // A stock too fine to draw is worked out again on a grid twice as coarse, twice at most.
@@ -149,6 +117,81 @@ impl StockViewJob {
     }
 }
 
+/// The setups a stock comes from with their operations' toolpaths and tools, and the solids of
+/// the bodies their stocks name: what cam-sim needs to cut them in order.
+pub(crate) struct Gathered<'a> {
+    made: Vec<(&'a Setup, Vec<(Arc<Toolpath>, &'a Tool)>)>,
+    solids: Vec<(String, PartSolid)>,
+    /// The operations left out, each named in shop words.
+    pub(crate) notes: Vec<String>,
+}
+
+impl Gathered<'_> {
+    /// The setups in the order they run, the last one the setup asked for.
+    pub(crate) fn runs(&self) -> Vec<SetupRun<'_>> {
+        self.made
+            .iter()
+            .map(|(setup, ops)| SetupRun { setup, operations: ops.iter().map(|(t, tool)| OperationRun { toolpath: t, tool }).collect() })
+            .collect()
+    }
+
+    /// The solids of the stock bodies, by body.
+    pub(crate) fn bodies(&self) -> Vec<(&str, &dyn Obstacle)> {
+        self.solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect()
+    }
+}
+
+/// Gathers setup `si` and the setups its stock comes from: every live operation of the earlier
+/// ones, and of `si` up to and including operation `upto` (all of them when `None`). Toolpaths
+/// are the session's, made when it has none yet. An operation with no tool or no toolpath is
+/// left out and named in the notes. `cancel` is asked before each operation.
+///
+/// # Errors
+/// Stopped ([`STOPPED`]), a stock chain that is broken, or a stock body that is gone.
+pub(crate) fn gather<'a>(
+    s: &'a Session,
+    st: &solidcraft_doc::ModelState,
+    si: usize,
+    upto: Option<usize>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Gathered<'a>, String> {
+    let mfg = &s.doc.manufacture;
+    let chain = chain(&mfg.setups, si)?;
+    let mut notes = Vec::new();
+    let mut made: Vec<(&Setup, Vec<(Arc<Toolpath>, &Tool)>)> = Vec::new();
+    for &k in &chain {
+        let Some(su) = mfg.setups.get(k) else { continue };
+        let ops = match upto {
+            Some(oi) if k == si => su.operations.get(..=oi).unwrap_or(&su.operations),
+            _ => &su.operations[..],
+        };
+        let mut runs = Vec::new();
+        for o in ops.iter().filter(|o| !o.suppressed) {
+            if cancel() {
+                return Err(STOPPED.into());
+            }
+            let Some(tool) = mfg.tool(&o.tool) else {
+                notes.push(format!("'{}' has no tool in the job's tool list, so the stock is shown without its cut", o.name));
+                continue;
+            };
+            match toolpath_of(s, st, &o.id) {
+                Ok((t, _, _)) => runs.push((t, tool)),
+                // Why it has none is on the operation's own row; here it is said in shop words.
+                Err(_) => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
+            }
+        }
+        made.push((su, runs));
+    }
+    let mut solids = Vec::new();
+    for &k in &chain {
+        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
+            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
+            solids.push((body.clone(), PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?));
+        }
+    }
+    Ok(Gathered { made, solids, notes })
+}
+
 /// The setups the stock of setup `si` comes from, earliest first.
 fn chain(setups: &[Setup], si: usize) -> Result<Vec<usize>, String> {
     let mut out = vec![si];
@@ -180,7 +223,7 @@ fn normal(m: &ClosedMesh, t: &[u32; 3]) -> Option<[f64; 3]> {
 
 /// The mesh to draw, with a line wherever the faces on either side of an edge turn by more than
 /// [`CREASE`] (or an edge that is not between exactly two faces).
-fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<String>) -> ShownStock {
+pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<String>) -> ShownStock {
     let mut by_edge: HashMap<(u32, u32), Vec<Option<[f64; 3]>>> = HashMap::new();
     for t in &m.triangles {
         let n = normal(m, t);

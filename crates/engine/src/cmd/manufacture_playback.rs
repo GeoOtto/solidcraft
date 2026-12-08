@@ -1,0 +1,233 @@
+//! Simulation playback for the view: one setup's operations as motion in time, the tool where it
+//! is at a moment and the stock as cut up to it (George, 2026-12-07: he expects "simulation" to
+//! show the tool moving and the stock being cut). cam-sim's `playback` does the cutting; this
+//! gathers the setup's toolpaths and tools from the session and turns the answers into things to
+//! draw.
+//!
+//! A picture only: the closest stock (cam-sim's `Centre` model), never used to decide anything,
+//! and a playback with nothing odd in it is not a passed check (Simulate's report is). Building
+//! the [`Player`] and asking it for a stock are slow, so the window does both on a thread of
+//! its own; the pose and the tool's outline are cheap.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use solidcraft_cam_sim::process::ProcessOptions;
+use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
+
+use super::manufacture_stock_view::{STOPPED, ShownStock, gather, shown};
+use crate::Session;
+
+/// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
+/// made again many times a second.
+pub const MAX_PLAYED_TRIANGLES: usize = 120_000;
+
+/// The speed rapids are played at when the setup's machine gives none, mm/min (about 800 ipm).
+const RAPID_RATE: f64 = 20_000.0;
+
+/// How many straight pieces stand for a ball's quarter circle in the tool's outline.
+const BALL_STEPS: usize = 8;
+
+/// One operation of the played setup.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerOp {
+    /// The operation's id and its name as the list shows it.
+    pub id: String,
+    pub name: String,
+    /// The tool's number and description.
+    pub tool: String,
+    /// When it starts and ends, seconds from the setup's start.
+    pub start: f64,
+    pub end: f64,
+}
+
+/// A tool's shape to draw: for each part, its profile as (height above the tip, radius) points,
+/// tip first, mm. Turned about the tool's axis it is the tool.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolOutline {
+    pub flutes: Vec<[f64; 2]>,
+    pub shank: Vec<[f64; 2]>,
+    pub holder: Vec<[f64; 2]>,
+}
+
+/// Getting a setup ready to play, on any thread.
+pub struct PlaybackJob {
+    session: Session,
+    setup: String,
+}
+
+/// Starts the playback of `setup`: refused at once when there is no such setup or it has no
+/// operation to play.
+///
+/// # Errors
+/// A setup that is not in the program, or one whose operations are all suppressed or missing.
+pub fn begin_playback(s: &Session, setup: &str) -> Result<PlaybackJob, String> {
+    let found = s.doc.manufacture.setups.iter().find(|x| x.id == setup).ok_or_else(|| format!("no setup {setup:?}"))?;
+    if !found.operations.iter().any(|o| !o.suppressed) {
+        return Err("this setup has no operation to play".into());
+    }
+    Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string() })
+}
+
+impl PlaybackJob {
+    /// The setup it is for.
+    pub fn setup(&self) -> &str {
+        &self.setup
+    }
+
+    /// Reads the setup for playing; `stop` is asked between operations and while cutting.
+    ///
+    /// # Errors
+    /// Stopped ([`STOPPED`]), a stock that cannot be made, or a setup none of whose operations
+    /// has a toolpath (it says which).
+    pub fn build(self, stop: &AtomicBool) -> Result<Player, String> {
+        let cancel = || stop.load(Ordering::Relaxed);
+        let s = &self.session;
+        let st = s.world_state().map_err(|e| e.to_string())?;
+        let mfg = &s.doc.manufacture;
+        let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
+        let gathered = gather(s, &st, si, None, &cancel)?;
+        let (runs, bodies) = (gathered.runs(), gathered.bodies());
+        let mut notes = gathered.notes.clone();
+        if runs.last().is_none_or(|r| r.operations.is_empty()) {
+            return Err(match notes.first() {
+                Some(first) => format!("nothing to play: {first}"),
+                None => "nothing to play: this setup has no operation with a toolpath".into(),
+            });
+        }
+        let mut cell = None;
+        // A stock too fine to draw many times a second is read again on a grid twice as coarse,
+        // twice at most; the grid then stays the same for the whole playback.
+        for _ in 0..3 {
+            let options = PlaybackOptions {
+                process: ProcessOptions { cell, ..ProcessOptions::default() },
+                rapid_rate: RAPID_RATE,
+                ..PlaybackOptions::default()
+            };
+            let Some(playback) = Playback::build(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
+                return Err(STOPPED.into());
+            };
+            let Some(end) = playback.stock_at(playback.duration(), &cancel) else { return Err(STOPPED.into()) };
+            let used = end.dexels.cell();
+            match end.solid_mesh(MAX_PLAYED_TRIANGLES) {
+                Ok(_) => {}
+                Err(SimError::TooMuchWork(_)) => {
+                    cell = Some(used * 2.0);
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+            notes.extend(playback.notes().iter().map(|n| name_in(n, mfg)));
+            let ops = playback
+                .operations()
+                .iter()
+                .map(|o| {
+                    let found = mfg.find_operation(&o.operation).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b));
+                    let tool = found
+                        .and_then(|x| mfg.tool(&x.tool))
+                        .map_or(String::new(), |t| format!("T{} {}", t.number, t.description).trim().to_string());
+                    PlayerOp {
+                        id: o.operation.clone(),
+                        name: found.map_or(o.operation.clone(), |x| x.name.clone()),
+                        tool,
+                        start: o.start,
+                        end: o.end,
+                    }
+                })
+                .collect();
+            return Ok(Player { playback, ops, notes, cell: used });
+        }
+        Err("the stock has too much detail to play".into())
+    }
+}
+
+/// A cam-sim note, which starts with an operation's id, with the operation's name instead.
+fn name_in(note: &str, mfg: &solidcraft_doc::manufacture::Manufacture) -> String {
+    let Some((id, rest)) = note.split_once(": ") else { return note.to_string() };
+    match mfg.find_operation(id).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b)) {
+        Some(op) => format!("'{}': {rest}", op.name),
+        None => note.to_string(),
+    }
+}
+
+/// A setup ready to play. Owns all it needs, so it can be handed between threads.
+pub struct Player {
+    playback: Playback,
+    ops: Vec<PlayerOp>,
+    notes: Vec<String>,
+    cell: f64,
+}
+
+impl Player {
+    /// The setup's length on the display clock, seconds.
+    #[must_use]
+    pub fn duration(&self) -> f64 {
+        self.playback.duration()
+    }
+
+    /// The operations played, in order.
+    #[must_use]
+    pub fn operations(&self) -> &[PlayerOp] {
+        &self.ops
+    }
+
+    /// What is left out of the playback, in shop words.
+    #[must_use]
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// Where the tool is at `t` seconds (any number: it is brought into the playback), in design
+    /// coordinates. Cheap.
+    #[must_use]
+    pub fn pose(&self, t: f64) -> Option<PlayedPose> {
+        self.playback.pose_at(t)
+    }
+
+    /// The operation being run at `t`.
+    #[must_use]
+    pub fn operation(&self, t: f64) -> Option<&PlayerOp> {
+        self.ops.get(self.pose(t)?.operation)
+    }
+
+    /// The shape of the tool in the spindle at `t`. Cheap.
+    #[must_use]
+    pub fn tool(&self, t: f64) -> Option<ToolOutline> {
+        let cutter = self.playback.tool_at(t)?;
+        let mut out = ToolOutline::default();
+        for (part, piece) in cutter.pieces() {
+            let into = match part {
+                ToolPart::Flutes => &mut out.flutes,
+                ToolPart::Shank => &mut out.shank,
+                ToolPart::Holder => &mut out.holder,
+            };
+            let (h0, h1) = piece.h_range();
+            let steps = if matches!(piece, Piece::Sphere { .. }) { BALL_STEPS } else { 1 };
+            for k in 0..=steps {
+                let h = h0 + (h1 - h0) * k as f64 / steps as f64;
+                let p = [h, piece.radius_at(h)];
+                if into.last() != Some(&p) {
+                    into.push(p);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The stock as cut up to `t`, as a mesh with its crease lines; `stop` is asked while
+    /// cutting. Slow: for a thread of its own.
+    ///
+    /// # Errors
+    /// Stopped ([`STOPPED`]), or a stock that at this moment has too much detail to draw.
+    pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
+        let cancel = || stop.load(Ordering::Relaxed);
+        let Some(stock) = self.playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
+        // Half cut, a stock can have more faces than at its end: it is given twice the room.
+        let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
+        Ok(shown(&operation, &mesh, self.cell, Vec::new()))
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_playback_tests.rs"]
+mod tests;
