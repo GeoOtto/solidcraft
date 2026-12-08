@@ -14,7 +14,7 @@ use egui::{Color32, Pos2, Stroke};
 use crate::SolveApp;
 use crate::viewport::Proj;
 use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, ShownToolpath, shown_toolpaths};
-use solidcraft_engine::doc::manufacture::model::FindingKind;
+use solidcraft_engine::doc::manufacture::model::{FindingKind, SkipReason};
 use solidcraft_theme::Tokens;
 
 /// Points drawn for all toolpaths in one frame at most; past it the rest waits for a closer look.
@@ -205,6 +205,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             draw_finding(painter, proj, f, Stroke::new(2.0, mark));
         }
     }
+    crate::manufacture_toolpath_pick::paint(painter, proj, &toolpaths);
 }
 
 /// Radius of a finding's mark on screen, points.
@@ -254,8 +255,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &millimetres(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
-        FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
-        FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
+        FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
+        FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
         // The strategy's own sentence (cam-model `FindingKind::Note`).
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
@@ -272,6 +273,20 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::LockedHolderUnproved { reason } => tr!("ui.cam.finding.locked_holder_unproved", reason = reason).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
+}
+
+/// Why an edit was skipped, in words that finish the sentence of `ui.cam.finding.edit_skipped`.
+fn skip_reason_text(why: SkipReason) -> String {
+    match why {
+        SkipReason::PassNotFound => tr!("ui.cam.edit_skip.pass_not_found"),
+        SkipReason::LeftNothing => tr!("ui.cam.edit_skip.left_nothing"),
+        SkipReason::WouldGouge => tr!("ui.cam.edit_skip.would_gouge"),
+        SkipReason::NotEditableHere => tr!("ui.cam.edit_skip.not_editable_here"),
+        SkipReason::CutsUnclearedLevel => tr!("ui.cam.edit_skip.cuts_uncleared_level"),
+        SkipReason::BoundaryUnreadable => tr!("ui.cam.edit_skip.boundary_unreadable"),
+        SkipReason::Other => tr!("ui.cam.edit_skip.other"),
+    }
+    .to_string()
 }
 
 /// The command that makes toolpaths, for a Generate button or ribbon action: give it
@@ -361,4 +376,4 @@ fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, look: &Look) {
 
 #[cfg(test)]
 #[path = "manufacture_toolpath_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;

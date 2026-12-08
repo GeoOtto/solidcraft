@@ -8,8 +8,9 @@
 //!
 //! Both run beside the window (a worker thread with a copy of the session, `begin_output`): the
 //! part and stock checks are slow on a real part, and the window must never wait on them. A Stop
-//! leaves the checks not finished, so a stopped post is held, never written unchecked. In the
-//! browser, or when no thread can start, the command runs at once.
+//! writes nothing. Nothing else holds a post (George, 2026-12-08: "the programmer takes all
+//! responsibility for what gets sent out"): what the checks find is listed in red above the line.
+//! In the browser, or when no thread can start, the command runs at once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -33,8 +34,6 @@ pub(crate) struct Running {
     pub(crate) setup: String,
     /// `cam.simulate` or `cam.post`.
     pub(crate) command: String,
-    /// Where the program is to be saved (a post with a path).
-    path: Option<String>,
     stop: Arc<AtomicBool>,
     done: mpsc::Receiver<Result<Value, String>>,
     /// What it is doing now, as the worker last said.
@@ -98,11 +97,11 @@ pub(crate) struct Outcome {
     pub(crate) tone: Tone,
     /// Where a tool meets the part or a fixture, deepest first, as the answer listed them.
     pub(crate) hits: Vec<Hit>,
-    /// Post held its program back because of `hits`; a "Post anyway" press posts it.
+    /// Post was stopped before it wrote anything.
     pub(crate) held: bool,
-    /// Where the held program was to be saved (None: the job's folder).
-    pub(crate) path: Option<String>,
-    /// The answer's warnings (when held: what the part check could not check), listed under it.
+    /// The answer's red lines (hits, what was not checked, operations left out), shown above it.
+    pub(crate) alerts: Vec<String>,
+    /// The answer's other warnings, listed under it.
     pub(crate) notes: Vec<String>,
 }
 
@@ -124,6 +123,9 @@ pub(crate) const SHOWN_HITS: usize = 5;
 
 /// The warnings listed under the buttons; the rest are counted.
 pub(crate) const SHOWN_NOTES: usize = 3;
+
+/// The red lines listed above the answer; the rest are counted.
+pub(crate) const SHOWN_ALERTS: usize = 8;
 
 /// Half the size of the box the view frames around a hit, mm.
 const HIT_VIEW_HALF: f64 = 15.0;
@@ -202,7 +204,8 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     };
     // What the part and fixture check could not check: never a clean line (Bench Ben's review).
     let unchecked = strings(v, "unchecked");
-    let tone = if issues > 0 {
+    let alerts = strings(v, "alerts");
+    let tone = if issues > 0 || !alerts.is_empty() {
         Tone::Error
     } else if checked && unchecked.is_empty() {
         Tone::Done
@@ -212,7 +215,9 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     if !checked && let Some(w) = first_warning(v) {
         words = format!("{words} {w}.");
     }
-    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, path: None, notes: unchecked }
+    // The red lines say what was not checked; the notes keep only what they don't.
+    let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes }
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
@@ -225,20 +230,16 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     let mut hits = hits_of(v.get("part_hits"));
     hits.extend(hits_of(v.get("stock_hits")));
     let warnings = strings(v, "warnings");
+    let alerts = strings(v, "alerts");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
-        let unchecked = strings(v, "unchecked");
-        let text = match unchecked.first() {
-            Some(why) if hits.is_empty() => tr!("manufacture.output.not_checked", why = why),
-            _ => tr!("manufacture.output.held", count = &hits.len().to_string()),
-        };
-        // When held, what was not checked is the first thing to read, then the other warnings.
-        let notes = unchecked.into_iter().chain(warnings).collect();
-        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, path: None, notes };
+        // Stopped: nothing written.
+        let text = tr!("manufacture.output.post_stopped").to_string();
+        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, alerts, notes: warnings };
     }
     let (text, tone) = match v.get("program").and_then(Value::as_str) {
         Some(program) => (
             tr!("manufacture.output.posted", program = program, sheet = &sheet),
-            if !hits.is_empty() {
+            if !hits.is_empty() || !alerts.is_empty() {
                 Tone::Error
             } else if warnings.is_empty() {
                 Tone::Done
@@ -248,11 +249,11 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
         ),
         None => (tr!("manufacture.output.sheet_only", sheet = &sheet), Tone::Warning),
     };
-    Outcome { setup: setup.into(), text, tone, hits, held: false, path: None, notes: warnings }
+    Outcome { setup: setup.into(), text, tone, hits, held: false, alerts, notes: warnings }
 }
 
 fn failed(setup: &str, error: String) -> Outcome {
-    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, path: None, notes: Vec::new() }
+    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new() }
 }
 
 /// The ending a program for `setup`'s machine is saved with: the shop standard (ProShop issue
@@ -284,9 +285,9 @@ pub(crate) fn hit_view(at: [f64; 3]) -> solidcraft_engine::geom::Aabb3 {
 }
 
 /// The words for a finished run of `command`.
-fn outcome_of(setup: &str, command: &str, path: Option<String>, answer: Result<Value, String>) -> Outcome {
+fn outcome_of(setup: &str, command: &str, answer: Result<Value, String>) -> Outcome {
     match answer {
-        Ok(v) if command == "cam.post" => Outcome { path, ..posted(setup, &v) },
+        Ok(v) if command == "cam.post" => posted(setup, &v),
         Ok(v) => simulated(setup, &v),
         Err(e) => failed(setup, e),
     }
@@ -294,7 +295,7 @@ fn outcome_of(setup: &str, command: &str, path: Option<String>, answer: Result<V
 
 /// Starts `command` with `params` beside the window; in the browser, or when no thread can
 /// start, runs it at once.
-fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value, path: Option<String>) {
+fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
     if app.manufacture_actions.running.is_some() {
         return;
     }
@@ -323,12 +324,12 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value, path: O
             let _ = tx.send(job.run(&worker_stop, &said).map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
-            app.manufacture_actions.running = Some(Running { setup: setup.into(), command: command.into(), path, stop, done: rx, step });
+            app.manufacture_actions.running = Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step });
             return;
         }
     }
     let answer = app.run(command, params);
-    app.manufacture_actions.last = Some(outcome_of(setup, command, path, answer));
+    app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
 }
 
 /// Takes up a finished run: its words become the last answer. A worker lost without an answer
@@ -341,14 +342,13 @@ pub(crate) fn tick(state: &mut State) {
         Err(mpsc::TryRecvError::Disconnected) => Err(tr!("manufacture.output.lost").to_string()),
     };
     if let Some(r) = state.running.take() {
-        let path = r.path.clone();
-        state.last = Some(outcome_of(&r.setup, &r.command, path, answer));
+        state.last = Some(outcome_of(&r.setup, &r.command, answer));
     }
 }
 
 /// Runs `cam.simulate` on `setup` beside the window.
 pub(crate) fn simulate(app: &mut SolveApp, setup: &str) {
-    launch(app, setup, "cam.simulate", json!({ "setup": setup }), None);
+    launch(app, setup, "cam.simulate", json!({ "setup": setup }));
 }
 
 /// Whether the design was opened for a job with a folder to file into.
@@ -373,21 +373,14 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
     });
 }
 
+/// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
+/// found in red.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    post_with(app, setup, path, false);
-}
-
-/// Runs `cam.post`; `anyway` posts a program the part check found hits in (George's pick: warn,
-/// allow Post anyway).
-fn post_with(app: &mut SolveApp, setup: &str, path: Option<String>, anyway: bool) {
     let mut params = json!({ "setup": setup });
     if let Some(path) = &path {
         params["path"] = json!(path);
     }
-    if anyway {
-        params["anyway"] = json!(true);
-    }
-    launch(app, setup, "cam.post", params, path);
+    launch(app, setup, "cam.post", params);
 }
 
 /// The line under a running Simulate or Post, seen from `setup`'s buttons: what it does and the
@@ -491,10 +484,18 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let words = last.text.clone();
     let hits: Vec<Hit> = last.hits.iter().take(SHOWN_HITS).cloned().collect();
     let more = last.hits.len().saturating_sub(SHOWN_HITS);
-    let held = last.held.then(|| last.path.clone());
+    let alerts: Vec<String> = last.alerts.iter().take(SHOWN_ALERTS).cloned().collect();
+    let more_alerts = last.alerts.len().saturating_sub(SHOWN_ALERTS);
     let notes: Vec<String> = last.notes.iter().take(SHOWN_NOTES).cloned().collect();
     let more_notes = last.notes.len().saturating_sub(SHOWN_NOTES);
-    let note_tone = if last.held { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning };
+    let note_tone = ui_kit::StatusTone::Warning;
+    // What once held a post, in red at the top (George, 2026-12-08).
+    for alert in &alerts {
+        ui_kit::status_line(ui, alert, ui_kit::StatusTone::Error);
+    }
+    if more_alerts > 0 {
+        ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_alerts.to_string()), ui_kit::StatusTone::Error);
+    }
     ui_kit::status_line(ui, &words, tone);
     for note in &notes {
         ui_kit::status_line(ui, note, note_tone);
@@ -515,11 +516,6 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     }
     if more > 0 {
         ui_kit::status_line(ui, &tr!("manufacture.output.more_hits", count = &more.to_string()), ui_kit::StatusTone::Error);
-    }
-    if let Some(path) = held
-        && ui_kit::button(ui, tr!("manufacture.output.post_anyway"), ui_kit::Button::DangerOutlined).clicked()
-    {
-        post_with(app, setup, path, true);
     }
 }
 

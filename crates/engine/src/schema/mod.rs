@@ -135,6 +135,7 @@ pub mod manufacture_saw_cut;
 pub mod manufacture_stock;
 pub mod manufacture_templates;
 pub mod manufacture_toolpath;
+pub mod manufacture_toolpath_edit;
 pub mod mass_properties;
 pub mod material_properties;
 pub mod materials;
