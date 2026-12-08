@@ -269,7 +269,11 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
 /// along none of them.
 fn axis_letter(w: &Wcs, d: [f64; 3]) -> Option<&'static str> {
     let y = cross(w.z_axis, w.x_axis);
-    [(w.x_axis, "X"), (y, "Y"), (w.z_axis, "Z")].into_iter().find(|(a, _)| dot(*a, d).abs() > zero::ZERO_SAME_DIRECTION.cos()).map(|(_, l)| l)
+    let long = dot(d, d).sqrt();
+    if !(long.is_finite() && long > 0.0) {
+        return None;
+    }
+    [(w.x_axis, "X"), (y, "Y"), (w.z_axis, "Z")].into_iter().find(|(a, _)| dot(*a, d).abs() > long * zero::ZERO_SAME_DIRECTION.cos()).map(|(_, l)| l)
 }
 
 /// Where `picks` put zero, in design coordinates, or why they do not, in words a machinist reads
@@ -327,13 +331,9 @@ pub fn check(st: &ModelState, c: &ZeroContext, picks: Option<&[ZeroPick]>) -> Ze
     }
 }
 
-/// [`check`] for a setup of the open design as it stands.
-pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
-    let Some(picks) = setup.zero_from.as_deref() else { return ZeroCheck::Holds };
-    let st = match s.world_state() {
-        Ok(st) => st,
-        Err(e) => return ZeroCheck::Unresolved(e.to_string()),
-    };
+/// Run `f` with what `setup`'s picks are resolved against, in the open design as it stands.
+fn with_context<R>(s: &Session, setup: &Setup, f: impl FnOnce(&ModelState, &ZeroContext) -> R) -> Result<R, String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
     let measured = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.zero", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
@@ -346,7 +346,80 @@ pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
         fixture_bodies: &setup.fixture_bodies,
         workholding: &setup.workholding,
     };
-    check(&st, &context, Some(picks))
+    Ok(f(&st, &context))
+}
+
+/// [`check`] for a setup of the open design as it stands.
+pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
+    let Some(picks) = setup.zero_from.as_deref() else { return ZeroCheck::Holds };
+    with_context(s, setup, |st, c| check(st, c, Some(picks))).unwrap_or_else(ZeroCheck::Unresolved)
+}
+
+/// What a click on a design body picks for zero, read from the exact face or edge: a flat face
+/// is a plane, the wall of a bore or boss its axis, a straight edge a line, a round edge its
+/// center. Returns the body and the pick's geometry by persistent name.
+///
+/// # Errors
+/// In words, when the face or edge is none of those.
+pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Result<(String, ZeroGeometry), String> {
+    use super::manufacture_pick::Clicked;
+    let (Clicked::Face { body, .. } | Clicked::Edge { body, .. }) = clicked;
+    let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
+    let geometry = match clicked {
+        Clicked::Face { index, .. } => {
+            let name = solidcraft_doc::naming::face_names(b).get(index).cloned().ok_or("that face has no name to keep the pick by")?;
+            match solidcraft_kernel::face_surface(&b.body, index) {
+                Some(FaceSurface::Plane { .. }) => ZeroGeometry::Face { name },
+                Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. }) => ZeroGeometry::Axis { name },
+                _ => return Err("pick a flat face, or the wall of a bore or boss for its axis".into()),
+            }
+        }
+        Clicked::Edge { index, .. } => {
+            let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the pick by")?;
+            if b.body.edge_exact(index).is_some_and(|e| matches!(e.curve, Curve::Line { .. })) {
+                ZeroGeometry::Edge { name }
+            } else if solidcraft_kernel::edge_circle(&b.body, index).is_some() {
+                ZeroGeometry::Point { name }
+            } else {
+                return Err("pick a straight edge, or a round edge for its center".into());
+            }
+        }
+    };
+    Ok((body.to_string(), geometry))
+}
+
+/// What a form's picks give, before anything is saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZeroRead {
+    /// For each pick, the WCS axes it pins zero along ("Y", "X Z", "X Y Z"; empty when it runs
+    /// along none of them), or why it can not be read, in words.
+    pub pins: Vec<Result<String, String>>,
+    /// Where the picks put zero, in design coordinates, or what is still missing, in words.
+    pub zero: Result<[f64; 3], String>,
+}
+
+/// The axes a rule pins zero along, as letters.
+fn pins(w: &Wcs, rule: &ZeroRule) -> String {
+    match rule {
+        ZeroRule::Plane { normal, .. } => axis_letter(w, *normal).unwrap_or_default().to_string(),
+        ZeroRule::Line { direction, .. } => axis_letter(w, *direction)
+            .map_or_else(String::new, |along| ["X", "Y", "Z"].into_iter().filter(|l| *l != along).collect::<Vec<_>>().join(" ")),
+        ZeroRule::Point(_) => "X Y Z".to_string(),
+    }
+}
+
+/// Read `picks` against the setup the form's `cam.setup.create` or `cam.setup.update` parameters
+/// `params` would make (sent without the picks, so the setup can be made while they are still
+/// being gathered). Nothing changes.
+///
+/// # Errors
+/// The command's own words when the parameters make no setup.
+pub fn read(s: &Session, params: &serde_json::Value, picks: &[ZeroPick]) -> Result<ZeroRead, String> {
+    let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
+    with_context(s, &setup, |st, c| ZeroRead {
+        pins: picks.iter().map(|p| rule(st, c, p).map(|r| pins(c.wcs, &r))).collect(),
+        zero: solve(st, c, picks),
+    })
 }
 
 /// The finding that holds Post for a setup whose zero picks no longer give its stored zero

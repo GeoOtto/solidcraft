@@ -805,7 +805,11 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
     let (min, max) = stock_box(&mut s, 0);
     assert!(close(min, [0.0, -30.0, -20.0]) && close(max, [40.0, 0.0, 0.0]), "{min:?} {max:?}");
     // Zero typed, put on the stock box, or turned: each drops the picks.
-    for wcs in [json!({"origin": [1, 2, 3]}), json!({"origin_at": {"at": "design"}}), json!({"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}})] {
+    for wcs in [
+        json!({"origin": [1, 2, 3]}),
+        json!({"origin_at": {"at": "design"}}),
+        json!({"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}}),
+    ] {
         run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
         assert_eq!(program(&mut s)["setups"][0]["zero_from"], picks);
         run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": wcs}));
@@ -817,7 +821,11 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
 
     // The part's body goes away: the stored zero stays where it was, and the check says the
     // picks no longer resolve.
-    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, 1], "x_axis": [1, 0, 0], "origin_at": {"at": "picks", "picks": picks}}}));
+    run(
+        &mut s,
+        "cam.setup.update",
+        json!({"setup": id, "wcs": {"z_axis": [0, 0, 1], "x_axis": [1, 0, 0], "origin_at": {"at": "picks", "picks": picks}}}),
+    );
     let stored = origin(&mut s, 0);
     assert_eq!(check_setup(&s, &s.doc.manufacture.setups[0]), ZeroCheck::Holds);
     let mut gone = s.doc.manufacture.setups[0].clone();
@@ -827,4 +835,40 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
     shifted.wcs.origin[0] += 0.25;
     assert!(matches!(check_setup(&s, &shifted), ZeroCheck::Moved { by } if (by - 0.25).abs() < 1e-9));
     assert!(close(origin(&mut s, 0), stored));
+}
+
+/// The setup form's helpers: a click read as a pick, and the picks read before anything is
+/// saved, with the axes each pins and what is still missing.
+#[test]
+fn the_form_reads_a_click_and_the_picks_before_saving() {
+    use crate::cmd::manufacture_pick::Clicked;
+    use crate::cmd::manufacture_zero::{clicked, read};
+    use solidcraft_doc::manufacture::model::{ZeroGeometry, ZeroPick};
+    let mut s = session_with_part();
+    let (top, back) = (flat_face(&mut s, "Part", [0.0, 0.0, 1.0]), flat_face(&mut s, "Part", [0.0, 1.0, 0.0]));
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let index = solidcraft_doc::naming::face_names(b).iter().position(|n| *n == top).unwrap();
+    assert_eq!(clicked(&st, Clicked::Face { body: "Part", index }).unwrap(), ("Part".to_string(), ZeroGeometry::Face { name: top.clone() }));
+    // A box's edges are straight: an edge is a line pick.
+    let (_, edge) = clicked(&st, Clicked::Edge { body: "Part", index: 0, near: [0.0; 3] }).unwrap();
+    assert!(matches!(edge, ZeroGeometry::Edge { .. }));
+    assert!(clicked(&st, Clicked::Face { body: "Nope", index: 0 }).is_err());
+    assert!(clicked(&st, Clicked::Face { body: "Part", index: 999 }).is_err());
+
+    let part = |name: &str| ZeroPick::Part { body: "Part".into(), geometry: ZeroGeometry::Face { name: name.into() } };
+    let params = json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "design"}}});
+    let corner = ZeroPick::Stock { geometry: ZeroGeometry::Point { name: "-x-y+z".into() } };
+    let got = read(&s, &params, &[part(&top), part(&back), part("no such face")]).unwrap();
+    assert_eq!(got.pins[0], Ok("Z".to_string()));
+    assert_eq!(got.pins[1], Ok("Y".to_string()));
+    assert!(got.pins[2].as_ref().is_err_and(|e| e.contains("no face")));
+    assert!(got.zero.as_ref().is_err_and(|e| e.contains("zero pick 3")));
+    let got = read(&s, &params, &[part(&top), part(&back)]).unwrap();
+    assert!(got.zero.as_ref().is_err_and(|e| e.contains("slide along X")), "{got:?}");
+    let got = read(&s, &params, &[corner]).unwrap();
+    assert_eq!(got.pins, vec![Ok("X Y Z".to_string())]);
+    assert!(got.zero.is_ok_and(|p| close(p, [-2.0, -2.0, 21.0])));
+    // Nothing was made.
+    assert!(program(&mut s)["setups"].as_array().is_none_or(Vec::is_empty));
 }
