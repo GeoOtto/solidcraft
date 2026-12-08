@@ -104,8 +104,14 @@ impl StockViewJob {
             }
             // The picked operation itself may have been left out (no toolpath yet): the stock is
             // then the one after the last operation before it that cut, or the uncut stock.
-            let stock =
-                done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or("this setup's stock could not be worked out")?;
+            let stock = done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or_else(|| {
+                let why = done.not_run.iter().find(|n| n.setup == setup.id).map_or("", |n| n.why.as_str());
+                if why.is_empty() {
+                    "this setup's stock could not be worked out".to_string()
+                } else {
+                    format!("this setup's stock could not be worked out: {why}")
+                }
+            })?;
             let used = stock.dexels.cell();
             match stock.solid_mesh(MAX_SHOWN_TRIANGLES) {
                 Ok(mesh) => return Ok(shown(&self.operation, &mesh, used, these)),
