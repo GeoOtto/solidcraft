@@ -1,0 +1,306 @@
+//! Reading hand-written job folders (analytic shapes only; nothing here was made by another
+//! CAM product).
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use solidcraft_cam_import::{FolderBundle, MemoryBundle, Note, read};
+use solidcraft_cam_model::{DrillCycle, MoveKind, MultiAxisStrategy, OperationKind, Strategy, WorkOffset};
+
+fn tool(id: &str, number: u32, kind: &str, diameter: f64, corner_radius: f64) -> Value {
+    json!({
+        "id": id, "number": number, "length_offset": number, "diameter_offset": number, "kind": kind,
+        "description": id, "vendor": null, "product_id": null, "diameter": diameter,
+        "corner_radius": corner_radius, "tip_angle": null, "flute_length": 25.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": diameter,
+        "flutes": 3, "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+    })
+}
+
+fn op(id: &str, tool: &str, moves: &str) -> Value {
+    json!({
+        "id": id, "name": format!("{id} name"), "setup": "s1", "tool": tool, "spindle_rpm": 8000,
+        "cutting_feed": 40, "plunge_feed": 10, "coolant": "flood", "compensation": "computer",
+        "comp_side": null, "spindle": "cw", "point": "tip", "moves": moves, "source": "test"
+    })
+}
+
+fn job(units: &str, ops: Vec<Value>) -> Value {
+    json!({
+        "format": "solidcraft-cam-job/1", "units": units, "source": "hand-written test",
+        "model": "model.step",
+        "setups": [{ "id": "s1", "name": "OP10", "origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1],
+                     "work_offset": "G54", "stock": { "min": [-1, -1, -0.5], "max": [1, 1, 0] } }],
+        "tools": [tool("em", 1, "flat_end_mill", 12.7, 0.0), tool("ball", 2, "ball_end_mill", 6.35, 3.175), tool("drill", 3, "drill", 6.0, 0.0)],
+        "operations": ops
+    })
+}
+
+fn bundle(job: &Value, files: &[(&str, Value)]) -> MemoryBundle {
+    let mut b = MemoryBundle::default();
+    b.files.insert("job.json".into(), serde_json::to_vec(job).unwrap());
+    for (name, v) in files {
+        b.files.insert((*name).into(), serde_json::to_vec(v).unwrap());
+    }
+    b
+}
+
+/// A move as `cam_model::Move` saves it: `kind` holds the tagged move kind.
+fn mv(kind: Value, to: [f64; 3], feed: f64) -> Value {
+    json!({"kind": kind, "to": to, "axis": [0, 0, 1], "feed": feed})
+}
+
+/// A one-inch square contour with a quarter arc, in inches.
+fn contour() -> Value {
+    json!([
+        mv(json!({"kind": "rapid"}), [0.0, 0.0, 1.0], 0.0),
+        mv(json!({"kind": "linear"}), [0.0, 0.0, -0.25], 10.0),
+        mv(json!({"kind": "linear"}), [1.0, 0.0, -0.25], 40.0),
+        mv(json!({"kind": "arc", "center": [1.0, 0.5, -0.25], "normal": [0, 0, 1], "ccw": true}), [1.5, 0.5, -0.25], 40.0),
+        mv(json!({"kind": "rapid"}), [1.5, 0.5, 1.0], 0.0),
+    ])
+}
+
+fn only_op(j: &Value, files: &[(&str, Value)]) -> Result<solidcraft_cam_import::ImportedOperation, String> {
+    let job = read(&bundle(j, files)).map_err(|e| e.0)?;
+    if let Some(Note::OperationRefused { why, .. }) = job.notes.iter().find(|n| matches!(n, Note::OperationRefused { .. })) {
+        return Err(why.clone());
+    }
+    job.operations.into_iter().next().ok_or_else(|| "no operation".to_string())
+}
+
+#[test]
+fn an_inch_contour_reads_as_a_locked_toolpath_in_mm() {
+    let j = job("inch", vec![op("o1", "em", "moves/o1.json")]);
+    let job = read(&bundle(&j, &[("moves/o1.json", contour())])).unwrap();
+    assert_eq!(job.model.as_deref(), Some("model.step"));
+    assert_eq!(job.setups[0].wcs.offset, WorkOffset::G54);
+    assert!(job.notes.iter().any(|n| matches!(n, Note::NoHolder { tool } if tool == "em")));
+    let o = &job.operations[0];
+    assert_eq!(o.key(), "locked/o1");
+    assert!((o.operation.cutting_feed - 40.0 * 25.4).abs() < 1e-9);
+    assert!((o.moves[2].to[0] - 25.4).abs() < 1e-9);
+    assert!((o.moves[2].feed - 1016.0).abs() < 1e-9);
+    let OperationKind::ThreeAxis(Strategy::Locked(l)) = &o.operation.kind else { panic!("not a 3-axis locked op") };
+    assert_eq!(l.move_count, 5);
+    assert_eq!(l.moves_hash, Sha256::digest(&o.bytes).iter().map(|b| format!("{b:02x}")).collect::<String>());
+    assert!((l.bounds[1][0] - 1.5 * 25.4).abs() < 1e-9 && (l.bounds[0][2] + 0.25 * 25.4).abs() < 1e-9);
+    assert_eq!(l.checked, None);
+    assert_eq!(l.model, None);
+    assert!(!l.spindle_ccw);
+    // The stored bytes read back to the same moves.
+    assert_eq!(serde_json::from_slice::<Vec<solidcraft_cam_model::Move>>(&o.bytes).unwrap(), o.moves);
+}
+
+#[test]
+fn a_ball_end_given_at_its_centre_reads_to_the_same_tip_moves_as_at_its_tip() {
+    let r = 3.175;
+    let tip = json!([
+        mv(json!({"kind": "rapid"}), [0.0, 0.0, 10.0], 0.0),
+        mv(json!({"kind": "linear"}), [0.0, 0.0, -2.0], 300.0),
+        mv(json!({"kind": "arc", "center": [5.0, 0.0, -2.0], "normal": [0, 0, 1], "ccw": false}), [10.0, 0.0, -2.0], 600.0),
+    ]);
+    let centre = json!([
+        mv(json!({"kind": "rapid"}), [0.0, 0.0, 10.0 + r], 0.0),
+        mv(json!({"kind": "linear"}), [0.0, 0.0, -2.0 + r], 300.0),
+        mv(json!({"kind": "arc", "center": [5.0, 0.0, -2.0 + r], "normal": [0, 0, 1], "ccw": false}), [10.0, 0.0, -2.0 + r], 600.0),
+    ]);
+    let mut by_tip = op("o1", "ball", "t.json");
+    let mut by_centre = op("o1", "ball", "c.json");
+    by_tip["point"] = json!("tip");
+    by_centre["point"] = json!("centre");
+    let a = only_op(&job("mm", vec![by_tip]), &[("t.json", tip)]).unwrap();
+    let b = only_op(&job("mm", vec![by_centre]), &[("c.json", centre)]).unwrap();
+    for (x, y) in a.moves.iter().zip(&b.moves) {
+        assert!(x.to.iter().zip(y.to).all(|(p, q)| (p - q).abs() < 1e-9), "{x:?} {y:?}");
+    }
+    assert!(matches!(b.moves[2].kind, MoveKind::Arc { center, .. } if (center[2] + 2.0).abs() < 1e-9));
+}
+
+#[test]
+fn a_ball_whose_library_says_corner_radius_0_is_still_lifted_by_half_its_diameter() {
+    let mut j = job("mm", vec![]);
+    j["tools"][1]["corner_radius"] = json!(0.0);
+    let mut o = op("o1", "ball", "c.json");
+    o["point"] = json!("centre");
+    j["operations"] = json!([o]);
+    let centre = json!([mv(json!({"kind": "rapid"}), [0.0, 0.0, 10.0], 0.0), mv(json!({"kind": "linear"}), [0.0, 0.0, 1.0], 300.0)]);
+    let got = only_op(&j, &[("c.json", centre)]).unwrap();
+    assert!((got.moves[1].to[2] - (1.0 - 6.35 / 2.0)).abs() < 1e-9, "{:?}", got.moves[1].to);
+}
+
+#[test]
+fn a_drilled_pattern_keeps_its_cycles_in_mm() {
+    let holes = json!([
+        mv(json!({"kind": "rapid"}), [0.0, 0.0, 1.0], 0.0),
+        mv(json!({"kind": "cycle", "cycle": {"cycle": "peck", "peck": 0.1}, "depth": 0.5, "retract": 0.1}), [0.0, 0.0, 0.0], 5.0),
+        mv(json!({"kind": "cycle", "cycle": {"cycle": "peck", "peck": 0.1}, "depth": 0.5, "retract": 0.1}), [1.0, 0.0, 0.0], 5.0),
+    ]);
+    let o = only_op(&job("inch", vec![op("d1", "drill", "d.json")]), &[("d.json", holes)]).unwrap();
+    let MoveKind::Cycle { cycle: DrillCycle::Peck { peck }, depth, retract } = o.moves[2].kind else { panic!("not a peck cycle") };
+    assert!((peck - 2.54).abs() < 1e-9 && (depth - 12.7).abs() < 1e-9 && (retract - 2.54).abs() < 1e-9);
+}
+
+#[test]
+fn a_work_plane_makes_a_positional_operation_and_a_tilting_one_a_multi_axis_one() {
+    let mut tilted = op("p1", "em", "p.json");
+    tilted["work_plane"] = json!({"origin": [0, 0, 1], "x_axis": [1, 0, 0], "z_axis": [0, -1, 1]});
+    let o = only_op(&job("inch", vec![tilted]), &[("p.json", contour())]).unwrap();
+    let OperationKind::Positional { origin, z_axis, .. } = o.operation.kind else { panic!("not positional") };
+    assert!((origin[2] - 25.4).abs() < 1e-9 && (z_axis[1] + std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let swept = json!([
+        {"kind": {"kind": "rapid"}, "to": [0, 0, 20], "axis": [0, 0, 1], "feed": 0},
+        {"kind": {"kind": "linear"}, "to": [5, 0, 5], "axis": [s, 0, s], "feed": 500},
+    ]);
+    let mut five = op("m1", "ball", "m.json");
+    five["multi_axis"] = json!(true);
+    let o = only_op(&job("mm", vec![five]), &[("m.json", swept)]).unwrap();
+    assert!(matches!(o.operation.kind, OperationKind::MultiAxis(MultiAxisStrategy::Locked(_))));
+}
+
+#[test]
+fn control_comp_needs_its_side_and_a_left_hand_spindle_is_kept() {
+    let mut o = op("o1", "em", "m.json");
+    o["compensation"] = json!("control");
+    assert!(only_op(&job("inch", vec![o.clone()]), &[("m.json", contour())]).unwrap_err().contains("side"));
+    o["comp_side"] = json!("outside");
+    o["spindle"] = json!("ccw");
+    let got = only_op(&job("inch", vec![o]), &[("m.json", contour())]).unwrap();
+    let OperationKind::ThreeAxis(Strategy::Locked(l)) = got.operation.kind else { panic!("not locked") };
+    assert!(l.spindle_ccw && l.comp_side == Some(solidcraft_cam_model::Side::Outside));
+}
+
+#[test]
+fn bad_operations_are_refused_by_name_and_the_rest_import() {
+    let cases: Vec<(&str, Box<dyn Fn(&mut Value, &mut Value)>)> = vec![
+        ("not a file inside", Box::new(|o, _| o["moves"] = json!("../outside.json"))),
+        (
+            "point",
+            Box::new(|o, _| {
+                o.as_object_mut().unwrap().remove("point");
+            }),
+        ),
+        (
+            "spindle",
+            Box::new(|o, _| {
+                o.as_object_mut().unwrap().remove("spindle");
+            }),
+        ),
+        ("not in the job", Box::new(|o, _| o["tool"] = json!("nope"))),
+        ("usable point", Box::new(|_, m| m[2]["to"] = json!([f64::MAX, 0, 0]))),
+        ("can't be read", Box::new(|_, m| m[2]["to"] = json!(["x", 0, 0]))),
+        (
+            "not a rapid, line, arc",
+            Box::new(|_, m| m[2] = json!({"kind": {"kind": "section", "name": "x", "finishing": false}, "to": [0,0,0], "axis": [0,0,1], "feed": 0})),
+        ),
+        ("can't be read", Box::new(|_, m| m[2]["kind"] = json!({"kind": "teleport"}))),
+        ("one circle", Box::new(|_, m| m[3]["to"] = json!([1.6, 0.5, -0.25]))),
+        ("outside the XY", Box::new(|_, m| m[3]["kind"]["normal"] = json!([0, 0.6, 0.8]))),
+        ("first move must be a rapid", Box::new(|_, m| m[0] = m[3].clone())),
+        ("first move must be a rapid", Box::new(|_, m| m[0]["kind"] = json!({"kind": "linear"}))),
+        ("tilts the tool", Box::new(|_, m| m[1]["axis"] = json!([0, 1, 0]))),
+        ("unit direction", Box::new(|_, m| m[1]["axis"] = json!([0, 0, 2]))),
+        ("feed", Box::new(|_, m| m[2]["feed"] = json!(0))),
+        ("holds no moves", Box::new(|_, m| *m = json!([]))),
+    ];
+    for (want, change) in cases {
+        let (mut o, mut m) = (op("bad", "em", "bad.json"), contour());
+        change(&mut o, &mut m);
+        let j = job("inch", vec![o, op("good", "em", "good.json")]);
+        let read = read(&bundle(&j, &[("bad.json", m), ("good.json", contour())])).unwrap();
+        let why = read.notes.iter().find_map(|n| match n {
+            Note::OperationRefused { why, .. } => Some(why.clone()),
+            _ => None,
+        });
+        assert!(why.as_deref().is_some_and(|w| w.contains(want)), "{want}: {why:?}");
+        assert_eq!(read.operations.len(), 1, "{want}");
+        assert_eq!(read.operations[0].operation.id, "good");
+    }
+}
+
+#[test]
+fn bad_cycles_are_refused() {
+    let base = |cycle: Value, depth: f64, retract: f64| {
+        json!([
+            mv(json!({"kind": "rapid"}), [0.0, 0.0, 1.0], 0.0),
+            mv(json!({"kind": "cycle", "cycle": cycle, "depth": depth, "retract": retract}), [0.0, 0.0, 0.0], 5.0),
+        ])
+    };
+    for (m, want) in [
+        (base(json!({"cycle": "drill", "dwell_s": 0}), 0.0, 0.1), "depth"),
+        (base(json!({"cycle": "drill", "dwell_s": 0}), 0.5, -0.1), "R plane"),
+        (base(json!({"cycle": "orbit"}), 0.5, 0.1), "can't be read"),
+        (base(json!({"cycle": "peck", "peck": 0}), 0.5, 0.1), "peck"),
+    ] {
+        let why = only_op(&job("inch", vec![op("d", "drill", "d.json")]), &[("d.json", m)]).unwrap_err();
+        assert!(why.contains(want), "{want}: {why}");
+    }
+    // A cycle given at a ball's centre is refused, never guessed.
+    let mut o = op("d", "ball", "d.json");
+    o["point"] = json!("centre");
+    let why = only_op(&job("inch", vec![o]), &[("d.json", base(json!({"cycle": "drill", "dwell_s": 0}), 0.5, 0.1))]).unwrap_err();
+    assert!(why.contains("tip"), "{why}");
+}
+
+#[test]
+fn whole_job_problems_refuse_the_job() {
+    let mut j = job("inch", vec![]);
+    j["format"] = json!("solidcraft-cam-job/2");
+    assert!(read(&bundle(&j, &[])).unwrap_err().0.contains("format"));
+    let mut j = job("furlongs", vec![]);
+    assert!(read(&bundle(&j, &[])).is_err());
+    j = job("inch", vec![]);
+    j["setups"][0]["work_offset"] = json!("G60");
+    assert!(read(&bundle(&j, &[])).unwrap_err().0.contains("work offset"));
+    j = job("inch", vec![]);
+    j["setups"][0]["z_axis"] = json!([1, 0, 0]);
+    assert!(read(&bundle(&j, &[])).unwrap_err().0.contains("right angles"));
+    j = job("inch", vec![]);
+    j["model"] = json!("/etc/passwd");
+    assert!(read(&bundle(&j, &[])).is_err());
+    assert!(read(&MemoryBundle::default()).is_err());
+}
+
+#[test]
+fn no_stock_and_extended_offsets_are_reported_and_read() {
+    let mut j = job("mm", vec![]);
+    j["setups"][0]["stock"] = Value::Null;
+    j["setups"][0]["work_offset"] = json!("G154 P12");
+    let read = read(&bundle(&j, &[])).unwrap();
+    assert!(read.notes.contains(&Note::NoStock { setup: "OP10".into() }));
+    assert_eq!(read.setups[0].wcs.offset, WorkOffset::Extended { p: 12 });
+    assert_eq!(read.setups[0].stock, None);
+}
+
+#[test]
+fn a_bad_tool_is_left_out_with_its_operations() {
+    let mut j = job("inch", vec![op("o1", "em", "m.json")]);
+    j["tools"][0]["diameter"] = json!(-1.0);
+    let read = read(&bundle(&j, &[("m.json", contour())])).unwrap();
+    assert!(read.notes.iter().any(|n| matches!(n, Note::ToolRefused { tool, .. } if tool == "em")));
+    assert!(read.operations.is_empty());
+}
+
+#[test]
+fn a_folder_on_disk_is_read_and_a_link_out_of_it_is_refused() {
+    let dir = std::env::temp_dir().join(format!("cam-import-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("moves")).unwrap();
+    std::fs::write(dir.join("job.json"), serde_json::to_vec(&job("inch", vec![op("o1", "em", "moves/o1.json")])).unwrap()).unwrap();
+    std::fs::write(dir.join("moves/o1.json"), serde_json::to_vec(&contour()).unwrap()).unwrap();
+    let read_job = read(&FolderBundle::new(&dir)).unwrap();
+    assert_eq!(read_job.operations.len(), 1);
+    #[cfg(unix)]
+    {
+        let outside = std::env::temp_dir().join(format!("cam-import-outside-{}.json", std::process::id()));
+        std::fs::write(&outside, serde_json::to_vec(&contour()).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("moves/link.json")).unwrap();
+        std::fs::write(dir.join("job.json"), serde_json::to_vec(&job("inch", vec![op("o1", "em", "moves/link.json")])).unwrap()).unwrap();
+        let read_job = read(&FolderBundle::new(&dir)).unwrap();
+        assert!(read_job.operations.is_empty());
+        assert!(read_job.notes.iter().any(|n| matches!(n, Note::OperationRefused { why, .. } if why.contains("outside"))));
+        let _ = std::fs::remove_file(outside);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
