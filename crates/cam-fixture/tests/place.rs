@@ -39,6 +39,7 @@ fn vise() -> FixtureDef {
         min_grip: Some(5.0),
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -59,6 +60,7 @@ fn plate() -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -83,6 +85,7 @@ fn dovetail() -> FixtureDef {
         min_grip: None,
         dovetail: Some(DovetailRule { angle: 20f64.to_radians(), height: 4.0, width_min: 10.0, width_max: 40.0 }),
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -91,7 +94,7 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { def, config, at: None }
+    FixtureUse { id: String::new(), def, config, at: None }
 }
 
 /// 80 x 60 x 30 stock, its top at Z 0, its corner at the WCS origin.
