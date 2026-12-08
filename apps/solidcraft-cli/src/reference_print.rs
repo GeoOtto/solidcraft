@@ -128,7 +128,8 @@ fn bodies(s: &mut Session) -> Result<(String, [f64; 3]), String> {
         });
     }
     match (largest, all) {
-        (Some((_, name)), Some((low, high))) => Ok((name, std::array::from_fn(|i| high[i] - low[i]))),
+        // To a millionth of a millimetre: a box's corners carry the last bits of the kernel's arithmetic.
+        (Some((_, name)), Some((low, high))) => Ok((name, std::array::from_fn(|i| ((high[i] - low[i]) * 1e6).round() / 1e6))),
         _ => Err("reference-print: the model has no body to draw".into()),
     }
 }
@@ -201,8 +202,9 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
     // The overall sizes: width and height on the front view, depth on the top view. A size with no
     // two flat faces to measure between (a round part's) is left to the title block's overall size.
     let views = sheet["views"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let front = views.iter().find(|view| view["kind"] == "base");
+    // The front view is the one the top view is projected from: the isometric view is a base view too.
     let top = views.iter().find(|view| view["kind"] == "projected" && view["side"] == "above");
+    let front = top.and_then(|top| views.iter().find(|view| view["id"] == top["parent"]));
     let mut dimensions = Vec::new();
     for (view, direction) in [(front, "horizontal"), (front, "vertical"), (top, "vertical")] {
         let Some(view) = view else { continue };
