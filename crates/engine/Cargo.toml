@@ -87,6 +87,7 @@ solidcraft-cam-surface = { workspace = true }
 solidcraft-cam-engrave = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-cam-fixture = { workspace = true }
+solidcraft-cam-par = { workspace = true }
 solidcraft-cam-part = { workspace = true }
 solidcraft-cam-sim = { workspace = true }
 solidcraft-math = { workspace = true }
