@@ -356,7 +356,7 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
@@ -532,6 +532,7 @@ impl OperationForm {
                 edges: geometry,
                 width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
                 tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+                leads: None,
             },
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
@@ -676,6 +677,7 @@ fn blank_passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
