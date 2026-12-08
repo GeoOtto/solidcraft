@@ -207,7 +207,7 @@ impl Move {
     /// Every checker (strategy, simulation, the program reader) walks these instead of the move.
     pub fn probe_path(&self) -> Option<Result<Vec<Move>, String>> {
         match &self.kind {
-            MoveKind::Probe { cycle, overtravel, clearance, stylus_radius } => {
+            MoveKind::Probe { cycle, overtravel, clearance, stylus_radius, .. } => {
                 Some(cycle.expanded(self.to, *stylus_radius, *overtravel, *clearance, self.feed))
             }
             _ => None,
@@ -264,12 +264,15 @@ pub enum MoveKind {
     /// One probe measuring cycle, starting at `to` (where the probe move before it left the
     /// tip). `overtravel` (Q), `clearance` (R) and `stylus_radius` (half the probe tool's ball)
     /// are mm. What the stylus really sweeps is `Move::probe_path`, and that, not the nominal
-    /// touch, is what every checker checks. The result updates the setup's work offset.
+    /// touch, is what every checker checks. The result updates the setup's work offset, or the
+    /// tool offset `update` names (left out of the file when it is the work offset).
     Probe {
         cycle: crate::probe::ProbeCycle,
         overtravel: f64,
         clearance: f64,
         stylus_radius: f64,
+        #[serde(default, skip_serializing_if = "crate::probe::ProbeUpdate::is_work_offset")]
+        update: crate::probe::ProbeUpdate,
     },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {
