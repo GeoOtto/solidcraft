@@ -91,6 +91,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::LockedMovesMissing,
         // The whole operation cut nothing (Verify Vera on #324).
         FindingKind::NotMade { why: "Nothing to cut: nothing is picked".into(), lengths: Vec::new() },
+        // A pick left out: the hole, face or edge named was not cut (Verify Vera on #283).
+        FindingKind::PickLeftOut { pick: "Part::Edge4".into(), why: "it is not round".into() },
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {

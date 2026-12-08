@@ -96,6 +96,13 @@ pub(crate) fn add_op(s: &mut Session, setup: &str, kind: Value) -> String {
         .to_string()
 }
 
+/// `op`'s findings once generated, as (kind, why): `why` is the finding's `why` words, if any.
+fn findings_of(s: &mut Session, op: &str) -> Vec<(String, String)> {
+    let g = run(s, "cam.operation.generate", json!({"operation": op}));
+    let found = g["generated"][0]["findings"].as_array().cloned().unwrap_or_default();
+    found.iter().map(|f| (f["kind"].as_str().unwrap_or("").to_string(), f["why"].as_str().unwrap_or("").to_string())).collect()
+}
+
 fn moves_of(s: &mut Session, op: &str) -> Vec<Move> {
     let t = run(s, "cam.toolpath", json!({"operation": op}));
     serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap()
@@ -215,10 +222,17 @@ fn measure_gives_heights_in_the_setup_wcs() {
 fn failures_name_the_operation_and_a_setup_reports_each() {
     let (mut s, setup) = plate();
     let hole = hole_face(&s);
-    // A pocket on a hole wall is not a floor.
-    let bad = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [hole], "passes": passes(20.0, 15.0)}));
+    // A pocket on a hole wall is not a floor: the pick is left out, red, and nothing is cut
+    // (George's go-through rule), never a refusal.
+    let wall = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [hole], "passes": passes(20.0, 15.0)}));
+    let found = findings_of(&mut s, &wall);
+    assert!(found.iter().any(|(k, why)| k == "pick_left_out" && why.contains("not a flat face")), "{found:?}");
+    assert!(found.iter().any(|(k, _)| k == "not_made"), "{found:?}");
+    run(&mut s, "cam.operation.update", json!({"operation": wall, "suppressed": true}));
+    // A strategy not written yet still fails, by name.
+    let bad = add_op(&mut s, &setup, json!({"kind": "multi_axis", "strategy": "multi_axis_contour", "edges": []}));
     let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": bad})).contains("not a flat face"));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": bad})).contains("multi-axis"));
     let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     assert_eq!(g["failed"][0]["operation"], json!(bad));
     assert_eq!(g["generated"][0]["operation"], json!(face));
@@ -226,7 +240,7 @@ fn failures_name_the_operation_and_a_setup_reports_each() {
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face, "setup": setup})).contains("exactly one"));
     // The post and simulation get the first failure by name.
     let e = setup_toolpaths(&mut s, &setup).unwrap_err().to_string();
-    assert!(e.contains("Pocket") || e.contains("not a flat face"), "{e}");
+    assert!(e.contains("multi-axis"), "{e}");
     // Suppressing it leaves the setup's toolpaths, in order.
     run(&mut s, "cam.operation.update", json!({"operation": bad, "suppressed": true}));
     let all = setup_toolpaths(&mut s, &setup).unwrap();
@@ -299,7 +313,7 @@ fn front_top_edge(s: &Session) -> String {
 }
 
 #[test]
-fn a_slot_runs_along_a_picked_straight_edge_and_a_curved_one_is_refused() {
+fn a_slot_runs_along_a_picked_straight_edge_and_a_curved_one_is_left_out() {
     let (mut s, setup) = plate();
     let edge = front_top_edge(&s);
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "slot", "edges": [edge], "passes": passes(20.0, 18.0)}));
@@ -323,7 +337,9 @@ fn a_slot_runs_along_a_picked_straight_edge_and_a_curved_one_is_refused() {
         format_geometry_ref("Part", &names[i])
     };
     let curved = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "slot", "edges": [rim], "passes": passes(20.0, 18.0)}));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": curved})).contains("curved"));
+    let found = findings_of(&mut s, &curved);
+    assert!(found.iter().any(|(k, why)| k == "pick_left_out" && why.contains("curved")), "{found:?}");
+    assert!(moves_of(&mut s, &curved).is_empty());
 }
 
 #[test]
@@ -383,11 +399,12 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     assert!((item["z_min"].as_f64().unwrap() + 8.0).abs() < 1e-9 && item["z_max"].as_f64().unwrap().abs() < 1e-9, "{m}");
     assert!(m["stock_top"].is_null());
 
-    // Geometry level to the WCS but not to the plane is refused: the pocket floor faces +Z, and
-    // the left bottom edge runs along Y (the plane's tool axis).
+    // Geometry level to the WCS but not to the plane is left out, red, and nothing is cut: the
+    // pocket floor faces +Z, and the left bottom edge runs along Y (the plane's tool axis).
     let floor = floor_face(&s);
     let pocket = add_op(&mut s, &setup, positional(json!({"strategy": "pocket2d", "faces": [floor], "passes": passes(0.0, -5.0)})));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": pocket})).contains("does not face up the tool axis"));
+    let found = findings_of(&mut s, &pocket);
+    assert!(found.iter().any(|(k, why)| k == "pick_left_out" && why.contains("does not face up the tool axis")), "{found:?}");
     let left = {
         let st = s.world_state().unwrap();
         let b = st.body("Part").unwrap();
@@ -398,7 +415,9 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     };
     let contour =
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
+    // A contour's edges are read as joined loops: when they can't be, the whole op cuts nothing.
+    let found = findings_of(&mut s, &contour);
+    assert!(matches!(&found[..], [(k, why)] if k == "not_made" && why.contains("not level")), "{found:?}");
 }
 
 /// The strategy's own toolpath kept for `op`, as stored.
@@ -632,8 +651,13 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         cycle: DrillCycle::Drill { dwell_s: 0.0 },
         chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
     };
-    let (g, used) = geometry(&st, su, &frame, &strategy)?;
+    let (g, used, left) = geometry(&st, su, &frame, &strategy)?;
     assert!(used.iter().all(|b| b == "Part"));
+    // A pick left out is told by its finding's words.
+    let whys: Vec<String> = left.iter().filter_map(|f| if let FindingKind::PickLeftOut { why, .. } = &f.kind { Some(why.clone()) } else { None }).collect();
+    if !whys.is_empty() {
+        return Err(whys.join("; "));
+    }
     Ok(g.holes.iter().map(|h| ((h.top * 1e9).round() / 1e9, (h.depth * 1e9).round() / 1e9)).collect())
 }
 
@@ -780,4 +804,32 @@ fn a_zero_whose_picks_have_moved_rides_every_toolpath_as_a_finding_that_holds_po
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"][0]["kind"], json!("zero_picks_moved"));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [-5.0, -5.0, 21.0]}}));
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"], json!([]));
+}
+
+/// Verify Vera on #283: one hole picked by an edge that is not its top (a through hole's exit
+/// rim) is left out, red, and every other hole is still drilled (George's go-through rule).
+#[test]
+fn a_drill_op_leaves_out_only_a_hole_it_cannot_read_and_drills_the_rest() {
+    let (mut s, setup) = plate();
+    let wall = hole_face(&s);
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 20, "base": [5, 35, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let exit = edge_where(&s, |p| (((p.x - 5.0).powi(2) + (p.y - 35.0).powi(2)).sqrt() - 2.0).abs() < 1e-6 && p.z.abs() < 1e-6);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "drill", "holes": [wall, exit], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+    );
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    assert!(
+        found.iter().any(|f| matches!(&f.kind, FindingKind::PickLeftOut { pick, why } if *pick == exit && why.contains("not the hole's top edge"))
+            && f.kind.holds_post()),
+        "{found:?}"
+    );
+    let cycles: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
+    assert_eq!(cycles.len(), 1, "the Ø6 hole is still drilled: {cycles:?}");
 }

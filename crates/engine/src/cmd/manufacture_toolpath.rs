@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
-use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -596,71 +596,88 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     Ok(out)
 }
 
-/// The geometry `strategy` cuts, in `frame`, and the bodies it was read from.
-fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) -> std::result::Result<(Geometry, Vec<String>), String> {
+/// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
+/// each pick that could not be read (George's go-through rule, 2026-12-08: that pick is left
+/// out and the rest is cut, never the whole operation refused; Verify Vera on #283). Nothing
+/// picked gives no geometry, and the strategy names that. An error is left only for what is
+/// read as one piece (a contour's joined edges) or can't be checked at all.
+fn geometry(
+    st: &ModelState,
+    setup: &Setup,
+    frame: &Frame,
+    strategy: &Strategy,
+) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let bodies = &setup.part_bodies;
     let mut used = Vec::new();
+    let mut left = Vec::new();
     let mut g = Geometry::default();
+    let mut leave_out = |reference: &str, why: String| {
+        left.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.to_string(), why } });
+    };
     match strategy {
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
-            if faces.is_empty() {
-                return Err("pick the pocket's floor faces".into());
-            }
             for reference in faces {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.regions.extend(floor(frame, b, i, reference)?);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((floor(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((regions, body)) => {
+                        g.regions.extend(regions);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
-            if edges.is_empty() {
-                return Err("pick the edges to follow".into());
+            if !edges.is_empty() {
+                let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
+                g.regions = regions;
+                // A chamfer is cut at the height of the face its edges are on.
+                g.top = z;
+                used.extend(from);
             }
-            let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
-            g.regions = regions;
-            // A chamfer is cut at the height of the face its edges are on.
-            g.top = z;
-            used.extend(from);
         }
         Strategy::Slot { edges, .. } => {
-            if edges.is_empty() {
-                return Err("pick the edges along the slot's centre".into());
-            }
             for reference in edges {
-                let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
-                g.paths.push(vec![straight_edge(frame, b, index, reference)?]);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Edge).and_then(|(b, i)| Ok((straight_edge(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((seg, body)) => {
+                        g.paths.push(vec![seg]);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Drill { holes, chamfer, .. } => {
-            if holes.is_empty() {
-                return Err("pick the holes".into());
-            }
             for reference in holes {
-                let (h, _, body) = drill_hole(st, bodies, frame, reference, chamfer.is_some())?;
-                g.holes.push(h);
-                used.push(body);
+                match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
+                    Ok((h, _, body)) => {
+                        g.holes.push(h);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::ThreadMill { holes, .. } => {
-            if holes.is_empty() {
-                return Err("pick the holes".into());
-            }
             for reference in holes {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.holes.push(hole(frame, b, i, reference)?.0);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((hole(frame, b, i, reference)?.0, b.name.clone()))) {
+                    Ok((h, body)) => {
+                        g.holes.push(h);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Probe(p) => {
-            if p.target.is_empty() {
-                return Err("pick the faces to probe".into());
-            }
             for reference in &p.target {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.probe_targets.push(ProbeTarget { name: reference.clone(), feature: probe_target(frame, b, i, reference)? });
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((probe_target(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((feature, body)) => {
+                        g.probe_targets.push(ProbeTarget { name: reference.clone(), feature });
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
             // Every move of every cycle is checked against the part and the setup's fixture
             // bodies. Fixtures from the fixture library are not read here yet: the simulation
@@ -679,7 +696,7 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
         // 3D strategies: their crate is not written yet, and generating says so.
         _ => {}
     }
-    Ok((g, used))
+    Ok((g, used, left))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -892,23 +909,28 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     let (raw, mut used, bodies_read) = match kept_raw {
         Some((raw, bodies)) => (raw, Vec::new(), Some(bodies)),
         None => {
-            let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-            let raw = match strategy {
+            // Geometry that can't be read at all cuts nothing and says why, like any strategy
+            // that can't cut (George's go-through rule): never a refused operation.
+            let (geometry, mut used, left, unread) = match geometry(st, setup, &frame, strategy) {
+                Ok((g, used, left)) => (g, used, left, None),
+                Err(why) => (Geometry::default(), Vec::new(), Vec::new(), Some(why)),
+            };
+            let mut raw = match (unread, strategy) {
+                (Some(why), _) => solidcraft_cam_toolpath::nothing_made(op, tool, &geometry, format!("No toolpath made: {why}"), Vec::new()),
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
-                Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                (_, Strategy::Engrave(_)) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
                 // So has scribing: imported curves followed on the part's exact faces.
                 // It never refuses: what it can't scribe is named in its findings.
-                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
+                (_, Strategy::Scribe { .. }) => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
                     Some((toolpath, read)) => {
                         used.extend(read);
                         toolpath
                     }
-                    None => {
-                        super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis")
-                    }
+                    None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
                 },
                 _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
             };
+            raw.findings.extend(left);
             (Arc::new(raw), used, None)
         }
     };
