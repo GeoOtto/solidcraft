@@ -34,6 +34,7 @@ pub mod kinematics;
 pub mod machine;
 pub mod motion;
 pub mod obstacle;
+pub mod playback;
 pub mod process;
 pub mod sim;
 pub mod solid;
@@ -47,6 +48,7 @@ pub use cutter::{Cutter, Piece, ToolPart};
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{Pose, poses};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, HalfSpace, Obstacle, ObstacleError, Prism, Union};
+pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
 pub use process::{
     InProcessStock, OperationRun, OperationStock, ProcessOptions, ProcessStock, SetupRun, SetupStock, StockModel, StockView, conservative_erosion,
     snapshot_growth,

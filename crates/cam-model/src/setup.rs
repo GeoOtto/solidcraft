@@ -359,6 +359,13 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
             e.top -= d[2];
         }
         // Heights and places come from the picked geometry each time the toolpath is made.
-        S::Chamfer2d { .. } | S::Drill { .. } | S::Parallel3d { .. } | S::Scallop3d { .. } | S::Pencil3d { .. } | S::Contour3d { .. } => {}
+        // A scribe's heights are distances above the top of the stock and part, not WCS heights.
+        S::Chamfer2d { .. }
+        | S::Drill { .. }
+        | S::Parallel3d { .. }
+        | S::Scallop3d { .. }
+        | S::Pencil3d { .. }
+        | S::Contour3d { .. }
+        | S::Scribe { .. } => {}
     }
 }
