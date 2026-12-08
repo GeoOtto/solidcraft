@@ -192,3 +192,38 @@ fn a_folder_of_models_with_no_library_list_says_so() {
     assert_eq!(f.library_note.as_deref(), Some(tr!("ui.cam.fix_library_empty").as_ref()));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_new_setup_starts_in_the_default_fixture_with_the_fixture_part_folded() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-workholding-folded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    library_with_a_vise(&root);
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let choose = tr!("ui.cam.fix_library_choose").to_string();
+    assert!(h.widget(&choose).is_some(), "the Fixture part starts open");
+    // Fold it: egui keeps the fold for the next setup form.
+    let heading = crate::scenario::rect_of(&format!("dialog:heading:{}", tr!("ui.cam.fix_heading"))).expect("the Fixture heading");
+    let c = heading.center();
+    h.step(&json!({"click": [c.x, c.y]})).unwrap();
+    h.frames(2);
+    assert!(h.widget(&choose).is_none(), "the Fixture part is folded");
+    // The next new setup, with Fixture still folded, still starts on the library's default.
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = None;
+    }
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    assert!(h.widget(&choose).is_none(), "still folded");
+    let f = match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(crate::manufacture_window::Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    };
+    assert_eq!(f.workholding.uses.iter().map(|u| u.def.id.as_str()).collect::<Vec<_>>(), ["kurt6"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
