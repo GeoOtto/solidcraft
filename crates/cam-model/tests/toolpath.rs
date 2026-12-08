@@ -86,6 +86,10 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         },
         FindingKind::ZeroPicksMoved { by: 0.5, why: String::new() },
         FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() },
+        FindingKind::LockedNotChecked,
+        FindingKind::LockedModelChanged { import: "import1".into() },
+        FindingKind::LockedMovesMissing,
+        FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
@@ -100,11 +104,6 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         assert!(k.holds_post(), "{k:?} holds");
     }
     let warns = [
-        // Imported toolpaths post with their warning (George, 2026-12-08).
-        FindingKind::LockedNotChecked,
-        FindingKind::LockedModelChanged { import: "import1".into() },
-        FindingKind::LockedMovesMissing,
-        FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
         FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 },
         FindingKind::NoEntry { helix_diameter: 12.0 },

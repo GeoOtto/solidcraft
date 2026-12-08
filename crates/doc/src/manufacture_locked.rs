@@ -324,7 +324,8 @@ mod tests {
         // Moves gone: no moves, and a warning that says so. Every warning posts (George, 2026-12-08).
         let t = toolpath(&BTreeMap::new(), &setup, &op, &tool, None).unwrap();
         assert!(t.moves.is_empty() && kinds(&t).contains(&FindingKind::LockedMovesMissing));
-        assert!(t.findings.iter().all(|f| !f.kind.holds_post()));
+        // Each is shown red (holds_post); under George's rule it still posts.
+        assert!(t.findings.iter().all(|f| f.kind.holds_post()));
     }
 
     #[test]

@@ -122,18 +122,18 @@ pub enum FindingKind {
     ZeroPicksMoved { by: f64, why: String },
     /// An imported (locked) toolpath that has not passed the part check under its current key
     /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
-    /// fixtures changed since. Posts with this warning (George, 2026-12-08: Post goes through and
-    /// the programmer takes the responsibility).
+    /// fixtures changed since. Shown red; it still posts (George, 2026-12-08: the programmer takes
+    /// the responsibility).
     LockedNotChecked,
     /// The imported model `import` changed after the locked toolpath was imported (its stored
-    /// file's hash differs): the moves were made for another model. Posts with this warning.
+    /// file's hash differs): the moves were made for another model. Shown red; it still posts.
     LockedModelChanged { import: String },
     /// The locked toolpath's stored moves are missing or don't match the operation's hash, count
-    /// or bounds; the operation has no moves, so it posts nothing, with this warning.
+    /// or bounds; the operation has no moves, so it posts nothing. Shown red.
     LockedMovesMissing,
     /// The tool's holder is unknown, or the shop library's stick-out differs from the source's,
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
-    /// Posts with this warning.
+    /// Shown red; it still posts.
     LockedHolderUnproved { reason: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
@@ -168,6 +168,12 @@ impl FindingKind {
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
+            // Imported toolpaths: shown red at the top until checked as the design is now. Under
+            // George's rule (2026-12-08) they still post; the programmer takes the responsibility.
+            | Self::LockedNotChecked
+            | Self::LockedModelChanged { .. }
+            | Self::LockedMovesMissing
+            | Self::LockedHolderUnproved { .. }
             | Self::Other => true,
             Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
@@ -176,14 +182,7 @@ impl FindingKind {
             | Self::TooNarrow { .. }
             | Self::EditLeftUncut { .. }
             | Self::Note { .. }
-            | Self::FixtureBlocked { .. }
-            // Imported toolpaths post with their warnings: George (2026-12-08), "I want things to
-            // go through by default, the programmer takes all responsibility for what gets sent
-            // out". The warning names what was not checked.
-            | Self::LockedNotChecked
-            | Self::LockedModelChanged { .. }
-            | Self::LockedMovesMissing
-            | Self::LockedHolderUnproved { .. } => false,
+            | Self::FixtureBlocked { .. } => false,
         }
     }
 }
