@@ -57,9 +57,10 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
   `drill`, `spot_drill`, `center_drill`, `counter_sink`, `counter_bore`, `reamer`, `boring_bar`,
   `tap`, `probe`, `other`.
 - `coolant` (on the tool and on each preset) is one of `off`, `flood`, `mist`, `through_tool`,
-  `air`.
+  `air`, `air_through_tool` (air blown out through the tool).
 - `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
-  angle of a point.
+  angle of a point. A chamfer mill's, countersink's, spot drill's, centre drill's or drill's
+  angle is its `tip_angle` (a 90 degree chamfer mill is `tip_angle` π/2), never `taper_angle`.
 - `tip_diameter` (mm) is the flat at the point of a chamfer mill, countersink or engraving
   point; 0 or left out is a sharp point on a spot drill or drill, and not known on other kinds.
   It must be less than `diameter`.
@@ -77,7 +78,7 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 
 Errors leave the tool out of a read library and stop a library being written: a number that is
 not finite, a negative length or feed, a diameter or thread pitch of 0, a corner radius over half
-the diameter, a tip angle outside (0, π], a taper angle outside [0, π/2), a neck diameter of 0, an empty id, an id used twice (the first use is kept),
+the diameter, a tip angle outside (0, π], a taper angle outside [0, π/2), a taper angle other than 0 on a pointed tool (chamfer mill, countersink, spot drill, centre drill, drill), a neck diameter of 0, an empty id, an id used twice (the first use is kept),
 text over 4096 bytes, more than 1000 presets, 256 holder segments or 256 `extra` fields.
 
 Warnings are shown and the tool is kept: number 0, a number used twice, a ball end mill whose

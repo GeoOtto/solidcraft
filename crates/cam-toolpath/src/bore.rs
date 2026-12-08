@@ -240,7 +240,10 @@ pub fn bore(
         let outer = hole.start_diameter.map_or(wall, |s| (s / 2.0).max(wall));
         if !spec.internal {
             // The way down beside the boss is not checked against stock: it assumes it is cut.
-            findings.push(Finding { at: [hole.at.x + outer + r + LEAD_CLEARANCE, hole.at.y, top], kind: FindingKind::Other });
+            findings.push(Finding {
+                at: [hole.at.x + outer + r + LEAD_CLEARANCE, hole.at.y, top],
+                kind: FindingKind::note("The way down beside the boss is not checked against stock: it assumes the stock there is already cut", &[]),
+            });
         }
         path.section("bore", false);
         for edge in &edges {

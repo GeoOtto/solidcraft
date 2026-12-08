@@ -96,7 +96,9 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }
             | Strategy::Slot { passes, .. }
-            | Strategy::Adaptive3d { passes, .. } => Some(passes),
+            | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Bore { passes, .. }
+            | Strategy::Trace { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
@@ -104,7 +106,9 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Scribe { .. }
+            | Strategy::Engrave(_)
+            | Strategy::Probe(_) => None,
         }
     }
     let passes = match &op.kind {

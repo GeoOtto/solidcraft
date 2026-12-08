@@ -513,7 +513,7 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         ),
         SetupFinding::OpeningOutOfRange { fixture, needed, max } => (
             "opening_out_of_range",
-            format!("{fixture}: needs an opening of {}, the jaws open to {}", length(*needed, units, true), length(*max, units, true)),
+            format!("{fixture}: opened to {}, more than the {} it is listed to open", length(*needed, units, true), length(*max, units, true)),
         ),
         SetupFinding::TenonDoesNotFit { fixture, reason } => ("tenon_does_not_fit", format!("{fixture}: the tenon does not fit ({reason})")),
         SetupFinding::ModelMissing { fixture, path } => {
@@ -671,6 +671,15 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 format!("Probe cycle not posted: {} at {feature} {place} ({why}). The work offset is not checked there.", probe_name(*cycle)),
             )
         }
+        FindingKind::Note { text, lengths } => {
+            ("note", format!("Warning {place}: {}", solidcraft_cam_model::note_text(text, lengths, |mm| length(mm, units, true))))
+        }
+        FindingKind::FixtureBlocked { fixture, length: run } => {
+            ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
+        }
+        FindingKind::FixtureUnchecked { fixture, reason } => {
+            ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
@@ -794,6 +803,8 @@ fn strategy_words(op: &Operation) -> String {
             DrillCycle::Bore { .. } => "Bore",
         },
         Strategy::ThreadMill { .. } => "Thread mill",
+        Strategy::Bore { .. } => "Helical bore",
+        Strategy::Trace { .. } => "Trace",
         Strategy::Adaptive3d { .. } => "3D adaptive",
         Strategy::Parallel3d { .. } => "Parallel",
         Strategy::Scallop3d { .. } => "Scallop",
@@ -801,6 +812,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Contour3d { .. } => "3D contour",
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
+        Strategy::Scribe { .. } => "Scribe",
     }
     .to_string()
 }

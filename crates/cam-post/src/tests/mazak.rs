@@ -252,8 +252,12 @@ fn additional_work_offsets_post_g54_1_p() {
         Err(e) => panic!("post failed: {e}"),
     };
     assert!(text.contains("\nG00 G90 G54.1 P2 X1. Y2. S6000 M03\n"), "{text}");
-    let why = refused(&mill(), 1589, &[tp], PostOptions::default());
-    assert!(why.contains("P49") && why.contains("G54.1"), "{why}");
+    // The control has P1 to P300 (EIA manual 14-10), so every additional offset a setup can name posts.
+    let text = match run_with(&mill(), 1589, &[tp], PostOptions::default(), None) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    assert!(text.contains(" G54.1 P49 "), "{text}");
 }
 
 #[test]
@@ -300,15 +304,11 @@ fn what_is_not_confirmed_on_the_mazak_is_refused_with_its_reason() {
     // A tilted plane on a machine with no rotary axes.
     let why = refused(&mill(), 54, &[side_face()], PostOptions::default());
     assert!(why.contains("rotary"), "{why}");
-    // A dwell, a coolant with no confirmed code, and the Haas-only options.
-    for c in [DrillCycle::Drill { dwell_s: 0.5 }, DrillCycle::Bore { dwell_s: 0.5 }] {
-        let why = refused(&mill(), 54, &[path("Spot", "drill", 3000.0, vec![cycle(p(1.0, 1.0, 0.0), c, 0.1, 0.1, 8.0)])], PostOptions::default());
-        assert!(why.contains("dwell"), "{why}");
-    }
-    let mut air = contour();
-    air.coolant = Coolant::Air;
-    assert!(refused(&mill(), 54, &[air], PostOptions::default()).contains("coolant"));
-    let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    // Boring with a dwell, and the Haas-only options.
+    let bore = cycle(p(1.0, 1.0, 0.0), DrillCycle::Bore { dwell_s: 0.5 }, 0.1, 0.1, 8.0);
+    let why = refused(&mill(), 54, &[path("Bore", "drill", 3000.0, vec![bore])], PostOptions::default());
+    assert!(why.contains("dwell") && why.contains("G89"), "{why}");
+    let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: Some(0.01) }), ..PostOptions::default() };
     assert!(refused(&mill(), 54, &[contour()], smooth).contains("G187"));
     let park = PostOptions { park_table_forward: true, ..PostOptions::default() };
     assert!(refused(&mill(), 54, &[contour()], park).contains("park_table_forward"));
@@ -506,6 +506,76 @@ fn the_clearance_move_can_be_turned_off_and_needs_a_position() {
     assert_eq!(run(&vcez(), &paths), off);
     // On is the default, and a file saved before the option existed reads as on.
     assert!(PostOptions::default().clearance_park);
+}
+
+#[test]
+fn coolants_post_the_codes_in_mazaks_m_code_list() {
+    // Operating manual M-code list (proshop-project #25): M132 through-spindle air, M50 air
+    // blast, M07 mist, each on the G43 block; one M09 turns it off. No note in the program: M132
+    // is in the manual.
+    for (coolant, code) in [(Coolant::AirThroughTool, "M132"), (Coolant::Air, "M50"), (Coolant::Mist, "M07")] {
+        let mut a = contour();
+        a.coolant = coolant;
+        let text = run(&mill(), &[a]);
+        assert_block(&text, &[&format!("G43 H1 Z0.6 {code}"), "Z0.1"]);
+        assert_block(&text, &["G00 Z0.6", "M09", "M05"]);
+        assert!(!text.contains("M08") && !text.contains("PROVED") && !text.contains("SINGLE BLOCK"), "{text}");
+    }
+}
+
+#[test]
+fn a_drilling_dwell_posts_g82_with_p_in_whole_milliseconds() {
+    // EIA manual 8-1 and 13-2-13: P is thousandths of a second with no decimal point.
+    // 0.5 s = P500; 0.0304 s rounds to P30; 0.25 s = P250.
+    let spot = |s: f64| {
+        path(
+            "Spot",
+            "drill",
+            3000.0,
+            vec![
+                cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: s }, 0.1, 0.1, 8.0),
+                cycle(p(2.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: s }, 0.1, 0.1, 8.0),
+            ],
+        )
+    };
+    let text = run(&mill(), &[spot(0.5)]);
+    assert_block(&text, &["G98 G82 X1. Y1. Z-0.1 R0.1 P500 F8.", "X2. Y1.", "G80"]);
+    assert!(run(&mill(), &[spot(0.0304)]).contains(" P30 F8."));
+    assert!(run(&mill(), &[spot(0.25)]).contains(" P250 F8."));
+    // Under half a thousandth there is nothing to dwell: a plain G81, never P0.
+    let text = run(&mill(), &[spot(0.0004)]);
+    assert!(text.contains("G98 G81 X1. Y1. Z-0.1 R0.1 F8.") && !text.contains(" P"), "{text}");
+    // Longer than the P word holds (99999999 ms) is refused, not cut short.
+    let why = refused(&mill(), 54, &[spot(1.0e6)], PostOptions::default());
+    assert!(why.contains("dwell"), "{why}");
+}
+
+#[test]
+fn smoothing_wraps_finishing_sections_in_g61_1_and_g64() {
+    // proshop-project #25: the shop's programs turn geometry compensation on with G61.1 and back
+    // to cutting mode with G64, in pairs. A rough section, then a finish section, in one toolpath;
+    // then a second toolpath whose finish section is named before its first move.
+    let mut a = contour();
+    a.moves.insert(0, section("Rough", false));
+    a.moves.insert(4, section("Finish", true));
+    let mut b = contour();
+    b.operation = "Contour 2".into();
+    b.moves.insert(0, section("Finish 2", true));
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let text = match run_with(&mill(), 54, &[a.clone(), b.clone()], options, None) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    // First toolpath: nothing before the rough moves; G61.1 at the finish section; G64 at its end.
+    assert_block(&text, &["G43 H1 Z0.6 M08", "Z0.1", "G01 Z-0.25 F10.", "(FINISH)", "G61.1", "X3. F30.", "G03 X4. Y3. I0. J1.", "G00 Z0.6", "G64"]);
+    // Second: on straight after the approach, off at the end, before the program's M09.
+    assert_block(&text, &["G43 H1 Z0.6 M08", "G61.1", "Z0.1"]);
+    assert_block(&text, &["G00 Z0.6", "G64", "M09", "M05"]);
+    assert_eq!(text.matches("G61.1\n").count(), 2, "{text}");
+    assert_eq!(text.matches("G64\n").count(), 2, "{text}");
+    // Without the option nothing is written, whatever the sections say.
+    let text = run(&mill(), &[a, b]);
+    assert!(!text.contains("G61.1") && !text.contains("G64"), "{text}");
 }
 
 #[test]

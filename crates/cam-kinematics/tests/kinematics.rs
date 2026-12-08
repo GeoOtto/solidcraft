@@ -4,7 +4,8 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use solidcraft_cam_kinematics::{
-    KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, mazak_vc_ez_16x, pivot_is_nominal, umc_500, umc_750, with_mrzp,
+    KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, haas_verticals, mazak_vc_ez_16x, pivot_is_nominal, umc_500, umc_750,
+    vf_2ss, vf_9, with_mrzp,
 };
 use solidcraft_cam_model::{AxisKind, Machine};
 
@@ -38,12 +39,13 @@ fn axis(tilt: f64, azimuth: f64) -> [f64; 3] {
 
 #[test]
 fn machines_are_table_table_with_the_published_ranges() {
-    for m in [umc_750(), umc_500()] {
+    // B's minus limit: Haas's -35 on the 750; -30 on the shop's 500 (George, 2026-12-07).
+    for (m, b_min) in [(umc_750(), -35.0f64), (umc_500(), -30.0)] {
         assert_eq!(m.head_axes.len(), 3);
         assert!(m.head_axes.iter().all(|a| a.kind == AxisKind::Linear));
         assert_eq!(m.table_axes.iter().map(|a| a.address).collect::<String>(), "BC");
         let b = &m.table_axes[0];
-        assert!(close(b.limits.min.unwrap(), (-35.0f64).to_radians()));
+        assert!(close(b.limits.min.unwrap(), b_min.to_radians()), "{}", m.id);
         assert!(close(b.limits.max.unwrap(), 120.0f64.to_radians()));
         assert_eq!(m.table_axes[1].limits.min, None);
         assert!(m.tcpc && m.dynamic_work_offset);
@@ -85,13 +87,26 @@ fn the_mazak_reaches_planes_only_within_its_b_travel() {
 
 #[test]
 fn travel_checks_say_they_are_nominal_until_the_mrzp_is_set() {
-    assert!(umc().pivot_is_nominal());
-    assert!(TableTable::new(&umc_500(), WorkOffset::default()).unwrap().pivot_is_nominal());
-    let measured = with_mrzp(umc_750(), -381.2, -254.3, -600.1);
+    // The shop's UMCs carry their own controls' Settings 255-257 (George's photos, 2026-12-07).
+    assert!(!umc().pivot_is_nominal());
+    assert!(!TableTable::new(&umc_500(), WorkOffset::default()).unwrap().pivot_is_nominal());
+    let inch = |v: [f64; 3]| v.map(|x| x * 25.4);
+    for (m, mrzp) in [(umc_750(), [-12.8579, -10.0501, -18.6935]), (umc_500(), [-10.3516, -8.0030, -17.0252])] {
+        assert!(m.pivot_measured, "{}", m.id);
+        for axis in &m.table_axes {
+            assert_eq!(axis.pivot, inch(mrzp), "{} {}", m.id, axis.address);
+        }
+    }
+    // A UMC whose pivot is not measured is nominal.
+    let mut unmeasured = umc_750();
+    unmeasured.pivot_measured = false;
+    assert!(TableTable::new(&unmeasured, WorkOffset::default()).unwrap().pivot_is_nominal());
+    let measured = with_mrzp(unmeasured, -381.2, -254.3, -600.1);
     assert!(!TableTable::new(&measured, WorkOffset::default()).unwrap().pivot_is_nominal());
     // The flag decides, not the id or the numbers: a UMC saved under the shop's own id, or with a
     // hand-typed pivot, stays nominal until it says it is measured.
     let mut renamed = umc_750();
+    renamed.pivot_measured = false;
     renamed.id = "5X-01".into();
     renamed.table_axes[0].pivot = [-380.0, -250.0, -600.0];
     assert!(TableTable::new(&renamed, WorkOffset::default()).unwrap().pivot_is_nominal());
@@ -100,8 +115,9 @@ fn travel_checks_say_they_are_nominal_until_the_mrzp_is_set() {
     // A 3-axis mill (no rotary axis) has no pivot to measure, so it is never nominal.
     let mut three_axis = umc_750();
     three_axis.table_axes.clear();
-    assert!(!three_axis.pivot_measured && !pivot_is_nominal(&three_axis));
-    assert!(pivot_is_nominal(&umc_750()));
+    three_axis.pivot_measured = false;
+    assert!(!pivot_is_nominal(&three_axis));
+    assert!(!pivot_is_nominal(&umc_750()));
 }
 
 #[test]
@@ -318,6 +334,13 @@ fn hostile_input_is_an_error_not_a_crash() {
 
 #[test]
 fn index_planes_at_b_90_face_the_way_the_shop_confirmed() {
+    // The Mazak's C+ turns clockwise seen from above, like the UMCs (George at the machine,
+    // proshop-project #25, 2026-12-07). Its B direction is not confirmed yet, so only C is held.
+    let mazak = mazak_vc_ez_16x();
+    let c = mazak.table_axes.iter().find(|a| a.address == 'C').unwrap();
+    assert!(close3(c.direction, [0.0, 0.0, -1.0]), "Mazak C turns clockwise from above");
+    // Cutting feed 8,000 mm/min (315 ipm), below the 32,000 mm/min rapids (manual table 1-1).
+    assert!((mazak.max_feed - 8000.0).abs() < 1e-9 && mazak.max_feed < mazak.rapid_feed);
     let k = umc();
     // B+90 turns the platter to face -X and C+ turns it clockwise seen from above, so at B = 90
     // the WCS direction brought up to the spindle is +X at C0, then turns +Y, -X, -Y.
@@ -417,4 +440,31 @@ fn locked_and_indexed_inputs_never_panic() {
     assert!(k.solve_locked([0.0, 0.0, 1.0], (2, 0.0), None).is_err());
     assert!(k.solve_locked([0.0, 0.0, 0.0], (0, 0.0), None).is_err());
     assert!(k.solve_locked([0.0, 0.0, 1.0], (0, f64::NAN), None).is_err());
+}
+
+#[test]
+fn the_verticals_carry_their_published_travel_and_feeds() {
+    let all = haas_verticals();
+    assert_eq!(all.len(), 6);
+    assert_eq!(all[0].id, "haas-vf-2ss");
+    let mut ids: Vec<_> = all.iter().map(|m| m.id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 6);
+    for m in &all {
+        assert_eq!(m.post, "haas-ngc");
+        assert!(m.table_axes.is_empty() && !m.tcpc && !m.dynamic_work_offset);
+        assert!(!solidcraft_cam_kinematics::pivot_is_nominal(m), "{}: no rotary, nothing nominal", m.id);
+        assert_eq!(m.head_axes.len(), 3);
+        assert!(m.max_feed <= m.rapid_feed && m.max_spindle_rpm > 0.0);
+        assert_eq!(m.proshop_resources.len(), 1);
+    }
+    let vf2 = vf_2ss();
+    let travel = |m: &Machine, a: char| m.head_axes.iter().find(|x| x.address == a).and_then(|x| x.limits.min).unwrap();
+    assert!((travel(&vf2, 'X') + 762.0).abs() < 1e-9);
+    assert!((travel(&vf2, 'Y') + 406.4).abs() < 1e-9);
+    assert!((travel(&vf2, 'Z') + 508.0).abs() < 1e-9);
+    assert!((vf2.rapid_feed - 1400.0 * 25.4).abs() < 1e-9);
+    assert_eq!(vf2.proshop_resources, ["VM-05"]);
+    assert!((travel(&vf_9(), 'X') + 84.0 * 25.4).abs() < 1e-9);
 }

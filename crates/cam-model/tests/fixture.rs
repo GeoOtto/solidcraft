@@ -19,6 +19,8 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         stock_rule: None,
         part_bodies: vec!["Part".into()],
         operations: vec![],
+        material: None,
+        material_text: None,
     }
 }
 
@@ -165,4 +167,162 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
     s.workholding = vec![FixtureUse { def, config, at: None }];
     s.clear_settled_findings();
     assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
+}
+
+#[test]
+fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
+    let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
+        "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F1"], "passes": {
+            "top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
+    }))
+    .unwrap();
+    let plate = FixtureUse {
+        def: vise(),
+        config: vise().configs[0].clone(),
+        at: Some(Frame { origin: [10.0, 0.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+    };
+    // Zero on top of 1 in stock, then moved down to the stock bottom (25.4 mm).
+    let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
+    s.wcs.origin = [0.0, 0.0, 25.4];
+    // A bore follows as the pocket does (Bench Ben).
+    let mut bore = op.clone();
+    bore.id = "op2".into();
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes: p, .. }) = &op.kind else { panic!() };
+    bore.kind = solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Bore {
+        holes: vec!["Part::F2".into()],
+        internal: true,
+        passes: p.clone(),
+        pitch: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: Default::default(),
+    });
+    s.operations = vec![op, bore];
+    let old = s.wcs.clone();
+    s.wcs.origin = [0.0, 0.0, 0.0];
+    s.follow_moved_zero(&old).unwrap();
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Bore { passes: bp, .. }) = &s.operations[1].kind else {
+        panic!()
+    };
+    assert!((bp.top - 25.4).abs() < 1e-9 && (bp.bottom - 20.32).abs() < 1e-9, "{bp:?}");
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
+        panic!("{:?}", s.operations[0].kind)
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(close(passes.top, 25.4) && close(passes.bottom, 20.32), "the pocket stays 0.200 in below the stock top: {passes:?}");
+    assert!(close(passes.clearance_height, 40.4) && close(passes.retract_height, 30.4), "{passes:?}");
+    assert!(close(s.workholding[0].at.as_ref().unwrap().origin[2], 0.0), "the plate stays on the table");
+    // A sideways move leaves heights alone.
+    let old = s.wcs.clone();
+    s.wcs.origin = [5.0, 0.0, 0.0];
+    s.follow_moved_zero(&old).unwrap();
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
+        panic!()
+    };
+    assert!(close(passes.top, 25.4));
+    assert!(close(s.workholding[0].at.as_ref().unwrap().origin[0], 5.0));
+    // A turn is refused while there are operations, and changes nothing.
+    let old = s.wcs.clone();
+    let before = s.clone();
+    s.wcs.x_axis = [0.0, 1.0, 0.0];
+    let e = s.follow_moved_zero(&old).unwrap_err();
+    // An axis read back from a picked face, a hair off, is not a turn.
+    let mut nearly = before.clone();
+    nearly.wcs.x_axis = [1.0, 1e-11, 0.0];
+    assert!(nearly.follow_moved_zero(&before.wcs).is_ok());
+    assert!(e.contains("make a new setup") && e.contains("Pocket 1"), "{e}");
+    s.wcs = before.wcs.clone();
+    assert_eq!(s, before);
+}
+
+#[test]
+fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixture() {
+    use solidcraft_cam_model::{Engrave, EngraveContent, HeightFrom, HeightRef, HeightRefs, OperationKind, Strategy};
+    let mut pocket: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
+        "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F1"], "passes": {
+            "top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
+    }))
+    .unwrap();
+    let OperationKind::ThreeAxis(Strategy::Pocket2d { passes, .. }) = &mut pocket.kind else { panic!() };
+    // The top typed as a height in the WCS, the bottom from the stock bottom, the clearance from
+    // the model top and the retract from the top: only the WCS height is a number to move.
+    passes.height_refs = Some(Box::new(HeightRefs {
+        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0 },
+        bottom: HeightRef { from: HeightFrom::StockBottom, offset: 20.32 },
+        clearance: HeightRef { from: HeightFrom::ModelTop, offset: 15.0 },
+        retract: HeightRef { from: HeightFrom::Top, offset: 5.0 },
+    }));
+    let mut engrave = pocket.clone();
+    engrave.id = "op2".into();
+    engrave.name = "Engrave 1".into();
+    engrave.kind = OperationKind::ThreeAxis(Strategy::Engrave(Engrave {
+        content: EngraveContent::Text { text: "P-1".into() },
+        start: [10.0, 5.0],
+        top: 0.0,
+        face: None,
+        height: 3.175,
+        depth: 0.127,
+        angle: 0.0,
+        clearance: 2.54,
+        sharp_corners: false,
+    }));
+    let plate = FixtureUse {
+        def: vise(),
+        config: vise().configs[0].clone(),
+        at: Some(Frame { origin: [20.0, 15.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+    };
+    let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
+    s.operations = vec![pocket, engrave];
+    // Zero from the top front left corner to the bottom back right one.
+    let old = s.wcs.clone();
+    s.wcs.origin = [40.0, 30.0, -25.4];
+    s.follow_moved_zero(&old).unwrap();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let OperationKind::ThreeAxis(Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else { panic!() };
+    assert!(close(passes.top, 25.4) && close(passes.bottom, 20.32), "{passes:?}");
+    let refs = passes.height_refs.as_ref().unwrap();
+    assert!(close(refs.top.offset, 25.4), "the typed WCS height moves with zero: {refs:?}");
+    assert!(close(refs.bottom.offset, 20.32) && close(refs.clearance.offset, 15.0) && close(refs.retract.offset, 5.0), "{refs:?}");
+    let OperationKind::ThreeAxis(Strategy::Engrave(e)) = &s.operations[1].kind else { panic!() };
+    assert!(close(e.start[0], -30.0) && close(e.start[1], -25.0) && close(e.top, 25.4), "the text stays where it was on the part: {e:?}");
+    assert!(close(e.clearance, 2.54), "its retract is above its own top");
+    let at = s.workholding[0].at.as_ref().unwrap();
+    assert!(close(at.origin[0], -20.0) && close(at.origin[1], -15.0) && close(at.origin[2], 0.0), "the fixture stays put: {at:?}");
+}
+
+/// An operation carried to a setup whose zero is 5 mm higher keeps a height typed in the WCS
+/// where it was (Verify Vera, on #220): the typed number drops by 5, a model-top ref is measured
+/// again and stays as it is.
+#[test]
+fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
+    use solidcraft_cam_model::{HeightFrom, HeightRef, HeightRefs, OperationKind, Strategy};
+    let mut op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
+        "id": "op1", "name": "Face 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "face", "passes": {
+            "top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
+    }))
+    .unwrap();
+    let OperationKind::ThreeAxis(Strategy::Face { passes }) = &mut op.kind else { panic!() };
+    passes.height_refs = Some(Box::new(HeightRefs {
+        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0 },
+        bottom: HeightRef { from: HeightFrom::ModelTop, offset: -1.0 },
+        clearance: HeightRef { from: HeightFrom::Top, offset: 15.0 },
+        retract: HeightRef { from: HeightFrom::Top, offset: 5.0 },
+    }));
+    let from = Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 };
+    let to = Wcs { origin: [0.0, 0.0, 5.0], ..from.clone() };
+    solidcraft_cam_model::setup::carry_operation(&mut op, &from, &to).unwrap();
+    let OperationKind::ThreeAxis(Strategy::Face { passes }) = &op.kind else { panic!() };
+    let refs = passes.height_refs.as_ref().unwrap();
+    assert!((refs.top.offset + 5.0).abs() < 1e-9, "{refs:?}");
+    assert!((refs.bottom.offset + 1.0).abs() < 1e-9 && refs.bottom.from == HeightFrom::ModelTop, "{refs:?}");
+    assert!((passes.top + 5.0).abs() < 1e-9, "{passes:?}");
 }

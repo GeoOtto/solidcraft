@@ -10,9 +10,9 @@
 //! - `h = w / tan a + tip_offset` and `d = tip_offset * tan a`,
 //!
 //! so the tool centre runs on the region grown by `d` (exact, through [`crate::offset`]). Every
-//! loop of the region is chamfered: the outer one from outside, each hole from inside it. The
-//! edge picks of `Strategy::Chamfer2d` are not honoured yet: give the region whose loops are all
-//! to be chamfered.
+//! loop of the region is chamfered: the outer one from outside, each hole from inside it. A hole
+//! picked on its own comes as an *opening* (the area its loop encloses, material outside): the
+//! tool centre runs on the opening shrunk by `d`, inside it.
 //!
 //! A hole narrower than `2d` across, or a notch narrower than `2d`, has no room for the tool
 //! centre: growing the region closes it and that edge goes unchamfered. It is left uncut and
@@ -85,8 +85,28 @@ pub fn chamfer<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    chamfer_with_openings(kernel, regions, &[], tool, width, tip_offset, heights, feeds, stop)
+}
+
+/// [`chamfer`] of `regions` (material inside, chamfered from outside) and `openings` (holes
+/// picked on their own: the area each loop encloses, material outside, chamfered from inside).
+/// An opening narrower than `2d` across has no room for the tool centre: a
+/// [`FindingKind::TooNarrow`], as for a hole of a region.
+#[allow(clippy::too_many_arguments)]
+pub fn chamfer_with_openings<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    openings: &[Region2],
+    tool: &Tool,
+    width: f64,
+    tip_offset: f64,
+    heights: ChamferHeights,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_regions(regions)?;
-    if regions.is_empty() {
+    check_regions(openings)?;
+    if regions.is_empty() && openings.is_empty() {
         return Err(ToolpathError::NoGeometry);
     }
     let Some(tip) = tool.tip_angle else {
@@ -100,7 +120,7 @@ pub fn chamfer<K: Regions>(
     let centre = offset_regions_until(kernel, regions, offset, stop)?;
     let mut findings = Vec::new();
     let mut first_unreached = None;
-    if offset > 0.0 {
+    if offset > REACH_SLACK {
         // Every edge must have the tool centre within `d` of it: an edge point the region grown
         // by `d` and shrunk by a little more than `d` still holds is farther than that from the
         // tool's path (a hole or notch the growing closed). Each edge is judged at its middle;
@@ -121,7 +141,38 @@ pub fn chamfer<K: Regions>(
             }
         }
     }
-    if centre.is_empty() {
+    // Each opening: the tool centre on the opening shrunk by `d`. An edge is reached when its
+    // middle lies within `d` of that path (inside the shrunk opening grown by a little more).
+    let mut inside: Vec<Region2> = Vec::new();
+    for opening in openings {
+        stop.check()?;
+        // No tip offset: the tool centre runs on the opening's edge itself, which it reaches by
+        // construction. Growing by the slack alone would hand the kernel bands far too thin to
+        // read (the Generate thread's 6 mm hole with tip offset 0).
+        if offset <= REACH_SLACK {
+            inside.push(opening.clone());
+            continue;
+        }
+        let shrunk = offset_regions_until(kernel, std::slice::from_ref(opening), -offset, stop)?;
+        let reach = if shrunk.is_empty() { Vec::new() } else { offset_regions_until(kernel, &shrunk, offset + REACH_SLACK, stop)? };
+        for seg in &opening.outer.segs {
+            let at = seg.mid();
+            let mut reached = false;
+            for r in &reach {
+                if kernel.region_place(r, at).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                    reached = true;
+                    break;
+                }
+            }
+            if !reached {
+                findings.push(Finding { at: [at.x, at.y, top], kind: FindingKind::TooNarrow { needs: 2.0 * offset } });
+                first_unreached.get_or_insert(ToolpathError::TooNarrow { x: at.x, y: at.y, needs: 2.0 * offset });
+                break;
+            }
+        }
+        inside.extend(shrunk);
+    }
+    if centre.is_empty() && inside.is_empty() {
         return Err(first_unreached.unwrap_or(ToolpathError::ToolDoesNotFit));
     }
     let z = top - depth;
@@ -133,6 +184,17 @@ pub fn chamfer<K: Regions>(
             // Climb: the part on the tool's right, so every loop of the grown region runs
             // reversed (the outer one clockwise, each hole counter-clockwise).
             let segs = split_full_circles(restart_loop(&lp.reversed(), 0, 0.0));
+            let Some(p) = segs.first().map(|s| s.start()) else { continue };
+            path.retract_and_enter(p, z, retract, clearance);
+            path.segs_at(&segs, z);
+        }
+    }
+    for region in &inside {
+        for lp in region.loops() {
+            stop.check()?;
+            // Inside an opening the part is outside the loop: climb runs it as it is (the outer
+            // loop counter-clockwise, the part on the tool's right).
+            let segs = split_full_circles(restart_loop(lp, 0, 0.0));
             let Some(p) = segs.first().map(|s| s.start()) else { continue };
             path.retract_and_enter(p, z, retract, clearance);
             path.segs_at(&segs, z);
