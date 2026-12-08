@@ -491,6 +491,42 @@ fn surface_rates(surface: &Surface, radial: f64, axial: f64) -> (f64, f64) {
     }
 }
 
+/// How far from a cell it is probed from, mm.
+const PROBE_MAX: f64 = 25.0;
+
+/// Points to measure the solid from, each with the furthest any point of the cell (centred at
+/// `centre`, `ls` long in `s` and `lt` round in `θ`) lies from it. The solid's signed distance is
+/// 1-Lipschitz, so a solid at distance `d` from such a point is nowhere nearer than `d − far` to
+/// the cell. Only points that could bound the cell to within `slack` of its nearest are given:
+/// - a flat ring: a point square off it, inside the tool (a floor the flat lies on or over is
+///   as much further from that point as the point is from the flat);
+/// - a straight side: the point of the tool's axis level with the cell (a wall the side runs
+///   along), and a point up the side from the cell (a floor the side's foot stands on).
+fn probes(surface: &Surface, centre: Vec3, frame: &Frame, ls: f64, lt: f64, slack: f64) -> [Option<(Vec3, f64)>; 2] {
+    match *surface {
+        Surface::Ring { down, .. } => {
+            // √(h² + reach²) − h ≤ slack from h = (reach² − slack²) / 2·slack on; twice that.
+            let reach = ls.hypot(lt) / 2.0;
+            let h = ((reach * reach - slack * slack) / slack).max(slack);
+            [(h <= PROBE_MAX).then(|| (centre + frame.axis * if down { h } else { -h }, h.hypot(reach))), None]
+        }
+        Surface::Side(Piece::Frustum { r0, r1, .. }) if r0 == r1 => {
+            // Every point of the cell is as far from the axis as its centre, and within half the
+            // cell's length of the centre's height.
+            let on_axis = frame.tip + frame.axis * (centre - frame.tip).dot(frame.axis);
+            let rho = (centre - on_axis).len();
+            let far = rho.hypot(ls / 2.0);
+            let level = (rho > 0.0 && far - rho <= slack).then_some((on_axis, far));
+            // From `h` up the side past the cell's centre, its foot is h + ls/2 away along the
+            // side and at most lt/2 round it.
+            let far = (PROBE_MAX + ls / 2.0).hypot(lt / 2.0);
+            let up = (far - (PROBE_MAX + ls / 2.0) <= slack).then(|| (centre + frame.axis * PROBE_MAX, far));
+            [level, up]
+        }
+        _ => [None, None],
+    }
+}
+
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
 
@@ -566,6 +602,21 @@ fn least_distance(
         // Once the tool touches (within the resolution), a cell that cannot go deeper than
         // `touch` changes nothing that is reported.
         if low >= best - tol || reach < tol || (best <= tol && low >= -touch) {
+            continue;
+        }
+        // A flat of the tool lying on or over a flat of the part, its side along a wall, its foot
+        // on a floor: the distance is the same all over the cell (or all along it), and the
+        // distance at its centre less its reach clears it only once it is as small as the
+        // resolution. The solid's distance from a point well off the cell bounds it far closer.
+        let mut low = low;
+        for (probe, far) in probes(surface, centre, frame, ls, lt, tol).into_iter().flatten() {
+            let dp = obstacle.signed_distance(probe)?;
+            *cells += 1;
+            if dp.is_finite() {
+                low = low.max(dp - far);
+            }
+        }
+        if low >= best - tol || (best <= tol && low >= -touch) {
             continue;
         }
         // The halves either way. Where the solid bounds a box, split the way that clears the
