@@ -188,7 +188,7 @@ pub fn plan_with<K: Regions>(
         None => HELIX_RADII.iter().map(|f| f * r).collect(),
     };
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    plan_centres(kernel, l0, r, ae, &radii, style, stop)
+    plan_centres(kernel, l0, r, ae, &radii, style, stop, &|_| {})
 }
 
 /// The plan of the tool-centre region `l0` (its pieces each entered and cleared on their own).
@@ -200,14 +200,23 @@ fn plan_centres<K: Regions>(
     radii: &[f64],
     style: FrontStyle,
     stop: Stop,
+    progress: &dyn Fn(f64),
 ) -> Result<Plan, ToolpathError> {
     if l0.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
     let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new() };
     let mut first_refusal = None;
+    // Progress: the share of the pieces' area the fronts have reached.
+    let whole: f64 = l0.iter().map(area_of).sum::<f64>().max(TOL);
+    let mut before = 0.0;
     for piece in l0 {
-        match piece_plan(kernel, piece, r, ae, radii, style, stop) {
+        let own = area_of(&piece);
+        let report = |reached: f64| progress(((before + reached.clamp(0.0, own)) / whole).clamp(0.0, 1.0));
+        let made = piece_plan(kernel, piece, r, ae, radii, style, stop, &report);
+        before += own;
+        progress((before / whole).clamp(0.0, 1.0));
+        match made {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
                 plan.no_entry.push(NoEntry { at: Vec2::new(x, y), helix_diameter });
@@ -240,7 +249,22 @@ const RISE_WAIT: usize = 5;
 /// assumes, and the full width measured up to two degrees over the limit on the reference parts.
 const SHRUNK_WIDTH: f64 = 0.9;
 
-fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[f64], style: FrontStyle, stop: Stop) -> Result<Piece, ToolpathError> {
+/// The area of `region`: its outer loop's less its holes'.
+fn area_of(region: &Region2) -> f64 {
+    region.loops().map(|lp| lp.signed_area()).sum::<f64>().max(0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn piece_plan<K: Regions>(
+    kernel: &K,
+    piece: Region2,
+    r: f64,
+    ae: f64,
+    radii: &[f64],
+    style: FrontStyle,
+    stop: Stop,
+    reached: &dyn Fn(f64),
+) -> Result<Piece, ToolpathError> {
     let (centre, helix) = entry(kernel, &piece, r, radii, stop)?;
     let one = std::slice::from_ref(&piece);
     let mut prev = vec![disk(centre, helix)];
@@ -270,6 +294,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
         let chains = vec![Chain { segs: vec![Seg2::Arc { center: centre, radius: reach, start: 0.0, sweep: std::f64::consts::TAU }], closed: true }];
         push(&mut fronts, &mut pos, region.clone(), chains, w, 0.0);
         prev = region;
+        reached(std::f64::consts::PI * reach * reach);
     }
 
     // Phases 2 and 3: rounded fronts. Each front is a core grown by the rounding `rho`, united
@@ -387,6 +412,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
                 rho = next_rho;
                 push(&mut fronts, &mut pos, next.clone(), chains, w, rho);
                 prev = next;
+                reached(prev.iter().map(area_of).sum());
                 continue 'fronts;
             }
             // No rounding moves the front on: the last phase takes over.
@@ -449,6 +475,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
         }
         push(&mut fronts, &mut pos, next.clone(), chains, w, 0.0);
         prev = next;
+        reached(prev.iter().map(area_of).sum());
     }
     Err(ToolpathError::TooManyPasses)
 }
@@ -528,6 +555,16 @@ pub fn next_front<K: Regions>(
 ) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
     if let Some(grown) = crate::grow::grow_exactly(prev, ae) {
         return front_from(kernel, &grown, prev, piece);
+    }
+    // Tiny pieces in the last front's region (where two fronts met, or the image of a short
+    // piece of a fitted outline) stop the quick growth; tidied of them it grows a hair less,
+    // never more, which keeps the front between `prev` and `prev` grown by `ae`. Where the
+    // kernel refuses that front, the bands below build it as before.
+    if let Some(grown) = crate::grow::grow_tidied(prev, ae) {
+        match front_from(kernel, &grown, prev, piece) {
+            Err(ToolpathError::Kernel(_)) => {}
+            other => return other,
+        }
     }
     let grown = match cut {
         None => offset_regions_until(kernel, prev, ae, stop)?,
@@ -1070,6 +1107,31 @@ pub fn clear_level<K: Regions>(
     style: FrontStyle,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    clear_level_reporting(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, &|_| {})
+}
+
+/// The share of [`clear_level_reporting`]'s work that is planning the fronts; the rest is
+/// measuring the engagement and writing the moves.
+const PLAN_SHARE: f64 = 0.8;
+
+/// [`clear_level`], telling `progress` how far it is, from 0 to 1 and never backwards: while the
+/// fronts are planned ([`Area::ToolCentre`]), the share of the area they have reached, scaled to
+/// the first four fifths; then 1 once the moves are written. It is called on the calling thread,
+/// after each front (hundreds a level on a big open area), so it should be cheap.
+#[allow(clippy::too_many_arguments)]
+pub fn clear_level_reporting<K: Regions>(
+    kernel: &K,
+    area: Area<'_>,
+    material: Option<&[Region2]>,
+    cutter: Cutter,
+    z: f64,
+    ae: f64,
+    feeds: &Feeds,
+    entry: &Entry,
+    style: FrontStyle,
+    stop: Stop,
+    progress: &(dyn Fn(f64) + Sync),
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
@@ -1125,7 +1187,7 @@ pub fn clear_level<K: Regions>(
                 Some(h) => vec![h],
                 None => HELIX_RADII.iter().map(|f| f * r).collect(),
             };
-            let plan = plan_centres(kernel, t.to_vec(), r, ae, &radii, style, stop)?;
+            let plan = plan_centres(kernel, t.to_vec(), r, ae, &radii, style, stop, &|share| progress(PLAN_SHARE * share))?;
             (plan, grow(kernel, t, r, stop)?)
         }
     };
@@ -1136,7 +1198,10 @@ pub fn clear_level<K: Regions>(
         }
         None => floor,
     };
-    cut_plan(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop)
+    progress(PLAN_SHARE);
+    let made = cut_plan(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop)?;
+    progress(1.0);
+    Ok(made)
 }
 
 fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
