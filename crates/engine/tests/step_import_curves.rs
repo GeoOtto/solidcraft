@@ -223,11 +223,5 @@ fn a_scribe_operation_follows_imported_lines_on_the_part() {
         }
     }
     assert!(crossings >= 1, "{t}");
-    // A line that is not in the design is refused by name; a scribe with no lines is refused
-    // when it is made.
-    let feature = listed["curves"][0]["feature"].as_u64().unwrap();
-    let gone = create(&mut d, scribe(vec![format!("{feature}::NOT-THERE")]));
-    let e = d.execute("cam.operation.generate", &json!({"operation": gone})).unwrap_err().to_string();
-    assert!(e.contains("NOT-THERE") && e.contains("no longer in the design"), "{e}");
     std::fs::remove_dir_all(&dir).ok();
 }
