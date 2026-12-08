@@ -241,7 +241,7 @@ fn span(heights: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
 }
 
 /// A planar face whose outward normal is along `frame`'s +Z: a pocket floor. Its regions.
-fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
+pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
     let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, face) else {
         return Err(format!("`{reference}` is not a flat face"));
     };
@@ -437,6 +437,7 @@ fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str
         }
         return Ok((h, d, b.name.clone()));
     }
+    let mut below = false;
     for cone in faces.iter().copied().filter(|f| round_about(frame, b, *f, at) == Some(false)) {
         for (wall, pts) in neighbours(b, cone) {
             if round_about(frame, b, wall, at) != Some(true) {
@@ -449,8 +450,13 @@ fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str
                 h.top = top;
                 return Ok((h, d, b.name.clone()));
             }
-            return Err(lower());
+            // Another wall round the same axis may still be the one this cone sits on (a
+            // chamfered step between two bores): the answer must not depend on face order (Vera).
+            below = true;
         }
+    }
+    if below {
+        return Err(lower());
     }
     Err(format!("`{reference}`: no hole wall meets this edge: pick the hole's wall or its round top edge"))
 }
@@ -687,6 +693,9 @@ pub struct DisplayPath {
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
+    /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
+    /// there (the first point: the first piece's), so a click on a piece names its move.
+    pub moves: Vec<usize>,
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -714,8 +723,14 @@ struct Entry {
     session: u64,
     operation: String,
     setup: String,
-    /// Hash of the operation, its tool and its setup (operations left out).
+    /// Hash of the operation (its hand edits left out), its tool and its setup (operations left
+    /// out): what the strategy's toolpath depends on.
     key: u64,
+    /// Hash of the operation's hand edits: what the edited toolpath also depends on.
+    edits: u64,
+    /// The strategy's own toolpath, before the hand edits: a change of edits alone runs them
+    /// again on it without making it again.
+    raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
     /// The design revision it was last found current at.
@@ -745,12 +760,23 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     let tool = mfg.tool(&op.tool);
     let mut bare = setup.clone();
     bare.operations.clear();
+    let mut op = op.clone();
+    op.edits.clear();
     let mut h = DefaultHasher::new();
-    serde_json::to_string(op).ok()?.hash(&mut h);
+    serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
-    super::manufacture_scribe::curve_key(s, op).hash(&mut h);
+    super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
     Some((h.finish(), setup.id.clone()))
+}
+
+/// Hash of operation `op_id`'s hand edits.
+fn edits_of(s: &Session, op_id: &str) -> Option<u64> {
+    let (si, oi) = s.doc.manufacture.find_operation(op_id)?;
+    let op = s.doc.manufacture.setups.get(si)?.operations.get(oi)?;
+    let mut h = DefaultHasher::new();
+    serde_json::to_string(&op.edits).ok()?.hash(&mut h);
+    Some(h.finish())
 }
 
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
@@ -762,11 +788,22 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     if e.checked == Some(s.doc_revision()) {
         return true;
     }
-    let ok = key_of(s, &e.operation).is_some_and(|(k, setup)| k == e.key && setup == e.setup) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies));
+    let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
         e.checked = Some(s.doc_revision());
     }
     ok
+}
+
+/// Whether the strategy's toolpath in `e` still matches the design (its hand edits aside).
+fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
+    key_of(s, &e.operation).is_some_and(|(k, setup)| k == e.key && setup == e.setup) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+}
+
+/// The current toolpath of `op_id` (hand edits run), when there is one.
+pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>> {
+    let st = s.world_state().ok()?;
+    cached(s, &st, op_id).map(|(t, _)| t)
 }
 
 /// Every generated toolpath of this session's design that is still current, in program order.
@@ -844,34 +881,58 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     if matches!(strategy, Strategy::Locked(_)) {
         return Err("imported toolpaths can't be shown in this version yet".into());
     }
-    let wcs = Frame::of_wcs(&setup.wcs)?;
-    let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-    let toolpath = match strategy {
-        // Engraving has its own crate: the text's font and the control's engraving cycle.
-        Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-        // So has scribing: imported curves followed on the part's exact faces.
-        Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
-            Some(made) => {
-                let (toolpath, read) = made?;
-                used.extend(read);
-                toolpath
-            }
-            None => return Err("this scribe operation is not a fixed-axis one".into()),
-        },
-        _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+    // The strategy's toolpath: kept when only the hand edits changed, else made again.
+    let kept_raw = {
+        let kept = store();
+        kept.iter()
+            .filter(|e| e.session == s.uid && e.operation == op_id)
+            .find(|e| strategy_current(s, Some(st), e))
+            .map(|e| (e.raw.clone(), e.bodies.clone()))
     };
+    let (raw, mut used, bodies_read) = match kept_raw {
+        Some((raw, bodies)) => (raw, Vec::new(), Some(bodies)),
+        None => {
+            let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
+            let raw = match strategy {
+                // Engraving has its own crate: the text's font and the control's engraving cycle.
+                Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                // So has scribing: imported curves followed on the part's exact faces.
+                // It never refuses: what it can't scribe is named in its findings.
+                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
+                    Some((toolpath, read)) => {
+                        used.extend(read);
+                        toolpath
+                    }
+                    None => {
+                        super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis")
+                    }
+                },
+                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+            };
+            (Arc::new(raw), used, None)
+        }
+    };
+    // The hand edits, run on it and checked (`manufacture_toolpath_edit`).
+    let toolpath = super::manufacture_toolpath_edit::edited(st, setup, op, tool, &frame, &raw);
+    let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let stats = stats_of(&toolpath);
     let toolpath = Arc::new(toolpath);
-    used.extend(setup.part_bodies.iter().cloned());
-    used.sort();
-    used.dedup();
-    let bodies = used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect();
-    if let Some((key, setup_id)) = key_of(s, op_id) {
+    let bodies = match bodies_read {
+        Some(b) => b,
+        None => {
+            used.extend(setup.part_bodies.iter().cloned());
+            used.sort();
+            used.dedup();
+            used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect()
+        }
+    };
+    if let (Some((key, setup_id)), Some(edits)) = (key_of(s, op_id), edits_of(s, op_id)) {
         let mut kept = store();
-        kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key));
+        kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
+        let raw = raw.clone();
         if kept.len() >= MAX_KEPT {
             let extra = kept.len() + 1 - MAX_KEPT;
             kept.drain(..extra);
@@ -881,6 +942,8 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
             operation: op_id.to_string(),
             setup: setup_id,
             key,
+            edits,
+            raw,
             bodies,
             checked: Some(s.doc_revision()),
             toolpath: toolpath.clone(),
@@ -966,6 +1029,7 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
         .map(|p| DisplayPath {
             rapid: p.rapid,
             feed: p.feed,
+            moves: p.moves,
             points: p
                 .points
                 .into_iter()
@@ -1004,6 +1068,11 @@ pub fn wcs_ray_on_plane(s: &Session, setup: &str, origin: Vec3, direction: Vec3,
 // ---------------------------------------------------------------------------------------------
 // Commands
 
+/// How many hand edits are turned on for an operation (0 for an unknown one).
+fn edits_on(s: &Session, op_id: &str) -> usize {
+    s.doc.manufacture.find_operation(op_id).map_or(0, |(si, oi)| s.doc.manufacture.setups[si].operations[oi].edits.iter().filter(|e| e.on).count())
+}
+
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.generate";
     let r: GenerateParams = crate::schema::read(CMD, p)?;
@@ -1013,7 +1082,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
             let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
             let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(json!({ "generated": [Generated { operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }))
+            Ok(
+                json!({ "generated": [Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }),
+            )
         }
         (None, Some(setup)) => {
             let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
@@ -1022,7 +1093,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             let mut failed = Vec::new();
             for op in ops {
                 match toolpath_of(s, &st, &op) {
-                    Ok((t, stats, reused)) => generated.push(Generated { operation: op, reused, stats, findings: t.findings.clone() }),
+                    Ok((t, stats, reused)) => {
+                        generated.push(Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() })
+                    }
                     Err(error) => failed.push(GenerateFailure { operation: op, error }),
                 }
             }

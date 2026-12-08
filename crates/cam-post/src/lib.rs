@@ -100,6 +100,43 @@ pub fn supports_text_engraving(post: &str) -> bool {
     post == "haas-ngc"
 }
 
+/// Something the programmer must know about a posted program (George, 2026-12-08: "I want
+/// things to go through by default, the programmer takes all responsibility for what gets sent
+/// out"). A post never holds a program back for it: it posts and lists it, and the caller shows
+/// it with the program and on the setup sheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostWarning {
+    /// The operation it is about (its toolpath's `operation`), or `None` for the whole program.
+    pub operation: Option<String>,
+    /// What happened, in shop words.
+    pub text: String,
+    /// The operation was left out of the program: the control has no correct code for one of its
+    /// moves or codes. A comment `(<OPERATION> LEFT OUT: <why>)` stands where it would have been
+    /// ([`PostWarning::comment`]), and the rest of the program is posted.
+    pub left_out: bool,
+}
+
+impl PostWarning {
+    /// A warning about operation `operation`; the operation is still posted.
+    pub fn about(operation: &str, text: impl Into<String>) -> Self {
+        Self { operation: Some(operation.to_string()), text: text.into(), left_out: false }
+    }
+
+    /// Operation `operation` was left out because `why`.
+    pub fn left_out(operation: &str, why: impl Into<String>) -> Self {
+        Self { operation: Some(operation.to_string()), text: why.into(), left_out: true }
+    }
+
+    /// The comment a post writes in the program for this warning (each post cuts it to what its
+    /// control reads): `<OPERATION> LEFT OUT: <why>` for a left-out operation, else
+    /// `WARNING <OPERATION>: <text>`, upper case.
+    pub fn comment(&self) -> String {
+        let op = self.operation.as_deref().unwrap_or("PROGRAM");
+        let t = if self.left_out { format!("{op} LEFT OUT: {}", self.text) } else { format!("WARNING {op}: {}", self.text) };
+        t.to_uppercase()
+    }
+}
+
 /// One program of a job: what [`post_programs`] returns for each file to send to the machine.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
@@ -110,6 +147,8 @@ pub struct Program {
     pub text: String,
     /// The tool the operator loads by hand before running it, for a hand-loaded tool's program.
     pub hand_loaded_tool: Option<u32>,
+    /// What the programmer must know about this program, in program order: see [`PostWarning`].
+    pub warnings: Vec<PostWarning>,
 }
 
 /// One program [`post_programs`] would make: see [`plan_programs`].
@@ -142,11 +181,17 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<Program>, PostError> {
 }
 
 /// Post `job` with the post its machine names (`Machine::post`), as one program; a job with a
-/// hand-loaded tool needs [`post_programs`].
+/// hand-loaded tool needs [`post_programs`]. The warnings are left out: see
+/// [`post_with_warnings`].
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
+    post_with_warnings(job).map(|(text, _)| text)
+}
+
+/// [`post`], with what the programmer must know about the program ([`PostWarning`]).
+pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<PostWarning>), PostError> {
     match job.machine.post.as_str() {
-        "haas-ngc" => haas::post(job),
-        "mazak-smooth" => mazak::post(job),
+        "haas-ngc" => haas::post_with_warnings(job),
+        "mazak-smooth" => mazak::post_with_warnings(job),
         other => Err(PostError::UnknownPost(other.to_string())),
     }
 }

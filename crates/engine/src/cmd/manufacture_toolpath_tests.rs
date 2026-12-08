@@ -401,6 +401,40 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
 }
 
+/// The strategy's own toolpath kept for `op`, as stored.
+fn raw_of(s: &Session, op: &str) -> Arc<Toolpath> {
+    store().iter().find(|e| e.session == s.uid && e.operation == op).map(|e| e.raw.clone()).expect("a kept toolpath")
+}
+
+#[test]
+fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let first = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    let raw = raw_of(&s, &op);
+    let pass = run(&mut s, "cam.toolpath.passes", json!({"operation": op}))["passes"][0].clone();
+    let edit = run(&mut s, "cam.toolpath.edit.add", json!({"operation": op, "edit": {"edit": "reverse", "pass": pass}}))["edit"].clone();
+    // The edit alone makes the toolpath out of date.
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": op})).contains("generate it first"));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(g["reused"], json!(false));
+    assert_eq!(g["edits"], json!(1));
+    // The strategy did not run again: the same kept toolpath underneath.
+    assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
+    run(&mut s, "cam.toolpath.edit.update", json!({"operation": op, "edit": edit, "on": false}));
+    let off = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!((off["edits"].clone(), off["stats"].clone()), (json!(0), first["stats"].clone()));
+    assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
+    // Undo to before the edit was added: the unedited toolpath, still current.
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(back["edits"], json!(0));
+    assert_eq!(back["stats"], first["stats"]);
+    assert_eq!(back["reused"], json!(true), "{back}");
+}
+
 /// The shop's 6 mm probe, in the CAM model's JSON.
 fn probe_tool(id: &str) -> Value {
     json!({
@@ -538,6 +572,45 @@ fn a_toolpath_goes_stale_when_its_operation_moves_to_another_setup() {
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.setup == lower), "made again, it is shown in its new setup");
 }
 
+#[test]
+fn a_zero_whose_picks_have_moved_rides_every_toolpath_as_a_finding_that_holds_post() {
+    let (mut s, setup) = plate();
+    // Zero on the stock's top corner: 2 mm outside the part in X and Y, 1 mm above it.
+    let corner = json!([{"on": "stock", "geometry": {"kind": "point", "name": "-x-y+z"}}]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-2.0, -2.0, 21.0]);
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(-1.0, -6.0)}));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]), "the picks still give the zero");
+
+    // The stock grows to 5 mm a side. Zero stays where it was stored; the corner it was picked
+    // on is now 3 mm away in X and in Y, and every toolpath of the setup says so.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 5.0, "top": 1.0, "bottom": 0.0}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-2.0, -2.0, 21.0]);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found = &g["generated"][0]["findings"];
+    assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
+    assert_eq!(found[0]["kind"], json!("zero_picks_moved"));
+    assert!((found[0]["by"].as_f64().unwrap() - 18.0_f64.sqrt()).abs() < 1e-9, "{found}");
+    // A kept toolpath handed out again carries it too, and the kind holds Post.
+    let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(again["generated"][0]["reused"], json!(true));
+    let kept: Vec<Finding> = serde_json::from_value(again["generated"][0]["findings"].clone()).unwrap();
+    assert!(matches!(&kept[..], [Finding { kind: k @ FindingKind::ZeroPicksMoved { why, .. }, .. }] if why.is_empty() && k.holds_post()), "{kept:?}");
+
+    // Zero set again from the same picks: it moves to the corner, and the finding is gone.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-5.0, -5.0, 21.0]);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]));
+    // Picks dropped by typing a zero: nothing left to compare, nothing held.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"][0]["kind"], json!("zero_picks_moved"));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [-5.0, -5.0, 21.0]}}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"], json!([]));
+}
+
 /// The edge of Part all of whose points `on` takes.
 fn edge_where(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
     let st = s.world_state().unwrap();
@@ -609,6 +682,31 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
     assert!(drilled(&s, &[exit], false).unwrap_err().contains("not the hole's top edge"));
     assert!(drilled(&s, &[exit_outer], true).unwrap_err().contains("not the hole's top edge"));
     assert_eq!(drilled(&s, &[entry], true), Ok(vec![(20.0, 19.5)]));
+    // A stepped hole whose step is a taper: Ø8 down to 15, a cone to Ø4 at 13, Ø4 down to 5. The
+    // cone meets two walls round one axis. The rim where it meets the small bore is that bore's
+    // top (carried up the taper for a chamfering drill); the rim where it meets the big bore is
+    // not the big bore's top.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 4, "height": 5, "base": [52, 8, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 4, "top_radius": 2, "height": 2, "base": [52, 8, 15], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 8, "base": [52, 8, 13], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let step = |r: f64, z: f64| move |p: &Vec3| (((p.x - 52.0).powi(2) + (p.y - 8.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let small_top = edge_where(&s, step(2.0, 13.0));
+    let taper_top = edge_where(&s, step(4.0, 15.0));
+    assert_eq!(drilled(&s, std::slice::from_ref(&small_top), false), Ok(vec![(13.0, 8.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&small_top), true), Ok(vec![(15.0, 10.0)]));
+    assert!(drilled(&s, &[taper_top], true).unwrap_err().contains("not the hole's top edge"));
 }
 
 /// George (2026-12-07): a hole chamfered by a Drill op picked by its top edge. The wall's
