@@ -56,3 +56,26 @@ fn the_operations_bar_lays_each_operation_along_the_setups_time() {
         assert_eq!(lanes(d, &[(1.0, 2.0)], &[3.0]), (vec![(0.0, 0.0)], vec![0.0]), "{d}");
     }
 }
+
+#[test]
+fn the_step_controls_stop_the_playback_and_play_starts_over_at_the_end() {
+    use ui_kit::HistoryTransport as T;
+    // A playback 10 s long whose moves start every 2 s.
+    let step = |at: f64, forward: bool| if forward { ((at / 2.0).floor() * 2.0 + 2.0).min(10.0) } else { ((at / 2.0).ceil() * 2.0 - 2.0).max(0.0) };
+    let mut st = State { on: true, playing: true, at: 3.0, ..State::default() };
+    press(&mut st, T::Forward, 10.0, step);
+    assert!(!st.playing && st.at == 4.0);
+    press(&mut st, T::Back, 10.0, step);
+    assert_eq!(st.at, 2.0);
+    press(&mut st, T::Last, 10.0, step);
+    assert_eq!(st.at, 10.0);
+    // Play at the end starts over; pressed again it pauses where it is.
+    press(&mut st, T::Play, 10.0, step);
+    assert!(st.playing && st.at == 0.0);
+    st.at = 5.0;
+    press(&mut st, T::Play, 10.0, step);
+    assert!(!st.playing && st.at == 5.0);
+    st.playing = true;
+    press(&mut st, T::First, 10.0, step);
+    assert!(st.at == 0.0 && !st.playing);
+}
