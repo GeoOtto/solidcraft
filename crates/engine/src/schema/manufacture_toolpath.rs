@@ -152,3 +152,34 @@ pub struct MeasureResult {
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
 }
+
+/// Set the saved heights of operations with height references to what the references give now.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ResolveHeightsParams {
+    /// Only this setup's operations.
+    #[serde(default)]
+    pub setup: Option<String>,
+    /// Only this operation.
+    #[serde(default)]
+    pub operation: Option<String>,
+}
+
+/// The result of `cam.operation.resolve_heights`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HeightsResolved {
+    /// The operations whose saved heights changed.
+    pub changed: Vec<String>,
+    /// The operations a height of which could not be resolved: their last heights are kept.
+    pub unresolved: Vec<UnresolvedHeightItem>,
+}
+
+/// A height that could not be resolved.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnresolvedHeightItem {
+    pub operation: String,
+    /// `top`, `bottom`, `clearance` or `retract`.
+    pub height: String,
+    /// Why, in plain words.
+    pub why: String,
+}
