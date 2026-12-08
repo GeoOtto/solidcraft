@@ -161,6 +161,31 @@ fn a_scribe_operation_follows_imported_lines_on_the_part() {
     // Asked again with nothing changed, it is the same toolpath.
     let again = run(&mut d, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(again["generated"][0]["reused"], json!(true), "{again}");
+    // A line that is gone is left out and named, and the rest are still scribed; with no line
+    // left the operation still gives a toolpath, with no moves and a finding that says why.
+    let owner = refs[0].rsplit_once("::").unwrap().0;
+    let gone = format!("{owner}::no such line");
+    let notes = |t: &Value| -> Vec<String> {
+        t["toolpath"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["kind"] == "note")
+            .map(|f| f["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let partly = create(&mut d, scribe(vec![refs[0].clone(), gone.clone()]));
+    run(&mut d, "cam.operation.generate", json!({"operation": partly}));
+    let t = run(&mut d, "cam.toolpath", json!({"operation": partly}));
+    assert!(!t["toolpath"]["moves"].as_array().unwrap().is_empty(), "{t}");
+    assert!(matches!(notes(&t).as_slice(), [text] if text.contains("no such line") && text.contains("not scribed")), "{t}");
+    let none = create(&mut d, scribe(vec![gone]));
+    run(&mut d, "cam.operation.generate", json!({"operation": none}));
+    let t = run(&mut d, "cam.toolpath", json!({"operation": none}));
+    assert!(t["toolpath"]["moves"].as_array().unwrap().is_empty(), "{t}");
+    assert_eq!(notes(&t).len(), 2, "{t}");
+    assert!(notes(&t).iter().any(|text| text.starts_with("Nothing was scribed")), "{t}");
+
     // A second setup takes its stock from an earlier one whose stock stands 15 mm over the
     // part: what that setup left may still stand that high, so the tool comes in and crosses
     // from one line to the next above the earlier stock, not just above the part.
