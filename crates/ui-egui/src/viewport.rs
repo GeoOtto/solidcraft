@@ -11663,6 +11663,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     paint_lost_sources(app, &painter, &proj);
     crate::manufacture_fixture_view::paint(app, &painter, &proj);
     crate::manufacture_stock_view::paint(app, &painter, &proj);
+    crate::manufacture_playback_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
