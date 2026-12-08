@@ -114,6 +114,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-calc", Class::Layer(1)),
     // CAM: toolpath smoothing (lines and arcs fitted to runs of feed moves, each proved by the strategy's guard), on cam-model alone
     ("cam-smooth", Class::Layer(1)),
+    // CAM: scribing (imported curves followed on the part's exact surface at a set depth), on cam-surface through kernel-api
+    ("cam-scribe", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend
@@ -223,6 +225,9 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-sim", "cam-part"],
     // cam-surface reads bodies' records through kernel-api; its tests build them with the adapter (a dev-dependency)
     &["kernel", "cam-surface"],
+    // cam-scribe lowers the tool with cam-surface; its tests evaluate curves with the adapter (a dev-dependency)
+    &["cam-surface", "cam-scribe"],
+    &["kernel", "cam-scribe"],
     // cam-calc reads threads through kernel-api; its tests read them from the adapter (a dev-dependency)
     &["kernel", "cam-calc"],
     &["kernel", "feature-sheet-metal"],
