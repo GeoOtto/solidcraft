@@ -204,3 +204,36 @@ fn a_flat_tool_flush_on_the_parts_top_is_cleared_with_little_work() {
     let e = r.first_gouge().unwrap();
     assert!((0.1 - opts.resolution..=0.1 + 1e-6).contains(&e.depth), "{}", e.depth);
 }
+
+#[test]
+fn a_box_reaching_into_a_corner_is_bounded_by_its_least_reach_and_never_above_the_kernels_distance() {
+    // The block (50 × 30 × 20) and a bar (radius 10 about (80, 15), 30 tall, held as splines).
+    let part = PartSolid::new(vec![
+        box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(),
+        cylinder(Vec3::new(80.0, 15.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap(),
+    ])
+    .unwrap();
+    // A box over the block's far top corner, 5 into its box in X, 3 in Y and 1 in Z: no point of
+    // it is more than 1 inside the block (the least of the three), so the bound is −1 less the
+    // body's tolerance, and the kernel's own distance at points inside both is never below it.
+    let (lo, hi) = (Vec3::new(45.0, 27.0, 19.0), Vec3::new(60.0, 40.0, 30.0));
+    let bound = part.box_bounds(lo, hi).unwrap().unwrap().0;
+    assert!((-1.0 - 1e-3..=-1.0).contains(&bound), "{bound}");
+    for p in [[45.0, 27.0, 19.0], [46.0, 28.0, 19.5], [49.0, 29.5, 19.1], [47.5, 28.5, 19.0], [50.0, 30.0, 20.0], [45.0, 29.9, 19.9]] {
+        let d = part.signed_distance(Vec3::new(p[0], p[1], p[2])).unwrap();
+        assert!(d <= 0.0 && bound <= d + 1e-9, "{p:?}: {d} under the bound {bound}");
+    }
+    // The deepest point of it in the block is its own corner, 1 down from the top: the bound is
+    // met there, so it is as tight as a box can give.
+    let deepest = part.signed_distance(lo).unwrap();
+    assert!((deepest + 1.0).abs() < 1e-6, "{deepest}");
+    // Over the bar's top, 5 into its box in X and Y and 2 in Z: −2 less the tolerance, and the
+    // kernel's distance inside the round body (shallower still near its rim) is never below it.
+    let (lo, hi) = (Vec3::new(85.0, 20.0, 28.0), Vec3::new(100.0, 40.0, 40.0));
+    let bound = part.box_bounds(lo, hi).unwrap().unwrap().0;
+    assert!((-2.0 - 1e-3..=-2.0).contains(&bound), "{bound}");
+    for p in [[85.0, 20.0, 28.0], [86.0, 21.0, 28.5], [85.5, 20.5, 29.0], [86.5, 20.0, 28.2]] {
+        let d = part.signed_distance(Vec3::new(p[0], p[1], p[2])).unwrap();
+        assert!(d < 0.0 && bound <= d + 1e-9, "{p:?}: {d} under the bound {bound}");
+    }
+}
