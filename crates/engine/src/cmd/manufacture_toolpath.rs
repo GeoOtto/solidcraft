@@ -693,7 +693,6 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
-    let tool = mfg.tool(&op.tool).ok_or_else(|| format!("its tool {:?} is not in the program", op.tool))?;
     let frame = Frame::of_operation(&setup.wcs, op)?;
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
@@ -707,7 +706,12 @@ fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result
     let toolpath = match strategy {
         // Engraving has its own crate: the text's font and the control's engraving cycle.
         Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-        _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+        // A stop, dwell, comment or typed lines: no tool, nothing cut (plan "Manual NC").
+        Strategy::ManualNc(_) => solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?,
+        _ => {
+            let tool = mfg.tool(&op.tool).ok_or_else(|| format!("its tool {:?} is not in the program", op.tool))?;
+            solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?
+        }
     };
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
@@ -791,7 +795,9 @@ pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
 /// The first move's end and the tool axis there, in design coordinates.
 fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
     let frame = toolpath_frame(wcs, t);
-    let m = t.moves.iter().find(|m| !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. }))?;
+    let m = t.moves.iter().find(|m| {
+        !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. } | solidcraft_doc::manufacture::model::MoveKind::Manual { .. })
+    })?;
     let at = frame.point_out(m.to);
     let axis = unit(frame.dir_out(m.axis))?;
     Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))

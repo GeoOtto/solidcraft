@@ -89,8 +89,6 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
             feature: "Body1::Face3".into(),
             why: solidcraft_cam_model::ProbeLeftOut::Collision,
         },
-        // Typed lines that can move the machine: unchecked motion (Verify Vera, plan "Manual NC").
-        FindingKind::ManualPassThrough { lines: 2, moves: true },
         FindingKind::Other,
     ];
     for k in &holds {
@@ -106,6 +104,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]),
         FindingKind::FixtureBlocked { fixture: "clamp".into(), length: 0.0 },
         FindingKind::ManualPassThrough { lines: 1, moves: false },
+        // Typed lines never hold, even ones that can move the machine (George's card 2026-12-08).
+        FindingKind::ManualPassThrough { lines: 2, moves: true },
     ];
     for k in &warns {
         assert!(!k.holds_post(), "{k:?} posts with a warning");

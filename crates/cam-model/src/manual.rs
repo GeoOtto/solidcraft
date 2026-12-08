@@ -9,8 +9,8 @@
 //!
 //! Typed lines (pass-through) are the programmer's own code: they are refused only for what would
 //! end or break the program (`%`, a program number, `M02`/`M30`/`M99`, unbalanced brackets), and
-//! [`moves`] says whether any of them can move the machine or change the tool, which decides
-//! whether the program holds at Post ([`crate::FindingKind::ManualPassThrough`]). Words are found
+//! [`moves`] says whether any of them can move the machine or change the tool, which the
+//! warning says (typed lines never hold Post: George's card 2026-12-08) ([`crate::FindingKind::ManualPassThrough`]). Words are found
 //! by [`words`], never by searching the text.
 
 use serde::{Deserialize, Serialize};
@@ -227,7 +227,7 @@ impl ManualNc {
 
     /// The toolpath of a Manual NC operation: no tool, no speed, no coolant, one
     /// [`MoveKind::Manual`] move. A pass-through carries a
-    /// [`FindingKind::ManualPassThrough`] (it holds Post when a line can move the machine).
+    /// [`FindingKind::ManualPassThrough`] (a warning; it never holds Post).
     ///
     /// # Errors
     /// An operation that is not a 3-axis Manual NC one (a tilted plane means nothing to it), or

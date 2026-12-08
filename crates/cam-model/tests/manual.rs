@@ -162,7 +162,8 @@ fn a_manual_toolpath_is_one_manual_move_with_no_tool() {
     assert!(!typed.findings[0].kind.holds_post());
     let moving = ManualNc::toolpath(&op(ManualAction::PassThrough { lines: vec!["G53 Y0.".into(), "M00".into()] })).unwrap();
     assert_eq!(moving.findings[0].kind, FindingKind::ManualPassThrough { lines: 2, moves: true });
-    assert!(moving.findings[0].kind.holds_post());
+    // Never held, even when the lines can move the machine (George's card 2026-12-08).
+    assert!(!moving.findings[0].kind.holds_post());
 
     // A bad entry and a tilted one are refused.
     assert!(ManualNc::toolpath(&op(ManualAction::Dwell { seconds: 0.0 })).is_err());

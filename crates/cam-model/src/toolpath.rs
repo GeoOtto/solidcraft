@@ -114,8 +114,8 @@ pub enum FindingKind {
     LockedHolderUnproved { reason: String },
     /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
     /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
-    /// then Post holds (unchecked motion, Verify Vera 2026-12-08), else it posts with this listed
-    /// on the setup sheet and the Post summary.
+    /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
+    /// lines"): it is listed on the setup sheet and the Post summary.
     ManualPassThrough { lines: u32, moves: bool },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
@@ -151,8 +151,8 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::Other => true,
-            Self::ManualPassThrough { moves, .. } => *moves,
-            Self::CornerEngagement { .. }
+            Self::ManualPassThrough { .. }
+            | Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
             | Self::Unreached
