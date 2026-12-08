@@ -3194,8 +3194,9 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     assert_eq!((cycles(&none), notes(&none)), (1, 1));
     let small = run(vec![hole(Some(6.0))], HoleChamfer::TopDiameter { diameter: 5.0 }, dwell).unwrap();
     assert_eq!((cycles(&small), notes(&small)), (0, 1));
-    // A tapping cycle can't make a chamfer.
-    assert!(run(vec![hole(Some(6.0))], HoleChamfer::Width { width: 0.5 }, DrillCycle::Tap { rigid: true }).is_err());
+    // A tapping cycle can't make a chamfer: nothing is cut, and that ranks red.
+    let tap = run(vec![hole(Some(6.0))], HoleChamfer::Width { width: 0.5 }, DrillCycle::Tap { rigid: true }).unwrap();
+    assert!(tap.moves.is_empty() && matches!(tap.findings.first().map(|f| &f.kind), Some(FindingKind::NotMade { .. })), "{:?}", tap.findings);
     // A top no wider than the tool's flat: left out, named.
     let mut flat = t.clone();
     flat.tip_diameter = Some(8.0);
