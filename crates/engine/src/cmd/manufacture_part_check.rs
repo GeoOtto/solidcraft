@@ -47,9 +47,9 @@ pub struct PartCheck {
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
-struct Framed<'a> {
-    inner: &'a dyn Obstacle,
-    frame: Frame,
+pub(crate) struct Framed<'a> {
+    pub(crate) inner: &'a dyn Obstacle,
+    pub(crate) frame: Frame,
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -88,7 +88,7 @@ impl Obstacle for Framed<'_> {
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
-fn stock_to_leave(op: &Operation) -> (f64, f64) {
+pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     fn strategy_passes(st: &Strategy) -> Option<&Passes> {
         match st {
             Strategy::Face { passes }
