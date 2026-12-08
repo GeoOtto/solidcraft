@@ -243,9 +243,11 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     };
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
-            // A Manual NC entry has no tool: it goes in the program of the operation before it
-            // (plan "Manual NC").
-            if is_manual(tp) {
+            // A Manual NC entry has no tool, and a toolpath with no moves is left out when
+            // posted: each goes in the program of the operation before it, or at the top of the
+            // first one, and splits nothing (plan "Manual NC"; Verify Vera on #327: no
+            // near-empty program of its own).
+            if is_manual(tp) || has_no_moves(tp) {
                 match runs.last_mut() {
                     Some(run) => extend(&mut run.ranges, si, ti),
                     None => extend(&mut lead, si, ti),
@@ -265,7 +267,7 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
             }
         }
     }
-    // Only Manual NC entries: one program of them.
+    // Only Manual NC entries (and toolpaths with no moves): one program of them.
     if runs.is_empty() && !lead.is_empty() {
         runs.push(Run { hand_loaded: None, ranges: lead });
     }
@@ -570,6 +572,10 @@ impl<'a> Haas<'a> {
                 continue;
             }
             for tp in s.toolpaths {
+                if has_no_moves(tp) {
+                    order.push(Err(no_moves_why(tp)));
+                    continue;
+                }
                 // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
                 if is_manual(tp) {
                     order.push(validate(tp).map(|()| None));
@@ -1830,6 +1836,18 @@ impl<'a> Haas<'a> {
 }
 
 // ----- helpers -------------------------------------------------------------------------------------
+
+/// A toolpath with nothing to cut: no move but section marks (Generate never refuses, so an
+/// operation it could make nothing for still arrives here). It is left out of the program by
+/// name, with no tool change or spindle block for it.
+pub(crate) fn has_no_moves(tp: &Toolpath) -> bool {
+    tp.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. }))
+}
+
+/// The left-out warning for a toolpath with no moves.
+pub(crate) fn no_moves_why(tp: &Toolpath) -> String {
+    format!("{} has no moves", tp.operation)
+}
 
 pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })

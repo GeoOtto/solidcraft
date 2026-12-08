@@ -1712,3 +1712,59 @@ fn an_operation_the_control_cannot_run_is_left_out_and_the_rest_posts() {
         "{warnings:?}"
     );
 }
+
+/// Go-through (Verify Vera, 2026-12-08): Generate hands out a toolpath with no moves when it
+/// could make nothing. Both posts leave that operation out by name, with no tool change, spindle
+/// or tool-list line for it, and post the rest.
+#[test]
+fn an_operation_with_no_moves_is_left_out_on_both_posts() {
+    let ok = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut mazak = vf2();
+    mazak.post = "mazak-smooth".into();
+    for machine in [vf2(), mazak] {
+        // Only section marks count as no moves too.
+        let empty = path("Spot", "drill", 4000.0, vec![]);
+        let marks = path("Chamfer", "drill", 3000.0, vec![section("Pass 1", false)]);
+        let paths = [path("Face", "em", 5000.0, ok()), empty, marks, path("Tap", "tap", 500.0, ok())];
+        let (text, warnings) = run_warned(&machine, &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap();
+        let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+        assert_eq!(left.len(), 2, "{}: {warnings:?}", machine.post);
+        assert_eq!(left[0].operation.as_deref(), Some("Spot"));
+        assert_eq!(left[0].text, "Spot has no moves");
+        assert_eq!(left[1].text, "Chamfer has no moves");
+        assert!(text.contains("SPOT LEFT OUT: SPOT HAS NO MOVES"), "{text}");
+        // Nothing of the drill: no tool change, no staging, no tool-list line, no spindle.
+        assert!(!text.contains("T2") && !text.contains("S4000") && !text.contains("S3000"), "{}: {text}", machine.post);
+        assert!(text.contains("T1") && text.contains("T3"), "{text}");
+    }
+}
+
+/// Verify Vera on #327: a toolpath with no moves before a hand-loaded tool goes at the top of that
+/// tool's program (left out there by name), never in a near-empty program of its own.
+#[test]
+fn an_operation_with_no_moves_makes_no_program_of_its_own() {
+    let ok = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut t = tools();
+    t.push({
+        let mut big = tool("big", 9, ToolKind::FlatEndMill, 2.0 * IN, "2 FLAT EM");
+        big.manual_tool_change = true;
+        big
+    });
+    let paths = [path("Spot", "drill", 4000.0, vec![]), path("Face", "big", 1000.0, ok()), path("Contour", "em", 5000.0, ok())];
+    let (m0, s0) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let programs = crate::post_programs(&job).unwrap();
+    assert_eq!(programs.len(), 2, "{programs:?}");
+    assert!(programs[0].text.contains("SPOT LEFT OUT: SPOT HAS NO MOVES"), "{}", programs[0].text);
+    assert!(programs[0].text.contains("LOAD T9 BY HAND"), "{}", programs[0].text);
+    assert!(programs[0].warnings.iter().any(|w| w.left_out && w.text == "Spot has no moves"));
+}
