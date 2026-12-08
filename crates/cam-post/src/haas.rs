@@ -507,9 +507,19 @@ impl<'a> Haas<'a> {
             if let Some(m) = &s.setup.machine
                 && m != &job.machine.id
             {
-                return Err(PostError::Toolpath(s.setup.name.clone(), format!("the setup is for machine `{m}`, not `{}`", job.machine.id)));
+                // Posted for this machine as asked, with a warning (Verify Vera, go-through rule).
+                self.warnings.push(crate::PostWarning {
+                    operation: None,
+                    text: format!("setup `{}` is set up for machine `{m}`, but this program is posted for `{}`", s.setup.name, job.machine.id),
+                    left_out: false,
+                });
             }
-            work_offset(s.setup.wcs.offset)?;
+            // A work offset the control doesn't have: that setup's operations are left out, the
+            // rest of the job posts.
+            if let Err(e) = work_offset(s.setup.wcs.offset) {
+                order.extend(s.toolpaths.iter().map(|_| Err(format!("setup `{}`: {e}", s.setup.name))));
+                continue;
+            }
             for tp in s.toolpaths {
                 let Ok(tool) = find_tool(job.tools, tp) else {
                     order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
@@ -529,7 +539,7 @@ impl<'a> Haas<'a> {
                 // Tools are told apart by number: two with one number get no M06 between them.
                 if let Some(other) = order.iter().flatten().find(|t| t.number == tool.number && t.id != tool.id) {
                     let text = format!(
-                        "tools `{}` and `{}` both have number T{}: the control can't tell them apart and changes no tool between them",
+                        "tools `{}` and `{}` both have number T{}: the control can't tell them apart, changes no tool between them and uses one length offset for both, so the second cuts with the first one's length (wrong Z)",
                         other.id, tool.id, tool.number
                     );
                     if !self.warnings.iter().any(|w| w.text == text) {
@@ -591,7 +601,8 @@ impl<'a> Haas<'a> {
                 None => s.setup.name.clone(),
             };
             self.w.comment(&op);
-            let offset = work_offset(s.setup.wcs.offset)?;
+            // Empty only for a setup whose operations are all left out (see above).
+            let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
             for tp in s.toolpaths {
                 let tool = match order.get(index) {
                     Some(Ok(t)) => *t,
@@ -621,6 +632,13 @@ impl<'a> Haas<'a> {
 
     /// Operation `operation` is left out because `why`: a comment where it would have been, and
     /// a warning.
+    /// A warning about `operation`, once.
+    fn warn_once(&mut self, operation: &str, text: String) {
+        if !self.warnings.iter().any(|w| w.operation.as_deref() == Some(operation) && w.text == text) {
+            self.warnings.push(crate::PostWarning::about(operation, text));
+        }
+    }
+
     fn leave_out(&mut self, operation: &str, why: String) {
         let w = crate::PostWarning::left_out(operation, why);
         self.w.long_comment(&w.comment());
@@ -1024,7 +1042,7 @@ impl<'a> Haas<'a> {
                     plunge_feed: *plunge_feed,
                     sharp_corners: *sharp_corners,
                 };
-                self.engrave(&e, to, frame).map_err(err)?;
+                self.engrave(&tp.operation, &e, to, frame).map_err(err)?;
             }
             MoveKind::Rapid => {
                 self.cancel_cycle();
@@ -1096,11 +1114,19 @@ impl<'a> Haas<'a> {
                 }
                 // `retract` is the R plane's Z in the toolpath's frame. The cycle reaches R at rapid,
                 // so an R below the hole's top would rapid the tool into the part.
-                if !(retract.is_finite() && *retract >= to.z - 1.0e-6) {
-                    return Err(err(format!(
-                        "a drilling cycle's R plane (Z {retract:.4} mm) is below the hole's top (Z {:.4} mm); the cycle would rapid into the part",
-                        to.z
-                    )));
+                if !retract.is_finite() {
+                    return Err(err(format!("a drilling cycle's R plane {retract} is not a number")));
+                }
+                if *retract < to.z - 1.0e-6 {
+                    // Posted as asked, with a warning (George, 2026-12-08: the programmer answers for it).
+                    self.warn_once(
+                        &tp.operation,
+                        format!(
+                            "a drilling cycle's R plane (Z {}) is below the hole's top (Z {}): the cycle rapids into the part",
+                            self.len(*retract),
+                            self.len(to.z)
+                        ),
+                    );
                 }
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
@@ -1159,7 +1185,7 @@ impl<'a> Haas<'a> {
     /// `G80` follows, and `G187 P3 E<tight>` comes before it, with the program's own smoothing put
     /// back after, when the operation asks for sharp corners. The move's `strokes` are not posted:
     /// the control cuts the text in its own font.
-    fn engrave(&mut self, e: &Engraving, to: Vec3, frame: &Frame) -> Result<(), String> {
+    fn engrave(&mut self, op: &str, e: &Engraving, to: Vec3, frame: &Frame) -> Result<(), String> {
         solidcraft_cam_engrave::check_content(e.content).map_err(|x| x.to_string())?;
         if !(e.height.is_finite() && e.height >= solidcraft_cam_engrave::MIN_HEIGHT - 1.0e-9) {
             return Err(format!("the letter height {} mm is below the 0.001 in (0.0254 mm) Haas G47 takes", e.height));
@@ -1172,11 +1198,19 @@ impl<'a> Haas<'a> {
         }
         // Like a drilling cycle, G47 reaches its R plane at rapid: an R below the face would
         // rapid the tool into the part.
-        if !(e.retract.is_finite() && e.retract >= to.z - 1.0e-6) {
-            return Err(format!(
-                "the engraving's R plane (Z {:.4} mm) is below the face (Z {:.4} mm); the cycle would rapid into the part",
-                e.retract, to.z
-            ));
+        if !e.retract.is_finite() {
+            return Err(format!("the engraving's R plane {} is not a number", e.retract));
+        }
+        if e.retract < to.z - 1.0e-6 {
+            // Posted as asked, with a warning (George, 2026-12-08).
+            self.warn_once(
+                op,
+                format!(
+                    "the engraving's R plane (Z {}) is below the face (Z {}): the cycle rapids into the part",
+                    self.len(e.retract),
+                    self.len(to.z)
+                ),
+            );
         }
         for (name, f) in [("feed", e.feed), ("plunge feed", e.plunge_feed)] {
             if !(f.is_finite() && f > 0.0) {
