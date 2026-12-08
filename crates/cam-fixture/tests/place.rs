@@ -39,6 +39,7 @@ fn vise() -> FixtureDef {
         min_grip: Some(5.0),
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -59,6 +60,7 @@ fn plate() -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -83,6 +85,7 @@ fn dovetail() -> FixtureDef {
         min_grip: None,
         dovetail: Some(DovetailRule { angle: 20f64.to_radians(), height: 4.0, width_min: 10.0, width_max: 40.0 }),
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -91,7 +94,7 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { def, config, at: None }
+    FixtureUse { id: String::new(), def, config, at: None }
 }
 
 /// 80 x 60 x 30 stock, its top at Z 0, its corner at the WCS origin.
@@ -183,6 +186,11 @@ fn stock_wider_than_the_vise_opens_is_a_warning_with_the_jaws_open_to_the_stock(
     c.opening = Opening::Value { mm: 300.0 };
     let t = place(&[uses(vise(), c)], &wide, None).unwrap();
     assert_eq!(t.fixtures[0].opening, Some(300.0));
+    // But a typed opening past the longest length anything may be is refused by name.
+    let mut c = config(QuarterTurn::R0, None);
+    c.opening = Opening::Value { mm: solidcraft_cam_fixture::MAX_LENGTH * 2.0 };
+    let e = place(&[uses(vise(), c)], &wide, None).unwrap_err();
+    assert!(e.0.contains("vise") && e.0.contains("opening"), "{e:?}");
 }
 
 #[test]

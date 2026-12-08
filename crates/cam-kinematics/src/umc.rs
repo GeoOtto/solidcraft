@@ -4,11 +4,13 @@
 //!   UMC-750): travel 30 x 20 x 20 in, tilt +120 / -35 degrees, C 360 degrees, platter 500 mm,
 //!   8,100 rpm, rapids 900 ipm, cutting 650 ipm, spindle nose to platter 4.0 in minimum.
 //! - UMC-500: travel 24 x 16 x 16 in and 8,100 rpm from Haas's UMC series flyer
-//!   (haascnc.com, `24.11_UMC_4_Pager.pdf`); B -35 to +120 degrees and the 4.0 in minimum
+//!   (haascnc.com, `24.11_UMC_4_Pager.pdf`); Haas's B -35 to +120 degrees and the 4.0 in minimum
 //!   spindle nose to platter clearance from Haas's UMC-500 machine layout drawing
 //!   (`UMC-500_MLD_2019_07_r1.pdf`, Haas UK); platter 400 mm from the same drawing's platter
 //!   view and trade press. Rapid and cutting feeds are NOT from a source: the UMC-750's are used
-//!   until read off the shop's machine.
+//!   until read off the shop's machine. B's minus limit is the shop's machine's, -30 degrees
+//!   (George, 2026-12-07: "I know this machine can go -30"); the plus limit is still Haas's
+//!   published +120 until read off the machine.
 //! - Rotary directions: the shop's own UMCs (George, 2026-12-05).
 //!
 //! Machine coordinates are Haas's: home is 0 on every linear axis and travel runs negative, and
@@ -57,7 +59,7 @@ fn linear(address: char, direction: Vec3, travel_mm: f64) -> Axis {
 
 /// A Haas UMC with the given travels (inches), its MRZP Settings 255-257 (inches), and rapid
 /// and cutting feeds (inches per minute).
-fn umc(id: &str, name: &str, travel_in: Vec3, mrzp_in: Vec3, rapid_ipm: f64, max_feed_ipm: f64) -> Machine {
+fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, rapid_ipm: f64, max_feed_ipm: f64) -> Machine {
     let [x, y, z] = travel_in.map(|t| t * INCH);
     let pivot = mrzp_in.map(|v| v * INCH);
     let machine = Machine {
@@ -73,7 +75,7 @@ fn umc(id: &str, name: &str, travel_in: Vec3, mrzp_in: Vec3, rapid_ipm: f64, max
                 kind: AxisKind::Rotary,
                 direction: [0.0, -1.0, 0.0],
                 pivot,
-                limits: RotaryLimits { min: Some(degrees(-35.0)), max: Some(degrees(120.0)) },
+                limits: RotaryLimits { min: Some(degrees(b_deg[0])), max: Some(degrees(b_deg[1])) },
                 model: None,
                 near_limit: None,
             },
@@ -110,16 +112,17 @@ fn umc(id: &str, name: &str, travel_in: Vec3, mrzp_in: Vec3, rapid_ipm: f64, max
 /// pivot from the shop's machine's Settings 255-257 (see the module notes).
 #[must_use]
 pub fn umc_750() -> Machine {
-    umc("haas-umc-750", "Haas UMC-750", [30.0, 20.0, 20.0], [-12.8579, -10.0501, -18.6935], 900.0, 650.0)
+    umc("haas-umc-750", "Haas UMC-750", [30.0, 20.0, 20.0], [-35.0, 120.0], [-12.8579, -10.0501, -18.6935], 900.0, 650.0)
 }
 
-/// The Haas UMC-500 (2020): 24 x 16 x 16 in travel, B -35 to +120 degrees, C continuous, 400 mm
-/// platter, 8,100 rpm, 4 in lowest spindle nose to platter. Rapid and cutting feeds are taken as
-/// the UMC-750's, and the B travel Haas's, until confirmed from the machine; pivot from the shop's
+/// The Haas UMC-500 (2020): 24 x 16 x 16 in travel, B -30 (the shop's machine) to +120 (Haas's
+/// published, not yet read off the machine) degrees, C continuous, 400 mm platter, 8,100 rpm, 4 in
+/// lowest spindle nose to platter. Rapid and cutting feeds are taken as the UMC-750's until
+/// confirmed from the machine; pivot from the shop's
 /// machine's Settings 255-257 (see the module notes).
 #[must_use]
 pub fn umc_500() -> Machine {
-    umc("haas-umc-500", "Haas UMC-500", [24.0, 16.0, 16.0], [-10.3516, -8.0030, -17.0252], 900.0, 650.0)
+    umc("haas-umc-500", "Haas UMC-500", [24.0, 16.0, 16.0], [-30.0, 120.0], [-10.3516, -8.0030, -17.0252], 900.0, 650.0)
 }
 
 /// True while `machine` has a rotary axis (head or table) whose pivot is nominal, not its measured

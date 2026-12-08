@@ -39,12 +39,13 @@ fn axis(tilt: f64, azimuth: f64) -> [f64; 3] {
 
 #[test]
 fn machines_are_table_table_with_the_published_ranges() {
-    for m in [umc_750(), umc_500()] {
+    // B's minus limit: Haas's -35 on the 750; -30 on the shop's 500 (George, 2026-12-07).
+    for (m, b_min) in [(umc_750(), -35.0f64), (umc_500(), -30.0)] {
         assert_eq!(m.head_axes.len(), 3);
         assert!(m.head_axes.iter().all(|a| a.kind == AxisKind::Linear));
         assert_eq!(m.table_axes.iter().map(|a| a.address).collect::<String>(), "BC");
         let b = &m.table_axes[0];
-        assert!(close(b.limits.min.unwrap(), (-35.0f64).to_radians()));
+        assert!(close(b.limits.min.unwrap(), b_min.to_radians()), "{}", m.id);
         assert!(close(b.limits.max.unwrap(), 120.0f64.to_radians()));
         assert_eq!(m.table_axes[1].limits.min, None);
         assert!(m.tcpc && m.dynamic_work_offset);
@@ -333,6 +334,13 @@ fn hostile_input_is_an_error_not_a_crash() {
 
 #[test]
 fn index_planes_at_b_90_face_the_way_the_shop_confirmed() {
+    // The Mazak's C+ turns clockwise seen from above, like the UMCs (George at the machine,
+    // proshop-project #25, 2026-12-07). Its B direction is not confirmed yet, so only C is held.
+    let mazak = mazak_vc_ez_16x();
+    let c = mazak.table_axes.iter().find(|a| a.address == 'C').unwrap();
+    assert!(close3(c.direction, [0.0, 0.0, -1.0]), "Mazak C turns clockwise from above");
+    // Cutting feed 8,000 mm/min (315 ipm), below the 32,000 mm/min rapids (manual table 1-1).
+    assert!((mazak.max_feed - 8000.0).abs() < 1e-9 && mazak.max_feed < mazak.rapid_feed);
     let k = umc();
     // B+90 turns the platter to face -X and C+ turns it clockwise seen from above, so at B = 90
     // the WCS direction brought up to the spindle is +X at C0, then turns +Y, -X, -Y.

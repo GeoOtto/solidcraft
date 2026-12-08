@@ -802,6 +802,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
         Strategy::Engrave(_) => "Engrave",
+        Strategy::Scribe { .. } => "Scribe",
     }
     .to_string()
 }

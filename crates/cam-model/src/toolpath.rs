@@ -96,11 +96,12 @@ pub enum FindingKind {
         lengths: Vec<f64>,
     },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
-    /// own heights) would reach the setup's fixture `fixture` (its id). `length` is the path left
+    /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
+    /// like fixtures is told from the others). `length` is the path left
     /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
     /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
     FixtureBlocked { fixture: String, length: f64 },
-    /// The setup's fixture `fixture` could not be checked (`reason`: its model is missing, has
+    /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
