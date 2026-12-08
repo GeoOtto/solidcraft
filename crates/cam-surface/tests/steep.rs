@@ -487,6 +487,17 @@ fn facets_bench() {
             }
         }
         eprintln!("  facets - exact: {lo:.5} .. {hi:.5} mm, one-sided {miss}");
+        // The two-sided claim: the facets' height is no higher than the exact height of the tool
+        // grown by twice the bound (the tool stands within 2 bounds of touching).
+        let kind = if name.starts_with("ball") { (ToolKind::BallEndMill, 3.175, 3.175 / 2.0) } else if name.starts_with("flat") { (ToolKind::FlatEndMill, 6.35, 0.0) } else { (ToolKind::BullNoseEndMill, 6.35, 0.8) };
+        let fat = Stack::of(&tool(kind.0, kind.1, kind.2), 2.0 * chord + 1e-6).unwrap();
+        let mut over = f64::MIN;
+        for (&(x, y), a) in pts.iter().zip(&zs).step_by(3) {
+            if let (Some(a), Some(b)) = (a, drop(&part, &fat, x, y, 0.0005, Stop::NEVER).unwrap().z) {
+                over = over.max(a - b);
+            }
+        }
+        eprintln!("  facets - exact(tool grown by 2 bounds): at most {over:.5} mm (<= 0 wanted)");
         // fits just above / just below
         let t = std::time::Instant::now();
         let mut bad = 0;
