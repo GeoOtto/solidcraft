@@ -2366,6 +2366,23 @@ fn a_stamped_export_verifies_against_its_design_until_the_design_changes() {
     assert!(!String::from_utf8_lossy(&std::fs::read(&plain).unwrap()).contains("PROVENANCE"));
     assert_eq!(verify_export(&mut s, &plain)["status"], "not_stamped");
 
+    // Keywords alone: the Info entry, and still no stamp to check. With the stamp both are there.
+    let marked = folder.path("Marked.pdf");
+    run(&mut s, CMD, json!({"sheet": id, "format": "pdf", "path": marked, "stamp": false, "keywords": "reference print"}));
+    let text = String::from_utf8_lossy(&std::fs::read(&marked).unwrap()).into_owned();
+    assert!(text.contains("/Keywords (reference print)") && !text.contains("/Metadata "), "the Info entry and no packet");
+    assert_eq!(verify_export(&mut s, &marked)["status"], "not_stamped");
+    run(&mut s, CMD, json!({"sheet": id, "format": "pdf", "path": marked, "keywords": "reference print"}));
+    let text = String::from_utf8_lossy(&std::fs::read(&marked).unwrap()).into_owned();
+    assert!(text.contains("/Keywords (reference print)") && text.contains("/Metadata "), "beside the stamp's own entries");
+    for (bad, why) in [
+        (json!({"sheet": id, "path": folder.path("K.svg"), "keywords": "x"}), "pdf only"),
+        (json!({"sheet": id, "format": "pdf", "path": marked, "keywords": " "}), "1 to 200"),
+    ] {
+        let refused = s.execute(CMD, &bad).unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+    }
+
     // An SVG is stamped only when asked; its metadata reads back.
     let unstamped = run(&mut s, CMD, json!({"sheet": id}));
     assert!(unstamped.get("stamp").is_none() && !unstamped["svg"].as_str().unwrap().contains("<metadata>"));
