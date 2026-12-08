@@ -361,7 +361,20 @@ fn george_plate_timing() {
     };
     let region = vec![vec![[-2.0, -2.0], [102.0, -2.0], [102.0, 77.0], [-2.0, 77.0]]];
     let t0 = std::time::Instant::now();
-    let got = steep_shallow(&part, &stack, &region, &s, Stop::NEVER).unwrap();
+    let facets;
+    let surface: &dyn solidcraft_cam_surface::search::Surface = match std::env::var("GP_FACETS").ok().and_then(|v| v.parse::<f64>().ok()) {
+        Some(chord) => {
+            facets = facets_of(&george_plate(), chord);
+            eprintln!("facets: {} at chord {chord}, made in {:.3} s", facets.len(), t0.elapsed().as_secs_f64());
+            &facets
+        }
+        None => &part,
+    };
+    let got = steep_shallow(surface, &stack, &region, &s, Stop::NEVER).unwrap();
+    // The last word stays with the exact faces: every move checked on them.
+    let t1 = std::time::Instant::now();
+    let bad = verify(&part, &stack, None, &got.moves, None, 0.5 * tol, Stop::NEVER);
+    eprintln!("exact verify of the result: {:.1} s, {:?}", t1.elapsed().as_secs_f64(), bad);
     let mut kinds = std::collections::BTreeMap::new();
     for f in &got.findings {
         *kinds.entry(format!("{:?}", f.kind).chars().take(20).collect::<String>()).or_insert(0) += 1;
@@ -451,7 +464,7 @@ fn facets_bench() {
         eprintln!("{name}: {} facets in {:.3} s", f.len(), t.elapsed().as_secs_f64());
         let pts: Vec<(f64, f64)> = (0..100).flat_map(|i| (0..75).map(move |j| (i as f64 + 0.31, j as f64 + 0.37))).collect();
         let t = std::time::Instant::now();
-        let zs: Vec<Option<f64>> = pts.iter().map(|&(x, y)| f.drop(&stack, x, y).unwrap().z).collect();
+        let zs: Vec<Option<f64>> = pts.iter().map(|&(x, y)| f.drop_at(&stack, x, y).unwrap().z).collect();
         let dt = t.elapsed().as_secs_f64();
         eprintln!("  drop {:.2} us", dt / pts.len() as f64 * 1e6);
         let t = std::time::Instant::now();
@@ -479,10 +492,10 @@ fn facets_bench() {
         let mut bad = 0;
         for (&(x, y), z) in pts.iter().zip(&zs) {
             let Some(z) = z else { continue };
-            if f.fits(&stack, x, y, z + 1e-6).unwrap() != solidcraft_cam_surface::search::Fit::Proved {
+            if f.fits_at(&stack, x, y, z + 1e-6).unwrap() != solidcraft_cam_surface::search::Fit::Proved {
                 bad += 1;
             }
-            if f.fits(&stack, x, y, z - 1e-6).unwrap() == solidcraft_cam_surface::search::Fit::Proved {
+            if f.fits_at(&stack, x, y, z - 1e-6).unwrap() == solidcraft_cam_surface::search::Fit::Proved {
                 bad += 1;
             }
         }
@@ -499,7 +512,7 @@ fn facets_bench() {
             }
         }
         let t = std::time::Instant::now();
-        let got: Vec<MoveCheck> = pairs.iter().map(|&(a, b)| f.check_move(&stack, a, b).unwrap()).collect();
+        let got: Vec<MoveCheck> = pairs.iter().map(|&(a, b)| f.move_clear(&stack, a, b).unwrap()).collect();
         eprintln!("  check_move {:.2} us", t.elapsed().as_secs_f64() / pairs.len() as f64 * 1e6);
         let t = std::time::Instant::now();
         let want: Vec<MoveCheck> = pairs.iter().map(|&(a, b)| check_move(&part, &stack, a, b, 0.002, Stop::NEVER).unwrap()).collect();
@@ -518,7 +531,7 @@ fn facets_bench() {
             for s in 0..=20 {
                 let u = s as f64 / 20.0;
                 let p = [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), a[2] + u * (b[2] - a[2])];
-                if let Some(z) = f.drop(&stack, p[0], p[1]).unwrap().z {
+                if let Some(z) = f.drop_at(&stack, p[0], p[1]).unwrap().z {
                     worst = worst.max(z - p[2]);
                 }
             }

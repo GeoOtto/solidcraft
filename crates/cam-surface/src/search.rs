@@ -452,3 +452,50 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
     }
     Ok(MoveCheck::Clear)
 }
+
+/// What a 3D strategy asks of the part: the three questions above, answered by the exact search
+/// on a [`Part3d`], or in closed form on its [`crate::facets::Facets`] (the tool grown by the
+/// facets' bound, so every answer is as safe; the tolerances are then not needed and not read).
+pub trait Surface: Sync + std::fmt::Debug {
+    /// See [`drop`].
+    fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError>;
+    /// See [`fits`].
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError>;
+    /// See [`check_move`].
+    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError>;
+    /// A box the whole part lies in.
+    fn bounds(&self) -> Option<Box3>;
+}
+
+impl Surface for Part3d {
+    fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
+        drop(self, stack, x, y, tolerance, stop)
+    }
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError> {
+        fits(self, stack, x, y, z, tolerance, stop)
+    }
+    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError> {
+        check_move(self, stack, a, b, resolve, stop)
+    }
+    fn bounds(&self) -> Option<Box3> {
+        Part3d::bounds(self)
+    }
+}
+
+impl Surface for crate::facets::Facets {
+    fn drop(&self, stack: &Stack, x: f64, y: f64, _tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
+        stop.check()?;
+        self.drop_at(stack, x, y)
+    }
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, _tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError> {
+        stop.check()?;
+        self.fits_at(stack, x, y, z)
+    }
+    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], _resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError> {
+        stop.check()?;
+        self.move_clear(stack, a, b)
+    }
+    fn bounds(&self) -> Option<Box3> {
+        crate::facets::Facets::bounds(self)
+    }
+}

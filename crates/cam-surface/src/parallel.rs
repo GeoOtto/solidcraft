@@ -16,9 +16,9 @@
 use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 
 use crate::path::follow;
-use crate::search::{self, MoveCheck};
+use crate::search::MoveCheck;
 use crate::stack::{Part, Stack};
-use crate::{Part3d, Stop, SurfaceError};
+use crate::{search::Surface, Stop, SurfaceError};
 
 /// Most passes one operation may make (memory bound).
 pub const MAX_PASSES: usize = 100_000;
@@ -82,7 +82,7 @@ pub(crate) fn stretches(region: &[Vec<[f64; 2]>], c: f64) -> Vec<(f64, f64)> {
 
 /// Parallel passes over `part` with `stack`, inside `region` (closed loops the tool's centre may be
 /// in, in the toolpath frame's XY: outer loops counter-clockwise, holes clockwise).
-pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Parallel, stop: Stop) -> Result<Planned, SurfaceError> {
+pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Parallel, stop: Stop) -> Result<Planned, SurfaceError> {
     for (name, v) in [
         ("stepover", s.stepover),
         ("angle", s.angle),
@@ -242,7 +242,7 @@ fn inside(region: &[Vec<[f64; 2]>], a: [f64; 2], b: [f64; 2]) -> bool {
 /// two are close (both ways), else up, across above the part and down.
 #[allow(clippy::too_many_arguments)]
 fn link(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     out: &mut Planned,
@@ -257,7 +257,7 @@ fn link(
         if near
             && s.direction == CutDirection::Both
             && inside(region, [end[0], end[1]], [to[0], to[1]])
-            && search::check_move(part, stack, end, to, 0.25 * s.tolerance, stop)? == MoveCheck::Clear
+            && part.check_move(stack, end, to, 0.25 * s.tolerance, stop)? == MoveCheck::Clear
         {
             out.moves.push(mv(MoveKind::Linear, to, s.feed));
             return Ok(());
@@ -275,10 +275,10 @@ fn link(
 
 /// One finding for a pass's points the shank or holder held up: where the flutes alone would have
 /// gone furthest below.
-pub(crate) fn held(part: &Part3d, flutes: &Stack, points: &[[f64; 3]], s: &Parallel, stop: Stop) -> Result<Option<Finding>, SurfaceError> {
+pub(crate) fn held(part: &dyn Surface, flutes: &Stack, points: &[[f64; 3]], s: &Parallel, stop: Stop) -> Result<Option<Finding>, SurfaceError> {
     let mut worst: Option<([f64; 3], f64)> = None;
     for &p in points {
-        let d = search::drop(part, flutes, p[0], p[1], 0.5 * s.tolerance, stop)?;
+        let d = part.drop(flutes, p[0], p[1], 0.5 * s.tolerance, stop)?;
         let lift = p[2] - d.z.map_or(s.floor, |z| z.max(s.floor));
         if lift > s.tolerance && worst.is_none_or(|w| lift > w.1) {
             worst = Some((p, lift));

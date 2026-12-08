@@ -38,9 +38,9 @@ use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 use crate::parallel::{self, Parallel, Planned};
 
 use crate::path::{follow, widened};
-use crate::search::{self, Fit, MoveCheck};
+use crate::search::{Fit, MoveCheck};
 use crate::stack::{Part, Stack};
-use crate::{Part3d, Stop, SurfaceError};
+use crate::{search::Surface, Stop, SurfaceError};
 
 /// Most cells the split may read (memory and time bound); a coarser cell is taken to fit.
 pub const MAX_SPLIT_CELLS: usize = 250_000;
@@ -147,7 +147,7 @@ fn grow(marked: &[bool], n: usize, m: usize, cell: f64, reach: f64) -> Vec<bool>
 }
 
 #[allow(clippy::too_many_arguments)]
-fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepShallow, stop: Stop) -> Result<Split, SurfaceError> {
+fn split(part: &dyn Surface, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepShallow, stop: Stop) -> Result<Split, SurfaceError> {
     let (w, h) = (max[0] - min[0], max[1] - min[1]);
     let mut cell = (0.5 * s.stepover).clamp(MIN_CELL, MAX_CELL);
     while (w / cell).ceil() * (h / cell).ceil() > MAX_SPLIT_CELLS as f64 {
@@ -169,7 +169,7 @@ fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepSh
             stop.check()?;
             (0..=m)
                 .map(|j| {
-                    let d = search::drop(part, stack, min[0] + i as f64 * cell, min[1] + j as f64 * cell, dtol, stop)?;
+                    let d = part.drop(stack, min[0] + i as f64 * cell, min[1] + j as f64 * cell, dtol, stop)?;
                     Ok(d.z.map_or(s.floor, |z| z.max(s.floor)))
                 })
                 .collect::<Result<Vec<f64>, SurfaceError>>()
@@ -204,7 +204,7 @@ fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepSh
 
 /// Steep and shallow passes over `part` with `stack`, inside `region` (closed loops the tool's
 /// centre may be in, in the toolpath frame's XY: outer loops counter-clockwise, holes clockwise).
-pub fn steep_shallow(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, stop: Stop) -> Result<Planned, SurfaceError> {
+pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, stop: Stop) -> Result<Planned, SurfaceError> {
     for (name, v) in [
         ("slope", s.slope),
         ("stepdown", s.stepdown),
@@ -278,7 +278,7 @@ enum Kept {
 /// is before it.
 #[allow(clippy::too_many_arguments)]
 fn prove(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     s: &SteepShallow,
@@ -347,7 +347,7 @@ fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShal
 /// of a group is the one starting nearest the tool (as the guess sees it), else they go in order.
 #[allow(clippy::too_many_arguments)]
 fn keep_all(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     s: &SteepShallow,
@@ -465,7 +465,7 @@ struct Pushed {
 /// point within `reach` back.
 #[allow(clippy::too_many_arguments)]
 fn push(
-    part: &Part3d,
+    part: &dyn Surface,
     wide: &Stack,
     p: [f64; 2],
     n: [f64; 2],
@@ -527,8 +527,8 @@ fn push(
 
 /// Whether the tool fits with its tip at `q`, height `z`, proved at `tol`. (A coarser first
 /// question was tried: nearly every point asked is near the wall, so it only added work.)
-fn clear_at(part: &Part3d, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: Stop) -> Result<bool, SurfaceError> {
-    Ok(search::fits(part, wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
+fn clear_at(part: &dyn Surface, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: Stop) -> Result<bool, SurfaceError> {
+    Ok(part.fits(wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
 }
 
 /// The outward normal of a loop (the allowed side on its left) at each point.
@@ -552,7 +552,7 @@ fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
 
 #[allow(clippy::too_many_arguments)]
 fn steep_passes(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     sp: &Split,
@@ -683,8 +683,8 @@ fn steep_passes(
             // Proved at the coarser resolution where the contact is upright, else at the
             // finer one a sloped contact needs.
             let ok = crate::region::holds(region, a.p, b.p, 1e-9)
-                && (search::check_move(part, stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
-                    || search::check_move(part, stack, pa, pb, resolve, stop)? == MoveCheck::Clear);
+                && (part.check_move(stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
+                    || part.check_move(stack, pa, pb, resolve, stop)? == MoveCheck::Clear);
             let mid = || -> Result<Option<Pushed>, SurfaceError> {
                 let m = [0.5 * (a.p[0] + b.p[0]), 0.5 * (a.p[1] + b.p[1])];
                 let (dx, dy) = (b.p[0] - a.p[0], b.p[1] - a.p[1]);
@@ -791,7 +791,7 @@ fn steep_passes(
 
 /// Where the flutes alone (widened as the pushed points were) could stand further towards the
 /// part than a piece does: the holder or shank held it off. The first such point, with how far.
-fn held_off(part: &Part3d, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow, stop: Stop) -> Result<Option<Finding>, SurfaceError> {
+fn held_off(part: &dyn Surface, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow, stop: Stop) -> Result<Option<Finding>, SurfaceError> {
     for w in piece.windows(2) {
         let (a, b) = (w[0], w[1]);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -804,7 +804,7 @@ fn held_off(part: &Part3d, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow,
         let mut held = 0.0;
         while d < 64.0 {
             let q = [a[0] + d * n[0], a[1] + d * n[1]];
-            if search::fits(part, flutes, q[0], q[1], a[2], s.tolerance, stop)? != Fit::Proved {
+            if part.fits(flutes, q[0], q[1], a[2], s.tolerance, stop)? != Fit::Proved {
                 break;
             }
             held = d;
@@ -819,7 +819,7 @@ fn held_off(part: &Part3d, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow,
 
 #[allow(clippy::too_many_arguments)]
 fn shallow_passes(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     sp: &Split,

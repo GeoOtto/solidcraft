@@ -11,7 +11,7 @@
 //! checks, so a cell too much or too little here is never a gouge.
 
 use crate::stack::{Part, Piece, Stack};
-use crate::{Part3d, Stop, SurfaceError};
+use crate::{search::Surface, Stop, SurfaceError};
 
 /// Most cells along the longer side of the part's box.
 const CELLS: f64 = 400.0;
@@ -21,7 +21,7 @@ const MIN_CELL: f64 = 0.1;
 /// The outer loops (counter-clockwise, straight runs, the first point not repeated) of the part's
 /// outline seen from above, grown by `grow` (mm, at least 0). Through-holes are left in (the tool
 /// centre may cross them: nothing under the tool is ever cut). Empty when the part has no faces.
-pub fn outline(part: &Part3d, grow: f64, stop: Stop) -> Result<Vec<Vec<[f64; 2]>>, SurfaceError> {
+pub fn outline(part: &dyn Surface, grow: f64, stop: Stop) -> Result<Vec<Vec<[f64; 2]>>, SurfaceError> {
     if !(grow.is_finite() && grow >= 0.0) {
         return Err(SurfaceError::Parameter { name: "boundary offset", value: grow });
     }

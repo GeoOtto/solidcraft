@@ -351,7 +351,7 @@ impl Facets {
 
     /// The lowest tip height at `(x, y)` with the tool, grown by the bound, out of every facet:
     /// never below the true height (see the module docs).
-    pub fn drop(&self, stack: &Stack, x: f64, y: f64) -> Result<Drop, SurfaceError> {
+    pub fn drop_at(&self, stack: &Stack, x: f64, y: f64) -> Result<Drop, SurfaceError> {
         if !(x.is_finite() && y.is_finite()) {
             return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
         }
@@ -360,7 +360,7 @@ impl Facets {
     }
 
     /// Whether the tip may stand at `(x, y, z)`: proved, or the facet point that holds it above.
-    pub fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64) -> Result<Fit, SurfaceError> {
+    pub fn fits_at(&self, stack: &Stack, x: f64, y: f64, z: f64) -> Result<Fit, SurfaceError> {
         if !(x.is_finite() && y.is_finite()) {
             return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
         }
@@ -375,7 +375,7 @@ impl Facets {
 
     /// Whether the tip moving straight from `a` to `b` keeps the tool, grown by the bound, out of
     /// every facet.
-    pub fn check_move(&self, stack: &Stack, a: P3, b: P3) -> Result<MoveCheck, SurfaceError> {
+    pub fn move_clear(&self, stack: &Stack, a: P3, b: P3) -> Result<MoveCheck, SurfaceError> {
         if !a.iter().chain(b.iter()).all(|v| v.is_finite()) {
             return Err(SurfaceError::Parameter { name: "move end", value: f64::NAN });
         }
