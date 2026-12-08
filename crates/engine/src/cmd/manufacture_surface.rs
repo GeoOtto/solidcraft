@@ -42,12 +42,13 @@ const PLUNGE_FROM: f64 = 2.54;
 /// plate sat for minutes, one level after another on one core): one level per core on the
 /// kernel's own threads, since a level's clearing calls the kernel. The cores a level does not
 /// take are shared out to the searches inside each level.
-fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync)) -> Vec<Option<rough3d::LevelDone>> {
+/// The calling thread runs no level: it waits, telling the progress bar how far the levels have got.
+fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync), wait: &mut dyn FnMut()) -> Vec<Option<rough3d::LevelDone>> {
     let cores = solidcraft_cam_par::threads().max(1);
     let lanes = cores.min(n).max(1);
     let inside = (cores / lanes).max(1);
     let items: Vec<usize> = (0..n).collect();
-    solidcraft_kernel::map_on_threads(&items, lanes, |&i| solidcraft_cam_par::with_threads(inside, || job(i)))
+    solidcraft_kernel::map_on_threads_watched(&items, lanes, |&i| solidcraft_cam_par::with_threads(inside, || job(i)), wait)
 }
 
 /// The 3D toolpath of `op` (with `tool`, in `setup`), and the bodies it read (for keeping it until

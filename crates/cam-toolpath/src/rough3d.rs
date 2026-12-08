@@ -15,7 +15,9 @@ use solidcraft_cam_surface::{Part3d, Stack, SurfaceError, verify::verify, waterl
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
-use crate::adaptive::{Area, Entry, FrontStyle, clear_level};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::adaptive::{Area, Entry, FrontStyle, clear_level_reporting};
 use crate::outline::regions_of;
 use crate::remaining::{Remaining, section_of, to_clear};
 use crate::{Cutter, Feeds, Region2, Seg2, Stop, ToolpathError};
@@ -131,9 +133,15 @@ struct LevelOut {
 }
 
 /// Runs `job(0..n)` and gives the answers in order (`None` for a job that was lost), perhaps on
-/// several threads at once. The jobs call the kernel, so the threads must be the kernel's own
-/// (`solidcraft_kernel::map_on_threads`), never plain ones.
-pub type Spread<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) -> LevelDone + Sync)) -> Vec<Option<LevelDone>>;
+/// several threads at once, calling `wait` on the calling thread every so often while they run
+/// (there the progress bar hears how far the levels have got). The jobs call the kernel, so the
+/// threads must be the kernel's own (`solidcraft_kernel::map_on_threads_watched`), never plain
+/// ones.
+pub type Spread<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) -> LevelDone + Sync), &mut dyn FnMut()) -> Vec<Option<LevelDone>>;
+
+/// The share of a level's progress spent before its clearing starts (the level's outline, read
+/// from the part); the clearing tells how far it has got through the rest.
+const LEVEL_OUTLINE_SHARE: f64 = 0.1;
 
 /// 3D adaptive roughing of `part` with `stack` (the tool and its stock to leave, groups included)
 /// inside `boundary` (regions the tool's centre may be in, in the toolpath frame's XY).
@@ -144,7 +152,7 @@ pub type Spread<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) -> LevelDone + Sync)) ->
 /// above its top are skipped. It never turns a feed into a rapid or keeps the tool down.
 ///
 /// `surface_stop` ends it at the next level or search once its flag is set, and is told the
-/// fraction of the levels done.
+/// fraction of the levels done ([`rough_spread`] also tells it how far each level has got).
 #[allow(clippy::too_many_arguments)]
 pub fn rough<K: Regions + Sync>(
     kernel: &K,
@@ -211,6 +219,8 @@ pub fn rough_spread<K: Regions + Sync>(
     // lower one, and so is what a level that could not be cleared left.
     let mut done_at: Option<f64> = None;
     let count = zs.len().max(1);
+    // The share last shown: never shown going back when levels are worked out again.
+    let mut shown: f64 = 0.0;
     let keep = |o: LevelOut, z: f64, out: &mut Roughed, from: &mut f64, done_at: &mut Option<f64>| {
         out.moves.extend(o.moves);
         out.findings.extend(o.findings);
@@ -224,12 +234,13 @@ pub fn rough_spread<K: Regions + Sync>(
     let mut k = 0;
     while k < zs.len() {
         stop.check()?;
-        surface_stop.report(k as f64 / count as f64);
-        let Some(spread) = spread.filter(|_| zs.len() - k > 1) else {
+        shown = shown.max(k as f64 / count as f64);
+        surface_stop.report(shown);
+        let Some(spread) = spread else {
             // One after another, each from where the tool is.
             let z = zs[k];
             let start = out.moves.last().map(|m| m.to);
-            let o = job.level(z, from, done_at, Some(start), surface_stop)?;
+            let o = job.level(z, from, done_at, Some(start), surface_stop, &|_| {})?;
             keep(o, z, &mut out, &mut from, &mut done_at);
             k += 1;
             continue;
@@ -238,14 +249,35 @@ pub fn rough_spread<K: Regions + Sync>(
         // that the level above each was cut and done.
         let (k0, from0, done0, zs) = (k, from, done_at, &zs[..]);
         let guess = move |j: usize| if j == k0 { (from0, done0) } else { (zs[j - 1], Some(zs[j - 1])) };
-        let made = spread(zs.len() - k0, &|i| {
-            let (from, done_at) = guess(k0 + i);
-            let quiet = match flag {
-                Some(f) => solidcraft_cam_surface::Stop::on(f),
-                None => solidcraft_cam_surface::Stop::NEVER,
-            };
-            LevelDone(job.level(zs[k0 + i], from, done_at, None, quiet))
-        });
+        // How far each level has got (0 to 1, as the bits of an f64: for numbers of one sign
+        // their order is the numbers' order, so the largest wins and the share never goes back).
+        let got: Vec<AtomicU64> = (k0..zs.len()).map(|_| AtomicU64::new(0)).collect();
+        let mut wait = || {
+            let levels: f64 = got.iter().map(|g| f64::from_bits(g.load(Ordering::Relaxed))).sum();
+            shown = shown.max((k0 as f64 + levels) / count as f64);
+            surface_stop.report(shown);
+        };
+        let made = spread(
+            zs.len() - k0,
+            &|i| {
+                let (from, done_at) = guess(k0 + i);
+                let quiet = match flag {
+                    Some(f) => solidcraft_cam_surface::Stop::on(f),
+                    None => solidcraft_cam_surface::Stop::NEVER,
+                };
+                let reached = |f: f64| {
+                    if let Some(g) = got.get(i)
+                        && f.is_finite()
+                    {
+                        g.fetch_max(f.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+                    }
+                };
+                let level = job.level(zs[k0 + i], from, done_at, None, quiet, &reached);
+                reached(1.0);
+                LevelDone(level)
+            },
+            &mut wait,
+        );
         for (i, got) in made.into_iter().enumerate() {
             let j = k0 + i;
             let z = zs[j];
@@ -256,7 +288,7 @@ pub fn rough_spread<K: Regions + Sync>(
             let mut o = match got {
                 Some(LevelDone(o)) => o?,
                 // A job that was lost is done here.
-                None => job.level(z, from, done_at, Some(out.moves.last().map(|m| m.to)), surface_stop)?,
+                None => job.level(z, from, done_at, Some(out.moves.last().map(|m| m.to)), surface_stop, &|_| {})?,
             };
             // The link into the level, from where the tool really is: the one move its own proof
             // could not cover. Not proved, the level is worked out again as one after another
@@ -266,13 +298,14 @@ pub fn rough_spread<K: Regions + Sync>(
             if let (true, Some(at), Some(first)) = (o.cut, start, first) {
                 match verify(part, stack, None, &o.moves[..=first], Some(at), s.tolerance, surface_stop) {
                     Ok(()) => {}
-                    Err(SurfaceError::Unsafe { .. }) => o = job.level(z, from, done_at, Some(start), surface_stop)?,
+                    Err(SurfaceError::Unsafe { .. }) => o = job.level(z, from, done_at, Some(start), surface_stop, &|_| {})?,
                     Err(e) => return Err(e.into()),
                 }
             }
             keep(o, z, &mut out, &mut from, &mut done_at);
             k = j + 1;
-            surface_stop.report(k as f64 / count as f64);
+            shown = shown.max(k as f64 / count as f64);
+            surface_stop.report(shown);
         }
     }
     surface_stop.report(1.0);
@@ -303,6 +336,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         band_top: Option<f64>,
         start: Option<Option<[f64; 3]>>,
         surface_stop: solidcraft_cam_surface::Stop<'_>,
+        progress: &(dyn Fn(f64) + Sync),
     ) -> Result<LevelOut, Rough3dError> {
         let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi) } = *self;
         let stop = match surface_stop.flag() {
@@ -391,7 +425,23 @@ impl<K: Regions + Sync> Job<'_, K> {
                 out.done = true;
                 break;
             }
-            match clear_level(kernel, Area::ToolCentre(&area), material.as_deref(), cutter, z, s.ae, feeds, &entry, s.style, stop) {
+            // A coarser outline tried after a failed one starts the clearing's share over; the
+            // share shown holds still until it passes where the first got to.
+            let clearing = |f: f64| progress(LEVEL_OUTLINE_SHARE + (1.0 - LEVEL_OUTLINE_SHARE) * f);
+            progress(LEVEL_OUTLINE_SHARE);
+            match clear_level_reporting(
+                kernel,
+                Area::ToolCentre(&area),
+                material.as_deref(),
+                cutter,
+                z,
+                s.ae,
+                feeds,
+                &entry,
+                s.style,
+                stop,
+                &clearing,
+            ) {
                 Ok((moves, findings)) => {
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser

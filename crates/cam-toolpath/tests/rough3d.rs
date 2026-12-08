@@ -478,9 +478,14 @@ fn a_large_floor_skin_is_capped_so_rest_never_leaves_much_on_a_floor() {
 }
 
 /// Every job on its own thread, answers in order.
-fn on_threads(n: usize, job: &(dyn Fn(usize) -> LevelDone + Sync)) -> Vec<Option<LevelDone>> {
+fn on_threads(n: usize, job: &(dyn Fn(usize) -> LevelDone + Sync), wait: &mut dyn FnMut()) -> Vec<Option<LevelDone>> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..n).map(|i| scope.spawn(move || job(i))).collect();
+        while handles.iter().any(|h| !h.is_finished()) {
+            wait();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        wait();
         handles.into_iter().map(|h| h.join().ok()).collect()
     })
 }
@@ -504,6 +509,9 @@ fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
     assert_eq!(one, all);
     let heard = heard.into_inner();
     assert!(heard.windows(2).all(|w| w[0] <= w[1]) && heard.last().copied() == Some(1.0), "{heard:?}");
+    // The bar moves while the levels are being worked out, not only as each is joined.
+    let count = solidcraft_cam_toolpath::rough3d::levels(s.top, s.bottom, s.stepdown).unwrap().len() as f64;
+    assert!(heard.iter().any(|f| (f * count).fract() > 1e-6), "only whole levels heard: {heard:?}");
 
     for (bottom, top) in [(0.0, 9.0), (0.0, 30.0), (6.0, 10.5)] {
         let ring = Ring::new(20.0, 28.0, bottom, top);

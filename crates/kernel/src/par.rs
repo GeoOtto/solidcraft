@@ -77,6 +77,26 @@ pub fn map_with_local_pools<T: Sync, R: Send>(items: &[T], max_threads: usize, f
 /// `f` over `items` as [`for_each_on_threads`] runs it, results in item order (`None` where an
 /// item panicked).
 pub fn map_on_threads<T: Sync, R: Send>(items: &[T], max_threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<Option<R>> {
+    run_on_threads(items, max_threads, f, None)
+}
+
+/// How often [`map_on_threads_watched`] calls its `wait` while the items run.
+const WAIT_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// [`map_on_threads`], with the calling thread kept free: it runs no item itself while another
+/// thread can, and calls `wait` about every tenth of a second until they are all done (and once
+/// more at the end), for work that must stay on the calling thread, such as telling a progress
+/// bar how far the items have got. Up to `max_threads` threads run the items, as before.
+pub fn map_on_threads_watched<T: Sync, R: Send>(
+    items: &[T],
+    max_threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+    wait: &mut dyn FnMut(),
+) -> Vec<Option<R>> {
+    run_on_threads(items, max_threads, f, Some(wait))
+}
+
+fn run_on_threads<T: Sync, R: Send>(items: &[T], max_threads: usize, f: impl Fn(&T) -> R + Sync, wait: Option<&mut dyn FnMut()>) -> Vec<Option<R>> {
     // The threads run under the caller's validation mode (`crate::validation`), rigor
     // (`crate::rigor`), stop token, watch (`crate::watch`), test heal preference and
     // traced run (`solidcraft_smlib::trace`).
@@ -103,7 +123,7 @@ pub fn map_on_threads<T: Sync, R: Send>(items: &[T], max_threads: usize, f: impl
     {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let threads = std::thread::available_parallelism().map(usize::from).unwrap_or(1).min(max_threads).min(items.len());
-        if threads > 1 {
+        if threads > 1 || (wait.is_some() && threads == 1) {
             let next = AtomicUsize::new(0);
             let work = || {
                 let mut done = Vec::new();
@@ -117,8 +137,21 @@ pub fn map_on_threads<T: Sync, R: Send>(items: &[T], max_threads: usize, f: impl
             let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
             std::thread::scope(|scope| {
                 // A thread that cannot start leaves its share to the others.
-                let helpers: Vec<_> = (1..threads).filter_map(|_| kernel_thread("solidcraft-each").spawn_scoped(scope, work).ok()).collect();
-                let mut all = work();
+                // Watched, the calling thread waits and every item runs on a helper.
+                let own = usize::from(wait.is_none());
+                let helpers: Vec<_> = (own..threads).filter_map(|_| kernel_thread("solidcraft-each").spawn_scoped(scope, work).ok()).collect();
+                let mut all = match wait {
+                    Some(wait) if !helpers.is_empty() => {
+                        while helpers.iter().any(|h| !h.is_finished()) {
+                            wait();
+                            std::thread::sleep(WAIT_TICK);
+                        }
+                        wait();
+                        Vec::new()
+                    }
+                    // No helper could start: the items run here.
+                    _ => work(),
+                };
                 for h in helpers {
                     // `work` never panics (every item runs under the guard).
                     if let Ok(done) = h.join() {
@@ -135,7 +168,11 @@ pub fn map_on_threads<T: Sync, R: Send>(items: &[T], max_threads: usize, f: impl
         }
     }
     let _ = max_threads;
-    items.iter().map(one).collect()
+    let out = items.iter().map(one).collect();
+    if let Some(wait) = wait {
+        wait();
+    }
+    out
 }
 
 #[cfg(test)]
@@ -153,6 +190,30 @@ mod tests {
         });
         for (i, r) in result.iter().enumerate() {
             assert_eq!(r.as_ref().ok().copied(), (i != 7).then_some(i * 2));
+        }
+    }
+
+    #[test]
+    fn watched_items_run_off_the_calling_thread_which_hears_each_tick() {
+        let caller = std::thread::current().id();
+        let items: Vec<usize> = (0..6).collect();
+        let mut ticks = 0;
+        let out = map_on_threads_watched(
+            &items,
+            3,
+            |i| {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                (*i * 3, std::thread::current().id())
+            },
+            &mut || ticks += 1,
+        );
+        assert!(ticks >= 1, "the wait is called at least once at the end");
+        for (i, r) in out.iter().enumerate() {
+            let Some((v, at)) = r else { panic!("item {i} was lost") };
+            assert_eq!(*v, i * 3);
+            if std::thread::available_parallelism().map(usize::from).unwrap_or(1) > 1 {
+                assert_ne!(*at, caller, "item {i} ran on the calling thread");
+            }
         }
     }
 
