@@ -121,6 +121,8 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
     assert_eq!(g["generated"][0]["findings"], json!([]), "a plain pocket reports nothing");
     assert!((stats["z_min"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.0);
+    let took = stats["generate_time_s"].as_f64().unwrap();
+    assert!(took > 0.0, "the time it took to make is kept: {stats}");
     // The 10 mm tool's centre stays 5 mm inside the 20 x 20 floor (10..30): 15..25 in X and Y,
     // wherever it is below the top.
     for m in moves_of(&mut s, &op) {
@@ -131,6 +133,8 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
     // Asked again with nothing changed: the same toolpath, not made again.
     let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     assert_eq!(again["generated"][0]["reused"], json!(true));
+    assert_eq!(again["generated"][0]["stats"]["generate_time_s"].as_f64(), Some(took), "taken again, it keeps the time it was made in");
+    assert_eq!(shown_toolpaths(&s)[0].generate_time_s, took);
     // An unrelated change to the design leaves the body's shape, so the toolpath stays.
     run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}));
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"], json!(true));
@@ -864,4 +868,16 @@ fn a_pilot_hole_counts_only_as_deep_as_its_tool_cuts_its_whole_diameter() {
     assert!(at(&tool("drill", 0.0, None)).is_some_and(|d| (d - 8.0).abs() < 1e-12));
     assert_eq!(at(&tool("spot_drill", 0.0, Some(std::f64::consts::FRAC_PI_2))), None);
     assert_eq!(at(&tool("counter_sink", 0.0, None)), None);
+}
+
+#[test]
+fn a_bottom_that_is_not_below_the_top_is_refused_in_the_forms_words() {
+    use solidcraft_cam_toolpath::ToolpathError;
+    for name in ["bottom (below the top)", "bottom (not below the top)", "bottom height (above the top)"] {
+        let said = height_words(ToolpathError::Parameter { name, value: 0.0 }.to_string());
+        assert!(said.starts_with("Bottom height must be below Top height"), "{said}");
+        assert!(!said.contains("not usable"), "{said}");
+    }
+    let other = ToolpathError::Parameter { name: "stepdown", value: 0.0 }.to_string();
+    assert_eq!(height_words(other.clone()), other, "other refusals are left as they are");
 }

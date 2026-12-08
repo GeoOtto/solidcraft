@@ -828,6 +828,11 @@ fn program_view(
         let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
         let mut eye = was;
         let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0, Some(&mut eye));
+        // Hovering a row says how long its toolpaths took to generate (a setup: all of its).
+        let row = match crate::manufacture_toolpath_view::generated_in(app, &ops) {
+            Some(took) => row.on_hover_text(took),
+            None => row,
+        };
         if eye != was {
             crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
         }
@@ -854,6 +859,10 @@ fn program_view(
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
             let mut eye = was;
             let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent, Some(&mut eye));
+            let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {
+                Some(took) => row.on_hover_text(took),
+                None => row,
+            };
             if eye != was {
                 crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &[oid.as_str()], eye);
             }
@@ -907,6 +916,7 @@ fn program_view(
         _ => None,
     };
     if let Some(op) = &picked_operation {
+        crate::manufacture_toolpath_view::generate_time_line(app, ui, op);
         crate::manufacture_toolpath_view::findings_list(app, ui, op);
     }
     // The stock is shown after the picked operation; with a setup picked, after its last

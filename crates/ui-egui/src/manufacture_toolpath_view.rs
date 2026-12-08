@@ -349,6 +349,39 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
     r.interact(egui::Sense::click()).clicked()
 }
 
+/// How long operation `operation`'s current toolpath took to make, s; none while it has none.
+pub(crate) fn generate_time(app: &SolveApp, operation: &str) -> Option<f64> {
+    shown_toolpaths(&app.session).into_iter().find(|tp| tp.operation == operation).map(|tp| tp.generate_time_s)
+}
+
+/// A time to make toolpaths as a person reads it: "0.04 s", "4.2 s", "1 min 12 s".
+pub(crate) fn time_text(seconds: f64) -> String {
+    let s = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    if s < 0.995 {
+        format!("{s:.2} s")
+    } else if s < 59.95 {
+        format!("{s:.1} s")
+    } else {
+        let whole = s.round();
+        format!("{} min {} s", (whole / 60.0).floor(), whole % 60.0)
+    }
+}
+
+/// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
+/// operation's time, or a setup's total. None while none of them is generated.
+pub(crate) fn generated_in(app: &SolveApp, ops: &[&str]) -> Option<String> {
+    let times: Vec<f64> =
+        shown_toolpaths(&app.session).into_iter().filter(|tp| ops.contains(&tp.operation.as_str())).map(|tp| tp.generate_time_s).collect();
+    (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
+}
+
+/// The picked operation's time to generate, a line under the tree. Nothing until generated.
+pub(crate) fn generate_time_line(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
+    if let Some(text) = generated_in(app, &[operation]) {
+        crate::ui_kit::text(ui, &text, crate::ui_kit::Text::Note("cam_generated_in"));
+    }
+}
+
 /// The picked operation's findings, one line each, under the tree. Nothing when it has none.
 pub(crate) fn findings_list(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
     let findings = findings_of(app, operation);
