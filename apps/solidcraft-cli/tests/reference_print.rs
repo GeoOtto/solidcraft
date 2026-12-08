@@ -1,0 +1,143 @@
+//! `solidcraft-cli reference-print`: a basic reference print of a part that has none, made from
+//! its model with no window, and never written over a print that exists.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{Value, json};
+use solidcraft_engine::Session;
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("solidcraft-reference-print-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_string_lossy().into_owned()
+    }
+
+    /// A design saved here as `name`: `commands` run in order on an empty one.
+    fn design(&self, name: &str, commands: &[(&str, Value)]) -> String {
+        let mut s = Session::default();
+        for (id, p) in commands {
+            s.execute(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+        let path = self.path(name);
+        s.execute("file.save", &json!({"path": path})).unwrap();
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn print(model: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_solidcraft-cli")).arg("reference-print").arg(model).args(args).output().unwrap()
+}
+
+fn report(output: &Output) -> Value {
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stdout)))
+}
+
+/// A 60 x 40 x 20 mm block: its print has the three overall sizes in both units, inches first, the
+/// title block's fields as given, and the Keywords mark that tells it from a customer's print.
+#[test]
+fn a_block_gets_a_print_with_its_overall_sizes_in_both_units() {
+    let scratch = Scratch::new();
+    let model = scratch.design("Block.sc", &[("solid.box", json!({"length": 60, "width": 40, "height": 20}))]);
+    let pdf = scratch.path("P-100_Rev_B_Reference_Print.pdf");
+    let made = report(&print(
+        &model,
+        &[
+            "--out",
+            &pdf,
+            "--part",
+            "P-100",
+            "--rev",
+            "B",
+            "--name",
+            "BLOCK",
+            "--material",
+            "6061-T6",
+            "--customer",
+            "ABC1",
+            "--work-order",
+            "26-0001",
+            "--date",
+            "12/07/2026",
+        ],
+    ));
+    assert_eq!(made["drawing"], "P-100 Rev B Reference Print");
+    assert_eq!(made["overall_mm"], json!([60.0, 40.0, 20.0]));
+    let texts: Vec<&str> = made["dimensions"].as_array().unwrap().iter().map(|d| d["text"].as_str().unwrap_or("left out")).collect();
+    assert_eq!(texts, ["2.362 [60.00]", "0.787 [20.00]", "1.575 [40.00]"], "width and height on the front view, depth on the top view");
+    assert_eq!(made["notes"], json!([]));
+
+    let bytes = std::fs::read(&pdf).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("/Keywords (reference print)"), "the mark a filing tool reads");
+    assert!(!text.contains("PROVENANCE"), "no stamp line: the print is not a record of a saved design");
+}
+
+/// Millimetres first when asked, and a caller's own Keywords mark.
+#[test]
+fn units_and_keywords_are_the_callers_to_choose() {
+    let scratch = Scratch::new();
+    let model = scratch.design("Block.sc", &[("solid.box", json!({"length": 60, "width": 40, "height": 20}))]);
+    let pdf = scratch.path("Metric.pdf");
+    let made = report(&print(&model, &["--out", &pdf, "--units", "mm", "--keywords", "shop reference print"]));
+    assert_eq!(made["dimensions"][0]["text"], "60.00 [2.362]");
+    assert_eq!(made["drawing"], "Block Reference Print", "named for the file when no part number is given");
+    assert!(String::from_utf8_lossy(&std::fs::read(&pdf).unwrap()).contains("/Keywords (shop reference print)"));
+}
+
+/// A round bar has no two flat faces across it: those sizes are left off the views, each with its
+/// reason, the print is still made, and the overall size the title block shows is whole. A part
+/// whose longest side is not along X is turned so that side runs across the sheet.
+#[test]
+fn a_round_part_keeps_its_overall_size_where_a_view_cannot_show_it() {
+    let scratch = Scratch::new();
+    let model = scratch.design("Bar.sc", &[("solid.cylinder", json!({"radius": 10, "height": 50}))]);
+    let pdf = scratch.path("Bar.pdf");
+    let made = report(&print(&model, &["--out", &pdf]));
+    assert_eq!(made["overall_mm"], json!([20.0, 20.0, 50.0]));
+    let dimensions = made["dimensions"].as_array().unwrap();
+    assert_eq!(dimensions.len(), 3);
+    assert!(dimensions.iter().any(|d| d["left_out"].is_string()), "{made}");
+    assert_eq!(
+        (&dimensions[0]["direction"], &dimensions[0]["text"]),
+        (&json!("horizontal"), &json!("1.969 [50.00]")),
+        "it stands along Z in the model and lies across the sheet, its length between its two flat ends: {made}"
+    );
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+}
+
+/// A print that exists is never written over, and a file that is not a PDF is never the output.
+#[test]
+fn an_existing_print_is_left_as_it_is() {
+    let scratch = Scratch::new();
+    let model = scratch.design("Block.sc", &[("solid.box", json!({"length": 60, "width": 40, "height": 20}))]);
+    let pdf = scratch.path("Customer print.pdf");
+    std::fs::write(&pdf, b"the customer's own print").unwrap();
+    let refused = print(&model, &["--out", &pdf]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("exists already and is left as it is"), "{}", String::from_utf8_lossy(&refused.stderr));
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"the customer's own print");
+
+    let wrong = print(&model, &["--out", &scratch.path("Print.svg")]);
+    assert!(!wrong.status.success() && String::from_utf8_lossy(&wrong.stderr).contains("--out is a .pdf file"));
+    let units = print(&model, &["--out", &scratch.path("Print.pdf"), "--units", "furlongs"]);
+    assert!(!units.status.success() && !std::path::Path::new(&scratch.path("Print.pdf")).exists());
+}

@@ -44,7 +44,8 @@
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate, Tool, ToolKind, Toolpath, WorkOffset,
+    AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate, Tool, ToolKind,
+    Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -225,9 +226,13 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     let mut runs: Vec<Run> = Vec::new();
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
-            // A toolpath whose tool is missing (a Manual NC entry has none) is left out when
-            // posted; it splits nothing.
-            let key = find_tool(job.tools, tp).ok().and_then(|tool| tool.manual_tool_change.then_some(tool.number));
+            // A toolpath whose tool is missing (a Manual NC entry has none), or that has no moves, is left out when posted;
+            // it splits nothing.
+            let key = if has_no_moves(tp) {
+                runs.last().and_then(|r| r.hand_loaded)
+            } else {
+                find_tool(job.tools, tp).ok().and_then(|tool| tool.manual_tool_change.then_some(tool.number))
+            };
             match runs.last_mut() {
                 Some(run) if run.hand_loaded == key => match run.ranges.last_mut() {
                     Some((last_si, _, end)) if *last_si == si && *end == ti => *end = ti + 1,
@@ -530,6 +535,10 @@ impl<'a> Haas<'a> {
                 continue;
             }
             for tp in s.toolpaths {
+                if has_no_moves(tp) {
+                    order.push(Err(no_moves_why(tp)));
+                    continue;
+                }
                 // Manual NC entries are written from the next post change on; until then left out.
                 if tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Manual { .. })) {
                     order.push(Err(MANUAL_NOT_YET.into()));
@@ -1699,6 +1708,18 @@ impl<'a> Haas<'a> {
 }
 
 // ----- helpers -------------------------------------------------------------------------------------
+
+/// A toolpath with nothing to cut: no move but section marks (Generate never refuses, so an
+/// operation it could make nothing for still arrives here). It is left out of the program by
+/// name, with no tool change or spindle block for it.
+pub(crate) fn has_no_moves(tp: &Toolpath) -> bool {
+    tp.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. }))
+}
+
+/// The left-out warning for a toolpath with no moves.
+pub(crate) fn no_moves_why(tp: &Toolpath) -> String {
+    format!("{} has no moves", tp.operation)
+}
 
 pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
