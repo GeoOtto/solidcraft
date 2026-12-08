@@ -142,6 +142,7 @@ fn setup(offset: u32) -> Setup {
         stock: Stock::Box { min: [0.0; 3], max: [IN; 3], tenon: None },
         stock_rule: None,
         fixture_bodies: vec![],
+        zero_from: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -278,6 +279,17 @@ M30
 %
 ";
     assert_eq!(text, expected);
+}
+
+#[test]
+fn air_through_the_tool_turns_on_and_off_where_flood_does() {
+    // George, 2026-12-06: through-tool air blast is M73 on, M74 off on the shop's Haas mills.
+    let mut blast = path("Blast", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    blast.coolant = Coolant::AirThroughTool;
+    let text = run(&vf2(), &[blast]);
+    assert_block(&text, &["G00 G90 G54 X0. Y0. S5000 M03", "G43 H1 Z1. M73"]);
+    assert_block(&text, &["M74", "M05"]);
+    assert!(!text.contains("M08") && !text.contains("M09"), "{text}");
 }
 
 #[test]
@@ -575,6 +587,261 @@ fn metric_engraving_writes_millimetres() {
     assert_block(&text, &["G47 P0 (A1) X10. Y5. I0. J3. R2.5 Z-0.1 F400. E250.", "G80"]);
 }
 
+// ----- probing ----------------------------------------------------------------------------------
+// Expected G65 lines follow the formats in Renishaw's Inspection Plus manual for Haas (H-2000-6222):
+// P9832 / P9833 pp. 9-22 / 9-23, P9810 p. 5-2, P9811 p. 7-2, P9812 pp. 7-5 / 7-6, P9814
+// pp. 7-9 / 7-10, S for the offset updated p. 3-2. Lengths are the moves' own numbers / 25.4.
+
+/// The shop's probe tool: T24, a 6 mm stylus.
+fn probe_tools() -> Vec<Tool> {
+    let mut t = tools();
+    t.push(tool("probe", 24, ToolKind::Probe, 6.0, "OMP40-2 6MM PROBE"));
+    t
+}
+
+/// A protected move at the shop's 40 in/min.
+fn guarded(to: [f64; 3]) -> Move {
+    Move { kind: MoveKind::ProbeMove, to, axis: UP, feed: 40.0 * IN }
+}
+
+/// A cycle starting at `to`, with the shop's 0.4 in overtravel and the manual's 0.2 in clearance.
+fn probe_at(to: [f64; 3], cycle: solidcraft_cam_model::ProbeCycle) -> Move {
+    probe_updating(to, cycle, solidcraft_cam_model::ProbeUpdate::WorkOffset)
+}
+
+/// The same cycle, updating what `update` says.
+fn probe_updating(to: [f64; 3], cycle: solidcraft_cam_model::ProbeCycle, update: solidcraft_cam_model::ProbeUpdate) -> Move {
+    Move { kind: MoveKind::Probe { cycle, overtravel: 0.4 * IN, clearance: 0.2 * IN, stylus_radius: 3.0, update }, to, axis: UP, feed: 40.0 * IN }
+}
+
+fn probe_path(op: &str, moves: Vec<Move>) -> Toolpath {
+    let mut tp = path(op, "probe", 0.0, moves);
+    tp.coolant = Coolant::Off;
+    tp
+}
+
+fn post_probe(offset: u32, tp: Toolpath, options: PostOptions) -> Result<String, PostError> {
+    run_setup(&vf2(), &setup(offset), &probe_tools(), &[tp], options, None)
+}
+
+#[test]
+fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups_offset_and_turns_it_off() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // The block's top at Z0: down to 0.4 in above it protected, then P9811 Z0. with Q0.4 (10.16 mm),
+    // S2 because the setup cuts from G55 (p. 3-2).
+    let moves = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+    ];
+    let text = post_probe(55, probe_path("Probe top", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &[
+            "G00 G53 Z0.",
+            "T24 M06",
+            "(OMP40-2 6MM PROBE)",
+            "(PROBE TOP)",
+            "G00 G90 G55 X1. Y1.",
+            "G43 H24 Z1.",
+            "G55",
+            "G65 P9832",
+            "G65 P9810 X1. Y1. Z0.4 F40.",
+            "G65 P9811 Z0. Q0.4 S2",
+            "G00 Z1.",
+            "G65 P9833",
+        ],
+    );
+    // Never the spindle, coolant or an M19 of the post's own (the macros orient the spindle).
+    for word in ["M03", "M08", "M19", "S0"] {
+        assert!(!text.split_whitespace().any(|w| w == word), "{word} in:\n{text}");
+    }
+}
+
+#[test]
+fn webs_pockets_bosses_and_bores_post_their_cycles_and_an_extended_offset_is_s154() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // G154 P3 -> S154.03 (p. 3-2). A web 2 in wide measured 0.25 in down, a 1 in pocket, a 0.75 in
+    // bore, a 1.5 in boss. R0.2 (5.08 mm) goes on the external ones only (p. 3-3). A cycle that
+    // starts somewhere the probe is not gets a protected move there first.
+    let moves = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        guarded(p(0.0, 0.0, 0.25)),
+        probe_at(p(0.0, 0.0, 0.25), ProbeCycle::Web { axis: ProbeAxis::X, width: 2.0 * IN, z: -0.25 * IN }),
+        probe_at(p(0.0, 0.0, -0.25), ProbeCycle::Pocket { axis: ProbeAxis::Y, width: IN }),
+        probe_at(p(0.0, 0.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }),
+        guarded(p(0.0, 0.0, 1.0)),
+        probe_at(p(3.0, 0.0, 0.25), ProbeCycle::Boss { diameter: 1.5 * IN, z: -0.25 * IN }),
+        rapid(p(3.0, 0.0, 1.0)),
+    ];
+    let text = post_probe(1543, probe_path("Probe features", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G90 G154 P3 X0. Y0.", "G43 H24 Z1.", "G154 P3", "G65 P9832", "G65 P9810 X0. Y0. Z0.25 F40."]);
+    assert_block(
+        &text,
+        &[
+            "G65 P9812 X2. Z-0.25 Q0.4 R0.2 S154.03",
+            "G65 P9810 X0. Y0. Z-0.25 F40.",
+            "G65 P9812 Y1. Q0.4 S154.03",
+            "G65 P9814 D0.75 Q0.4 S154.03",
+            "G65 P9810 X0. Y0. Z1. F40.",
+            "G65 P9810 X3. Y0. Z0.25 F40.",
+            "G65 P9814 D1.5 Z-0.25 Q0.4 R0.2 S154.03",
+            "G00 Z1.",
+            "G65 P9833",
+        ],
+    );
+}
+
+#[test]
+fn corners_post_p9816_and_p9815_with_the_corners_position() {
+    use solidcraft_cam_model::ProbeCycle;
+    // An outside corner at X0 Y0 from half an inch off both faces, a quarter inch down (P9816
+    // X Y, manual p. 7-17), then an inside corner at X1 Y1 from X0.5 Y0.5 (P9815, p. 7-13). No I
+    // or J: two touches each. Q is the 0.4 in overtravel; S1 because the setup cuts from G54.
+    let moves = vec![
+        rapid(p(-0.5, -0.5, 1.0)),
+        guarded(p(-0.5, -0.5, -0.25)),
+        probe_at(p(-0.5, -0.5, -0.25), ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 }),
+        guarded(p(-0.5, -0.5, 1.0)),
+        rapid(p(0.5, 0.5, 1.0)),
+        guarded(p(0.5, 0.5, -0.25)),
+        probe_at(p(0.5, 0.5, -0.25), ProbeCycle::Corner { internal: true, x: IN, y: IN }),
+        guarded(p(0.5, 0.5, 1.0)),
+    ];
+    let text = post_probe(54, probe_path("Probe corners", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &[
+            "G65 P9832",
+            "G65 P9810 X-0.5 Y-0.5 Z-0.25 F40.",
+            "G65 P9816 X0. Y0. Q0.4 S1",
+            "G65 P9810 X-0.5 Y-0.5 Z1. F40.",
+            "G00 X0.5 Y0.5",
+            "G65 P9810 X0.5 Y0.5 Z-0.25 F40.",
+            "G65 P9815 X1. Y1. Q0.4 S1",
+            "G65 P9810 X0.5 Y0.5 Z1. F40.",
+            "G65 P9833",
+        ],
+    );
+    // A start not clear of the corner by more than the stylus radius is refused before a line is
+    // written (0.1 in = 2.54 mm, under the 3 mm radius).
+    let bad = vec![
+        rapid(p(-0.1, -0.5, 1.0)),
+        guarded(p(-0.1, -0.5, -0.25)),
+        probe_at(p(-0.1, -0.5, -0.25), ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 }),
+    ];
+    let r = post_probe(54, probe_path("Probe corner", bad), PostOptions::default());
+    assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe corner" && why.contains("move 3")), "{r:?}");
+}
+
+#[test]
+fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle, ProbeUpdate};
+    // A 3/4 in bore cut by the 1/2 in end mill (T1, diameter offset 1) is measured and T1's offset
+    // corrected: T1. (manual p. 3-3, written as on p. 7-10) and the null band V, here half a
+    // thousandth (0.0127 mm). No S: the work offset is not touched.
+    let bore = |update: ProbeUpdate| {
+        vec![
+            rapid(p(2.0, 1.0, 1.0)),
+            guarded(p(2.0, 1.0, -0.25)),
+            probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, update),
+            guarded(p(2.0, 1.0, 1.0)),
+        ]
+    };
+    let tool = |id: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: id.into(), null_band };
+    let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0127))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G65 P9810 X2. Y1. Z-0.25 F40.", "G65 P9814 D0.75 Q0.4 T1. V0.0005", "G65 P9810 X2. Y1. Z1. F40."]);
+    assert!(!text.contains("P9814 D0.75 Q0.4 S"), "{text}");
+    // The manual's default null band, 0: every error corrects the tool.
+    let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G65 P9814 D0.75 Q0.4 T1. V0."]);
+    // Refused before a line is written: a tool that is not in the job, the probe's own offset, a
+    // null band below 0, and a tool offset from anything but a bore or a boss.
+    for (update, word) in [(tool("nope", 0.0), "not in the job"), (tool("probe", 0.0), "its own offset"), (tool("em", -0.1), "null band")] {
+        let r = post_probe(54, probe_path("Check bore", bore(update)), PostOptions::default());
+        assert!(
+            matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Check bore" && why.contains("move 3") && why.contains(word)),
+            "{word}: {r:?}"
+        );
+    }
+    let surface = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_updating(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }, tool("em", 0.0)),
+    ];
+    let r = post_probe(54, probe_path("Check top", surface), PostOptions::default());
+    assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("bore or a boss")), "{r:?}");
+}
+
+#[test]
+fn metric_probing_writes_millimetres_and_a_shifted_plane_shifts_the_target() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // The plane sits 1 in along +X from the setup's origin, square to it: the face at plane X0.5 in
+    // is at setup X 1.5 in = 38.1 mm; the start at plane (-0.5, 0, -0.25) in is setup (12.7, 0, -6.35) mm.
+    let mut tp = probe_path(
+        "Probe side",
+        vec![
+            rapid(p(-0.5, 0.0, 0.5)),
+            guarded(p(-0.5, 0.0, -0.25)),
+            probe_at(p(-0.5, 0.0, -0.25), ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.5 * IN }),
+            guarded(p(-0.5, 0.0, 0.5)),
+        ],
+    );
+    tp.work_plane = Some((p(1.0, 0.0, 0.0), [1.0, 0.0, 0.0], UP));
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let text = post_probe(54, tp, options).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G21"]);
+    assert_block(
+        &text,
+        &["G00 G90 G54 X12.7 Y0.", "G43 H24 Z12.7", "G54", "G65 P9832", "G65 P9810 X12.7 Y0. Z-6.35 F1016.", "G65 P9811 X38.1 Q10.16 S1"],
+    );
+    assert_block(&text, &["G65 P9810 X12.7 Y0. Z12.7 F1016.", "G65 P9833"]);
+}
+
+#[test]
+fn probing_that_cannot_run_safely_is_refused_with_its_reason() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let ok = || {
+        vec![rapid(p(0.0, 0.0, 1.0)), guarded(p(0.0, 0.0, 0.4)), probe_at(p(0.0, 0.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 })]
+    };
+    let why = |tp: Toolpath| match post_probe(54, tp, PostOptions::default()) {
+        Err(PostError::Toolpath(_, why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(post_probe(54, probe_path("Probe", ok()), PostOptions::default()).is_ok());
+    let mut spin = probe_path("Probe", ok());
+    spin.spindle_rpm = 1000.0;
+    assert!(why(spin).contains("spindle"));
+    let mut wet = probe_path("Probe", ok());
+    wet.coolant = Coolant::Flood;
+    assert!(why(wet).contains("coolant"));
+    let mut em = probe_path("Probe", ok());
+    em.tool = "em".into();
+    assert!(why(em).contains("probe tool"));
+    let mut cut = ok();
+    cut.push(line(p(1.0, 0.0, 0.4), 10.0));
+    assert!(why(probe_path("Probe", cut)).contains("only those"));
+    let mut turned = probe_path("Probe", ok());
+    turned.work_plane = Some(([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    assert!(why(turned).contains("turned"));
+    // A bore narrower than the stylus cannot be run at all.
+    let narrow = vec![rapid(p(0.0, 0.0, 1.0)), probe_at(p(0.0, 0.0, -0.25), ProbeCycle::Bore { diameter: 5.0 })];
+    assert!(why(probe_path("Probe", narrow)).contains("cannot run"));
+    // After P9832 a rapid may not go below the height the probe was turned on at (1 in here):
+    // move 3 drops to 0.5 in as a G00 and is refused by number.
+    let low = vec![rapid(p(0.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 0.5))];
+    let w = why(probe_path("Probe", low));
+    assert!(w.contains("move 3 is a rapid below"), "{w}");
+    // At or above it, rapids stay rapids.
+    let high = vec![rapid(p(0.0, 0.0, 1.0)), rapid(p(2.0, 0.0, 1.5)), rapid(p(2.0, 0.0, 1.0))];
+    assert!(post_probe(54, probe_path("Probe", high), PostOptions::default()).is_ok());
+    // A tilted tool axis would need TCPC, which probing never uses.
+    let mut tilted = ok();
+    tilted.push(Move { axis: [0.0, 1.0, 0.0], ..rapid(p(0.0, 0.0, 1.0)) });
+    assert!(why(probe_path("Probe", tilted)).contains("tilt"));
+}
+
 #[test]
 fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
     let refuse = |m: Move| {
@@ -716,6 +983,9 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
+        leads: None,
     };
     Operation {
         id: id.into(),
@@ -990,3 +1260,110 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
 }
 
 mod mazak;
+
+/// [`TestTable`] with C kept on the turn nearest the previous angle, as the shop's kinematics
+/// keep a continuous rotary through a wrapped cut, so C winds past 360 degrees.
+struct WindingTable;
+
+impl RotaryKinematics for WindingTable {
+    fn solve(&self, a: [f64; 3], previous: Option<&[f64]>) -> Result<Vec<f64>, String> {
+        let mut angles = TestTable.solve(a, previous)?;
+        if let (Some(c), Some(prev)) = (angles.get_mut(1), previous.and_then(|p| p.get(1).copied())) {
+            *c += std::f64::consts::TAU * ((prev - *c) / std::f64::consts::TAU).round();
+        }
+        Ok(angles)
+    }
+    fn table_rotate(&self, angles: &[f64], v: [f64; 3]) -> [f64; 3] {
+        TestTable.table_rotate(angles, v)
+    }
+}
+
+/// The UMC as the shop runs it: B limited, C continuous.
+fn umc_b_limited() -> Machine {
+    let mut m = umc();
+    for a in &mut m.table_axes {
+        if a.address == 'B' {
+            a.limits = RotaryLimits { min: Some(-35f64.to_radians()), max: Some(120f64.to_radians()) };
+        }
+    }
+    m
+}
+
+/// A cut that turns the tool axis (tilted 45 degrees) about Z by `quarters` quarter turns, one a
+/// move: under the test table, C = -90 degrees per quarter.
+fn spiral(quarters: u32) -> Vec<Move> {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let mut moves = vec![rapid(p(0.0, 0.0, 2.0)), Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: [s, 0.0, s], feed: 0.0 }];
+    for q in 1..=quarters {
+        let t = f64::from(q) * std::f64::consts::FRAC_PI_2;
+        moves.push(Move { kind: MoveKind::Linear, to: p(0.0, 0.0, 1.0), axis: [s * t.cos(), s * t.sin(), s], feed: 10.0 * IN });
+    }
+    moves.push(Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 2.0), axis: moves.last().map_or([0.0, 0.0, 1.0], |m| m.axis), feed: 0.0 });
+    moves
+}
+
+fn run_winding(paths: &[Toolpath]) -> String {
+    match run_with(&umc_b_limited(), 54, paths, PostOptions::default(), Some(&WindingTable)) {
+        Ok(s) => s,
+        Err(e) => panic!("post failed: {e}"),
+    }
+}
+
+#[test]
+fn c_winds_past_360_through_the_cut_and_g28_rewinds_it_the_short_way_at_the_end() {
+    // Five quarter turns: C -90, -180, -270, -360, -450, never wrapped back.
+    let text = run_winding(&[path("Wrap", "em", 8000.0, spiral(5))]);
+    assert_block(
+        &text,
+        &[
+            "G01 Z1. B-45. F1000.",
+            "C-90. F10.",
+            "C-180.",
+            "C-270.",
+            "C-360.",
+            "C-450.",
+            "Z2. F1000.",
+            "G49",
+            "G00 G53 Z0.",
+            "M09",
+            "M05",
+            // Haas Setting 108 (Quick Rotary G28): from C-450 (-90 on the dial) back +90 to zero,
+            // not five quarter turns back; B is limited and never wound, so not named.
+            "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)",
+            "G91 G28 C0.",
+            "G00 G90 B0. C0.",
+            "M30",
+        ],
+    );
+    no_absolute_g28(&text);
+}
+
+/// Every G28 the post writes is incremental (`G91 G28`): under G90 its axis word is an
+/// intermediate point in work coordinates, an ordinary long wind-back move before the return.
+#[track_caller]
+fn no_absolute_g28(text: &str) {
+    for l in text.lines().filter(|l| l.contains("G28") && !l.starts_with('(')) {
+        assert!(l.starts_with("G91 G28 ") && !l.contains("G90"), "{l}\n{text}");
+    }
+}
+
+#[test]
+fn a_wound_c_is_rewound_before_the_next_toolpath_turns_the_table() {
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run_winding(&[path("Wrap", "em", 8000.0, spiral(4)), face]);
+    assert_block(&text, &["(FACE)", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 G54 B0. C0."]);
+    // Once only: the end of the program finds C at zero.
+    assert_eq!(text.lines().filter(|l| l.contains("G28") && !l.starts_with('(')).count(), 1, "{text}");
+    no_absolute_g28(&text);
+}
+
+#[test]
+fn c_within_half_a_turn_of_zero_goes_back_without_g28() {
+    // One quarter turn (C-90) and two (C-180, exactly half): a plain C0. is already the short way.
+    for quarters in [1, 2] {
+        let text = run_winding(&[path("Wrap", "em", 8000.0, spiral(quarters))]);
+        assert!(!text.contains("G28"), "{quarters}: {text}");
+        assert!(!text.contains("UNWIND"), "{quarters}: {text}");
+        assert_block(&text, &["M05", "G00 G90 B0. C0.", "M30"]);
+    }
+}

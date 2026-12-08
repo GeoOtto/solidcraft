@@ -4,6 +4,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use solidcraft_cam_edit::pass_moves as moves_of_passes;
 use solidcraft_cam_edit::{Context, Edited, apply, pass_refs};
 use solidcraft_cam_model::{
     Boundary, BoundarySeg, Coolant, EditKind, Finding, FindingKind, Keep, LinkKind, Move, MoveKind, PassRef, SkipReason, Toolpath, ToolpathEdit, Vec3,
@@ -629,4 +630,62 @@ fn a_compensated_toolpath_is_not_edited() {
     let t = path(plain);
     let refs = pass_refs(&t);
     assert_eq!(apply(&t, &[edit("r", EditKind::Reverse { pass: refs[0].clone() })], &ctx()).applied, vec!["r".to_string()]);
+}
+
+#[test]
+fn each_pass_names_its_moves_for_picking() {
+    let cycle = Move {
+        kind: MoveKind::Cycle { cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 3.0, retract: RETRACT },
+        to: [30.0, 0.0, 0.0],
+        axis: Z,
+        feed: 200.0,
+    };
+    let t = path(
+        [
+            vec![rapid([0.0, 0.0, CLEAR])],
+            pass_moves([0.0, 0.0], -1.0, vec![line([10.0, 0.0, -1.0])]),
+            pass_moves([20.0, 0.0], -1.0, vec![line([25.0, 0.0, -1.0])]),
+            vec![cycle],
+        ]
+        .concat(),
+    );
+    // Moves: 0 rapid; 1 rapid, 2 plunge, 3 line, 4 rapid; 5 rapid, 6 plunge, 7 line, 8 rapid; 9 cycle.
+    let ranges = moves_of_passes(&t);
+    assert_eq!(ranges, vec![2..4, 6..8, 9..10]);
+    assert_eq!(ranges.len(), pass_refs(&t).len());
+}
+
+#[test]
+fn a_probing_toolpath_is_never_edited() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // Down to r + R off a face at X0, touch it, back up (cam-model's probe tests).
+    let probe = Move {
+        kind: MoveKind::Probe {
+            cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 },
+            overtravel: 10.16,
+            clearance: 5.08,
+            stylus_radius: 3.0,
+            update: Default::default(),
+        },
+        to: [-8.08, 0.0, -4.0],
+        axis: Z,
+        feed: 1016.0,
+    };
+    let protected = |to: Vec3| Move { kind: MoveKind::ProbeMove, to, axis: Z, feed: 1016.0 };
+    let t = path(vec![rapid([-8.08, 0.0, CLEAR]), protected([-8.08, 0.0, -4.0]), probe, protected([-8.08, 0.0, CLEAR])]);
+    let refs = pass_refs(&t);
+    let kinds: Vec<EditKind> = match refs.first() {
+        Some(r) => vec![EditKind::Reverse { pass: r.clone() }, EditKind::DeletePasses { passes: refs.clone() }],
+        None => vec![EditKind::DeletePasses { passes: vec![] }],
+    };
+    for kind in kinds {
+        let e = apply(&t, &[edit("p", kind)], &ctx());
+        assert_eq!(e.toolpath.moves, t.moves);
+        assert!(e.applied.is_empty());
+        assert!(
+            matches!(&e.toolpath.findings[..], [Finding { kind: FindingKind::EditSkipped { why: SkipReason::NotEditableHere, .. }, .. }]),
+            "{:?}",
+            e.toolpath.findings
+        );
+    }
 }

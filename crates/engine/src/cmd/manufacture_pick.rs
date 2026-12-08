@@ -1,0 +1,222 @@
+//! Picking a setup's tool axis and X by clicking the model (George, 2026-12-07: "It should just
+//! let me select a face"). The setup form calls these with what was clicked; every direction is
+//! read from exact geometry here, never from the mesh, and the form only shows and sends it.
+
+use serde_json::Value;
+use solidcraft_doc::ModelState;
+use solidcraft_doc::manufacture::model::{Stock, Wcs};
+use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::record::brep::Curve;
+
+use super::manufacture::{from_wcs, setup_preview, stock_box};
+use crate::Session;
+
+/// Shorter than this (as a unit vector's length) is no direction.
+const TINY: f64 = 1e-6;
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+    let l = dot(a, a).sqrt();
+    (l.is_finite() && l > TINY).then(|| scale(a, 1.0 / l))
+}
+/// Components this close to 0 or ±1 read as exactly that, so a face square to the design saves
+/// as clean numbers.
+fn tidy(v: [f64; 3]) -> [f64; 3] {
+    v.map(|c| {
+        if c.abs() < 1e-9 {
+            0.0
+        } else if (c.abs() - 1.0).abs() < 1e-9 {
+            c.signum()
+        } else {
+            c
+        }
+    })
+}
+
+/// What a click sets an axis from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Clicked<'a> {
+    /// A face of `body`: its outward normal.
+    Face { body: &'a str, index: usize },
+    /// An edge of `body`, clicked at `near`: along it, away from the end nearer the click.
+    Edge { body: &'a str, index: usize, near: [f64; 3] },
+}
+
+/// The direction a click gives, in design coordinates: a flat face's outward normal, or a
+/// straight edge from the end nearer the click towards the other.
+pub fn direction(st: &ModelState, clicked: Clicked) -> Result<[f64; 3], String> {
+    match clicked {
+        Clicked::Face { body, index } => {
+            let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
+            match solidcraft_kernel::face_surface(&b.body, index) {
+                Some(FaceSurface::Plane { normal, .. }) => {
+                    let n = normal.vec();
+                    unit([n.x, n.y, n.z]).map(tidy).ok_or_else(|| "the face has no normal".to_string())
+                }
+                _ => Err("pick a flat face: an axis is taken square to a flat face".into()),
+            }
+        }
+        Clicked::Edge { body, index, near } => {
+            let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
+            // The edge's own exact curve (Verify Vera, on #219): a line's own ends, anything
+            // else refused, never points sampled along it.
+            let exact = b.body.edge_exact(index).ok_or_else(|| "the edge could not be read".to_string())?;
+            if !matches!(exact.curve, Curve::Line { .. }) {
+                return Err("pick a straight edge: an axis is taken along a straight edge".into());
+            }
+            let c = solidcraft_geom::brep::eval::CurveEval::new(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
+            let [t0, t1] = exact.interval;
+            let (Some(a), Some(e)) = (c.point(t0), c.point(t1)) else {
+                return Err("the edge could not be read".into());
+            };
+            let (a, e) = ([a.x, a.y, a.z], [e.x, e.y, e.z]);
+            let along = sub(e, a);
+            let away = |p: [f64; 3]| dot(sub(p, near), sub(p, near));
+            let along = if away(a) <= away(e) { along } else { scale(along, -1.0) };
+            unit(along).map(tidy).ok_or_else(|| "the edge has no length".to_string())
+        }
+    }
+}
+
+/// `dir` laid square to tool axis `z`, as an X direction; `None` when it runs along `z`.
+pub fn x_square_to(z: [f64; 3], dir: [f64; 3]) -> Option<[f64; 3]> {
+    let z = unit(z)?;
+    let flat = sub(dir, scale(z, dot(dir, z)));
+    let l = dot(flat, flat).sqrt();
+    (l > 1e-3 * dot(dir, dir).sqrt().max(TINY)).then(|| tidy(scale(flat, 1.0 / l)))
+}
+
+/// An X for tool axis `z` when the old X no longer fits: the design's X laid square to it, else
+/// its Y.
+pub fn x_for(z: [f64; 3], old_x: Option<[f64; 3]>) -> Option<[f64; 3]> {
+    old_x.and_then(|x| x_square_to(z, x)).or_else(|| x_square_to(z, [1.0, 0.0, 0.0])).or_else(|| x_square_to(z, [0.0, 1.0, 0.0]))
+}
+
+/// Whether a clicked face can take zero's height for tool axis `z`: a flat face square to it.
+/// The reason when not, for the form to say at the click.
+pub fn zero_face(st: &ModelState, body: &str, index: usize, z: [f64; 3]) -> Result<(), String> {
+    let n = direction(st, Clicked::Face { body, index }).map_err(|_| "pick a flat face to put zero on its height".to_string())?;
+    let z = unit(z).ok_or_else(|| "set the tool axis first".to_string())?;
+    if dot(n, z).abs() > 1.0 - 1e-9 {
+        Ok(())
+    } else {
+        Err("that face is not square to the tool axis: pick one that is to put zero on its height".into())
+    }
+}
+
+/// What a picked zero point is, for the form to say in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zero {
+    /// A vertex, or the end of a straight edge nearer the click.
+    Corner,
+    /// The centre of a round edge.
+    RoundCentre,
+    /// A flat face's height; X and Y stay.
+    FaceHeight,
+}
+
+/// What a picked `"<body>::<name>"` reference gives as a zero point.
+pub fn zero_kind(st: &ModelState, geometry: &str) -> Option<Zero> {
+    let (body, name) = geometry.rsplit_once("::")?;
+    let b = st.body(body)?;
+    if solidcraft_doc::naming::vertex_names(b).iter().any(|n| n == name) {
+        return Some(Zero::Corner);
+    }
+    if let Some(i) = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name) {
+        return Some(if solidcraft_kernel::edge_circle(&b.body, i).is_some() { Zero::RoundCentre } else { Zero::Corner });
+    }
+    solidcraft_doc::naming::face_names(b).iter().any(|n| n == name).then_some(Zero::FaceHeight)
+}
+
+/// What the view draws while the setup form is open: the WCS (zero and its axes) and the stock's
+/// outline and faces, all in design coordinates. Display only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preview {
+    pub origin: [f64; 3],
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+    pub z: [f64; 3],
+    pub stock_edges: Vec<[[f64; 3]; 2]>,
+    pub stock_faces: Vec<Vec<[f64; 3]>>,
+}
+
+/// Sides of a round stock's drawn outline.
+const ROUND_SIDES: usize = 48;
+
+/// The setup the form's `cam.setup.create` or `cam.setup.update` parameters `p` would make, as
+/// [`Preview`] draws it; nothing changes. Errors are the command's own words.
+pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
+    let setup = setup_preview(s, p).map_err(|e| e.to_string())?;
+    let w = &setup.wcs;
+    let y = cross(w.z_axis, w.x_axis);
+    let mut out = Preview { origin: w.origin, x: w.x_axis, y, z: w.z_axis, ..Preview::default() };
+    let boxed = |out: &mut Preview, min: [f64; 3], max: [f64; 3]| {
+        let c = |i: usize| {
+            from_wcs(
+                w,
+                [if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }],
+            )
+        };
+        for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            out.stock_edges.push([c(a), c(b)]);
+        }
+        for f in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] {
+            out.stock_faces.push(f.iter().map(|i| c(*i)).collect());
+        }
+    };
+    match &setup.stock {
+        Stock::Box { min, max, .. } => boxed(&mut out, *min, *max),
+        Stock::Cylinder { center, radius, z_min, z_max } => round(&mut out, w, *center, &[*radius], *z_min, *z_max),
+        Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
+            round(&mut out, w, *center, &[*outer_radius, *inner_radius], *z_min, *z_max)
+        }
+        // A body stock is drawn already, as itself.
+        Stock::Body { .. } => {}
+        Stock::FromSetup { .. } => {
+            if let Ok((min, max)) = stock_box("cam.setup.create", s, w, &setup.stock, 0) {
+                boxed(&mut out, min, max);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A round stock's rings at both ends (the first radius also gets its side), in design
+/// coordinates.
+fn round(out: &mut Preview, w: &Wcs, c: [f64; 3], radii: &[f64], z_min: f64, z_max: f64) {
+    for (k, r) in radii.iter().enumerate() {
+        let at = |i: usize, z: f64| {
+            let a = std::f64::consts::TAU * i as f64 / ROUND_SIDES as f64;
+            from_wcs(w, [c[0] + r * a.cos(), c[1] + r * a.sin(), z])
+        };
+        for i in 0..ROUND_SIDES {
+            out.stock_edges.push([at(i, z_min), at(i + 1, z_min)]);
+            out.stock_edges.push([at(i, z_max), at(i + 1, z_max)]);
+            if k == 0 {
+                out.stock_faces.push(vec![at(i, z_min), at(i + 1, z_min), at(i + 1, z_max), at(i, z_max)]);
+            }
+        }
+        if k == 0 {
+            out.stock_faces.push((0..ROUND_SIDES).map(|i| at(i, z_min)).collect());
+            out.stock_faces.push((0..ROUND_SIDES).map(|i| at(i, z_max)).collect());
+            for i in [0, ROUND_SIDES / 4, ROUND_SIDES / 2, 3 * ROUND_SIDES / 4] {
+                out.stock_edges.push([at(i, z_min), at(i, z_max)]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_pick_tests.rs"]
+mod tests;
