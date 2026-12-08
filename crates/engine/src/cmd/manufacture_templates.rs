@@ -1,0 +1,490 @@
+//! Setup templates (`cam.setup.templates`, `cam.setup.template_params`, `cam.setup.from_template`,
+//! `cam.setup.save_template`): a shop's saved way of starting a setup on a machine, like a CAM
+//! template per machine ("UMC-500 A: vise on riser"). A template is one JSON file in the fixture
+//! library folder's `templates/` folder, so every PC sees the same list and two PCs never write one
+//! file. It holds the setup's choices, not a design: the machine, the stock (sized around the part
+//! or of fixed sizes), which way the part sits, the work offset, and the fixtures by their library
+//! ids with how each is set up. Making a setup copies each fixture's current definition from the
+//! library, as the setup form does.
+//!
+//! George's rule (2026-12-05): a template always makes its setup. A fixture or machine it names
+//! that is not there is left out and said as a finding.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, SetupFinding, Stock, StockRule, Vec3, WorkOffset};
+
+use super::CommandSpec;
+use crate::params::bad;
+use crate::schema::manufacture_templates::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+/// The folder in a fixture library folder that holds the templates.
+pub const TEMPLATES_FOLDER: &str = "templates";
+/// The template file format this build writes.
+pub const TEMPLATE_VERSION: u32 = 1;
+/// The largest template file read, in bytes.
+const MAX_TEMPLATE_BYTES: u64 = 1 << 20;
+/// The most template files listed.
+const MAX_TEMPLATES: usize = 1000;
+/// The longest template id.
+const MAX_ID_CHARS: usize = 80;
+
+const LIST: TypedContract<SetupTemplatesParams> = TypedContract::new();
+const FILL: TypedContract<SetupTemplateParams> = TypedContract::new();
+const FROM: TypedContract<SetupFromTemplateParams> = TypedContract::new();
+const SAVE: TypedContract<SetupSaveTemplateParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.setup.templates", "Setup Templates", crate::checked!("cam.setup.templates", list))
+        .contract(&LIST)
+        .output(output_schema_for::<SetupTemplates>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("folder: the fixture library folder; machine? → templates: [{id, name, machine?, default, notes, fixtures: [id]}] (by machine; its default, else the first by name, first), problems: [{file, message}]"),
+    CommandSpec::new("cam.setup.template_params", "Setup Template Choices", crate::checked!("cam.setup.template_params", fill))
+        .contract(&FILL)
+        .output(output_schema_for::<SetupTemplateFill>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, wcs, workholding} as a setup holds them), findings: [text]"),
+    CommandSpec::new("cam.setup.from_template", "New Setup from Template", crate::checked!("cam.setup.from_template", from_template))
+        .icon("box")
+        .contract(&FROM)
+        .output(output_schema_for::<SetupFromTemplate>)
+        .params("folder; template: id; setup?: cam.setup.create parameters that win over the template's → setup: id, findings: [text] (what the template named that was left out)"),
+    CommandSpec::new("cam.setup.save_template", "Save as Template", crate::checked!("cam.setup.save_template", save))
+        .contract(&SAVE)
+        .output(output_schema_for::<SetupTemplateSaved>)
+        .noundo()
+        .doc_only()
+        .params("folder; setup: id; name; id? (from the name); notes?; default?; replace? → template: id, replaced"),
+];
+
+fn one() -> u32 {
+    TEMPLATE_VERSION
+}
+
+/// A fixture in a template: the library fixture by id, how it is set up, and where a fixture with
+/// no seat stands. Fields a newer build wrote are kept.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemplateFixture {
+    pub fixture: String,
+    pub config: FixtureConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Frame>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A template file. Fields a newer build wrote are kept, on read and on write.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Template {
+    #[serde(default = "one")]
+    pub version: u32,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// The one a plain New Setup on its machine starts from.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+    /// The stock: its kind and, with `stock_rule`, how it is sized around the part; without, its
+    /// fixed sizes (where it sits comes from the part).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock: Option<Stock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_rule: Option<StockRule>,
+    /// Which way the part sits: the tool axis and X, in the design. `None`: as the job sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z_axis: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_axis: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<WorkOffset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workholding: Vec<TemplateFixture>,
+    /// Operations a setup starts with (probing, later); kept, not used yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A template id: what was given, or the name, in lower case, letters and digits with `-`
+/// between words. Never a path.
+pub fn template_id(text: &str) -> Option<String> {
+    let mut id = String::new();
+    for ch in text.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            id.push(ch.to_ascii_lowercase());
+        } else if !id.is_empty() && !id.ends_with('-') {
+            id.push('-');
+        }
+    }
+    let id = id.trim_end_matches('-').to_string();
+    (!id.is_empty() && id.chars().count() <= MAX_ID_CHARS).then_some(id)
+}
+
+fn templates_dir(cmd: &str, folder: &str) -> Result<PathBuf> {
+    let dir = Path::new(folder);
+    if folder.trim().is_empty() || !dir.is_dir() {
+        return Err(bad(cmd, format!("{folder:?} is not a folder")));
+    }
+    Ok(dir.join(TEMPLATES_FOLDER))
+}
+
+/// Every template file in the folder, read; each one that can't be read with why.
+fn read_all(cmd: &str, folder: &str) -> Result<(Vec<Template>, Vec<Value>)> {
+    let dir = templates_dir(cmd, folder)?;
+    let mut templates = Vec::new();
+    let mut problems = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok((templates, problems));
+    };
+    let mut paths: Vec<PathBuf> =
+        entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect();
+    paths.sort();
+    for path in paths.into_iter().take(MAX_TEMPLATES) {
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let read = crate::slicer_icon::read_capped(&path, MAX_TEMPLATE_BYTES)
+            .ok_or_else(|| format!("unreadable or over {} KB", MAX_TEMPLATE_BYTES >> 10))
+            .and_then(|bytes| serde_json::from_slice::<Template>(&bytes).map_err(|e| e.to_string()));
+        match read {
+            Ok(t) => templates.push(t),
+            Err(message) => problems.push(json!({ "file": file, "message": message })),
+        }
+    }
+    Ok((templates, problems))
+}
+
+/// The templates in the order the list shows them: by machine, then each machine's default, then
+/// by name.
+fn ordered(mut templates: Vec<Template>) -> Vec<Template> {
+    templates.sort_by_cached_key(|t| (t.machine.clone().unwrap_or_default().to_lowercase(), !t.default, t.name.to_lowercase(), t.id.clone()));
+    templates
+}
+
+fn find(cmd: &str, folder: &str, id: &str) -> Result<Template> {
+    let (templates, _) = read_all(cmd, folder)?;
+    templates.into_iter().find(|t| t.id.eq_ignore_ascii_case(id.trim())).ok_or_else(|| bad(cmd, format!("no template {id:?} in {folder:?}")))
+}
+
+/// The library's fixtures, by id; none when the folder has no readable library.
+fn library_fixtures(folder: &str) -> (Vec<FixtureDef>, Option<String>) {
+    let path = Path::new(folder).join(LIBRARY_FILE);
+    let Some(bytes) = crate::slicer_icon::read_capped(&path, fixture::MAX_FILE_BYTES as u64) else {
+        return (Vec::new(), Some(format!("no readable {LIBRARY_FILE} in the folder")));
+    };
+    match fixture::read(&bytes) {
+        Ok(imported) => (imported.library.fixtures, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    }
+}
+
+fn list(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.templates";
+    let r: SetupTemplatesParams = crate::schema::read(CMD, p)?;
+    let (templates, problems) = read_all(CMD, &r.folder)?;
+    let templates: Vec<Value> = ordered(templates)
+        .into_iter()
+        .filter(|t| r.machine.as_ref().is_none_or(|m| t.machine.as_deref() == Some(m.as_str())))
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "machine": t.machine,
+                "default": t.default,
+                "notes": t.notes,
+                "fixtures": t.workholding.iter().map(|w| w.fixture.clone()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({ "templates": templates, "problems": problems }))
+}
+
+/// What template `t` fills a new setup with: its `cam.setup.create` parameters, the same as a
+/// setup's JSON, what it named that is not there (as text), and the ids of the fixtures left out.
+fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, Vec<String>) {
+    let mut findings = Vec::new();
+    let mut missing = Vec::new();
+    let mut params = Map::new();
+    let machine = match &t.machine {
+        Some(m) if super::manufacture_machines::known(s, m) => Some(m.clone()),
+        Some(m) => {
+            findings.push(format!("machine {m:?} is not in the program or the shop's machines: the setup gets the default machine"));
+            None
+        }
+        None => None,
+    };
+    if let Some(m) = &machine {
+        params.insert("machine".into(), json!(m));
+    }
+    let mut wcs = Map::new();
+    if let (Some(z), Some(x)) = (t.z_axis, t.x_axis) {
+        wcs.insert("z_axis".into(), json!(z));
+        wcs.insert("x_axis".into(), json!(x));
+    }
+    if let Some(o) = t.offset {
+        wcs.insert("offset".into(), json!(o));
+    }
+    if !wcs.is_empty() {
+        params.insert("wcs".into(), Value::Object(wcs.clone()));
+    }
+    if let Some((key, value)) = t.stock.as_ref().and_then(|st| stock_param(st, t.stock_rule.as_ref())) {
+        params.insert(key.into(), value);
+    }
+    // Each fixture from the library as it is now; one the library lacks is left out, and so is
+    // anything standing on it.
+    let (library, library_note) = if t.workholding.is_empty() { (Vec::new(), None) } else { library_fixtures(folder) };
+    let mut uses: Vec<FixtureUse> = Vec::new();
+    for w in &t.workholding {
+        let Some(def) = library.iter().find(|d| d.id == w.fixture) else {
+            let why = library_note.as_deref().map_or(String::new(), |n| format!(" ({n})"));
+            findings.push(format!("fixture {:?} is not in the fixture library{why}: the setup is made without it", w.fixture));
+            missing.push(w.fixture.clone());
+            continue;
+        };
+        if let Some(on) = &w.config.on
+            && !uses.iter().any(|u| u.def.id == on.fixture)
+        {
+            findings.push(format!("fixture {:?} stands on {:?}, which is not there: the setup is made without it", w.fixture, on.fixture));
+            missing.push(w.fixture.clone());
+            continue;
+        }
+        uses.push(FixtureUse { id: String::new(), def: def.clone(), config: w.config.clone(), at: w.at });
+    }
+    if !uses.is_empty() {
+        params.insert("workholding".into(), json!(uses));
+    }
+    let preview = json!({
+        "machine": machine,
+        "stock": t.stock,
+        "stock_rule": t.stock_rule,
+        "wcs": Value::Object(wcs),
+        "workholding": uses,
+    });
+    (params, preview, findings, missing)
+}
+
+/// A template's stock as the `cam.setup.create` parameter that makes it on a new part: sized
+/// around the part by its rule, else of its fixed sizes. A body or an earlier setup's stock names
+/// the job's own, so a template leaves it to the form.
+fn stock_param(stock: &Stock, rule: Option<&StockRule>) -> Option<(&'static str, Value)> {
+    let size = |min: &Vec3, max: &Vec3| [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+    match rule {
+        Some(StockRule::RelativeBox { side, top, bottom, round_to }) => {
+            let tenon = match stock {
+                Stock::Box { tenon, .. } => *tenon,
+                _ => None,
+            };
+            let mut v = json!({ "shape": "box", "side": side, "top": top, "bottom": bottom });
+            if let Some(r) = round_to {
+                v["round_to"] = json!(r);
+            }
+            if let Some(t) = tenon {
+                v["tenon"] = json!(t);
+            }
+            Some(("stock_around", v))
+        }
+        Some(StockRule::RelativeCylinder { side, top, bottom, round_to }) => {
+            let mut v = json!({ "shape": "cylinder", "side": side, "top": top, "bottom": bottom });
+            if let Stock::Tube { inner_radius, .. } = stock {
+                v["shape"] = json!("tube");
+                v["inner_diameter"] = json!(2.0 * inner_radius);
+            }
+            if let Some(r) = round_to {
+                v["round_to"] = json!(r);
+            }
+            Some(("stock_around", v))
+        }
+        None => match stock {
+            Stock::Box { min, max, tenon } => {
+                let mut v = json!({ "shape": "box", "size": size(min, max) });
+                if let Some(t) = tenon {
+                    v["tenon"] = json!(t);
+                }
+                Some(("stock_fixed", v))
+            }
+            Stock::Cylinder { radius, z_min, z_max, .. } => {
+                Some(("stock_fixed", json!({ "shape": "cylinder", "diameter": 2.0 * radius, "length": z_max - z_min })))
+            }
+            Stock::Tube { outer_radius, inner_radius, z_min, z_max, .. } => Some((
+                "stock_fixed",
+                json!({ "shape": "tube", "diameter": 2.0 * outer_radius, "inner_diameter": 2.0 * inner_radius, "length": z_max - z_min }),
+            )),
+            Stock::Body { .. } | Stock::FromSetup { .. } => None,
+        },
+    }
+}
+
+fn fill(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.template_params";
+    let r: SetupTemplateParams = crate::schema::read(CMD, p)?;
+    let t = find(CMD, &r.folder, &r.template)?;
+    let (params, preview, findings, _) = fill_of(s, &r.folder, &t);
+    Ok(json!({ "params": params, "preview": preview, "findings": findings }))
+}
+
+fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.from_template";
+    let r: SetupFromTemplateParams = crate::schema::read(CMD, p)?;
+    let t = find(CMD, &r.folder, &r.template)?;
+    let (mut params, _, mut findings, missing) = fill_of(s, &r.folder, &t);
+    match r.setup {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(over)) => {
+            for (k, v) in over {
+                // The work coordinates merge key by key, so an origin typed for the job keeps the
+                // template's axes and offset.
+                match (k.as_str(), params.get_mut("wcs"), v) {
+                    ("wcs", Some(Value::Object(base)), Value::Object(w)) => base.extend(w),
+                    (_, _, v) => {
+                        // A stock typed for the job replaces the template's, whatever its form.
+                        if matches!(k.as_str(), "stock" | "stock_around" | "stock_fixed") {
+                            for key in ["stock", "stock_around", "stock_fixed"] {
+                                params.remove(key);
+                            }
+                        }
+                        params.insert(k, v);
+                    }
+                }
+            }
+        }
+        Some(_) => return Err(bad(CMD, "`setup` must be an object of cam.setup.create parameters")),
+    }
+    let params = Value::Object(params);
+    let made = match super::manufacture::setup_create(s, &params) {
+        Ok(v) => v,
+        // The fixtures can't be placed on this part's stock: the setup is still made, without them.
+        Err(e) if params.get("workholding").is_some() => {
+            let why = e.to_string();
+            let mut without = params.clone();
+            if let Some(m) = without.as_object_mut() {
+                m.remove("workholding");
+            }
+            let v = super::manufacture::setup_create(s, &without).map_err(|_| e)?;
+            findings.push(format!("the template's fixtures could not be placed ({why}): the setup is made without them"));
+            v
+        }
+        Err(e) => return Err(e),
+    };
+    // The fixtures the library lacked stay on the setup, so its sheet and simulation say so until
+    // they are added and the setup is placed again.
+    if let Some(id) = made["setup"].as_str()
+        && let Some(setup) = super::manufacture::manufacture(s).setups.iter_mut().find(|x| x.id == id)
+    {
+        for fixture in missing {
+            let f = SetupFinding::FixtureMissing { fixture };
+            if !setup.findings.contains(&f) {
+                setup.findings.push(f);
+            }
+        }
+        setup.clear_settled_findings();
+    }
+    Ok(json!({ "setup": made["setup"], "findings": findings }))
+}
+
+/// The template a setup's choices make.
+fn template_of(setup: &solidcraft_doc::manufacture::model::Setup, id: String, name: String) -> Template {
+    let stock = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => None,
+        other => Some(other.clone()),
+    };
+    Template {
+        version: TEMPLATE_VERSION,
+        id,
+        name,
+        machine: setup.machine.clone(),
+        notes: String::new(),
+        default: false,
+        stock_rule: stock.as_ref().and(setup.stock_rule),
+        stock,
+        z_axis: Some(setup.wcs.z_axis),
+        x_axis: Some(setup.wcs.x_axis),
+        offset: Some(setup.wcs.offset),
+        workholding: setup
+            .workholding
+            .iter()
+            .map(|u| TemplateFixture { fixture: u.def.id.clone(), config: u.config.clone(), at: u.at, extra: Map::new() })
+            .collect(),
+        operations: Vec::new(),
+        extra: Map::new(),
+    }
+}
+
+fn save(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.save_template";
+    let r: SetupSaveTemplateParams = crate::schema::read(CMD, p)?;
+    let name = r.name.trim();
+    if name.is_empty() || name.chars().count() > solidcraft_doc::manufacture::MAX_NAME_CHARS {
+        return Err(bad(CMD, "`name` must be 1 to 200 characters"));
+    }
+    let id = template_id(r.id.as_deref().unwrap_or(name))
+        .ok_or_else(|| bad(CMD, format!("`id`: use letters and digits (up to {MAX_ID_CHARS}), with - between words")))?;
+    let setup = s.doc.manufacture.setups.iter().find(|x| x.id == r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
+    let mut template = template_of(setup, id.clone(), name.to_string());
+    template.notes = r.notes.unwrap_or_default().trim().to_string();
+    template.default = r.default;
+    let dir = templates_dir(CMD, &r.folder)?;
+    // Ids are one file each, whatever their case (a shared Windows folder folds case).
+    let (existing, _) = read_all(CMD, &r.folder)?;
+    let old = existing.into_iter().find(|t| t.id.eq_ignore_ascii_case(&id));
+    let replaced = old.is_some();
+    if let Some(old) = old {
+        if !r.replace {
+            return Err(bad(CMD, format!("there is already a template {id:?} ({}); tick Replace to write over it", old.name)));
+        }
+        if old.version > TEMPLATE_VERSION {
+            return Err(bad(CMD, format!("template {id:?} was saved by a newer SolidCraft: save it under another name")));
+        }
+        // What a newer build wrote stays.
+        template.extra = old.extra;
+        template.operations = old.operations;
+    }
+    let text = serde_json::to_string_pretty(&template).map_err(|e| bad(CMD, e.to_string()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| bad(CMD, format!("can't make {dir:?}: {e}")))?;
+    // Write the new file aside first, then remove a file whose name differs only in case, then
+    // put the new one in place in one step. A failed write leaves the old template as it was.
+    let path = dir.join(format!("{id}.json"));
+    let temp = dir.join(format!(".{id}.json.{}.tmp", std::process::id()));
+    std::fs::write(&temp, text.as_bytes()).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        bad(CMD, format!("can't write {temp:?}: {e}"))
+    })?;
+    let mut removed = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.eq_ignore_ascii_case(&format!("{id}.json")) && n != format!("{id}.json") && std::fs::remove_file(e.path()).is_ok() {
+                removed.push(n);
+            }
+        }
+    }
+    std::fs::rename(&temp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        let lost = if removed.is_empty() {
+            String::new()
+        } else {
+            format!("; the old template file {} was already removed, so save again to put it back", removed.join(", "))
+        };
+        bad(CMD, format!("can't write {path:?}: {e}{lost}"))
+    })?;
+    Ok(json!({ "template": id, "replaced": replaced }))
+}
+
+#[cfg(test)]
+#[path = "manufacture_templates_tests.rs"]
+mod tests;

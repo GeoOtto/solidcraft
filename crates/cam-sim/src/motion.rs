@@ -143,6 +143,25 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
         if matches!(m.kind, MoveKind::Section { .. }) {
             continue;
         }
+        // A probe cycle runs as its expanded path (cam-model `Move::probe_path`): every move the
+        // stylus can make, each touch to its full overtravel, never only the nominal touch.
+        if let Some(path) = m.probe_path() {
+            let path = path.map_err(|why| SimError::Move { index, why })?;
+            let to = point(index, m.to)?;
+            let axis = unit(index, m.axis)?;
+            let feed = |f: f64| if f.is_finite() && f > 0.0 { f } else { 0.0 };
+            if let Some((from, axis_from)) = at {
+                push(&mut out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid: false, feed: feed(m.feed) })?;
+            }
+            let mut prev = to;
+            for s in &path {
+                let p = point(index, s.to)?;
+                push(&mut out, Span { move_index: index, from: prev, to: p, axis_from: axis, axis_to: axis, rapid: false, feed: feed(s.feed) })?;
+                prev = p;
+            }
+            at = Some((prev, axis));
+            continue;
+        }
         // Engraved text runs as its strokes (cam-model: rapids and lines only, in this move's
         // frame); a control's own engraving cycle draws its own font, close to these.
         if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
@@ -187,9 +206,10 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
             feed: if rapid { 0.0 } else { feed },
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
             MoveKind::Rapid => push(&mut out, span(from, to, axis_from, axis, true))?,
-            MoveKind::Linear => push(&mut out, span(from, to, axis_from, axis, false))?,
+            // A protected probe move is a feed move the control stops on a touch.
+            MoveKind::Linear | MoveKind::ProbeMove => push(&mut out, span(from, to, axis_from, axis, false))?,
             MoveKind::Arc { center, normal, ccw } => {
                 let c = point(index, *center)?;
                 let n = unit(index, *normal)?;

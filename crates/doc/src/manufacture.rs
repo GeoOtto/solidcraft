@@ -260,8 +260,11 @@ pub const MAX_SAW_CUTS: usize = 20;
 /// The most fixtures one setup's workholding may hold.
 pub const MAX_WORKHOLDING: usize = 50;
 
+/// The most characters in a fixture's own id within its setup (`FixtureUse.id`).
+pub const MAX_FIXTURE_USE_ID: usize = 64;
+
 /// A setup's workholding: each fixture's definition checked as a library entry would be
-/// (`solidcraft_cam_fixture::check_fixture`), each id once, and every reference it makes (jaw
+/// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
 /// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
 /// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
 /// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
@@ -272,6 +275,12 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
     }
     for (i, u) in workholding.iter().enumerate() {
         solidcraft_cam_fixture::check_fixture(&u.def).map_err(|e| format!("`workholding[{i}]` ({}): {e}", u.def.id))?;
+        if u.id.chars().count() > MAX_FIXTURE_USE_ID || u.id.chars().any(char::is_control) {
+            return Err(format!("`workholding[{i}].id` must be at most {MAX_FIXTURE_USE_ID} characters, none of them control characters"));
+        }
+        if workholding[..i].iter().any(|o| o.use_id() == u.use_id()) {
+            return Err(format!("`workholding[{i}]`: two fixtures in a setup can not both be known as `{}`", u.use_id()));
+        }
         if let Some(at) = &u.at {
             solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
             point("workholding.at", &at.origin)?;
@@ -408,6 +417,14 @@ pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
 pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
+    let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
+    if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
+        return Err(if probing {
+            format!("a probing operation needs a probe; tool {} is not one", tool.id)
+        } else {
+            format!("tool {} is a probe; it can only be used by a probing operation", tool.id)
+        });
+    }
     if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
         && d <= tool.diameter
     {
@@ -580,6 +597,28 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             Ok(())
         }
         Strategy::Engrave(e) => check_engrave(e),
+        Strategy::Probe(p) => {
+            refs("target", &p.target)?;
+            for (name, v) in [("overtravel", p.overtravel), ("clearance", p.clearance)] {
+                length(name, v)?;
+                if v <= 0.0 {
+                    return Err(format!("`{name}` must be above zero"));
+                }
+            }
+            rate("feed", p.feed)?;
+            if p.feed <= 0.0 {
+                return Err("`feed` must be above zero".into());
+            }
+            Ok(())
+        }
+        Strategy::Scribe { curves, depth, passes } => {
+            refs("curves", curves)?;
+            if curves.is_empty() {
+                return Err("`curves` must name at least one imported curve to scribe".into());
+            }
+            non_negative_length("depth", *depth)?;
+            check_passes(passes)
+        }
     }
 }
 
@@ -932,6 +971,45 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_operation_needs_a_probe_and_positive_settings() {
+        use solidcraft_cam_model::{Probe, ProbeKind, Tool};
+        let probe = |overtravel: f64, feed: f64, clearance: f64, target: &str| {
+            Strategy::Probe(Probe { probe: ProbeKind::SurfaceZ, target: vec![target.into()], overtravel, feed, clearance, from_stock: false })
+        };
+        assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
+        for bad in [
+            probe(0.0, 1016.0, 5.08, "part::top"),
+            probe(10.16, 0.0, 5.08, "part::top"),
+            probe(10.16, 1016.0, f64::NAN, "part::top"),
+            probe(10.16, 1016.0, 5.08, " "),
+        ] {
+            assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        let tool = |kind: &str| -> Tool {
+            serde_json::from_value(serde_json::json!({
+                "id": "t", "number": 24, "length_offset": 24, "diameter_offset": 24, "kind": kind, "description": "",
+                "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 3.0, "tip_angle": null,
+                "flute_length": 0.0, "shoulder_length": 50.0, "body_length": 50.0, "overall_length": 100.0,
+                "shaft_diameter": 6.0, "flutes": 0, "thread_pitch": null, "material": null, "coolant": "off", "holder": null
+            }))
+            .unwrap()
+        };
+        let op = |s: Strategy| -> Operation {
+            serde_json::from_value(serde_json::json!({
+                "id": "o", "name": "o", "tool": "t", "preset": null, "spindle_rpm": 0.0, "cutting_feed": 1016.0,
+                "plunge_feed": 1016.0, "coolant": "off", "kind": OperationKind::ThreeAxis(s), "suppressed": false
+            }))
+            .unwrap()
+        };
+        let probing = op(probe(10.16, 1016.0, 5.08, "part::top"));
+        assert!(check_operation_tool(&probing, &tool("probe")).is_ok());
+        assert!(check_operation_tool(&probing, &tool("flat_end_mill")).is_err());
+        let facing = op(Strategy::Pencil3d { faces: vec!["part::top".into()] });
+        assert!(check_operation_tool(&facing, &tool("probe")).is_err());
+        assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
+    }
+
+    #[test]
     fn a_feed_height_must_be_finite_and_not_negative() {
         let mut p = Passes {
             top: 0.0,
@@ -1043,6 +1121,34 @@ mod tests {
     }
 
     #[test]
+    fn a_scribe_needs_curves_and_a_depth_that_is_not_negative() {
+        let passes = Passes {
+            top: 0.0,
+            bottom: 0.0,
+            stepdown: 0.0,
+            stepover: 0.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 10.0,
+            retract_height: 2.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+        };
+        let scribe = |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.127)).is_ok());
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], 0.0)).is_ok());
+        let none = check_strategy(&scribe(&[], 0.127)).unwrap_err();
+        assert!(none.contains("at least one imported curve"), "{none}");
+        assert!(check_strategy(&scribe(&[" "], 0.127)).is_err());
+        let deep = check_strategy(&scribe(&["3::SCRIBE-1"], -0.1)).unwrap_err();
+        assert!(deep.contains("depth"), "{deep}");
+        assert!(check_strategy(&scribe(&["3::SCRIBE-1"], f64::NAN)).is_err());
+    }
+
+    #[test]
     fn stock_must_have_volume() {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 10.0], tenon: None }).is_ok());
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
@@ -1125,6 +1231,7 @@ mod tests {
             min_grip: None,
             dovetail: None,
             configs: vec![],
+            datums: vec![],
         };
         let plain = || FixtureConfig {
             name: String::new(),
@@ -1135,10 +1242,11 @@ mod tests {
             on: None,
             parallels: None,
         };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { def: vise.clone(), config, at }];
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None }], &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
         assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
@@ -1149,8 +1257,10 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
-            vec![FixtureUse { def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None }],
         ] {
             assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }

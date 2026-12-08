@@ -323,6 +323,7 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         stock: Stock::Box { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        zero_from: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -921,6 +922,37 @@ fn findings_are_listed_in_shop_words() {
 
     let text = to_json(&sheet).unwrap_or_default();
     assert_eq!(from_json(&text), Ok(sheet.clone()));
+}
+
+#[test]
+fn a_probe_cycle_left_out_gets_its_own_line() {
+    use solidcraft_cam_model::{ProbeKind, ProbeLeftOut};
+    let (setups, tools, mut paths, machines) = sample();
+    paths[1].findings = vec![Finding {
+        at: [0.0, 0.0, -4.0],
+        kind: FindingKind::ProbeCycleLeftOut { cycle: ProbeKind::RectBoss, feature: "part::top_boss".into(), why: ProbeLeftOut::Collision },
+    }];
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
+    });
+    let f = &sheet.setups[0].operations[1].findings[0];
+    assert_eq!(f.kind, "probe_cycle_left_out");
+    assert_eq!(
+        f.text,
+        "Probe cycle not posted: rectangular boss at part::top_boss at X0.000 Y0.000 Z-4.000 (the probe would hit something on the way). The work offset is not checked there."
+    );
 }
 
 /// Saw cuts made by hand between two setups print on the later setup's sheet as steps before
