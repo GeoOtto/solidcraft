@@ -37,6 +37,23 @@ impl Writer {
         if numbered { self.lines.push(line.to_string()) } else { self.block(&[line]) }
     }
 
+    /// A comment too long for one comment line (`format::comment_text` keeps 60 characters),
+    /// written whole over as many lines as it takes, broken between words.
+    pub(crate) fn long_comment(&mut self, text: &str) {
+        let mut line = String::new();
+        for word in text.split_whitespace() {
+            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > crate::format::COMMENT_WIDTH {
+                self.comment(&line);
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        self.comment(&line);
+    }
+
     /// One block of words; empty words are left out, and an empty block writes nothing.
     pub(crate) fn block<S: AsRef<str>>(&mut self, words: &[S]) {
         let body = words.iter().map(AsRef::as_ref).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");

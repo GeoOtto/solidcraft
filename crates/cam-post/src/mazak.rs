@@ -96,8 +96,6 @@ use crate::{PostError, PostJob, PostWarning, Units};
 const MAX_ADDITIONAL_OFFSET: u16 = 300;
 /// The longest dwell word: `P` is 1 to 99999999 thousandths of a second (HT14PB0100E 8-1).
 const MAX_DWELL_MS: f64 = 99_999_999.0;
-/// The most characters one comment line keeps (`format::comment_text` cuts there).
-const COMMENT_WIDTH: usize = 60;
 /// The largest block the control reads, characters (HA12PB0013E 3-1).
 const MAX_BLOCK: usize = 248;
 /// Why a Manual NC entry is refused here.
@@ -468,7 +466,7 @@ impl<'a> Mazak<'a> {
                 };
                 if let Err(why) = posted {
                     let w = PostWarning::left_out(&tp.operation, why);
-                    self.long_comment(&w.comment());
+                    self.w.long_comment(&w.comment());
                     self.warnings.push(w);
                 }
             }
@@ -500,23 +498,6 @@ impl<'a> Mazak<'a> {
             self.warnings = warnings.into_iter().filter(|w| w.operation.as_deref() != Some(tp.operation.as_str())).collect();
         }
         result
-    }
-
-    /// A comment too long for one comment line, written whole over as many lines as it takes,
-    /// broken between words.
-    fn long_comment(&mut self, text: &str) {
-        let mut line = String::new();
-        for word in text.split_whitespace() {
-            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > COMMENT_WIDTH {
-                self.w.comment(&line);
-                line.clear();
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-        self.w.comment(&line);
     }
 
     /// One warning, listed once however many times it comes up.
