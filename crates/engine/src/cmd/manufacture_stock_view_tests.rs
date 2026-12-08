@@ -66,3 +66,26 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     run(&mut s, "cam.operation.update", json!({"operation": empty, "suppressed": true}));
     assert!(begin_stock_view(&s, &empty).is_err());
 }
+
+#[test]
+fn a_dovetail_blank_is_drawn_with_its_undercut() {
+    let (mut s, setup) = plate();
+    // The plate's stock with 5 mm added underneath as a dovetail tenon along X: 20 wide at its
+    // top, flanks at 45°, so 30 wide at the bottom of the 44 wide blank.
+    let stock = json!({"kind": "box", "min": [-2, -2, -5], "max": [62, 42, 21],
+        "tenon": {"width": 20, "height": 5, "angle": std::f64::consts::FRAC_PI_4, "along": "x"}});
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": stock}));
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    // Still the blank's whole box: the tenon's foot reaches the bottom.
+    let (lo, hi) = bounds(&shown.positions);
+    assert!((lo[2] + 5.0).abs() < 1e-6 && (hi[2] - 21.0).abs() < 1e-6 && (lo[1] + 2.0).abs() < 1e-6 && (hi[1] - 42.0).abs() < 1e-6, "{lo:?} {hi:?}");
+    // The picture is the box less the pocket and less the two wedges beside the tenon: each a
+    // 64 long prism, the 12 x 5 strip beside the tenon's top less the flank's 5 x 5 / 2.
+    let full = 64.0 * 44.0 * 26.0;
+    let pocket = (20.0 * 20.0 - (4.0 - std::f64::consts::PI) * 25.0) * 6.0;
+    let wedges = 2.0 * 64.0 * (12.0 * 5.0 - 12.5);
+    let slack = (2.0 * 80.0 * 6.0 + 2.0 * 64.0 * 5.0 + 2.0 * 64.0 * 12.0) * shown.cell;
+    assert!((volume(&shown) - (full - pocket - wedges)).abs() < slack, "{} vs {}", volume(&shown), full - pocket - wedges);
+}
