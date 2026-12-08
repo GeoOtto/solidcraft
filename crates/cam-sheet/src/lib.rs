@@ -513,7 +513,7 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         ),
         SetupFinding::OpeningOutOfRange { fixture, needed, max } => (
             "opening_out_of_range",
-            format!("{fixture}: needs an opening of {}, the jaws open to {}", length(*needed, units, true), length(*max, units, true)),
+            format!("{fixture}: opened to {}, more than the {} it is listed to open", length(*needed, units, true), length(*max, units, true)),
         ),
         SetupFinding::TenonDoesNotFit { fixture, reason } => ("tenon_does_not_fit", format!("{fixture}: the tenon does not fit ({reason})")),
         SetupFinding::ModelMissing { fixture, path } => {
@@ -797,6 +797,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
         Strategy::Engrave(_) => "Engrave",
+        Strategy::Scribe { .. } => "Scribe",
     }
     .to_string()
 }
