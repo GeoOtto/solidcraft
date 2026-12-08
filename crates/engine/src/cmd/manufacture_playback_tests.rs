@@ -53,6 +53,15 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
     assert!(shank.first().is_some_and(|p| p[0] >= flutes[flutes.len() - 1][0] - 1e-9), "{flutes:?} {shank:?}");
     // A time that is no number is the start.
     assert_eq!(player.pose(f64::NAN), player.pose(0.0));
+    // Stepping by move walks from the start to the end and back, never leaving the playback.
+    let (mut t, mut steps) = (0.0, 0);
+    while t < player.duration() && steps < 100_000 {
+        let next = player.step(t, true);
+        assert!(next > t && next <= player.duration(), "{next} after {t}");
+        (t, steps) = (next, steps + 1);
+    }
+    assert!(steps > 3 && t == player.duration(), "{steps} steps to {t}");
+    assert!(player.step(t, false) < t && player.step(0.0, false) == 0.0);
 }
 
 #[test]

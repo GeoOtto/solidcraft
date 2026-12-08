@@ -2188,3 +2188,38 @@ fn a_stock_drawn_with_its_dovetail_shows_the_undercut_and_leaves_the_stock_alone
     }
     assert_eq!(s.drawn_with_tenon([f64::NAN; 3], [100.0, 40.0, 20.0], &tenon), s);
 }
+
+#[test]
+fn a_playback_steps_one_move_at_a_time_both_ways() {
+    // Two slots: each is place (no time), rapid down, feed, rapid up. The moves start at
+    // 0, 0.15, 7.35 | 7.5, 7.68, 14.88, and the playback ends at 15.06. The placing moves take no
+    // time, so they share a stop with the rapid after them.
+    let (p, _) = two_slots(1);
+    let stops = [0.0, 0.15, 7.35, 7.5, 7.68, 14.88, 15.06];
+    let mut t = 0.0;
+    for want in &stops[1..] {
+        t = p.step(t, true);
+        assert!(near(t, *want, 1e-9), "{t} for {want}");
+    }
+    assert!(near(p.step(t, true), 15.06, 1e-9));
+    for want in stops[..6].iter().rev() {
+        t = p.step(t, false);
+        assert!(near(t, *want, 1e-9), "{t} for {want}");
+    }
+    assert_eq!(p.step(t, false), 0.0);
+    // From the middle of a move: forward to the next move's start, back to this one's.
+    assert!(near(p.step(3.0, true), 7.35, 1e-9) && near(p.step(3.0, false), 0.15, 1e-9));
+    // A time a hair off a stop (a slider, a frame clock) counts as on it.
+    assert!(near(p.step(7.35 + 1e-12, false), 0.15, 1e-9) && near(p.step(7.35 - 1e-12, true), 7.5, 1e-9));
+    // Any time is taken and the answer stays in the playback.
+    for t in [f64::NAN, -3.0, f64::NEG_INFINITY] {
+        assert!(near(p.step(t, true), 0.15, 1e-9) && p.step(t, false) == 0.0, "{t}");
+    }
+    for t in [1e99, f64::INFINITY] {
+        assert!(near(p.step(t, true), 15.06, 1e-9) && near(p.step(t, false), 14.88, 1e-9), "{t}");
+    }
+    // Stepping forward always moves on until the end, and the stock there is the stop's stock.
+    let none = || false;
+    let at = p.step(7.5, true);
+    assert_eq!(p.stock_at(at, &none).unwrap().dexels, p.stock_at(7.68, &none).unwrap().dexels);
+}

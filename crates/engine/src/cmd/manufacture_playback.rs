@@ -212,6 +212,13 @@ impl Player {
         &self.notes
     }
 
+    /// One toolpath move on (`forward`) or back from `t`: the time to show next. See
+    /// [`Playback::step`].
+    #[must_use]
+    pub fn step(&self, t: f64, forward: bool) -> f64 {
+        self.playback.step(t, forward)
+    }
+
     /// Where the tool is at `t` seconds (any number: it is brought into the playback), in design
     /// coordinates. Cheap.
     #[must_use]
