@@ -69,8 +69,7 @@
 //! responsibility for what gets sent out"). What used to be refused is now one of two things,
 //! each listed in the program's warnings ([`crate::PostWarning`]):
 //! - Posted with a warning: spindle speed over the machine's, two tools with one T number, a
-//!   setup named for another machine, cutter compensation other than Computer (the centre path is
-//!   posted, no G41/G42), a drilling R plane below the hole's top, a tilted plane the kinematics
+//!   setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
 //!   cannot solve or with no kinematics given (posted without the `EXPECT` comment; the control
 //!   solves B and C itself and alarms if it cannot), and the options this control has no code for
 //!   (a smoothing corner tolerance, `park_table_forward`), which are not used.
@@ -78,7 +77,8 @@
 //!   everything else posted: what the control has no correct code for here. A toolpath whose tool
 //!   axis changes (tool tip point control, `G43.4`, is installed on the shop's machine but its
 //!   frame is not proved), boring with a dwell (`G89` not confirmed), probing, a serial number to
-//!   engrave, a value that is not a number, H0 or T0, a work offset the control does not have, and
+//!   engrave, cutter compensation other than Computer (no `G41`/`G42` here, and the toolpath is the
+//!   part's nominal path, so posting it would cut one tool radius into the part), a value that is not a number, H0 or T0, a work offset the control does not have, and
 //!   a block longer than 248 characters. The post's state goes back to how it stood before that
 //!   toolpath, so no half of it is left in the program.
 
@@ -406,15 +406,6 @@ impl<'a> Mazak<'a> {
                     self.warn(Some(&tp.operation), &text);
                 }
                 order.push(tool);
-                if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
-                    && op.compensation != Compensation::Computer
-                {
-                    let text = format!(
-                        "{:?} cutter compensation is not written by this post (no G41/G42): the toolpath is posted as the tool centre path, so wear offsets are not applied",
-                        op.compensation
-                    );
-                    self.warn(Some(&tp.operation), &text);
-                }
             }
         }
         let tools: Vec<&Tool> = order.iter().flatten().copied().collect();
@@ -460,9 +451,14 @@ impl<'a> Mazak<'a> {
                     .filter(|t| !t.manual_tool_change)
                     .map(|t| t.number);
                 index += 1;
+                let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
                 let posted = match (tool, &offset) {
                     (None, _) => Err(format!("its tool `{}` is not in the job's tool list", tp.tool)),
                     (_, Err(why)) => Err(why.clone()),
+                    _ if comp.is_some_and(|c| c != Compensation::Computer) => Err(format!(
+                        "{:?} cutter compensation needs G41/G42, which this post does not write; the toolpath is the part's nominal path, so posting it would cut one tool radius into the part",
+                        comp.unwrap_or(Compensation::Computer)
+                    )),
                     (Some(tool), Ok(offset)) => self.toolpath_or_leave_out(tp, tool, next, offset),
                 };
                 if let Err(why) = posted {

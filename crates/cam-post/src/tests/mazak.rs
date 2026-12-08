@@ -392,25 +392,38 @@ fn what_used_to_hold_the_program_is_now_a_warning_and_posts() {
     under.work_plane = Some((p(0.0, 0.0, 0.0), [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]));
     let (text, why) = warned(&vcez(), &[under], PostOptions::default(), Some(&TestTable));
     assert!(why.contains("reach") && text.contains("G53.1") && !text.contains("EXPECT"), "{why}\n{text}");
-    // Cutter compensation other than Computer: the centre path is posted, with no G41/G42.
-    let mut s = setup(54);
-    s.operations = vec![operation("Contour", Compensation::Wear)];
-    let t = tools();
-    let m = mill();
-    let tp = [contour()];
-    let job = PostJob {
-        program_number: 1001,
-        comment: "Test".into(),
-        machine: &m,
-        tools: &t,
-        setups: vec![PostSetup { setup: &s, toolpaths: &tp }],
-        kinematics: None,
-        options: PostOptions::default(),
-        program_names: Vec::new(),
-    };
-    let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
-    assert!(warnings.len() == 1 && warnings[0].text.contains("Wear") && !warnings[0].left_out, "{warnings:?}");
-    assert!(text.contains("G01 Z-0.25") && !text.contains("G41") && !text.contains("G42"), "{text}");
+}
+
+#[test]
+fn a_toolpath_under_control_or_wear_comp_is_left_out_and_the_rest_posts() {
+    // The toolpath of a Control/Wear/InverseWear op is the part's nominal path. This post writes
+    // no G41/G42, so posting it would cut one tool radius into the part: it is left out.
+    for comp in [Compensation::Control, Compensation::Wear, Compensation::InverseWear] {
+        let mut s = setup(54);
+        s.operations = vec![operation("Contour", comp), operation("Spot", Compensation::Computer)];
+        let t = tools();
+        let m = mill();
+        let spot = path("Spot", "em", 3000.0, vec![rapid(p(2.0, 2.0, 1.0)), line(p(2.0, 2.0, -0.05), 10.0)]);
+        let tp = [contour(), spot];
+        let job = PostJob {
+            program_number: 1001,
+            comment: "Test".into(),
+            machine: &m,
+            tools: &t,
+            setups: vec![PostSetup { setup: &s, toolpaths: &tp }],
+            kinematics: None,
+            options: PostOptions::default(),
+            program_names: Vec::new(),
+        };
+        let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let w = &warnings[0];
+        assert!(w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(&format!("{comp:?}")) && w.text.contains("G41"), "{w:?}");
+        assert!(text.contains("(CONTOUR LEFT OUT: "), "{text}");
+        let code: Vec<&str> = text.lines().filter(|l| !l.starts_with('(')).collect();
+        assert!(!text.contains("G01 Z-0.25") && !code.iter().any(|l| l.contains("G41") || l.contains("G42")), "{text}");
+        assert!(text.contains("(SPOT)") && text.contains("G01 Z-0.05") && text.contains("M30"), "{text}");
+    }
 }
 
 #[test]
