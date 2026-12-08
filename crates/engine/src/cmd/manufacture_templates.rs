@@ -76,6 +76,9 @@ fn one() -> u32 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TemplateFixture {
     pub fixture: String,
+    /// The use's own id in the setup, when it is not the fixture's (a second vise of one kind).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub config: FixtureConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Frame>,
@@ -258,13 +261,18 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             continue;
         };
         if let Some(on) = &w.config.on
-            && !uses.iter().any(|u| u.def.id == on.fixture)
+            && !uses.iter().any(|u| u.use_id() == on.fixture)
         {
             findings.push(format!("fixture {:?} stands on {:?}, which is not there: the setup is made without it", w.fixture, on.fixture));
             missing.push(w.fixture.clone());
             continue;
         }
-        uses.push(FixtureUse { id: String::new(), def: def.clone(), config: w.config.clone(), at: w.at });
+        let known_as = if w.id.is_empty() { w.fixture.as_str() } else { w.id.as_str() };
+        if uses.iter().any(|u| u.use_id() == known_as) {
+            findings.push(format!("fixture {known_as:?} is in the template twice: the setup is made with the first"));
+            continue;
+        }
+        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at });
     }
     if !uses.is_empty() {
         params.insert("workholding".into(), json!(uses));
@@ -418,7 +426,7 @@ fn template_of(setup: &solidcraft_doc::manufacture::model::Setup, id: String, na
         workholding: setup
             .workholding
             .iter()
-            .map(|u| TemplateFixture { fixture: u.def.id.clone(), config: u.config.clone(), at: u.at, extra: Map::new() })
+            .map(|u| TemplateFixture { fixture: u.def.id.clone(), id: u.id.clone(), config: u.config.clone(), at: u.at, extra: Map::new() })
             .collect(),
         operations: Vec::new(),
         extra: Map::new(),

@@ -2,8 +2,13 @@
 //!
 //! The stock and the WCS are fixed (`cam-plan/INTERFACES.md`, workholding): a fixture with a seat
 //! is put under and beside the stock, and what it stands on follows from it, station by station,
-//! down to the table. Only a fixture that nothing places (a plate with nothing on it) stands where
-//! its `at` says. Everything comes out in the setup's WCS.
+//! down to the table. A fixture that nothing places (a plate with nothing on it) stands where its
+//! `at` says. So does a fixture with a seat that is given an `at`: it stands idle on the table
+//! there and holds nothing (the second and third vise beside the one the job sits in), yet it is
+//! placed, drawn and checked like any other. Everything comes out in the setup's WCS.
+//!
+//! A fixture is known in its setup by its use's id ([`FixtureUse::use_id`]), so one library
+//! fixture can be there several times.
 
 use solidcraft_cam_model::{
     DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawSet, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
@@ -101,20 +106,53 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
     let mut findings = Vec::new();
     let mut parallels = Vec::new();
     for (i, u) in workholding.iter().enumerate() {
-        if workholding[..i].iter().any(|o| o.def.id == u.def.id) {
-            return bad(format!("fixture `{}` is in the workholding twice", u.def.id));
+        if workholding[..i].iter().any(|o| o.use_id() == u.use_id()) {
+            return bad(format!("fixture `{}` is in the workholding twice (two uses of one fixture need an id each)", u.use_id()));
         }
     }
 
-    // 1. Fixtures with a seat: placed by the stock.
+    // 1. Fixtures with a seat and no place of their own: placed by the stock. One holds the
+    //    stock; a second that would is still placed there, and named in a finding.
+    let mut holder: Option<&str> = None;
     for (i, u) in workholding.iter().enumerate() {
         let Some(seat) = seat_of(u)? else { continue };
+        if u.at.is_some() {
+            continue;
+        }
         let b = stock_bounds(stock, stock_box)?;
         let s = by_stock(u, &seat, stock, &b, &mut findings)?;
         placed[i] = Some(s.fixture);
         moving[i] = s.moving;
         info[i] = (s.opening, Some(s.grip));
-        parallels.extend(s.parallels.into_iter().map(|(min, max)| PlacedParallel { fixture: u.def.id.clone(), min, max }));
+        parallels.extend(s.parallels.into_iter().map(|(min, max)| PlacedParallel { fixture: u.use_id().to_string(), min, max }));
+        match holder {
+            None => holder = Some(u.use_id()),
+            Some(first) => findings.push(SetupFinding::StockHeldTwice { fixture: u.use_id().to_string(), first: first.to_string() }),
+        }
+    }
+
+    // 1b. Fixtures with a seat and a place of their own stand idle there: on the table at `at`,
+    //     gripping nothing, their jaws at the opening given (else as the model is drawn). What
+    //     they stand on follows from them in 2, as for one that holds the stock.
+    for (i, u) in workholding.iter().enumerate() {
+        let (Some(_), Some(at)) = (seat_of(u)?, u.at.as_ref()) else { continue };
+        let m = rigid(first_mount(&u.def), "mount")?;
+        let fixture = m.inverse().then(&rigid(at, "place")?);
+        placed[i] = Some(fixture);
+        if let Some(sl) = u.def.slide {
+            check_slide(u, &sl)?;
+            let used = match u.config.opening {
+                Opening::ToStock => sl.model_opening,
+                Opening::Value { mm } if mm.is_finite() && (0.0..=crate::MAX_LENGTH).contains(&mm) => mm,
+                Opening::Value { .. } => {
+                    return bad(format!("`{}`: the opening must be a length from 0 to {} mm", u.use_id(), crate::MAX_LENGTH));
+                }
+            };
+            let axis = unit3(sl.axis, "slide axis")?;
+            let slide = Rigid3 { shift: axis * (used - sl.model_opening), ..Rigid3::IDENTITY };
+            moving[i] = Some(slide.then(&fixture));
+            info[i] = (Some(used), None);
+        }
     }
 
     // 2. What they stand on, and what that stands on, until nothing more is placed.
@@ -122,15 +160,16 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         let mut progress = false;
         for i in 0..workholding.len() {
             let (Some(child), Some(mount)) = (placed[i], workholding[i].config.on.as_ref()) else { continue };
-            let Some(p) = workholding.iter().position(|o| o.def.id == mount.fixture) else {
-                return bad(format!("fixture `{}` stands on `{}`, which is not in the workholding", workholding[i].def.id, mount.fixture));
+            let Some(p) = workholding.iter().position(|o| o.use_id() == mount.fixture) else {
+                return bad(format!("fixture `{}` stands on `{}`, which is not in the workholding", workholding[i].use_id(), mount.fixture));
             };
             if p == i {
                 return bad(format!("fixture `{}` stands on itself", mount.fixture));
             }
             let parent = &workholding[p].def;
+            let parent_id = workholding[p].use_id();
             let Some(station) = (mount.station as usize).checked_sub(1).and_then(|k| parent.stations.get(k)) else {
-                return bad(format!("`{}` has no station {} (it has {})", parent.id, mount.station, parent.stations.len()));
+                return bad(format!("`{parent_id}` has no station {} (it has {})", mount.station, parent.stations.len()));
             };
             let child_mount = rigid(first_mount(&workholding[i].def), "mount")?;
             let station = turn_about_z(mount.turn).then(&rigid(station, "station")?);
@@ -142,7 +181,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
                 }
                 Some(have) => {
                     if !agree(&have, &want) {
-                        return bad(format!("`{}` would be placed two different ways by what stands on it", parent.id));
+                        return bad(format!("`{parent_id}` would be placed two different ways by what stands on it"));
                     }
                 }
             }
@@ -158,7 +197,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             continue;
         }
         let Some(at) = u.at.as_ref() else {
-            return bad(format!("`{}` has no seat, nothing stands on it, and no place on the table is given", u.def.id));
+            return bad(format!("`{}` has no seat, nothing stands on it, and no place on the table is given", u.use_id()));
         };
         let m = rigid(first_mount(&u.def), "mount")?;
         placed[i] = Some(m.inverse().then(&rigid(at, "place")?));
@@ -168,17 +207,17 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
     let mut fixtures = Vec::with_capacity(workholding.len());
     let mut bodies = Vec::new();
     for (i, u) in workholding.iter().enumerate() {
-        let Some(f) = placed[i] else { return bad(format!("`{}` could not be placed", u.def.id)) };
+        let Some(f) = placed[i] else { return bad(format!("`{}` could not be placed", u.use_id())) };
         let mv = moving[i].unwrap_or(f);
         for part in &u.def.parts {
             let at = if part.role == PartRole::MovingJaw { mv } else { f };
-            bodies.extend(part.bodies.iter().map(|b| PlacedBody { fixture: u.def.id.clone(), body: b.clone(), frame: frame_of(&at) }));
+            bodies.extend(part.bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&at) }));
         }
         if let Some(set) = jaw_set(u)? {
-            bodies.extend(set.fixed_bodies.iter().map(|b| PlacedBody { fixture: u.def.id.clone(), body: b.clone(), frame: frame_of(&f) }));
-            bodies.extend(set.moving_bodies.iter().map(|b| PlacedBody { fixture: u.def.id.clone(), body: b.clone(), frame: frame_of(&mv) }));
+            bodies.extend(set.fixed_bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&f) }));
+            bodies.extend(set.moving_bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&mv) }));
         }
-        fixtures.push(PlacedFixture { id: u.def.id.clone(), frame: frame_of(&f), opening: info[i].0, grip: info[i].1 });
+        fixtures.push(PlacedFixture { id: u.use_id().to_string(), frame: frame_of(&f), opening: info[i].0, grip: info[i].1 });
     }
     Ok(Placement { fixtures, bodies, parallels, findings })
 }
@@ -194,29 +233,30 @@ struct ByStock {
 /// A fixture with a seat placed by the stock.
 fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: &mut Vec<SetupFinding>) -> Result<ByStock, PlaceError> {
     let def = &u.def;
+    let id = u.use_id();
     let s_local = rigid(&seat.frame, "seat")?;
     if !(seat.jaw_height.is_finite() && seat.jaw_height > 0.0) {
-        return bad(format!("`{}`: the seat's jaw height must be a length above 0", def.id));
+        return bad(format!("`{}`: the seat's jaw height must be a length above 0", id));
     }
     let grip = match (u.config.grip, &u.config.parallels) {
         (None, Some(p)) => {
-            crate::check_parallels(p, None).map_err(|e| PlaceError(format!("`{}`: {e}", def.id)))?;
+            crate::check_parallels(p, None).map_err(|e| PlaceError(format!("`{}`: {e}", id)))?;
             if p.height >= seat.jaw_height {
-                return bad(format!("`{}`: the parallels must be lower than the jaws, {} mm", def.id, seat.jaw_height));
+                return bad(format!("`{}`: the parallels must be lower than the jaws, {} mm", id, seat.jaw_height));
             }
             seat.jaw_height - p.height
         }
-        (Some(_), Some(_)) => return bad(format!("`{}`: give the parallels or the grip, not both: the parallels' height sets the grip", def.id)),
+        (Some(_), Some(_)) => return bad(format!("`{}`: give the parallels or the grip, not both: the parallels' height sets the grip", id)),
         (None, None) => seat.jaw_height,
         (Some(g), None) if g.is_finite() && g > 0.0 && g <= seat.jaw_height => g,
-        (Some(_), None) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", def.id, seat.jaw_height)),
+        (Some(_), None) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", id, seat.jaw_height)),
     };
     if let Some(min) = def.min_grip {
         if !(min.is_finite() && min >= 0.0) {
-            return bad(format!("`{}`: the least grip must be a length of at least 0", def.id));
+            return bad(format!("`{}`: the least grip must be a length of at least 0", id));
         }
         if grip < min {
-            findings.push(SetupFinding::GripTooShallow { fixture: def.id.clone(), grip, min });
+            findings.push(SetupFinding::GripTooShallow { fixture: id.to_string(), grip, min });
         }
     }
 
@@ -226,10 +266,10 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
     // The slide in the seat's own axes: +Y or -Y.
     let sigma = match def.slide {
         Some(sl) => {
-            let axis = unit3(sl.axis, &format!("`{}`'s slide axis", def.id))?;
+            let axis = unit3(sl.axis, &format!("`{}`'s slide axis", id))?;
             let along = s_local.inverse().vector(axis);
             if (along.y.abs() - 1.0).abs() > FRAME_TOL {
-                return bad(format!("`{}`: the slide axis must be along the seat's Y (square to the jaw face's X and to Z)", def.id));
+                return bad(format!("`{}`: the slide axis must be along the seat's Y (square to the jaw face's X and to Z)", id));
             }
             along.y.signum()
         }
@@ -240,7 +280,7 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
     // The stock's side against the fixed jaw (`lo`, along the slide) and its width there.
     let (lo, hi) = match (def.kind, def.dovetail, stock) {
         (FixtureKind::Dovetail, Some(rule), Stock::Box { tenon: Some(tenon), .. }) => {
-            if tenon_fit(&def.id, tenon, &rule, s_dir, findings)? {
+            if tenon_fit(id, tenon, &rule, s_dir, findings)? {
                 // The tenon runs along the jaws, centred across the box: the jaws meet it at its
                 // top, `width` wide. `s_dir` is then ±1 along the axis across the tenon.
                 let across = match tenon.along {
@@ -254,7 +294,7 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
             }
         }
         (FixtureKind::Dovetail, _, _) => {
-            findings.push(SetupFinding::TenonDoesNotFit { fixture: def.id.clone(), reason: "the stock has no dovetail tenon".into() });
+            findings.push(SetupFinding::TenonDoesNotFit { fixture: id.to_string(), reason: "the stock has no dovetail tenon".into() });
             extent(b, s_dir)
         }
         _ => extent(b, s_dir),
@@ -272,20 +312,18 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
     let (moving, opening) = match def.slide {
         None => (None, None),
         Some(sl) => {
-            if !(sl.open_max.is_finite() && sl.model_opening.is_finite() && sl.open_max > 0.0 && (0.0..=sl.open_max).contains(&sl.model_opening)) {
-                return bad(format!("`{}`: the jaws' range must be finite, with the model's opening between 0 and the most", def.id));
-            }
+            check_slide(u, &sl)?;
             let needed = match u.config.opening {
                 Opening::ToStock => hi - lo,
                 Opening::Value { mm } if mm.is_finite() && (0.0..=crate::MAX_LENGTH).contains(&mm) => mm,
                 Opening::Value { .. } => {
-                    return bad(format!("`{}`: the opening must be a length from 0 to {} mm", def.id, crate::MAX_LENGTH));
+                    return bad(format!("`{}`: the opening must be a length from 0 to {} mm", id, crate::MAX_LENGTH));
                 }
             };
             // Never limited (George, 2026-12-07: "lets not limit the vise opening"): the jaws open
             // as far as the stock needs; past the listed most it is a warning only.
             if needed > sl.open_max {
-                findings.push(SetupFinding::OpeningOutOfRange { fixture: def.id.clone(), needed, max: sl.open_max });
+                findings.push(SetupFinding::OpeningOutOfRange { fixture: id.to_string(), needed, max: sl.open_max });
             }
             let used = needed;
             let axis = unit3(sl.axis, "slide axis")?;
@@ -300,7 +338,7 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
         if p.fixed_thickness + p.moving_thickness > gap {
             return bad(format!(
                 "`{}`: the parallels ({} + {} mm thick) don't fit in the {gap} mm between the jaws",
-                def.id, p.fixed_thickness, p.moving_thickness
+                id, p.fixed_thickness, p.moving_thickness
             ));
         }
         // Along the jaws: the length given, else the jaws' width, else the stock's; centred on
@@ -308,7 +346,7 @@ fn by_stock(u: &FixtureUse, seat: &Seat, stock: &Stock, b: &StockBox, findings: 
         let long = match (p.length, seat.jaw_width) {
             (Some(l), _) => l,
             (None, Some(w)) if w.is_finite() && w > 0.0 => w,
-            (None, Some(_)) => return bad(format!("`{}`: the seat's jaw width must be a length above 0", def.id)),
+            (None, Some(_)) => return bad(format!("`{}`: the seat's jaw width must be a length above 0", id)),
             (None, None) => mx_hi - mx_lo,
         };
         let corner = |x: f64, s: f64, z: f64| x_t * x + s_dir * s + z_t * z;
@@ -349,6 +387,14 @@ fn tenon_fit(id: &str, t: &Tenon, rule: &DovetailRule, s_dir: Vec3, findings: &m
     Ok(runs_along)
 }
 
+/// A slide's numbers are usable: finite, with the model's opening between 0 and the most.
+fn check_slide(u: &FixtureUse, sl: &solidcraft_cam_model::Slide) -> Result<(), PlaceError> {
+    if !(sl.open_max.is_finite() && sl.model_opening.is_finite() && sl.open_max > 0.0 && (0.0..=sl.open_max).contains(&sl.model_opening)) {
+        return bad(format!("`{}`: the jaws' range must be finite, with the model's opening between 0 and the most", u.use_id()));
+    }
+    Ok(())
+}
+
 /// The seat a fixture is used with: its jaw set's, else its own.
 fn seat_of(u: &FixtureUse) -> Result<Option<Seat>, PlaceError> {
     Ok(jaw_set(u)?.and_then(|s| s.seat).or(u.def.seat))
@@ -359,7 +405,7 @@ fn jaw_set(u: &FixtureUse) -> Result<Option<&JawSet>, PlaceError> {
         None => Ok(None),
         Some(name) => match u.def.jaw_sets.iter().find(|s| &s.name == name) {
             Some(s) => Ok(Some(s)),
-            None => bad(format!("`{}` has no jaw set `{name}`", u.def.id)),
+            None => bad(format!("`{}` has no jaw set `{name}`", u.use_id())),
         },
     }
 }

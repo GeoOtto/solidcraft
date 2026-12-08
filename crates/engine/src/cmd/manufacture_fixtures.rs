@@ -263,9 +263,9 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
         }
         for u in &setup.workholding {
             match model_hash(dir, &u.def.model.path) {
-                Err(_) => findings.push(SetupFinding::ModelMissing { fixture: u.def.id.clone(), path: u.def.model.path.clone() }),
+                Err(_) => findings.push(SetupFinding::ModelMissing { fixture: u.use_id().to_string(), path: u.def.model.path.clone() }),
                 Ok(h) if h != u.def.model.sha256 => {
-                    findings.push(SetupFinding::ModelChanged { fixture: u.def.id.clone(), path: u.def.model.path.clone() })
+                    findings.push(SetupFinding::ModelChanged { fixture: u.use_id().to_string(), path: u.def.model.path.clone() })
                 }
                 Ok(_) => {}
             }

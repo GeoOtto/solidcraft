@@ -277,8 +277,10 @@ pub struct FixtureUse {
     pub id: String,
     pub def: FixtureDef,
     pub config: FixtureConfig,
-    /// For a fixture with no seat that stands on the table (a base plate): where its mount is, in
-    /// the setup's WCS. A fixture with a seat is placed by the stock instead.
+    /// Where its mount is on the table, in the setup's WCS. For a fixture with no seat (a base
+    /// plate) that is how it is placed. A fixture with a seat is placed by the stock it holds
+    /// when this is `None`; with a place it stands there idle: it grips nothing, and is drawn and
+    /// checked as an obstacle. At most one fixture with a seat and no place holds a stock.
     #[serde(default)]
     pub at: Option<Frame>,
 }
@@ -290,6 +292,22 @@ impl FixtureUse {
     #[must_use]
     pub fn use_id(&self) -> &str {
         if self.id.is_empty() { &self.def.id } else { &self.id }
+    }
+    /// The id for one more use of fixture `def_id` in a setup where `taken` are the ids in use or used
+    /// before: the fixture's own id for the first, then `<id>-2`, `<id>-3`, the first number past
+    /// every one already given, so an id that was taken out is not handed to another fixture.
+    #[must_use]
+    pub fn next_id(def_id: &str, taken: &[&str]) -> String {
+        let number = |id: &str| -> Option<u32> {
+            if id == def_id || id.is_empty() {
+                return Some(1);
+            }
+            id.strip_prefix(def_id)?.strip_prefix('-')?.parse().ok().filter(|n| *n >= 2)
+        };
+        match taken.iter().filter_map(|t| number(t)).max() {
+            None => def_id.to_string(),
+            Some(n) => format!("{def_id}-{}", n.saturating_add(1)),
+        }
     }
 }
 
@@ -341,6 +359,10 @@ pub enum SetupFinding {
     /// A fixture the setup's template names is not in the fixture library: the setup was made
     /// without it, so nothing checks the stock against it.
     FixtureMissing { fixture: String },
+    /// A second fixture would hold the same stock as `first` (both have a seat and neither is
+    /// given a place on the table): it is placed on the stock too, one inside the other. Give
+    /// the one that stands idle its place on the table, or take it out.
+    StockHeldTwice { fixture: String, first: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,

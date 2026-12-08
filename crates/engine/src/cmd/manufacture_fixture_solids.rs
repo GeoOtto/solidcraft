@@ -224,7 +224,9 @@ pub(crate) fn solids_of(
     // Checks hold each fixture to the library's entry as it is now (drawing does not).
     let library = if by_stamp { None } else { folder.and_then(library_now) };
     for u in &setup.workholding {
-        let id = &u.def.id;
+        // Named by its use in the setup (one fixture can stand in it several times); held to the
+        // library by the fixture's own id.
+        let id = &u.use_id().to_string();
         let path = &u.def.model.path;
         let mut skip = |reason: String| out.unchecked.push(Unchecked { fixture: id.clone(), reason });
         if cancel() {
@@ -236,7 +238,7 @@ pub(crate) fn solids_of(
             continue;
         };
         if let Some(lib) = &library {
-            match lib.fixtures.iter().find(|f| &f.id == id) {
+            match lib.fixtures.iter().find(|f| f.id == u.def.id) {
                 None => {
                     skip("it was removed from the fixture library; pick a fixture again".into());
                     continue;
@@ -358,13 +360,14 @@ pub fn held_zones(setup: &Setup, stock_box: Option<StockBox>) -> Result<Vec<(Str
     }
     let b = solidcraft_cam_fixture::stock_bounds(&setup.stock, stock_box).map_err(|e| e.to_string())?;
     let mut zones = Vec::new();
-    for (u, f) in setup.workholding.iter().zip(&placed.fixtures) {
+    for f in &placed.fixtures {
+        let Some(u) = setup.workholding.iter().find(|u| u.use_id() == f.id) else { continue };
         let Some(grip) = f.grip else { continue };
         let top = (b.0[2] + grip).min(b.1[2]);
         if let (Stock::Box { tenon: Some(t), .. }, solidcraft_doc::manufacture::model::FixtureKind::Dovetail) = (&setup.stock, u.def.kind) {
-            zones.push((u.def.id.clone(), (b.0, [b.1[0], b.1[1], b.0[2] + t.height])));
+            zones.push((f.id.clone(), (b.0, [b.1[0], b.1[1], b.0[2] + t.height])));
         } else if top > b.0[2] {
-            zones.push((u.def.id.clone(), (b.0, [b.1[0], b.1[1], top])));
+            zones.push((f.id.clone(), (b.0, [b.1[0], b.1[1], top])));
         }
     }
     Ok(zones)

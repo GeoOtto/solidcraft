@@ -531,6 +531,9 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
             "fixture_missing",
             format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
         ),
+        SetupFinding::StockHeldTwice { fixture, first } => {
+            ("stock_held_twice", format!("Fixture {fixture} holds the same stock as {first}: give it a place on the table, or take it out"))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

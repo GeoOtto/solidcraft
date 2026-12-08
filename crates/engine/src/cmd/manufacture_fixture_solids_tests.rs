@@ -338,3 +338,39 @@ fn shown_fixtures_are_the_placed_meshes_back_in_design_coordinates() {
     let changed = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
     assert!(changed.unchecked.iter().any(|u| u.reason.contains("changed")), "{:?}", changed.unchecked);
 }
+
+#[test]
+fn three_of_one_vise_are_three_obstacles_each_named_by_its_use() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    // The job is in the first; the other two stand idle on the table, 240 and 480 mm along X.
+    let idle = |x: f64| Some(Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    for (id, x) in [("vise-2", 240.0), ("vise-3", 480.0)] {
+        st.workholding.push(FixtureUse { id: id.into(), def: vise(&hash), config: plain(), at: idle(x) });
+    }
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty() && solids.findings.is_empty(), "{:?} {:?}", solids.unchecked, solids.findings);
+    assert_eq!(solids.solids.len(), 9);
+    for id in ["vise", "vise-2", "vise-3"] {
+        assert_eq!(solids.solids.iter().filter(|s| s.fixture == id).count(), 3, "{id}");
+    }
+    // The second stands as its model is drawn, moved to its place.
+    let second = solids.solids.iter().find(|s| s.fixture == "vise-2" && s.body == "Fixed").unwrap().solid.exact_bounds().unwrap();
+    assert!(near(second.min, [180.0, -20.0, -50.0]) && near(second.max, [300.0, 0.0, -10.0]), "{second:?}");
+    let obstacles = fixture_obstacles(&solids).unwrap();
+    assert_eq!(obstacles.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["vise", "vise-2", "vise-3"]);
+    assert!(obstacles[1].1.signed_distance(Vec3::new(240.0, -10.0, -30.0)).unwrap() < 0.0);
+    assert!(obstacles[0].1.signed_distance(Vec3::new(240.0, -10.0, -30.0)).unwrap() > 0.0);
+    // Only the first holds the stock.
+    let zones = held_zones(&st, None).unwrap();
+    assert_eq!(zones.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["vise"]);
+
+    // A model that changed leaves every use of it unchecked, each by its own name.
+    for u in &mut st.workholding {
+        u.def.model.sha256 = "0".repeat(64);
+    }
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(solids.unchecked.iter().map(|u| u.fixture.as_str()).collect::<Vec<_>>(), ["vise", "vise-2", "vise-3"]);
+    assert!(solids.findings.contains(&SetupFinding::ModelChanged { fixture: "vise-2".into(), path: "vise.step".into() }));
+}
