@@ -98,6 +98,20 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// An imported (locked) toolpath that has not passed the part check under its current key
+    /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
+    /// fixtures changed since. Post holds it.
+    LockedNotChecked,
+    /// The imported model `import` changed after the locked toolpath was imported (its stored
+    /// file's hash differs): the moves were made for another model. Post holds it.
+    LockedModelChanged { import: String },
+    /// The locked toolpath's stored moves are missing or don't match the operation's hash, count
+    /// or bounds; the operation has no moves. Post holds it.
+    LockedMovesMissing,
+    /// The tool's holder is unknown, or the shop library's stick-out differs from the source's,
+    /// so the part check can't prove the holder clear. `reason` says which, in plain words.
+    /// Post holds it.
+    LockedHolderUnproved { reason: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -126,6 +140,10 @@ impl FindingKind {
         match self {
             Self::FixtureUnchecked { .. }
             | Self::EditSkipped { .. }
+            | Self::LockedNotChecked
+            | Self::LockedModelChanged { .. }
+            | Self::LockedMovesMissing
+            | Self::LockedHolderUnproved { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::Other => true,
             Self::CornerEngagement { .. }

@@ -36,8 +36,8 @@ pub use fixture::{
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use operation::{
     Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs,
-    MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, ThreadDirection, ThreadHand, TraceChamfer,
-    UnresolvedHeight,
+    HoleChamfer, Leads, LockedCheckKey, LockedModel, LockedToolpath, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side,
+    Strategy, ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
 pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut};

@@ -58,6 +58,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -962,7 +963,8 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
     };
     let mut s = setup();
     s.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0], tenon: None };
-    let tp = generate(&K, &s, &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } }), &tool(), &geo).unwrap();
+    let tp =
+        generate(&K, &s, &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None }), &tool(), &geo).unwrap();
     for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
         assert!(m.to[2] >= 0.0 + drill::DEFAULT_CLEARANCE_ABOVE - 1e-9, "{:?}", m.to);
     }
@@ -1033,7 +1035,9 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
     assert!(rows.iter().all(|m| (0.0..=40.0 + 5.0).contains(&m.to[1])), "{rows:?}");
     assert!(rows.iter().any(|m| m.to[0] > 50.0) && rows.iter().all(|m| m.to[0] < 50.0 + 5.0 + face::RUN_OUT + 1e-9));
     let geo = Geometry { holes: vec![Hole { at: v(25.0, 20.0), top: 0.0, depth: 5.0 }], ..Default::default() };
-    let tp = generate(&K, &s, &positional(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 } }), &tool(), &geo).unwrap();
+    let tp =
+        generate(&K, &s, &positional(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None }), &tool(), &geo)
+            .unwrap();
     let rapid_z: Vec<f64> = tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid).map(|m| m.to[2]).collect();
     assert!(
         rapid_z.iter().all(|z| *z >= drill::DEFAULT_CLEARANCE_ABOVE - 1e-9)
@@ -2031,7 +2035,7 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) > 5.0 || m.to[2] > z + 1e-9));
     // Through generate: the opening rides in Geometry.openings.
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
-    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
+    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016, leads: None });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
@@ -2089,7 +2093,7 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] + 0.5).abs() < 1e-9).collect();
     assert!(low.iter().any(|m| (v(m.to[0], m.to[1]).dist(v(0.0, 0.0)) - 3.0).abs() < 1e-6), "no pass on the rim");
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
-    let tp = generate(&K, &setup(), &op(Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.0 }), &t, &geo).unwrap();
+    let tp = generate(&K, &setup(), &op(Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.0, leads: None }), &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
 
