@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
-use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -862,7 +862,11 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
     Arc::new(held)
 }
 
-/// [`toolpath_of`] before the setup's zero is looked at.
+/// [`toolpath_of`] before the setup's zero is looked at. Every operation gives a toolpath
+/// (George, 2026-12-08: "the programmer takes all responsibility"): one the strategy can't make
+/// is an empty toolpath carrying a [`FindingKind::NotGenerated`] that says why, kept like any
+/// other until what it depends on changes. Only an operation that isn't in the program is an
+/// error.
 fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
         return Ok((t, stats, true));
@@ -871,47 +875,22 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
-    let tool = mfg.tool(&op.tool).ok_or_else(|| format!("its tool {:?} is not in the program", op.tool))?;
-    let frame = Frame::of_operation(&setup.wcs, op)?;
-    let strategy = match &op.kind {
-        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
-        OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
+    let tool = mfg.tool(&op.tool);
+    let frame = Frame::of_operation(&setup.wcs, op);
+    let made = match (tool, &frame) {
+        (Some(tool), Ok(frame)) => strategy_toolpath(s, st, setup, op, tool, frame),
+        (None, _) => Err(format!("its tool {:?} is not in the program", op.tool)),
+        (_, Err(why)) => Err(why.clone()),
     };
-    // Its moves are stored in the design, never made; reading them comes with the job import.
-    if matches!(strategy, Strategy::Locked(_)) {
-        return Err("imported toolpaths can't be shown in this version yet".into());
-    }
-    // The strategy's toolpath: kept when only the hand edits changed, else made again.
-    let kept_raw = {
-        let kept = store();
-        kept.iter()
-            .filter(|e| e.session == s.uid && e.operation == op_id)
-            .find(|e| strategy_current(s, Some(st), e))
-            .map(|e| (e.raw.clone(), e.bodies.clone()))
-    };
-    let (raw, mut used, bodies_read) = match kept_raw {
-        Some((raw, bodies)) => (raw, Vec::new(), Some(bodies)),
-        None => {
-            let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-            let raw = match strategy {
-                // Engraving has its own crate: the text's font and the control's engraving cycle.
-                Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-                // So has scribing: imported curves followed on the part's exact faces.
-                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
-                    Some(made) => {
-                        let (toolpath, read) = made?;
-                        used.extend(read);
-                        toolpath
-                    }
-                    None => return Err("this scribe operation is not a fixed-axis one".into()),
-                },
-                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
-            };
-            (Arc::new(raw), used, None)
-        }
+    let (raw, mut used, bodies_read) = match made {
+        Ok(made) => made,
+        Err(why) => (Arc::new(not_generated(op, why)), Vec::new(), None),
     };
     // The hand edits, run on it and checked (`manufacture_toolpath_edit`).
-    let toolpath = super::manufacture_toolpath_edit::edited(st, setup, op, tool, &frame, &raw);
+    let toolpath = match (tool, &frame) {
+        (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
+        _ => (*raw).clone(),
+    };
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
@@ -952,6 +931,75 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
         });
     }
     Ok((toolpath, stats, false))
+}
+
+/// What a strategy makes of `op` before the hand edits: the toolpath, the bodies it read, and
+/// (when kept from before) those bodies' shapes. An error says why nothing could be made.
+#[allow(clippy::type_complexity)]
+fn strategy_toolpath(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    frame: &Frame,
+) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>), String> {
+    let op_id = op.id.as_str();
+    let strategy = match &op.kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
+    };
+    // Its moves are stored in the design, never made; reading them comes with the job import.
+    if matches!(strategy, Strategy::Locked(_)) {
+        return Err("imported toolpaths can't be shown in this version yet".into());
+    }
+    // The strategy's toolpath: kept when only the hand edits changed, else made again.
+    let kept_raw = {
+        let kept = store();
+        kept.iter()
+            .filter(|e| e.session == s.uid && e.operation == op_id)
+            .find(|e| strategy_current(s, Some(st), e))
+            .map(|e| (e.raw.clone(), e.bodies.clone()))
+    };
+    match kept_raw {
+        Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
+        None => {
+            let (geometry, mut used) = geometry(st, setup, frame, strategy)?;
+            let raw = match strategy {
+                // Engraving has its own crate: the text's font and the control's engraving cycle.
+                Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                // So has scribing: imported curves followed on the part's exact faces.
+                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, frame) {
+                    Some(made) => {
+                        let (toolpath, read) = made?;
+                        used.extend(read);
+                        toolpath
+                    }
+                    None => return Err("this scribe operation is not a fixed-axis one".into()),
+                },
+                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+            };
+            Ok((Arc::new(raw), used, None))
+        }
+    }
+}
+
+/// The toolpath of an operation nothing could be made for: no moves, and one
+/// [`FindingKind::NotGenerated`] at the zero of its frame saying `why`.
+fn not_generated(op: &Operation, why: String) -> Toolpath {
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    Toolpath {
+        operation: op.id.clone(),
+        tool: op.tool.clone(),
+        spindle_rpm: op.spindle_rpm,
+        coolant: op.coolant,
+        work_plane,
+        moves: Vec::new(),
+        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotGenerated { why } }],
+    }
 }
 
 /// The toolpath of every operation of `setup` that is not suppressed, in program order, made
