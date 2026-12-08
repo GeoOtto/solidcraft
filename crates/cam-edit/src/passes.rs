@@ -231,7 +231,8 @@ pub(crate) fn split_moves(moves: &[Move]) -> Split {
                 None if seen_cut => link.push(mv.clone()),
                 None => head.push(mv.clone()),
             },
-            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => {
+            // A probe move is kept whole, like a cycle (no edit applies to probing anyway).
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 close(&mut open, &mut passes);
                 if !seen_cut {
                     seen_cut = true;
@@ -311,7 +312,8 @@ pub fn pass_moves(t: &Toolpath) -> Vec<std::ops::Range<usize>> {
                     r.end = i + 1;
                 }
             }
-            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => {
+            // As `split` does: each is a pass of its own.
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 out.extend(open.take());
                 out.push(i..i + 1);
             }

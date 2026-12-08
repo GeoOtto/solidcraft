@@ -125,6 +125,10 @@ fn clearance_of(
     if bodies.is_empty() {
         return Ok(None);
     }
+    // A probing cycle goes to the part on purpose: a distance from it would read as a touch.
+    if matches!(m.kind, MoveKind::Probe { .. }) {
+        return Err("a probing cycle touches the part on purpose: its distance from the part is not measured".into());
+    }
     // Also asked here: a move far from the part may never ask the part anything.
     if stop.load(Ordering::Relaxed) {
         return Err("stopped: the pick was replaced".into());
@@ -202,6 +206,8 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         MoveKind::Cycle { .. } => "cycle",
         MoveKind::TextEngrave { .. } => "engrave",
         MoveKind::Section { .. } => "section",
+        MoveKind::ProbeMove => "probe_move",
+        MoveKind::Probe { .. } => "probe",
     };
     let ranges = solidcraft_cam_edit::pass_moves(&t);
     let pass = ranges.iter().position(|g| g.contains(&r.index));

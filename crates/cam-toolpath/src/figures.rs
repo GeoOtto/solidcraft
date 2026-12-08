@@ -9,6 +9,7 @@
 //! text counts and draws as its `strokes` (rapids and moves at feed in the same frame), which is
 //! the path a control without an engraving cycle runs and close to one with it.
 
+use std::borrow::Cow;
 use std::f64::consts::TAU;
 
 use solidcraft_cam_model::{Move, MoveKind, Toolpath};
@@ -16,15 +17,24 @@ use solidcraft_cam_model::{Move, MoveKind, Toolpath};
 type P = [f64; 3];
 
 /// The moves as the tool follows them: engraved text replaced by its strokes (only their rapid
-/// and linear moves, the only kinds a stroke may hold).
-fn followed(moves: &[Move]) -> Vec<(usize, &Move)> {
+/// and linear moves, the only kinds a stroke may hold), and a probe cycle by its expanded path
+/// (cam-model `Move::probe_path`: lines out to each touch's full overtravel and back). A probe
+/// cycle whose values make no path is left out, as an unreadable move is.
+/// Each comes with the index of the move of `moves` it draws.
+fn followed(moves: &[Move]) -> Vec<(usize, Cow<'_, Move>)> {
     let mut out = Vec::with_capacity(moves.len());
     for (i, m) in moves.iter().enumerate() {
         match &m.kind {
             MoveKind::TextEngrave { strokes, .. } => {
-                out.extend(strokes.iter().filter(|s| matches!(s.kind, MoveKind::Rapid | MoveKind::Linear)).map(|s| (i, s)));
+                out.extend(strokes.iter().filter(|s| matches!(s.kind, MoveKind::Rapid | MoveKind::Linear)).map(|s| (i, Cow::Borrowed(s))));
             }
-            _ => out.push((i, m)),
+            MoveKind::Probe { .. } => {
+                if let Some(Ok(path)) = m.probe_path() {
+                    out.push((i, Cow::Owned(Move { kind: MoveKind::Linear, ..m.clone() })));
+                    out.extend(path.into_iter().map(|p| (i, Cow::Owned(p))));
+                }
+            }
+            _ => out.push((i, Cow::Borrowed(m))),
         }
     }
     out
@@ -117,13 +127,14 @@ pub fn figures(t: &Toolpath) -> Figures {
     for (_, m) in followed(&t.moves) {
         let time = |l: f64| if m.feed.is_finite() && m.feed > 0.0 { l / m.feed * 60.0 } else { 0.0 };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => continue,
+            // A probe cycle is already its expanded lines (`followed`).
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
             MoveKind::Rapid => {
                 if let Some(p) = at {
                     f.rapid_length += len(sub(m.to, p));
                 }
             }
-            MoveKind::Linear => {
+            MoveKind::Linear | MoveKind::ProbeMove => {
                 if let Some(p) = at {
                     let l = len(sub(m.to, p));
                     f.cutting_length += l;
@@ -211,8 +222,8 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
     let mut at: Option<P> = None;
     for (i, m) in followed(&t.moves) {
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => continue,
-            MoveKind::Rapid | MoveKind::Linear => {
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
+            MoveKind::Rapid | MoveKind::Linear | MoveKind::ProbeMove => {
                 if let Some(p) = at {
                     push(&mut out, i, matches!(m.kind, MoveKind::Rapid), m.feed, vec![p, m.to]);
                 }
