@@ -258,6 +258,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
         FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
+        FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => tr!("ui.cam.finding.scribe_nothing", why = why).to_string(),
+        FindingKind::ScribeLineLeftOut { line, why } => tr!("ui.cam.finding.scribe_line_left_out", line = line, why = why).to_string(),
         // The strategy's own sentence (cam-model `FindingKind::Note`).
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
         FindingKind::FixtureBlocked { fixture, length } => {

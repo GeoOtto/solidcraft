@@ -73,6 +73,12 @@ pub enum FindingKind {
     /// cycle not posted: <cycle> at <feature>". `at` is the cycle's nominal point; `feature` the
     /// picked geometry it was for.
     ProbeCycleLeftOut { cycle: crate::probe::ProbeKind, feature: String, why: crate::probe::ProbeLeftOut },
+    /// A scribe line the operation names was left out of its toolpath (George's go-through rule: a
+    /// finding, never a refusal), so it is not marked on the part. `line` is its reference as the
+    /// operation stores it (`<owner>::<name>`), empty when nothing at all was scribed; `why` one plain
+    /// sentence. `at` is where the line starts when that is known, else the frame's origin. Decided
+    /// 2026-12-08 (Verify Vera on #322): work not done ranks red, never as a plain `Note`.
+    ScribeLineLeftOut { line: String, why: String },
     /// A warning a strategy states in words because no named kind fits it yet (a blind hole drilled
     /// deeper, stock left standing past a contour, a pass dropped, nothing to face...). `text` is
     /// one plain sentence for the machinist, saying what is wrong and what was cut or left. A
@@ -155,6 +161,7 @@ impl FindingKind {
             | Self::LockedMovesMissing
             | Self::LockedHolderUnproved { .. }
             | Self::ProbeCycleLeftOut { .. }
+            | Self::ScribeLineLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
             | Self::Other => true,
             Self::CornerEngagement { .. }

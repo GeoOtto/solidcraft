@@ -158,14 +158,15 @@ pub(crate) fn toolpath(s: &Session, st: &ModelState, setup: &Setup, op: &Operati
     let made = made(s, st, setup, op, tool, frame, references, &mut left_out);
     let (mut toolpath, read) = match made {
         Ok(made) => made,
-        Err(why) => (nothing_scribed(op, &format!("Nothing was scribed: {why}.")), Vec::new()),
+        Err(why) => (nothing_scribed(op, &why), Vec::new()),
     };
     toolpath.findings.extend(left_out);
     Some((toolpath, read))
 }
 
-/// A toolpath of `op` with no moves and one finding, `text`, at the frame's origin.
-pub(crate) fn nothing_scribed(op: &Operation, text: &str) -> Toolpath {
+/// A toolpath of `op` with no moves and one red finding saying why (`why`, a plain sentence), at
+/// the frame's origin: there is no line to place it on.
+pub(crate) fn nothing_scribed(op: &Operation, why: &str) -> Toolpath {
     Toolpath {
         operation: op.id.clone(),
         tool: op.tool.clone(),
@@ -173,7 +174,7 @@ pub(crate) fn nothing_scribed(op: &Operation, text: &str) -> Toolpath {
         coolant: op.coolant,
         work_plane: None,
         moves: Vec::new(),
-        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) }],
+        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::ScribeLineLeftOut { line: String::new(), why: why.to_owned() } }],
     }
 }
 
@@ -202,16 +203,15 @@ fn made(
         // A line that is gone or can't be read is left out, and the rest are still scribed.
         let c = match s.doc.curve_by_ref(reference, &owners) {
             Ok(Some(c)) => c,
+            // At the frame's origin: a line that can't be read has no start to point at.
             Ok(None) => {
-                let text = format!("Line {reference:?} is no longer in the design and was not scribed: pick it again, or take it off the operation.");
-                left_out.push(Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) });
+                let why = "it is no longer in the design: pick it again, or take it off the operation".to_owned();
+                left_out.push(Finding { at: [0.0; 3], kind: FindingKind::ScribeLineLeftOut { line: reference.clone(), why } });
                 continue;
             }
             Err(e) => {
-                left_out.push(Finding {
-                    at: [0.0; 3],
-                    kind: FindingKind::note(format!("Line {reference:?} could not be read and was not scribed: {e}."), &[]),
-                });
+                let why = format!("it could not be read: {e}");
+                left_out.push(Finding { at: [0.0; 3], kind: FindingKind::ScribeLineLeftOut { line: reference.clone(), why } });
                 continue;
             }
         };

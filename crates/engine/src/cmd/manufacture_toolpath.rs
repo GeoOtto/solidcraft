@@ -904,7 +904,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
                         toolpath
                     }
                     None => {
-                        super::manufacture_scribe::nothing_scribed(op, "Nothing was scribed: this scribe operation does not have a fixed tool axis.")
+                        super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis")
                     }
                 },
                 _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,

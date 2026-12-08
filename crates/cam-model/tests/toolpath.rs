@@ -91,6 +91,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
             feature: "Body1::Face3".into(),
             why: solidcraft_cam_model::ProbeLeftOut::Collision,
         },
+        // The line is not marked on the part.
+        FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
         FindingKind::Other,
     ];
     for k in &holds {
