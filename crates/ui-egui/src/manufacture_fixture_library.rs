@@ -416,6 +416,7 @@ fn new_from_model(app: &mut SolveApp, from: &str) {
             dovetail: None,
             configs: Vec::new(),
             proshop: None,
+            datums: Vec::new(),
         };
         Edit::of(app, &def, None, None, false, &bodies)
     });
