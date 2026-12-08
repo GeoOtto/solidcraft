@@ -371,6 +371,7 @@ fn probe_setup() -> Setup {
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
+        zero_from: None,
         operations: vec![],
         material: None,
         material_text: None,
@@ -502,6 +503,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     };
     let config = FixtureConfig {
         name: String::new(),
@@ -513,7 +515,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         parallels: None,
     };
     let mut held = probe_setup();
-    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY) }];
+    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() }];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     // The cycle is still made (the toolpath default), and the vise is named at its start as not
     // checked, which holds Post.
@@ -530,8 +532,8 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let mut bare = vise;
     bare.id = String::new();
     held.workholding = vec![
-        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY) },
-        FixtureUse { def: bare, config, at: None },
+        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
+        FixtureUse { def: bare, config, at: None, id: String::new() },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
