@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun, snapshot_growth};
-use solidcraft_cam_sim::{ClosedMesh, Obstacle};
+use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 use solidcraft_doc::{Document, FeatureKind, MeshConvertMethod, MeshData};
 
@@ -45,8 +45,23 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Stock to Solid Bo
     .contract(&CONTRACT)
     .output(output_schema_for::<StockToBody>)
     .params(
-        "setup: id; operation?: id (the stock after it; else after the whole setup); cell?: mm (0.05, at least 0.01); name? → body, feature, cell, grown_by, fit, oversize (the most it stands outside the real stock, mm), triangles, faces, volume (mm³), stored (native | step). The material left as a solid body in design coordinates, never smaller than the real stock. A snapshot: it does not follow later edits. One undo step",
+        "setup: id; operation?: id (the stock after it; else after the whole setup); cell?: mm (0.05, at least 0.01); name? → body, feature, cell, grown_by, fit, oversize (the most it stands outside the real stock, mm), triangles, faces, volume (mm³), stored (native | step), warnings (what was left out or changed, in shop words). The material left as a solid body in design coordinates, never smaller than the real stock. A snapshot: it does not follow later edits. One undo step",
     )];
+
+/// How many times a cell too fine for the stock is doubled before the command gives up.
+const MAX_COARSENINGS: usize = 6;
+
+/// Why a stock was not made: the cell is too fine for it (a larger one fits), or anything else.
+enum Failed {
+    TooFine(String),
+    Other(crate::EngineError),
+}
+
+impl From<crate::EngineError> for Failed {
+    fn from(e: crate::EngineError) -> Self {
+        Failed::Other(e)
+    }
+}
 
 /// What a run up to the asked stock needs: each setup's toolpaths with their tools.
 struct Planned {
@@ -57,6 +72,9 @@ struct Planned {
     bodies: Vec<(String, PartSolid)>,
     /// "OP10 Pocket1" or "OP10".
     label: String,
+    /// What was left out or done differently from what was asked, in shop words (George,
+    /// 2026-12-08: things go through by default; the programmer is told).
+    warnings: Vec<String>,
 }
 
 /// The setups the target's stock comes from, earliest first: the target, the setup its stock is
@@ -80,31 +98,34 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
     let all = s.doc.manufacture.setups.clone();
     let order = chain(&all, setup)?;
     let mut setups = Vec::with_capacity(order.len());
+    let mut warnings = Vec::new();
     for &i in &order {
         let su = all[i].clone();
         let mut paths = super::manufacture_toolpath::setup_toolpaths(s, &su.id).map_err(|e| bad(CMD, format!("setup {:?}: {e}", su.id)))?;
         if su.id == setup
             && let Some(op) = operation
         {
-            let at = paths.iter().position(|(id, _)| id == op).ok_or_else(|| {
-                if su.operations.iter().any(|o| o.id == op) {
-                    bad(CMD, format!("operation {op:?} is suppressed: it leaves no stock of its own"))
-                } else {
-                    bad(CMD, format!("setup {setup:?} has no operation {op:?}"))
-                }
-            })?;
-            paths.truncate(at + 1);
+            let Some(asked) = su.operations.iter().position(|o| o.id == op) else {
+                return Err(bad(CMD, format!("setup {setup:?} has no operation {op:?}")));
+            };
+            // A suppressed operation cuts nothing: its stock is the one before it.
+            if let Some(o) = su.operations.get(asked).filter(|o| o.suppressed) {
+                warnings.push(format!("'{}' is suppressed, so the stock is the one before it", o.name));
+            }
+            let before: Vec<&str> = su.operations.iter().take(asked + 1).map(|o| o.id.as_str()).collect();
+            paths.retain(|(id, _)| before.contains(&id.as_str()));
         }
         let mut runs = Vec::with_capacity(paths.len());
         for (id, t) in paths {
-            let tool_id = su.operations.iter().find(|o| o.id == id).map(|o| o.tool.clone()).unwrap_or_default();
-            let tool = s
-                .doc
-                .manufacture
-                .tool(&tool_id)
-                .cloned()
-                .ok_or_else(|| bad(CMD, format!("operation {id:?}: its tool {tool_id:?} is not in the program")))?;
-            runs.push((t, tool));
+            let found = su.operations.iter().find(|o| o.id == id);
+            let tool_id = found.map(|o| o.tool.clone()).unwrap_or_default();
+            match s.doc.manufacture.tool(&tool_id).cloned() {
+                Some(tool) => runs.push((t, tool)),
+                None => warnings.push(format!(
+                    "'{}' has no tool in the job's tool list, so the body is made without its cut",
+                    found.map_or(id.as_str(), |o| o.name.as_str())
+                )),
+            }
         }
         setups.push((su, runs));
     }
@@ -124,11 +145,19 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
         Some(n) => format!("{head} {n}"),
         None => head,
     };
-    Ok(Planned { setups, operation: operation.map(str::to_owned), bodies, label })
+    Ok(Planned { setups, operation: operation.map(str::to_owned), bodies, label, warnings })
 }
 
-/// The stock asked for, simulated at `cell` and grown by `grow`.
-fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &dyn Fn() -> bool) -> Result<process::InProcessStock> {
+/// The stock asked for, simulated at `cell` and grown by `grow`. An operation that cannot be
+/// simulated is left out and named in `warnings`.
+fn simulate(
+    p: &Planned,
+    cell: f64,
+    grow: f64,
+    with_operations: bool,
+    warnings: &mut Vec<String>,
+    cancel: &dyn Fn() -> bool,
+) -> std::result::Result<process::InProcessStock, Failed> {
     let runs: Vec<SetupRun<'_>> = p
         .setups
         .iter()
@@ -139,16 +168,22 @@ fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &d
         .collect();
     let bodies: Vec<(&str, &dyn Obstacle)> = p.bodies.iter().map(|(n, b)| (n.as_str(), b as &dyn Obstacle)).collect();
     let options = ProcessOptions { cell: Some(cell), grow, ..ProcessOptions::default() };
-    let done = process::run(&runs, &bodies, &options, cancel).map_err(|e| bad(CMD, e.to_string()))?;
+    let done = process::run(&runs, &bodies, &options, cancel).map_err(|e| match e {
+        SimError::TooMuchWork(why) => Failed::TooFine(why),
+        e => Failed::Other(bad(CMD, e.to_string())),
+    })?;
     if !done.complete {
-        return Err(bad(CMD, "cancelled"));
+        return Err(bad(CMD, "cancelled").into());
     }
     let (su, _) = p.setups.last().ok_or_else(|| bad(CMD, "no setup"))?;
     if with_operations {
+        let name = |id: &str| {
+            p.setups.iter().find_map(|(su, _)| su.operations.iter().find(|o| o.id == id)).map_or_else(|| id.to_string(), |o| o.name.clone())
+        };
         for st in &done.setups {
             for op in &st.operations {
                 if let Err(e) = &op.report {
-                    return Err(bad(CMD, format!("operation {:?} could not be simulated: {e}", op.operation)));
+                    warnings.push(format!("'{}' could not be simulated, so the body is made without its cut ({e})", name(&op.operation)));
                 }
             }
         }
@@ -157,7 +192,12 @@ fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &d
         (Some(op), true) => done.after(&su.id, op),
         _ => done.after_setup(&su.id),
     };
-    stock.cloned().ok_or_else(|| bad(CMD, format!("setup {:?} has no stock", su.id)))
+    let stock = match stock {
+        Some(x) => Some(x),
+        // The asked operation was left out: the stock after the last one before it that ran.
+        None => p.operation.as_ref().and_then(|_| done.after_setup(&su.id)),
+    };
+    Ok(stock.cloned().ok_or_else(|| bad(CMD, format!("setup {:?} has no stock", su.id)))?)
 }
 
 fn diagonal(lo: [f64; 3], hi: [f64; 3]) -> f64 {
@@ -187,8 +227,8 @@ fn fit_bound(cell: f64, diagonal: f64) -> f64 {
 /// The stock as the closed mesh to convert, the growth it was made with and the fit bound it
 /// allows for. The growth depends on the mesh's size (through the fit bound), so it is sized
 /// from the stock before any cut (which holds every later stock), then checked on the mesh.
-fn stock_mesh(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<(ClosedMesh, f64, f64)> {
-    let start = simulate(p, cell, 0.0, false, cancel)?;
+fn stock_mesh(p: &Planned, cell: f64, warnings: &mut Vec<String>, cancel: &dyn Fn() -> bool) -> std::result::Result<(ClosedMesh, f64, f64), Failed> {
+    let start = simulate(p, cell, 0.0, false, &mut Vec::new(), cancel)?;
     let (lo, hi) = start.bounds().ok_or_else(|| bad(CMD, "the stock has no material"))?;
     let d0 = diagonal([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
     // Growing by g moves each face of the box out by g, so the diagonal grows by at most 2·√3·g.
@@ -197,13 +237,22 @@ fn stock_mesh(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<(Clos
         fit = fit_bound(cell, d0 + 2.0 * 3f64.sqrt() * snapshot_growth(cell, fit));
     }
     let grow = snapshot_growth(cell, fit);
-    let stock = simulate(p, cell, grow, true, cancel)?;
-    let mesh = stock.solid_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
+    let mut these = Vec::new();
+    let stock = simulate(p, cell, grow, true, &mut these, cancel)?;
+    let mesh = stock.solid_mesh(MAX_TRIANGLES).map_err(|e| match e {
+        SimError::TooMuchWork(why) => Failed::TooFine(why),
+        e => Failed::Other(bad(CMD, e.to_string())),
+    })?;
     let (lo, hi) = mesh_box(&mesh);
     let d = diagonal(lo, hi);
-    if fit_bound(cell, d) > fit {
-        return Err(bad(CMD, format!("the stock's mesh is {d:.3} mm across, more than the {d0:.3} mm its growth was sized for")));
+    let wanted = fit_bound(cell, d);
+    if wanted > fit {
+        these.push(format!(
+            "the stock came out {d:.3} mm across, more than the {d0:.3} mm its growth was sized for: the body may sit up to {:.3} mm inside the real stock",
+            wanted - fit
+        ));
     }
+    warnings.append(&mut these);
     Ok((mesh, grow, fit))
 }
 
@@ -253,7 +302,33 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "the history marker is rolled back: move it to the end first"));
     }
     let planned = plan(s, &r.setup, r.operation.as_deref())?;
-    let (mesh, grow, fit) = stock_mesh(&planned, cell, &|| false)?;
+    let mut warnings = planned.warnings.clone();
+    // A cell too fine for the stock (too many columns or triangles) is doubled until one fits,
+    // and the reply says which cell was used.
+    let mut cell = cell;
+    let mut made = None;
+    let mut why = String::new();
+    for _ in 0..=MAX_COARSENINGS {
+        let mut these = Vec::new();
+        match stock_mesh(&planned, cell, &mut these, &|| false) {
+            Ok(m) => {
+                warnings.append(&mut these);
+                made = Some(m);
+                break;
+            }
+            Err(Failed::TooFine(w)) => {
+                why = w;
+                cell *= 2.0;
+            }
+            Err(Failed::Other(e)) => return Err(e),
+        }
+    }
+    let Some((mesh, grow, fit)) = made else {
+        return Err(bad(CMD, format!("the stock has too much detail for a body, even at a {} mm grid ({why})", cell / 2.0)));
+    };
+    if cell > r.cell.unwrap_or(DEFAULT_CELL) {
+        warnings.push(format!("made at a {cell} mm grid: the one asked for has too much detail for this stock"));
+    }
     let triangles = mesh.triangles.len();
     let (frozen, faces, volume) = convert(&mesh, cell)?;
     let state = s.model.state();
@@ -295,6 +370,7 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
         faces,
         volume,
         stored: stored.into(),
+        warnings,
     };
     serde_json::to_value(reply).map_err(|e| bad(CMD, e.to_string()))
 }

@@ -49,4 +49,7 @@ pub struct StockToBody {
     pub volume: f64,
     /// How the base feature keeps the body: `native` (exact records) or `step`.
     pub stored: String,
+    /// What was left out of the body or done differently from what was asked (an operation with
+    /// no tool or that could not be simulated, a coarser grid), in shop words. Empty when none.
+    pub warnings: Vec<String>,
 }

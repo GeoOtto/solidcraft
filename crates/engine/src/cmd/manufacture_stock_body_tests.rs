@@ -172,7 +172,25 @@ fn a_stock_that_cannot_be_made_is_refused_and_changes_nothing() {
     assert!(refused(&mut s, json!({"setup": setup, "cell": 0.005})).contains("at least 0.01"));
     assert!(refused(&mut s, json!({"setup": "nope"})).contains("no setup"));
     assert!(refused(&mut s, json!({"setup": setup, "operation": "nope"})).contains("no operation"));
-    // 0.01 mm over the 64 × 44 mm stock is 28 M columns, past the simulation's grid.
-    let e = refused(&mut s, json!({"setup": setup, "operation": op, "cell": 0.01}));
-    assert!(e.contains("column") || e.contains("grid"), "{e}");
+    let _ = op;
+}
+
+#[test]
+fn a_stock_goes_through_with_warnings_for_what_it_could_not_do_as_asked() {
+    // George, 2026-12-08: things go through by default and the programmer is told.
+    let (mut s, setup, op) = pocketed();
+    // 0.01 mm over the 64 × 44 mm stock is 28 M columns, past the simulation's grid: the cell is
+    // doubled until it fits (0.04 mm: 1.8 M), and the reply says so.
+    let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "operation": op, "cell": 0.01}));
+    assert!(r["cell"].as_f64().unwrap() > 0.01, "{r}");
+    let warnings: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("grid")), "{warnings:?}");
+    // A suppressed operation's stock is the one before it, said in words.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
+    let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "operation": op, "cell": CELL}));
+    let warnings: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("is suppressed")), "{warnings:?}");
+    // The uncut stock: 64 × 44 × 21, give or take the growth.
+    let v = r["volume"].as_f64().unwrap();
+    assert!((64.0 * 44.0 * 21.0 - 1.0..66.0 * 46.0 * 23.0).contains(&v), "{v}");
 }

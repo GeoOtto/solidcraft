@@ -266,6 +266,11 @@ pub(crate) fn start_stock(
     options: &ProcessOptions,
 ) -> Result<InProcessStock, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
+    // A grid too fine for the stock stays "too much work", so a caller can try a larger cell.
+    let named_err = |e: SimError| match e {
+        SimError::TooMuchWork(why) => SimError::TooMuchWork(format!("setup {}: {why}", setup.id)),
+        e => named(e.to_string()),
+    };
     let frame = wcs_frame(&setup.wcs)?;
     let g = crate::finite("grow", options.grow)?.max(0.0);
     match &setup.stock {
@@ -273,11 +278,11 @@ pub(crate) fn start_stock(
         Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
             let (min, max) = (min.map(|v| v - g), max.map(|v| v + g));
-            Ok(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(|e| named(e.to_string()))?, frame })
+            Ok(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame })
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
-            let dexels = DexelStock::cylinder(*center, radius + g, z_min - g, z_max + g, cell).map_err(|e| named(e.to_string()))?;
+            let dexels = DexelStock::cylinder(*center, radius + g, z_min - g, z_max + g, cell).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
@@ -287,7 +292,7 @@ pub(crate) fn start_stock(
             } else {
                 DexelStock::cylinder(*center, outer_radius + g, z_min - g, z_max + g, cell)
             }
-            .map_err(|e| named(e.to_string()))?;
+            .map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Body { body } => {
@@ -308,8 +313,7 @@ pub(crate) fn start_stock(
             let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
             let grown = Grown(solid, g);
-            let dexels =
-                DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(|e| named(e.to_string()))?;
+            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::FromSetup { setup: earlier, cuts } => {
@@ -329,7 +333,7 @@ pub(crate) fn start_stock(
                     Some(u) if g > 0.0 => p + u * g,
                     _ => p,
                 };
-                stock.dexels.saw_cut(p, n).map_err(|e| named(e.to_string()))?;
+                stock.dexels.saw_cut(p, n).map_err(named_err)?;
             }
             Ok(stock)
         }

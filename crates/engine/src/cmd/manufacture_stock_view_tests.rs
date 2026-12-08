@@ -63,6 +63,9 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     assert!((volume(&shown) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&shown));
     assert_eq!(begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(true)).unwrap_err(), STOPPED);
     assert!(begin_stock_view(&s, "no such operation").is_err());
+    // Suppressed, it still shows: the stock before it, said in words (things go through).
     run(&mut s, "cam.operation.update", json!({"operation": empty, "suppressed": true}));
-    assert!(begin_stock_view(&s, &empty).is_err());
+    let shown = begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes[0].contains("is suppressed"), "{:?}", shown.notes);
+    assert!((volume(&shown) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&shown));
 }
