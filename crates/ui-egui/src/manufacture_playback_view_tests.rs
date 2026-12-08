@@ -39,3 +39,20 @@ fn the_playback_is_closed_until_opened_and_draws_nothing_then() {
     close(&mut shared.lock().unwrap());
     assert!(!active(&ctx));
 }
+
+#[test]
+fn the_operations_bar_lays_each_operation_along_the_setups_time() {
+    // 100 s: two operations and one skipped between them, one skipped before anything.
+    let (blocks, marks) = lanes(100.0, &[(0.0, 25.0), (25.0, 100.0)], &[0.0, 25.0]);
+    assert_eq!(blocks, [(0.0, 0.25), (0.25, 1.0)]);
+    assert_eq!(marks, [0.0, 0.25]);
+    // Times outside the setup or that are no number stay on the bar; an end before its start
+    // makes an empty block, never a backwards one.
+    let (blocks, marks) = lanes(100.0, &[(-5.0, 250.0), (60.0, 40.0), (f64::NAN, f64::INFINITY)], &[f64::NAN, 1e9]);
+    assert_eq!(blocks, [(0.0, 1.0), (0.6, 0.6), (0.0, 0.0)]);
+    assert_eq!(marks, [0.0, 1.0]);
+    // A setup with no time puts everything at the start.
+    for d in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(lanes(d, &[(1.0, 2.0)], &[3.0]), (vec![(0.0, 0.0)], vec![0.0]), "{d}");
+    }
+}

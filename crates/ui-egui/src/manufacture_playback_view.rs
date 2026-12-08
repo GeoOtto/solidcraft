@@ -296,20 +296,75 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
     });
     let mut at = st.at;
     let slider = ui_kit::slider(ui, &mut at, 0.0..=duration.max(f64::MIN_POSITIVE), ui_kit::Slider { show_value: false, ..Default::default() });
-    crate::scenario::publish_target("cam:playback-slider", slider.rect);
+    let above = slider.rect;
+    crate::scenario::publish_target("cam:playback-slider", above);
     if slider.on_hover_text(tr!("help.cam.playback_slider")).changed() {
         st.at = at.clamp(0.0, duration);
         // A drag takes the playback over: it waits where it is let go.
         st.playing = false;
     }
+    strip(ui, above, player, st.at);
     let (name, tool) = player.operation(st.at).map_or((String::new(), String::new()), |o| (o.name.clone(), o.tool.clone()));
     let line = tr!("ui.cam.playback_at", operation = &name, tool = &tool, at = &clock(st.at), total = &clock(duration));
     ui_kit::text(ui, &line, ui_kit::Text::Note("cam_playback_at"));
     let names: Vec<String> = SPEEDS.iter().map(|s| format!("{s}x")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     ui_kit::choice_row(ui, tr!("ui.cam.playback_speed"), "cam_playback_speed", &mut st.speed, &names).on_hover_text(tr!("help.cam.playback_speed"));
+    // Nothing here looks for trouble, and the panel says so where it is read, not only on hover.
+    ui_kit::text(ui, tr!("ui.cam.playback_not_checked"), ui_kit::Text::Note("cam_playback_not_checked"));
+    if !player.skipped().is_empty() {
+        let names = player.skipped().iter().map(|k| format!("'{}'", k.name)).collect::<Vec<_>>().join(", ");
+        ui_kit::text(ui, &tr!("ui.cam.playback_skipped", names = &names), ui_kit::Text::Report("cam_playback_skipped", true));
+    }
     for (k, note) in player.notes().iter().enumerate() {
         ui_kit::text(ui, note, ui_kit::Text::Note(&format!("cam_playback_note_{k}")));
+    }
+}
+
+/// Where the operations lie along the setup's time, as parts of the whole from 0 to 1: each
+/// played operation's start and end, and each skipped one's place. Times that are no number or
+/// outside the setup are brought in.
+pub(crate) fn lanes(duration: f64, played: &[(f64, f64)], skipped: &[f64]) -> (Vec<(f32, f32)>, Vec<f32>) {
+    let part = |t: f64| {
+        let f = if duration.is_finite() && duration > 0.0 && t.is_finite() { (t / duration).clamp(0.0, 1.0) } else { 0.0 };
+        f as f32
+    };
+    (played.iter().map(|&(a, b)| (part(a), part(b).max(part(a)))).collect(), skipped.iter().map(|&t| part(t)).collect())
+}
+
+/// The bar under the slider: one block for each played operation (every other one lighter, the
+/// one being played in the accent color) and a warning mark where an operation is skipped.
+/// Hovering a block names its operation.
+fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) {
+    let t = Tokens::get();
+    let (bar, hover) = ui.allocate_exact_size(egui::vec2(above.width(), 8.0), egui::Sense::hover());
+    crate::scenario::publish_target("cam:playback-operations", bar);
+    let ops = player.operations();
+    let played: Vec<(f64, f64)> = ops.iter().map(|o| (o.start, o.end)).collect();
+    let places: Vec<f64> = player.skipped().iter().map(|k| k.at).collect();
+    let (blocks, marks) = lanes(player.duration(), &played, &places);
+    let x = |f: f32| bar.left() + f * bar.width();
+    let now = player.operation(at).map(|o| o.id.as_str());
+    let painter = ui.painter();
+    let mut named = None;
+    for (k, (&(a, b), op)) in blocks.iter().zip(ops).enumerate() {
+        // A hair's gap between blocks, so two operations never read as one.
+        let block = egui::Rect::from_min_max(egui::pos2(x(a), bar.top() + 2.0), egui::pos2((x(b) - 1.0).max(x(a) + 1.0), bar.bottom()));
+        let colour = if now == Some(op.id.as_str()) { t.accent } else { shade(t.text, 0.0, if k % 2 == 0 { 110 } else { 60 }) };
+        painter.rect_filled(block, 1.0, colour);
+        if hover.hover_pos().is_some_and(|p| p.x >= block.left() && p.x <= block.right()) {
+            named = Some(format!("{} \u{b7} {}", op.name, clock(op.end - op.start)));
+        }
+    }
+    for (&f, skip) in marks.iter().zip(player.skipped()) {
+        let mark = egui::Rect::from_min_max(egui::pos2(x(f) - 1.5, bar.top()), egui::pos2(x(f) + 1.5, bar.bottom()));
+        painter.rect_filled(mark, 0.0, t.warning);
+        if hover.hover_pos().is_some_and(|p| (p.x - x(f)).abs() <= 4.0) {
+            named = Some(tr!("ui.cam.playback_skipped", names = &format!("'{}'", skip.name)).to_string());
+        }
+    }
+    if let Some(named) = named {
+        hover.on_hover_text(named);
     }
 }
 
