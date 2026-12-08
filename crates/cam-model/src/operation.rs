@@ -66,14 +66,41 @@ pub enum Strategy {
     Face {
         passes: Passes,
     },
+    /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
+    /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
+    /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
+    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
+    /// on the edge at every depth, as before.
+    /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
+    /// button to select the position"): a point in design coordinates, mm, so it stays put when
+    /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
+    /// operation after projecting the pick along the tool axis. `None` (older files and the
+    /// default): the strategy picks a corner where a lead fits. Decided 2026-12-07 (integrator).
     Contour2d {
         edges: Vec<String>,
         passes: Passes,
         side: Side,
+        #[serde(default = "one")]
+        stepovers: u32,
+        #[serde(default)]
+        finish_passes: u32,
+        #[serde(default)]
+        finish_stepover: f64,
+        /// Holding tabs left standing on each closed loop, `None` for none. Decided 2026-12-06
+        /// (George: every tab setting is the programmer's choice per job; integrator).
+        #[serde(default)]
+        tabs: Option<Tabs>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<Vec3>,
     },
     Pocket2d {
         faces: Vec<String>,
         passes: Passes,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     /// `from_outside`: enter from outside the stock (the setup's `Stock`) at full depth where the
     /// tool fits there, instead of helixing down inside the part. Decided 2026-12-05 (integrator).
@@ -88,6 +115,11 @@ pub enum Strategy {
         from_outside: bool,
         #[serde(default)]
         heavy_bite: HeavyBite,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     Slot {
         edges: Vec<String>,
@@ -104,10 +136,21 @@ pub enum Strategy {
         edges: Vec<String>,
         width: f64,
         tip_offset: f64,
+        /// Arc on and arc off at each loop's start (George, 2026-12-07). `None` (older files)
+        /// goes straight down beside the edge as before; new operations start with
+        /// [`Leads::for_tool`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leads: Option<Leads>,
     },
     Drill {
         holes: Vec<String>,
         cycle: DrillCycle,
+        /// Chamfer each hole's top edge with a pointed tool (chamfer mill, spot drill,
+        /// countersink) plunged in `cycle` (George, 2026-12-07): the depth is worked out from the
+        /// tool's tip angle and tip diameter so the chamfer comes out the size asked. `None`: an
+        /// ordinary drilling op, each hole to its own depth. Serde default, so older files read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chamfer: Option<HoleChamfer>,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -207,6 +250,10 @@ pub enum Strategy {
         stepdown: f64,
     },
     Engrave(Engrave),
+    /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
+    /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
+    /// speed and no coolant.
+    Probe(crate::probe::Probe),
     /// Follow curves an imported file gives on their own (scribe lines) with the tool tip, on
     /// the part's surface under them, at a fixed tool axis. `curves` are imported-curve
     /// references (`<Import feature id>::<curve name>`, INTERFACES.md); at least one. `depth`
@@ -220,6 +267,9 @@ pub enum Strategy {
         depth: f64,
         passes: Passes,
     },
+    /// A toolpath brought in from another program and never regenerated ([`LockedToolpath`]).
+    /// Decided 2026-12-07 (integrator, Verify Vera; plan "Imported jobs and locked toolpaths").
+    Locked(LockedToolpath),
 }
 
 fn one() -> u32 {
@@ -321,9 +371,95 @@ pub enum EngraveContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum MultiAxisStrategy {
-    Swarf { faces: Vec<String>, passes: Passes },
-    MultiAxisContour { edges: Vec<String> },
-    Flow { faces: Vec<String>, stepover: f64 },
+    Swarf {
+        faces: Vec<String>,
+        passes: Passes,
+    },
+    MultiAxisContour {
+        edges: Vec<String>,
+    },
+    Flow {
+        faces: Vec<String>,
+        stepover: f64,
+    },
+    /// Imported moves whose tool axis changes along the path. The rotary solution (which B and C
+    /// reach each axis) is always worked out by our kinematics, never taken from the source.
+    Locked(LockedToolpath),
+}
+
+/// An imported toolpath (plan "Imported jobs and locked toolpaths (2026-12-07)"). The moves were
+/// made by another program and reach a real machine, so nothing here is trusted:
+///
+/// - The moves are never regenerated. Generate returns the stored moves with findings.
+/// - The moves are the tool **tip** (bottom centre), millimetres, in the operation's frame, like
+///   every toolpath. An importer converts a source that gives the ball's centre, and units, once.
+/// - The operation holds at Post ([`crate::FindingKind::LockedNotChecked`]) until the part check
+///   (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`.
+/// - The moves live outside the design's main JSON, as a stored item named by `moves`, checked
+///   against `moves_hash`, `move_count` and `bounds` when read; any mismatch refuses the load.
+/// - Every edit (`Operation::edits`) that changes the moves makes a new item and a new hash, so
+///   it re-holds; nothing touches another operation's item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LockedToolpath {
+    /// Key of the stored move list in the design's CAM store.
+    pub moves: String,
+    /// SHA-256 (lower-case hex) of the stored item's uncompressed bytes.
+    pub moves_hash: String,
+    /// How many moves the item holds; at most `doc::manufacture::MAX_LOCKED_MOVES`.
+    pub move_count: u32,
+    /// Lowest and highest corner of every move's `to` (mm, the operation's frame).
+    pub bounds: [Vec3; 2],
+    /// The imported model the moves were made against: the import feature and its stored file's
+    /// hash. `None` when the source gave no model (then the part check can't pass).
+    #[serde(default)]
+    pub model: Option<LockedModel>,
+    /// The side the control offsets to under `Compensation::Control`, `Wear` or `InverseWear`
+    /// (the moves are then a nominal path). Must be `Outside` or `Inside` for those, `None` for
+    /// `Computer`.
+    #[serde(default)]
+    pub comp_side: Option<Side>,
+    /// Spindle turns counter-clockwise (M04), as the source stated (left-hand tools).
+    #[serde(default)]
+    pub spindle_ccw: bool,
+    /// The key the part check last passed under; `None` = never checked. Cleared by any change
+    /// to what the key holds ([`LockedCheckKey`]). It only drives the "not checked" display:
+    /// a saved file can carry a forged key, so Post runs the part check on every locked operation
+    /// every time and never skips it for this. Only the engine writes it, after a pass in the same
+    /// session; an importer never writes one and refuses or clears any it meets.
+    #[serde(default)]
+    pub checked: Option<LockedCheckKey>,
+    /// Free text from the exporter, shown in the tree and on the setup sheet ("SurfCAM 2014
+    /// Z Rough, OP50"). Never parsed and never decides anything.
+    #[serde(default)]
+    pub source: String,
+}
+
+/// The imported model a locked toolpath belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedModel {
+    /// The import feature's id.
+    pub import: String,
+    /// SHA-256 (lower-case hex) of the import's stored file when the job was imported.
+    pub hash: String,
+}
+
+/// What a locked toolpath's part check passed under. Each field is a SHA-256 (lower-case hex) of
+/// that thing's saved JSON (or bytes), worked out by the engine the same way at check and at Post.
+/// Any field differing from the current value means not checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedCheckKey {
+    /// The moves item (equals `LockedToolpath::moves_hash`).
+    pub moves: String,
+    /// The model's stored file.
+    pub model: String,
+    /// The tool as used: geometry, holder and stick-out (the stick-out the setup sheet prints).
+    pub tool: String,
+    /// The setup's WCS and work offset.
+    pub wcs: String,
+    /// The setup's stock (and saw cuts).
+    pub stock: String,
+    /// The setup's fixtures as placed.
+    pub fixtures: String,
 }
 
 /// Depths, stock to leave and linking shared by most strategies (mm).
@@ -363,6 +499,39 @@ pub struct Passes {
     /// absolute values are kept. Decided 2026-12-07 (integrator).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_refs: Option<Box<HeightRefs>>,
+    /// Arc on and arc off at each start and end of a cut along a wall (contour, chamfer, trace,
+    /// the wall ring of pocket and adaptive). `Some` wins over `lead_radius`; `None` (older
+    /// files) keeps what `lead_radius` alone did. New operations start with
+    /// [`Leads::for_tool`]. George, 2026-12-07: "usually not something that you have to touch".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads: Option<Leads>,
+}
+
+/// How a cut along a wall is joined on and off: a straight run, then an arc that turns onto the
+/// wall (and the same mirrored at the end when `lead_out`). Lengths in mm, `sweep` in radians.
+/// A strategy that finds no room shrinks the arc, then drops it, and says so in a finding; it
+/// never drops the straight run under cutter compensation (the control turns comp on there).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Leads {
+    /// Radius of the tool centre's arc onto the wall; 0 is no arc (the straight still applies).
+    pub radius: f64,
+    /// How far the arc turns, radians, above 0 and at most a half turn.
+    pub sweep: f64,
+    /// Straight run before the arc (and after the arc off), 0 for none.
+    pub straight: f64,
+    /// Arc off the wall at the end as well as on at the start.
+    pub lead_out: bool,
+}
+
+impl Leads {
+    /// The shop default for a tool of this diameter: arc radius a quarter of the diameter, a
+    /// quarter turn, a straight run a tenth of the diameter, arc off on. The form and the engine
+    /// both start new operations from this, so they never disagree. A diameter that isn't finite
+    /// or above 0 gives zero lengths (no arc, no straight).
+    pub fn for_tool(diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { radius: 0.25 * d, sweep: std::f64::consts::FRAC_PI_2, straight: 0.1 * d, lead_out: true }
+    }
 }
 
 /// The four heights of [`Passes`] as references plus offsets. Every level and offset is measured
@@ -463,6 +632,45 @@ impl HeightRefs {
     }
 }
 
+/// Holding tabs on a 2D contour: short stretches of each closed loop where the passes below
+/// `height` above the operation's bottom step up and over, so the part stays joined to the stock.
+/// Open chains get no tabs (a strategy names that with a note).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tabs {
+    #[serde(default)]
+    pub placement: TabPlacement,
+    /// The tab's width along the path (mm), measured at the tool's edge: the uncut tab is
+    /// exactly this wide. Above 0.
+    pub width: f64,
+    /// How tall the tab stands above the operation's bottom (mm). Above 0.
+    pub height: f64,
+    /// Ramp up and over each tab at 45° (at feed, up and back down) instead of a straight lift
+    /// and drop; a straight drop needs a centre-cutting tool.
+    #[serde(default = "yes")]
+    pub ramp: bool,
+}
+
+/// Where the tabs go on each closed loop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TabPlacement {
+    /// `count` tabs spaced evenly along each closed loop (1 to `MAX_TABS`).
+    Even { count: u32 },
+    /// One tab at the point of each loop nearest each picked point (design coordinates, mm: a
+    /// picked spot stays on the part when the WCS or a 3+2 plane moves; the caller maps them
+    /// into the operation's frame).
+    At { points: Vec<[f64; 3]> },
+}
+
+impl Default for TabPlacement {
+    fn default() -> Self {
+        TabPlacement::Even { count: 4 }
+    }
+}
+
+/// Most tabs on one loop.
+pub const MAX_TABS: u32 = 100;
+
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path
 /// so the limit holds, at a longer cycle time (and still slows any span left over the limit).
@@ -496,6 +704,17 @@ pub enum Side {
     Outside,
     Inside,
     On,
+}
+
+/// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum HoleChamfer {
+    /// The chamfer's width across the top face, measured out from the hole's edge (mm; a
+    /// 0.5 mm chamfer on a 6 mm hole is 7 mm across at the top).
+    Width { width: f64 },
+    /// The chamfer's diameter where it meets the top face (mm).
+    TopDiameter { diameter: f64 },
 }
 
 /// Canned drilling cycles; the post maps each to the control's own code (G81, G83, G84, ...).

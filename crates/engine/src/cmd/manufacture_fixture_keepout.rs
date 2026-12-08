@@ -158,6 +158,26 @@ impl FixtureKeepout {
     }
 }
 
+/// What a 2.5D strategy reads to keep out of the fixtures (`cam_toolpath::fixtures`). Never
+/// refuses: a fixture that could not be read is in `unchecked`, and becomes a warning.
+impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(FixtureKeepout::section(self, low, high, tol))
+    }
+
+    fn top(&self) -> Option<f64> {
+        FixtureKeepout::top(self)
+    }
+
+    fn unchecked(&self) -> Vec<(String, String)> {
+        self.unchecked.clone()
+    }
+
+    fn names(&self) -> Vec<String> {
+        FixtureKeepout::names(self)
+    }
+}
+
 /// A key for everything [`fixture_keepout`] reads apart from the design's bodies and the stock:
 /// the setup's workholding and fixture body names, the library file as it is now, and each
 /// model file's size and time. It changes whenever the answer could (and sometimes when it

@@ -12,6 +12,23 @@ fn passes_saved_before_feed_height_read_with_none() {
 }
 
 #[test]
+fn passes_saved_before_leads_read_with_none_and_tool_defaults_round_trip() {
+    let json = r#"{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":1}"#;
+    let p: solidcraft_cam_model::Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.leads, None);
+    assert!(!serde_json::to_string(&p).unwrap().contains("leads"), "None is not written");
+    let l = solidcraft_cam_model::Leads::for_tool(10.0);
+    assert_eq!((l.radius, l.straight, l.lead_out), (2.5, 1.0, true));
+    assert!((l.sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    let none = solidcraft_cam_model::Leads::for_tool(f64::NAN);
+    assert_eq!((none.radius, none.straight), (0.0, 0.0));
+    let chamfer: Strategy = serde_json::from_str(r#"{"strategy":"chamfer2d","edges":["e1"],"width":0.5,"tip_offset":0.2}"#).unwrap();
+    assert!(matches!(chamfer, Strategy::Chamfer2d { leads: None, .. }), "{chamfer:?}");
+    let set = solidcraft_cam_model::Passes { leads: Some(l), ..p };
+    assert_eq!(serde_json::from_value::<solidcraft_cam_model::Passes>(serde_json::to_value(&set).unwrap()).unwrap(), set);
+}
+
+#[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
     let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
     let s: Strategy = serde_json::from_str(json).unwrap();
@@ -78,6 +95,42 @@ fn a_tools_centre_cutting_reads_as_unknown_when_left_out_and_survives_a_round_tr
 }
 
 #[test]
+fn pocket_and_adaptive_rest_read_off_from_older_files_and_round_trip() {
+    const PASSES: &str = r#""passes":{"top":0,"bottom":-5,"stepdown":2,"stepover":4,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let p: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pocket2d","faces":["f1"],{PASSES}}}"#)).unwrap();
+    assert!(matches!(p, Strategy::Pocket2d { rest: false, .. }), "{p:?}");
+    let a: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"adaptive2d","faces":["f1"],{PASSES},"optimal_load":1.0,"rest":true}}"#)).unwrap();
+    assert!(matches!(a, Strategy::Adaptive2d { rest: true, .. }), "{a:?}");
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&a).unwrap()).unwrap(), a);
+}
+
+#[test]
+fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
+    let old = r#"{"strategy":"contour2d","edges":["e1"],"side":"outside","passes":{"top":0.0,"bottom":-5.0,"stepdown":5.0,"stepover":1.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,"clearance_height":15.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":0.0}}"#;
+    let s: Strategy = serde_json::from_str(old).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { stepovers: 1, finish_passes: 0, finish_stepover, .. } if finish_stepover == 0.0), "{s:?}");
+    let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
+    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None, entry: None };
+    let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
+}
+
+#[test]
+fn contour_tabs_read_none_from_older_files_and_round_trip() {
+    use solidcraft_cam_model::{TabPlacement, Tabs};
+    let json = r#"{"strategy":"contour2d","edges":["e1"],"passes":{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0},"side":"outside"}"#;
+    let s: Strategy = serde_json::from_str(json).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { tabs: None, .. }), "{s:?}");
+    // A tab with only its size reads 4 evenly spaced, ramped.
+    let t: Tabs = serde_json::from_str(r#"{"width":6.35,"height":1.0}"#).unwrap();
+    assert_eq!(t, Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.0, ramp: true });
+    let picked = Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0]] }, width: 3.0, height: 0.5, ramp: false };
+    let back: Tabs = serde_json::from_value(serde_json::to_value(&picked).unwrap()).unwrap();
+    assert_eq!(back, picked);
+}
+
+#[test]
 fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() {
     use solidcraft_cam_model::Passes;
     let json = r#"{"top":0.0,"bottom":-3.0,"stepdown":1.0,"stepover":2.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,
@@ -131,6 +184,33 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
 }
 
+#[test]
+fn a_contour_entry_reads_none_from_older_files_and_is_left_out_when_none() {
+    const PASSES: &str = r#""passes":{"top":0,"bottom":-5,"stepdown":5,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let s: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"contour2d","edges":["e1"],"side":"outside",{PASSES}}}"#)).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { entry: None, .. }), "{s:?}");
+    assert!(!serde_json::to_string(&s).unwrap().contains("entry"));
+    let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
+    let picked =
+        Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: Some([12.5, -3.0, 4.0]) };
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&picked).unwrap()).unwrap(), picked);
+}
+
+#[test]
+fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips() {
+    let old: Strategy = serde_json::from_str(r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"drill","dwell_s":0.0}}"#).unwrap();
+    assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
+    assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
+    for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
+        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c) };
+        assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
+    }
+    let w: Strategy =
+        serde_json::from_str(r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"drill","dwell_s":0.0},"chamfer":{"by":"width","width":0.5}}"#)
+            .unwrap();
+    assert!(matches!(w, Strategy::Drill { chamfer: Some(solidcraft_cam_model::HoleChamfer::Width { .. }), .. }));
+}
+
 fn passes() -> Passes {
     Passes {
         top: 0.0,
@@ -146,6 +226,7 @@ fn passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -163,4 +244,42 @@ fn a_scribe_strategy_round_trips_under_its_own_tag() {
     let tilted = OperationKind::Positional { origin: [1.0, 2.0, 3.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.6, 0.8], strategy: scribe };
     let json = serde_json::to_string(&tilted).unwrap();
     assert_eq!(serde_json::from_str::<OperationKind>(&json).unwrap(), tilted);
+}
+
+fn locked() -> solidcraft_cam_model::LockedToolpath {
+    let h = "a".repeat(64);
+    solidcraft_cam_model::LockedToolpath {
+        moves: "locked/op1".into(),
+        moves_hash: h.clone(),
+        move_count: 12,
+        bounds: [[-10.0, -5.0, -3.0], [10.0, 5.0, 25.0]],
+        model: Some(solidcraft_cam_model::LockedModel { import: "import1".into(), hash: h.clone() }),
+        comp_side: None,
+        spindle_ccw: false,
+        checked: None,
+        source: "OP50 Z rough".into(),
+    }
+}
+
+#[test]
+fn a_locked_toolpath_round_trips_under_every_operation_kind() {
+    use solidcraft_cam_model::{MultiAxisStrategy, OperationKind};
+    for kind in [
+        OperationKind::ThreeAxis(Strategy::Locked(locked())),
+        OperationKind::Positional { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], strategy: Strategy::Locked(locked()) },
+        OperationKind::MultiAxis(MultiAxisStrategy::Locked(locked())),
+    ] {
+        let v = serde_json::to_value(&kind).unwrap();
+        assert_eq!(serde_json::from_value::<OperationKind>(v).unwrap(), kind);
+    }
+    let v = serde_json::to_value(Strategy::Locked(locked())).unwrap();
+    assert_eq!(v["strategy"], "locked");
+    assert_eq!(v["moves"], "locked/op1");
+}
+
+#[test]
+fn a_locked_toolpath_without_its_optional_fields_reads_unchecked() {
+    let json = format!(r#"{{"strategy":"locked","moves":"k","moves_hash":"{}","move_count":1,"bounds":[[0,0,0],[1,1,1]]}}"#, "b".repeat(64));
+    let Strategy::Locked(l) = serde_json::from_str::<Strategy>(&json).unwrap() else { panic!("not locked") };
+    assert_eq!((l.model, l.comp_side, l.spindle_ccw, l.checked, l.source.as_str()), (None, None, false, None, ""));
 }

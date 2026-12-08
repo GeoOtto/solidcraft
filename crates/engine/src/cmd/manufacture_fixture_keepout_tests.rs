@@ -145,3 +145,23 @@ fn the_key_changes_with_the_setup_the_library_and_the_model_file() {
     bare.workholding.clear();
     assert_eq!(key(&bare, Some(dir.path())), key(&bare, None));
 }
+
+#[test]
+fn a_strategy_reads_the_same_boxes_through_the_toolpath_fixtures_trait() {
+    use solidcraft_cam_toolpath::fixtures::Fixtures;
+    let k = FixtureKeepout {
+        boxes: vec![
+            KeepoutBox { fixture: "kurt-dx6".into(), min: [0.0, 0.0, -50.0], max: [10.0, 5.0, 0.0] },
+            KeepoutBox { fixture: "kurt-dx6-2".into(), min: [100.0, 0.0, -50.0], max: [110.0, 5.0, 2.0] },
+        ],
+        unchecked: vec![("plate".into(), "its model is missing".into())],
+    };
+    let f: &dyn Fixtures = &k;
+    assert_eq!(f.top(), Some(2.0));
+    assert_eq!(f.names(), vec!["kurt-dx6".to_string(), "kurt-dx6-2".to_string()]);
+    assert_eq!(f.unchecked(), k.unchecked);
+    // Only the second vise reaches above the part's top.
+    let above = f.section(1.0, 3.0, 0.0).unwrap();
+    assert_eq!(above.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["kurt-dx6-2"]);
+    assert_eq!(f.section(-10.0, -5.0, 0.05).unwrap().len(), 2);
+}

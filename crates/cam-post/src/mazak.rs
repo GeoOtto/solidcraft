@@ -402,7 +402,7 @@ impl<'a> Mazak<'a> {
             Units::Inch => "G20",
             Units::Millimetre => "G21",
         }]);
-        self.w.block(&["G00", "G17", "G40", "G49", "G69", "G80", "G90", "G94", "G98"]);
+        self.w.block(&["G00", "G17", "G40", "G49", "G64", "G69", "G80", "G90", "G94", "G98"]);
         self.motion = Some("G00");
 
         let mut index = 0usize;
@@ -678,6 +678,10 @@ impl<'a> Mazak<'a> {
         let err = |s: String| PostError::Toolpath(tp.operation.clone(), s);
         let to = Vec3::from(m.to);
         match &m.kind {
+            // Refused by `validate` before any line is written: the Mazak post does not write probing.
+            MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+                return Err(err("this post does not write probing yet".into()));
+            }
             MoveKind::Section { name, finishing } => {
                 self.w.comment(name);
                 self.shape_mode(*finishing);
