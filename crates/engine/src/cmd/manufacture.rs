@@ -789,7 +789,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The one-click operation types: each is `cam.operation.create` with its strategy filled in, so
 /// the ribbon has a button (and a keyboard shortcut) per type. `(command, strategy tag, label)`.
-pub const OPERATION_TYPES: [(&str, &str, &str); 15] = [
+pub const OPERATION_TYPES: &[(&str, &str, &str)] = &[
     ("cam.operation.face", "face", "Face"),
     ("cam.operation.contour", "contour2d", "2D Contour"),
     ("cam.operation.pocket", "pocket2d", "2D Pocket"),
