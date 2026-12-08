@@ -43,6 +43,16 @@ impl Writer {
         }
     }
 
+    /// How many lines are written so far.
+    pub(crate) fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// The lines written from line `from` on (counted from 0).
+    pub(crate) fn lines_from(&self, from: usize) -> &[String] {
+        self.lines.get(from..).unwrap_or(&[])
+    }
+
     pub(crate) fn finish(self) -> String {
         let mut s = self.lines.join("\n");
         s.push('\n');
