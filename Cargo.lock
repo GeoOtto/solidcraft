@@ -6361,6 +6361,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-scribe"
+version = "0.56.0"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-cam-surface",
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcraft-cam-sheet"
 version = "0.56.0"
 dependencies = [
@@ -6549,6 +6560,8 @@ dependencies = [
  "solidcraft-bookmarks",
  "solidcraft-cam-engrave",
  "solidcraft-cam-fixture",
+ "solidcraft-cam-kinematics",
+ "solidcraft-cam-library",
  "solidcraft-cam-part",
  "solidcraft-cam-sim",
  "solidcraft-cam-toolpath",
