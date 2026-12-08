@@ -104,7 +104,8 @@ fn units_and_keywords_are_the_callers_to_choose() {
 }
 
 /// A round bar has no two flat faces across it: those sizes are left off the views, each with its
-/// reason, the print is still made, and the overall size the title block shows is whole.
+/// reason, the print is still made, and the overall size the title block shows is whole. A part
+/// whose longest side is not along X is turned so that side runs across the sheet.
 #[test]
 fn a_round_part_keeps_its_overall_size_where_a_view_cannot_show_it() {
     let scratch = Scratch::new();
@@ -115,7 +116,11 @@ fn a_round_part_keeps_its_overall_size_where_a_view_cannot_show_it() {
     let dimensions = made["dimensions"].as_array().unwrap();
     assert_eq!(dimensions.len(), 3);
     assert!(dimensions.iter().any(|d| d["left_out"].is_string()), "{made}");
-    assert!(dimensions.iter().any(|d| d["text"] == "1.969 [50.00]"), "its length, between its two flat ends: {made}");
+    assert_eq!(
+        (&dimensions[0]["direction"], &dimensions[0]["text"]),
+        (&json!("horizontal"), &json!("1.969 [50.00]")),
+        "it stands along Z in the model and lies across the sheet, its length between its two flat ends: {made}"
+    );
     assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
 }
 

@@ -134,6 +134,24 @@ fn bodies(s: &mut Session) -> Result<(String, [f64; 3]), String> {
     }
 }
 
+/// The front view of a part whose longest side is not along X, turned so that side runs across the
+/// sheet: none for a part that lies along X already, which keeps the model's own front. A part
+/// standing along Z is laid down with the smaller of its other two sides up the sheet.
+fn lying_down(sizes: [f64; 3]) -> Option<Value> {
+    let [x, y, z] = sizes;
+    // A side counts as longer only past the last bits of the kernel's arithmetic.
+    let longer = |a: f64, b: f64| a > b + 1e-6;
+    if longer(z, x) && !longer(y, z) {
+        // Across: +Z. Up: +Y, or +X when that is the smaller. The line of sight is up x across.
+        Some(if longer(y, x) { json!({"direction": [0, -1, 0], "up": [1, 0, 0]}) } else { json!({"direction": [1, 0, 0], "up": [0, 1, 0]}) })
+    } else if longer(y, x) {
+        // Across: +Y, with the model's own up.
+        Some(json!({"direction": [-1, 0, 0], "up": [0, 0, 1]}))
+    } else {
+        None
+    }
+}
+
 /// The drawing made, filled in and written to `out`: `{pdf, drawing, part_number, revision,
 /// overall_mm, dimensions: [{view, direction, text} | {view, direction, left_out}], notes}`.
 fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units, block: &Value) -> Result<Value, String> {
@@ -148,11 +166,17 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
     let mut exec = |cmd: &str, p: Value| s.execute(cmd, &p).map_err(|e| format!("reference-print: {cmd}: {e}"));
     let length_units = if units == Units::Inch { "in" } else { "mm" };
     let paper = json!({"size": {"custom": {"sides_mm": SHEET_MM}}, "orientation": "landscape"});
-    exec("drawing.create", json!({"name": name, "standard_views": true, "units": length_units, "first_sheet_paper": paper}))?;
+    let created = exec("drawing.create", json!({"name": name, "units": length_units, "first_sheet_paper": paper}))?;
+    let sheet_id = created["sheets"][0]["id"].clone();
+    // The title block first, so the views are fitted to the room it leaves.
+    exec("drawing.sheet.set", json!({"sheet": sheet_id, "title_block": block}))?;
+    let mut standard = json!({"sheet": sheet_id});
+    if let Some(view) = lying_down(sizes) {
+        standard["view"] = view;
+    }
+    exec("drawing.view.standard", standard)?;
     let drawing = exec("drawing.inspect", json!({}))?;
     let sheet = drawing["sheets"][0].clone();
-    let sheet_id = sheet["id"].clone();
-    exec("drawing.sheet.set", json!({"sheet": sheet_id, "title_block": block}))?;
 
     let cells: Vec<&str> = block["cells"].as_array().into_iter().flatten().filter_map(|cell| cell["name"].as_str()).collect();
     let mut notes = Vec::new();
