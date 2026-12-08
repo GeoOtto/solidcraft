@@ -237,29 +237,29 @@ fn millimetres(v: f64) -> String {
     format!("{v:.2}")
 }
 
-/// One finding in words, lengths in a note in mm.
+/// One finding in words, lengths in mm.
 #[cfg_attr(not(test), expect(dead_code, reason = "only the tests call it until the findings list (#137) does; remove this then"))]
 pub(crate) fn finding_text(kind: &FindingKind) -> String {
     finding_text_with(kind, &|mm| format!("{} mm", millimetres(mm)))
 }
 
-/// One finding in words, a note's lengths written by `length` (mm in, the design's units out).
-pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> String) -> String {
+/// One finding in words, every length written by `write` (mm in, the design's units out, with
+/// the unit): an inch job reads inches (George, 2026-12-07).
+pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
         FindingKind::EngagementOverLimit { angle, limit, length } => {
-            tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &millimetres(*length))
-                .to_string()
+            tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &write(*length)).to_string()
         }
-        FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &millimetres(*helix_diameter)).to_string(),
+        FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &write(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
-        FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
+        FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &write(*needs)).to_string(),
         FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
-        FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
+        FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &write(*length)).to_string(),
         // The strategy's own sentence (cam-model `FindingKind::Note`).
-        FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
+        FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, write),
         FindingKind::FixtureBlocked { fixture, length } => {
-            tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
+            tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
