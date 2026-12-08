@@ -854,15 +854,15 @@ typed_operations! {
     "cam.operation.face", "Face", operation_face;
     "cam.operation.contour", "2D Contour", operation_contour;
     "cam.operation.pocket", "2D Pocket", operation_pocket;
+    "cam.operation.adaptive", "2D Adaptive", operation_adaptive;
     "cam.operation.slot", "Slot", operation_slot;
     "cam.operation.chamfer", "2D Chamfer", operation_chamfer;
     "cam.operation.drill", "Drill", operation_drill;
-    "cam.operation.engrave", "Engrave", operation_engrave;
-    "cam.operation.adaptive", "2D Adaptive", operation_adaptive;
     "cam.operation.thread_mill", "Thread Mill", operation_thread_mill;
     "cam.operation.bore", "Bore", operation_bore;
     "cam.operation.trace", "Trace", operation_trace;
     "cam.operation.probe", "Probe", operation_probe;
+    "cam.operation.engrave", "Engrave", operation_engrave;
     "cam.operation.adaptive3d", "3D Adaptive", operation_adaptive3d;
     "cam.operation.parallel", "Parallel", operation_parallel;
     "cam.operation.steep_shallow", "Steep and Shallow", operation_steep_shallow;
