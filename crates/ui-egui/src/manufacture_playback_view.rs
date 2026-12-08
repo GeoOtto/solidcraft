@@ -263,7 +263,7 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     } else {
         ui_kit::text(ui, tr!("ui.cam.playback_getting_ready"), ui_kit::Text::Note("cam_playback_getting_ready"));
     }
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_close"), "back", true, false).on_hover_text(tr!("help.cam.playback_close")).clicked()
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_close"), "close", true, false).on_hover_text(tr!("help.cam.playback_close")).clicked()
         || ui.input(|i| i.key_pressed(egui::Key::Escape))
     {
         close(&mut st);
@@ -274,7 +274,7 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
     let duration = player.duration();
     ui.horizontal(|ui| {
         let (label, icon, tip) = if st.playing {
-            (tr!("ui.cam.playback_pause"), "pause", tr!("help.cam.playback_pause"))
+            (tr!("ui.cam.playback_pause"), "stop", tr!("help.cam.playback_pause"))
         } else {
             (tr!("ui.cam.playback_play"), "play", tr!("help.cam.playback_play"))
         };
@@ -287,7 +287,7 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
             }
             st.playing = !st.playing;
         }
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_restart"), "back", true, false)
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_restart"), "reset", true, false)
             .on_hover_text(tr!("help.cam.playback_restart"))
             .clicked()
         {
