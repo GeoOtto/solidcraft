@@ -171,10 +171,35 @@ fn library_now(folder: &Path) -> Option<solidcraft_doc::manufacture::model::Fixt
     solidcraft_cam_fixture::read(&bytes).ok().map(|i| i.library)
 }
 
-/// The library's entry is what the setup copied: everything but the saved configurations (a
-/// configuration saved from another setup changes nothing this one holds).
-fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
-    FixtureDef { configs: Vec::new(), ..library.clone() } == FixtureDef { configs: Vec::new(), ..copy.clone() }
+/// The library's entry is what the setup copied, in everything that places or shapes the
+/// fixture. Its name, where its numbers come from and its ProShop link are words about it, and
+/// its saved configurations are other setups' (a setup holds its own): none of them changes
+/// what this setup holds, so a renamed fixture or a link added to it stays checked.
+///
+/// Every field is named here, so a field added to [`FixtureDef`] must be put on one side.
+pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
+    let held = |def: &FixtureDef| {
+        let FixtureDef {
+            id,
+            name: _,
+            kind,
+            source: _,
+            model,
+            parts,
+            slide,
+            jaw_sets,
+            seat,
+            mounts,
+            stations,
+            min_grip,
+            dovetail,
+            configs: _,
+            proshop: _,
+            datums,
+        } = def.clone();
+        (id, kind, model, parts, slide, jaw_sets, seat, mounts, stations, min_grip, dovetail, datums)
+    };
+    held(library) == held(copy)
 }
 
 /// What a setup's workholding is, as a key for anything worked out from it (fixture checks,

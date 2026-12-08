@@ -180,7 +180,8 @@ fn vise_def() -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
-        proshop: Some("https://millmold.adionsystems.com/procnc/fixtures/FX-1".into()),
+        proshop: Some("https://example.com/fixtures/FX-1".into()),
+        datums: vec![],
     }
 }
 
@@ -198,7 +199,7 @@ fn a_save_changes_only_its_own_fixture_and_refuses_a_stale_edit() {
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
     assert_eq!(listed["hashes"][0], saved["entry"]);
     assert_eq!(listed["fixed_jaw_back"], json!([false]));
-    assert_eq!(listed["fixtures"][0]["proshop"], "https://millmold.adionsystems.com/procnc/fixtures/FX-1");
+    assert_eq!(listed["fixtures"][0]["proshop"], "https://example.com/fixtures/FX-1");
     // A new fixture with an id the library has is refused: it would replace someone's fixture.
     assert!(refused(&mut s, "cam.fixtures.save", save_params(&dir, &vise_def(), None)).contains("already has"));
     // Two people edit it; the second save is refused, and the first's change is kept.
@@ -214,7 +215,7 @@ fn a_save_changes_only_its_own_fixture_and_refuses_a_stale_edit() {
     assert_eq!(listed["fixtures"][0]["name"], "6 in Kurt");
     // The file before the last save is kept.
     assert!(dir.path().join(BACKUP_FILE).exists());
-    assert!(!dir.path().join("library.json.saving").exists());
+    assert_eq!(temps(dir.path()), Vec::<String>::new(), "no temp file is left");
     // A ProShop link that is not https, a body the model lacks.
     let mut bad_link = vise_def();
     bad_link.id = "other".into();
@@ -288,7 +289,7 @@ fn setup_holding(def: &FixtureDef) -> Setup {
     setup.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
     let config =
         FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
-    setup.workholding = vec![FixtureUse { def: def.clone(), config, at: None }];
+    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None }];
     setup
 }
 
@@ -306,7 +307,33 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     // A saved configuration does not change what the setup holds.
     run(&mut s, "cam.fixtures.config.save", json!({"folder": path(&dir), "fixture": "vise", "config": {"name": "A"}}));
     assert!(fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap().unchecked.is_empty());
-    // An edit does.
+    // Nor do words about it: another name, where its numbers come from, a ProShop link.
+    let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
+    let mut worded = vise_def();
+    worded.name = "Kurt, renamed".into();
+    worded.source = "measured again".into();
+    worded.proshop = Some("https://example.com/fixtures/FX-2".into());
+    run(&mut s, "cam.fixtures.save", save_params(&dir, &worded, listed["hashes"][0].as_str()));
+    assert!(fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap().unchecked.is_empty(), "a renamed fixture stays checked");
+    // Anything that places or shapes it does.
+    let base = vise_def();
+    let slide = base.slide.unwrap();
+    let frame = Frame { origin: [0.0, 0.0, 0.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let changes: Vec<(&str, FixtureDef)> = vec![
+        ("seat", FixtureDef { seat: Some(Seat { jaw_height: 30.0, ..base.seat.unwrap_or_else(|| panic!("a seat")) }), ..base.clone() }),
+        ("station", FixtureDef { stations: vec![frame], ..base.clone() }),
+        ("mount", FixtureDef { mounts: vec![frame], ..base.clone() }),
+        ("bodies", FixtureDef { parts: base.parts[..2].to_vec(), ..base.clone() }),
+        ("slide", FixtureDef { slide: Some(Slide { axis: [0.0, -1.0, 0.0], ..slide }), ..base.clone() }),
+        ("opening", FixtureDef { slide: Some(Slide { open_max: 150.0, ..slide }), ..base.clone() }),
+        ("model", FixtureDef { model: ModelRef { path: "other.step".into(), sha256: String::new() }, ..base.clone() }),
+        ("grip", FixtureDef { min_grip: Some(3.0), ..base.clone() }),
+        ("kind", FixtureDef { kind: FixtureKind::Custom, ..base.clone() }),
+    ];
+    for (what, changed) in &changes {
+        assert!(!crate::cmd::manufacture_fixture_solids::same_fixture(changed, &base), "a changed {what} is another fixture");
+    }
+    assert!(crate::cmd::manufacture_fixture_solids::same_fixture(&worded, &base));
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
     let mut edited = vise_def();
     edited.seat = Some(Seat { jaw_height: 30.0, ..edited.seat.unwrap() });
@@ -432,4 +459,80 @@ fn a_ray_picks_the_nearest_face_and_says_its_kind() {
     let meshes = crate::cmd::manufacture_fixture_view::model_meshes(dir.path(), "vise.step", &|| false).unwrap();
     assert_eq!(meshes.bodies.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Body", "Fixed", "Moving"]);
     assert!(!meshes.cut_short && meshes.bodies.iter().all(|(_, m)| !m.triangles.is_empty() && m.tri_face.len() == m.triangles.len()));
+}
+
+/// The temp files in `dir`: anything ending `.saving` or `.copying`.
+fn temps(dir: &std::path::Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".saving") || n.ends_with(".copying"))
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_drive_that_refuses_the_rename_is_written_in_place_and_read_back() {
+    const CMD: &str = "cam.fixtures.save";
+    let dir = folder();
+    let file = dir.path().join(LIBRARY_FILE);
+    std::fs::write(&file, b"old library").unwrap();
+    let before = Some(b"old library".to_vec());
+    let no_rename = |_: &std::path::Path, _: &std::path::Path| Err(std::io::Error::other("this drive will not rename over a file"));
+    let backup = || std::fs::read(dir.path().join(BACKUP_FILE)).unwrap();
+
+    // The rename is refused: the text is written into the file itself, and the old file is kept.
+    let in_place = Disk { rename: &no_rename, write: DISK.write };
+    assert_eq!(write_text(CMD, &path(&dir), &before, "new library", &in_place).unwrap(), Wrote::Done);
+    assert_eq!(std::fs::read(&file).unwrap(), b"new library");
+    assert_eq!(backup(), b"old library");
+    assert_eq!(temps(dir.path()), Vec::<String>::new());
+
+    // The write is refused too: the save is refused, and the library is whole as it was.
+    let before = Some(b"new library".to_vec());
+    let no_write = |_: &std::path::Path, _: &[u8]| Err(std::io::Error::other("read only"));
+    let refused = write_text(CMD, &path(&dir), &before, "newer library", &Disk { rename: &no_rename, write: &no_write }).unwrap_err().to_string();
+    assert!(refused.contains("read only") && refused.contains(BACKUP_FILE), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"new library");
+    assert_eq!(backup(), b"new library");
+
+    // The drive says it wrote and did not: the read-back catches it.
+    let lost = |_: &std::path::Path, _: &[u8]| Ok(());
+    let refused = write_text(CMD, &path(&dir), &before, "newer library", &Disk { rename: &no_rename, write: &lost }).unwrap_err().to_string();
+    assert!(refused.contains("did not read back as saved"), "{refused}");
+    assert_eq!(temps(dir.path()), Vec::<String>::new());
+
+    // The file changed since it was read: nothing is written, not even the backup.
+    std::fs::write(&file, b"another PC's library").unwrap();
+    assert_eq!(write_text(CMD, &path(&dir), &before, "newer library", &DISK).unwrap(), Wrote::ChangedMeanwhile);
+    assert_eq!(std::fs::read(&file).unwrap(), b"another PC's library");
+    assert_eq!(backup(), b"new library");
+}
+
+#[test]
+fn each_save_has_its_own_temp_file_and_old_ones_are_cleared() {
+    let dir = folder();
+    let file = dir.path().join(LIBRARY_FILE);
+    let (a, b) = (temp_beside(&file, "saving"), temp_beside(&file, "saving"));
+    assert_ne!(a, b, "two saves never share a temp file");
+    for t in [&a, &b] {
+        let name = t.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("library.json.") && name.ends_with(".saving") && t.parent() == file.parent(), "{name}");
+        assert!(name.contains(&std::process::id().to_string()), "{name}");
+    }
+    // A fresh temp of another save is left alone; one older than the limit is removed. A file
+    // that is not a temp of this library is never touched.
+    let old = dir.path().join("library.json.OTHERPC-1-0-0.saving");
+    let other = dir.path().join("notes.saving");
+    for f in [&a, &old, &other] {
+        std::fs::write(f, b"x").unwrap();
+    }
+    let long_ago = std::time::SystemTime::now() - STALE_TEMP - std::time::Duration::from_secs(60);
+    for f in [&old, &other] {
+        std::fs::File::options().write(true).open(f).unwrap().set_modified(long_ago).unwrap();
+    }
+    remove_stale_temps(&file, "saving");
+    assert!(a.exists() && !old.exists() && other.exists());
 }
