@@ -243,18 +243,17 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     };
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
-            // A Manual NC entry has no tool, and a toolpath with no moves is left out when
-            // posted: each goes in the program of the operation before it, or at the top of the
+            // A Manual NC entry has no tool, and a toolpath with no moves or a missing tool is
+            // left out when posted: each goes in the program of the operation before it, or at the top of the
             // first one, and splits nothing (plan "Manual NC"; Verify Vera on #327: no
             // near-empty program of its own).
-            if is_manual(tp) || has_no_moves(tp) {
+            if is_manual(tp) || has_no_moves(tp) || find_tool(job.tools, tp).is_err() {
                 match runs.last_mut() {
                     Some(run) => extend(&mut run.ranges, si, ti),
                     None => extend(&mut lead, si, ti),
                 }
                 continue;
             }
-            // A toolpath whose tool is missing is left out when posted; it splits nothing.
             let key = find_tool(job.tools, tp).ok().and_then(|tool| tool.manual_tool_change.then_some(tool.number));
             match runs.last_mut() {
                 Some(run) if run.hand_loaded == key => extend(&mut run.ranges, si, ti),

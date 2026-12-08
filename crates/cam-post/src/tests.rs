@@ -1768,3 +1768,31 @@ fn an_operation_with_no_moves_makes_no_program_of_its_own() {
     assert!(programs[0].text.contains("LOAD T9 BY HAND"), "{}", programs[0].text);
     assert!(programs[0].warnings.iter().any(|w| w.left_out && w.text == "Spot has no moves"));
 }
+
+/// The same for a toolpath whose tool is not in the job's tools (Verify Vera on #327).
+#[test]
+fn an_operation_with_a_missing_tool_makes_no_program_of_its_own() {
+    let ok = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut t = tools();
+    t.push({
+        let mut big = tool("big", 9, ToolKind::FlatEndMill, 2.0 * IN, "2 FLAT EM");
+        big.manual_tool_change = true;
+        big
+    });
+    let paths = [path("Spot", "gone", 4000.0, ok()), path("Face", "big", 1000.0, ok()), path("Contour", "em", 5000.0, ok())];
+    let (m0, s0) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let programs = crate::post_programs(&job).unwrap();
+    assert_eq!(programs.len(), 2, "{programs:?}");
+    assert!(programs[0].text.contains("SPOT LEFT OUT"), "{}", programs[0].text);
+    assert!(programs[0].text.contains("LOAD T9 BY HAND"), "{}", programs[0].text);
+}
