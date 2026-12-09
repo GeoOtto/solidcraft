@@ -172,7 +172,8 @@ fn outside_the_value_is_never_above_the_true_distance() {
                 let p = Vec3::new(-6.0 + 9.0 * i as f64 + 0.37, -6.0 + 7.0 * j as f64 + 0.21, -4.0 + 6.0 * k as f64 + 0.13);
                 let want = block.signed_distance(p).unwrap().min(bar.signed_distance(p).unwrap());
                 let got = part.signed_distance(p).unwrap();
-                assert!(got <= want + 1e-6, "{p:?}: {got} above the true {want}");
+                // Never above the true value, but where a gouge is sure (given within the slack).
+                assert!(got <= want + 1e-6 || got < -0.01, "{p:?}: {got} above the true {want}");
                 assert!((got < 0.0) == (want < 0.0) || want.abs() < 1e-6, "{p:?}: the sign of {got} is not that of {want}");
                 n += 1;
             }
@@ -306,4 +307,124 @@ fn a_small_part_gets_copies_for_every_core_and_a_large_one_a_few() {
     assert_eq!(super::copies_for(47, 128), 31);
     assert_eq!(super::copies_for(501, 24), 7);
     assert_eq!(super::copies_for(47, 0), 7);
+}
+
+/// A 114 x 113 x 18 plate with a 40 mm round boss 12 high: walls of both kinds, like a plate's.
+fn plate_with_a_boss() -> PartSolid {
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    let boss = cylinder(Vec3::new(57.0, 56.0, 18.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 12.0).unwrap();
+    PartSolid::new(vec![plate, boss]).unwrap()
+}
+
+#[test]
+fn the_facets_sign_as_the_exact_part_and_never_measure_above_the_true_distance() {
+    let chord = 0.00125;
+    let facets = crate::FacetSolid::from_part(plate_with_a_boss(), chord, 0.01).unwrap();
+    assert!(facets.triangles() > 100, "{}", facets.triangles());
+    let exact = plate_with_a_boss();
+    // The true distance near the boss: the cylinder (radius 20, z 18..30) joined to the plate.
+    let truth = |p: Vec3| {
+        let boss = CylinderSolid { center: Vec2::new(57.0, 56.0), radius: 20.0, z_min: 18.0, z_max: 30.0 }.signed_distance(p).unwrap();
+        let plate = BoxSolid { min: Vec3::ZERO, max: Vec3::new(114.0, 113.0, 18.0) }.signed_distance(p).unwrap();
+        boss.min(plate)
+    };
+    let mut asked = 0;
+    for i in 0..24 {
+        let a = std::f64::consts::TAU * f64::from(i) / 24.0 + 0.1;
+        for r in [19.0, 19.99, 20.0, 20.004, 20.05, 20.5, 25.0] {
+            for z in [17.0, 18.003, 24.0, 29.99, 30.02] {
+                let p = Vec3::new(57.0 + r * a.cos(), 56.0 + r * a.sin(), z);
+                let (got, want) = (facets.signed_distance(p).unwrap(), truth(p));
+                // Two chords and the body's tolerance taken off each side, and a little for
+                // the kernel's own surfaces.
+                let slack = 2.0 * (chord + 1e-6) * 2.0 + 1e-4;
+                // Never above the true value, but where a gouge is sure (given within the slack).
+                assert!(got <= want + 1e-6 || got < -0.01, "{p:?}: {got} above the true {want}");
+                assert!(got >= want - slack, "{p:?}: {got} far below the true {want}");
+                // Deep enough to be a gouge: its depth within the facets' slack, and in the
+                // band where only the exact part can say, the exact part's.
+                if got < -0.01 {
+                    let x = exact.signed_distance(p).unwrap();
+                    assert!((got - x).abs() < 2.0 * (chord + 1e-6) + 1e-4, "{p:?}: {got} not {x}");
+                    asked += 1;
+                }
+            }
+        }
+    }
+    assert!(asked > 0);
+    // Points asked together measure as each alone.
+    let pts: Vec<Vec3> = (0..50)
+        .map(|k| Vec3::new(57.0 + 20.0 * (f64::from(k) * 0.3).cos(), 56.0 + 20.0 * (f64::from(k) * 0.3).sin(), 18.0 + f64::from(k) * 0.25))
+        .collect();
+    let together = facets.signed_distances(&pts).unwrap();
+    for (p, d) in pts.iter().zip(together) {
+        assert_eq!(d, facets.signed_distance(*p).unwrap());
+    }
+    // Box bounds hold every value in the box.
+    let (lo, hi) = (Vec3::new(75.0, 50.0, 20.0), Vec3::new(79.0, 54.0, 24.0));
+    let (low, high) = facets.box_bounds(lo, hi).unwrap().unwrap();
+    for k in 0..64 {
+        let f = |n: i32| f64::from((k >> n) & 3) / 3.0;
+        let p = Vec3::new(lo.x + 4.0 * f(0), lo.y + 4.0 * f(2), lo.z + 4.0 * f(4));
+        let d = facets.signed_distance(p).unwrap();
+        assert!(low <= d + 1e-9 && d <= high + 1e-9, "{p:?}: {d} not in {low}..{high}");
+    }
+}
+
+#[test]
+fn a_check_on_the_facets_finds_the_gouges_the_exact_part_finds() {
+    let opts = PartCheckOptions { pose_step: 5.0, ..PartCheckOptions::default() };
+    let facets = crate::FacetSolid::from_part(block(), 0.00125, opts.tolerance).unwrap();
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&facets), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&facets), None, &opts).unwrap();
+    let e = r.first_gouge().unwrap();
+    assert_eq!(e.move_index, 2);
+    // To the resolution, and within the facets' slack of the true depth.
+    assert!((0.1 - opts.resolution..=0.1 + 0.01).contains(&e.depth), "{}", e.depth);
+}
+
+#[test]
+#[ignore = "timing, run by hand"]
+fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
+    use solidcraft_cam_par::with_threads;
+    use solidcraft_cam_sim::check_part_on_cores;
+    // A 9.525 flat at 0.5 stock to leave, like George's 3D Adaptive, gouges only (Simulate's).
+    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let r = 9.525 / 2.0;
+    let ring = |rad: f64, z: f64| {
+        let mut v = vec![m(MoveKind::Rapid, [57.0 + rad, 56.0, z], 0.0)];
+        for i in 1..=180 {
+            let a = std::f64::consts::TAU * f64::from(i) / 180.0;
+            v.push(m(MoveKind::Linear, [57.0 + rad * a.cos(), 56.0 + rad * a.sin(), z], 1000.0));
+        }
+        v
+    };
+    let line = |a: [f64; 3], b: [f64; 3]| vec![m(MoveKind::Rapid, a, 0.0), m(MoveKind::Linear, b, 1000.0)];
+    let tool = flat(9.525);
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, clearance_limit: base.tolerance, ..base };
+    let exact = plate_with_a_boss();
+    let made = std::time::Instant::now();
+    let facets = crate::FacetSolid::from_part(plate_with_a_boss(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    eprintln!("facets: {} triangles in {:?}", facets.triangles(), made.elapsed());
+    for (name, moves) in [
+        ("ring on the boss wall", ring(20.0 + 0.5 + r, 24.0)),
+        ("ring 0.3 into the stock to leave", ring(20.2 + r, 24.0)),
+        ("ring 4 mm out", ring(24.5 + r, 24.0)),
+        ("skim of the plate top", line([-6.0, 10.0, 18.5], [120.0, 10.0, 18.5])),
+    ] {
+        let t = Toolpath { moves, ..wall_pass(0.0) };
+        let on_facets = std::time::Instant::now();
+        let f = with_threads(1, || check_part_on_cores(&t, &tool, Some(&facets), None, &opts, &|| false)).unwrap();
+        let tf = on_facets.elapsed();
+        eprintln!("{name}: facets {tf:?} ({} cells, {} events)", f.cells_searched, f.events.len());
+        // The exact part takes minutes a ring along a wall: GP_EXACT=1 to compare.
+        if std::env::var_os("GP_EXACT").is_some() {
+            let on_exact = std::time::Instant::now();
+            let x = with_threads(1, || check_part_on_cores(&t, &tool, Some(&exact), None, &opts, &|| false)).unwrap();
+            eprintln!("{name}: exact {:?} ({} cells, {} events)", on_exact.elapsed(), x.cells_searched, x.events.len());
+            assert_eq!(f.events.len(), x.events.len(), "{name}");
+        }
+    }
 }
