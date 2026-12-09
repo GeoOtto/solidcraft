@@ -193,6 +193,8 @@ fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)>
 struct Found {
     z: f64,
     at: P3,
+    /// The touched facet's unit normal.
+    n: P3,
     group: usize,
     by: Part,
 }
@@ -363,7 +365,7 @@ impl Facets {
                         && best.as_ref().is_none_or(|b| z > b.z)
                     {
                         floor.set(floor.get().max(z));
-                        best = Some(Found { z, at, group, by: pc.part });
+                        best = Some(Found { z, at, n: t.n, group, by: pc.part });
                     }
                     !matches!((&best, ceiling), (Some(b), Some(c)) if b.z > c + TOUCH)
                 });
@@ -383,6 +385,18 @@ impl Facets {
         }
         let f = self.search(stack, x, y, None);
         Ok(Drop { z: f.as_ref().map(|f| f.z), settled: true, by: f.map_or(Part::Flutes, |f| f.by) })
+    }
+
+    /// [`Facets::drop_at`] with where the tool touches and the touched facet's normal (a facet
+    /// stands within the bound of the true face, so its normal is the face's within the turn the
+    /// chord allows; at a sharp edge the two facets either side differ as the faces do).
+    pub fn touching(&self, stack: &Stack, x: f64, y: f64) -> Result<crate::search::Touching, SurfaceError> {
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
+        }
+        let f = self.search(stack, x, y, None);
+        let drop = Drop { z: f.as_ref().map(|f| f.z), settled: true, by: f.as_ref().map_or(Part::Flutes, |f| f.by) };
+        Ok(crate::search::Touching { drop, at: f.as_ref().map(|f| f.at), normal: f.map(|f| f.n) })
     }
 
     /// Whether the tip may stand at `(x, y, z)`: proved, or the facet point that holds it above.
@@ -488,6 +502,16 @@ impl crate::search::Surface for Mixed {
             MoveCheck::Clear => crate::search::check_move(&self.rest, stack, a, b, resolve, stop),
             hit => Ok(hit),
         }
+    }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: crate::Stop) -> Result<crate::search::Touching, SurfaceError> {
+        stop.check()?;
+        let a = self.facets.touching(stack, x, y)?;
+        let b = crate::search::drop_touching(&self.rest, stack, x, y, tolerance, stop)?;
+        Ok(match (a.drop.z, b.drop.z) {
+            (Some(za), Some(zb)) if zb > za => b,
+            (None, Some(_)) => b,
+            _ => a,
+        })
     }
     fn bounds(&self) -> Option<Box3> {
         match (self.facets.bounds(), self.rest.bounds()) {

@@ -16,10 +16,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod band;
 pub mod bezier;
 mod boxes;
+pub mod cusp;
 mod error;
 pub mod facets;
+pub mod outline;
 pub mod parallel;
 pub mod part;
 pub mod path;

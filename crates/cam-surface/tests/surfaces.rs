@@ -440,6 +440,27 @@ fn a_level_in_a_spherical_cavity_stays_inside_where_the_ball_reaches_that_low() 
     assert!(nearest >= reach - 3.0 * cell, "the loop comes in to {nearest}, more than three cells inside {reach}");
 }
 
+/// In a straight-walled pocket the level's loop follows the walls the whole way round: its lines
+/// may cut off area, but never more than a cell (a line straight across the pocket's inside cut
+/// off its corners, and the steep contours on its walls with them).
+#[test]
+fn a_level_in_a_square_pocket_follows_its_walls() {
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -25.0, -15.0), Vec3::new(30.0, 25.0, 0.0)));
+    let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0, -10.0, -6.0), Vec3::new(15.0, 10.0, 1.0)));
+    let body = ok(solidcraft_kernel::boolean(&block, &pocket, BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let cell = 0.25;
+    for z in [-0.75, -3.0, -5.5] {
+        let lvl = waterline::level(&part, &ball(3.0), z, [-16.0, -11.0], [16.0, 11.0], cell, TOL, Stop::NEVER).unwrap();
+        assert_eq!(lvl.loops.len(), 1, "one loop at {z}");
+        for p in along_loops(&lvl.loops) {
+            // The ball's centre reaches 1.5 from each wall.
+            let off = (13.5 - p[0].abs()).min(8.5 - p[1].abs());
+            assert!(off >= -1e-9 && off <= 2.0 * cell, "({}, {}) stands {off} inside the walls at {z}", p[0], p[1]);
+        }
+    }
+}
+
 #[test]
 fn a_level_refuses_cells_finer_than_the_kernel_takes_and_hostile_values() {
     let part = sphere_part(20.0);
