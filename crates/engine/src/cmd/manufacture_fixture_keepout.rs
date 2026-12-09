@@ -172,6 +172,9 @@ pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Opti
     let mut text = serde_json::to_vec(&setup.workholding).unwrap_or_default();
     text.extend(serde_json::to_vec(&setup.fixture_bodies).unwrap_or_default());
     text.extend(serde_json::to_vec(&setup.wcs).unwrap_or_default());
+    // The fixtures are placed around the stock: a box stock that changes size or gains a tenon
+    // moves them (Verify Vera, #340 condition 3).
+    text.extend(serde_json::to_vec(&setup.stock).unwrap_or_default());
     // Debug prints every f64 exactly (shortest round-trip form).
     text.extend(format!("{stock_box:?}{wcs_to_frame:?}").as_bytes());
     if let Some(folder) = folder.filter(|_| !setup.workholding.is_empty()) {

@@ -154,6 +154,19 @@ fn the_key_changes_with_the_setup_the_library_and_the_model_file() {
     let mut tilted = SAME_FRAME;
     tilted[3][0] = 10.0;
     assert_ne!(boxed, fixture_keepout_key(&st, Some(dir.path()), stock_box, &tilted));
+    // A box stock that grows or gains a dovetail tenon moves the vise round it.
+    use solidcraft_doc::manufacture::model::{StockAxis, Tenon};
+    let mut longer = st.clone();
+    if let Stock::Box { max, .. } = &mut longer.stock {
+        max[1] += 10.0;
+    }
+    assert_ne!(with_library, key(&longer, Some(dir.path())));
+    let mut tenon = st.clone();
+    if let Stock::Box { tenon: t, .. } = &mut tenon.stock {
+        *t = Some(Tenon { width: 12.7, height: 2.032, angle: 20f64.to_radians(), along: StockAxis::X });
+    }
+    assert_ne!(tenon.stock, st.stock);
+    assert_ne!(with_library, key(&tenon, Some(dir.path())));
     // No workholding: the folder does not matter.
     let mut bare = st.clone();
     bare.workholding.clear();
