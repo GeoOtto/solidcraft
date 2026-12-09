@@ -172,6 +172,64 @@ fn a_setup_picture_shows_the_zero_on_top_the_stock_see_through_and_the_part_soli
     }
 }
 
+/// A side setup (3+2 or a part on its end): the work Z along design +X, X along design +Y, the
+/// zero on the middle of the stock's top. Box and round stock must land around the part, so a
+/// mix-up of frames in `placed` or `round` shows as stock beside the part, or none over it.
+#[test]
+fn a_turned_zero_puts_box_and_round_stock_around_the_part() {
+    let (mut s, setup, [lo, hi]) = plate();
+    let (cy, cz) = ((lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0);
+    let (hw, hh, len) = ((hi[1] - lo[1]) / 2.0, (hi[2] - lo[2]) / 2.0, hi[0] - lo[0] + 15.0);
+    let origin = [hi[0] + 5.0, cy, cz];
+    // Design point of a WCS point: x along design +Y, y along design +Z, z along design +X.
+    let design = |w: [f64; 3]| [origin[0] + w[2], origin[1] + w[0], origin[2] + w[1]];
+    let reach = (hw * hw + hh * hh).sqrt();
+    let stocks = [
+        // (stock, a WCS point in stock only, a WCS point outside the stock)
+        (
+            Stock::Box { min: [-hw - 10.0, -hh - 10.0, -len], max: [hw + 10.0, hh + 10.0, 0.0], tenon: None },
+            [-hw - 5.0, 0.0, 0.0],
+            [-hw - 15.0, 0.0, 0.0],
+        ),
+        (
+            Stock::Cylinder { center: [0.0, 0.0, 0.0], radius: reach + 7.0, z_min: -len, z_max: 0.0 },
+            [-reach - 4.0, 0.0, 0.0],
+            [-reach - 12.0, 0.0, 0.0],
+        ),
+    ];
+    let size = [f64::from(SETUP_SIZE[0]), f64::from(SETUP_SIZE[1])];
+    for (stock, stock_only, outside) in stocks {
+        let su = {
+            let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+            let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+            su.wcs.origin = origin;
+            su.wcs.x_axis = [0.0, 1.0, 0.0];
+            su.wcs.z_axis = [1.0, 0.0, 0.0];
+            su.stock = stock.clone();
+            su.clone()
+        };
+        let made = make_with(&s, &su, "OP20 SIDE", &|| false, None);
+        assert!(made.setup.is_some() && made.top.is_some(), "{stock:?}: {:?}", made.warnings);
+        let built = setup_scene(&s, &su).unwrap();
+        for (kind, name) in [(ViewKind::Iso, "OP20 SIDE setup.png"), (ViewKind::Top, "OP20 SIDE top.png")] {
+            let img = decode(&made.files.iter().find(|(n, _)| n == name).unwrap().1);
+            let view = pic::setup_view(&built.axes, &built.points, kind, size[0] / size[1]).unwrap();
+            let at = |p: [f64; 3]| pic::pixel(&view, size, p);
+            assert!(alpha_near(&img, at(origin), 2) > 240, "{stock:?} {name}: the zero shows");
+            // The part's face under the zero (design +X end), beside the triad: solid.
+            assert!(alpha(&img, at([hi[0], cy - 5.0, cz - 5.0])) > 250, "{stock:?} {name}: the part is solid");
+            let a = alpha(&img, at(design(stock_only)));
+            assert!((25..=153).contains(&a), "{stock:?} {name}: stock beside the part is see-through ({a})");
+            if kind == ViewKind::Top {
+                assert_eq!(alpha(&img, at(design(outside))), 0, "{stock:?}: nothing past the stock's edge");
+                let x_tip = at(design([10.0, 0.0, 0.0]));
+                let zero = at(origin);
+                assert!(x_tip[0] > zero[0] + 5.0 && (x_tip[1] - zero[1]).abs() < 1.0, "{stock:?}: the top view's X points right");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_tool_picture_stands_upright_and_a_tool_without_sizes_has_none() {
     let (mut s, setup, _) = plate();
