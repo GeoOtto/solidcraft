@@ -392,11 +392,23 @@ fn by_stock(
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     let mx = (mx_lo + mx_hi) / 2.0;
-    // Dovetail stock is held by its step, whatever grip or parallels were typed, and even when
-    // the tenon is taller or shorter than the jaws: the step on the jaws' top, the tenon down
-    // between them. Else the stock's bottom `grip` below the jaws' top.
+    // Dovetail stock is held by its step, whatever grip or parallels were typed, and when the
+    // tenon is shorter than the jaws: the step on the jaws' top, the tenon down between them. A
+    // taller tenon stands on the jaws' floor. Else the stock's bottom `grip` below the jaws' top.
     let (oz, grip) = match on_step {
-        Some(h) => (b.0[2] + h - seat.jaw_height, h.min(seat.jaw_height)),
+        Some(h) if h > seat.jaw_height => {
+            // A tenon taller than the jaws bottoms out on their floor: the step stands above them.
+            findings.push(SetupFinding::TenonDoesNotFit {
+                fixture: id.to_string(),
+                reason: format!(
+                    "the tenon is {h:.3} mm high, taller than the jaws ({:.3} mm): it stands on their floor and the step is {:.3} mm above them",
+                    seat.jaw_height,
+                    h - seat.jaw_height
+                ),
+            });
+            (b.0[2], seat.jaw_height)
+        }
+        Some(h) => (b.0[2] + h - seat.jaw_height, h),
         None => (b.0[2] - (seat.jaw_height - grip), grip),
     };
     if let Some(min) = def.min_grip {
