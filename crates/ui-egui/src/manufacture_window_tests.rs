@@ -301,7 +301,12 @@ fn each_operation_type_button_opens_its_own_form() {
     });
     h.app.run("cam.tools.add", json!({"tools": [mill]})).unwrap();
     h.app.run("cam.setup.create", json!({})).unwrap();
-    for (id, strategy) in [("cam.operation.pocket", StrategyChoice::Pocket), ("cam.operation.drill", StrategyChoice::Drill)] {
+    for (id, strategy) in [
+        ("cam.operation.pocket", StrategyChoice::Pocket),
+        ("cam.operation.drill", StrategyChoice::Drill),
+        ("cam.operation.adaptive3d", StrategyChoice::Adaptive3d),
+        ("cam.operation.steep_shallow", StrategyChoice::SteepShallow),
+    ] {
         assert_eq!(operation_type(id), Some(strategy));
         h.app.start(id);
         h.frames(1);
@@ -311,7 +316,7 @@ fn each_operation_type_button_opens_its_own_form() {
     }
     assert_eq!(operation_type("cam.operation.create"), None);
     // Each button is a command of its own, so it can be given a keyboard shortcut.
-    for (id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
+    for &(id, _, _) in solidcraft_engine::cmd::CAM_OPERATION_TYPES {
         assert!(operation_type(id).is_some(), "{id} opens no form");
     }
 }
@@ -417,7 +422,11 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     assert_eq!(face.label, solidcraft_ui_text::tr_command("cam.operation.face", "Face"));
     let list: Vec<String> = crate::context_menu::items(&h.app, &crate::context_menu::Target::Viewport).into_iter().map(|i| i.id).collect();
     let ops = menu_operations();
-    assert_eq!(ops.len(), 7, "every operation button on the ribbon: {ops:?}");
+    let mut every: Vec<&str> = solidcraft_engine::cmd::CAM_OPERATION_TYPES.iter().map(|&(id, _, _)| id).collect();
+    let mut on_ribbon = ops.clone();
+    every.sort();
+    on_ribbon.sort();
+    assert_eq!(on_ribbon, every, "every operation type has its button on the ribbon");
     for id in ops.iter().chain(&["cam.setup.create", "cam.tools.import", "edit.undo"]) {
         assert!(list.iter().any(|i| i == id), "{id} in {list:?}");
     }
