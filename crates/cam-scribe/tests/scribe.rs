@@ -110,7 +110,7 @@ fn flats(faces: &[(f64, f64, f64, f64, f64)]) -> Part3d {
         let patch = Patch { pts: vec![vec![c(-50.0, -50.0), c(-50.0, 50.0)], vec![c(50.0, -50.0), c(50.0, 50.0)]] };
         let bounds = patch.bounds().unwrap();
         let line = |a: [f64; 2], b: [f64; 2]| TrimPiece::new(vec![[a[0], a[1], 1.0, 0.0], [b[0], b[1], 1.0, 0.0]]).unwrap();
-        part.patches.push(FacePatch { face, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds });
+        part.patches.push(FacePatch { face, group: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds });
         part.trims.push(Some(vec![line([x0, y0], [x1, y0]), line([x1, y0], [x1, y1]), line([x1, y1], [x0, y1]), line([x0, y1], [x0, y0])]));
     }
     part
