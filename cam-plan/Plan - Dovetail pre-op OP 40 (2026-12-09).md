@@ -78,3 +78,27 @@ The plan is OK with these conditions. The ruling is a new `Strategy::DovetailFla
 2. Theo's flanks with tests for 3-5.
 3. Sim shape (6).
 4. Wren's button.
+
+## Answers to Theo (2.5D), 2026-12-09
+
+1. **Angles.** `Tenon.angle` is measured from vertical, which is the tool axis. That is the same convention as `Tool.taper_angle`, the half angle from the axis. So a 45° tenon wants a 45° dovetail mill. The mismatch finding compares `|tenon.angle − taper_angle|` against 0.1°.
+2. **Offset.** The tip, at `diameter` D, sits on the step floor + `axial_stock`. Its center is at `width/2 + D/2 + radial_stock` from the middle line. Leaving stock moves the tool *out*, so it is plus, not minus. A corner radius or tip flat leaves its fillet or step at the root, and Theo notes the size.
+3. **Reach and neck.**
+   - The cone height is `flute_length`, and the neck is `neck_diameter`. If `flute_length` < tenon height, that is a finding.
+   - If the neck plus clearance would touch the far edge (`far_width`/2 at the top), that flank is a red finding and is left out.
+   - What the shop's 1/4" and 1-3/4" records carry will be read from the library on K: through the home PC (pending).
+4. **Passes.** `radial_passes` + `stepover` only, with no axial steps. Defaults come from George's Fusion template once it is read.
+5. **Direction.** Each flank is its own run, climb or conventional. `CutDirection::Both` is refused by the doc check.
+6. **Floor.** The step floor is exactly at the tenon root. The rough op's axial stock defaults to 0.
+
+## Wren's points (setups), for Vera to rule
+
+1. **The held setup's tenon.** Today the tenon lives on `Stock::Box`, and `Stock::FromSetup` has none, so switching to FromSetup would lose it for TenonDoesNotFit and for the drawing.
+   - Wren's lean: the dovetail setup keeps Box + tenon and gets a link to OP 40 (e.g. `Setup.made_by`), which sim and the sheet use for the cut stock.
+   - The alternative is a tenon on FromSetup.
+   - Vera rules.
+2. **Stock rule.** Around-the-part stock makes OP 40 get the same around-rule without the tenon, so the two setups stay in step.
+3. **Renumbering.** If the dovetail setup is numbered 40 or less, the button renumbers it to 50 and says so (George: 50 is the first true machining op). Typed numbers are otherwise never touched.
+4. **A second press** shows "Go to OP 40".
+5. **OP 40's defaults.** It gets the dovetail setup's machine, the next free work offset, and no fixture.
+6. **Undo.** It is one engine command, `cam.setup.dovetail_preop`; the UI is the button and its refusal line.
