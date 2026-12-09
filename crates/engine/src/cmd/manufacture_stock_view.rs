@@ -101,9 +101,9 @@ impl StockViewJob {
             let stock = done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or_else(|| {
                 let why = done.not_run.iter().find(|n| n.setup == setup.id).map_or("", |n| n.why.as_str());
                 if why.is_empty() {
-                    "this setup's stock could not be worked out".to_string()
+                    "this setup's in-process stock could not be worked out".to_string()
                 } else {
-                    format!("this setup's stock could not be worked out: {why}")
+                    format!("this setup's in-process stock could not be worked out: {why}")
                 }
             })?;
             let used = stock.dexels.cell();
@@ -113,7 +113,7 @@ impl StockViewJob {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        Err("the stock has too much detail to draw".into())
+        Err("the in-process stock has too much detail to draw".into())
     }
 }
 
@@ -126,12 +126,12 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
     let mut out = Vec::new();
     for n in &done.not_run {
         let name = mfg.setup(&n.setup).map_or(n.setup.clone(), |su| su.name.clone());
-        out.push(format!("setup '{name}' could not be simulated, so none of its cuts are in the stock ({})", n.why));
+        out.push(format!("setup '{name}' could not be simulated, so none of its cuts are in the in-process stock ({})", n.why));
     }
     for ss in &done.setups {
         for op in &ss.operations {
             match &op.report {
-                Err(_) => out.push(format!("'{}' could not be followed to its end, so the stock shows only part of its cut", op_name(&op.operation))),
+                Err(_) => out.push(format!("'{}' could not be followed to its end, so the in-process stock shows only part of its cut", op_name(&op.operation))),
                 Ok(r) => {
                     if let Some(first) = r.left_out.first() {
                         let n = first.move_index + 1;
@@ -202,7 +202,7 @@ pub(crate) fn gather<'a>(
                 return Err(STOPPED.into());
             }
             let Some(tool) = mfg.tool(&o.tool) else {
-                notes.push(format!("'{}' has no tool in the job's tool list, so the stock is shown without its cut", o.name));
+                notes.push(format!("'{}' has no tool in the job's tool list, so the in-process stock is shown without its cut", o.name));
                 continue;
             };
             // An operation nothing could be made for has an empty toolpath saying why
@@ -213,7 +213,7 @@ pub(crate) fn gather<'a>(
             match made {
                 Some((t, _, _)) => runs.push((t, tool)),
                 // Why it has none is on the operation's own row; here it is said in shop words.
-                None => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
+                None => notes.push(format!("'{}' has no toolpath yet, so the in-process stock is shown without its cut", o.name)),
             }
         }
         made.push((su, runs));

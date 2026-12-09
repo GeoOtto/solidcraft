@@ -148,7 +148,7 @@ impl PlaybackJob {
             let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
             return Ok(Player { playback, ops, skipped, notes, cell: used });
         }
-        Err("the stock has too much detail to play".into())
+        Err("the in-process stock has too much detail to play".into())
     }
 }
 

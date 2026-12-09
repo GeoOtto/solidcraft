@@ -75,7 +75,7 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "operation": op, "cell": CELL}));
     let name = r["body"].as_str().unwrap().to_string();
     let op_name = s.doc.manufacture.setups[0].operations[0].name.clone();
-    assert_eq!(name, format!("Stock after OP10 {op_name}"), "{r}");
+    assert_eq!(name, format!("In-process stock after OP10 {op_name}"), "{r}");
     let (grow, fit) = (r["grown_by"].as_f64().unwrap(), r["fit"].as_f64().unwrap());
     // The plate's stock is about 79 mm across: the fit bound is twice the cell.
     assert!((fit - 2.0 * CELL).abs() < 1e-12, "{r}");
@@ -153,7 +153,7 @@ fn a_sawn_stock_on_a_flipped_setup_lands_where_the_design_has_it() {
         .to_string();
     let r = run(&mut s, "cam.stock.to_body", json!({"setup": two, "cell": CELL}));
     let name = r["body"].as_str().unwrap().to_string();
-    assert_eq!(name, "Stock after OP20");
+    assert_eq!(name, "In-process stock after OP20");
     let slack = r["oversize"].as_f64().unwrap() + 0.01;
     let (solid, lo, hi) = body(&s, &name);
     let (want_lo, want_hi) = ([-2.0, -2.0, 0.0], [62.0, 20.0, 21.0]);

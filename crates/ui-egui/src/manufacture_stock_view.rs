@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, Stroke};
 use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock, begin_stock_view};
 use solidcraft_kernel::api::Vec3;
-use solidcraft_theme::Tokens;
 use solidcraft_viewport::vec::Vec3Ops;
 
 use crate::SolveApp;
@@ -52,8 +51,8 @@ struct Drawn {
     eye: Option<Vec3>,
     /// Triangle numbers back to front, each with how squarely it faces the eye.
     order: Vec<(u32, f32)>,
-    /// The view the mesh was painted for, and the mesh.
-    painted: Option<(solidcraft_viewport::Mat4, egui::Rect, Arc<egui::Mesh>)>,
+    /// The view and colour the mesh was painted for, and the mesh.
+    painted: Option<(solidcraft_viewport::Mat4, egui::Rect, Color32, Arc<egui::Mesh>)>,
 }
 
 fn drawn_id() -> egui::Id {
@@ -231,9 +230,10 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
     if drawn.stock != id {
         *drawn = Drawn { stock: id, ..Drawn::default() };
     }
-    if let Some((vp, rect, mesh)) = &drawn.painted
+    if let Some((vp, rect, painted_in, mesh)) = &drawn.painted
         && *vp == proj.vp
         && *rect == proj.rect
+        && *painted_in == accent
     {
         return mesh.clone();
     }
@@ -274,7 +274,7 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
         mesh.add_triangle(base, base + 1, base + 2);
     }
     let mesh = Arc::new(mesh);
-    drawn.painted = Some((proj.vp, proj.rect, mesh.clone()));
+    drawn.painted = Some((proj.vp, proj.rect, accent, mesh.clone()));
     mesh
 }
 
@@ -285,17 +285,17 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         return;
     }
     let Some(stock) = current(painter.ctx()) else { return };
-    let t = Tokens::get();
+    let colour = crate::prefs::cam_stock_colour(&app.preferences);
     let (_, eye) = proj.ray(proj.rect.center());
     if stock.triangles.len() <= MAX_DRAWN_TRIANGLES {
         let ctx = painter.ctx();
         let drawn = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(drawn_id(), || Arc::new(Mutex::new(Drawn::default()))).clone());
         if let Ok(mut drawn) = drawn.lock() {
-            let mesh = faces_mesh(&mut drawn, &stock, proj, eye, t.accent);
+            let mesh = faces_mesh(&mut drawn, &stock, proj, eye, colour);
             painter.add(egui::Shape::mesh(mesh));
         }
     }
-    let edge = Stroke::new(1.2, t.accent);
+    let edge = Stroke::new(1.2, colour);
     for [a, b] in stock.edges.iter() {
         if let (Some(a), Some(b)) = (proj.to_screen(v(*a)), proj.to_screen(v(*b))) {
             painter.line_segment([a, b], edge);
