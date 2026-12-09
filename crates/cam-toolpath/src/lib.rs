@@ -46,6 +46,7 @@ pub mod rough3d;
 pub mod slot;
 pub mod thread;
 pub mod trace;
+mod trim;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -128,6 +129,10 @@ impl Feeds {
 pub struct Cutter {
     /// Cutting radius, mm.
     pub radius: f64,
+    /// Whether the tool cuts at its centre (the tool record's `centre_cutting`; `None` = not
+    /// known). A tool known not to (an inserted cutter, a core-type end mill) keeps the entry
+    /// helix it was given: a smaller orbit could leave a post its dead centre rides down onto.
+    pub centre_cutting: Option<bool>,
 }
 
 impl Cutter {
@@ -144,7 +149,7 @@ impl Cutter {
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        Ok(Cutter { radius: r })
+        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting })
     }
 }
 
@@ -370,6 +375,7 @@ pub fn generate_until<K: Regions>(
         Strategy::Probe(_) => return Err(ToolpathError::Unsupported("probing here (made above)")),
         // Scribing drops imported curves onto the part's surface: `solidcraft-cam-scribe` makes it.
         Strategy::Scribe { .. } => return Err(ToolpathError::Unsupported("scribing here (the scribing crate makes it)")),
+        Strategy::DovetailFlanks { .. } => return Err(ToolpathError::Unsupported("dovetail flanks (not built yet: plan \"Dovetail pre-op OP 40\")")),
         Strategy::ManualNc(_) => return Err(ToolpathError::Unsupported("a Manual NC entry here (cam-model's `ManualNc::toolpath` makes it)")),
         Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
