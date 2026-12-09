@@ -1872,7 +1872,8 @@ fn dovetail_radial_passes_come_in_from_outside_one_stepover_apart_with_the_stock
     }
     let tp = generate(&K, &dovetail_setup(), &o, &dovetail_tool(), &Geometry::default()).unwrap();
     let runs = flat_runs(&tp.moves);
-    let last = 12.7 + 3.175 + 0.356;
+    // The axial stock lifts the tip 0.1, so the centre goes out 0.1 · tan 45° more.
+    let last = 12.7 + 3.175 + 0.356 + 0.1;
     let want = [last + 2.0 * 1.27, last + 1.27, last];
     let side: Vec<f64> = runs.iter().filter(|(a, _)| a[1] < 0.0).map(|(a, _)| -a[1]).collect();
     let other: Vec<f64> = runs.iter().filter(|(a, _)| a[1] > 0.0).map(|(a, _)| a[1]).collect();
