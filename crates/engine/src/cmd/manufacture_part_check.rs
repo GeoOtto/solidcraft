@@ -65,6 +65,27 @@ impl Obstacle for Framed<'_> {
         self.inner.signed_distance(v(self.frame.point_out(a(p))))
     }
 
+    fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {
+        // Asked together, as the check asks: a part answers a batch with one set-up of the kernel.
+        let out: Vec<Vec3> = points.iter().map(|&p| v(self.frame.point_out(a(p)))).collect();
+        self.inner.signed_distances(&out)
+    }
+
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<std::result::Result<(f64, f64), ObstacleError>> {
+        // The box, moved into the design, held in the axis-aligned box around it (the same box
+        // when the frame turns by quarter turns): bounds over a box that holds it hold over it.
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for i in 0..8 {
+            let c = [if i & 1 == 0 { min.x } else { max.x }, if i & 2 == 0 { min.y } else { max.y }, if i & 4 == 0 { min.z } else { max.z }];
+            let q = self.frame.point_out(c);
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        self.inner.box_bounds(v(lo), v(hi))
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         let (lo, hi) = self.inner.bounds();
         let mut min = [f64::INFINITY; 3];
