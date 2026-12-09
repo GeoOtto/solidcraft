@@ -113,6 +113,7 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         holder: None,
         presets: vec![],
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 

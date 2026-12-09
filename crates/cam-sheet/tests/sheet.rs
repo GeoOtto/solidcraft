@@ -97,6 +97,7 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         holder: None,
         presets: Vec::new(),
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 
