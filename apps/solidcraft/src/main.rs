@@ -19,6 +19,7 @@
 #![deny(unsafe_code)]
 
 #[cfg(not(target_os = "macos"))]
+#[cfg(test)]
 use solidcraft_viewport::app_icon;
 #[cfg(target_os = "windows")]
 mod cli_console;
@@ -1789,7 +1790,7 @@ fn app_viewport(custom_titlebar: bool) -> Result<egui::ViewportBuilder, eframe::
     let icon = egui::IconData::default();
     #[cfg(not(target_os = "macos"))]
     let icon =
-        egui::IconData { rgba: app_icon::rgba(64).map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?, width: 64, height: 64 };
+        egui::IconData { rgba: solidcraft_ui_egui::fork_options::app_icon_rgba(64).map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?, width: 64, height: 64 };
     Ok(solidcraft_ui_egui::window_chrome::viewport(solidcraft_ui_egui::fork_options::APP_NAME, APP_ID, custom_titlebar).with_icon(icon))
 }
 

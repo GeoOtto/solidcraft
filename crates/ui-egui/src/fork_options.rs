@@ -46,6 +46,54 @@ pub(crate) fn about_label() -> String {
     if RENAMED { format!("About {APP_NAME}") } else { solidcraft_ui_text::tr_label("About SolidCraft").to_owned() }
 }
 
+/// The shop's mark, Millennium Mold & Tool's blue "M" with the spindle (George's pick, 2026-12-06),
+/// drawn from `assets/fork/millmold-mark.svg` (the shop's own Illustrator logo, through the ProShop
+/// branding script) and kept here as a 512-pixel picture. SolidCraft's app icon and logo are its
+/// brand (LICENSE-BRAND §3d), so the Millmold build carries the shop's own.
+#[cfg(feature = "shop-build")]
+const SHOP_MARK_PNG: &[u8] = include_bytes!("../../../assets/fork/millmold-mark-512.png");
+
+/// The program's icon, `size` pixels square, as row-major straight-alpha RGBA: the shop's mark in
+/// the shop's build, SolidCraft's own mark otherwise. An error unless `size` is in `1..=2048`.
+pub fn app_icon_rgba(size: usize) -> Result<Vec<u8>, String> {
+    #[cfg(feature = "shop-build")]
+    {
+        if !(1..=2048).contains(&size) {
+            return Err("icon size must be 1..=2048".into());
+        }
+        let side = u32::try_from(size).map_err(|e| e.to_string())?;
+        let mark = image::load_from_memory_with_format(SHOP_MARK_PNG, image::ImageFormat::Png).map_err(|e| format!("the shop's mark: {e}"))?;
+        Ok(mark.resize_exact(side, side, image::imageops::FilterType::Lanczos3).to_rgba8().into_raw())
+    }
+    #[cfg(not(feature = "shop-build"))]
+    solidcraft_viewport::app_icon::rgba(size)
+}
+
+/// The mark at the left of the application bar, centred on `at`: the shop's mark in the shop's
+/// build (20 points square, like SolidCraft's), SolidCraft's own otherwise.
+pub(crate) fn brand_mark(painter: &egui::Painter, at: egui::Pos2) {
+    if !SHOP_BUILD {
+        return solidcraft_look::glyphs::brand_mark(painter, at);
+    }
+    let ctx = painter.ctx();
+    let id = egui::Id::unique("fork_options.shop_mark");
+    let texture = match ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        Some(texture) => texture,
+        None => match app_icon_rgba(128) {
+            Ok(rgba) => {
+                let picture = egui::ColorImage::from_rgba_unmultiplied([128, 128], &rgba);
+                let texture = ctx.load_texture("fork_options.shop_mark", picture, egui::TextureOptions::LINEAR);
+                ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+                texture
+            }
+            // Never without a mark: fall back to the one drawn in code.
+            Err(_) => return solidcraft_look::glyphs::brand_mark(painter, at),
+        },
+    };
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    painter.image(texture.id(), egui::Rect::from_center_size(at, egui::vec2(20.0, 20.0)), uv, egui::Color32::WHITE);
+}
+
 /// Whether this workspace switcher or view menu entry should be left out.
 pub(crate) fn hides(id: &str) -> bool {
     !RENDER_WORKSPACE && matches!(id, "ui.workspace.render" | "plus.render")
@@ -61,6 +109,16 @@ mod tests {
         let ws = crate::context_menu::act("ui.workspace.render", "Render", "ws_render");
         assert_eq!(ws.id, "ui.workspace.render");
         assert!(crate::design_view_ui::plus_menu(false).iter().any(|item| item.id == "plus.render"));
+    }
+
+    #[test]
+    fn the_icon_follows_the_shop_build() {
+        let icon = super::app_icon_rgba(64).expect("a 64-pixel icon");
+        assert_eq!(icon.len(), 64 * 64 * 4);
+        if !super::SHOP_BUILD {
+            assert_eq!(icon, solidcraft_viewport::app_icon::rgba(64).expect("SolidCraft's mark"));
+        }
+        assert!(super::app_icon_rgba(0).is_err() && super::app_icon_rgba(4096).is_err());
     }
 
     #[test]

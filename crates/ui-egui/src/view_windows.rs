@@ -1442,7 +1442,7 @@ fn window_bar(app: &mut SolveApp, ui: &mut Ui, id: WindowId, rect: egui::Rect, c
         crate::window_chrome::drag_area(ui, drag);
     }
     let content = layout.content;
-    let brand_end = crate::app_bar::paint_brand(ui.painter(), content, &solidcraft_look::glyphs::brand_mark, Some(crate::fork_options::APP_NAME));
+    let brand_end = crate::app_bar::paint_brand(ui.painter(), content, &crate::fork_options::brand_mark, Some(crate::fork_options::APP_NAME));
     let menu = egui::Rect::from_center_size(egui::pos2(content.right() - 17.0, content.center().y), egui::Vec2::splat(26.0));
     let menu_tip = tr!(app, "multi_window.window_menu");
     let response = ui.interact(menu, bar_menu_id(ui.ctx()), egui::Sense::click());
