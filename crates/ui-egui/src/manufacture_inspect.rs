@@ -46,6 +46,9 @@ struct Card {
     /// What the reply was read on: the model revision and the setup.
     read: (u64, Option<String>),
     reply: Result<Value, String>,
+    /// The read running beside the window, when one is: a big mold plate takes long enough to
+    /// freeze the window if read on it. The last reply stays shown until it answers.
+    job: Option<std::sync::mpsc::Receiver<Result<Value, String>>>,
     /// The row whose eye is on.
     lit: Option<Row>,
     /// The row under the pointer last frame.
@@ -81,8 +84,15 @@ pub fn start(app: &mut SolveApp, id: &str) {
         CARD.with(|c| *c.borrow_mut() = None);
         return;
     }
-    let mut card =
-        Card { document: app.session.document_id.clone(), setup, read: (u64::MAX, None), reply: Ok(Value::Null), lit: None, hovered: None };
+    let mut card = Card {
+        document: app.session.document_id.clone(),
+        setup,
+        read: (u64::MAX, None),
+        reply: Ok(Value::Null),
+        job: None,
+        lit: None,
+        hovered: None,
+    };
     refresh(app, &mut card);
     CARD.with(|c| *c.borrow_mut() = Some(card));
 }
@@ -128,17 +138,50 @@ fn refresh(app: &mut SolveApp, card: &mut Card) {
     }
     card.read = now;
     let params = card.setup.as_ref().map_or_else(|| json!({}), |s| json!({ "setup": s }));
-    card.reply = app.run(MIN_RADIUS, params).map_err(|e| e.to_string());
     card.lit = None;
+    // On a copy of the design beside the window; a read still running for an older model is
+    // dropped (its answer goes nowhere).
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let copy = app.session.scratch();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let given = params.clone();
+        let job = std::thread::Builder::new().name("min radius".into()).spawn(move || {
+            let mut copy = copy;
+            let _ = tx.send(copy.execute(MIN_RADIUS, &given).map_err(|e| e.to_string()));
+        });
+        if job.is_ok() {
+            card.job = Some(rx);
+            return;
+        }
+    }
+    card.job = None;
+    card.reply = app.run(MIN_RADIUS, params).map_err(|e| e.to_string());
 }
 
-/// The faces (and edges) lit on the model: the lit row's, else the hovered row's.
+/// Take the running read's answer when it has come (`wait`: wait for it).
+fn poll(card: &mut Card, wait: bool) {
+    let Some(rx) = &card.job else { return };
+    let got = if wait { rx.recv().ok() } else { rx.try_recv().ok() };
+    let gone = matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+    if let Some(reply) = got {
+        card.reply = reply;
+        card.job = None;
+    } else if gone {
+        card.reply = Err(tr!("ui.cam.min_radius.failed").to_string());
+        card.job = None;
+    }
+}
+
 /// Does the card light anything now? Cheap: the viewport asks it every frame before it builds
 /// the lit list.
 pub(crate) fn lights(app: &SolveApp) -> bool {
-    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && k.reply.is_ok() && (k.lit.is_some() || k.hovered.is_some())))
+    CARD.with(|c| {
+        c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && k.reply.is_ok() && (k.lit.is_some() || k.hovered.is_some()))
+    })
 }
 
+/// The faces (and edges) lit on the model: the lit row's, else the hovered row's.
 pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     CARD.with(|c| {
         let c = c.borrow();
@@ -194,6 +237,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 /// The card; `false` once it is closed.
 fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     refresh(app, card);
+    poll(card, false);
+    let measuring = card.job.is_some();
+    if measuring {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
     let setup_name = card.setup.as_ref().and_then(|id| app.session.doc.manufacture.setup(id)).map(|s| s.name.clone());
@@ -205,14 +253,22 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
         .placed(pivot, at)
         .actions("", tr!("ui.close"), None)
         .show(ctx, true, |ui| {
+            if measuring {
+                ui_kit::text(ui, tr!("ui.cam.min_radius.measuring"), ui_kit::Text::Note("cam_min_radius_measuring"));
+            }
             let reply = match &card.reply {
+                Ok(Value::Null) => return,
                 Ok(v) => v,
                 Err(e) => {
                     ui_kit::text(ui, e, ui_kit::Text::Error("cam_min_radius_error"));
                     return;
                 }
             };
-            let of = setup_name.as_deref().map_or_else(|| tr!("ui.cam.min_radius.shown_bodies").to_string(), str::to_string);
+            // The setup's name only when its own part was measured.
+            let of = setup_name
+                .as_deref()
+                .filter(|_| reply["setup_part"].as_bool() == Some(true))
+                .map_or_else(|| tr!("ui.cam.min_radius.shown_bodies").to_string(), str::to_string);
             ui_kit::text(ui, &tr!("ui.cam.min_radius.of", what = &of), ui_kit::Text::Note("cam_min_radius_of"));
             let mut row = |ui: &mut egui::Ui, which: Row, text: &str, tip: &str, kind: ui_kit::Text<'_>| {
                 ui.horizontal(|ui| {
@@ -273,7 +329,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
             } else if reply["sharp_corners_checked"].as_bool() == Some(true) {
                 ui_kit::text(ui, tr!("ui.cam.min_radius.no_corners"), ui_kit::Text::Note("cam_min_radius_no_corners"));
             }
-            let unchecked = reply["unchecked"].as_array().map_or(0, Vec::len);
+            let unchecked = reply["unchecked"].as_array().map_or(0, |v| v.iter().filter(|u| u["face"].is_u64()).count());
             if unchecked > 0 {
                 ui_kit::text(
                     ui,

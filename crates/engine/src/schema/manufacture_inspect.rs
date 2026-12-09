@@ -48,7 +48,8 @@ pub struct SharpCorner {
     pub length_mm: f64,
 }
 
-/// A face that could not be measured, and why.
+/// A face that could not be measured, and why. With no `face`, it is about the whole body, or
+/// (`body` naming the setup) about the setup's part not being found.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Unchecked {
     pub body: String,
@@ -61,6 +62,9 @@ pub struct Unchecked {
 pub struct MinRadius {
     /// The bodies measured.
     pub bodies: Vec<String>,
+    /// True when `bodies` are the setup's own part; false with no setup, or when none of the
+    /// setup's part bodies was found and the shown bodies were checked instead.
+    pub setup_part: bool,
     /// The smallest inside radius of all (holes left out), or `None` when the part has none.
     pub minimum: Option<RadiusSize>,
     /// The inside radii, smallest first, `minimum` first among them.

@@ -2262,6 +2262,61 @@ impl Body {
         })?
     }
 
+    /// [`Body::face_principal_curvatures_at`] for each `(face, p)` of `queries`, in order, in one
+    /// rollback scope: the body is taken once for the batch, not once per point, so reading a
+    /// part's curvature at many points costs the points, not the points times the body. Each
+    /// entry is what the single call would answer for it; one entry's error leaves the others.
+    ///
+    /// # Errors
+    /// The body's own (unfinished work); a point's errors are in its entry.
+    pub fn face_principal_curvatures_at_many(
+        &self,
+        order: &Order,
+        queries: &[(usize, [f64; 3])],
+    ) -> Result<Vec<Result<Option<crate::continuity::Principal>>>> {
+        let asked: Vec<Result<(FaceId, Point3)>> = queries
+            .iter()
+            .map(|&(face, p)| Ok((order::face(order, face)?, point(p)?)))
+            .collect();
+        with_body("face_principal_curvatures_at_many", self, |k, b| {
+            let tol = brep_zone_tol_3d(k, b, SmallTopoType::NormalSize);
+            let one = |k: &mut Kernel, b: &mut Brep, f: FaceId, p: Point3| -> solidcore::Result<Result<Option<crate::continuity::Principal>>> {
+                let within = match face_point_tol(k, b, f, tol) {
+                    Ok(within) => within,
+                    Err(e) => return Ok(Err(e)),
+                };
+                if q::face_parameters_at_point(k, b, f, p, within)?.is_none() {
+                    return Ok(Ok(None));
+                }
+                let outer = match outer_faceuse(b, f)? {
+                    Ok(fu) => fu,
+                    Err(e) => return Ok(Err(e)),
+                };
+                let Some(pr) = solidcore::query::continuity::principal_curvatures_on_use(k, b, f, outer, p)? else {
+                    return Ok(Ok(None));
+                };
+                Ok(Ok(Some(crate::continuity::Principal {
+                    k1: pr.k1,
+                    k2: pr.k2,
+                    gaussian: pr.gaussian,
+                    mean: pr.mean,
+                    d1: array(pr.d1),
+                    d2: array(pr.d2),
+                })))
+            };
+            Ok(Many(
+                asked
+                    .iter()
+                    .map(|a| match a {
+                        Ok((f, p)) => one(k, b, *f, *p).unwrap_or_else(|e| Err(status(e))),
+                        Err(e) => Err(e.clone()),
+                    })
+                    .collect(),
+            ))
+        })
+        .map(|m| m.0)
+    }
+
     /// Classify all `points` and resolve boundary faces and outward normals in one
     /// rollback scope. A single mutable B-rep query classifies the whole batch without
     /// another body copy. Face boxes are built once and exclude distant faces before
@@ -5269,3 +5324,8 @@ pub(crate) mod tests {
         );
     }
 }
+
+/// [`Body::face_principal_curvatures_at_many`]'s answers: a read, never a refusal of the batch.
+struct Many(Vec<Result<Option<crate::continuity::Principal>>>);
+
+impl Answer for Many {}

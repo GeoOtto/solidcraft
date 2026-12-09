@@ -102,6 +102,62 @@ fn a_drilled_hole_is_the_smallest_hole_not_the_minimum() {
 }
 
 #[test]
+fn a_hole_broken_into_a_slot_wall_is_an_inside_radius_not_a_hole() {
+    // An R2 hole at (30, 15) and a through window whose wall at x = 31.5 cuts it: what is left
+    // of the hole goes round x <= 31.5, cos θ <= 0.75, about 277 degrees. A cutter has to make
+    // that radius as a corner, so it is the minimum (beside an R5 pocket), not a hole.
+    let mut s = Session::default();
+    plate(&mut s, 60.0, 30.0, 20.0);
+    pocket(&mut s, (2.0, 5.0), (20.0, 20.0), 5.0);
+    round_corners(&mut s, (2.0, 5.0), (20.0, 20.0), 12.0, 5.0);
+    run(&mut s, "solid.cylinder", json!({"diameter": 4, "height": 40, "base": [30, 15, -10], "operation": "cut"}));
+    pocket(&mut s, (31.5, 5.0), (20.0, 20.0), -10.0);
+    let r = run(&mut s, "cam.inspect.min_radius", json!({}));
+    assert!(close(&r["minimum"]["radius_mm"], 2.0), "{r}");
+    assert!(r["smallest_hole"].is_null(), "{r}");
+}
+
+#[test]
+fn the_batched_curvature_read_answers_as_one_read_at_a_time() {
+    let mut s = Session::default();
+    plate(&mut s, 40.0, 30.0, 10.0);
+    pocket(&mut s, (10.0, 8.0), (20.0, 14.0), 4.0);
+    round_corners(&mut s, (10.0, 8.0), (20.0, 14.0), 7.0, 3.0);
+    run(&mut s, "solid.fillet", json!({"edges": [[20, 8, 4]], "radius": 1}));
+    let st = s.world_state().unwrap_or_else(|e| panic!("{e}"));
+    let b = &st.bodies[0];
+    let q = solidcraft_kernel::query::Query::of(&b.body);
+    let mut asked = Vec::new();
+    for f in 0..b.body.face_count() {
+        asked.extend(super::samples(b, &q, f, false, 4, 1e-6).into_iter().map(|p| (f, p)));
+    }
+    // A point off its face and a face that is not there read as nothing, as one at a time.
+    asked.push((0, solidcraft_math::Vec3::new(500.0, 500.0, 500.0)));
+    asked.push((9999, solidcraft_math::Vec3::new(0.0, 0.0, 0.0)));
+    let many = b.body.face_principal_curvatures_at_many(&asked).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(many.len(), asked.len());
+    for (&(f, p), m) in asked.iter().zip(&many) {
+        let one = b.body.face_principal_curvatures_at(f, p);
+        assert_eq!(format!("{m:?}"), format!("{one:?}"), "face {f} at {p:?}");
+    }
+}
+
+#[test]
+fn a_setup_whose_part_is_not_found_says_so() {
+    let mut s = Session::default();
+    plate(&mut s, 40.0, 30.0, 20.0);
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [100, 0, 0], "body_name": "Gone"}));
+    let made = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Gone"]}));
+    run(&mut s, "solid.remove", json!({"bodies": ["Gone"]}));
+    let id = made["setup"].as_str().unwrap_or_default().to_string();
+    let r = run(&mut s, "cam.inspect.min_radius", json!({"setup": id}));
+    assert_eq!(r["bodies"], json!(["Plate"]), "{r}");
+    assert_eq!(r["setup_part"], false, "{r}");
+    assert_eq!(r["unchecked"][0]["body"], json!(id), "{r}");
+    assert!(r["unchecked"][0]["face"].is_null(), "{r}");
+}
+
+#[test]
 fn a_floor_fillet_is_an_inside_radius_across_the_tool_axis() {
     // A square pocket with an R1 fillet along one floor edge: a concave cylinder lying flat, the
     // ball or bull nose a finisher needs there.
@@ -131,6 +187,8 @@ fn a_setup_names_its_part_and_its_tool_axis() {
     let r = run(&mut s, "cam.inspect.min_radius", json!({"setup": id}));
     assert_eq!(r["bodies"], json!(["Plate"]), "{r}");
     assert_eq!(r["tool_axis"], json!([-1.0, 0.0, 0.0]), "{r}");
+    assert_eq!(r["setup_part"], true, "{r}");
+    assert!(r["unchecked"].as_array().is_some_and(Vec::is_empty), "{r}");
     // Seen from the side, the two floor edges that run along X (y = 8 and y = 22, 10 long
     // between the R5 corners) are square inside corners along the tool; the vertical corners
     // are not along it.
@@ -169,4 +227,57 @@ fn hostile_params_are_refused_not_panicked() {
     }
     let plain = run(&mut s, "cam.inspect.min_radius", json!(null));
     assert!(plain["minimum"].is_null(), "a plain box has no inside radius: {plain}");
+}
+
+/// Timing on a many-pocket plate: `GRID` pockets a side, R3 corners, R1 floor fillets (tori at
+/// the corners). Prints the time; run with `--ignored --nocapture`.
+#[test]
+#[ignore = "timing, prints only"]
+fn timing_on_a_plate_of_filleted_pockets() {
+    let n: usize = std::env::var("GRID").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    let mut s = Session::default();
+    let side = 25.0 * n as f64 + 5.0;
+    plate(&mut s, side, side, 30.0);
+    for i in 0..n {
+        for j in 0..n {
+            let (x, y) = (5.0 + 25.0 * i as f64, 5.0 + 25.0 * j as f64);
+            pocket(&mut s, (x, y), (20.0, 20.0), 15.0);
+            round_corners(&mut s, (x, y), (20.0, 20.0), 22.0, 3.0);
+            let floor = json!([[x + 10.0, y, 15.0], [x + 20.0, y + 10.0, 15.0], [x + 10.0, y + 20.0, 15.0], [x, y + 10.0, 15.0]]);
+            run(&mut s, "solid.fillet", json!({"edges": floor, "radius": 1.0}));
+        }
+    }
+    if let Ok(st) = s.world_state() {
+        for b in &st.bodies {
+            let q = solidcraft_kernel::query::Query::of(&b.body);
+            let accept = (b.body.ray_tolerance().max(b.body.size() * 1e-9) * 10.0).max(1e-9);
+            let t = std::time::Instant::now();
+            let pts: Vec<(usize, Vec<solidcraft_math::Vec3>)> =
+                (0..b.body.face_count()).map(|f| (f, super::samples(b, &q, f, false, super::GRID, accept))).collect();
+            let samples_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let all: Vec<(usize, solidcraft_math::Vec3)> = pts.iter().flat_map(|(f, ps)| ps.iter().map(|&p| (*f, p))).collect();
+            let n = all.len();
+            let _ = b.body.face_principal_curvatures_at_many(&all);
+            let curv_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let _ = solidcraft_feature_fabrication::machinability_body::analyse(&b.body, &[[0.0, 0.0, 1.0]], 0.0, 0.0);
+            let mach_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let edges: usize = (0..b.body.face_count()).map(|f| super::boundary(b, f).len()).sum();
+            let edge_ms = t.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "{} faces {}: samples {samples_ms:.0} ms (edges alone {edge_ms:.0} ms, {edges} edges), curvature {curv_ms:.0} ms for {n}, machinability {mach_ms:.0} ms",
+                b.name,
+                b.body.face_count()
+            );
+        }
+    }
+    let t = std::time::Instant::now();
+    let r = run(&mut s, "cam.inspect.min_radius", json!({}));
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "min_radius {n}x{n} pockets: {ms:.0} ms, faces {} points {} minimum {}",
+        r["faces_measured"], r["points_measured"], r["minimum"]["radius_mm"]
+    );
 }

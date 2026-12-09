@@ -12,6 +12,15 @@ fn pocket(h: &mut crate::scenario::Harness) {
     h.app.run("solid.fillet", json!({"edges": edges, "radius": 5})).unwrap();
 }
 
+/// Wait for the card's read beside the window to answer.
+fn settle() {
+    CARD.with(|c| {
+        if let Some(k) = c.borrow_mut().as_mut() {
+            poll(k, true);
+        }
+    });
+}
+
 #[test]
 fn min_radius_opens_a_card_with_the_number_and_lights_faces_only_when_asked() {
     let mut h = crate::scenario::Harness::new();
@@ -20,7 +29,8 @@ fn min_radius_opens_a_card_with_the_number_and_lights_faces_only_when_asked() {
     let before = h.app.session.selection.clone();
     start(&mut h.app, MIN_RADIUS);
     assert!(open(&h.app) && pressed(&h.app, MIN_RADIUS));
-    h.frames(2);
+    h.frames(1);
+    settle();
     let minimum = CARD.with(|c| c.borrow().as_ref().and_then(|k| k.reply.as_ref().ok()).map(|r| r["minimum"]["radius_mm"].clone()));
     assert!(minimum.and_then(|v| v.as_f64()).is_some_and(|r| (r - 5.0).abs() < 1e-6));
     // Nothing lit until a row is shown; the selection is never touched.
