@@ -467,6 +467,7 @@ pub(crate) fn records_import_with_workers(records: &ImportRecords, workers: usiz
     Ok(StepImport {
         tree: renumbered(&records.tree, &kept, &bodies),
         bodies,
+        curves: Vec::new(),
         warnings,
         report,
         schema: String::new(),
@@ -639,6 +640,7 @@ pub fn records_from_bodies(root_name: &str, bodies: &[NativeRecordBody<'_>]) -> 
     let imp = Arc::new(StepImport {
         tree,
         bodies: imported_bodies,
+        curves: Vec::new(),
         warnings: Vec::new(),
         report,
         schema: String::new(),

@@ -20,6 +20,7 @@ use crate::{Result, Session};
 const SETUP_CREATE: TypedContract<SetupCreateParams> = TypedContract::new();
 const SETUP_UPDATE: TypedContract<SetupUpdateParams> = TypedContract::new();
 const SETUP_DELETE: TypedContract<SetupRef> = TypedContract::new();
+const SETUP_REFIT: TypedContract<SetupRef> = TypedContract::new();
 const OP_CREATE: TypedContract<OperationCreateParams> = TypedContract::new();
 const OP_UPDATE: TypedContract<OperationUpdateParams> = TypedContract::new();
 const OP_DELETE: TypedContract<OperationRef> = TypedContract::new();
@@ -34,11 +35,15 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("box")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
-        .params("name?; op_number?: the shop's OP number; machine?: machine id; wcs?: {origin?, x_axis?, z_axis?, offset?} (design origin and G54 by default); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock; stock_around?: {side, top, bottom} mm (a box around the part bodies by default); workholding?: [CAM-model fixture use] → setup: id"),
+        .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design} | {at: picks, picks: [CAM-model zero pick, at most 8: faces, edges, axes and corners on the part, stock or a fixture that pin one point; kept on the setup]}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupId>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; workholding? ([] clears) → setup: id"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears) → setup: id"),
+    CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
+        .contract(&SETUP_REFIT)
+        .output(output_schema_for::<SetupId>)
+        .params("setup: id (its stock sized around the part bodies again, by the rule it was made with; refused for fixed sizes) → setup: id"),
     CommandSpec::new("cam.setup.delete", "Delete Setup", crate::checked!("cam.setup.delete", setup_delete))
         .contract(&SETUP_DELETE)
         .output(output_schema_for::<Deleted>)
@@ -82,7 +87,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("→ program: {model_version, tools, machines, setups} in the CAM model's form"),
 ];
 
-fn manufacture(s: &mut Session) -> &mut Manufacture {
+pub(super) fn manufacture(s: &mut Session) -> &mut Manufacture {
     Arc::make_mut(&mut s.doc_mut().manufacture)
 }
 
@@ -116,6 +121,9 @@ fn check_bodies(cmd: &str, field: &str, names: &[String], known: &[String]) -> R
 fn wcs_from(cmd: &str, p: Option<&WcsParams>, base: Wcs) -> Result<Wcs> {
     let mut w = base;
     if let Some(p) = p {
+        if p.origin.is_some() && p.origin_at.is_some() {
+            return Err(bad(cmd, "give one of `wcs.origin` and `wcs.origin_at`"));
+        }
         w.origin = p.origin.unwrap_or(w.origin);
         w.x_axis = p.x_axis.unwrap_or(w.x_axis);
         w.z_axis = p.z_axis.unwrap_or(w.z_axis);
@@ -159,17 +167,11 @@ pub(crate) fn to_wcs(w: &Wcs, p: [f64; 3]) -> [f64; 3] {
     [dot(d, w.x_axis), dot(d, y), dot(d, w.z_axis)]
 }
 
-/// A box in WCS coordinates around the bodies' exact boxes, grown by `around`. The exact box of
-/// each body (not its display mesh) decides the size, so a stock never changes with the mesh
-/// quality.
-fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<Stock> {
-    for (name, v) in [("stock_around.side", around.side), ("stock_around.top", around.top), ("stock_around.bottom", around.bottom)] {
-        if !(v.is_finite() && (0.0..=mfg::MAX_LENGTH).contains(&v)) {
-            return Err(bad(cmd, format!("`{name}` must be between 0 and {} mm", mfg::MAX_LENGTH)));
-        }
-    }
+/// The part bodies' exact bounds in WCS coordinates: the corners of each body's exact box (not its
+/// display mesh), so a stock never changes with the mesh quality.
+pub(super) fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) -> Result<([f64; 3], [f64; 3])> {
     if bodies.is_empty() {
-        return Err(bad(cmd, "there are no part bodies to put stock around: give `part_bodies` or `stock`"));
+        return Err(bad(cmd, "there are no part bodies to size the stock on: give `part_bodies` or `stock`"));
     }
     let st = s.world_state()?;
     let mut min = [f64::INFINITY; 3];
@@ -190,13 +192,343 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
             }
         }
     }
-    let stock = Stock::Box {
-        min: [min[0] - around.side, min[1] - around.side, min[2] - around.bottom],
-        max: [max[0] + around.side, max[1] + around.side, max[2] + around.top],
-        tenon: None,
+    Ok((min, max))
+}
+
+/// A WCS point in design coordinates.
+pub(crate) fn from_wcs(w: &Wcs, p: [f64; 3]) -> [f64; 3] {
+    let y = cross(w.z_axis, w.x_axis);
+    std::array::from_fn(|i| w.origin[i] + p[0] * w.x_axis[i] + p[1] * y[i] + p[2] * w.z_axis[i])
+}
+
+/// The box around eight corners carried from one WCS into another.
+fn box_in(from: &Wcs, to: &Wcs, (min, max): ([f64; 3], [f64; 3])) -> ([f64; 3], [f64; 3]) {
+    let mut out = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for corner in 0..8 {
+        let p = std::array::from_fn(|i| if corner & (1 << i) == 0 { min[i] } else { max[i] });
+        let q = to_wcs(to, from_wcs(from, p));
+        out.0 = std::array::from_fn(|i| out.0[i].min(q[i]));
+        out.1 = std::array::from_fn(|i| out.1[i].max(q[i]));
+    }
+    out
+}
+
+/// A stock's box in `wcs` coordinates. A stock from an earlier setup is that setup's stock box,
+/// carried through its own WCS; `depth` stops a loop of setups.
+pub(crate) fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth: usize) -> Result<([f64; 3], [f64; 3])> {
+    let round = |c: &[f64; 3], r: f64, z_min: f64, z_max: f64| ([c[0] - r, c[1] - r, z_min], [c[0] + r, c[1] + r, z_max]);
+    match stock {
+        Stock::Box { min, max, .. } => Ok((*min, *max)),
+        Stock::Cylinder { center, radius, z_min, z_max } => Ok(round(center, *radius, *z_min, *z_max)),
+        Stock::Tube { center, outer_radius, z_min, z_max, .. } => Ok(round(center, *outer_radius, *z_min, *z_max)),
+        Stock::Body { body } => part_bounds(cmd, s, wcs, std::slice::from_ref(body)),
+        // Saw cuts only take stock away, so the earlier setup's box still holds what is left.
+        Stock::FromSetup { setup, .. } => {
+            if depth >= mfg::MAX_SETUPS {
+                return Err(bad(cmd, "the setups' stocks come from each other in a loop"));
+            }
+            let earlier = s.doc.manufacture.setup(setup).ok_or_else(|| bad(cmd, format!("`stock.setup`: no setup {setup:?}")))?;
+            let b = stock_box(cmd, s, &earlier.wcs, &earlier.stock, depth + 1)?;
+            Ok(box_in(&earlier.wcs, wcs, b))
+        }
+    }
+}
+
+/// A picked vertex, the centre of a round edge, a straight edge's end nearer `near`, or a flat
+/// face's height (X and Y kept), in WCS coordinates.
+fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Option<[f64; 3]>) -> Result<[f64; 3]> {
+    let field = "`wcs.origin_at.geometry`";
+    let (body, name) = geometry.rsplit_once("::").ok_or_else(|| bad(cmd, format!("{field} must be \"<body>::<vertex or edge name>\"")))?;
+    let st = s.world_state()?;
+    let b = st.body(body).ok_or_else(|| bad(cmd, format!("{field}: no body named {body:?}")))?;
+    let point = if let Some(i) = solidcraft_doc::naming::vertex_names(b).iter().position(|n| n == name) {
+        b.body.vertex_point(i).ok_or_else(|| bad(cmd, format!("{field}: vertex {name:?} has no point")))?
+    } else if let Some(i) = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name) {
+        match (solidcraft_kernel::edge_circle(&b.body, i), near) {
+            (Some(circle), _) => circle.center,
+            // A straight edge gives the corner it was clicked nearer.
+            (None, Some(near)) => {
+                let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).powi(2)).sum::<f64>();
+                let end = b
+                    .body
+                    .topology()
+                    .edge_vertices(i)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| b.body.vertex_point(v as usize))
+                    .map(|p| [p.x, p.y, p.z])
+                    .filter(|p| p.iter().all(|v| v.is_finite()))
+                    .min_by(|p, q| away(p).total_cmp(&away(q)))
+                    .ok_or_else(|| bad(cmd, format!("{field}: edge {name:?} has no ends")))?;
+                return Ok(to_wcs(wcs, end));
+            }
+            (None, None) => return Err(bad(cmd, format!("{field}: edge {name:?} is not round: pick a corner or a round edge"))),
+        }
+    } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
+        // A flat face square to the tool axis puts zero on its height and leaves X and Y.
+        match solidcraft_kernel::face_surface(&b.body, i) {
+            Some(solidcraft_kernel::FaceSurface::Plane { normal, point })
+                if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 =>
+            {
+                return Ok([0.0, 0.0, to_wcs(wcs, [point.x, point.y, point.z])[2]]);
+            }
+            _ => {
+                return Err(bad(
+                    cmd,
+                    format!("{field}: face {name:?} is not a flat face square to the tool axis: pick one to put zero on its height"),
+                ));
+            }
+        }
+    } else {
+        return Err(bad(cmd, format!("{field}: no vertex, edge or face {name:?} on body {body:?}")));
     };
+    Ok(to_wcs(wcs, [point.x, point.y, point.z]))
+}
+
+/// Where `at` puts the origin, in the current WCS's coordinates.
+fn origin_point(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, part_bodies: &[String], at: &OriginAt) -> Result<[f64; 3]> {
+    let pick = |(min, max): ([f64; 3], [f64; 3]), sides: [BoxSide; 3]| -> [f64; 3] {
+        std::array::from_fn(|i| match sides[i] {
+            BoxSide::Min => min[i],
+            BoxSide::Mid => (min[i] + max[i]) / 2.0,
+            BoxSide::Max => max[i],
+        })
+    };
+    let p = match at {
+        // What an earlier setup left is smaller than its stock box (OP1 faced the top), and
+        // simulation does not hand that shape on yet: zero on its box would sit in air.
+        OriginAt::Stock { .. } if matches!(stock, Stock::FromSetup { .. }) => {
+            return Err(bad(cmd, "a stock from an earlier setup has no box to put zero on yet: put it on the part's box or a picked point"));
+        }
+        OriginAt::Stock { x, y, z } => pick(stock_box(cmd, s, wcs, stock, 0)?, [*x, *y, *z]),
+        OriginAt::Model { x, y, z } => pick(part_bounds(cmd, s, wcs, part_bodies)?, [*x, *y, *z]),
+        OriginAt::Point { geometry, near } => geometry_point(cmd, s, wcs, geometry, *near)?,
+        OriginAt::Design => to_wcs(wcs, [0.0; 3]),
+        // Picks need the setup's fixtures as well: `place_zero_picks` places them.
+        OriginAt::Picks { .. } => [0.0; 3],
+    };
+    if p.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) { Ok(p) } else { Err(bad(cmd, "`wcs.origin_at` gives no usable point")) }
+}
+
+/// `stock` (in `from`'s coordinates) in `to`'s, unmoved in the design. A box stays a box when the
+/// axes turn by quarter turns (its tenon runs along whichever axis it now lies on); a cylinder or
+/// tube only when its axis stays along Z.
+fn stock_in(cmd: &str, from: &Wcs, to: &Wcs, stock: &Stock) -> Result<Stock> {
+    let along = |v: [f64; 3], w: [f64; 3]| (dot(v, w).abs() - 1.0).abs() < 1e-9;
+    let turned = |v: [f64; 3]| [to.x_axis, cross(to.z_axis, to.x_axis), to.z_axis].iter().any(|a| along(v, *a));
+    let old_y = cross(from.z_axis, from.x_axis);
+    match stock {
+        Stock::Box { min, max, tenon } => {
+            if ![from.x_axis, old_y, from.z_axis].iter().all(|a| turned(*a)) {
+                return Err(bad(cmd, "the box stock can't turn to these axes: size the stock again"));
+            }
+            // A tenon is on the blank's bottom: it can turn about Z, never over or onto a side.
+            if tenon.is_some() && dot(from.z_axis, to.z_axis) < 1.0 - 1e-9 {
+                return Err(bad(cmd, "a dovetail blank can't be turned over or onto its side: its tenon must stay at the bottom"));
+            }
+            let (min, max) = box_in(from, to, (*min, *max));
+            let tenon = (*tenon).map(|mut t| {
+                let was = if t.along == model::StockAxis::X { from.x_axis } else { old_y };
+                t.along = if along(was, to.x_axis) { model::StockAxis::X } else { model::StockAxis::Y };
+                t
+            });
+            Ok(Stock::Box { min, max, tenon })
+        }
+        Stock::Cylinder { center, z_min, z_max, .. } | Stock::Tube { center, z_min, z_max, .. } => {
+            if !along(from.z_axis, to.z_axis) {
+                return Err(bad(cmd, "a round stock can't be turned on its side: size the stock again"));
+            }
+            let a = to_wcs(to, from_wcs(from, [center[0], center[1], *z_min]));
+            let b = to_wcs(to, from_wcs(from, [center[0], center[1], *z_max]));
+            let (lo, hi) = (a[2].min(b[2]), a[2].max(b[2]));
+            let center = [a[0], a[1], 0.0];
+            Ok(match stock {
+                Stock::Tube { outer_radius, inner_radius, .. } => {
+                    Stock::Tube { center, outer_radius: *outer_radius, inner_radius: *inner_radius, z_min: lo, z_max: hi }
+                }
+                Stock::Cylinder { radius, .. } => Stock::Cylinder { center, radius: *radius, z_min: lo, z_max: hi },
+                other => other.clone(),
+            })
+        }
+        Stock::Body { .. } | Stock::FromSetup { .. } => Ok(stock.clone()),
+    }
+}
+
+/// Move the WCS origin to `p` (current WCS coordinates), keeping the stock where it is in the
+/// design: its WCS coordinates move the other way.
+fn move_origin(wcs: &mut Wcs, stock: &mut Stock, p: [f64; 3]) {
+    wcs.origin = from_wcs(wcs, p);
+    match stock {
+        Stock::Box { min, max, .. } => {
+            for i in 0..3 {
+                min[i] -= p[i];
+                max[i] -= p[i];
+            }
+        }
+        Stock::Cylinder { center, z_min, z_max, .. } | Stock::Tube { center, z_min, z_max, .. } => {
+            center[0] -= p[0];
+            center[1] -= p[1];
+            *z_min -= p[2];
+            *z_max -= p[2];
+        }
+        Stock::Body { .. } | Stock::FromSetup { .. } => {}
+    }
+}
+
+/// `wcs.origin_at`, when given, applied to a setup's WCS and stock.
+fn place_origin(cmd: &str, s: &Session, p: Option<&WcsParams>, (wcs, stock, parts): (&mut Wcs, &mut Stock, &[String])) -> Result<()> {
+    if let Some(at) = p.and_then(|w| w.origin_at.as_ref()) {
+        let point = origin_point(cmd, s, wcs, stock, parts, at)?;
+        move_origin(wcs, stock, point);
+        mfg::check_wcs(wcs).map_err(|e| bad(cmd, e))?;
+    }
+    Ok(())
+}
+
+/// `wcs.origin_at: {at: picks}`, applied once the setup has its stock and workholding: zero goes
+/// where the picks pin it and the setup keeps the picks. Any other way of setting or moving zero
+/// in this call drops picks the setup had, so a stored zero and picks that disagree are never
+/// saved together (Verify Vera, on the plan). `before` is the setup's WCS when the call began.
+fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut Setup, before: Option<&Wcs>) -> Result<()> {
+    let Some(OriginAt::Picks { picks }) = p.and_then(|w| w.origin_at.as_ref()) else {
+        let moved = before.is_some_and(|b| (b.origin, b.x_axis, b.z_axis) != (setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis));
+        if moved || p.is_some_and(|w| w.origin.is_some() || w.origin_at.is_some()) {
+            setup.zero_from = None;
+        }
+        return Ok(());
+    };
+    if picks.len() > model::zero::MAX_ZERO_PICKS {
+        return Err(bad(cmd, format!("`wcs.origin_at.picks` takes at most {} picks", model::zero::MAX_ZERO_PICKS)));
+    }
+    let picks: Vec<model::ZeroPick> = picks
+        .iter()
+        .map(|v| serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
+        .collect::<Result<_>>()?;
+    let st = s.world_state()?;
+    let stock_box = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
+    };
+    let context = super::manufacture_zero::ZeroContext {
+        wcs: &setup.wcs,
+        stock: &setup.stock,
+        stock_box,
+        part_bodies: &setup.part_bodies,
+        fixture_bodies: &setup.fixture_bodies,
+        workholding: &setup.workholding,
+    };
+    let point = super::manufacture_zero::solve(&st, &context, &picks).map_err(|e| bad(cmd, e))?;
+    let point = to_wcs(&setup.wcs, point);
+    if !point.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) {
+        return Err(bad(cmd, "`wcs.origin_at.picks` gives no usable point"));
+    }
+    let old = setup.wcs.clone();
+    move_origin(&mut setup.wcs, &mut setup.stock, point);
+    mfg::check_wcs(&mut setup.wcs).map_err(|e| bad(cmd, e))?;
+    // Operations and table fixtures stay where they were on the part.
+    setup.follow_moved_zero(&old).map_err(|e| bad(cmd, e))?;
+    setup.zero_from = Some(picks);
+    Ok(())
+}
+
+/// The stock `around` asks for, with the rule the setup keeps.
+fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
+    let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
+    let tenon = read_tenon(cmd, "stock_around", shape, tenon.as_ref())?;
+    let rule = match shape {
+        StockShape::Box => model::StockRule::RelativeBox { side, top, bottom, round_to },
+        StockShape::Cylinder | StockShape::Tube => model::StockRule::RelativeCylinder { side, top, bottom, round_to },
+    };
+    mfg::check_stock_rule(&rule).map_err(|e| bad(cmd, e.replace("stock_rule.", "stock_around.")))?;
+    let inner = match (shape, inner_diameter) {
+        (StockShape::Tube, Some(d)) => Some(d / 2.0),
+        (StockShape::Tube, None) => return Err(bad(cmd, "a tube stock needs `stock_around.inner_diameter`")),
+        (_, Some(_)) => return Err(bad(cmd, "`stock_around.inner_diameter` is only for a tube")),
+        (_, None) => None,
+    };
+    let stock =
+        rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
+    Ok((stock, rule))
+}
+
+/// A dovetail blank's tenon from `field.tenon`, only on a box.
+fn read_tenon(cmd: &str, field: &str, shape: StockShape, v: Option<&Value>) -> Result<Option<model::Tenon>> {
+    match v {
+        None => Ok(None),
+        Some(_) if shape != StockShape::Box => Err(bad(cmd, format!("`{field}.tenon` is only for a box"))),
+        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| bad(cmd, format!("`{field}.tenon`: {e}"))),
+    }
+}
+
+/// The stock `fixed` asks for, centred on the part bodies.
+fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: StockFixed) -> Result<Stock> {
+    let StockFixed { shape, size, diameter, length, inner_diameter, top, ref tenon } = fixed;
+    let tenon = read_tenon(cmd, "stock_fixed", shape, tenon.as_ref())?;
+    let wrong = |what: &str| {
+        bad(
+            cmd,
+            format!(
+                "`stock_fixed.{what}` is not for a {}",
+                match shape {
+                    StockShape::Box => "box",
+                    StockShape::Cylinder => "cylinder",
+                    StockShape::Tube => "tube",
+                }
+            ),
+        )
+    };
+    if !(top.is_finite() && top.abs() <= mfg::MAX_LENGTH) {
+        return Err(bad(cmd, "`stock_fixed.top` must be a finite length"));
+    }
+    let (min, max) = part_bounds(cmd, s, wcs, bodies)?;
+    let (cx, cy, z_max) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, max[2] + top);
+    let stock = match shape {
+        StockShape::Box => {
+            if diameter.is_some() || length.is_some() || inner_diameter.is_some() {
+                return Err(wrong("diameter, length and inner_diameter"));
+            }
+            let [w, d, h] = size.ok_or_else(|| bad(cmd, "a fixed box stock needs `stock_fixed.size`"))?;
+            Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_max - h], max: [cx + w / 2.0, cy + d / 2.0, z_max], tenon }
+        }
+        StockShape::Cylinder | StockShape::Tube => {
+            if size.is_some() {
+                return Err(wrong("size"));
+            }
+            let (Some(diameter), Some(length)) = (diameter, length) else {
+                return Err(bad(cmd, "a fixed round stock needs `stock_fixed.diameter` and `stock_fixed.length`"));
+            };
+            let center = [cx, cy, 0.0];
+            let (radius, z_min) = (diameter / 2.0, z_max - length);
+            match (shape, inner_diameter) {
+                (StockShape::Tube, Some(d)) => Stock::Tube { center, outer_radius: radius, inner_radius: d / 2.0, z_min, z_max },
+                (StockShape::Tube, None) => return Err(bad(cmd, "a tube stock needs `stock_fixed.inner_diameter`")),
+                (_, Some(_)) => return Err(wrong("inner_diameter")),
+                (_, None) => Stock::Cylinder { center, radius, z_min, z_max },
+            }
+        }
+    };
+    mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     Ok(stock)
+}
+
+/// The setup's stock and rule from whichever of `stock`, `stock_around` and `stock_fixed` was
+/// given; `None` when none was.
+fn stock_from(
+    cmd: &str,
+    s: &Session,
+    (wcs, bodies, own): (&Wcs, &[String], Option<&str>),
+    stock: Option<&Value>,
+    around: Option<StockAround>,
+    fixed: Option<StockFixed>,
+) -> Result<Option<(Stock, Option<model::StockRule>)>> {
+    match (stock, around, fixed) {
+        (None, None, None) => Ok(None),
+        (Some(v), None, None) => Ok(Some((read_stock(cmd, s, v, own)?, None))),
+        (None, Some(a), None) => stock_around(cmd, s, wcs, bodies, a).map(|(st, rule)| Some((st, Some(rule)))),
+        (None, None, Some(f)) => Ok(Some((stock_fixed(cmd, s, wcs, bodies, f)?, None))),
+        _ => Err(bad(cmd, "give one of `stock`, `stock_around` and `stock_fixed`")),
+    }
 }
 
 fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Result<Stock> {
@@ -204,8 +536,10 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     match &stock {
         Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
-        Stock::FromSetup { setup } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
-        Stock::FromSetup { setup } if s.doc.manufacture.setup(setup).is_none() => return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}"))),
+        Stock::FromSetup { setup, .. } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
+        Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => {
+            return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}")));
+        }
         _ => {}
     }
     Ok(stock)
@@ -225,64 +559,106 @@ fn read_workholding(cmd: &str, values: Vec<Value>, stock: &Stock) -> Result<Vec<
     Ok(out)
 }
 
+/// A machine of the program, or of the shop's (added to the program when the command succeeds).
 fn check_machine(cmd: &str, s: &Session, machine: &str) -> Result<()> {
-    if s.doc.manufacture.machines.iter().any(|m| m.id == machine) {
+    if super::manufacture_machines::known(s, machine) {
         Ok(())
     } else {
-        Err(bad(cmd, format!("`machine`: no machine {machine:?} in the program")))
+        Err(bad(cmd, format!("`machine`: no machine {machine:?} in the program or the shop's machines")))
     }
 }
 
-fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
+pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.create";
     let r: SetupCreateParams = crate::schema::read(CMD, p)?;
     if s.doc.manufacture.setups.len() >= mfg::MAX_SETUPS {
         return Err(bad(CMD, "too many setups"));
     }
+    let mut setup = made_setup(CMD, s, r)?;
+    if let Some(m) = setup.machine.clone() {
+        super::manufacture_machines::ensure(CMD, s, &m)?;
+    }
+    let id = new_id(s, "setup")?;
+    setup.id = id.clone();
+    manufacture(s).setups.push(setup);
+    Ok(json!({ "setup": id }))
+}
+
+/// The setup `cam.setup.create` would add, its id left empty: read-only, so the setup form can
+/// draw it before it is made.
+fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
     let n = s.doc.manufacture.setups.len() + 1;
     let name = match (&r.name, r.op_number) {
-        (Some(name), _) => check_name(CMD, name)?,
+        (Some(name), _) => check_name(cmd, name)?,
         (None, Some(op)) => format!("OP{op}"),
         (None, None) => format!("Setup {n}"),
     };
-    if let Some(m) = &r.machine {
-        check_machine(CMD, s, m)?;
+    // Unless told none (""), a new setup runs on the last setup's machine, else the program's first;
+    // a program with no machine leaves it unset (the setup form asks for one).
+    let machine = match r.machine.as_deref() {
+        Some("") => None,
+        Some(m) => Some(m.to_string()),
+        None => super::manufacture_machines::default_for_new_setup(s),
+    };
+    if let Some(m) = &machine {
+        check_machine(cmd, s, m)?;
     }
-    let wcs = wcs_from(CMD, r.wcs.as_ref(), default_wcs())?;
+    let mut wcs = wcs_from(cmd, r.wcs.as_ref(), default_wcs())?;
     let known = body_names(s)?;
     let fixture_bodies = r.fixture_bodies.unwrap_or_default();
-    check_bodies(CMD, "fixture_bodies", &fixture_bodies, &known)?;
+    check_bodies(cmd, "fixture_bodies", &fixture_bodies, &known)?;
     let part_bodies = match r.part_bodies {
         Some(b) => {
-            check_bodies(CMD, "part_bodies", &b, &known)?;
+            check_bodies(cmd, "part_bodies", &b, &known)?;
             b
         }
         None => known.iter().filter(|b| s.body_visible(b) && !fixture_bodies.contains(b)).cloned().collect(),
     };
-    let stock = match &r.stock {
-        Some(v) => read_stock(CMD, s, v, None)?,
-        None => stock_around(CMD, s, &wcs, &part_bodies, r.stock_around.unwrap_or_default())?,
+    let (mut stock, stock_rule) = match stock_from(cmd, s, (&wcs, &part_bodies, None), r.stock.as_ref(), r.stock_around, r.stock_fixed)? {
+        Some(made) => made,
+        None => stock_around(cmd, s, &wcs, &part_bodies, StockAround::default()).map(|(st, rule)| (st, Some(rule)))?,
     };
+    place_origin(cmd, s, r.wcs.as_ref(), (&mut wcs, &mut stock, &part_bodies))?;
     let workholding = match r.workholding {
-        Some(v) => read_workholding(CMD, v, &stock)?,
+        Some(v) => read_workholding(cmd, v, &stock)?,
         None => Vec::new(),
     };
-    let id = new_id(s, "setup")?;
     let setup = Setup {
-        id: id.clone(),
+        id: String::new(),
         name,
         op_number: r.op_number,
-        machine: r.machine,
+        machine,
         wcs,
+        // Made from the form's own zero: picks are not carried, so they can never disagree
+        // with the origin stored here.
+        zero_from: None,
         stock,
-        stock_rule: None,
+        stock_rule,
         fixture_bodies,
         workholding,
+        findings: Vec::new(),
         part_bodies,
         operations: Vec::new(),
+        material: r.material,
+        material_text: r.material_text,
     };
-    manufacture(s).setups.push(setup);
-    Ok(json!({ "setup": id }))
+    mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
+    let mut setup = setup;
+    place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
+    Ok(setup)
+}
+
+/// The setup the form's `cam.setup.create` (no `setup` id in `p`) or `cam.setup.update` call
+/// would leave, without changing anything: what the view draws while the form is open.
+pub(crate) fn setup_preview(s: &Session, p: &Value) -> Result<Setup> {
+    if p.get("setup").is_some() {
+        const CMD: &str = "cam.setup.update";
+        let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
+        Ok(updated_setup(CMD, s, r)?.1)
+    } else {
+        const CMD: &str = "cam.setup.create";
+        made_setup(CMD, s, crate::schema::read(CMD, p)?)
+    }
 }
 
 fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
@@ -292,11 +668,26 @@ fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
 fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.update";
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
-    let i = setup_index(CMD, s, &r.setup)?;
+    let (i, setup) = updated_setup(CMD, s, r)?;
+    if setup == s.doc.manufacture.setups[i] {
+        return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+    }
+    if let Some(m) = &setup.machine {
+        super::manufacture_machines::ensure(CMD, s, m)?;
+    }
+    let id = setup.id.clone();
+    manufacture(s).setups[i] = setup;
+    Ok(json!({ "setup": id }))
+}
+
+/// The setup `cam.setup.update` would leave, and where it is: read-only, so the setup form can
+/// draw it before it is saved.
+fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize, Setup)> {
+    let i = setup_index(cmd, s, &r.setup)?;
     let mut setup = s.doc.manufacture.setups[i].clone();
     let before = setup.clone();
     if let Some(name) = &r.name {
-        setup.name = check_name(CMD, name)?;
+        setup.name = check_name(cmd, name)?;
     }
     if let Some(op) = r.op_number {
         setup.op_number = (op != 0).then_some(op);
@@ -305,36 +696,79 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         if m.is_empty() {
             setup.machine = None;
         } else {
-            check_machine(CMD, s, m)?;
+            check_machine(cmd, s, m)?;
             setup.machine = Some(m.clone());
         }
     }
-    setup.wcs = wcs_from(CMD, r.wcs.as_ref(), setup.wcs)?;
+    if let Some(m) = r.material {
+        setup.material = (!m.is_empty()).then_some(m);
+    }
+    if let Some(t) = r.material_text {
+        setup.material_text = (!t.is_empty()).then_some(t);
+    }
+    mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
+    let old_wcs = setup.wcs.clone();
+    setup.wcs = wcs_from(cmd, r.wcs.as_ref(), setup.wcs)?;
+    if (old_wcs.x_axis, old_wcs.z_axis, old_wcs.origin) != (setup.wcs.x_axis, setup.wcs.z_axis, setup.wcs.origin)
+        && r.stock.is_none()
+        && r.stock_around.is_none()
+        && r.stock_fixed.is_none()
+    {
+        // The part turned in the machine: the stock stays where it is in the design.
+        setup.stock = stock_in(cmd, &old_wcs, &setup.wcs, &setup.stock)?;
+    }
     let known = body_names(s)?;
     if let Some(b) = r.part_bodies {
-        check_bodies(CMD, "part_bodies", &b, &known)?;
+        check_bodies(cmd, "part_bodies", &b, &known)?;
         setup.part_bodies = b;
     }
     if let Some(b) = r.fixture_bodies {
-        check_bodies(CMD, "fixture_bodies", &b, &known)?;
+        check_bodies(cmd, "fixture_bodies", &b, &known)?;
         setup.fixture_bodies = b;
     }
-    match (&r.stock, r.stock_around) {
-        (Some(_), Some(_)) => return Err(bad(CMD, "give `stock` or `stock_around`, not both")),
-        (Some(v), None) => setup.stock = read_stock(CMD, s, v, Some(&setup.id))?,
-        (None, Some(around)) => setup.stock = stock_around(CMD, s, &setup.wcs, &setup.part_bodies, around)?,
-        (None, None) => {}
+    if let Some((stock, rule)) =
+        stock_from(cmd, s, (&setup.wcs, &setup.part_bodies, Some(&setup.id)), r.stock.as_ref(), r.stock_around, r.stock_fixed)?
+    {
+        setup.stock = stock;
+        setup.stock_rule = rule;
     }
+    place_origin(cmd, s, r.wcs.as_ref(), (&mut setup.wcs, &mut setup.stock, &setup.part_bodies))?;
+    // The operations stay where they were on the part: their heights follow a moved zero, and a
+    // turn is refused while there are any.
+    setup.follow_moved_zero(&before.wcs).map_err(|e| bad(cmd, e))?;
     match r.workholding {
-        Some(v) => setup.workholding = read_workholding(CMD, v, &setup.stock)?,
+        Some(v) => setup.workholding = read_workholding(cmd, v, &setup.stock)?,
         // A new stock is checked against the workholding the setup has.
-        None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(CMD, e))?,
+        None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(cmd, e))?,
     }
-    if setup == before {
-        return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+    place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, Some(&before.wcs))?;
+    setup.clear_settled_findings();
+    Ok((i, setup))
+}
+
+fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setup.refit_stock";
+    let r: SetupRef = crate::schema::read(CMD, p)?;
+    let i = setup_index(CMD, s, &r.setup)?;
+    let setup = &s.doc.manufacture.setups[i];
+    let rule = setup.stock_rule.ok_or_else(|| bad(CMD, "this setup's stock has fixed sizes: there is nothing to size again"))?;
+    // A tube keeps its bore and a dovetail blank its tenon.
+    let (inner, tenon) = match setup.stock {
+        Stock::Tube { inner_radius, .. } => (Some(inner_radius), None),
+        Stock::Box { tenon, .. } => (None, tenon),
+        _ => (None, None),
+    };
+    let stock = rule
+        .stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon)
+        .map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
+    mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
+    if stock == setup.stock {
+        return Err(bad(CMD, "the stock already fits the part"));
     }
+    // The setup's fixtures must still hold the new stock.
+    mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
     let id = setup.id.clone();
-    manufacture(s).setups[i] = setup;
+    manufacture(s).setups[i].stock = stock;
     Ok(json!({ "setup": id }))
 }
 
@@ -342,7 +776,7 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.delete";
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
-    if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup } if *setup == r.setup)) {
+    if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if *setup == r.setup)) {
         return Err(bad(CMD, format!("setup {:?} takes its stock from this one: change its stock first", user.name)));
     }
     let gone = manufacture(s).setups.remove(i);
@@ -354,7 +788,7 @@ fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
 }
 
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
-    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool or air"))
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
 
 /// A short name for what an operation does, for default operation names.
@@ -365,6 +799,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         OperationKind::MultiAxis(M::Swarf { .. }) => return "Swarf",
         OperationKind::MultiAxis(M::MultiAxisContour { .. }) => return "Multi-Axis Contour",
         OperationKind::MultiAxis(M::Flow { .. }) => return "Flow",
+        OperationKind::MultiAxis(M::Locked(_)) => return "Imported",
     };
     match s {
         S::Face { .. } => "Face",
@@ -375,6 +810,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Chamfer2d { .. } => "2D Chamfer",
         S::Drill { .. } => "Drill",
         S::ThreadMill { .. } => "Thread Mill",
+        S::Bore { .. } => "Bore",
+        S::Trace { .. } => "Trace",
         S::Adaptive3d { .. } => "Adaptive Clearing",
         S::Parallel3d { .. } => "Parallel",
         S::Scallop3d { .. } => "Scallop",
@@ -382,6 +819,9 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Contour3d { .. } => "Contour",
         S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
+        S::Probe(_) => "Probe",
+        S::Scribe { .. } => "Scribe",
+        S::Locked(_) => "Imported",
     }
 }
 
@@ -400,18 +840,83 @@ fn preset_values(cmd: &str, tool: &Tool, preset: Option<usize>) -> Result<(Optio
 }
 
 fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "cam.operation.create";
-    let r: OperationCreateParams = crate::schema::read(CMD, p)?;
-    let si = setup_index(CMD, s, &r.setup)?;
-    if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
-        return Err(bad(CMD, "too many operations in this setup"));
+    create_operation("cam.operation.create", s, p)
+}
+
+/// The one-click operation types: each is `cam.operation.create` with its strategy filled in, so
+/// the ribbon has a button (and a keyboard shortcut) per type. `(command, strategy tag, label)`.
+pub const OPERATION_TYPES: [(&str, &str, &str); 7] = [
+    ("cam.operation.face", "face", "Face"),
+    ("cam.operation.contour", "contour2d", "2D Contour"),
+    ("cam.operation.pocket", "pocket2d", "2D Pocket"),
+    ("cam.operation.slot", "slot", "Slot"),
+    ("cam.operation.chamfer", "chamfer2d", "2D Chamfer"),
+    ("cam.operation.drill", "drill", "Drill"),
+    ("cam.operation.engrave", "engrave", "Engrave"),
+];
+
+/// `cam.operation.<type>`: `kind` names this type's strategy (its `strategy` tag may be left
+/// out, and `kind` defaults to 3-axis); another strategy is refused.
+fn typed_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
+    let tag = OPERATION_TYPES.iter().find(|(id, _, _)| *id == cmd).map(|(_, tag, _)| *tag).ok_or_else(|| bad(cmd, "unknown operation type"))?;
+    let mut p = p.clone();
+    let Some(kind) = p.get_mut("kind").and_then(Value::as_object_mut) else {
+        return Err(bad(cmd, "`kind`: the operation's settings, for example {\"passes\": {...}}"));
+    };
+    let axes = kind.entry("kind").or_insert_with(|| json!("three_axis")).clone();
+    let strategy = match axes.as_str() {
+        Some("three_axis") => kind,
+        Some("positional") => {
+            kind.get_mut("strategy").and_then(Value::as_object_mut).ok_or_else(|| bad(cmd, "`kind.strategy`: the 3+2 operation's settings"))?
+        }
+        _ => return Err(bad(cmd, "`kind` must be three_axis or positional for this operation type")),
+    };
+    match strategy.get("strategy") {
+        None => {
+            strategy.insert("strategy".into(), json!(tag));
+        }
+        Some(t) if t == tag => {}
+        Some(t) => return Err(bad(cmd, format!("`kind` is a {t} operation: use cam.operation.create or this type's own command"))),
     }
-    let tool = s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?;
-    let (preset, rpm, feed, plunge, coolant) = preset_values(CMD, tool, r.preset)?;
-    let kind = read_kind(CMD, &r.kind)?;
+    create_operation(cmd, s, &p)
+}
+
+macro_rules! typed_operations {
+    ($( $id:literal, $label:literal, $handler:ident; )*) => {
+        $(fn $handler(s: &mut Session, p: &Value) -> Result<Value> {
+            typed_operation($id, s, p)
+        })*
+        /// One command per [`OPERATION_TYPES`] row.
+        pub static TYPED_OPERATIONS: &[CommandSpec] = &[$(
+            CommandSpec::new($id, $label, crate::checked!($id, $handler))
+                .contract(&OP_CREATE)
+                .output(output_schema_for::<OperationId>)
+                .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before? → operation: id"),
+        )*];
+    };
+}
+typed_operations! {
+    "cam.operation.face", "Face", operation_face;
+    "cam.operation.contour", "2D Contour", operation_contour;
+    "cam.operation.pocket", "2D Pocket", operation_pocket;
+    "cam.operation.slot", "Slot", operation_slot;
+    "cam.operation.chamfer", "2D Chamfer", operation_chamfer;
+    "cam.operation.drill", "Drill", operation_drill;
+    "cam.operation.engrave", "Engrave", operation_engrave;
+}
+
+fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
+    let r: OperationCreateParams = crate::schema::read(cmd, p)?;
+    let si = setup_index(cmd, s, &r.setup)?;
+    if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(cmd, "too many operations in this setup"));
+    }
+    let tool = s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?;
+    let (preset, rpm, feed, plunge, coolant) = preset_values(cmd, tool, r.preset)?;
+    let kind = read_kind(cmd, &r.kind)?;
     let n = s.doc.manufacture.setups.iter().map(|x| x.operations.len()).sum::<usize>() + 1;
     let name = match &r.name {
-        Some(name) => check_name(CMD, name)?,
+        Some(name) => check_name(cmd, name)?,
         None => format!("{} {n}", strategy_name(&kind)),
     };
     let at = match &r.before {
@@ -419,7 +924,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
             .operations
             .iter()
             .position(|o| o.id == *b)
-            .ok_or_else(|| bad(CMD, format!("`before`: no operation {b:?} in this setup")))?,
+            .ok_or_else(|| bad(cmd, format!("`before`: no operation {b:?} in this setup")))?,
         None => s.doc.manufacture.setups[si].operations.len(),
     };
     // A speed or feed typed in makes the operation's own values the ones that count: a strategy
@@ -434,16 +939,17 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
         cutting_feed: r.cutting_feed.unwrap_or(feed),
         plunge_feed: r.plunge_feed.unwrap_or(plunge),
         coolant: match &r.coolant {
-            Some(v) => read_coolant(CMD, v)?,
+            Some(v) => read_coolant(cmd, v)?,
             None => coolant,
         },
         compensation: Default::default(),
         kind,
         suppressed: false,
         edits: Vec::new(),
+        feeds_source: Default::default(),
     };
-    mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
-    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
+    mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
     manufacture(s).setups[si].operations.insert(at, op);
@@ -522,29 +1028,57 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
 fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.move";
     let r: OperationMoveParams = crate::schema::read(CMD, p)?;
-    let (si, oi) = find_operation(CMD, s, &r.operation)?;
+    let (si, _) = find_operation(CMD, s, &r.operation)?;
     let to = match &r.setup {
         Some(id) => setup_index(CMD, s, id)?,
         None => si,
     };
-    if r.before.as_deref() == Some(r.operation.as_str()) {
-        return Err(bad(CMD, "an operation can't move before itself"));
+    if r.also.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(CMD, "`also`: too many operations"));
     }
-    if to != si && s.doc.manufacture.setups[to].operations.len() >= mfg::MAX_OPERATIONS {
+    let mut moving: Vec<&str> = std::iter::once(r.operation.as_str()).chain(r.also.iter().map(String::as_str)).collect();
+    for id in &moving {
+        find_operation(CMD, s, id)?;
+    }
+    // In the program's order, each once.
+    let order: Vec<&str> = s.doc.manufacture.setups.iter().flat_map(|x| x.operations.iter().map(|o| o.id.as_str())).collect();
+    moving.sort_by_key(|id| order.iter().position(|o| o == id));
+    moving.dedup();
+    if let Some(b) = &r.before {
+        if moving.contains(&b.as_str()) {
+            return Err(bad(CMD, "an operation can't move before itself"));
+        }
+        if !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == *b) {
+            return Err(bad(CMD, format!("`before`: no operation {b:?} in that setup")));
+        }
+    }
+    let arriving = moving.iter().filter(|id| !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == **id)).count();
+    if s.doc.manufacture.setups[to].operations.len() + arriving > mfg::MAX_OPERATIONS {
         return Err(bad(CMD, "too many operations in that setup"));
     }
-    if let Some(b) = &r.before
-        && !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == *b)
-    {
-        return Err(bad(CMD, format!("`before`: no operation {b:?} in that setup")));
+    // Each operation moved to another setup keeps cutting the same place on the part: its stored
+    // heights and points follow the other setup's zero, or the move is refused (Bench Ben).
+    let mut taken = Vec::with_capacity(moving.len());
+    for id in &moving {
+        let (from, i) = find_operation(CMD, s, id)?;
+        let mut op = s.doc.manufacture.setups[from].operations[i].clone();
+        if from != to {
+            let setups = &s.doc.manufacture.setups;
+            model::setup::carry_operation(&mut op, &setups[from].wcs, &setups[to].wcs).map_err(|e| bad(CMD, e))?;
+        }
+        taken.push(op);
     }
+    let moving: Vec<String> = moving.into_iter().map(str::to_owned).collect();
     let m = manufacture(s);
-    let op = m.setups[si].operations.remove(oi);
+    for setup in m.setups.iter_mut() {
+        setup.operations.retain(|o| !moving.contains(&o.id));
+    }
     let ops = &mut m.setups[to].operations;
     let at = r.before.as_ref().and_then(|b| ops.iter().position(|o| o.id == *b)).unwrap_or(ops.len());
-    let id = op.id.clone();
-    ops.insert(at, op);
-    Ok(json!({ "operation": id }))
+    for (k, op) in taken.into_iter().enumerate() {
+        ops.insert(at + k, op);
+    }
+    Ok(json!({ "operation": r.operation }))
 }
 
 /// Largest tool library file read, bytes.

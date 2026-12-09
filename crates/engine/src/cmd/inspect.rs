@@ -20,10 +20,10 @@ use crate::schema::inspect::{
     ColoredComponentsParams, ColoredComponentsResult, CommandEntry, CommandsParams, CurveShape, DiskStamp, DocInfoParams, DocInfoResult,
     DocumentBody, DocumentBodyDetail, DocumentInspectParams, DocumentInspectResult, DocumentParam, DocumentRevisionParams, DocumentSketch, FaceCone,
     FaceCylinder, FaceSphere, FaceTorus, KernelCounts, ListedMaterial, MaterialAssignParams, MaterialAssignResult, MaterialListParams,
-    MaterialListResult, MeasureParams, MeasureResult, MeasureTotal, Measured, MeasuredBodies, MeasuredBody, ModelBodyFeatures, ModelEdge, ModelEdges,
-    ModelFace, ModelFaces, ModelThread, ModelThreads, ModelThreadsParams, PointFixedBy, RevisionResult, SketchConstraint, SketchCurve,
-    SketchInspectParams, SketchInspected, SketchPoint, SketchProfile, SketchWire, SplineTangentHandle, SurfaceType, TimelineEntry, TimelineSummary,
-    WireArcInfo, WireControlInfo,
+    MaterialListResult, MeasureParams, MeasureResult, MeasureTotal, Measured, MeasuredBodies, MeasuredBody, ModelBodyFeatures, ModelCurve,
+    ModelCurves, ModelCurvesParams, ModelEdge, ModelEdges, ModelFace, ModelFaces, ModelThread, ModelThreads, ModelThreadsParams, PointFixedBy,
+    RevisionResult, SketchConstraint, SketchCurve, SketchInspectParams, SketchInspected, SketchPoint, SketchProfile, SketchWire, SplineTangentHandle,
+    SurfaceType, TimelineEntry, TimelineSummary, WireArcInfo, WireControlInfo,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -32,6 +32,7 @@ const CLASSIFY_POINTS_CONTRACT: TypedContract<ClassifyPointsParams> = TypedContr
 const COLORED_COMPONENTS_CONTRACT: TypedContract<ColoredComponentsParams> = TypedContract::new();
 const BODY_LIST_CONTRACT: TypedContract<BodyListParams> = TypedContract::new();
 const THREADS_CONTRACT: TypedContract<ModelThreadsParams> = TypedContract::new();
+const CURVES_CONTRACT: TypedContract<ModelCurvesParams> = TypedContract::new();
 const BODY_FEATURES_CONTRACT: TypedContract<BodyFeaturesParams> = TypedContract::new();
 const MEASURE_CONTRACT: TypedContract<MeasureParams> = TypedContract::new();
 const DOCUMENT_INSPECT_CONTRACT: TypedContract<DocumentInspectParams> = TypedContract::new();
@@ -142,6 +143,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .contract(&THREADS_CONTRACT)
         .output(output_schema_for::<ModelThreads>),
+    CommandSpec::new("model.curves", "List Imported Curves", crate::checked!("model.curves", model_curves))
+        .icon("inspect")
+        .noundo()
+        .contract(&CURVES_CONTRACT)
+        .output(output_schema_for::<ModelCurves>)
+        .params(
+            "feature?: id of one Import feature (default: every import) → curves: the curves the imported files give on their own, outside any solid \
+             (scribe lines, marking and layout curves), per curve: reference (`<feature id>::<name>`, what a Scribe operation takes), feature, name, \
+             chain (same number = pieces of one chain, in order), kind (line|arc|circle|ellipse|polyline|spline|other), start, end, closed, length (mm), \
+             color?, layer?, hidden?",
+        ),
     CommandSpec::new("model.body_features", "List Body Features", crate::checked!("model.body_features", body_features::model_body_features))
         .icon("inspect")
         .noundo()
@@ -1126,6 +1138,63 @@ fn commands(s: &mut Session, _p: &Value) -> Result<Value> {
         }
     }
     typed_reply("engine.commands", list)
+}
+
+/// The curves the design's imports give on their own. An import that cannot be read for them
+/// is a warning, never the whole answer lost: the other imports' curves are still listed.
+fn model_curves(s: &mut Session, p: &Value) -> Result<Value> {
+    use solidcraft_kernel::api::record::brep::Curve;
+    let owners = match p.get("feature").filter(|v| !v.is_null()) {
+        Some(v) => {
+            let id = v.as_u64().ok_or_else(|| bad("model.curves", "`feature` must be an Import feature's id"))?;
+            if !s.doc.feature(id).is_some_and(|f| matches!(f.kind, solidcraft_doc::FeatureKind::Import { .. })) {
+                return Err(bad("model.curves", format!("feature {id} is not an import: only an import has curves of its own")));
+            }
+            vec![id]
+        }
+        None => s.doc.curve_owners(),
+    };
+    let (mut curves, mut warnings) = (Vec::new(), Vec::new());
+    for owner in owners {
+        let found = match s.doc.import_curves(owner) {
+            Ok(found) => found,
+            Err(e) => {
+                warnings.push(format!("feature {owner}: {e}"));
+                continue;
+            }
+        };
+        for c in found {
+            let [start, end] = c.curve.ends;
+            let drawn = c.curve.points(1e-3);
+            let length: f64 = drawn.windows(2).map(|w| (0..3).map(|k| (w[1][k] - w[0][k]).powi(2)).sum::<f64>().sqrt()).sum();
+            let closed = (0..3).all(|k| (start[k] - end[k]).abs() <= 1e-9) && length > 1e-9;
+            let [t0, t1] = c.curve.interval;
+            let kind = match &c.curve.curve {
+                Curve::Line { .. } => "line",
+                Curve::Circle { .. } if (t1 - t0).abs() >= std::f64::consts::TAU - 1e-9 => "circle",
+                Curve::Circle { .. } => "arc",
+                Curve::Ellipse { .. } => "ellipse",
+                Curve::Polyline { .. } => "polyline",
+                Curve::Spline { .. } | Curve::RationalSpline { .. } => "spline",
+                Curve::SurfaceIntersection { .. } => "other",
+            };
+            curves.push(ModelCurve {
+                reference: c.reference(),
+                feature: c.feature,
+                name: c.name,
+                chain: c.curve.chain,
+                kind: kind.to_string(),
+                start,
+                end,
+                closed,
+                length,
+                color: c.curve.color,
+                layer: c.curve.layer,
+                hidden: c.curve.hidden,
+            });
+        }
+    }
+    reply("model.curves", ModelCurves { curves, warnings, param_warnings: Vec::new() })
 }
 
 fn model_threads(s: &mut Session, _p: &Value) -> Result<Value> {

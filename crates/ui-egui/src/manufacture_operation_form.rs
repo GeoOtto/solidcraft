@@ -185,6 +185,9 @@ pub struct OperationForm {
     pub peck: String,
     pub dwell: String,
     pub rigid: bool,
+    /// A drill op's hole chamfer, kept as it was saved until the form shows it (the forms thread
+    /// adds its fields), so an edit never drops it.
+    pub drill_chamfer: Option<solidcraft_engine::doc::manufacture::model::HoleChamfer>,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Engrave a serial number the control counts (else the text).
@@ -206,6 +209,9 @@ pub struct OperationForm {
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
     pub saved_passes: Option<Passes>,
+    /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
+    /// Y from the start).
+    pub drag_grab: Option<[f64; 2]>,
     /// The warning Save gave last; a second Save with the same values keeps them.
     pub ask_again: Option<String>,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
@@ -264,7 +270,9 @@ impl OperationForm {
             axial_stock: len(0.0),
             clearance: len(top + CLEARANCE_ABOVE),
             retract: len(top + RETRACT_ABOVE),
-            ramp: true,
+            // Straight down by default; a ramp is a box the programmer ticks (George, 2026-12-08:
+            // "please stop having ramp into cut the default on everything"). 3 deg when ticked.
+            ramp: false,
             ramp_angle: "3 deg".into(),
             lead_radius: len(1.0),
             side: 0,
@@ -272,6 +280,7 @@ impl OperationForm {
             peck: len(1.0),
             dwell: "0".into(),
             rigid: true,
+            drill_chamfer: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             serial: false,
@@ -286,6 +295,7 @@ impl OperationForm {
             engrave_clearance: len(ENGRAVE_CLEARANCE),
             sharp_corners: true,
             saved_passes: None,
+            drag_grab: None,
             ask_again: None,
             measured: false,
             note: None,
@@ -348,13 +358,14 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle } => {
+            Strategy::Drill { holes, cycle, chamfer } => {
                 self.geometry = holes.clone();
+                self.drill_chamfer = *chamfer;
                 let (index, peck, dwell, rigid) = match *cycle {
                     DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
                     DrillCycle::Peck { peck } => (1, Some(peck), None, None),
@@ -523,6 +534,7 @@ impl OperationForm {
                 edges: geometry,
                 width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
                 tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+                leads: None,
             },
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
@@ -538,7 +550,7 @@ impl OperationForm {
                     "bore" => DrillCycle::Bore { dwell_s: dwell()? },
                     _ => DrillCycle::Drill { dwell_s: dwell()? },
                 };
-                Strategy::Drill { holes: geometry, cycle }
+                Strategy::Drill { holes: geometry, cycle, chamfer: self.drill_chamfer }
             }
         };
         let kind = match self.work_plane {
@@ -550,7 +562,7 @@ impl OperationForm {
 
     /// The engraving the form describes. Text and digits are checked by the program as the
     /// control's cycle would; here only that the values read.
-    fn engrave(&self, doc: &Document) -> Result<Engrave, String> {
+    pub(crate) fn engrave(&self, doc: &Document) -> Result<Engrave, String> {
         let len = |text: &str, label: &str| -> Result<f64, String> {
             length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
@@ -665,6 +677,9 @@ fn blank_passes() -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
+        leads: None,
     }
 }
 

@@ -39,14 +39,17 @@ solidcraft-feature-plastic = { path = "crates/feature-plastic" }
 solidcraft-feature-cam = { path = "crates/feature-cam" }
 solidcraft-cam-library = { path = "crates/cam-library" }
 solidcraft-cam-model = { path = "crates/cam-model" }
+solidcraft-cam-import = { path = "crates/cam-import" }
 solidcraft-cam-engrave = { path = "crates/cam-engrave" }
 solidcraft-cam-post = { path = "crates/cam-post" }
 solidcraft-cam-edit = { path = "crates/cam-edit" }
 solidcraft-cam-part = { path = "crates/cam-part" }
 solidcraft-cam-sim = { path = "crates/cam-sim" }
 solidcraft-cam-surface = { path = "crates/cam-surface" }
+solidcraft-cam-calc = { path = "crates/cam-calc" }
 solidcraft-cam-par = { path = "crates/cam-par" }
 solidcraft-cam-smooth = { path = "crates/cam-smooth" }
+solidcraft-cam-scribe = { path = "crates/cam-scribe" }
 solidcraft-cam-kinematics = { path = "crates/cam-kinematics" }
 solidcraft-cam-sheet = { path = "crates/cam-sheet" }
 solidcraft-cam-fixture = { path = "crates/cam-fixture" }

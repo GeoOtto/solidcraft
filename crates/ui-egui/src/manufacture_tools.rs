@@ -1,0 +1,535 @@
+//! The Tools window: the design's tools as a list (a picture of each tool's type, its number,
+//! diameter and description), and the tool form: a tool typed in by hand, or one edited, sent as
+//! `cam.tools.add` (which adds a new id and replaces a tool with the same id). It is its own
+//! window, apart from the setups and operations, opened by [`open`] (the Manufacture tab's Manage
+//! group). Every change is a command, so it is undone and saved like any other. Lengths are typed
+//! in the design's unit, the tip angle in degrees, feeds in the design's unit per minute; the
+//! tool is stored in millimetres and radians like every `cam-model` tool.
+//!
+//! An edited tool keeps every field the form does not show (holder, extra presets, vendor,
+//! what an import carried), because the form starts from the tool's own JSON and changes only
+//! its own fields.
+
+use serde_json::{Map, Value, json};
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::expr::Kind as ValueKind;
+use solidcraft_engine::doc::manufacture::model::{Coolant, ToolKind};
+
+use crate::length_input;
+use crate::ui_kit;
+
+/// Tool kinds in the Type list's order.
+const KINDS: &[ToolKind] = &[
+    ToolKind::FlatEndMill,
+    ToolKind::BallEndMill,
+    ToolKind::BullNoseEndMill,
+    ToolKind::ChamferMill,
+    ToolKind::FaceMill,
+    ToolKind::SlotMill,
+    ToolKind::LollipopMill,
+    ToolKind::TaperedMill,
+    ToolKind::DovetailMill,
+    ToolKind::ThreadMill,
+    ToolKind::Drill,
+    ToolKind::SpotDrill,
+    ToolKind::CenterDrill,
+    ToolKind::CounterSink,
+    ToolKind::CounterBore,
+    ToolKind::Reamer,
+    ToolKind::BoringBar,
+    ToolKind::Tap,
+    ToolKind::Probe,
+    ToolKind::Other,
+];
+
+/// Coolants in the Coolant list's order.
+const COOLANTS: &[Coolant] = &[Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
+
+fn kind_label(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::FlatEndMill => tr!("ui.cam_tool_kind_flat_end_mill"),
+        ToolKind::BallEndMill => tr!("ui.cam_tool_kind_ball_end_mill"),
+        ToolKind::BullNoseEndMill => tr!("ui.cam_tool_kind_bull_nose_end_mill"),
+        ToolKind::ChamferMill => tr!("ui.cam_tool_kind_chamfer_mill"),
+        ToolKind::FaceMill => tr!("ui.cam_tool_kind_face_mill"),
+        ToolKind::SlotMill => tr!("ui.cam_tool_kind_slot_mill"),
+        ToolKind::LollipopMill => tr!("ui.cam_tool_kind_lollipop_mill"),
+        ToolKind::TaperedMill => tr!("ui.cam_tool_kind_tapered_mill"),
+        ToolKind::DovetailMill => tr!("ui.cam_tool_kind_dovetail_mill"),
+        ToolKind::ThreadMill => tr!("ui.cam_tool_kind_thread_mill"),
+        ToolKind::Drill => tr!("ui.cam_tool_kind_drill"),
+        ToolKind::SpotDrill => tr!("ui.cam_tool_kind_spot_drill"),
+        ToolKind::CenterDrill => tr!("ui.cam_tool_kind_center_drill"),
+        ToolKind::CounterSink => tr!("ui.cam_tool_kind_counter_sink"),
+        ToolKind::CounterBore => tr!("ui.cam_tool_kind_counter_bore"),
+        ToolKind::Reamer => tr!("ui.cam_tool_kind_reamer"),
+        ToolKind::BoringBar => tr!("ui.cam_tool_kind_boring_bar"),
+        ToolKind::Tap => tr!("ui.cam_tool_kind_tap"),
+        ToolKind::Probe => tr!("ui.cam_tool_kind_probe"),
+        ToolKind::Other => tr!("ui.cam_tool_kind_other"),
+    }
+}
+
+fn coolant_label(c: Coolant) -> &'static str {
+    match c {
+        Coolant::Off => tr!("ui.cam_op_coolant_off"),
+        Coolant::Flood => tr!("ui.cam_op_coolant_flood"),
+        Coolant::Mist => tr!("ui.cam_op_coolant_mist"),
+        Coolant::ThroughTool => tr!("ui.cam_op_coolant_through"),
+        Coolant::Air => tr!("ui.cam_op_coolant_air"),
+        Coolant::AirThroughTool => tr!("ui.cam_op_coolant_air_through"),
+    }
+}
+
+/// Kinds with a point, whose tip angle the form asks for.
+fn pointed(kind: ToolKind) -> bool {
+    matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
+}
+
+/// Kinds that cut a thread, whose pitch the form asks for.
+fn threading(kind: ToolKind) -> bool {
+    matches!(kind, ToolKind::Tap | ToolKind::ThreadMill)
+}
+
+/// The tool form's fields, as typed.
+#[derive(Clone, Debug, Default)]
+pub struct ToolForm {
+    /// The tool being edited (its id), or `None` for a new tool.
+    pub editing: Option<String>,
+    /// The edited tool's JSON, so fields the form doesn't show are kept.
+    pub base: Option<Value>,
+    pub number: String,
+    pub kind: usize,
+    pub description: String,
+    pub diameter: String,
+    pub corner_radius: String,
+    pub tip_angle: String,
+    pub flutes: String,
+    pub flute_length: String,
+    /// How far the tool sticks out of the holder (the model's `body_length`).
+    pub stick_out: String,
+    pub overall_length: String,
+    pub shank_diameter: String,
+    pub thread_pitch: String,
+    pub coolant: usize,
+    pub manual_tool_change: bool,
+    pub spindle_rpm: String,
+    pub cutting_feed: String,
+    pub plunge_feed: String,
+}
+
+/// A number without trailing zeros (`0.5`, `12`).
+fn trim_number(v: f64) -> String {
+    let text = format!("{v:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" || text.is_empty() { "0".into() } else { text.into() }
+}
+
+/// A feed in mm/min shown in the design's unit per minute, as a bare number.
+fn per_min(doc: &Document, mm: f64) -> String {
+    let unit = length_input::unit(doc);
+    let shown = length_input::shown(doc, mm);
+    shown.trim_end_matches(unit).trim().to_string()
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or_default()
+}
+
+impl ToolForm {
+    /// A blank form for a new tool, numbered after the program's highest tool number.
+    pub fn new(doc: &Document, program: &Value) -> ToolForm {
+        let next = program["tools"].as_array().into_iter().flatten().filter_map(|t| t["number"].as_u64()).max().unwrap_or(0) + 1;
+        let len = |mm: f64| length_input::shown(doc, mm);
+        ToolForm {
+            number: next.to_string(),
+            corner_radius: len(0.0),
+            tip_angle: "118 deg".into(),
+            flutes: "3".into(),
+            coolant: 1,
+            ..ToolForm::default()
+        }
+    }
+
+    /// The form on a program tool, from its JSON (`cam.program`'s `tools[i]`).
+    pub fn edit(doc: &Document, tool: &Value) -> ToolForm {
+        let len = |v: &Value| length_input::shown(doc, num(v));
+        let kind = serde_json::from_value::<ToolKind>(tool["kind"].clone()).ok();
+        let coolant = serde_json::from_value::<Coolant>(tool["coolant"].clone()).ok();
+        let preset = &tool["presets"][0];
+        let opt = |v: &Value, f: &dyn Fn(f64) -> String| v.as_f64().map(f).unwrap_or_default();
+        ToolForm {
+            editing: tool["id"].as_str().map(str::to_string),
+            base: Some(tool.clone()),
+            number: tool["number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
+            kind: kind.and_then(|k| KINDS.iter().position(|x| *x == k)).unwrap_or(0),
+            description: tool["description"].as_str().unwrap_or_default().to_string(),
+            diameter: len(&tool["diameter"]),
+            corner_radius: len(&tool["corner_radius"]),
+            tip_angle: opt(&tool["tip_angle"], &|a| format!("{} deg", trim_number(a.to_degrees()))),
+            flutes: tool["flutes"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
+            flute_length: len(&tool["flute_length"]),
+            stick_out: len(&tool["body_length"]),
+            overall_length: len(&tool["overall_length"]),
+            shank_diameter: len(&tool["shaft_diameter"]),
+            thread_pitch: opt(&tool["thread_pitch"], &|p| length_input::shown(doc, p)),
+            coolant: coolant.and_then(|c| COOLANTS.iter().position(|x| *x == c)).unwrap_or(0),
+            manual_tool_change: tool["manual_tool_change"] == true,
+            spindle_rpm: opt(&preset["spindle_rpm"], &trim_number),
+            cutting_feed: opt(&preset["cutting_feed"], &|f| per_min(doc, f)),
+            plunge_feed: opt(&preset["plunge_feed"], &|f| per_min(doc, f)),
+        }
+    }
+
+    fn kind(&self) -> ToolKind {
+        KINDS.get(self.kind).copied().unwrap_or(ToolKind::FlatEndMill)
+    }
+
+    /// The `cam.tools.add` parameters Save sends, or why it can't.
+    pub fn command(&self, doc: &Document, program: &Value) -> Result<(&'static str, Value), String> {
+        let bad = |label: &str, reason: &str| tr!("ui.cam_op_bad_value", field = label, reason = reason).to_string();
+        let length = |text: &str, label: &str| -> Result<f64, String> {
+            if text.trim().is_empty() {
+                return Ok(0.0);
+            }
+            length_input::eval(doc, text, ValueKind::Length).map_err(|e| bad(label, &e.to_string()))
+        };
+        let optional = |text: &str, label: &str, kind: ValueKind| -> Result<Option<f64>, String> {
+            if text.trim().is_empty() {
+                return Ok(None);
+            }
+            length_input::eval(doc, text, kind).map(Some).map_err(|e| bad(label, &e.to_string()))
+        };
+        let whole = |text: &str, label: &str| -> Result<u32, String> { text.trim().parse::<u32>().map_err(|_| bad(label, text.trim())) };
+
+        let number = whole(&self.number, tr!("ui.cam_tool_number"))?;
+        let kind = self.kind();
+        let diameter = length(&self.diameter, tr!("ui.cam_tool_diameter"))?;
+        if !(diameter > 0.0) {
+            return Err(tr!("ui.cam_tool_need_diameter").to_string());
+        }
+        let mut corner = length(&self.corner_radius, tr!("ui.cam_tool_corner_radius"))?;
+        if kind == ToolKind::BallEndMill && corner == 0.0 {
+            corner = diameter / 2.0;
+        }
+        let flutes = if self.flutes.trim().is_empty() { 0 } else { whole(&self.flutes, tr!("ui.cam_tool_flutes"))? };
+        let flute_length = length(&self.flute_length, tr!("ui.cam_tool_flute_length"))?;
+        let stick_out = length(&self.stick_out, tr!("ui.cam_tool_stick_out"))?;
+        let overall = length(&self.overall_length, tr!("ui.cam_tool_overall_length"))?;
+        let shank = match length(&self.shank_diameter, tr!("ui.cam_tool_shank_diameter"))? {
+            0.0 => diameter,
+            v => v,
+        };
+        let tip = if pointed(kind) { optional(&self.tip_angle, tr!("ui.cam_tool_tip_angle"), ValueKind::Angle)? } else { None };
+        let pitch = if threading(kind) { optional(&self.thread_pitch, tr!("ui.cam_tool_thread_pitch"), ValueKind::Length)? } else { None };
+        let coolant = serde_json::to_value(COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off)).map_err(|e| e.to_string())?;
+        let kind_json = serde_json::to_value(kind).map_err(|e| e.to_string())?;
+
+        let mut t: Map<String, Value> = match &self.base {
+            Some(Value::Object(o)) => o.clone(),
+            _ => Map::new(),
+        };
+        let id = match &self.editing {
+            Some(id) => id.clone(),
+            None => new_id(program, number),
+        };
+        let mut set = |k: &str, v: Value| {
+            t.insert(k.into(), v);
+        };
+        set("id", json!(id));
+        set("number", json!(number));
+        // A new tool's offsets follow its number; an edited one keeps its own unless they still
+        // followed the old number.
+        let old_number = self.base.as_ref().and_then(|b| b["number"].as_u64());
+        for key in ["length_offset", "diameter_offset"] {
+            let followed = self.base.as_ref().is_none_or(|b| b[key].as_u64() == old_number || b[key].is_null());
+            if followed {
+                set(key, json!(number));
+            }
+        }
+        set("kind", kind_json);
+        set("description", json!(self.description.trim()));
+        set("diameter", json!(diameter));
+        set("corner_radius", json!(corner));
+        set("tip_angle", tip.map_or(Value::Null, |a| json!(a)));
+        set("flute_length", json!(flute_length));
+        set("body_length", json!(stick_out));
+        set("overall_length", json!(overall));
+        set("shaft_diameter", json!(shank));
+        set("flutes", json!(flutes));
+        set("thread_pitch", pitch.map_or(Value::Null, |p| json!(p)));
+        set("coolant", coolant.clone());
+        set("manual_tool_change", json!(self.manual_tool_change));
+        if !t.contains_key("shoulder_length") {
+            t.insert("shoulder_length".into(), json!(flute_length));
+        }
+
+        // The first preset holds the form's speed and feeds; the others are kept as they were.
+        // On a preset that exists, a blank box keeps the stored value and the entry, exit and
+        // ramp feeds are filled only where missing. A new preset needs a speed and a cutting feed.
+        let rpm = optional(&self.spindle_rpm, tr!("ui.cam_op_spindle"), ValueKind::Unitless)?;
+        let cutting = optional(&self.cutting_feed, tr!("ui.cam_op_cutting_feed"), ValueKind::Length)?;
+        let plunge = optional(&self.plunge_feed, tr!("ui.cam_op_plunge_feed"), ValueKind::Length)?;
+        let mut presets = t.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();
+        if rpm.is_some() || cutting.is_some() || plunge.is_some() {
+            let needed = |label: &str| tr!("ui.cam_tool_need_value", field = label).to_string();
+            match presets.first_mut() {
+                Some(Value::Object(p)) => {
+                    if let Some(v) = rpm {
+                        p.insert("spindle_rpm".into(), json!(v));
+                    }
+                    if let Some(v) = cutting {
+                        p.insert("cutting_feed".into(), json!(v));
+                    }
+                    if let Some(v) = plunge {
+                        p.insert("plunge_feed".into(), json!(v));
+                    }
+                    let cut = p.get("cutting_feed").cloned().unwrap_or(json!(0.0));
+                    let plunge_now = p.get("plunge_feed").cloned().unwrap_or_else(|| cut.clone());
+                    for (key, value) in [("entry_feed", &cut), ("exit_feed", &cut), ("ramp_feed", &plunge_now), ("plunge_feed", &cut)] {
+                        if p.get(key).is_none_or(Value::is_null) {
+                            p.insert(key.into(), value.clone());
+                        }
+                    }
+                    p.entry("coolant").or_insert(coolant);
+                }
+                _ => {
+                    let rpm = rpm.ok_or_else(|| needed(tr!("ui.cam_op_spindle")))?;
+                    let cutting = cutting.ok_or_else(|| needed(tr!("ui.cam_op_cutting_feed")))?;
+                    let plunge = plunge.unwrap_or(cutting);
+                    let p = json!({
+                        "name": tr!("ui.cam_tool_preset_default"),
+                        "material": null,
+                        "spindle_rpm": rpm,
+                        "ramp_spindle_rpm": null,
+                        "cutting_feed": cutting,
+                        "entry_feed": cutting,
+                        "exit_feed": cutting,
+                        "ramp_feed": plunge,
+                        "plunge_feed": plunge,
+                        "feed_per_tooth": null,
+                        "stepdown": null,
+                        "stepover": null,
+                        "coolant": coolant,
+                    });
+                    match presets.first_mut() {
+                        Some(first) => *first = p,
+                        None => presets.push(p),
+                    }
+                }
+            }
+        }
+        t.insert("presets".into(), Value::Array(presets));
+        Ok(("cam.tools.add", json!({ "tools": [Value::Object(t)] })))
+    }
+}
+
+/// An id for a new tool no program tool has: `tool-<number>`, then `-2`, `-3`, ...
+fn new_id(program: &Value, number: u32) -> String {
+    let taken = |id: &str| program["tools"].as_array().into_iter().flatten().any(|t| t["id"] == id);
+    let first = format!("tool-{number}");
+    if !taken(&first) {
+        return first;
+    }
+    (2..).map(|n| format!("tool-{number}-{n}")).find(|id| !taken(id)).unwrap_or(first)
+}
+
+/// The open Tools window.
+pub struct ToolsWindow {
+    document: String,
+    /// The picked tool's id.
+    pub pick: Option<String>,
+    pub form: Option<Box<ToolForm>>,
+    pub error: Option<String>,
+}
+
+/// Open the Tools window on the design (or keep it open).
+pub fn open(app: &mut crate::SolveApp) {
+    if app.manufacture_tools.as_ref().is_some_and(|w| w.document == app.session.document_id) {
+        return;
+    }
+    app.manufacture_tools = Some(ToolsWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None });
+}
+
+/// The icon for a tool type in the list. Until the tool-type icons are drawn, every type shows
+/// the list icon; the table is here so each type gets its own in one place.
+pub fn kind_icon(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::FlatEndMill
+        | ToolKind::BallEndMill
+        | ToolKind::BullNoseEndMill
+        | ToolKind::ChamferMill
+        | ToolKind::FaceMill
+        | ToolKind::SlotMill
+        | ToolKind::LollipopMill
+        | ToolKind::TaperedMill
+        | ToolKind::DovetailMill
+        | ToolKind::ThreadMill
+        | ToolKind::Drill
+        | ToolKind::SpotDrill
+        | ToolKind::CenterDrill
+        | ToolKind::CounterSink
+        | ToolKind::CounterBore
+        | ToolKind::Reamer
+        | ToolKind::BoringBar
+        | ToolKind::Tap
+        | ToolKind::Probe
+        | ToolKind::Other => "list",
+    }
+}
+
+/// Rows shown before the tool list scrolls.
+const LIST_ROWS: f32 = 14.0;
+
+/// One tool row: its type's icon, then `T1  Ø10 mm  description`. Returns whether it was clicked.
+fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, picked: bool) -> bool {
+    let id = t["id"].as_str().unwrap_or_default();
+    let kind = serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other);
+    let line = format!(
+        "T{}  Ø{}  {}",
+        t["number"],
+        length_input::shown(&app.session.doc, num(&t["diameter"])),
+        t["description"].as_str().unwrap_or_default()
+    );
+    let style = if picked { ui_kit::Text::SelectedNameCell } else { ui_kit::Text::NameCell(false) };
+    let size = ui_kit::row_height();
+    let response = ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        solidcraft_ui_kit::tint::icon(ui.painter(), rect.shrink(size * 0.15), kind_icon(kind), 1.0);
+        ui_kit::text(ui, &line, style)
+    });
+    let rect = response.response.rect.with_max_x(ui.max_rect().right());
+    solidcraft_ui_registry::publish_handle(&format!("cam:tool:{id}"), rect.center());
+    ui.interact(rect, ui.scope_id().with(("cam_tool_row", id)), egui::Sense::click()).on_hover_text(kind_label(kind)).clicked()
+}
+
+/// Draw the Tools window when it is open. Called once per frame.
+pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
+    let Some(mut w) = app.manufacture_tools.take() else { return };
+    if w.document != app.session.document_id {
+        app.manufacture_tools = Some(w);
+        return;
+    }
+    let program = app.session.execute("cam.program", &json!({})).map(|v| v["program"].clone()).unwrap_or(Value::Null);
+    let tools = program["tools"].as_array().cloned().unwrap_or_default();
+    if let Some(id) = &w.pick
+        && !tools.iter().any(|t| t["id"] == id.as_str())
+    {
+        w.pick = None;
+    }
+    let title = tr!("ui.cam_tools_window").to_string();
+    let mut run: Option<(&'static str, Value)> = None;
+    let mut import = false;
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_tools_window"), "list", &title)
+        .fields()
+        .keep_open_on_escape()
+        .actions("", tr!("ui.close"), None)
+        .show(ctx, true, |ui| {
+            if let Some(e) = &w.error {
+                ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_error"));
+            }
+            if let Some(mut f) = w.form.take() {
+                if show(app, ui, &program, &mut f, &mut run, &mut w.error) {
+                    w.form = Some(f);
+                }
+                return;
+            }
+            if tools.is_empty() {
+                ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_tools_none"));
+            }
+            egui::ScrollArea::vertical().id_salt("cam_tools_list").max_height(ui_kit::row_height() * LIST_ROWS).show(ui, |ui| {
+                for t in &tools {
+                    let id = t["id"].as_str().unwrap_or_default().to_string();
+                    let picked = w.pick.as_deref() == Some(id.as_str());
+                    if tool_row(app, ui, t, picked) {
+                        w.pick = Some(id);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui_kit::icon_label_button(ui, tr!("ui.cam_tool_new"), "new", true, false).on_hover_text(tr!("ui.cam_tool_new_help")).clicked() {
+                    w.form = Some(Box::new(ToolForm::new(&app.session.doc, &program)));
+                }
+                let picked = w.pick.as_ref().and_then(|id| tools.iter().find(|t| t["id"] == id.as_str()));
+                if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", picked.is_some(), false).clicked()
+                    && let Some(t) = picked
+                {
+                    w.form = Some(Box::new(ToolForm::edit(&app.session.doc, t)));
+                }
+                if ui_kit::icon_label_button(ui, tr!("ui.cam.delete"), "delete", picked.is_some(), true).clicked()
+                    && let Some(id) = &w.pick
+                {
+                    run = Some(("cam.tool.remove", json!({ "tool": id })));
+                }
+                if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
+                    import = true;
+                }
+            });
+        });
+    if let Some((id, params)) = run {
+        match app.run(id, params.clone()) {
+            Ok(_) => {
+                w.error = None;
+                w.form = None;
+                if id == "cam.tools.add" {
+                    w.pick = params["tools"][0]["id"].as_str().map(str::to_string);
+                }
+            }
+            Err(e) => w.error = Some(e),
+        }
+    }
+    if closed || action != ui_kit::Action::None {
+        return;
+    }
+    app.manufacture_tools = Some(w);
+    if import {
+        crate::manufacture_window::start(app, "cam.tools.import");
+    }
+}
+
+/// Draw the tool form. False when it closes (Cancel, or Save sent its command).
+pub fn show(
+    app: &mut crate::SolveApp,
+    ui: &mut egui::Ui,
+    program: &Value,
+    f: &mut ToolForm,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> bool {
+    let heading = if f.editing.is_some() { tr!("ui.cam_tool_edit") } else { tr!("ui.cam_tool_new") };
+    ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_tool_form"));
+    let unit = length_input::unit(&app.session.doc).to_string();
+    ui_kit::text_row(ui, tr!("ui.cam_tool_number"), &mut f.number, "");
+    let kinds: Vec<&str> = KINDS.iter().map(|k| kind_label(*k)).collect();
+    ui_kit::choice_row(ui, tr!("ui.cam_tool_kind"), "cam_tool_kind", &mut f.kind, &kinds);
+    ui_kit::text_row(ui, tr!("ui.cam_tool_description"), &mut f.description, tr!("ui.cam_tool_description_hint"));
+    ui_kit::expr_row_positive(ui, tr!("ui.cam_tool_diameter"), &mut f.diameter);
+    let kind = f.kind();
+    if !pointed(kind) && kind != ToolKind::FlatEndMill {
+        ui_kit::expr_row(ui, tr!("ui.cam_tool_corner_radius"), &mut f.corner_radius);
+    }
+    if pointed(kind) {
+        ui_kit::expr_row(ui, tr!("ui.cam_tool_tip_angle"), &mut f.tip_angle);
+    }
+    if threading(kind) {
+        ui_kit::expr_row(ui, tr!("ui.cam_tool_thread_pitch"), &mut f.thread_pitch);
+    }
+    ui_kit::text_row(ui, tr!("ui.cam_tool_flutes"), &mut f.flutes, "");
+    ui_kit::expr_row(ui, tr!("ui.cam_tool_flute_length"), &mut f.flute_length);
+    ui_kit::expr_row(ui, tr!("ui.cam_tool_stick_out"), &mut f.stick_out);
+    ui_kit::expr_row(ui, tr!("ui.cam_tool_overall_length"), &mut f.overall_length);
+    ui_kit::expr_row(ui, tr!("ui.cam_tool_shank_diameter"), &mut f.shank_diameter);
+    let coolants: Vec<&str> = COOLANTS.iter().map(|c| coolant_label(*c)).collect();
+    ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_tool_coolant", &mut f.coolant, &coolants);
+    ui_kit::checkbox(ui, tr!("ui.cam_tool_manual_change"), &mut f.manual_tool_change);
+    ui_kit::text(ui, tr!("ui.cam_tool_feeds_note"), ui_kit::Text::Note("cam_tool_feeds_note"));
+    ui_kit::text_row(ui, tr!("ui.cam_op_spindle"), &mut f.spindle_rpm, "");
+    ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut f.cutting_feed);
+    ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut f.plunge_feed);
+    let doc = &app.session.doc;
+    crate::manufacture_window::form_buttons(ui, || f.command(doc, program), run, error)
+}
+
+#[cfg(test)]
+#[path = "manufacture_tools_tests.rs"]
+mod tests;

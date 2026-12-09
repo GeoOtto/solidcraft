@@ -1,0 +1,16 @@
+[package]
+name = "solidcraft-cam-import"
+description = "SolidCraft CAM: read a neutral imported-job folder (setups, tools, locked toolpaths) written by a shop's exporter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+solidcraft-cam-library = { workspace = true }
+solidcraft-cam-model = { workspace = true }

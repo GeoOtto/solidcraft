@@ -1197,7 +1197,11 @@ fn handle_input(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::
         && !crate::shell::covered(app, p)
     {
         let proj = projection(app, rect);
-        let joint_handle = |p| crate::joint_handles::owns_pointer(app, &proj, p);
+        let joint_handle = |p| {
+            crate::joint_handles::owns_pointer(app, &proj, p)
+                || crate::manufacture_engrave_view::owns_pointer(app, &proj, p)
+                || crate::manufacture_saw_cut_view::owns_pointer(app, &proj, p)
+        };
         if !joint_handle(p) && !(inside && hover.is_some_and(joint_handle)) && crate::brush_3d::can_rotate_at(app, &proj, p) {
             app.viewport.primary_nav = None;
         }

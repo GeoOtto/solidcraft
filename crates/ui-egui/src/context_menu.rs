@@ -655,6 +655,9 @@ pub fn radial_items(app: &SolveApp) -> Vec<Item> {
         None => act("ui.repeat", "Repeat", "redo").key(&key).on(false),
     };
     let delete = act("ui.delete", "Delete", "delete").key("Del").on(app.session.has_selection());
+    if let Some(v) = crate::manufacture_window::radial_items(app, repeat.clone()) {
+        return v;
+    }
     if app.session.active_sketch.is_some() {
         return vec![
             repeat,
@@ -1162,6 +1165,9 @@ fn profile_menu_sketch(app: &SolveApp, sel: &[Sel]) -> Option<u64> {
 fn viewport_items(app: &SolveApp) -> Vec<Item> {
     if crate::drawing_workspace::active(app) {
         return drawing_items(app);
+    }
+    if let Some(v) = crate::manufacture_window::menu_items(app) {
+        return v;
     }
     // After Select All the menu is the bodies' menu: the scope is named once, as the menu opens.
     let resolved: Vec<Sel>;

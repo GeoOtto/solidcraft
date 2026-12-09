@@ -94,7 +94,7 @@ setup sheet shows), `overall_length`, `holder`,
 `2D chamfer`, `Drill`, `Drill (peck)`, `Drill (chip break)`, `Tap`, `Bore`, `Thread mill`,
 `3D adaptive`, `Parallel`, `Scallop`, `Pencil`, `3D contour`, `Swarf`, `Multi-axis contour`,
 `Flow`), `orientation` (`3-axis`, `3+2`, `simultaneous`), `tool_number`, `tool_id`,
-`compensation` (`computer`, `control`, `wear`, `inverse_wear`), `spindle_rpm`, `cutting_feed`, `coolant` (`off`, `flood`, `mist`, `through_tool`, `air`),
+`compensation` (`computer`, `control`, `wear`, `inverse_wear`), `spindle_rpm`, `cutting_feed`, `coolant` (`off`, `flood`, `mist`, `through_tool`, `air`, `air_through_tool`; shown as "Air through tool"),
 `min_z`, `max_z`, `cutting_distance`, `rapid_distance`, `feed_time`, `rapid_time`, `generated`
 (false: no toolpath yet, numbers are zero).
 
