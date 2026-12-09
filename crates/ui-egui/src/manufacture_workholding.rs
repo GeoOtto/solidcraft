@@ -269,12 +269,14 @@ pub fn show_design(ui: &mut egui::Ui, f: &mut WorkholdingFields, bodies: &[Strin
 }
 
 /// Read the library on the form's first frame, and again when its folder (Preferences, or Choose)
-/// changes. A new setup takes the default fixture from the first read.
+/// changes. With none in Preferences, the shop's own folder is read when this computer has it
+/// (the drive is asked on the form's first frame only; after that its cached answer is used).
+/// A new setup takes the default fixture from the first read.
 pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
-    if f.read && f.folder == app.preferences.cam_fixture_library {
+    let folder = crate::manufacture_fixture_view::library_folder(app, !f.read);
+    if f.read && f.folder == folder {
         return;
     }
-    let folder = app.preferences.cam_fixture_library.clone();
     read_library(app, f, &folder);
     f.read = true;
     if std::mem::take(&mut f.start_with_default)
@@ -285,7 +287,7 @@ pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
     }
 }
 
-fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value, String> {
+pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value, String> {
     let mut out = Vec::with_capacity(f.uses.len());
     for u in &f.uses {
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
