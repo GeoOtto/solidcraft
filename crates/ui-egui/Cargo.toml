@@ -25,6 +25,8 @@ mas = ["solidcraft-engine/mas"]
 # The shop's own build (GeoOtto/solidcraft fork only, src/fork_options.rs): shown as Millmold, the
 # Render workspace left out. Never a default feature, so upstream's tests see SolidCraft as it is.
 shop-build = []
+# The shop's Preview build: the shop build, called Millmold Preview, with its own per-user folders.
+preview = ["shop-build", "solidcraft-engine/preview"]
 
 [dependencies]
 # Security-scoped bookmarks of opened files and linked designs (Mac App Store build, #26091);

@@ -485,8 +485,13 @@ fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() 
 /// Soft jaw plates in their own file, `jaws.step`, drawn 50 mm below where they sit on the test
 /// vise (its jaw floor): each 120 long, 20 thick and 30 high, where the vise's own jaws are.
 fn write_jaws(dir: &std::path::Path) -> String {
+    write_jaws_named(dir, ["Soft fixed", "Soft moving"])
+}
+
+/// [`write_jaws`] with the two plates named as given.
+fn write_jaws_named(dir: &std::path::Path, names: [&str; 2]) -> String {
     let mut s = Session::default();
-    for (name, corner) in [("Soft fixed", [-60, -20, 0]), ("Soft moving", [-60, 50, 0])] {
+    for (name, corner) in [(names[0], [-60, -20, 0]), (names[1], [-60, 50, 0])] {
         run(&mut s, "solid.box", json!({"length": 120, "width": 20, "height": 30, "corner": corner, "operation": "new_body", "body_name": name}));
     }
     let path = dir.join("jaws.step");
@@ -535,6 +540,18 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
     assert!(solids.solids.is_empty());
     assert!(solids.unchecked[0].reason.contains("stand away from the jaws they replace"), "{:?}", solids.unchecked);
 
+    // A set that replaces nothing is still held to its place: plates put 500 mm up are clear of
+    // every vise body, so nothing overlaps, and still they are not checked.
+    let floating = setup(stock.clone(), vise_with_soft_jaws(&hash, &jaws, 500.0, &[]), soft());
+    let solids = fixture_solids(&floating, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.solids.is_empty());
+    assert!(solids.unchecked[0].reason.contains("stand away from the vise they go on"), "{:?}", solids.unchecked);
+    // Plates that sit on top of the vise's jaws (added, replacing nothing) are checked.
+    let on_top = setup(stock.clone(), vise_with_soft_jaws(&hash, &jaws, 90.0, &[]), soft());
+    let solids = fixture_solids(&on_top, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    assert_eq!(solids.solids.len(), 5);
+
     // A plate inside a body it does not replace: not checked, the body named.
     let half = setup(stock.clone(), vise_with_soft_jaws(&hash, &jaws, 50.0, &["Fixed"]), soft());
     let solids = fixture_solids(&half, Some(dir.path()), None, &|| false).unwrap();
@@ -553,4 +570,50 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
     let solids = fixture_solids(&plain_on_purpose, Some(dir.path()), None, &|| false).unwrap();
     assert_eq!(solids.solids.len(), 3);
     assert!(solids.solids.iter().any(|s| s.body == "Fixed"));
+}
+
+#[test]
+fn a_jaw_version_in_its_own_file_is_never_read_from_the_vises_model_by_a_shared_name() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut def = vise(&hash);
+    // Its bodies are named as the vise's own jaws are.
+    def.jaw_sets = vec![solidcraft_doc::manufacture::model::JawSet {
+        name: "Soft".into(),
+        fixed_bodies: vec!["Fixed".into()],
+        moving_bodies: vec!["Moving".into()],
+        seat: None,
+        grips: Default::default(),
+        model: Some(ModelRef { path: "jaws.step".into(), sha256: "a".repeat(64) }),
+        frame: None,
+        replaces: vec!["Fixed".into(), "Moving".into()],
+    }];
+    let config = FixtureConfig { jaw_set: Some("Soft".into()), ..plain() };
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, def, config);
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.solids.is_empty(), "{:?}", solids.solids.iter().map(|s| &s.body).collect::<Vec<_>>());
+    assert_eq!(solids.unchecked.len(), 1);
+    // Looked for in its own file (missing here), never in the vise's model.
+    assert!(solids.unchecked[0].reason.contains("Soft jaws' model"), "{:?}", solids.unchecked);
+}
+
+#[test]
+fn a_jaw_version_body_named_as_a_vise_body_is_taken_from_the_jaws_file_at_the_sets_place() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    // The jaws file's plates are named "Fixed" and "Moving", as the vise's own jaws are, but
+    // are 30 high where the vise's are 40.
+    let jaws = write_jaws_named(dir.path(), ["Fixed", "Moving"]);
+    let mut def = vise_with_soft_jaws(&hash, &jaws, 50.0, &["Fixed", "Moving"]);
+    def.jaw_sets[0].fixed_bodies = vec!["Fixed".into()];
+    def.jaw_sets[0].moving_bodies = vec!["Moving".into()];
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, def, soft());
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    let fixed: Vec<_> = solids.solids.iter().filter(|s| s.body == "Fixed").collect();
+    assert_eq!(fixed.len(), 1);
+    // The jaws file's plate where the set's frame puts it (as "Soft fixed" in the test above),
+    // never the vise's own 40-high jaw.
+    let b = fixed[0].solid.exact_bounds().unwrap();
+    assert!(near(b.min, [-30.0, -20.0, -30.0]) && near(b.max, [90.0, 0.0, 0.0]), "{b:?}");
 }
