@@ -3465,6 +3465,71 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
 }
 
+#[test]
+fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
+    // Two 20 mm holes, 10 deep, with the 10 mm mill: one at (30, 20) in the open, one at
+    // (80, 20) beside a clamp (x 86..100, top -2). The second hole's tool centres reach x = 85,
+    // within the tool's radius plus the clearance of the clamp: it is skipped whole and named.
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let hole = |x: f64| BoreHole { at: Vec2::new(x, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true };
+    let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
+    let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let s = Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: CutDirection::Climb,
+    };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let low: Vec<&Move> = tp.moves.iter().filter(|m| m.to[2] < -2.0).collect();
+    assert!(!low.is_empty());
+    assert!(low.iter().all(|m| m.to[0] < 50.0), "nothing cut at the second hole");
+    let named: Vec<_> = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "clamp")).collect();
+    assert_eq!(named.len(), 1, "{:?}", tp.findings);
+    assert!((named[0].at[0] - 80.0).abs() < 1e-9);
+    // Every move is clear of the clamp: over it only above its top plus the clearance.
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    for m in &tp.moves {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01 || m.to[2] >= clamp.2[2] + keep, "{:?}", m.to);
+    }
+}
+
+#[test]
+fn a_trace_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
+    // The slot test's line and clamp, traced: the same stretch is left out and named.
+    let geo = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 20.0), b: v(100.0, 20.0) }]], ..Default::default() };
+    let clamp = ("clamp", [45.0, 25.0, -50.0], [55.0, 40.0, -3.0]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let mut p = passes(0.0, -5.0, 2.5, 1.0);
+    p.ramp_angle = Some(5f64.to_radians());
+    let s = Strategy::Trace { curves: vec![], passes: p, axial_offset: 0.0, chamfer: None };
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -2.0).collect();
+    assert!(!cuts.is_empty());
+    for m in &cuts {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01, "a cut at {:?}", m.to);
+    }
+    assert!(tp.moves.iter().any(|m| m.to[2] <= -5.0 + 1e-9 && m.to[0] < 40.0));
+    assert!(tp.moves.iter().any(|m| m.to[2] <= -5.0 + 1e-9 && m.to[0] > 60.0));
+    let lens: Vec<f64> = tp
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, length } if fixture == "clamp" => Some(*length),
+            _ => None,
+        })
+        .collect();
+    let expect = 10.0 + 2.0 * (6.05f64.powi(2) - 25.0).sqrt();
+    assert!(matches!(lens.as_slice(), [l] if (l - expect).abs() < 0.1), "{lens:?}, expected {expect}");
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
+}
+
 /// The cutting moves at level `z` (both ends on it) as plan pieces: lines, and arcs about
 /// their centres (a move back to its own start is a whole circle).
 fn level_cuts(moves: &[Move], z: f64) -> Vec<Seg2> {

@@ -76,6 +76,10 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 # The computer's name for a design's lock file (src/design_lock.rs; the browser keeps no lock files).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gethostname = { workspace = true }
+# Reading the text of a customer's print (src/print_read.rs): PDF objects, filters and font
+# encodings; MIT. The placing of text is ours. Desktop only: it draws in getrandom, which the
+# browser build does not carry.
+lopdf = { version = "0.48", default-features = false }
 # A temporary file in its target folder; also a rename that never replaces a file (src/safe_write.rs, create_atomic).
 tempfile = "3.27"
 same-file = "1.0.6"
