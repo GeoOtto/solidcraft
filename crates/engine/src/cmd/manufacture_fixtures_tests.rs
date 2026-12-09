@@ -365,3 +365,39 @@ fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
     }
     assert_eq!(origin(&s), stored);
 }
+
+/// George (2026-12-09): self-centering vises. Both jaws move half the change in opening each, so
+/// a zero on the fixed jaw's face follows that jaw, one on the moving jaw's face follows that
+/// one, and one on the middle line between them stays with the stock's middle.
+#[test]
+fn a_zero_on_a_centering_vises_jaws_follows_each_jaw() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    let mut def = vise_json();
+    def["model"]["sha256"] = json!(hash_of(b"vise model"));
+    def["slide"]["centering"] = json!(true);
+    // A centering vise's seat is on the middle line: the jaw faces are 25 mm either side of it
+    // as the model is drawn (50 mm open).
+    let seat = [0.0, 0.0, 50.0];
+    let plane = |id: &str, origin: [f64; 3], z: [f64; 3]| json!({"id": id, "name": id, "kind": "plane", "frame": {"origin": origin, "x_axis": if z[0] == 0.0 { [1, 0, 0] } else { [0, 1, 0] }, "z_axis": z}});
+    let mut fixed = plane("fixed-jaw", [0.0, -25.0, 50.0], [0.0, 1.0, 0.0]);
+    fixed["on_fixed_jaw"] = json!(true);
+    let mut moving = plane("moving-jaw", [0.0, 25.0, 50.0], [0.0, 1.0, 0.0]);
+    moving["moves_with_jaw"] = json!(true);
+    def["datums"] = json!([fixed, moving, plane("middle", seat, [0.0, 1.0, 0.0]), plane("bed", seat, [0.0, 0.0, 1.0]), plane("center", seat, [1.0, 0.0, 0.0])]);
+    let use_ = json!({"id": "vise-2", "def": def, "config": {}});
+    let datum = |d: &str| json!({"on": "datum", "fixture": "vise-2", "datum": d});
+    // A 70 mm stock: the jaws open 20 mm past the drawing, 10 mm each.
+    let stock = json!({"kind": "box", "min": [0, 0, -30], "max": [60, 70, 0]});
+    let made = run(&mut s, "cam.setup.create", json!({"stock": stock, "workholding": [use_], "wcs": {"origin_at": {"at": "picks", "picks": [datum("middle"), datum("bed"), datum("center")]}}}));
+    let id = made["setup"].clone();
+    let origin = |s: &Session| s.doc.manufacture.setups[0].wcs.origin;
+    // The middle line stays with the stock's middle.
+    let o = origin(&s);
+    assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - 35.0).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "middle: {o:?}");
+    for (jaw, y) in [("fixed-jaw", 0.0), ("moving-jaw", 70.0)] {
+        run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [datum(jaw), datum("bed"), datum("center")]}}}));
+        let o = origin(&s);
+        assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - y).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "{jaw}: {o:?}");
+    }
+}
