@@ -113,6 +113,7 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         holder: None,
         presets: vec![],
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 
@@ -144,6 +145,7 @@ fn setup(offset: u32) -> Setup {
         stock_rule: None,
         fixture_bodies: vec![],
         zero_from: None,
+        made_by: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
