@@ -114,6 +114,20 @@ fn the_same_scene_gives_the_same_bytes_and_dates_come_only_from_output_time() {
     assert!(file.contains("(D:99991231235959Z)") && !file.contains("/Title"), "{file}");
 }
 
+/// Info entries with no XMP packet (a print's Keywords alone) are written and add no metadata
+/// stream; with a packet the catalog points at it.
+#[test]
+fn info_entries_without_a_packet_add_no_metadata_stream() {
+    let sheet = scene(p(210.0, 297.0), vec![stroke(vec![Seg2::Line { a: p(10.0, 20.0), b: p(60.0, 20.0) }], false, 0.5, None)]);
+    let prepared = [sheet.prepare().unwrap()];
+    let info = [("Keywords".to_owned(), "reference print".to_owned())];
+    let with = |xmp: &[u8]| text(&paper_pdf_pages_with_metadata(&prepared, &NONE, None, Some(PdfMetadata { xmp, info: &info })).unwrap().0);
+    let plain = with(b"");
+    assert!(plain.contains("/Keywords (reference print)") && !plain.contains("/Metadata "), "{plain}");
+    let packed = with(b"<x:xmpmeta/>");
+    assert!(packed.contains("/Keywords (reference print)") && packed.contains("/Metadata "), "{packed}");
+}
+
 /// Check this writer's single xref subsection using byte positions, never decoded text.
 /// This intentionally checks our emitted layout, not arbitrary third-party PDFs.
 fn check_xref(bytes: &[u8]) -> std::result::Result<usize, String> {
