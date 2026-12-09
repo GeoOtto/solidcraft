@@ -1967,3 +1967,104 @@ fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
     let s = Strategy::Pocket2d { faces: vec![], passes: p };
     assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
 }
+
+/// The cutting moves at level `z` (both ends on it) as plan pieces: lines, and arcs about
+/// their centres (a move back to its own start is a whole circle).
+fn level_cuts(moves: &[Move], z: f64) -> Vec<Seg2> {
+    let mut out = Vec::new();
+    for w in moves.windows(2) {
+        let (a, m) = (w[0].to, &w[1]);
+        if (a[2] - z).abs() > 1e-9 || (m.to[2] - z).abs() > 1e-9 {
+            continue;
+        }
+        let (p, q) = (v(a[0], a[1]), v(m.to[0], m.to[1]));
+        match &m.kind {
+            MoveKind::Linear if p.dist(q) > 0.0 => out.push(Seg2::Line { a: p, b: q }),
+            MoveKind::Arc { center, normal, ccw } => {
+                let c = v(center[0], center[1]);
+                let ccw = *ccw == (normal[2] > 0.0);
+                let (s, e) = ((p.y - c.y).atan2(p.x - c.x), (q.y - c.y).atan2(q.x - c.x));
+                let mut sweep = if ccw { (e - s).rem_euclid(TAU) } else { -(s - e).rem_euclid(TAU) };
+                if sweep.abs() < 1e-12 {
+                    sweep = if ccw { TAU } else { -TAU };
+                }
+                out.push(Seg2::Arc { center: c, radius: p.dist(c), start: s, sweep });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Asked by the review of the exact trims (they made the plate level's path 20% shorter): the
+/// shorter path still cuts the whole level. The floor is sampled every 0.25 mm; every sample the
+/// fronts plan to clear (within the tool radius of the last front of its piece) lies within the
+/// radius of a cutting move at the level. Slow (the plate level and about 800 000 samples), so
+/// run by hand.
+#[test]
+#[ignore = "slow: the 254 x 203 mm plate level; run by hand"]
+fn the_plate_level_cuts_every_point_the_fronts_plan_to_clear() {
+    let (w, h, d, ae, z) = (254.0, 203.0, 12.7, 1.27, -3.0);
+    let floor = vec![region(rect(0.0, 0.0, w, h), vec![circle(v(0.3 * w, 0.5 * h), 0.1 * h), rect(0.6 * w, 0.3 * h, 0.75 * w, 0.7 * h)])];
+    let cutter = Cutter { radius: d / 2.0 };
+    let r = cutter.radius;
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 10.0, radial_stock: 0.0 };
+    let plan = adaptive::plan(&K, &floor, cutter, 0.0, ae, None, Stop::NEVER).unwrap();
+    let cleared: Vec<Region2> = plan.pieces.iter().filter_map(|p| p.fronts.last()).flat_map(|f| f.region.iter().cloned()).collect();
+    let (moves, found) =
+        adaptive::clear_level(&K, adaptive::Area::Floor(&floor), None, cutter, z, ae, &feeds(), &entry, adaptive::FrontStyle::Sharp, Stop::NEVER)
+            .unwrap();
+    let cuts = level_cuts(&moves, z);
+    assert!(!cuts.is_empty());
+    // The cuts by cell (a cut in every cell its box grown by the radius meets), so a sample
+    // looks only at its own cell's cuts.
+    let cell = r;
+    let (nx, ny) = ((w / cell).ceil() as usize + 1, (h / cell).ceil() as usize + 1);
+    let mut grid: Vec<Vec<usize>> = vec![Vec::new(); nx * ny];
+    let reach = r + 1e-6;
+    let at = |x: f64, n: usize| ((x / cell).floor().max(0.0) as usize).min(n - 1);
+    for (k, s) in cuts.iter().enumerate() {
+        let b = s.bounds();
+        for i in at(b.min.x - reach, nx)..=at(b.max.x + reach, nx) {
+            for j in at(b.min.y - reach, ny)..=at(b.max.y + reach, ny) {
+                grid[i * ny + j].push(k);
+            }
+        }
+    }
+    let boundary: Vec<Seg2> = cleared.iter().flat_map(|g| g.loops().flat_map(|l| l.segs.iter().copied())).collect();
+    let planned = |p: Vec2| cleared.iter().any(|g| g.contains(p)) || boundary.iter().any(|s| s.distance_to(p) <= r);
+    let step = 0.25;
+    let (mut samples, mut swept, mut missed, mut outside) = (0usize, 0usize, Vec::new(), 0usize);
+    let mut y = step / 2.0;
+    while y < h {
+        let mut x = step / 2.0;
+        while x < w {
+            let p = v(x, y);
+            if floor[0].contains(p) {
+                samples += 1;
+                let cut = grid[at(x, nx) * ny + at(y, ny)].iter().any(|&k| cuts[k].distance_to(p) <= reach);
+                if cut {
+                    swept += 1;
+                } else if planned(p) {
+                    missed.push(p);
+                } else {
+                    outside += 1;
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+    let len: f64 = cuts.iter().map(|s| s.length()).sum();
+    let slow: Vec<&Move> =
+        moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.feed < feeds().cutting - 1e-9 && (m.to[2] - z).abs() < 1e-9).collect();
+    let kinds: Vec<String> = found.iter().map(|f| format!("{:?}", f.kind).chars().take(24).collect()).collect();
+    println!("SLOWED level moves {}, findings {kinds:?}", slow.len());
+    println!(
+        "COVERAGE samples {samples}, within the radius of a cut {swept}, planned but missed {}, not planned and not cut {outside}; cut length at the level {len:.1} mm, moves {}, findings {}",
+        missed.len(),
+        moves.len(),
+        found.len()
+    );
+    assert!(missed.is_empty(), "{} planned samples not cut, first {:?}", missed.len(), missed.iter().take(5).collect::<Vec<_>>());
+}
