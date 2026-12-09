@@ -342,9 +342,13 @@ fn a_linked_tool_says_what_differs_and_which_way_it_can_go() {
     let clash = entry("conflict", json!(["coolant"]), json!([]), json!(["flutes"]));
     let (lines, take, send) = drift_lines(&clash);
     assert_eq!((lines.len(), take, send), (2, true, false), "a clash can be taken, never sent");
-    assert!(drift_mark(&clash).is_some());
+    assert_eq!(drift_mark(&clash).map(|(_, warn)| warn), Some(false), "a clash is the user's pick, not a warning");
     let gone = entry("master_gone", json!(["coolant"]), json!([]), json!([]));
     assert!(!drift_lines(&gone).1);
     assert!(!drift_lines(&gone).2);
+    assert_eq!(drift_mark(&gone).map(|(_, warn)| warn), Some(true), "a missing library copy is a warning");
+    let unread = json!({"tool": "t", "library": "VF-2SS", "status": "unread", "reason": "newer format"});
+    assert_eq!(drift_mark(&unread).map(|(_, warn)| warn), Some(true));
+    assert_eq!(drift_lines(&unread).0.len(), 1);
     assert_eq!(setting_label("shoulder_length"), "shoulder length");
 }

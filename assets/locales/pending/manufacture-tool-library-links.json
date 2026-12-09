@@ -20,6 +20,7 @@
     "ui.cam_tools_link_send_help": "Write the settings changed here into the shared library. A copy of the library file is kept first, and changes made in the library stay.",
     "ui.cam_tools_link_take": "Take library's",
     "ui.cam_tools_link_take_help": "Copy the settings changed in the library into this job's tool. Settings changed only here stay.",
+    "ui.cam_tools_link_take_replaces": "Copy the settings changed in the library into this job's tool. Your change here to {fields} will be replaced by the library's; settings changed only here stay.",
     "ui.cam_tools_link_unread": "Can't read {library}: {reason}",
     "ui.cam_tools_move": "Move",
     "ui.cam_tools_move_help": "Move the ticked tools into the library picked above. Jobs linked to them here follow them.",

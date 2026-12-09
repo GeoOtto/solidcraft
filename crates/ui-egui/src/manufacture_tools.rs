@@ -633,7 +633,7 @@ fn length_cell(doc: &Document, v: &Value) -> String {
 }
 
 /// One tool row, its cells as the setup sheet's tool table. Returns whether it was clicked.
-fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, picked: bool, mark: Option<String>) -> bool {
+fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, picked: bool, mark: Option<(String, bool)>) -> bool {
     let id = t["id"].as_str().unwrap_or_default();
     let kind = serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other);
     let style = || if picked { ui_kit::Text::SelectedNameCell } else { ui_kit::Text::NameCell(false) };
@@ -643,10 +643,11 @@ fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, pi
     let row = cells(rect);
     let icon = egui::Rect::from_min_size(row[0].min, egui::vec2(size, size));
     solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), kind_icon(kind), 1.0);
+    let warn = mark.as_ref().is_some_and(|(_, w)| *w);
     let texts = [
         format!("T{}", t["number"]),
         match mark {
-            Some(m) => format!("{}  ({m})", t["description"].as_str().unwrap_or_default()),
+            Some((m, _)) => format!("{}  ({m})", t["description"].as_str().unwrap_or_default()),
             None => t["description"].as_str().unwrap_or_default().to_string(),
         },
         kind_label(kind).to_string(),
@@ -661,7 +662,12 @@ fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, pi
         let cell = if i == 0 { cell.with_min_x(icon.right()) } else { cell };
         ui.scope_builder(egui::UiBuilder::new().max_rect(cell.shrink2(egui::vec2(2.0, 0.0))), |ui| {
             ui.set_clip_rect(cell.intersect(ui.clip_rect()));
-            ui_kit::text(ui, &text, style())
+            // A tool whose library copy is missing or unreadable says so in the warning colour.
+            if i == 1 && warn {
+                ui.colored_label(solidcraft_theme::Tokens::get().warning, &text);
+            } else {
+                ui_kit::text(ui, &text, style());
+            }
         });
     }
     solidcraft_ui_registry::publish_handle(&format!("cam:tool:{id}"), rect.center());
@@ -726,8 +732,9 @@ fn settings(fields: &Value) -> String {
     fields.as_array().into_iter().flatten().filter_map(Value::as_str).map(setting_label).collect::<Vec<_>>().join(", ")
 }
 
-/// The short mark beside a linked tool in the list, or `None` when it matches its library.
-pub fn drift_mark(entry: &Value) -> Option<String> {
+/// The short mark beside a linked tool in the list, and whether it is a warning (the library's
+/// copy is missing or unreadable), or `None` when it matches its library.
+pub fn drift_mark(entry: &Value) -> Option<(String, bool)> {
     let mark = match entry["status"].as_str()? {
         "job_changed" => tr!("ui.cam_tools_link_mark_here"),
         "master_changed" => tr!("ui.cam_tools_link_mark_library"),
@@ -736,7 +743,13 @@ pub fn drift_mark(entry: &Value) -> Option<String> {
         "unread" => tr!("ui.cam_tools_link_mark_unread"),
         _ => return None,
     };
-    Some(mark.to_string())
+    Some((mark.to_string(), library_unreadable(entry)))
+}
+
+/// Whether a linked tool's library copy is missing or could not be read: shown as a warning,
+/// and nothing can be taken from or sent to it.
+pub fn library_unreadable(entry: &Value) -> bool {
+    matches!(entry["status"].as_str(), Some("master_gone" | "unread"))
 }
 
 /// The lines saying what differs between a linked tool and its library, and whether its
@@ -762,7 +775,7 @@ pub fn drift_lines(entry: &Value) -> (Vec<String>, bool, bool) {
             }
         }
     }
-    let readable = !matches!(entry["status"].as_str(), Some("master_gone" | "unread"));
+    let readable = !library_unreadable(entry);
     let take = readable && (has("master_changed") || has("conflict"));
     let send = readable && has("job") && !has("conflict");
     (lines, take, send)
@@ -913,13 +926,25 @@ fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass:
     if let (Some(id), Some(entry)) = (w.pick.clone(), entry) {
         let (lines, take, send) = drift_lines(entry);
         for line in &lines {
-            ui_kit::text(ui, line, ui_kit::Text::Note("cam_tools_link_line"));
+            if library_unreadable(entry) {
+                ui.add(egui::Label::new(egui::RichText::new(line).color(solidcraft_theme::Tokens::get().warning)).wrap());
+            } else {
+                ui_kit::text(ui, line, ui_kit::Text::Note("cam_tools_link_line"));
+            }
         }
         let folder = app.preferences.cam_tool_library.trim().to_string();
         ui.horizontal_wrapped(|ui| {
+            // A setting changed on both sides takes the library's: say whose change goes before
+            // the press.
+            let replaces = entry["conflict"].as_array().is_some_and(|a| !a.is_empty());
+            let take_help = if replaces {
+                tr!("ui.cam_tools_link_take_replaces", fields = &settings(&entry["conflict"])).to_string()
+            } else {
+                tr!("ui.cam_tools_link_take_help").to_string()
+            };
             if take
                 && ui_kit::icon_label_button(ui, tr!("ui.cam_tools_link_take"), "import", true, false)
-                    .on_hover_text(tr!("ui.cam_tools_link_take_help"))
+                    .on_hover_text(take_help)
                     .clicked()
             {
                 pass.run = Some(("cam.tools.take_master", json!({ "folder": folder, "tool": id })));
