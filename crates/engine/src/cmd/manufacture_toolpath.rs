@@ -1795,11 +1795,29 @@ enum Outcome {
 /// set, and telling `progress` how far each has got (its index in `ops`, 0 to 1; 1 once it is
 /// done, made or not). Each toolpath is the one made alone, and the answer lists them in `ops`
 /// order, so it is the same on any number of cores.
-fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBool>, progress: &(dyn Fn(usize, f64) + Sync)) -> Made {
+/// What stops the operations of a generate: nothing, one flag for them all, or one each.
+#[derive(Clone, Copy)]
+enum Flags<'a> {
+    None,
+    All(&'a AtomicBool),
+    Each(&'a [AtomicBool]),
+}
+
+impl<'a> Flags<'a> {
+    fn of(self, i: usize) -> Option<&'a AtomicBool> {
+        match self {
+            Flags::None => None,
+            Flags::All(f) => Some(f),
+            Flags::Each(fs) => fs.get(i),
+        }
+    }
+}
+
+fn make_all(s: &Session, st: &ModelState, ops: &[String], flags: Flags<'_>, progress: &(dyn Fn(usize, f64) + Sync)) -> Made {
     let one = |i: usize| -> Outcome {
         let Some(op) = ops.get(i) else { return Outcome::Stopped };
         let report = |f: f64| progress(i, f);
-        let stop = flag.map_or(Stop::NEVER, Stop::on).with_progress(&report);
+        let stop = flags.of(i).map_or(Stop::NEVER, Stop::on).with_progress(&report);
         if stopped(stop) {
             return Outcome::Stopped;
         }
@@ -1889,7 +1907,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let r: GenerateParams = crate::schema::read(CMD, p)?;
     let ops = operations_asked(s, &r)?;
     let st = s.world_state()?;
-    let made = make_all(s, &st, &ops, None, &|_, _| {});
+    let made = make_all(s, &st, &ops, Flags::None, &|_, _| {});
     answer(s, &r, made)
 }
 
@@ -1932,7 +1950,16 @@ impl GenerateJob {
     /// (its index in [`Self::operations`], 0 to 1, 1 once it is done). `progress` is called from
     /// several threads at once.
     pub fn run(self, stop: &AtomicBool, progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
-        let made = make_all(&self.session, &self.state, &self.operations, Some(stop), progress);
+        let made = make_all(&self.session, &self.state, &self.operations, Flags::All(stop), progress);
+        let stopped = made.stopped.clone();
+        GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
+    }
+
+    /// [`Self::run`] with a stop for each operation (index as in [`Self::operations`]): one
+    /// deleted or changed while it is being made is stopped alone, the others go on. An index
+    /// past `stops` is never stopped.
+    pub fn run_each(self, stops: &[AtomicBool], progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let made = make_all(&self.session, &self.state, &self.operations, Flags::Each(stops), progress);
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
     }
