@@ -48,6 +48,12 @@ pub struct SetupForm {
     /// What the view draws for the form now: the parameters it was made from, and the setup they
     /// make (`None` when the engine refuses them).
     pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
+    /// What the engine makes of the zero picks as they stand: the setup parameters and picks it
+    /// read, and its reading (`None` when the parameters make no setup).
+    pub zero_read: Option<(Value, Vec<Value>, Option<solidcraft_engine::cmd::manufacture_zero::ZeroRead>)>,
+    /// Whether the edited setup's zero still holds on its picks, by the design it was checked on
+    /// (session, revision, setup): checked again only when one of them changes, never each frame.
+    pub zero_moved: Option<((u64, u64, String), Option<String>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -348,6 +354,8 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         offset: "G54".into(),
         material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
         preview: None,
+        zero_read: None,
+        zero_moved: None,
         place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         workholding: crate::manufacture_workholding::new_fields(),
@@ -391,6 +399,8 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         template: Default::default(),
         material: crate::manufacture_material::edit_fields(s),
         preview: None,
+        zero_read: None,
+        zero_moved: None,
     }
 }
 
@@ -832,7 +842,19 @@ fn program_view(
     if let Some(op) = &picked_operation {
         crate::manufacture_toolpath_view::findings_list(app, ui, op);
     }
+    // The stock is shown after the picked operation; with a setup picked, after its last
+    // operation; with nothing picked, after the last operation of the program. So the stock
+    // shows as soon as there is an operation, without a pick (George, 2026-12-07).
+    let last_live = |s: &Value| {
+        s["operations"].as_array().into_iter().flatten().rev().find(|o| o["suppressed"] != true).and_then(|o| o["id"].as_str()).map(str::to_string)
+    };
+    let stock_after = match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        Some(Pick::Setup(id)) => setups.iter().find(|s| s["id"].as_str() == Some(id.as_str())).and_then(last_live),
+        _ => setups.iter().rev().find_map(last_live),
+    };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
+    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
@@ -842,6 +864,13 @@ fn program_view(
             crate::manufacture_toolpath_view::set_shown(ui.ctx(), shown);
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
+        let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
+        if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
+            crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
+        }
+        if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
+            ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
+        }
     });
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
@@ -1006,25 +1035,99 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     Some(place)
 }
 
+/// The setup's fixtures that have named places for zero, known as the setup knows them.
+pub(crate) fn zero_fixtures(w: &crate::manufacture_workholding::WorkholdingFields) -> Vec<crate::manufacture_setup::ZeroFixture> {
+    w.uses
+        .iter()
+        .map(|u| crate::manufacture_setup::ZeroFixture {
+            id: u.def.id.clone(),
+            name: u.def.name.clone(),
+            datums: u.def.datums.iter().map(|d| (d.id.clone(), d.name.clone(), d.moves_with_jaw)).collect(),
+        })
+        .collect()
+}
+
+/// For a setup being edited whose zero was made from picks: what happened when the picks no
+/// longer give the saved zero, in the shop's words; `None` while they hold.
+fn zero_moved_words(app: &SolveApp, f: &mut SetupForm) -> Option<String> {
+    use solidcraft_engine::cmd::manufacture_zero::{ZeroCheck, check_setup};
+    f.place.zero_was.as_ref()?;
+    let id = f.editing.clone()?;
+    let key = (app.session.uid, app.session.doc_revision(), id);
+    if let Some((was, words)) = &f.zero_moved
+        && *was == key
+    {
+        return words.clone();
+    }
+    let words = app.session.doc.manufacture.setup(&key.2).and_then(|setup| match check_setup(&app.session, setup) {
+        ZeroCheck::Holds => None,
+        ZeroCheck::Moved { by } => Some(tr!("ui.cam.zero_moved", by = &crate::length_input::shown(&app.session.doc, by)).to_string()),
+        ZeroCheck::Unresolved(why) => Some(tr!("ui.cam.zero_unread", why = &why).to_string()),
+    });
+    f.zero_moved = Some((key, words.clone()));
+    words
+}
+
+/// The parameters of `probe` with zero left where it is (an edit) or on the design's zero (a new
+/// setup): the setup the zero picks are read against while they are being gathered.
+fn params_without_picks(doc: &solidcraft_engine::doc::Document, probe: &SetupForm) -> Option<Value> {
+    let mut bare = probe.clone();
+    bare.place.origin = if bare.editing.is_some() { crate::manufacture_setup::Origin::AsSet } else { crate::manufacture_setup::Origin::Design };
+    setup_params(doc, &bare).ok()
+}
+
+/// Asks the engine again what the form's zero picks give, when they or the setup changed.
+fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
+    let crate::manufacture_setup::Origin::Picks(picks) = &f.place.origin else {
+        f.zero_read = None;
+        return;
+    };
+    let mut probe = f.clone();
+    (probe.preview, probe.zero_read) = (None, None);
+    if probe.machine.is_none() {
+        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
+    }
+    let Some(bare) = params_without_picks(&app.session.doc, &probe) else {
+        f.zero_read = None;
+        return;
+    };
+    if f.zero_read.as_ref().is_some_and(|(was, had, _)| *was == bare && had == picks) {
+        return;
+    }
+    let read = serde_json::from_value::<Vec<solidcraft_engine::doc::manufacture::model::ZeroPick>>(Value::Array(picks.clone()))
+        .ok()
+        .and_then(|typed| solidcraft_engine::cmd::manufacture_zero::read(&app.session, &bare, &typed).ok());
+    f.zero_read = Some((bare, picks.clone(), read));
+}
+
 /// Works the drawn setup out again when the form's parameters changed.
 fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
+    refresh_zero_read(app, f);
     let mut probe = f.clone();
     if let Some(place) = shown {
         probe.place = place;
     }
-    probe.preview = None;
+    (probe.preview, probe.zero_read) = (None, None);
     // Save waits for a machine to be picked; the drawing doesn't.
     if probe.machine.is_none() {
         probe.machine = probe.machines.first().map(|(id, _)| id.clone());
     }
-    let Ok(params) = setup_params(&app.session.doc, &probe) else {
+    // While the zero picks do not pin a point yet, the stock is still drawn, with zero where it
+    // was.
+    let Some(params) = setup_params(&app.session.doc, &probe).ok().or_else(|| params_without_picks(&app.session.doc, &probe)) else {
         f.preview = None;
         return;
     };
     if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
         return;
     }
-    let made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params).ok();
+    let mut made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params).ok();
+    if made.is_none()
+        && matches!(probe.place.origin, crate::manufacture_setup::Origin::Picks(_))
+        && let Some(bare) = params_without_picks(&app.session.doc, &probe)
+    {
+        made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &bare).ok();
+    }
     f.preview = Some((params, made));
 }
 
@@ -1129,6 +1232,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     setup_part(ui, "cam_setup_material", tr!("ui.cam.material"), &summary, |ui| crate::manufacture_material::show(app, ui, &mut f.material));
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
+    // A zero pick on a fixture body or on the stock's body says which it is on.
+    f.place.fixture_bodies.clone_from(&f.workholding.design);
+    f.place.stock_body = stock_body(&f.stock);
     take_setup_click(app, f, error);
     let summary = fixture_summary(&f.workholding);
     setup_part(ui, "cam_setup_fixture", tr!("ui.cam.fix_heading"), &summary, |ui| {
@@ -1143,8 +1249,11 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let st = app.session.world_state().ok();
     let words = crate::manufacture_setup::origin_words(shown.as_ref().unwrap_or(&f.place), st.as_deref());
     let editing = f.editing.is_some();
+    let fixtures = zero_fixtures(&f.workholding);
+    let read = f.zero_read.as_ref().and_then(|(_, _, read)| read.clone());
+    let moved = zero_moved_words(app, &mut *f);
     setup_part(ui, "cam_setup_origin", tr!("ui.cam.section_origin"), words.as_deref().unwrap_or_default(), |ui| {
-        crate::manufacture_setup::show_origin(ui, &mut f.place, editing);
+        crate::manufacture_setup::show_origin(ui, &mut f.place, editing, &fixtures, read.as_ref(), moved.as_deref());
         crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     });
     refresh_preview(app, f, shown);

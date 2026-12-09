@@ -42,6 +42,7 @@ fn passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -323,6 +324,7 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         stock: Stock::Box { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        zero_from: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -361,7 +363,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
         op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
         op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes() }),
         op("contour", "Profile", "t2", Strategy::Contour2d { edges: vec!["e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside }),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 } }),
+        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None }),
     ];
     let line = |z: f64| {
         vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]
@@ -907,6 +909,37 @@ fn findings_are_listed_in_shop_words() {
 
     let text = to_json(&sheet).unwrap_or_default();
     assert_eq!(from_json(&text), Ok(sheet.clone()));
+}
+
+#[test]
+fn a_probe_cycle_left_out_gets_its_own_line() {
+    use solidcraft_cam_model::{ProbeKind, ProbeLeftOut};
+    let (setups, tools, mut paths, machines) = sample();
+    paths[1].findings = vec![Finding {
+        at: [0.0, 0.0, -4.0],
+        kind: FindingKind::ProbeCycleLeftOut { cycle: ProbeKind::RectBoss, feature: "part::top_boss".into(), why: ProbeLeftOut::Collision },
+    }];
+    let sheet = build(&SheetInput {
+        generator: "t",
+        display_units: DisplayUnits::Millimetres,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &tools,
+        toolpaths: &paths,
+        machines: &machines,
+        created: None,
+        setup_order: &[],
+        extras: &BTreeMap::new(),
+        tool_pictures: &BTreeMap::new(),
+    });
+    let f = &sheet.setups[0].operations[1].findings[0];
+    assert_eq!(f.kind, "probe_cycle_left_out");
+    assert_eq!(
+        f.text,
+        "Probe cycle not posted: rectangular boss at part::top_boss at X0.000 Y0.000 Z-4.000 (the probe would hit something on the way). The work offset is not checked there."
+    );
 }
 
 /// Saw cuts made by hand between two setups print on the later setup's sheet as steps before

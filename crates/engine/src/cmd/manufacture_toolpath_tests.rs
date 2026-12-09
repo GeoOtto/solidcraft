@@ -401,6 +401,119 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
 }
 
+/// The shop's 6 mm probe, in the CAM model's JSON.
+fn probe_tool(id: &str) -> Value {
+    json!({
+        "id": id, "number": 24, "length_offset": 24, "diameter_offset": 24,
+        "kind": "probe", "description": "6 mm probe", "vendor": null, "product_id": null,
+        "diameter": 6.0, "corner_radius": 3.0, "tip_angle": null, "flute_length": 30.0,
+        "shoulder_length": 50.0, "body_length": 50.0, "overall_length": 100.0, "shaft_diameter": 6.0,
+        "flutes": 0, "thread_pitch": null, "material": null, "coolant": "off", "holder": null,
+        "presets": []
+    })
+}
+
+#[test]
+fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
+    use solidcraft_cam_toolpath::probe::{ObstacleKind, ProbeFeature};
+    use solidcraft_doc::manufacture::model::ProbeAxis;
+    let (s, _) = plate();
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let b = st.body("Part").unwrap();
+    let feature = |name: String| {
+        let (b, i) = locate(&st, &["Part".to_string()], &name, RefKind::Face).unwrap();
+        probe_target(&frame, b, i, &name).unwrap()
+    };
+    // The +X side: X60, outward +X, Y 0..40, Z 0..20.
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    assert_eq!(feature(east), ProbeFeature::Side { axis: ProbeAxis::X, outward: 1.0, at: 60.0, along: (0.0, 40.0), bottom: 0.0, top: 20.0 });
+    // The pocket's -X wall: X10, facing +X into the pocket, Y 10..30, Z 15..20.
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9));
+    assert_eq!(feature(wall), ProbeFeature::Side { axis: ProbeAxis::X, outward: 1.0, at: 10.0, along: (10.0, 30.0), bottom: 15.0, top: 20.0 });
+    // The 6 mm hole: a bore at (45, 20), Z 10..20.
+    let ProbeFeature::Cylinder { center, diameter, internal, bottom, top } = feature(hole_face(&s)) else { panic!("not a cylinder") };
+    assert!((center.x - 45.0).abs() < 1e-9 && (center.y - 20.0).abs() < 1e-9);
+    assert!((diameter - 6.0).abs() < 1e-9 && internal && (bottom - 10.0).abs() < 1e-9 && (top - 20.0).abs() < 1e-9);
+    // The part: flat faces at Z 0, 10 (the hole's floor), 15 (the pocket's floor) and 20 make three
+    // slabs; the top one has the pocket and the hole cut out of it.
+    let p = prisms(&frame, b, ObstacleKind::Part).unwrap();
+    let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
+    // The heights come from the kernel's face planes, so they are near, not exactly, the numbers.
+    let want = [(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)];
+    assert_eq!(heights.len(), want.len(), "{heights:?}");
+    assert!(heights.iter().zip(&want).all(|(h, w)| (h.0 - w.0).abs() < 1e-9 && (h.1 - w.1).abs() < 1e-9), "{heights:?}");
+    assert_eq!(p[2].regions[0].holes.len(), 2);
+}
+
+#[test]
+fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    // A 60 x 40 x 10 block with a ball of radius 6 joined at (30, 20, 14): the dome stands from the
+    // top at Z10 to Z20, 4.47 across at Z10 (sqrt(36 - 16)) and 6 at its equator, Z14, inside
+    // the one slab 10..20. The sections at the slab's ends (4.47 and nearly 0) miss the equator,
+    // and so would one at its middle (Z15, 5.92); the sphere face's box (X 24..36) holds it.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.sphere", json!({"radius": 6, "center": [30, 20, 14], "operation": "join", "targets": ["Part"]}));
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let dome = p.iter().find(|o| (o.bottom - 10.0).abs() < 1e-6).expect("a slab from Z10");
+    assert!((dome.top - 20.0).abs() < 1e-3, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
+    // A point just inside the equator, at X 35.9: inside the slab's regions.
+    let dot = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(35.89, 19.99), Vec2::new(35.9, 19.99), Vec2::new(35.9, 20.0), Vec2::new(35.89, 20.0)]),
+        holes: vec![],
+    };
+    assert!(dome.regions.iter().any(|r| Solidcore.regions_overlap(&dot, r, 1e-9) == Some(true)));
+    // The block below is its exact section: nothing reaches past X60.
+    let base = p.iter().find(|o| o.bottom.abs() < 1e-6).unwrap();
+    let past = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(60.01, 0.0), Vec2::new(61.0, 0.0), Vec2::new(61.0, 40.0), Vec2::new(60.01, 40.0)]),
+        holes: vec![],
+    };
+    assert!(base.regions.iter().all(|r| Solidcore.regions_overlap(&past, r, 1e-9) == Some(false)));
+}
+
+#[test]
+fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe_op = |s: &mut Session, probe: &str, target: Vec<String>| -> String {
+        run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": target},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // The +X wall at X60 (top Z20): tip 3 + 1 + 3 = 7 under the top, the ball's centre 3 + 5.08
+    // off the wall: start (68.08, 20, 13), measuring X60.
+    let op = probe_op(&mut s, "surface_x", vec![east]);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let moves = moves_of(&mut s, &op);
+    assert_eq!(moves[0].kind, MoveKind::Rapid);
+    let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).expect("a cycle");
+    assert!((cycle.to[0] - 68.08).abs() < 1e-9 && (cycle.to[1] - 20.0).abs() < 1e-9 && (cycle.to[2] - 13.0).abs() < 1e-9, "{cycle:?}");
+    // The 20 mm pocket in X is under 6 + 2 x 10.16 = 26.32: left out, named on the toolpath.
+    let walls = vec![
+        face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9)),
+        face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x < -0.99 && (point.x - 30.0).abs() < 1e-9)),
+    ];
+    let op = probe_op(&mut s, "pocket_x", walls);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    assert!(
+        matches!(&findings[..], [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]),
+        "{findings:?}"
+    );
+}
+
 /// A toolpath made in one setup is not shown once its operation is dragged to a setup with
 /// another zero (Verify Vera, on #220): the setup is part of what the toolpath was made from.
 #[test]
@@ -423,4 +536,43 @@ fn a_toolpath_goes_stale_when_its_operation_moves_to_another_setup() {
     assert!(!shown_toolpaths(&s).iter().any(|t| t.operation == op), "the old toolpath is not shown for the moved operation");
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.setup == lower), "made again, it is shown in its new setup");
+}
+
+#[test]
+fn a_zero_whose_picks_have_moved_rides_every_toolpath_as_a_finding_that_holds_post() {
+    let (mut s, setup) = plate();
+    // Zero on the stock's top corner: 2 mm outside the part in X and Y, 1 mm above it.
+    let corner = json!([{"on": "stock", "geometry": {"kind": "point", "name": "-x-y+z"}}]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-2.0, -2.0, 21.0]);
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(-1.0, -6.0)}));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]), "the picks still give the zero");
+
+    // The stock grows to 5 mm a side. Zero stays where it was stored; the corner it was picked
+    // on is now 3 mm away in X and in Y, and every toolpath of the setup says so.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 5.0, "top": 1.0, "bottom": 0.0}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-2.0, -2.0, 21.0]);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found = &g["generated"][0]["findings"];
+    assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
+    assert_eq!(found[0]["kind"], json!("zero_picks_moved"));
+    assert!((found[0]["by"].as_f64().unwrap() - 18.0_f64.sqrt()).abs() < 1e-9, "{found}");
+    // A kept toolpath handed out again carries it too, and the kind holds Post.
+    let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(again["generated"][0]["reused"], json!(true));
+    let kept: Vec<Finding> = serde_json::from_value(again["generated"][0]["findings"].clone()).unwrap();
+    assert!(matches!(&kept[..], [Finding { kind: k @ FindingKind::ZeroPicksMoved { why, .. }, .. }] if why.is_empty() && k.holds_post()), "{kept:?}");
+
+    // Zero set again from the same picks: it moves to the corner, and the finding is gone.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-5.0, -5.0, 21.0]);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]));
+    // Picks dropped by typing a zero: nothing left to compare, nothing held.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"][0]["kind"], json!("zero_picks_moved"));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [-5.0, -5.0, 21.0]}}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"], json!([]));
 }
