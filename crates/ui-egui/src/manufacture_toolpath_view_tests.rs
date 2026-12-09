@@ -132,6 +132,8 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
     // A Manual NC entry's typed lines: the moving kind tells the operator to single-block them.
+    // These read the words themselves, so the catalogs must be installed.
+    crate::i18n::install();
     let typed = finding_text(&FindingKind::ManualPassThrough { lines: 3, moves: true });
     assert!(typed.contains('3') && typed.contains("single block"), "{typed}");
     assert!(!finding_text(&FindingKind::ManualPassThrough { lines: 2, moves: false }).contains("single block"));
