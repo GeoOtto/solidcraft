@@ -533,6 +533,26 @@ fn a_cancelled_part_check_stops_and_says_it_was_not_finished() {
 }
 
 #[test]
+fn a_part_check_hears_a_stop_inside_one_pose() {
+    // A fine resolution along a wall makes each pose's search open thousands of cells; the stop
+    // asked for during the first pose ends the check within a few batches of it.
+    let opts = PartCheckOptions { resolution: 0.002, ..PartCheckOptions::default() };
+    let tp = wall_pass(-5.0);
+    let full = check_part(&tp, &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let stopped = check_part_cancellable(&tp, &flat(10.0), Some(&part_block()), None, &opts, &|| {
+        asked.set(asked.get() + 1);
+        asked.get() >= 2
+    })
+    .unwrap();
+    assert_eq!(asked.get(), 2, "the second ask is inside the first pose's search");
+    assert!(stopped.cancelled && stopped.events.is_empty());
+    // At most the batches before the ask, each a batch of cells with up to two probes apiece.
+    assert!(stopped.cells_searched <= 8 * 32 * 3 + 8, "{} cells", stopped.cells_searched);
+    assert!(full.cells_searched > 20 * stopped.cells_searched, "{} vs {}", full.cells_searched, stopped.cells_searched);
+}
+
+#[test]
 fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     let opts = PartCheckOptions::default();
     let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
