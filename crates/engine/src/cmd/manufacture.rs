@@ -820,7 +820,9 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Engrave(_) => "Engrave",
         S::Probe(_) => "Probe",
         S::Scribe { .. } => "Scribe",
+        S::DovetailFlanks { .. } => "Dovetail Flanks",
         S::Locked(_) => "Imported",
+        S::ManualNc(_) => "Manual NC",
     }
 }
 
