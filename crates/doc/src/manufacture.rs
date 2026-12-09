@@ -667,7 +667,7 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
         return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
     }
     match boundary {
-        Boundary3d::Stock => Ok(()),
+        Boundary3d::Stock | Boundary3d::Part => Ok(()),
         Boundary3d::Faces { faces } => {
             if faces.is_empty() {
                 return Err("a `faces` boundary must name at least one face".into());
@@ -1655,6 +1655,7 @@ mod tests {
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
         assert!(check_strategy(&steep(0.7, 0.01016, Boundary3d::Stock)).is_ok());
+        assert!(check_strategy(&steep(0.7, 0.01016, Boundary3d::Part)).is_ok());
         assert!(check_strategy(&steep(0.0, 0.01016, Boundary3d::Stock)).is_err(), "no slope");
         assert!(check_strategy(&steep(std::f64::consts::FRAC_PI_2, 0.01016, Boundary3d::Stock)).is_err(), "vertical");
         assert!(check_strategy(&steep(0.7, 0.0, Boundary3d::Stock)).is_err(), "no tolerance");

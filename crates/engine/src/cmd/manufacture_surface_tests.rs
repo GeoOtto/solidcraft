@@ -453,3 +453,34 @@ fn tilted_roughing_and_finishing_work_and_rest_reads_stock_across_tilts() {
     assert!(after < 0.6 * full, "rest in the other tilt cut {after} mm of the {full} mm it cuts from fresh stock");
     assert!(!rest.findings.iter().any(|x| matches!(x.kind, FindingKind::Unreached)), "{:?}", rest.findings);
 }
+
+/// The part's outline as the boundary (George, 2026-12-08: "It should just be the profile of the
+/// part"): a 10 mm block in stock 20 mm bigger all round is cut only within its outline grown by
+/// a tool width, never out over the rest of the stock; the stock boundary goes out to it.
+#[test]
+fn the_part_outline_boundary_keeps_the_tool_round_the_part_not_over_the_whole_stock() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [15, 15, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 20.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let mut op = adaptive(json!([]));
+    op["passes"]["top"] = json!(11.0);
+    op["passes"]["bottom"] = json!(5.0);
+    let farthest = |t: &Toolpath| t.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| off_boss(m.to)).fold(0.0, f64::max);
+    let mut part = op.clone();
+    part["boundary"] = json!({"boundary": "part"});
+    let part = add_op(&mut s, &setup, part);
+    let (t, _) = made(&s, &part).unwrap().expect("a 3D strategy");
+    assert!(t.moves.iter().any(|m| m.kind == MoveKind::Linear), "it cuts");
+    // The block is 15..25 square like the boss; the outline grown by 10 mm, plus a cell or two.
+    let d = farthest(&t);
+    assert!(d <= 10.0 + 1.0, "a cut {d} mm off the block, outside its outline grown by a tool width");
+    let stock = add_op(&mut s, &setup, op);
+    let (all, _) = made(&s, &stock).unwrap().expect("a 3D strategy");
+    assert!(farthest(&all) > 15.0, "the stock boundary goes out over the stock: {}", farthest(&all));
+}

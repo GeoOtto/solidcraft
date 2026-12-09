@@ -79,7 +79,24 @@ pub(crate) fn generate_3d(
     };
     let (part, used) = read_part(st, setup, surfaces, &frame)?;
     let stack = tool_stack(tool, passes, surfaces)?;
-    let region = boundary_loops(setup, boundary, work_plane.as_ref())?;
+    // Said on the toolpath: what was asked for and done another way.
+    let mut asked: Vec<String> = Vec::new();
+    let region = match boundary {
+        Boundary3d::Part => {
+            // The tool's centre may go a tool width (and the radial stock) outside the part's
+            // outline: the outside walls are finished, and roughing has room to clear round
+            // them (with only a radius there would be no room beside a wall).
+            let grow = tool.diameter + passes.radial_stock_to_leave.max(0.0);
+            let loops = solidcraft_cam_surface::silhouette::outline(&part, grow, stop).map_err(|e| e.to_string())?;
+            if loops.is_empty() {
+                asked.push("The part's outline could not be read: the stock was used as the boundary".to_string());
+                boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
+            } else {
+                loops
+            }
+        }
+        _ => boundary_loops(setup, boundary, work_plane.as_ref())?,
+    };
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
     // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
     // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
@@ -89,7 +106,7 @@ pub(crate) fn generate_3d(
         None => passes.retract_height,
     };
 
-    let (moves, findings) = match strategy {
+    let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
@@ -170,6 +187,8 @@ pub(crate) fn generate_3d(
         }
         _ => return Ok(None),
     };
+    let at = moves.first().map_or([0.0; 3], |m| m.to);
+    findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
     let toolpath = Toolpath {
         operation: op.id.clone(),
         tool: op.tool.clone(),
@@ -270,6 +289,7 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
             }
             Ok(loops.clone())
         }
+        Boundary3d::Part => Err("the part's outline is read with the part".into()),
         Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
     }
 }
