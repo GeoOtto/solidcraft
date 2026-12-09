@@ -19,12 +19,14 @@
 
 use cad_values::Region2;
 use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Passes};
+use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
 use crate::adaptive::{self, Area, Entry, FrontStyle};
 use crate::fixtures::KeepOut;
-use crate::offset::offset_regions;
+use crate::link::TOL_LINK;
+use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::pocket;
 use crate::remaining::{Remaining, section_of, to_clear};
 use crate::{Cutter, Feeds, Stop, ToolpathError, check_passes, depth_levels};
@@ -54,11 +56,17 @@ pub fn adaptive_rest<K: Regions>(
     remaining: &dyn Remaining,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    adaptive_levels(kernel, floor, cutter, passes, ae, feeds, style, Some(remaining), None, stop)
+    adaptive_levels(kernel, floor, cutter, passes, ae, feeds, style, Some(remaining), None, None, stop)
 }
 
-/// The level loop of [`adaptive_rest`], also run without `remaining` (every level cleared whole)
-/// and with `keep` (the fixtures' keep-out taken away from each level's tool centres).
+/// The level loop of [`adaptive_rest`], also run without `remaining` (every level cleared whole),
+/// with `keep` (the fixtures' keep-out taken away from each level's tool centres), and with
+/// `stock` (entered from outside the stock: cam-plan "Plan - 2D adaptive from outside the
+/// stock"). `stock` is a superset of the stock's outline over its whole height (the box): each
+/// level's tool centres farther than the tool radius and [`TOL_LINK`] from it are air the tool
+/// comes straight down into ([`adaptive::clear_level_air`]); the keep-out has already been
+/// taken from them, and the engagement is measured against the stock (a superset of the
+/// material), so the first cuts in from the air are side cuts, not full slots.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn adaptive_levels<K: Regions>(
     kernel: &K,
@@ -70,6 +78,7 @@ pub(crate) fn adaptive_levels<K: Regions>(
     style: FrontStyle,
     remaining: Option<&dyn Remaining>,
     mut keep: Option<&mut KeepOut<'_>>,
+    stock: Option<&[Region2]>,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
@@ -86,6 +95,11 @@ pub(crate) fn adaptive_levels<K: Regions>(
     if centres.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
+    // The tool centres that keep every part of the tool clear of the stock's column.
+    let beside = match stock {
+        Some(s) => Some(offset_regions(kernel, s, r + TOL_LINK)?),
+        None => None,
+    };
     let mut moves: Vec<Move> = Vec::new();
     let mut findings = Vec::new();
     let mut z_above = passes.top.max(top);
@@ -116,7 +130,28 @@ pub(crate) fn adaptive_levels<K: Regions>(
             clearance_height: passes.clearance_height,
             radial_stock: passes.radial_stock_to_leave,
         };
-        match adaptive::clear_level(kernel, Area::ToolCentre(&area), section.as_deref(), cutter, z, ae, feeds, &entry, style, stop) {
+        let air = match &beside {
+            Some(b) => Some(kernel.region_boolean(&area, b, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?),
+            None => None,
+        };
+        let material = section.as_deref().or(stock);
+        let none = |_: f64| {};
+        let level = adaptive::clear_level_air(
+            kernel,
+            Area::ToolCentre(&area),
+            material,
+            cutter,
+            z,
+            ae,
+            feeds,
+            &entry,
+            style,
+            stop,
+            &none,
+            adaptive::spreader(),
+            air.as_deref().filter(|a| !a.is_empty()),
+        );
+        match level {
             Ok((level, found)) => {
                 let whole = !found.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. }));
                 push_level(&mut moves, level, i, levels.len());
