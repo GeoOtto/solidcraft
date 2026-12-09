@@ -1928,6 +1928,12 @@ fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock
     assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
     assert_eq!(p.stock_at(7.5, &none).unwrap().dexels, done.after("op1", "a").unwrap().dexels);
     assert_eq!(p.stock_at(0.0, &none).unwrap().dexels, done.start("op1").unwrap().dexels);
+    // A stop is honoured wherever it is asked, a kept copy with nothing left to cut included
+    // (the start, and the end with a budget that keeps it).
+    let stop = || true;
+    for t in [0.0, 7.5, p.duration()] {
+        assert!(p.stock_at(t, &stop).is_none(), "{t}");
+    }
 }
 
 #[test]

@@ -17,6 +17,20 @@ fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     (lo, hi)
 }
 
+/// The uncut stock as shown: the box `want` rounded out to the grid, so each side lies on it or
+/// up to half a cell outside it (the grid is centred on the box and covers it with whole cells),
+/// top and bottom exact. Answers the volume of that rounded-out box.
+pub(crate) fn rounded_out(shown: &super::ShownStock, want: ([f64; 3], [f64; 3])) -> f64 {
+    let (lo, hi) = bounds(&shown.positions);
+    let half = shown.cell / 2.0 + 1e-9;
+    for k in 0..2 {
+        assert!(lo[k] <= want.0[k] + 1e-9 && lo[k] >= want.0[k] - half, "{lo:?} {hi:?} cell {}", shown.cell);
+        assert!(hi[k] >= want.1[k] - 1e-9 && hi[k] <= want.1[k] + half, "{lo:?} {hi:?} cell {}", shown.cell);
+    }
+    assert!((lo[2] - want.0[2]).abs() < 1e-6 && (hi[2] - want.1[2]).abs() < 1e-6, "{lo:?} {hi:?}");
+    (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
+}
+
 fn volume(s: &super::ShownStock) -> f64 {
     s.triangles
         .iter()
@@ -36,14 +50,9 @@ fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.operation, op);
     assert!(shown.notes.is_empty(), "{:?}", shown.notes);
-    // The stock box around the plate: 2 to the sides, 1 on top.
-    let (lo, hi) = bounds(&shown.positions);
-    let want = ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]);
-    for k in 0..3 {
-        assert!((lo[k] - want.0[k]).abs() < 1e-6 && (hi[k] - want.1[k]).abs() < 1e-6, "{lo:?} {hi:?}");
-    }
+    // The stock box around the plate (2 to the sides, 1 on top), rounded out to the grid.
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
     // Less the 20 x 20 pocket (corners rounded by the 5 mm tool radius) from 21 down to 15, within a cell all round.
-    let full = 64.0 * 44.0 * 21.0;
     let pocket = (20.0 * 20.0 - (4.0 - std::f64::consts::PI) * 25.0) * 6.0;
     let slack = 2.0 * 80.0 * 6.0 * shown.cell;
     assert!((volume(&shown) - (full - pocket)).abs() < slack, "{} vs {}", volume(&shown), full - pocket);
@@ -59,8 +68,9 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     let shown = begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.notes.len(), 1, "{:?}", shown.notes);
     assert!(shown.notes[0].contains("has no toolpath yet") && !shown.notes[0].contains("cam."), "{:?}", shown.notes);
-    // The stock is still shown, uncut: the whole 64 x 44 x 21 box.
-    assert!((volume(&shown) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&shown));
+    // The stock is still shown, uncut: the whole 64 x 44 x 21 box, rounded out to the grid.
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&shown) - full).abs() < 1e-6, "{} vs {full}", volume(&shown));
     assert_eq!(begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(true)).unwrap_err(), STOPPED);
     assert!(begin_stock_view(&s, "no such operation").is_err());
     run(&mut s, "cam.operation.update", json!({"operation": empty, "suppressed": true}));

@@ -288,4 +288,4 @@ pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<Strin
 
 #[cfg(test)]
 #[path = "manufacture_stock_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;
