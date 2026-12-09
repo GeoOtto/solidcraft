@@ -90,6 +90,10 @@ pub struct FixtureDef {
     /// and on the setup sheet. Nothing else reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proshop: Option<String>,
+    /// Named places a setup's zero can be put on with one click (a vise's fixed jaw face, its
+    /// bed, the middle of its jaws), in the model's frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datums: Vec<crate::FixtureDatum>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,8 +254,9 @@ pub enum QuarterTurn {
 /// A station of another fixture in the setup's workholding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mount {
-    /// The other fixture's `FixtureUse.def.id`. A fixture's id is used once in a setup's
-    /// workholding (placing refuses it twice), so this names one fixture.
+    /// The other fixture's [`FixtureUse::use_id`]: its own id in the setup, or its definition's
+    /// id where it has none. A use id is used once in a setup's workholding, so this names one
+    /// fixture even when the same library fixture stands in the setup several times.
     pub fixture: String,
     /// Its station, from 1.
     pub station: u32,
@@ -263,12 +268,29 @@ pub struct Mount {
 /// A fixture in a setup: a copy of its definition and how it is set up.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FixtureUse {
+    /// This use's own name within its setup, so that the same library fixture can stand in a
+    /// setup more than once (three of one vise on a table, one per work offset). It never
+    /// changes once given and does not depend on the fixture's place in the list. Left empty by
+    /// files and callers from before it existed: such a use is known by its definition's id, so
+    /// always read it through [`FixtureUse::use_id`]. Two uses in one setup never share one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub def: FixtureDef,
     pub config: FixtureConfig,
     /// For a fixture with no seat that stands on the table (a base plate): where its mount is, in
     /// the setup's WCS. A fixture with a seat is placed by the stock instead.
     #[serde(default)]
     pub at: Option<Frame>,
+}
+
+impl FixtureUse {
+    /// The name this use is known by in its setup: its own [`FixtureUse::id`], or its
+    /// definition's id where it has none (a file from before uses had ids). Zero picks
+    /// ([`crate::ZeroPick`]) name a fixture by this, never by its place in the list.
+    #[must_use]
+    pub fn use_id(&self) -> &str {
+        if self.id.is_empty() { &self.def.id } else { &self.id }
+    }
 }
 
 /// A dovetail tenon on the bottom of box stock, in the stock's frame (the setup's WCS, the frame of
@@ -281,13 +303,24 @@ pub struct FixtureUse {
 /// tenon must honour it or refuse the stock.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tenon {
-    /// Width at the top of the tenon (its narrowest), mm.
+    /// Width at the root, where the tenon meets the stock (its narrowest), mm. Held tenon-down
+    /// this is the tenon's top; in the pre-op that cuts it (tenon up) it is at the step floor.
+    /// The far face, away from the stock, is [`Tenon::far_width`] wide.
     pub width: f64,
     pub height: f64,
     /// The flank angle from vertical, radians, at least 0 and below pi/2.
     pub angle: f64,
     /// The axis the tenon runs along; the width is across it.
     pub along: StockAxis,
+}
+
+impl Tenon {
+    /// The width of the far face, away from the stock: the root `width` widened by both flanks
+    /// over the tenon's `height` (`width + 2·height·tan(angle)`), mm. Decided 2026-12-09 (Verify
+    /// Vera, plan "Dovetail pre-op OP 40").
+    pub fn far_width(&self) -> f64 {
+        self.width + 2.0 * self.height * self.angle.tan()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +352,13 @@ pub enum SetupFinding {
     /// A fixture the setup's template names is not in the fixture library: the setup was made
     /// without it, so nothing checks the stock against it.
     FixtureMissing { fixture: String },
+    /// The setup's stock is made by another setup (`Setup::made_by`, the dovetail pre-op) that is
+    /// not in the design. Worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpMissing { pre_op: String },
+    /// This setup and the one it is linked with by `Setup::made_by` (`other`, by name) do not
+    /// agree on the blank or its tenon: `what` names each difference in words. Said on both
+    /// setups; worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpDiffers { other: String, what: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,

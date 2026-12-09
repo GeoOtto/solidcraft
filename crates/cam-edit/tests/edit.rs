@@ -4,6 +4,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use solidcraft_cam_edit::pass_moves as moves_of_passes;
 use solidcraft_cam_edit::{Context, Edited, apply, pass_refs};
 use solidcraft_cam_model::{
     Boundary, BoundarySeg, Coolant, EditKind, Finding, FindingKind, Keep, LinkKind, Move, MoveKind, PassRef, SkipReason, Toolpath, ToolpathEdit, Vec3,
@@ -632,6 +633,29 @@ fn a_compensated_toolpath_is_not_edited() {
 }
 
 #[test]
+fn each_pass_names_its_moves_for_picking() {
+    let cycle = Move {
+        kind: MoveKind::Cycle { cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 3.0, retract: RETRACT },
+        to: [30.0, 0.0, 0.0],
+        axis: Z,
+        feed: 200.0,
+    };
+    let t = path(
+        [
+            vec![rapid([0.0, 0.0, CLEAR])],
+            pass_moves([0.0, 0.0], -1.0, vec![line([10.0, 0.0, -1.0])]),
+            pass_moves([20.0, 0.0], -1.0, vec![line([25.0, 0.0, -1.0])]),
+            vec![cycle],
+        ]
+        .concat(),
+    );
+    // Moves: 0 rapid; 1 rapid, 2 plunge, 3 line, 4 rapid; 5 rapid, 6 plunge, 7 line, 8 rapid; 9 cycle.
+    let ranges = moves_of_passes(&t);
+    assert_eq!(ranges, vec![2..4, 6..8, 9..10]);
+    assert_eq!(ranges.len(), pass_refs(&t).len());
+}
+
+#[test]
 fn a_probing_toolpath_is_never_edited() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // Down to r + R off a face at X0, touch it, back up (cam-model's probe tests).
@@ -641,6 +665,7 @@ fn a_probing_toolpath_is_never_edited() {
             overtravel: 10.16,
             clearance: 5.08,
             stylus_radius: 3.0,
+            update: Default::default(),
         },
         to: [-8.08, 0.0, -4.0],
         axis: Z,

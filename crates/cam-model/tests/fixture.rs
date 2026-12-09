@@ -14,6 +14,8 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
         stock,
         fixture_bodies: vec![],
+        zero_from: None,
+        made_by: None,
         workholding,
         findings: vec![],
         stock_rule: None,
@@ -55,6 +57,7 @@ fn vise() -> FixtureDef {
             on: None,
             parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
         }],
+        datums: vec![],
     }
 }
 
@@ -89,6 +92,7 @@ fn workholding_and_a_tenon_round_trip() {
         min_grip: None,
         dovetail: Some(DovetailRule { angle: 20f64.to_radians(), height: 4.0, width_min: 10.0, width_max: 40.0 }),
         configs: vec![],
+        datums: vec![],
     };
     let mut config = vise().configs[0].clone();
     config.on = Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R270 });
@@ -96,6 +100,7 @@ fn workholding_and_a_tenon_round_trip() {
         Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: Some(tenon) },
         vec![
             FixtureUse {
+                id: String::new(),
                 def: plate,
                 config: FixtureConfig {
                     name: String::new(),
@@ -108,7 +113,7 @@ fn workholding_and_a_tenon_round_trip() {
                 },
                 at: Some(Frame::IDENTITY),
             },
-            FixtureUse { def: vise(), config, at: None },
+            FixtureUse { id: String::new(), def: vise(), config, at: None },
         ],
     );
     let json = serde_json::to_string(&s).unwrap();
@@ -166,7 +171,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
     assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
     let def = vise();
     let config = def.configs[0].clone();
-    s.workholding = vec![FixtureUse { def, config, at: None }];
+    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None }];
     s.clear_settled_findings();
     assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }
@@ -182,6 +187,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     }))
     .unwrap();
     let plate = FixtureUse {
+        id: String::new(),
         def: vise(),
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [10.0, 0.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
@@ -275,6 +281,7 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
         sharp_corners: false,
     }));
     let plate = FixtureUse {
+        id: String::new(),
         def: vise(),
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [20.0, 15.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
@@ -327,4 +334,88 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
     assert!((refs.top.offset + 5.0).abs() < 1e-9, "{refs:?}");
     assert!((refs.bottom.offset + 1.0).abs() < 1e-9 && refs.bottom.from == HeightFrom::ModelTop, "{refs:?}");
     assert!((passes.top + 5.0).abs() < 1e-9, "{passes:?}");
+}
+
+#[test]
+fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions() {
+    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None };
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(text.starts_with("{\"def\":"), "a use with no id of its own writes none: {text}");
+    let read: FixtureUse = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.use_id(), vise().id);
+    let second = FixtureUse { id: "vise-2".into(), ..read };
+    assert_eq!(second.use_id(), "vise-2");
+    assert_eq!(serde_json::from_str::<FixtureUse>(&serde_json::to_string(&second).unwrap()).unwrap(), second);
+}
+
+#[test]
+fn a_tenons_far_face_is_its_root_widened_by_both_flanks() {
+    let t = solidcraft_cam_model::Tenon { width: 10.0, height: 2.0, angle: std::f64::consts::FRAC_PI_4, along: solidcraft_cam_model::StockAxis::X };
+    assert!((t.far_width() - 14.0).abs() < 1e-9);
+    let straight = solidcraft_cam_model::Tenon { angle: 0.0, ..t };
+    assert_eq!(straight.far_width(), 10.0);
+}
+
+fn dovetail_flanks(tenon: Tenon) -> solidcraft_cam_model::Operation {
+    serde_json::from_value(serde_json::json!({
+        "id": "flanks", "name": "Dovetail Flanks 1", "tool": "dt", "spindle_rpm": 9000.0, "cutting_feed": 500.0, "plunge_feed": 200.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "dovetail_flanks", "tenon": tenon, "at": [0.0, 0.0, 0.0],
+            "passes": {"top": 0.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                "clearance_height": 10.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 0.0}}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
+    use solidcraft_cam_model::pre_op_findings;
+    let tenon = Tenon { width: 20.0, height: 5.0, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::X };
+    // Held tenon down; OP 40 turned over (Z down, X the same), tenon up.
+    let mut held = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [100.0, 50.0, 0.0], tenon: Some(tenon) }, vec![]);
+    held.id = "op50".into();
+    held.name = "OP 50".into();
+    held.made_by = Some("op40".into());
+    let mut pre = setup(Stock::Box { min: [-50.0, -25.0, -30.0], max: [50.0, 25.0, 0.0], tenon: None }, vec![]);
+    pre.id = "op40".into();
+    pre.name = "OP 40".into();
+    pre.wcs.z_axis = [0.0, 0.0, -1.0];
+    pre.operations = vec![dovetail_flanks(tenon)];
+    let all = vec![pre.clone(), held.clone()];
+    assert!(pre_op_findings(&all, &held).is_empty());
+    assert!(pre_op_findings(&all, &pre).is_empty());
+    // The link written out by name, and left out when there is none.
+    assert!(serde_json::to_string(&held).unwrap().contains(r#""made_by":"op40""#));
+    assert!(!serde_json::to_string(&pre).unwrap().contains("made_by"));
+    // A wider tenon in OP 40 and a shorter blank: both setups say so.
+    let mut wide = tenon;
+    wide.width = 22.0;
+    let mut pre2 = pre.clone();
+    pre2.operations = vec![dovetail_flanks(wide)];
+    pre2.stock = Stock::Box { min: [-50.0, -25.0, -30.0], max: [49.0, 25.0, 0.0], tenon: None };
+    let all = vec![pre2.clone(), held.clone()];
+    let on_held = pre_op_findings(&all, &held);
+    assert_eq!(on_held, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "blank size, tenon width".into() }]);
+    assert_eq!(pre_op_findings(&all, &pre2), vec![SetupFinding::PreOpDiffers { other: "OP 50".into(), what: "blank size, tenon width".into() }]);
+    // A tenon turned across: its direction differs.
+    let mut turned = tenon;
+    turned.along = StockAxis::Y;
+    let mut pre3 = pre.clone();
+    pre3.operations = vec![dovetail_flanks(turned)];
+    let found = pre_op_findings(&[pre3, held.clone()], &held);
+    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "tenon direction".into() }]);
+    // No flanks operation, a suppressed one included, is a difference too.
+    let mut pre4 = pre.clone();
+    pre4.operations[0].suppressed = true;
+    let found = pre_op_findings(&[pre4, held.clone()], &held);
+    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks operation in the pre-op".into() }]);
+    // Gone, or naming itself: the held setup says its pre-op is missing.
+    assert_eq!(pre_op_findings(std::slice::from_ref(&held), &held), vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
+    let mut own = held.clone();
+    own.made_by = Some("op50".into());
+    assert_eq!(pre_op_findings(std::slice::from_ref(&own), &own), vec![SetupFinding::PreOpMissing { pre_op: "op50".into() }]);
+    // The copy for reports carries them; the setup itself is unchanged.
+    let copy = held.with_pre_op_findings(std::slice::from_ref(&held));
+    assert_eq!(copy.findings, vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
+    assert!(held.findings.is_empty());
 }

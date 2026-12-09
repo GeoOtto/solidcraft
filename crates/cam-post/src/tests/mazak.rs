@@ -27,11 +27,52 @@ fn vcez() -> Machine {
     m
 }
 
-fn refused(machine: &Machine, offset: u32, paths: &[Toolpath], options: PostOptions) -> String {
-    match run_with(machine, offset, paths, options, Some(&TestTable)) {
-        Ok(text) => panic!("expected a refusal, got:\n{text}"),
-        Err(e) => e.to_string(),
+/// The program and its warnings (George's go-through rule: the post never holds).
+fn posted(machine: &Machine, paths: &[Toolpath], options: PostOptions, kin: Option<&dyn RotaryKinematics>) -> (String, Vec<crate::PostWarning>) {
+    let s = setup(54);
+    let t = tools();
+    let job = PostJob {
+        program_number: 1001,
+        comment: "Test (part)".into(),
+        machine,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: paths }],
+        kinematics: kin,
+        options,
+        program_names: Vec::new(),
+    };
+    match crate::post_with_warnings(&job) {
+        Ok(out) => out,
+        Err(e) => panic!("post failed: {e}"),
     }
+}
+
+/// The reason a single toolpath was left out of the program: the comment stands in its place,
+/// one left-out warning names it, and the program still opens and ends.
+#[track_caller]
+fn left_out(machine: &Machine, paths: &[Toolpath], options: PostOptions) -> String {
+    let (text, warnings) = posted(machine, paths, options, Some(&TestTable));
+    let gone: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+    assert_eq!(gone.len(), 1, "{text}\n{warnings:?}");
+    let w = gone[0];
+    // The comment is written whole, over as many comment lines as it takes.
+    let op = comment_text(w.operation.as_deref().unwrap_or(""));
+    let start = text.lines().position(|l| l.starts_with(&format!("({op} LEFT OUT:"))).unwrap_or(usize::MAX);
+    let written: Vec<&str> = text.lines().skip(start).take_while(|l| l.starts_with('(')).map(|l| l.trim_matches(['(', ')'])).collect();
+    let whole: Vec<String> = w.comment().split_whitespace().map(comment_text).collect();
+    assert_eq!(written.join(" "), whole.join(" "), "{text}");
+    assert!(written.iter().all(|l| l.chars().count() <= 60), "{text}");
+    assert!(text.starts_with("O01001") && text.trim_end().ends_with("M30"), "{text}");
+    w.text.clone()
+}
+
+/// The text of the one warning a program carries that is not a left-out one.
+#[track_caller]
+fn warned(machine: &Machine, paths: &[Toolpath], options: PostOptions, kin: Option<&dyn RotaryKinematics>) -> (String, String) {
+    let (text, warnings) = posted(machine, paths, options, kin);
+    assert!(warnings.iter().all(|w| !w.left_out), "{warnings:?}");
+    assert_eq!(warnings.len(), 1, "{text}\n{warnings:?}");
+    (text, warnings[0].text.clone())
 }
 
 fn contour() -> Toolpath {
@@ -58,7 +99,7 @@ fn a_contour_posts_a_whole_three_axis_mazak_program() {
 (MAZAK VCN)
 (T1 D=0.5 CR=0. - 1/2 FLAT EM)
 G20
-G00 G17 G40 G49 G69 G80 G90 G94 G98
+G00 G17 G40 G49 G64 G69 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
 T1 T0 M06
@@ -267,7 +308,7 @@ fn block_numbers_and_metric_follow_the_options() {
         Ok(t) => t,
         Err(e) => panic!("post failed: {e}"),
     };
-    assert_block(&text, &["N10 G21", "N20 G00 G17 G40 G49 G69 G80 G90 G94 G98"]);
+    assert_block(&text, &["N10 G21", "N20 G00 G17 G40 G49 G64 G69 G80 G90 G94 G98"]);
     // 1 in and 2 in are 25.4 mm and 50.8 mm; 10 in/min is 254 mm/min.
     assert!(text.contains(" G00 G90 G54 X25.4 Y50.8 S6000 M03\n"), "{text}");
     assert!(text.contains(" G01 Z-6.35 F254.\n"), "{text}");
@@ -285,38 +326,104 @@ fn engraved_text_posts_the_strokes_and_a_serial_number_is_refused() {
     assert_block(&out, &["G43 H1 Z0.1 M08", "G01 Z-0.005 F10.", "X0.4 F15.", "G00 Z0.1", "M09"]);
     assert!(!out.contains("G47"), "{out}");
     let serial = engrave(EngraveContent::SerialNumber { digits: 4 }, p(0.0, 0.0, 0.0), 0.25, 0.0, 0.005, 0.1, false);
-    let why = refused(&mill(), 54, &[path("Serial", "em", 6000.0, vec![rapid(p(0.0, 0.0, 0.1)), serial])], PostOptions::default());
+    let why = left_out(&mill(), &[path("Serial", "em", 6000.0, vec![rapid(p(0.0, 0.0, 0.1)), serial])], PostOptions::default());
     assert!(why.contains("serial number"), "{why}");
     assert!(!crate::supports_text_engraving("mazak-smooth"));
 }
 
 #[test]
-fn what_is_not_confirmed_on_the_mazak_is_refused_with_its_reason() {
-    // A tool axis that changes: tool tip point control is not confirmed on the machine.
+fn what_the_control_has_no_code_for_is_left_out_and_the_rest_is_posted() {
+    // George's go-through rule: the post never holds the program. A toolpath with something the
+    // control has no correct code for is left out with a comment in its place; the next one posts.
     let lean = Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 0.0), axis: [0.6, 0.0, 0.8], feed: 10.0 * IN };
-    let why = refused(&vcez(), 54, &[path("Swarf", "em", 6000.0, vec![rapid(p(0.0, 0.0, 1.0)), lean])], PostOptions::default());
-    assert!(why.contains("G43.4"), "{why}");
-    // A plane the table cannot turn to (the test table stops B at -120 degrees).
+    let swarf = path("Swarf", "em", 6000.0, vec![rapid(p(0.0, 0.0, 1.0)), lean]);
+    let (text, warnings) = posted(&vcez(), &[swarf.clone(), contour()], PostOptions::default(), Some(&TestTable));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].left_out && warnings[0].operation.as_deref() == Some("Swarf") && warnings[0].text.contains("G43.4"), "{warnings:?}");
+    // The comment stands where the toolpath would have been; nothing of it (no tool change, no
+    // approach) is left behind, and the contour after it posts whole.
+    assert_block(
+        &text,
+        &[
+            "G00 G17 G40 G49 G64 G69 G80 G90 G94 G98",
+            "(OP10 - TOP)",
+            "(SWARF LEFT OUT: THE TOOL AXIS CHANGES WITHIN THE TOOLPATH.)",
+            "(THAT NEEDS TOOL TIP POINT CONTROL [G43.4], WHICH IS NOT)",
+            "(CONFIRMED ON MACHINE `VC-EZ-16X`; THIS POST WRITES 3-AXIS)",
+            "(AND 3+2 WORK ONLY)",
+            "G00 G53 Z0.",
+        ],
+    );
+    assert_block(&text, &["T1 T0 M06", "(1/2 FLAT EM)", "(CONTOUR)"]);
+    assert_eq!(text.matches("M06").count(), 1, "{text}");
+    // Boring with a dwell (G89 is not confirmed).
+    let bore = cycle(p(1.0, 1.0, 0.0), DrillCycle::Bore { dwell_s: 0.5 }, 0.1, 0.1, 8.0);
+    let why = left_out(&mill(), &[path("Bore", "drill", 3000.0, vec![bore])], PostOptions::default());
+    assert!(why.contains("dwell") && why.contains("G89"), "{why}");
+    // A tilted plane on a machine with no rotary axes.
+    let why = left_out(&mill(), &[side_face()], PostOptions::default());
+    assert!(why.contains("rotary"), "{why}");
+}
+
+#[test]
+fn what_used_to_hold_the_program_is_now_a_warning_and_posts() {
+    // Options this control has no code for are not used, and the program says nothing else.
+    let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: Some(0.01) }), ..PostOptions::default() };
+    let (text, why) = warned(&mill(), &[contour()], smooth, Some(&TestTable));
+    assert!(why.contains("G187") && text.contains("G01 Z-0.25"), "{why}");
+    let park = PostOptions { park_table_forward: true, ..PostOptions::default() };
+    let (text, why) = warned(&mill(), &[contour()], park, Some(&TestTable));
+    assert!(why.contains("forward") && !text.contains("G53 Y"), "{why}");
+    // An R plane below the hole's top: posted as programmed (R-0.1 under a top at 0), with a warning.
+    let low = cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, -0.1, 8.0);
+    let (text, why) = warned(
+        &mill(),
+        &[path("Drill", "drill", 3000.0, vec![low, cycle(p(2.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, -0.1, 8.0)])],
+        PostOptions::default(),
+        None,
+    );
+    assert!(why.contains("R plane") && why.contains("-0.1") && text.contains(" R-0.1 "), "{why}\n{text}");
+    // Over the spindle's top speed: S as programmed.
+    let (text, why) = warned(&mill(), &[path("Fast", "em", 20_000.0, vec![rapid(p(0.0, 0.0, 1.0))])], PostOptions::default(), None);
+    assert!(why.contains("rpm") && text.contains(" S20000 M03"), "{why}\n{text}");
+    // A plane the table cannot turn to (the test table stops B at -120 degrees): posted, the
+    // control alarms at G53.1 if it truly can't; no EXPECT comment.
     let mut under = side_face();
     under.work_plane = Some((p(0.0, 0.0, 0.0), [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]));
-    let why = refused(&vcez(), 54, &[under], PostOptions::default());
-    assert!(why.contains("cannot reach"), "{why}");
-    // A tilted plane on a machine with no rotary axes.
-    let why = refused(&mill(), 54, &[side_face()], PostOptions::default());
-    assert!(why.contains("rotary"), "{why}");
-    // Boring with a dwell, and the Haas-only options.
-    let bore = cycle(p(1.0, 1.0, 0.0), DrillCycle::Bore { dwell_s: 0.5 }, 0.1, 0.1, 8.0);
-    let why = refused(&mill(), 54, &[path("Bore", "drill", 3000.0, vec![bore])], PostOptions::default());
-    assert!(why.contains("dwell") && why.contains("G89"), "{why}");
-    let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
-    assert!(refused(&mill(), 54, &[contour()], smooth).contains("G187"));
-    let park = PostOptions { park_table_forward: true, ..PostOptions::default() };
-    assert!(refused(&mill(), 54, &[contour()], park).contains("park_table_forward"));
-    // An R plane below the hole's top would rapid into the part.
-    let low = cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, -0.1, 8.0);
-    assert!(refused(&mill(), 54, &[path("Drill", "drill", 3000.0, vec![low])], PostOptions::default()).contains("R plane"));
-    // Over the spindle's top speed.
-    assert!(refused(&mill(), 54, &[path("Fast", "em", 20_000.0, vec![rapid(p(0.0, 0.0, 1.0))])], PostOptions::default()).contains("rpm"));
+    let (text, why) = warned(&vcez(), &[under], PostOptions::default(), Some(&TestTable));
+    assert!(why.contains("reach") && text.contains("G53.1") && !text.contains("EXPECT"), "{why}\n{text}");
+}
+
+#[test]
+fn a_toolpath_under_control_or_wear_comp_is_left_out_and_the_rest_posts() {
+    // The toolpath of a Control/Wear/InverseWear op is the part's nominal path. This post writes
+    // no G41/G42, so posting it would cut one tool radius into the part: it is left out.
+    for comp in [Compensation::Control, Compensation::Wear, Compensation::InverseWear] {
+        let mut s = setup(54);
+        s.operations = vec![operation("Contour", comp), operation("Spot", Compensation::Computer)];
+        let t = tools();
+        let m = mill();
+        let spot = path("Spot", "em", 3000.0, vec![rapid(p(2.0, 2.0, 1.0)), line(p(2.0, 2.0, -0.05), 10.0)]);
+        let tp = [contour(), spot];
+        let job = PostJob {
+            program_number: 1001,
+            comment: "Test".into(),
+            machine: &m,
+            tools: &t,
+            setups: vec![PostSetup { setup: &s, toolpaths: &tp }],
+            kinematics: None,
+            options: PostOptions::default(),
+            program_names: Vec::new(),
+        };
+        let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let w = &warnings[0];
+        assert!(w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(&format!("{comp:?}")) && w.text.contains("G41"), "{w:?}");
+        assert!(text.contains("(CONTOUR LEFT OUT: "), "{text}");
+        let code: Vec<&str> = text.lines().filter(|l| !l.starts_with('(')).collect();
+        assert!(!text.contains("G01 Z-0.25") && !code.iter().any(|l| l.contains("G41") || l.contains("G42")), "{text}");
+        assert!(text.contains("(SPOT)") && text.contains("G01 Z-0.05") && text.contains("M30"), "{text}");
+    }
 }
 
 #[test]
@@ -428,14 +535,16 @@ fn a_compound_plane_posts_both_angles_and_the_turn_the_kinematics_expects() {
 }
 
 #[test]
-fn a_tilted_plane_without_the_machines_kinematics_is_refused() {
-    let why = match run_with(&vcez(), 54, &[side_face()], PostOptions::default(), None) {
-        Ok(text) => panic!("expected a refusal, got:\n{text}"),
-        Err(e) => e.to_string(),
-    };
+fn a_tilted_plane_without_the_machines_kinematics_posts_without_the_expect_comment() {
+    // The control solves B and C itself; without kinematics the post cannot say which to expect
+    // or check the reach, so it says so in a warning and posts the plane.
+    let (text, why) = warned(&vcez(), &[side_face()], PostOptions::default(), None);
     assert!(why.contains("kinematics") && why.contains("vc-ez-16x"), "{why}");
-    // 3-axis and flat-plane work needs none.
-    assert!(run_with(&vcez(), 54, &[contour()], PostOptions::default(), None).is_ok());
+    assert_block(&text, &["G49", "G68.2 X1. Y0. Z2. I90. J90. K0.", "G53.1"]);
+    assert!(!text.contains("EXPECT"), "{text}");
+    // 3-axis and flat-plane work needs none, and carries no warning.
+    let (_, warnings) = posted(&vcez(), &[contour()], PostOptions::default(), None);
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 #[test]
@@ -545,9 +654,37 @@ fn a_drilling_dwell_posts_g82_with_p_in_whole_milliseconds() {
     // Under half a thousandth there is nothing to dwell: a plain G81, never P0.
     let text = run(&mill(), &[spot(0.0004)]);
     assert!(text.contains("G98 G81 X1. Y1. Z-0.1 R0.1 F8.") && !text.contains(" P"), "{text}");
-    // Longer than the P word holds (99999999 ms) is refused, not cut short.
-    let why = refused(&mill(), 54, &[spot(1.0e6)], PostOptions::default());
+    // Longer than the P word holds (99999999 ms) is left out, not cut short.
+    let why = left_out(&mill(), &[spot(1.0e6)], PostOptions::default());
     assert!(why.contains("dwell"), "{why}");
+}
+
+#[test]
+fn smoothing_wraps_finishing_sections_in_g61_1_and_g64() {
+    // proshop-project #25: the shop's programs turn geometry compensation on with G61.1 and back
+    // to cutting mode with G64, in pairs. A rough section, then a finish section, in one toolpath;
+    // then a second toolpath whose finish section is named before its first move.
+    let mut a = contour();
+    a.moves.insert(0, section("Rough", false));
+    a.moves.insert(4, section("Finish", true));
+    let mut b = contour();
+    b.operation = "Contour 2".into();
+    b.moves.insert(0, section("Finish 2", true));
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let text = match run_with(&mill(), 54, &[a.clone(), b.clone()], options, None) {
+        Ok(t) => t,
+        Err(e) => panic!("post failed: {e}"),
+    };
+    // First toolpath: nothing before the rough moves; G61.1 at the finish section; G64 at its end.
+    assert_block(&text, &["G43 H1 Z0.6 M08", "Z0.1", "G01 Z-0.25 F10.", "(FINISH)", "G61.1", "X3. F30.", "G03 X4. Y3. I0. J1.", "G00 Z0.6", "G64"]);
+    // Second: on straight after the approach, off at the end, before the program's M09.
+    assert_block(&text, &["G43 H1 Z0.6 M08", "G61.1", "Z0.1"]);
+    assert_block(&text, &["G00 Z0.6", "G64", "M09", "M05"]);
+    assert_eq!(text.matches("G61.1\n").count(), 2, "{text}");
+    assert_eq!(text.matches("G64\n").count(), 2, "{text}");
+    // Without the option nothing is written, whatever the sections say.
+    let text = run(&mill(), &[a, b]);
+    assert!(!text.contains("G61.1") && !text.contains("\nG64\n"), "{text}");
 }
 
 #[test]

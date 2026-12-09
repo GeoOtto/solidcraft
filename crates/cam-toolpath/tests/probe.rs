@@ -26,7 +26,7 @@ fn ball() -> [ToolBand; 1] {
 }
 
 fn settings(kind: ProbeKind) -> Probe {
-    Probe { probe: kind, target: vec![], overtravel: Q, feed: FEED, clearance: RC, from_stock: false }
+    Probe { probe: kind, target: vec![], overtravel: Q, feed: FEED, clearance: RC, from_stock: false, update: Default::default() }
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region2 {
@@ -64,7 +64,7 @@ fn assert_cycle(moves: &[Move], start: [f64; 3], cycle: &ProbeCycle) {
     close(moves[1].to, start);
     assert_eq!(moves[1].feed, FEED);
     match &moves[2].kind {
-        MoveKind::Probe { cycle: c, overtravel, clearance, stylus_radius } => {
+        MoveKind::Probe { cycle: c, overtravel, clearance, stylus_radius, .. } => {
             assert_eq!(c, cycle);
             assert_eq!((*overtravel, *clearance, *stylus_radius), (Q, RC, R_BALL));
         }
@@ -238,7 +238,7 @@ fn a_bore_and_a_boss_take_their_size_from_the_cylinder() {
     close(moves[1].to, [50.0, 25.0, 15.08]);
     assert_eq!(
         moves[2].kind,
-        MoveKind::Probe { cycle: ProbeCycle::Boss { diameter: 20.0, z: 3.0 }, overtravel: Q, clearance: RC, stylus_radius: R_BALL }
+        MoveKind::Probe { cycle: ProbeCycle::Boss { diameter: 20.0, z: 3.0 }, overtravel: Q, clearance: RC, stylus_radius: R_BALL, update: Default::default() }
     );
     // A 2 mm tall boss would put the ball on the block: its wall is too short.
     let short =
@@ -265,6 +265,90 @@ fn angle_cycles_are_left_out_until_their_macro_is_cited() {
     let (moves, findings) = probe(&K, &settings(ProbeKind::AngleX), &t, &block(), &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("part::east".to_string(), ProbeLeftOut::NotSupported)]);
+}
+
+#[test]
+fn an_external_corner_starts_r_plus_r_off_both_walls_on_the_diagonal_at_the_measuring_height() {
+    // The block's corner at X0 Y0: its -X wall (X0, Y 0..50) and its -Y wall (Y0, X 0..100), Z -20
+    // to 0. The ball's centre r + R = 8.08 off each: start (-8.08, -8.08), tip at 0 - 3 - 1 - 3 = -7.
+    // The cycle (P9816, p. 7-17) then touches each wall 8.08 along it from the corner, on the
+    // walls (they run 50 and 100).
+    let west = target("part::west", side(ProbeAxis::X, -1.0, 0.0, (0.0, 50.0), -20.0, 0.0));
+    let south = target("part::south", side(ProbeAxis::Y, -1.0, 0.0, (0.0, 100.0), -20.0, 0.0));
+    let (moves, findings) = probe(&K, &settings(ProbeKind::CornerExternal), &[west.clone(), south.clone()], &block(), &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [-8.08, -8.08, -7.0], &ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 });
+    // The picks in the other order, and the far corner (X100 Y50) from its +X and +Y walls.
+    let east = target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0));
+    let north = target("part::north", side(ProbeAxis::Y, 1.0, 50.0, (0.0, 100.0), -20.0, 0.0));
+    let (moves, findings) = probe(&K, &settings(ProbeKind::CornerExternal), &[north, east.clone()], &block(), &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [108.08, 58.08, -7.0], &ProbeCycle::Corner { internal: false, x: 100.0, y: 50.0 });
+    // A wall that stops 9 mm from the corner cannot be touched 8.08 along it with 1 mm to spare:
+    // left out, named by both picks, at the corner.
+    let stub = target("part::stub", side(ProbeAxis::X, -1.0, 0.0, (0.0, 9.0), -20.0, 0.0));
+    let (moves, findings) = probe(&K, &settings(ProbeKind::CornerExternal), &[stub, south.clone()], &block(), &ball(), SAFE).unwrap();
+    assert!(moves.is_empty());
+    assert_eq!(left_out(&findings), vec![("part::stub, part::south".to_string(), ProbeLeftOut::TooNarrow)]);
+    close(findings[0].at, [0.0, 0.0, -4.0]);
+    // A vise jaw along the -Y wall where the probe would come down: the cycle is left out.
+    let mut held = block();
+    held.push(prism(ObstacleKind::Fixture, "jaw", vec![rect(-20.0, -20.0, 120.0, 0.0)], -20.0, -5.0));
+    let (moves, findings) = probe(&K, &settings(ProbeKind::CornerExternal), &[west.clone(), south.clone()], &held, &ball(), SAFE).unwrap();
+    assert!(moves.is_empty());
+    assert_eq!(left_out(&findings), vec![("part::west, part::south".to_string(), ProbeLeftOut::NoClearApproach)]);
+    // An outside corner's walls picked for an inside corner (and the other way round, below):
+    // refused in words, not measured as something else.
+    let r = probe(&K, &settings(ProbeKind::CornerInternal), &[west.clone(), south], &block(), &ball(), SAFE);
+    assert!(matches!(&r, Err(ToolpathError::Probe(why)) if why.contains("outside corner")), "{r:?}");
+    // One wall, or two walls square to the same axis, is not a corner.
+    let r = probe(&K, &settings(ProbeKind::CornerExternal), std::slice::from_ref(&west), &block(), &ball(), SAFE);
+    assert!(matches!(r, Err(ToolpathError::Probe(_))), "{r:?}");
+    let r = probe(&K, &settings(ProbeKind::CornerExternal), &[west, east], &block(), &ball(), SAFE);
+    assert!(matches!(r, Err(ToolpathError::Probe(_))), "{r:?}");
+}
+
+#[test]
+fn an_internal_corner_starts_inside_both_walls_above_the_floor() {
+    // The pocket's corner at X20 Y10: its wall X20 facing +X (Y 10..40) and its wall Y10 facing
+    // +Y (X 20..60), floor at -15. Start r + R = 8.08 inside each: (28.08, 18.08), tip at -7, above
+    // the floor. P9815 (p. 7-13) touches each wall straight from there.
+    let west = target("part::pocket_west", side(ProbeAxis::X, 1.0, 20.0, (10.0, 40.0), -15.0, 0.0));
+    let south = target("part::pocket_south", side(ProbeAxis::Y, 1.0, 10.0, (20.0, 60.0), -15.0, 0.0));
+    let (moves, findings) = probe(&K, &settings(ProbeKind::CornerInternal), &[west.clone(), south.clone()], &pocketed(), &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [28.08, 18.08, -7.0], &ProbeCycle::Corner { internal: true, x: 20.0, y: 10.0 });
+    // Picked for an outside corner: refused in words.
+    let r = probe(&K, &settings(ProbeKind::CornerExternal), &[west, south], &pocketed(), &ball(), SAFE);
+    assert!(matches!(&r, Err(ToolpathError::Probe(why)) if why.contains("inside corner")), "{r:?}");
+    // A pocket 6 deep: the tip at -7 would be under its floor, so the walls are too short.
+    let west = target("a", side(ProbeAxis::X, 1.0, 20.0, (10.0, 40.0), -6.0, 0.0));
+    let south = target("b", side(ProbeAxis::Y, 1.0, 10.0, (20.0, 60.0), -6.0, 0.0));
+    let (moves, findings) = probe(&K, &settings(ProbeKind::CornerInternal), &[west, south], &[], &ball(), SAFE).unwrap();
+    assert!(moves.is_empty());
+    assert_eq!(left_out(&findings), vec![("a, b".to_string(), ProbeLeftOut::WallTooShort)]);
+}
+
+#[test]
+fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_any_other() {
+    use solidcraft_cam_model::ProbeUpdate;
+    let update = ProbeUpdate::ToolOffset { tool: "em-6".into(), null_band: 0.0 };
+    let bore =
+        [target("part::bore", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal: true, bottom: -20.0, top: 0.0 })];
+    let mut s = settings(ProbeKind::Bore);
+    s.update = update.clone();
+    let (moves, findings) = probe(&K, &s, &bore, &[], &ball(), SAFE).unwrap();
+    assert!(findings.is_empty());
+    assert!(matches!(&moves[2].kind, MoveKind::Probe { update: u, .. } if *u == update), "{:?}", moves[2]);
+    // The work offset is the default on every cycle.
+    let (moves, _) = probe(&K, &settings(ProbeKind::Bore), &bore, &[], &ball(), SAFE).unwrap();
+    assert!(matches!(&moves[2].kind, MoveKind::Probe { update: ProbeUpdate::WorkOffset, .. }));
+    // A surface cannot correct a tool: refused, never measured into the work offset instead.
+    let mut s = settings(ProbeKind::SurfaceX);
+    s.update = update;
+    let east = target("e", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0));
+    let r = probe(&K, &s, &[east], &[], &ball(), SAFE);
+    assert!(matches!(&r, Err(ToolpathError::Probe(why)) if why.contains("bore or a boss")), "{r:?}");
 }
 
 #[test]
@@ -324,6 +408,7 @@ fn probe_tool() -> Tool {
         overall_length: 100.0,
         shaft_diameter: 6.0,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 0,
         thread_pitch: None,
@@ -337,6 +422,7 @@ fn probe_tool() -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -371,6 +457,8 @@ fn probe_setup() -> Setup {
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
+        zero_from: None,
+        made_by: None,
         operations: vec![],
         material: None,
         material_text: None,
@@ -503,6 +591,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         dovetail: None,
         configs: vec![],
         proshop: None,
+        datums: vec![],
     };
     let config = FixtureConfig {
         name: String::new(),
@@ -514,7 +603,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         parallels: None,
     };
     let mut held = probe_setup();
-    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY) }];
+    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() }];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     // The cycle is still made (the toolpath default), and the vise is named at its start as not
     // checked, which holds Post.
@@ -527,15 +616,37 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     assert!(tp.findings[0].kind.holds_post());
     close(tp.findings[0].at, [50.0, 25.0, 5.08]);
 
-    // Workholding with no id is still named, once, as "workholding".
-    let mut bare = vise;
+    // Two of the same vise in one setup are two fixtures: each is named by its own use id. A use
+    // with no id of its own goes by its definition's.
+    let fixtures = |tp: &solidcraft_cam_model::Toolpath| -> Vec<String> {
+        tp.findings
+            .iter()
+            .map(|f| match &f.kind {
+                FindingKind::FixtureUnchecked { fixture, .. } => fixture.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    held.workholding = vec![
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into() },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into() },
+    ];
+    let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
+    assert_eq!(fixtures(&tp), ["vise-6", "vise-6#2"]);
+
+    // Workholding with no id is still named, once, as "workholding", also beside a named one.
+    let mut bare = vise.clone();
     bare.id = String::new();
     held.workholding = vec![
-        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY) },
-        FixtureUse { def: bare, config, at: None },
+        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
+        FixtureUse { def: bare, config: config.clone(), at: None, id: String::new() },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
     assert!(matches!(&tp.findings[0].kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"));
     assert!(tp.findings[0].kind.holds_post());
+    held.workholding.push(FixtureUse { def: vise, config: held.workholding[0].config.clone(), at: Some(Frame::IDENTITY), id: String::new() });
+    let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
+    assert_eq!(fixtures(&tp), ["vise-6", "workholding"]);
 }

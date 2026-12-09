@@ -339,6 +339,8 @@ fn index_planes_at_b_90_face_the_way_the_shop_confirmed() {
     let mazak = mazak_vc_ez_16x();
     let c = mazak.table_axes.iter().find(|a| a.address == 'C').unwrap();
     assert!(close3(c.direction, [0.0, 0.0, -1.0]), "Mazak C turns clockwise from above");
+    // Cutting feed 8,000 mm/min (315 ipm), below the 32,000 mm/min rapids (manual table 1-1).
+    assert!((mazak.max_feed - 8000.0).abs() < 1e-9 && mazak.max_feed < mazak.rapid_feed);
     let k = umc();
     // B+90 turns the platter to face -X and C+ turns it clockwise seen from above, so at B = 90
     // the WCS direction brought up to the spindle is +X at C0, then turns +Y, -X, -Y.
