@@ -13,11 +13,15 @@
 use solidcraft_cam_model::{Finding, FindingKind, Move};
 use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
+use solidcraft_math::Seg2Geom;
 use solidcraft_kernel_api::regions::Regions;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::adaptive::{Area, Entry, FrontStyle, clear_level_spread};
+use crate::adaptive::{Area, Entry, FrontStyle, clear_level_air};
+use crate::fixtures::{FIXTURE_CLEARANCE, FIXTURE_SECTION_TOL, Fixtures};
+use crate::link::TOL_LINK;
+use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::outline::regions_of;
 use crate::remaining::{Remaining, section_of, to_clear};
 use crate::{Cutter, Feeds, Region2, Seg2, Stop, ToolpathError};
@@ -168,6 +172,51 @@ pub fn rough<K: Regions + Sync>(
     rough_spread(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, None, None)
 }
 
+/// Where a level may be entered from outside the stock (George, 2026-12-09: "the 3d adaptive
+/// should be able to cut from outside of the stock"): the tool comes straight down beside the
+/// stock, in air, and cuts in from the side instead of helixing into the material.
+#[derive(Clone, Copy)]
+pub struct Outside<'a> {
+    /// The stock, a superset of the material (the conservative in-process stock, or the setup's
+    /// stock outline as a prism): every part of the tool comes down outside it, grown by the part's
+    /// radius and [`TOL_LINK`], at every height from its bottom up to the stock's top.
+    pub stock: &'a dyn Remaining,
+    /// The setup's fixtures, kept out of the same way ([`FIXTURE_CLEARANCE`] past each part).
+    /// `None`, or none checked: entered from outside anyway, with one red warning (George's card,
+    /// 2026-12-09: "Yes, with a red warning").
+    pub fixtures: Option<&'a (dyn Fixtures + Sync)>,
+}
+
+/// The name the red warning gives when no fixture was checked.
+pub const NO_WORKHOLDING: &str = "workholding";
+
+/// [`rough_spread`], entering each level from outside the stock where it is open to the side
+/// (see [`Outside`]); a level or piece with no air beside it is entered by the helix as before.
+#[allow(clippy::too_many_arguments)]
+pub fn rough_outside<K: Regions + Sync>(
+    kernel: &K,
+    part: &dyn Surface,
+    stack: &Stack,
+    cutter: Cutter,
+    boundary: &[Region2],
+    s: &Rough3d,
+    feeds: &Feeds,
+    remaining: Option<&dyn Remaining>,
+    surface_stop: solidcraft_cam_surface::Stop<'_>,
+    spread: Option<Spread<'_>>,
+    pieces: Option<crate::adaptive::Spread<'_>>,
+    outside: Option<Outside<'_>>,
+) -> Result<Roughed, Rough3dError> {
+    let mut got = rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, spread, pieces, outside)?;
+    // One warning per toolpath, not one a level.
+    let mut seen = std::collections::BTreeSet::new();
+    got.findings.retain(|f| match &f.kind {
+        FindingKind::FixtureUnchecked { fixture, .. } => seen.insert(fixture.clone()),
+        _ => true,
+    });
+    Ok(got)
+}
+
 /// [`rough`], with the levels worked out at the same time where `spread` runs its jobs on
 /// several threads (George, 2026-12-07: a 10 x 8 in plate took minutes, one level after another
 /// on one core). The answer is the same moves and findings as [`rough`] gives.
@@ -192,6 +241,24 @@ pub fn rough_spread<K: Regions + Sync>(
     spread: Option<Spread<'_>>,
     pieces: Option<crate::adaptive::Spread<'_>>,
 ) -> Result<Roughed, Rough3dError> {
+    rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, spread, pieces, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rough_with<K: Regions + Sync>(
+    kernel: &K,
+    part: &dyn Surface,
+    stack: &Stack,
+    cutter: Cutter,
+    boundary: &[Region2],
+    s: &Rough3d,
+    feeds: &Feeds,
+    remaining: Option<&dyn Remaining>,
+    surface_stop: solidcraft_cam_surface::Stop<'_>,
+    spread: Option<Spread<'_>>,
+    pieces: Option<crate::adaptive::Spread<'_>>,
+    outside: Option<Outside<'_>>,
+) -> Result<Roughed, Rough3dError> {
     if !(s.tolerance.is_finite() && s.tolerance > 0.0) {
         return Err(ToolpathError::Parameter { name: "tolerance", value: s.tolerance }.into());
     }
@@ -211,7 +278,7 @@ pub fn rough_spread<K: Regions + Sync>(
     // What a job on another thread is given: the flag without the progress report, which stays on
     // this thread.
     let flag = surface_stop.flag();
-    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent, pieces };
+    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent, pieces, outside };
 
     let mut out = Roughed::default();
     let mut from = s.top;
@@ -327,6 +394,7 @@ struct Job<'a, K: Regions + Sync> {
     /// How a level's separate pieces are planned at the same time (see
     /// [`crate::adaptive::clear_level_spread`]); `None`, one after another.
     pieces: Option<crate::adaptive::Spread<'a>>,
+    outside: Option<Outside<'a>>,
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
@@ -342,7 +410,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         surface_stop: solidcraft_cam_surface::Stop<'_>,
         progress: &(dyn Fn(f64) + Sync),
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside } = *self;
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
             None => Stop::NEVER,
@@ -397,8 +465,19 @@ impl<K: Regions + Sync> Job<'_, K> {
                 (Some(rest), Some(section))
             }
         };
+        // Entered from outside, the engagement is measured against the stock's band too (a
+        // superset of the material), so the first cuts in from the air are not taken as full
+        // width.
+        let material = match (material, outside) {
+            (None, Some(o)) if o.stock.top().is_some() => section_of(o.stock, z, from.max(z), s.tolerance).ok(),
+            (m, _) => m,
+        };
         let bounds = rest.as_deref().unwrap_or(boundary);
+        // Room beside the area for the tool to come down outside the stock: the extent reaches
+        // that far too, so the level's outline covers it.
+        let reach = if outside.is_some() { 2.0 * cutter.radius + 2.0 * TOL_LINK } else { 0.0 };
         let (at_lo, at_hi) = extent_of(bounds).unwrap_or((lo, hi));
+        let (at_lo, at_hi) = ([at_lo[0] - reach, at_lo[1] - reach], [at_hi[0] + reach, at_hi[1] + reach]);
         let entry = Entry {
             from,
             ramp_angle: s.ramp_angle,
@@ -429,11 +508,20 @@ impl<K: Regions + Sync> Job<'_, K> {
                 out.done = true;
                 break;
             }
+            // From outside: the air beside the stock (and any fixture), joined to the area where it
+            // touches it. Anything the kernel refuses here leaves the helix entry, as before.
+            let (area, air) = match outside {
+                Some(o) => match self.air(o, &area, bounds, &here, z, retract, reach, &mut out.findings) {
+                    Ok(Some((joined, air))) => (joined, Some(air)),
+                    _ => (area, None),
+                },
+                None => (area, None),
+            };
             // A coarser outline tried after a failed one starts the clearing's share over; the
             // share shown holds still until it passes where the first got to.
             let clearing = |f: f64| progress(LEVEL_OUTLINE_SHARE + (1.0 - LEVEL_OUTLINE_SHARE) * f);
             progress(LEVEL_OUTLINE_SHARE);
-            match clear_level_spread(
+            match clear_level_air(
                 kernel,
                 Area::ToolCentre(&area),
                 material.as_deref(),
@@ -446,6 +534,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 stop,
                 &clearing,
                 pieces,
+                air.as_deref(),
             ) {
                 Ok((moves, findings)) => {
                     // Every move of the level is proved before it is kept (George: avoided faces
@@ -468,7 +557,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
                 Err(e @ ToolpathError::Parameter { .. }) => return Err(e.into()),
                 // A kernel refusal or a piece too small: try a coarser outline.
-                Err(_) => {}
+                Err(_e) => { eprintln!("LEVEL {z} ERR {_e:?}"); }
             }
         }
         // A level no outline could clear is left and named; the levels below still come down
@@ -481,5 +570,92 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
         }
         Ok(out)
+    }
+
+    /// The air at level `z` a tool may come straight down into from `retract`, and the area it
+    /// joins: `area` united with the air within `reach` of `bounds` (only pieces that touch the
+    /// area, so no piece of air alone is cleared), each piece of the air outside the stock, and
+    /// every checked fixture, for every part of the tool over the height it stands at, and inside
+    /// `here` (the tool clear of the part at this height). `None`: no air beside this level.
+    #[allow(clippy::too_many_arguments)]
+    fn air(
+        &self,
+        o: Outside<'_>,
+        area: &[Region2],
+        bounds: &[Region2],
+        here: &[Region2],
+        z: f64,
+        retract: f64,
+        reach: f64,
+        findings: &mut Vec<Finding>,
+    ) -> Result<Option<(Vec<Region2>, Vec<Region2>)>, ToolpathError> {
+        let kernel = self.kernel;
+        let tol = self.s.tolerance;
+        let Some(top) = o.stock.top() else { return Ok(None) };
+        // What the tool must stay out of on its way down: each part grown by its own radius.
+        let mut cover: Vec<Region2> = Vec::new();
+        let add = |grown: Vec<Region2>, cover: &mut Vec<Region2>| -> Result<(), ToolpathError> {
+            if grown.is_empty() {
+                return Ok(());
+            }
+            *cover = if cover.is_empty() { grown } else { kernel.region_boolean(cover, &grown, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
+            Ok(())
+        };
+        for p in &self.stack.pieces {
+            let low = z + p.lift;
+            if low < top {
+                let sec = section_of(o.stock, low, top, tol)?;
+                add(offset_regions(kernel, &sec, p.radius + TOL_LINK)?, &mut cover)?;
+            }
+        }
+        let checked = match o.fixtures {
+            Some(f) if !f.names().is_empty() => {
+                if let Some(ftop) = f.top().filter(|t| t.is_finite()) {
+                    for p in &self.stack.pieces {
+                        let low = z + p.lift - FIXTURE_CLEARANCE;
+                        if low < ftop {
+                            for (_, region) in f.section(low, ftop.max(retract), FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
+                                add(offset_regions(kernel, &[region], p.radius + FIXTURE_CLEARANCE)?, &mut cover)?;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        };
+        // The air within reach of the boundary, clear of the part at this height.
+        let near = offset_regions(kernel, bounds, reach)?;
+        let near = kernel.region_boolean(&near, here, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let air = if cover.is_empty() { near } else { kernel.region_boolean(&near, &cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
+        if air.is_empty() {
+            return Ok(None);
+        }
+        let joined = kernel.region_boolean(area, &air, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        // Keep the pieces that hold some of the area: a piece of air alone has nothing to cut.
+        let mut kept = Vec::new();
+        for piece in joined {
+            let shared = kernel.region_boolean(std::slice::from_ref(&piece), area, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+            if !shared.is_empty() {
+                kept.push(piece);
+            }
+        }
+        let air = kernel.region_boolean(&air, &kept, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        if air.is_empty() || kept.is_empty() {
+            return Ok(None);
+        }
+        if let Some(f) = o.fixtures {
+            findings.extend(crate::fixtures::unchecked_findings(f, [0.0, 0.0, z]));
+        }
+        if !checked && let Some(p) = air.first().and_then(|r| r.outer.segs.first()).map(|s| s.start()) {
+            findings.push(Finding {
+                at: [p.x, p.y, z],
+                kind: FindingKind::FixtureUnchecked {
+                    fixture: NO_WORKHOLDING.to_string(),
+                    reason: "it comes down beside the stock to cut in from the side, and no vise or fixture is modeled in this setup to check that against: make sure those sides are clear".to_string(),
+                },
+            });
+        }
+        Ok(Some((kept, air)))
     }
 }
