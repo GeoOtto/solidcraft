@@ -8,7 +8,9 @@
 //! and shank. A bull nose's corner (and a dovetail's tip corner) is a torus, kept here as frustums
 //! inscribed in it with a sag of at most [`CORNER_SAG`]; every other piece is exact. Kinds with a
 //! shape this module does not draw yet (thread mills, taps, boring bars) are cylinders of the
-//! cutting diameter over the flute length, which is what they sweep in a 2.5D cut. A dovetail
+//! cutting diameter over the flute length, which is what they sweep in a 2.5D cut. Above the
+//! flutes the body follows the tool's `shaft` sections (from `shoulder_length` up, a flare wider
+//! than the shank drawn as it is), then the shank up to the stick-out. A dovetail
 //! mill with no side angle, and any other kind with a side taper, is refused, so its operation
 //! reads as not checked rather than checked with the wrong shape. Except on a dovetail mill, a
 //! reduced neck is drawn at the shank's diameter, which is never smaller, so collisions with it
@@ -296,9 +298,7 @@ impl Cutter {
         let flute_top = flutes.last().map_or(flute, |p| p.h_range().1);
 
         let mut pieces: Vec<(ToolPart, Piece)> = flutes.into_iter().map(|p| (ToolPart::Flutes, p)).collect();
-        if stick > flute_top {
-            pieces.push((ToolPart::Shank, Piece::Frustum { h0: flute_top, h1: stick, r0: shank_r, r1: shank_r }));
-        }
+        Cutter::body(tool, &mut pieces, flute_top, stick, shank_r, None)?;
         Cutter::with_holder(tool, pieces, stick.max(flute_top), flute_top)
     }
 
@@ -347,18 +347,45 @@ impl Cutter {
         }
         let mut pieces: Vec<(ToolPart, Piece)> = flutes.into_iter().map(|p| (ToolPart::Flutes, p)).collect();
         let neck = tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r);
-        let neck_top = if tool.shoulder_length.is_finite() { tool.shoulder_length.min(stick) } else { flute };
-        let mut h = flute;
-        if let Some(n) = neck
-            && neck_top > flute
-        {
-            pieces.push((ToolPart::Shank, Piece::Frustum { h0: flute, h1: neck_top, r0: n, r1: n }));
-            h = neck_top;
+        Cutter::body(tool, &mut pieces, flute, stick, shank_r, neck)?;
+        Cutter::with_holder(tool, pieces, stick.max(flute), flute)
+    }
+
+    /// The body between the flutes' top (`flute_top`) and the stick-out, as shank pieces: the
+    /// `neck` radius (when given) up to `shoulder_length`, else the shank's; then the tool's
+    /// `shaft` segments stacked from there (bottom first, each cut off at the stick-out); then
+    /// the shank at `shank_r` up to the stick-out. Every segment is drawn as given, a flare wider
+    /// than the shank included.
+    fn body(tool: &Tool, pieces: &mut Vec<(ToolPart, Piece)>, flute_top: f64, stick: f64, shank_r: f64, neck: Option<f64>) -> Result<(), SimError> {
+        let shoulder = if tool.shoulder_length.is_finite() { tool.shoulder_length.clamp(flute_top, stick.max(flute_top)) } else { flute_top };
+        let mut h = flute_top;
+        // With neither a neck nor shaft sections the body is one shank piece.
+        if shoulder > h && (neck.is_some() || !tool.shaft.is_empty()) {
+            let r = neck.unwrap_or(shank_r);
+            pieces.push((ToolPart::Shank, Piece::Frustum { h0: h, h1: shoulder, r0: r, r1: r }));
+            h = shoulder;
+        }
+        for (i, s) in tool.shaft.iter().enumerate() {
+            let ok = |v: f64| (0.0..1.0e5).contains(&v);
+            if !(ok(s.height) && ok(s.lower_diameter) && ok(s.upper_diameter)) {
+                return Err(SimError::Tool { tool: tool.id.clone(), why: format!("shaft section {i} has a size that is not a length") });
+            }
+            if s.height <= 0.0 {
+                continue;
+            }
+            if h >= stick {
+                break;
+            }
+            let (r0, r1) = (s.lower_diameter / 2.0, s.upper_diameter / 2.0);
+            let top = (h + s.height).min(stick);
+            let r_top = r0 + (r1 - r0) * (top - h) / s.height;
+            pieces.push((ToolPart::Shank, Piece::Frustum { h0: h, h1: top, r0, r1: r_top }));
+            h = top;
         }
         if stick > h {
             pieces.push((ToolPart::Shank, Piece::Frustum { h0: h, h1: stick, r0: shank_r, r1: shank_r }));
         }
-        Cutter::with_holder(tool, pieces, stick.max(flute), flute)
+        Ok(())
     }
 
     /// `pieces` with the tool's holder segments stacked on from `from` (bottom segment first).
@@ -468,6 +495,7 @@ impl Cutter {
             shoulder_length: length,
             body_length: length,
             neck_diameter: None,
+            shaft: Vec::new(),
             holder: None,
             ..tool.clone()
         };
