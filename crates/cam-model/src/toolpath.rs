@@ -94,6 +94,24 @@ pub enum FindingKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lengths: Vec<f64>,
     },
+    /// The whole operation cut nothing: whatever stopped its strategy (a value it can't use,
+    /// nothing picked, a tool that can't do it, a piece not built yet...) became this finding on
+    /// an empty toolpath instead of a refusal (George's go-through rule, 2026-12-08). `why` is one
+    /// plain sentence for the machinist, written like a [`FindingKind::Note`]'s: each length is in
+    /// `lengths` (mm) and read where `why` holds `{}`; read it with [`note_text`]. `at` is the
+    /// first point of the picked geometry, or the frame's origin. Work not done ranks red, never
+    /// as a plain `Note` (Verify Vera on #324): Post holds it.
+    NotMade {
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lengths: Vec<f64>,
+    },
+    /// One of the operation's picks (a face, edge or hole it names) could not be read, so it was
+    /// left out and the rest was cut (George's go-through rule, 2026-12-08). `pick` is the
+    /// reference as the operation stores it; `why` one plain sentence saying what is wrong with
+    /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
+    /// red (Verify Vera on #283): Post holds it.
+    PickLeftOut { pick: String, why: String },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
@@ -190,6 +208,8 @@ impl FindingKind {
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
+            | Self::NotMade { .. }
+            | Self::PickLeftOut { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }
