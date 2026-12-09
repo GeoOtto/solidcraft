@@ -1371,6 +1371,8 @@ pub(crate) fn focus_view(app: &mut SolveApp, id: u64) -> bool {
 /// the id of the view now active. When Preferences keep that kind out of sub-tabs, no view is
 /// added: the design enters the state in the view already shown, which stays active.
 pub fn view_open(app: &mut SolveApp, kind: ViewKind, subject: Option<String>, reuse: bool) -> u64 {
+    // A start view or menu asking for Render while it is turned off opens a Model view instead.
+    let kind = if kind == ViewKind::Render && !crate::fork_options::RENDER_WORKSPACE { ViewKind::Model } else { kind };
     let prefs = DesignTabPrefs::from(&app.preferences);
     if !app.preferences.workspace_follows_view && !prefs.opens_sub_tab(kind) {
         apply_view(app, &DesignView { editing: None, id: 0, kind, name: String::new(), subject, spec: None, compass: true });
@@ -1928,6 +1930,9 @@ fn view_command_local(app: &mut SolveApp, command: &str, mut v: Value) -> Result
     let id = match command {
         "tab.view.open" => {
             let kind = v.get("kind").and_then(Value::as_str).and_then(ViewKind::from_key).unwrap_or(app.docs.views.active().kind);
+            if kind == ViewKind::Render && !crate::fork_options::RENDER_WORKSPACE {
+                return Err(crate::fork_options::RENDER_OFF.into());
+            }
             let mut subject = v.get("subject").and_then(Value::as_str).map(str::to_owned);
             if kind == ViewKind::Sheet {
                 let (drawing, sheet) = crate::sheet_views::resolve(app, subject.as_deref())?;
@@ -3055,9 +3060,9 @@ impl WindowTitle {
         Some(match name {
             Some(name) => {
                 let name = solidcraft_ui_text::Locale::for_language(language).given_name(name);
-                format!("{name}{} — SolidCraft", if dirty { " *" } else { "" })
+                format!("{name}{} — {}", if dirty { " *" } else { "" }, crate::fork_options::APP_NAME)
             }
-            None => "SolidCraft".into(),
+            None => crate::fork_options::APP_NAME.into(),
         })
     }
 }
