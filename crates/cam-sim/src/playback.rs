@@ -15,7 +15,7 @@
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::cutter::Cutter;
-use crate::motion::{Pose, Span, spans};
+use crate::motion::{Pose, Span, spans_through};
 use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
 use crate::stock::DexelStock;
 use crate::{MAX_POSES, Obstacle, SimError};
@@ -168,9 +168,10 @@ impl Playback {
             let name = &op.toolpath.operation;
             let made = Cutter::from_tool(op.tool).and_then(|cutter| {
                 let tp = into_stock(op.toolpath, &played.setup.wcs, &frame)?;
-                Ok((cutter, spans(&tp, process.sim.start, process.sim.chord_tol)?))
+                let (spans, skipped) = spans_through(&tp, process.sim.start, process.sim.chord_tol)?;
+                Ok((cutter, spans, skipped))
             });
-            let (cutter, these) = match made {
+            let (cutter, these, skipped) = match made {
                 Ok(x) => x,
                 Err(e) => {
                     notes.push(format!("{name}: left out of the playback ({e})"));
@@ -178,6 +179,15 @@ impl Playback {
                     continue;
                 }
             };
+            // Moves that could not be followed are not played (nor cut, as in the simulation).
+            if let Some(first) = skipped.first() {
+                let n = first.move_index + 1;
+                let what = match skipped.len() - 1 {
+                    0 => format!("move {n} could not be followed and is not played"),
+                    more => format!("move {n} and {more} more could not be followed and are not played"),
+                };
+                notes.push(format!("{name}: {what} ({})", first.why));
+            }
             if all.len().saturating_add(these.len()) > MAX_POSES {
                 return Err(SimError::TooMuchWork(format!("the setup has more than {MAX_POSES} straight pieces of motion to play")));
             }
@@ -318,6 +328,11 @@ impl Playback {
     /// and then; once it answers true the answer is `None`.
     #[must_use]
     pub fn stock_at(&self, t: f64, cancel: &dyn Fn() -> bool) -> Option<InProcessStock> {
+        // Asked once before anything, so a stop is honoured even where the stock is a keyframe
+        // as it stands (no span to cut, so the check inside the loop is never reached).
+        if cancel() {
+            return None;
+        }
         let (whole, part) = self.progress(t);
         let part = part.map(|f| (whole, f));
         let from = self.keys.partition_point(|(n, _)| *n <= whole).checked_sub(1)?;

@@ -98,6 +98,8 @@ const MAX_ADDITIONAL_OFFSET: u16 = 300;
 const MAX_DWELL_MS: f64 = 99_999_999.0;
 /// The largest block the control reads, characters (HA12PB0013E 3-1).
 const MAX_BLOCK: usize = 248;
+/// Why a Manual NC entry is refused here.
+const MANUAL_NOT_YET: &str = "this post does not write Manual NC entries (stops, dwells, comments, typed lines) yet";
 
 /// Post `job` for a Mazak Smooth control as one program. A job with a hand-loaded tool makes
 /// several programs and is refused here: use [`post_programs`].
@@ -393,7 +395,8 @@ impl<'a> Mazak<'a> {
                 self.warn(Some(&s.setup.name), &format!("the setup is for machine `{m}`, not `{}`; posted for this machine anyway", job.machine.id));
             }
             for tp in s.toolpaths {
-                let tool = find_tool(job.tools, tp).ok();
+                // A toolpath with no moves takes no tool: it is left out below.
+                let tool = if crate::haas::has_no_moves(tp) { None } else { find_tool(job.tools, tp).ok() };
                 if let Some(tool) = tool
                     && let Some(other) = order.iter().flatten().find(|t| t.number == tool.number && t.id != tool.id)
                 {
@@ -451,6 +454,10 @@ impl<'a> Mazak<'a> {
                 index += 1;
                 let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
                 let posted = match (tool, &offset) {
+                    _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(tp)),
+                    // Needs a Mazak manual page for each code first: left out, and a stop says the
+                    // program does not stop there.
+                    _ if crate::haas::is_manual(tp) => Err(crate::haas::left_out_why(tp, MANUAL_NOT_YET)),
                     (None, _) => Err(format!("its tool `{}` is not in the job's tool list", tp.tool)),
                     (_, Err(why)) => Err(why.clone()),
                     _ if comp.is_some_and(|c| c != Compensation::Computer) => Err(format!(
@@ -783,6 +790,8 @@ impl<'a> Mazak<'a> {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));
             }
+            // Refused by `post_one` before any line is written.
+            MoveKind::Manual { .. } => return Err(err(MANUAL_NOT_YET.into())),
             MoveKind::Section { name, finishing } => {
                 self.w.comment(name);
                 self.shape_mode(*finishing);

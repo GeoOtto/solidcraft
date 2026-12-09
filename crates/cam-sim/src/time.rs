@@ -62,6 +62,19 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
         if matches!(m.kind, MoveKind::Section { .. }) {
             continue;
         }
+        // A Manual NC entry moves nothing here (the post took Z to machine home before it, which
+        // the program's join counts); a dwell adds its seconds, a stop adds nothing (the operator's
+        // time is not known). Where the tool is after it is not known: the next move starts afresh.
+        if let MoveKind::Manual { action } = &m.kind {
+            if let solidcraft_cam_model::ManualAction::Dwell { seconds } = action
+                && seconds.is_finite()
+                && *seconds > 0.0
+            {
+                t.dwell_s += seconds;
+            }
+            at = None;
+            continue;
+        }
         if !m.to.iter().all(|v| v.is_finite()) {
             return Err(SimError::Move { index, why: format!("the point {:?} is not finite", m.to) });
         }
@@ -138,7 +151,7 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
             }
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
+            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
             MoveKind::Rapid => rapid(&mut t, from, m.to),
             MoveKind::Linear | MoveKind::ProbeMove => {
                 let l = len(sub(m.to, from));
