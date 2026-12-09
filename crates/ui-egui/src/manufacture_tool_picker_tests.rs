@@ -31,6 +31,8 @@ fn a_library_tool_is_offered_at_its_own_number_unless_the_job_holds_it() {
 
 #[test]
 fn ticked_tools_go_in_at_their_typed_pockets_and_clashes_are_refused() {
+    // The refusal names the tool through the message catalog.
+    crate::i18n::install();
     let job = [tool("a", 1, "EM 1/2")];
     let library = [tool("x", 1, "BM 1/8"), tool("y", 7, "DR #7"), tool("z", 9, "CH .5 90")];
     let added = additions(&job, &library, &ticked(&["x", "y"]), &pockets(&[("x", "T5"), ("y", "7")]));

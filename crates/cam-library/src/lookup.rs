@@ -47,7 +47,6 @@ impl Field {
             Field::TipDiameter => "tip_diameter",
             Field::FluteLength => "flute_length",
             Field::BodyLength => "body_length",
-            Field::OverallLength => "overall_length",
             Field::ShankDiameter => "shaft_diameter",
             Field::NeckDiameter => "neck_diameter",
             Field::ShoulderLength => "shoulder_length",

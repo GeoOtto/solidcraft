@@ -793,12 +793,13 @@ fn read_drift(app: &mut crate::SolveApp, w: &mut ToolsWindow, tools: &[Value]) {
             .map(|v| v["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
             .unwrap_or_default()
     };
-    if !linked.is_empty() && !folder.is_empty() {
-        if let Ok(v) = app.session.execute("cam.tools.drift", &json!({ "folder": folder })) {
-            for e in v["tools"].as_array().into_iter().flatten() {
-                if let Some(id) = e["tool"].as_str() {
-                    by_tool.insert(id.to_string(), e.clone());
-                }
+    if !linked.is_empty()
+        && !folder.is_empty()
+        && let Ok(v) = app.session.execute("cam.tools.drift", &json!({ "folder": folder }))
+    {
+        for e in v["tools"].as_array().into_iter().flatten() {
+            if let Some(id) = e["tool"].as_str() {
+                by_tool.insert(id.to_string(), e.clone());
             }
         }
     }

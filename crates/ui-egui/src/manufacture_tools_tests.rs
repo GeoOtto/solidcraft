@@ -337,14 +337,14 @@ fn a_linked_tool_says_what_differs_and_which_way_it_can_go() {
     assert_eq!((lines.len(), take, send), (1, false, true));
     assert!(lines[0].contains("VF-2SS") && lines[0].contains(&setting_label("body_length")), "{lines:?}");
     let both = entry("both_changed", json!(["coolant"]), json!(["presets"]), json!([]));
-    assert_eq!(drift_lines(&both).1, true);
-    assert_eq!(drift_lines(&both).2, true);
+    assert!(drift_lines(&both).1);
+    assert!(drift_lines(&both).2);
     let clash = entry("conflict", json!(["coolant"]), json!([]), json!(["flutes"]));
     let (lines, take, send) = drift_lines(&clash);
     assert_eq!((lines.len(), take, send), (2, true, false), "a clash can be taken, never sent");
     assert!(drift_mark(&clash).is_some());
     let gone = entry("master_gone", json!(["coolant"]), json!([]), json!([]));
-    assert_eq!(drift_lines(&gone).1, false);
-    assert_eq!(drift_lines(&gone).2, false);
+    assert!(!drift_lines(&gone).1);
+    assert!(!drift_lines(&gone).2);
     assert_eq!(setting_label("shoulder_length"), "shoulder length");
 }
