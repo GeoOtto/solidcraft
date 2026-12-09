@@ -88,3 +88,16 @@ Each step is its own PR into `cam`, reviewed as usual. B1 can start on hand-writ
 ## Not in this plan
 
 Reading `.scprt` directly (rejected in the first plan). Changing SurfCAM's toolpaths. Posting the SurfCAM original by default.
+
+## Vera's conditions (review of #338, 2026-12-09), written into the build
+
+1. Until the compare (B3) has run on it, every rebuilt op carries the red finding "not yet compared with SurfCAM". B3 moves ahead of B2: the order is B1, B3, B2, B4, B5.
+2. The compare states its dexel cell, finer than the 0.002 in tolerance or saying so, and splits the difference by direction. "Cuts deeper or wider than SurfCAM" ranks first in red, ahead of "leaves more than SurfCAM".
+3. A rebuilt op and its SurfCAM original both unsuppressed in one setup gives a red finding (both would cut).
+4. Faces: each sample is checked exactly inside a face's trim, not only on its underlying surface. The matched faces must cover every sample, a sample on two faces counts for both, and nothing is picked by nearness.
+5. Holes: on stacked cylinders (counterbores), take the cylinder at the cycle's depth band. A diameter that doesn't fit the cycle's tool is a finding.
+6. Tapping: feed must equal rpm × the tool's pitch, else red.
+7. Heights: SurfCAM's clearance, retract, top and depth planes are mapped into the setup's WCS from the bundle. A test checks that the rebuilt op's Z range sits inside the original's.
+8. B2 picks from the toolpath: offset back by the tool radius on the comp side, then match exact edges with the same coincidence test. 3D contact faces come from exact drop-cutter contact, never a mesh. A containment boundary from the path outline stays inside the original's swept outline. Every pick found this way is red.
+9. Each settings mapping gets a hand-worked test that cites SurfCAM's meaning from Sam's answer on #33. Step-down, stock to leave and the rest are never assumed to mean the same as ours. Until Sam answers, B1 builds the framework (rebuild block, type map, picks, the suppressed original). Settings that aren't cited go to the gap list and take our defaults.
+10. A field that takes our default follows George's rules: no ramp unless SurfCAM had one, one full-depth pass for a 2D contour, drilling straight up to a common retract.
