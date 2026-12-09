@@ -12,6 +12,8 @@
 //!
 //! - The browser build (`wasm32`) has no threads: everything runs on the calling thread.
 //! - A piece that itself calls in here runs its own pieces on its thread (no threads squared).
+//! - One core is left for the window (George, 2026-12-09: the view crawled while toolpaths were
+//!   made on every core): the work takes all the others, and a one- or two-core machine all.
 //! - `SOLIDCRAFT_CAM_THREADS=n` limits the cores used (read once); [`with_threads`] limits them
 //!   for one call, which is how tests compare one core with several.
 //! - Stopping is the caller's: a piece checks its stop flag and returns the error, and
@@ -47,9 +49,16 @@ fn machine() -> usize {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         match std::env::var("SOLIDCRAFT_CAM_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
             Some(n) if n >= 1 => n.min(cores),
-            _ => cores,
+            _ => for_work(cores),
         }
     })
+}
+
+/// The cores CAM work takes on a machine with `cores`: all but one, which the window keeps for
+/// drawing the view; all of them when there are only one or two.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn for_work(cores: usize) -> usize {
+    if cores > 2 { cores - 1 } else { cores.max(1) }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -217,6 +226,12 @@ fn spread<D: Send>(_threads: usize, _work: &(impl Fn() -> D + Sync), mine: impl 
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn one_core_is_left_for_the_window() {
+        assert_eq!([1, 2, 3, 4, 16].map(for_work), [1, 2, 2, 3, 15]);
+        assert_eq!(for_work(0), 1);
+    }
 
     #[test]
     fn map_keeps_the_order_on_any_number_of_threads() {
