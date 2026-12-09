@@ -1003,6 +1003,8 @@ mod window_tests {
             tip_diameter: None,
             material: None,
             coolant: solidcraft_cam_model::Coolant::Flood,
+            shaft: Vec::new(),
+            source: None,
             manual_tool_change: false,
             holder: None,
             presets: vec![],

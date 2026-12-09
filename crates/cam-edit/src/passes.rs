@@ -310,7 +310,7 @@ pub fn pass_moves(t: &Toolpath) -> Vec<std::ops::Range<usize>> {
     for (i, mv) in t.moves.iter().enumerate() {
         match &mv.kind {
             MoveKind::Rapid => out.extend(open.take()),
-            MoveKind::Section { .. } => {
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } => {
                 if let Some(r) = open.as_mut() {
                     r.end = i + 1;
                 }
