@@ -31,6 +31,10 @@ use crate::{IoError, Result};
 const MM_PER_PT: f64 = 25.4 / 72.0;
 /// The most bytes one stream may inflate to.
 const MAX_STREAM_BYTES: usize = 64 << 20;
+/// The most page and form content a whole print may inflate to; pages past it are not read.
+const MAX_DOCUMENT_BYTES: usize = 512 << 20;
+/// The reading thread's stack: deep nesting in a broken file must not overflow it.
+const READ_STACK_BYTES: usize = 64 << 20;
 /// The most pages read.
 const MAX_PAGES: usize = 200;
 /// The most operators read on one page, forms included.
@@ -57,8 +61,10 @@ const DESCENT_EMS: f64 = 0.2;
 #[derive(Clone, Debug, Serialize)]
 pub struct PrintText {
     pub pages: Vec<PrintPage>,
-    /// Pages past [`MAX_PAGES`], not read.
+    /// Pages past [`MAX_PAGES`], or past the print's total content limit, not read.
     pub pages_not_read: usize,
+    /// Why pages were left unread, when they were.
+    pub skipped: Vec<String>,
 }
 
 /// One page of a print.
@@ -96,15 +102,48 @@ pub struct TextSpan {
 }
 
 /// Read the text of every page of a PDF.
+///
+/// A customer's print is hostile input: the PDF library runs on its own thread with a large
+/// stack, and a panic in it becomes an error, never a crash.
 pub fn read_print_text(bytes: &[u8]) -> Result<PrintText> {
+    let unreadable = || IoError::Invalid("this PDF could not be read".to_owned());
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("print-read".to_owned())
+            .stack_size(READ_STACK_BYTES)
+            .spawn_scoped(scope, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_unguarded(bytes))));
+        match worker {
+            Ok(handle) => match handle.join() {
+                Ok(Ok(read)) => read,
+                _ => Err(unreadable()),
+            },
+            Err(e) => Err(IoError::Invalid(format!("this PDF could not be read: {e}"))),
+        }
+    })
+}
+
+fn read_unguarded(bytes: &[u8]) -> Result<PrintText> {
     let options = LoadOptions::with_max_decompressed_size(MAX_STREAM_BYTES);
     let doc = Document::load_mem_with_options(bytes, options).map_err(|e| IoError::Invalid(format!("this PDF could not be read: {e}")))?;
     let page_ids = doc.get_pages();
     let mut pages = Vec::new();
-    for (&number, &id) in page_ids.iter().take(MAX_PAGES) {
-        pages.push(read_page(&doc, number, id));
+    let mut skipped = Vec::new();
+    let mut inflated = 0usize;
+    let mut not_read = page_ids.len().saturating_sub(MAX_PAGES);
+    if not_read > 0 {
+        skipped.push(format!("{not_read} pages past the first {MAX_PAGES} were not read"));
     }
-    Ok(PrintText { pages, pages_not_read: page_ids.len().saturating_sub(MAX_PAGES) })
+    let wanted: Vec<(u32, lopdf::ObjectId)> = page_ids.iter().take(MAX_PAGES).map(|(n, id)| (*n, *id)).collect();
+    for (k, &(number, id)) in wanted.iter().enumerate() {
+        if inflated >= MAX_DOCUMENT_BYTES {
+            let left: Vec<String> = wanted[k..].iter().map(|(n, _)| n.to_string()).collect();
+            skipped.push(format!("pages {} were not read: the print's drawing passed {} MB", left.join(", "), MAX_DOCUMENT_BYTES >> 20));
+            not_read += left.len();
+            break;
+        }
+        pages.push(read_page(&doc, number, id, &mut inflated));
+    }
+    Ok(PrintText { pages, pages_not_read: not_read, skipped })
 }
 
 /// A 2D affine matrix `[a b c d e f]`, PDF's row-vector convention.
@@ -358,6 +397,8 @@ struct PageReader<'a> {
     images: usize,
     operations: usize,
     skipped: Vec<String>,
+    /// Content inflated so far in the whole print, bytes.
+    inflated: usize,
 }
 
 impl<'a> PageReader<'a> {
@@ -512,6 +553,10 @@ impl<'a> PageReader<'a> {
                             .and_then(|a| matrix_of(a))
                             .unwrap_or(IDENTITY);
                         let inner = get_dict(self.doc, &stream.dict, b"Resources").or(resources);
+                        if self.inflated >= MAX_DOCUMENT_BYTES {
+                            self.skip(format!("forms past the print's {} MB limit were not read", MAX_DOCUMENT_BYTES >> 20));
+                            continue;
+                        }
                         let data = match stream.decompressed_content_with_limit(MAX_STREAM_BYTES) {
                             Ok(d) => d,
                             Err(_) if stream.dict.get(b"Filter").is_err() => stream.content.clone(),
@@ -520,6 +565,7 @@ impl<'a> PageReader<'a> {
                                 continue;
                             }
                         };
+                        self.inflated = self.inflated.saturating_add(data.len());
                         self.run(&data, inner, then(&matrix, &ctm), depth + 1);
                     }
                 }
@@ -530,7 +576,7 @@ impl<'a> PageReader<'a> {
     }
 }
 
-fn read_page(doc: &Document, page_number: u32, id: lopdf::ObjectId) -> PrintPage {
+fn read_page(doc: &Document, page_number: u32, id: lopdf::ObjectId, inflated: &mut usize) -> PrintPage {
     let page = doc.get_dictionary(id).ok();
     let media = page
         .and_then(|p| inherited(doc, p, b"CropBox").or_else(|| inherited(doc, p, b"MediaBox")))
@@ -542,11 +588,15 @@ fn read_page(doc: &Document, page_number: u32, id: lopdf::ObjectId) -> PrintPage
     let (w, h) = ((media[2] - media[0]).abs(), (media[3] - media[1]).abs());
     let rotate = page.and_then(|p| inherited(doc, p, b"Rotate")).and_then(number).map_or(0, |r| (r as i64).rem_euclid(360) / 90 * 90);
     let resources = page.and_then(|p| inherited(doc, p, b"Resources")).and_then(|o| dict_of(doc, o));
-    let mut reader = PageReader { doc, glyphs: Vec::new(), images: 0, operations: 0, skipped: Vec::new() };
+    let mut reader = PageReader { doc, glyphs: Vec::new(), images: 0, operations: 0, skipped: Vec::new(), inflated: *inflated };
     match doc.get_page_content_with_limit(id, MAX_STREAM_BYTES) {
-        Ok(content) => reader.run(&content, resources, IDENTITY, 0),
+        Ok(content) => {
+            reader.inflated = reader.inflated.saturating_add(content.len());
+            reader.run(&content, resources, IDENTITY, 0);
+        }
         Err(e) => reader.skip(format!("the page's content would not open: {e}")),
     }
+    *inflated = reader.inflated;
     // Points before rotation to millimetres as viewed.
     let view = |p: [f64; 2]| -> [f64; 2] {
         let (x, y) = (p[0] - x0, p[1] - y0);

@@ -49,6 +49,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "print": path,
         "pages": pages,
         "pages_not_read": text.pages_not_read,
+        "skipped": text.skipped,
         "callouts": callouts,
     });
     // With the part's model: each callout matched to the model's exact sizes (`print.match`).

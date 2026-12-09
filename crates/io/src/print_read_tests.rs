@@ -143,3 +143,29 @@ fn glyphs_placed_one_by_one_join_into_one_span() {
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].text, "2.362");
 }
+
+#[test]
+fn broken_and_cut_short_pdfs_are_refused_or_read_never_a_crash() {
+    let whole = pdf(
+        "BT /F1 12 Tf 100 700 Td (2X .177 THRU) Tj ET q 1 0 0 1 10 10 cm /X1 Do Q",
+        "Helvetica",
+        Some(90),
+        Some(("BT /F1 10 Tf 0 0 Td (1.250) Tj ET", [1.0, 0.0, 0.0, 1.0, 50.0, 50.0])),
+    );
+    assert!(read_print_text(&whole).is_ok());
+    // Every cut a seventh of the way along, byte by byte.
+    for end in (0..whole.len()).step_by(7) {
+        let _ = read_print_text(&whole[..end]);
+    }
+    // A few hundred seeded byte flips.
+    let mut seed: u64 = 0x5e_ed0f_9a17;
+    for _ in 0..300 {
+        let mut broken = whole.clone();
+        for _ in 0..4 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let at = (seed >> 33) as usize % broken.len();
+            broken[at] ^= (seed >> 24) as u8 | 1;
+        }
+        let _ = read_print_text(&broken);
+    }
+}
