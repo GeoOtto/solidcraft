@@ -344,7 +344,25 @@ fn george_plate() -> solidcraft_kernel::Body {
 #[ignore = "timing: George's plate, 1/8 in ball, coarse (2026-12-08)"]
 fn george_plate_timing() {
     let part = Part3d::read(&[george_plate().record()], &Frame::IDENTITY).unwrap();
-    let stack = ball(3.175);
+    let stack = if std::env::var("GP_HOLDER").is_ok() {
+        // A real tool: a 6 mm shank above the flutes and a 40 / 63 mm holder above that.
+        let mut t = tool(ToolKind::BallEndMill, 3.175, 3.175 / 2.0);
+        t.flute_length = 9.0;
+        t.shoulder_length = 12.0;
+        t.shaft_diameter = 6.0;
+        t.body_length = 25.0;
+        t.holder = Some(solidcraft_cam_model::Holder {
+            description: String::new(),
+            product_id: None,
+            segments: vec![
+                solidcraft_cam_model::HolderSegment { height: 30.0, lower_diameter: 30.0, upper_diameter: 40.0 },
+                solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 63.0, upper_diameter: 63.0 },
+            ],
+        });
+        Stack::of(&t, 0.0).unwrap()
+    } else {
+        ball(3.175)
+    };
     let tol = 0.01016;
     let s = SteepShallow {
         slope: 30f64.to_radians(),
