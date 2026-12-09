@@ -25,6 +25,7 @@ use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
 
 use super::CommandSpec;
+use super::manufacture_pictures::Pictures;
 use crate::params::bad;
 use crate::schema::manufacture_output::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -291,10 +292,19 @@ fn generator() -> String {
 
 /// The sheet of one setup (the program's other setups are left out, but count for its index).
 fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>) -> SetupSheet {
+    build_sheet_with(s, setup, toolpaths, program, None)
+}
+
+/// [`build_sheet`] naming the pictures written beside it.
+fn build_sheet_with(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, pictures: Option<&Pictures>) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let no_extras = std::collections::BTreeMap::new();
-    let no_pictures = std::collections::BTreeMap::new();
+    let mut extras = std::collections::BTreeMap::new();
+    let mut tool_pictures = std::collections::BTreeMap::new();
+    if let Some(p) = pictures {
+        extras.insert(setup.id.clone(), sheet::SetupExtras { picture: p.setup.clone(), plan_picture: p.top.clone(), ..Default::default() });
+        tool_pictures = p.tools.clone();
+    }
     let order: Vec<String> = m.setups.iter().map(|x| x.id.clone()).collect();
     let created = utc_now();
     let design = (!s.doc.name.trim().is_empty()).then_some(s.doc.name.as_str());
@@ -310,8 +320,8 @@ fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Opti
         machines: &m.machines,
         created: created.as_deref(),
         setup_order: &order,
-        extras: &no_extras,
-        tool_pictures: &no_pictures,
+        extras: &extras,
+        tool_pictures: &tool_pictures,
     })
 }
 
@@ -709,12 +719,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             .then(|| setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id)).map(|m| m.post.clone()))
             .flatten(),
     };
-    let mut built = build_sheet(s, &setup, &toolpaths, Some(&program_record));
-    warnings.extend(built.warnings.iter().cloned());
-    // The machinist reading the sheet sees the same red lines first.
-    built.warnings.splice(0..0, alerts.iter().map(|a| format!("WARNING: {a}")));
-    let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
-    let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
+    // Checked before anything is written: a sheet that can't be made writes nothing.
+    sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record))).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
     let mut lines = 0;
     for (path, program) in files.iter().zip(&programs) {
@@ -724,6 +730,27 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             warnings.push(format!("T{t} is loaded by hand: its program is {}", path.display()));
         }
     }
+    // The pictures beside the programs, before the sheet that names them (George, 2026-12-06).
+    // A picture never stops the post: one that can't be drawn or written is a warning.
+    let mut pictures = super::manufacture_pictures::make_pictures(s, &setup, &file_stem, w.cancel);
+    for (name, bytes) in std::mem::take(&mut pictures.files) {
+        match write_file(&folder.join(&name), &bytes) {
+            Ok(()) => pictures.files.push((name, Vec::new())),
+            Err(e) => {
+                pictures.warnings.push(format!("The picture {name} was not written: {e}"));
+                pictures.drop_file(&name);
+            }
+        }
+    }
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), Some(&pictures));
+    warnings.extend(built.warnings.iter().cloned());
+    // A picture left out is said on the sheet too, where the operator looks for it.
+    built.warnings.extend(pictures.warnings.iter().cloned());
+    warnings.extend(pictures.warnings);
+    // The machinist reading the sheet sees the same red lines first.
+    built.warnings.splice(0..0, alerts.iter().map(|a| format!("WARNING: {a}")));
+    let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
+    let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     write_file(&sheet_path, json.as_bytes())?;
     let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
     let out = PostResult {

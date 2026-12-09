@@ -146,6 +146,13 @@ pub mod colors {
     pub const BG_BOTTOM: Rgb = Rgb(203, 210, 221);
     /// What the section cap is tinted toward.
     pub const SECTION_CAP: Rgb = solidcraft_viewport::SECTION_CAP;
+    /// Machining pictures (the setup sheet's): the stock, drawn see-through around the part.
+    pub const CAM_STOCK: Rgb = Rgb(120, 170, 220);
+    /// A fixture or vise holding the part.
+    pub const CAM_FIXTURE: Rgb = Rgb(110, 116, 128);
+    /// A tool's cutter and shank, and its holder.
+    pub const CAM_TOOL: Rgb = Rgb(196, 160, 70);
+    pub const CAM_HOLDER: Rgb = Rgb(140, 146, 156);
 }
 
 /// The colours a headless scene is drawn in. [`Palette::DEFAULT`] is [`colors`], the light

@@ -941,3 +941,29 @@ fn a_height_that_could_not_be_worked_out_is_said_and_posted_end_to_end() {
     assert!(says(&sim), "{sim}");
     let _ = std::fs::remove_dir_all(&gcode);
 }
+
+#[test]
+fn the_sheet_names_only_the_pictures_written_beside_it() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let dir = scratch("pictures");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    let sheet: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("a.sheet.json")).unwrap()).unwrap();
+    let su = &sheet["setups"][0];
+    let mut named: Vec<&str> = [&su["picture"], &su["plan_picture"]].into_iter().filter_map(Value::as_str).collect();
+    named.extend(su["tools"].as_array().into_iter().flatten().filter_map(|t| t["picture"].as_str()));
+    for name in &named {
+        let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(bytes.starts_with(b"\x89PNG"), "{name} is a PNG");
+    }
+    // Whatever renderer this test process has: drawn pictures are named with the sheet's stem, and
+    // none drawn is said.
+    if named.is_empty() {
+        assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("No ")), "{r}");
+    } else {
+        assert!(named.iter().all(|n| n.starts_with("a ")), "{named:?}");
+    }
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
