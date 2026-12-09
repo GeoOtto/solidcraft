@@ -161,6 +161,11 @@ fn clearance_of(
         ..PartCheckOptions::default()
     };
     let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).map_err(|e| e.to_string())?;
+    // A move the check could not follow, or where the part could not answer, has no clearance
+    // to give: the poses that were measured would read as the whole move's.
+    if let Some(l) = report.left_out.first() {
+        return Err(format!("this move could not be checked: {}", l.why));
+    }
     let c = report.min_clearance.first().copied().flatten().ok_or_else(|| "the check found no position of the tool on this move".to_string())?;
     // Between two poses checked a point of the tool travels at most `pose_step`, so the clearance
     // there is at most half that below the nearer pose's.
