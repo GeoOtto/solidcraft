@@ -38,11 +38,13 @@ mod geom2;
 mod grow;
 pub mod offset;
 pub mod pocket;
+pub mod probe;
 pub mod remaining;
 pub mod resolve;
 pub mod slot;
 pub mod thread;
 pub mod trace;
+mod trim;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -51,7 +53,9 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, CutDirection, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
+};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -69,6 +73,11 @@ pub struct Geometry {
     pub top: Option<f64>,
     /// Holes (or bosses, for an external thread) to thread mill, with their diameters.
     pub threads: Vec<ThreadHole>,
+    /// The features a probing operation measures.
+    pub probe_targets: Vec<probe::ProbeTarget>,
+    /// The solids round them (the part, as prisms, and the fixtures), which a probe's moves are
+    /// checked against.
+    pub obstacles: Vec<probe::Obstacle>,
     /// For a 2D chamfer: areas enclosed by picked hole edges, the material OUTSIDE each (a
     /// picked hole's loop as a filled region). The chamfer runs inside them. `regions` are the
     /// other way round: material inside, chamfered from outside.
@@ -118,6 +127,10 @@ impl Feeds {
 pub struct Cutter {
     /// Cutting radius, mm.
     pub radius: f64,
+    /// Whether the tool cuts at its centre (the tool record's `centre_cutting`; `None` = not
+    /// known). A tool known not to (an inserted cutter, a core-type end mill) keeps the entry
+    /// helix it was given: a smaller orbit could leave a post its dead centre rides down onto.
+    pub centre_cutting: Option<bool>,
 }
 
 impl Cutter {
@@ -134,7 +147,7 @@ impl Cutter {
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        Ok(Cutter { radius: r })
+        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting })
     }
 }
 
@@ -181,6 +194,40 @@ pub fn generate_until<K: Regions>(
         OperationKind::Positional { origin, x_axis, z_axis, strategy } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return Err(ToolpathError::Unsupported("simultaneous multi-axis strategies")),
     };
+    // A probe turns no spindle and runs no coolant: its feed is its own (`Probe::feed`).
+    if let Strategy::Probe(settings) = strategy {
+        if tool.kind != solidcraft_cam_model::ToolKind::Probe {
+            return Err(ToolpathError::Probe(format!("tool {} ({}) is not a probe", tool.number, tool.id)));
+        }
+        let (targets, obstacles) = if settings.from_stock {
+            if work_plane.is_some() {
+                return Err(ToolpathError::Unsupported("probing from the stock on a tilted work plane"));
+            }
+            probe::onto_stock(&geometry.probe_targets, &geometry.obstacles, &setup.stock)?
+        } else {
+            (geometry.probe_targets.clone(), geometry.obstacles.clone())
+        };
+        let highest = targets.iter().map(|t| probe::top_of(&t.feature)).fold(f64::NEG_INFINITY, f64::max);
+        let clearance = face::stock_top(&setup.stock, work_plane.as_ref()).map_or(highest, |t| t.max(highest)) + drill::DEFAULT_CLEARANCE_ABOVE;
+        let bands = probe::tool_bands(tool)?;
+        let (moves, mut findings) = probe::probe(kernel, settings, &targets, &obstacles, &bands, clearance)?;
+        // Library workholding is not among the obstacles yet (its models are read only where a
+        // fixture library folder is given): each fixture is named as unchecked, which holds Post,
+        // never passed over in silence.
+        if !setup.workholding.is_empty() {
+            let at = moves.iter().find(|m| m.kind != solidcraft_cam_model::MoveKind::Rapid).map_or([0.0, 0.0, clearance], |m| m.to);
+            findings.extend(probe::workholding_unchecked(&setup.workholding).into_iter().map(|kind| solidcraft_cam_model::Finding { at, kind }));
+        }
+        return Ok(Toolpath {
+            operation: op.id.clone(),
+            tool: tool.id.clone(),
+            spindle_rpm: 0.0,
+            coolant: Coolant::Off,
+            work_plane,
+            moves,
+            findings,
+        });
+    }
     // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
     if let Strategy::Face { passes }
     | Strategy::Contour2d { passes, .. }
@@ -323,8 +370,12 @@ pub fn generate_until<K: Regions>(
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
         // control's engraving cycle), not here.
         Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),
+        Strategy::Probe(_) => return Err(ToolpathError::Unsupported("probing here (made above)")),
         // Scribing drops imported curves onto the part's surface: `solidcraft-cam-scribe` makes it.
         Strategy::Scribe { .. } => return Err(ToolpathError::Unsupported("scribing here (the scribing crate makes it)")),
+        Strategy::DovetailFlanks { .. } => return Err(ToolpathError::Unsupported("dovetail flanks (not built yet: plan \"Dovetail pre-op OP 40\")")),
+        Strategy::ManualNc(_) => return Err(ToolpathError::Unsupported("a Manual NC entry here (cam-model's `ManualNc::toolpath` makes it)")),
+        Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }
