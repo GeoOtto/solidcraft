@@ -256,6 +256,7 @@ pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>]
     let t = std::time::Instant::now();
     shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
     crate::timing(&format!("steep&shallow shallow passes ({} moves total)", out.moves.len()), t);
+    crate::asked_report("shallow passes");
     if let Some(end) = at
         && end[2] < link_z
     {
@@ -600,6 +601,9 @@ fn steep_passes(
     }
     let count = count as usize;
     let dz = (zhi - zlo) / count as f64;
+    crate::timing_note(&format!("steep: {count} levels {dz:.4} apart from {zhi:.3} to {zlo:.3}, cell {:.4}, grid {} x {}, tolerance {}, stepdown {}", sp.cell, sp.n, sp.m, s.tolerance, s.stepdown));
+    crate::asked_report("split");
+    let (mut t_water, mut t_push, mut n_loop_pts) = (0.0f64, 0.0f64, 0usize);
     // The box of the steep cells, a cell round.
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for i in 0..sp.n {
@@ -640,7 +644,10 @@ fn steep_passes(
         stop.check()?;
         stop.report(0.1 + 0.5 * k as f64 / count as f64);
         let z = zhi - dz * k as f64;
+        let t = std::time::Instant::now();
         let level = crate::waterline::level(part, &wide, z, lo, hi, sp.cell, s.tolerance, stop)?;
+        t_water += t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
         let unsettled = level.unsettled.first().map(|&p| Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
         let mut pieces: Vec<Vec<Pushed>> = Vec::new();
         for lp in &level.loops {
@@ -678,8 +685,13 @@ fn steep_passes(
                 pieces.push(run);
             }
         }
+        n_loop_pts += level.loops.iter().map(Vec::len).sum::<usize>();
+        t_push += t.elapsed().as_secs_f64();
         levels.push((z, unsettled, pieces));
     }
+    crate::timing_note(&format!("steep: waterlines {t_water:.2} s, pushes {t_push:.2} s ({n_loop_pts} outline points)"));
+    crate::asked_report("steep waterlines + pushes");
+    let t_str = std::time::Instant::now();
     // Proved moves between neighbours; a piece is cut where a move can't be proved. Each
     // stretch between two neighbours, at every height, is worked out apart on every core at once
     // (George, 2026-12-08: a small plate took minutes, the cores waiting on one hole's stretches
@@ -757,6 +769,9 @@ fn steep_passes(
         }
         Ok(steps)
     })?;
+    crate::timing(&format!("steep: stretches ({} jobs)", jobs.len()), t_str);
+    crate::asked_report("steep stretches");
+    let t_held = std::time::Instant::now();
     let mut stretches = stretches.into_iter();
     let mut groups: Vec<Vec<Vec<[f64; 3]>>> = Vec::new();
     for (z, unsettled, pieces) in levels {
@@ -809,7 +824,12 @@ fn steep_passes(
             .collect();
         groups.push(left);
     }
+    crate::timing("steep: held-off checks", t_held);
+    crate::asked_report("steep held-off");
+    let t_keep = std::time::Instant::now();
     keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
+    crate::timing("steep: smoothing + proofs (keep_all)", t_keep);
+    crate::asked_report("steep keep_all");
     Ok(())
 }
 

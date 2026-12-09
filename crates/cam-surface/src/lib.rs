@@ -108,3 +108,41 @@ pub fn timing(label: &str, since: std::time::Instant) {
         }
     }
 }
+
+/// Timing build only: how many questions the facets answered, and the time spent in them (ns),
+/// for drop, fits and check_move.
+pub static ASKED: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+/// Timing build only: adds one question of kind `k` (0 drop, 1 fits, 2 check_move) taking `since`.
+pub fn asked(k: usize, since: std::time::Instant) {
+    use std::sync::atomic::Ordering;
+    if let (Some(n), Some(t)) = (ASKED.get(2 * k), ASKED.get(2 * k + 1)) {
+        n.fetch_add(1, Ordering::Relaxed);
+        t.fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+/// Timing build only: prints and clears the question counts under `label`.
+pub fn asked_report(label: &str) {
+    use std::sync::atomic::Ordering;
+    if std::env::var_os("MILLMOLD_SURFACE_TIMING").is_some() {
+        let v: Vec<u64> = ASKED.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "[surface timing] {label} questions: drop {} ({:.2} s summed), fits {} ({:.2} s), check_move {} ({:.2} s)",
+                v[0], v[1] as f64 * 1e-9, v[2], v[3] as f64 * 1e-9, v[4], v[5] as f64 * 1e-9
+            );
+        }
+    }
+}
+
+/// Timing build only: prints a line under MILLMOLD_SURFACE_TIMING.
+pub fn timing_note(text: &str) {
+    if std::env::var_os("MILLMOLD_SURFACE_TIMING").is_some() {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!("[surface timing] {text}");
+        }
+    }
+}

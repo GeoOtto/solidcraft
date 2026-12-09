@@ -488,15 +488,24 @@ impl Surface for Part3d {
 impl Surface for crate::facets::Facets {
     fn drop(&self, stack: &Stack, x: f64, y: f64, _tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
         stop.check()?;
-        self.drop_at(stack, x, y)
+        let t = std::time::Instant::now();
+        let r = self.drop_at(stack, x, y);
+        crate::asked(0, t);
+        r
     }
     fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, _tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError> {
         stop.check()?;
-        self.fits_at(stack, x, y, z)
+        let t = std::time::Instant::now();
+        let r = self.fits_at(stack, x, y, z);
+        crate::asked(1, t);
+        r
     }
     fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], _resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError> {
         stop.check()?;
-        self.move_clear(stack, a, b)
+        let t = std::time::Instant::now();
+        let r = self.move_clear(stack, a, b);
+        crate::asked(2, t);
+        r
     }
     fn bounds(&self) -> Option<Box3> {
         crate::facets::Facets::bounds(self)
