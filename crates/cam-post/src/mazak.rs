@@ -393,7 +393,8 @@ impl<'a> Mazak<'a> {
                 self.warn(Some(&s.setup.name), &format!("the setup is for machine `{m}`, not `{}`; posted for this machine anyway", job.machine.id));
             }
             for tp in s.toolpaths {
-                let tool = find_tool(job.tools, tp).ok();
+                // A toolpath with no moves takes no tool: it is left out below.
+                let tool = if crate::haas::has_no_moves(tp) { None } else { find_tool(job.tools, tp).ok() };
                 if let Some(tool) = tool
                     && let Some(other) = order.iter().flatten().find(|t| t.number == tool.number && t.id != tool.id)
                 {
@@ -451,6 +452,7 @@ impl<'a> Mazak<'a> {
                 index += 1;
                 let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
                 let posted = match (tool, &offset) {
+                    _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(tp)),
                     (None, _) => Err(format!("its tool `{}` is not in the job's tool list", tp.tool)),
                     (_, Err(why)) => Err(why.clone()),
                     _ if comp.is_some_and(|c| c != Compensation::Computer) => Err(format!(
