@@ -180,6 +180,7 @@ fn vise_def() -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
         proshop: Some("https://example.com/fixtures/FX-1".into()),
     }
 }
@@ -288,7 +289,7 @@ fn setup_holding(def: &FixtureDef) -> Setup {
     setup.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
     let config =
         FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
-    setup.workholding = vec![FixtureUse { def: def.clone(), config, at: None }];
+    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None }];
     setup
 }
 

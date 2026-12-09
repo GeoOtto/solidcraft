@@ -13,6 +13,11 @@ use solidcraft_engine::cmd::manufacture_toolpath::GenerateDone;
 
 use crate::SolveApp;
 
+/// How soon after a progress tick from a worker the window draws again: the bar moves ten times
+/// a second at most.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) const PROGRESS_REPAINT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// A generate being made on a worker thread. Dropped (the window closed), it stops the worker.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Generating {
@@ -90,7 +95,9 @@ fn spawn(job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params:
                     // Never back: a piece reported late from another thread can't undo progress.
                     *slot = Some(slot.map_or(f, |was: f64| was.max(f)));
                 }
-                worker_ctx.request_repaint();
+                // The bar moves ten times a second at most: a repaint for every tick kept the window
+                // drawing flat out the whole time a toolpath was made.
+                worker_ctx.request_repaint_after(PROGRESS_REPAINT);
             };
             let done = job.run(&worker_stop, &progress);
             let _ = tx.send(done);

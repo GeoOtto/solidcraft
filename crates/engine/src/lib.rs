@@ -410,6 +410,22 @@ pub enum Sel {
         index: usize,
         point: Vec3,
     },
+    /// A point of a drawn toolpath (Manufacture): where move `index` of the operation's toolpath
+    /// ends, in design coordinates, as the view draws it. Picked for measuring; nothing else
+    /// takes it.
+    ToolpathPoint {
+        operation: String,
+        index: usize,
+        point: Vec3,
+    },
+    /// One move of a drawn toolpath, in design coordinates as the view draws it: its start and
+    /// end for a straight move, the drawn points along an arc. Picked for measuring; nothing
+    /// else takes it.
+    ToolpathMove {
+        operation: String,
+        index: usize,
+        points: Vec<Vec3>,
+    },
 }
 
 impl Sel {

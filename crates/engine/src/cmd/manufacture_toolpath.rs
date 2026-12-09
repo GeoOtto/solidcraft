@@ -212,6 +212,11 @@ impl Frame {
         add(self.origin, self.dir_out(p))
     }
 
+    /// A design direction in this frame's coordinates.
+    pub(crate) fn dir_in(&self, d: [f64; 3]) -> [f64; 3] {
+        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
+    }
+
     pub(crate) fn dir_out(&self, d: [f64; 3]) -> [f64; 3] {
         add(add(scale(self.x, d[0]), scale(self.y, d[1])), scale(self.z, d[2]))
     }
@@ -241,7 +246,7 @@ fn span(heights: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
 }
 
 /// A planar face whose outward normal is along `frame`'s +Z: a pocket floor. Its regions.
-fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
+pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
     let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, face) else {
         return Err(format!("`{reference}` is not a flat face"));
     };
@@ -532,6 +537,7 @@ fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str
         }
         return Ok((h, d, b.name.clone()));
     }
+    let mut below = false;
     for cone in faces.iter().copied().filter(|f| round_about(frame, b, *f, at) == Some(false)) {
         for (wall, pts) in neighbours(b, cone) {
             if round_about(frame, b, wall, at) != Some(true) {
@@ -544,8 +550,13 @@ fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str
                 h.top = top;
                 return Ok((h, d, b.name.clone()));
             }
-            return Err(lower());
+            // Another wall round the same axis may still be the one this cone sits on (a
+            // chamfered step between two bores): the answer must not depend on face order (Vera).
+            below = true;
         }
+    }
+    if below {
+        return Err(lower());
     }
     Err(format!("`{reference}`: no hole wall meets this edge: pick the hole's wall or its round top edge"))
 }
@@ -1014,6 +1025,9 @@ pub struct DisplayPath {
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
+    /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
+    /// there (the first point: the first piece's), so a click on a piece names its move.
+    pub moves: Vec<usize>,
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -1041,10 +1055,18 @@ pub struct ShownFinding {
 
 struct Entry {
     session: u64,
+    /// Which toolpath this is: a number no other entry made in this process has.
+    made: u64,
     operation: String,
     setup: String,
-    /// Hash of the operation, its tool and its setup (operations left out).
+    /// Hash of the operation (its hand edits left out), its tool and its setup (operations left
+    /// out): what the strategy's toolpath depends on.
     key: u64,
+    /// Hash of the operation's hand edits: what the edited toolpath also depends on.
+    edits: u64,
+    /// The strategy's own toolpath, before the hand edits: a change of edits alone runs them
+    /// again on it without making it again.
+    raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
     /// The design revision it was last found current at.
@@ -1061,25 +1083,30 @@ const MAX_KEPT: usize = 256;
 
 static STORE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
+/// The next [`Entry::made`].
+static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// What an operation's toolpath depends on, besides the bodies' shapes.
 fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
-    key_in(&s.doc.manufacture, op_id)
+    key_in(s, &s.doc.manufacture, op_id)
 }
 
 /// [`key_of`] in the program `mfg` (the design's, or one with an open form's draft in it).
-fn key_in(mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
+fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
     let tool = mfg.tool(&op.tool);
     let mut bare = setup.clone();
     bare.operations.clear();
+    let mut op = op.clone();
+    op.edits.clear();
     let mut h = DefaultHasher::new();
-    serde_json::to_string(op).ok()?.hash(&mut h);
+    serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
     // Rest roughing also depends on every operation before it in the setups it starts from.
@@ -1102,6 +1129,8 @@ fn key_in(mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option
             serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
         }
     }
+    // A scribe reads imported curves (and where earlier setups leave the stock).
+    super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -1191,6 +1220,15 @@ fn stock_before(
     Ok((stock.map_err(|e| e.to_string())?, skipped))
 }
 
+/// Hash of operation `op_id`'s hand edits.
+fn edits_of(s: &Session, op_id: &str) -> Option<u64> {
+    let (si, oi) = s.doc.manufacture.find_operation(op_id)?;
+    let op = s.doc.manufacture.setups.get(si)?.operations.get(oi)?;
+    let mut h = DefaultHasher::new();
+    serde_json::to_string(&op.edits).ok()?.hash(&mut h);
+    Some(h.finish())
+}
+
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
     bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| b.body.same_shape(shape)))
 }
@@ -1200,11 +1238,47 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     if e.checked == Some(s.doc_revision()) {
         return true;
     }
-    let ok = key_of(s, &e.operation).is_some_and(|(k, setup)| k == e.key && setup == e.setup) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies));
+    let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
         e.checked = Some(s.doc_revision());
     }
     ok
+}
+
+/// Whether the strategy's toolpath in `e` still matches the design (its hand edits aside).
+fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
+    key_of(s, &e.operation).is_some_and(|(k, setup)| k == e.key && setup == e.setup) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+}
+
+/// The current toolpath of `op_id` (hand edits run), when there is one.
+pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>> {
+    let st = s.world_state().ok()?;
+    cached(s, &st, op_id).map(|(t, _)| t)
+}
+
+/// What a setup's toolpaths are now, as one number, for work that follows them (Simulate run in
+/// the background): it changes whenever any of the setup's operations gets a different current
+/// toolpath (made again, edited, added, removed, suppressed or reordered), and it is `None` while
+/// any of them has no current toolpath (not generated yet, or out of date). One that nothing could
+/// be made for has one, empty, with its [`FindingKind::NotGenerated`]. Each call checks the
+/// operations' keys, so ask it when the design's revision changes or a Generate ends, not every
+/// frame.
+///
+/// Toolpaths only: a check that reads anything else (the machine, the tool holders, the stock
+/// body, fixture library files, the setup's zero) must add those to its own key.
+pub fn setup_toolpaths_key(s: &Session, setup: &str) -> Option<u64> {
+    let su = s.doc.manufacture.setup(setup)?;
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut h = DefaultHasher::new();
+    setup.hash(&mut h);
+    for op in su.operations.iter().filter(|o| !o.suppressed) {
+        let made =
+            kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).find_map(|e| current(s, st.as_deref(), e).then_some(e.made))?;
+        op.id.hash(&mut h);
+        made.hash(&mut h);
+    }
+    Some(h.finish())
 }
 
 /// Every generated toolpath of this session's design that is still current, in program order.
@@ -1267,7 +1341,8 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
 /// [`toolpath_of`], stopping when `stop`'s flag is set ([`STOPPED`]) and telling it how far it
 /// has got.
 fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
-    toolpath_made(s, st, op_id, stop).map_err(height_words)
+    let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
+    Ok((with_zero_finding(s, op_id, toolpath), stats, reused))
 }
 
 /// A strategy's refusal of heights it can't cut between, in the words on the operation's form
@@ -1280,7 +1355,27 @@ fn height_words(error: String) -> String {
     error
 }
 
-fn toolpath_made(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+/// `toolpath` with a [`FindingKind::ZeroPicksMoved`](solidcraft_doc::manufacture::model::FindingKind)
+/// added when its setup's zero was set from picks that no longer give it. It is asked afresh every
+/// time a toolpath is handed out, kept toolpaths too, because the faces picked may belong to a
+/// body no toolpath reads (a fixture, the stock), so no toolpath's key notices them moving.
+fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some(finding) = mfg.find_operation(op_id).and_then(|(si, _)| mfg.setups.get(si)).and_then(|setup| super::manufacture_zero::finding(s, setup))
+    else {
+        return toolpath;
+    };
+    let mut held = (*toolpath).clone();
+    held.findings.push(finding);
+    Arc::new(held)
+}
+
+/// [`toolpath_with`] before the setup's zero is looked at. Every operation gives a toolpath
+/// (George, 2026-12-08: "the programmer takes all responsibility"): one the strategy can't make
+/// is an empty toolpath carrying a [`FindingKind::NotGenerated`] that says why, kept like any
+/// other until what it depends on changes. Only an operation that isn't in the program, or a
+/// stop ([`STOPPED`], never kept), is an error.
+fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
         stop.report(1.0);
         return Ok((t, stats, true));
@@ -1293,16 +1388,145 @@ fn toolpath_made(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
-    let tool = mfg.tool(&op.tool).ok_or_else(|| format!("its tool {:?} is not in the program", op.tool))?;
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
     let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
     let op = resolved.as_ref().unwrap_or(op);
-    let frame = Frame::of_operation(&setup.wcs, op)?;
+    // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
+    let manual = solidcraft_doc::manufacture::is_manual_nc(op);
+    let tool = if manual { None } else { mfg.tool(&op.tool) };
+    let frame = Frame::of_operation(&setup.wcs, op);
+    let made = match (tool, &frame) {
+        (None, _) if !manual => Err(format!("its tool {:?} is not in the program", op.tool)),
+        (_, Ok(frame)) => strategy_toolpath(s, st, (si, oi), op, tool, frame, stop),
+        (_, Err(why)) => Err(why.clone()),
+    };
+    // A stop is never kept, nor turned into a finding: the operation is simply not made yet.
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
+    stop.report(1.0);
+    let (raw, mut used, bodies_read) = match made {
+        Ok(made) => made,
+        Err(why) => (Arc::new(not_generated(op, height_words(why))), Vec::new(), None),
+    };
+    // Made just now (not kept from before): what the heights and the stock read go with it.
+    let raw = if bodies_read.is_none() {
+        used.extend(super::manufacture_heights::bodies_read(op));
+        if let Stock::Body { body } = &setup.stock {
+            used.push(body.clone());
+        }
+        match unresolved {
+            Some(u) => {
+                let mut raw = (*raw).clone();
+                let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
+                raw.findings.push(Finding { at, kind: FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why } });
+                Arc::new(raw)
+            }
+            None => raw,
+        }
+    } else {
+        raw
+    };
+    // The hand edits, run on it and checked (`manufacture_toolpath_edit`). A Manual NC entry
+    // takes no edits (`doc::manufacture` refuses them): it has no tool, so it skips them here.
+    let toolpath = match (tool, &frame) {
+        (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
+        _ => (*raw).clone(),
+    };
+    let wcs = Frame::of_wcs(&setup.wcs)?;
+    let paths = Arc::new(display_paths(&wcs, &toolpath));
+    let axis = tool_axis(&wcs, &toolpath);
+    let findings = Arc::new(placed_findings(&wcs, &toolpath));
+    let mut stats = stats_of(&toolpath);
+    stats.generate_time_s = started.elapsed().as_secs_f64();
+    let toolpath = Arc::new(toolpath);
+    let bodies = match bodies_read {
+        Some(b) => b,
+        None => {
+            used.extend(setup.part_bodies.iter().cloned());
+            used.sort();
+            used.dedup();
+            used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect()
+        }
+    };
+    if let (Some((key, setup_id)), Some(edits)) = (key_of(s, op_id), edits_of(s, op_id)) {
+        let mut kept = store();
+        kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
+        let raw = raw.clone();
+        if kept.len() >= MAX_KEPT {
+            let extra = kept.len() + 1 - MAX_KEPT;
+            kept.drain(..extra);
+        }
+        kept.push(Entry {
+            session: s.uid,
+            made: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            operation: op_id.to_string(),
+            setup: setup_id,
+            key,
+            edits,
+            raw,
+            bodies,
+            checked: Some(s.doc_revision()),
+            toolpath: toolpath.clone(),
+            stats: stats.clone(),
+            paths,
+            axis,
+            findings,
+        });
+    }
+    Ok((toolpath, stats, false))
+}
+
+/// What a strategy makes of `op` (operation `oi` of setup `si`, its heights resolved) before the
+/// hand edits: the toolpath, the bodies it read, and (when kept from before) those bodies' shapes.
+/// An error says why nothing could be made, or that `stop` stopped it ([`STOPPED`]).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn strategy_toolpath(
+    s: &Session,
+    st: &ModelState,
+    (si, oi): (usize, usize),
+    op: &Operation,
+    tool: Option<&Tool>,
+    frame: &Frame,
+    stop: Stop<'_>,
+) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>), String> {
+    // An adaptive level's separate pockets (2D adaptive, and each level of 3D adaptive) are
+    // planned on the kernel's threads at once. Told once; later calls do nothing.
+    solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
+    let mfg = &s.doc.manufacture;
+    let setup = mfg.setups.get(si).ok_or("the operation's setup is gone")?;
+    let op_id = op.id.as_str();
+    // Only a Manual NC entry comes without its tool (`made_toolpath`).
+    let need_tool = || tool.ok_or_else(|| format!("its tool {:?} is not in the program", op.tool));
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
+    // Its moves are stored in the design, never made; reading them comes with the job import.
+    if matches!(strategy, Strategy::Locked(_)) {
+        return Err("imported toolpaths can't be shown in this version yet".into());
+    }
+    // The strategy's toolpath: kept when only the hand edits changed, else made again.
+    let kept_raw = {
+        let kept = store();
+        kept.iter()
+            .filter(|e| e.session == s.uid && e.operation == op_id)
+            .find(|e| strategy_current(s, Some(st), e))
+            .map(|e| (e.raw.clone(), e.bodies.clone()))
+    };
+    if let Some((raw, bodies)) = kept_raw {
+        return Ok((raw, Vec::new(), Some(bodies)));
+    }
+    // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
+    if matches!(strategy, Strategy::ManualNc(_)) {
+        return Ok((Arc::new(solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?), Vec::new(), None));
+    }
+    // Contract only so far (plan "Dovetail pre-op OP 40"): nothing cut yet, said so.
+    if matches!(strategy, Strategy::DovetailFlanks { .. }) {
+        return Ok((Arc::new(not_generated(op, "dovetail flanks are not made yet".into())), Vec::new(), None));
+    }
+    let tool = need_tool()?;
     // Rest roughing reads what the operations before it leave: their toolpaths run through the
     // simulation's conservative stock (never less than is there).
     let chain = rest_chain(mfg, si, oi);
@@ -1329,29 +1553,33 @@ fn toolpath_made(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     };
     // The 3D strategies have their own entry (`manufacture_surface`), which answers `None` for
     // every other strategy.
-    let (mut toolpath, mut used) =
+    let (mut raw, mut used) =
         match super::manufacture_surface::generate_3d(st, &mfg.setups, setup, op, tool, left.as_ref().map(|l| l as &dyn Remaining), inner)? {
             Some(made) => made,
             None => {
-                let (mut geometry, used, picks) = geometry(st, setup, &frame, strategy, tool)?;
-                bore_starts(s, st, setup, oi, &frame, &mut geometry);
-                let mut toolpath = match strategy {
+                let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
+                bore_starts(s, st, setup, oi, frame, &mut geometry);
+                let mut raw = match strategy {
                     // Engraving has its own crate: the text's font and the control's engraving cycle.
                     Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-                    _ => {
-                        // A 2D adaptive level's separate pockets are planned on the kernel's threads at once.
-                        solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
-                        solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?
-                    }
+                    // So has scribing: imported curves followed on the part's exact faces.
+                    // It never refuses: what it can't scribe is named in its findings.
+                    Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, frame) {
+                        Some((toolpath, read)) => {
+                            used.extend(read);
+                            toolpath
+                        }
+                        None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
+                    },
+                    _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
                 };
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
-                toolpath.findings.extend(picks);
-                (toolpath, used)
+                raw.findings.extend(picks);
+                (raw, used)
             }
         };
-    stop.report(1.0);
-    let first = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
-    toolpath.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));
+    let first = raw.moves.first().map_or([0.0; 3], |m| m.to);
+    raw.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));
     // A rest toolpath also depends on the bodies the setups before it cut and start from.
     for k in chain.iter().flatten() {
         if let Some(su) = mfg.setups.get(*k) {
@@ -1361,47 +1589,26 @@ fn toolpath_made(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             }
         }
     }
-    if let Some(u) = unresolved {
-        let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
-        toolpath.findings.push(Finding { at, kind: FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why } });
+    Ok((Arc::new(raw), used, None))
+}
+
+/// The toolpath of an operation nothing could be made for: no moves, and one
+/// [`FindingKind::NotGenerated`] at the zero of its frame saying `why`.
+fn not_generated(op: &Operation, why: String) -> Toolpath {
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    Toolpath {
+        operation: op.id.clone(),
+        tool: op.tool.clone(),
+        spindle_rpm: op.spindle_rpm,
+        coolant: op.coolant,
+        work_plane,
+        moves: Vec::new(),
+        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotGenerated { why } }],
+        control_profile: None,
     }
-    used.extend(super::manufacture_heights::bodies_read(op));
-    if let Stock::Body { body } = &setup.stock {
-        used.push(body.clone());
-    }
-    let wcs = Frame::of_wcs(&setup.wcs)?;
-    let paths = Arc::new(display_paths(&wcs, &toolpath));
-    let axis = tool_axis(&wcs, &toolpath);
-    let findings = Arc::new(placed_findings(&wcs, &toolpath));
-    let mut stats = stats_of(&toolpath);
-    stats.generate_time_s = started.elapsed().as_secs_f64();
-    let toolpath = Arc::new(toolpath);
-    used.extend(setup.part_bodies.iter().cloned());
-    used.sort();
-    used.dedup();
-    let bodies = used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect();
-    if let Some((key, setup_id)) = key_of(s, op_id) {
-        let mut kept = store();
-        kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key));
-        if kept.len() >= MAX_KEPT {
-            let extra = kept.len() + 1 - MAX_KEPT;
-            kept.drain(..extra);
-        }
-        kept.push(Entry {
-            session: s.uid,
-            operation: op_id.to_string(),
-            setup: setup_id,
-            key,
-            bodies,
-            checked: Some(s.doc_revision()),
-            toolpath: toolpath.clone(),
-            stats: stats.clone(),
-            paths,
-            axis,
-            findings,
-        });
-    }
-    Ok((toolpath, stats, false))
 }
 
 /// The toolpath of every operation of `setup` that is not suppressed, in program order, made
@@ -1453,7 +1660,7 @@ pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
 /// The first move's end and the tool axis there, in design coordinates.
 fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
     let frame = toolpath_frame(wcs, t);
-    let m = t.moves.iter().find(|m| !m.kind.is_marker())?;
+    let m = t.moves.iter().find(|m| !m.kind.is_marker() && !matches!(m.kind, MoveKind::Manual { .. }))?;
     let at = frame.point_out(m.to);
     let axis = unit(frame.dir_out(m.axis))?;
     Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))
@@ -1478,6 +1685,7 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
         .map(|p| DisplayPath {
             rapid: p.rapid,
             feed: p.feed,
+            moves: p.moves,
             points: p
                 .points
                 .into_iter()
@@ -1596,7 +1804,7 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBo
             return Outcome::Stopped;
         }
         let out = match toolpath_with(s, st, op, stop) {
-            Ok((t, stats, reused)) => Outcome::Made(Generated { operation: op.clone(), reused, stats, findings: t.findings.clone() }),
+            Ok((t, stats, reused)) => Outcome::Made(Generated { operation: op.clone(), edits: edits_on(s, op), reused, stats, findings: t.findings.clone() }),
             Err(_) if stopped(stop) => return Outcome::Stopped,
             Err(error) => Outcome::Failed(GenerateFailure { operation: op.clone(), error }),
         };
@@ -1605,7 +1813,13 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBo
     };
     let mut outcomes: Vec<Option<Outcome>> = std::iter::repeat_with(|| None).take(ops.len()).collect();
     for wave in waves(&s.doc.manufacture, ops) {
-        let done = solidcraft_kernel::map_on_threads(&wave, usize::MAX, |&i| one(i));
+        // The wave's operations side by side, sharing the cores CAM work may take (one is the
+        // window's): each operation's own searches get its share, never every core again, which
+        // ran cores times as many threads as cores and starved the view (George, 2026-12-09).
+        let cores = solidcraft_cam_par::threads().max(1);
+        let lanes = cores.min(wave.len()).max(1);
+        let inside = (cores / lanes).max(1);
+        let done = solidcraft_kernel::map_on_threads(&wave, lanes, |&i| solidcraft_cam_par::with_threads(inside, || one(i)));
         for (&i, out) in wave.iter().zip(done) {
             let out = out.unwrap_or_else(|| {
                 Outcome::Failed(GenerateFailure {
@@ -1627,6 +1841,11 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBo
         }
     }
     made
+}
+
+/// How many hand edits are turned on for an operation (0 for an unknown one).
+fn edits_on(s: &Session, op_id: &str) -> usize {
+    s.doc.manufacture.find_operation(op_id).map_or(0, |(si, oi)| s.doc.manufacture.setups[si].operations[oi].edits.iter().filter(|e| e.on).count())
 }
 
 /// The operations a generate asks for: one (and, with `dependents`, the rest roughing that
@@ -1794,7 +2013,7 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
 /// the design: what the view draws for that operation while its form is open.
 pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownToolpath> {
     let mfg = with_draft(&s.doc.manufacture, setup, draft)?;
-    let (key, setup_id) = key_in(&mfg, &draft.id)?;
+    let (key, setup_id) = key_in(s, &mfg, &draft.id)?;
     let st = s.world_state().ok()?;
     let kept = store();
     let e = kept
@@ -1906,13 +2125,14 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
 }
 
-/// Runs `job(0..n)` on the kernel's own threads, one for each core (adaptive clearing's separate
+/// Runs `job(0..n)` on the kernel's own threads, one for each core CAM work may take (adaptive clearing's separate
 /// pieces: `solidcraft_cam_toolpath::adaptive::use_spreader`). Each job writes its own answer, so
 /// the toolpath is the same on any number of cores.
 fn pieces_at_once(n: usize, job: &(dyn Fn(usize) + Sync)) {
     let items: Vec<usize> = (0..n).collect();
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    solidcraft_kernel::map_on_threads(&items, threads, |&i| job(i));
+    // The cores CAM work may take here (one is left for the window, and an operation made beside
+    // others has only its share).
+    solidcraft_kernel::map_on_threads(&items, solidcraft_cam_par::threads().max(1), |&i| job(i));
 }
 
 #[cfg(test)]

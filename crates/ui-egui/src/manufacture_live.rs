@@ -153,7 +153,8 @@ fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_s
                     if let Ok(mut at) = worker_at.lock() {
                         *at = f.max(*at);
                     }
-                    worker_ctx.request_repaint();
+                    // Ten times a second at most (see `manufacture_generate`).
+                    worker_ctx.request_repaint_after(crate::manufacture_generate::PROGRESS_REPAINT);
                 };
                 let done = job.run(&worker_stop, &progress);
                 let _ = tx.send(done);

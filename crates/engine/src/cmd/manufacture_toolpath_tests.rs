@@ -270,29 +270,86 @@ fn measure_gives_heights_in_the_setup_wcs() {
     assert!(refused(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": ["Nobody::F1"]})).contains("Nobody"));
 }
 
+/// Why `op` got no toolpath: Generate never refuses an operation, it gives an empty toolpath
+/// carrying a [`FindingKind::NotGenerated`] (George, 2026-12-08).
+pub(crate) fn not_generated(s: &mut Session, op: &str) -> String {
+    let made = run(s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(made["failed"], json!([]), "{made}");
+    assert_eq!(made["generated"][0]["stats"]["moves"], 0, "{made}");
+    let t: Toolpath = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+    assert!(t.moves.is_empty());
+    t.findings
+        .iter()
+        .find_map(|f| match &f.kind {
+            FindingKind::NotGenerated { why } => Some(why.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no NotGenerated finding in {:?}", t.findings))
+}
+
 #[test]
-fn failures_name_the_operation_and_a_setup_reports_each() {
+fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     let (mut s, setup) = plate();
     let hole = hole_face(&s);
     // A pocket on a hole wall is not a floor.
     let bad = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [hole], "passes": passes(20.0, 15.0)}));
     let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": bad})).contains("not a flat face"));
+    assert!(not_generated(&mut s, &bad).contains("not a flat face"));
+    // A setup's generate makes both: nothing failed, the bad one empty with its finding.
     let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
-    assert_eq!(g["failed"][0]["operation"], json!(bad));
-    assert_eq!(g["generated"][0]["operation"], json!(face));
+    assert_eq!(g["failed"], json!([]), "{g}");
+    assert_eq!(g["generated"][0]["operation"], json!(bad));
+    assert_eq!(g["generated"][0]["findings"][0]["kind"], "not_generated", "{g}");
+    assert_eq!(g["generated"][1]["operation"], json!(face));
+    // Asking for no operation, or two things at once, is still a mistake in the call.
     assert!(refused(&mut s, "cam.operation.generate", json!({})).contains("exactly one"));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face, "setup": setup})).contains("exactly one"));
-    // The post and simulation get the first failure by name.
-    let e = setup_toolpaths(&mut s, &setup).unwrap_err().to_string();
-    assert!(e.contains("Pocket") || e.contains("not a flat face"), "{e}");
-    // Suppressing it leaves the setup's toolpaths, in order.
-    run(&mut s, "cam.operation.update", json!({"operation": bad, "suppressed": true}));
+    // The post and simulation get every toolpath, the empty one too, in order: its finding
+    // warns there.
     let all = setup_toolpaths(&mut s, &setup).unwrap();
-    assert_eq!(all.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), vec![face.clone()]);
+    assert_eq!(all.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), vec![bad.clone(), face.clone()]);
+    assert!(all[0].1.moves.is_empty() && all[0].1.findings[0].kind.holds_post());
+    // Its finding is drawn at its spot; only the face has paths.
     let shown = shown_toolpaths(&s);
-    assert_eq!(shown.len(), 1);
-    assert!(shown[0].paths.iter().any(|p| p.rapid) && shown[0].paths.iter().any(|p| !p.rapid));
+    assert_eq!(shown.len(), 2);
+    let empty = shown.iter().find(|t| t.operation == bad).unwrap();
+    assert!(empty.paths.is_empty() && matches!(empty.findings[0].kind, FindingKind::NotGenerated { .. }));
+    let faced = shown.iter().find(|t| t.operation == face).unwrap();
+    assert!(faced.paths.iter().any(|p| p.rapid) && faced.paths.iter().any(|p| !p.rapid));
+    // A tool taken out of the program: still a toolpath, saying so.
+    let (si, oi) = s.doc.manufacture.find_operation(&face).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    assert!(not_generated(&mut s, &face).contains("not in the program"));
+}
+
+#[test]
+fn a_setups_toolpaths_key_is_set_once_all_are_made_and_changes_with_any_of_them() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), None, "nothing made yet");
+    run(&mut s, "cam.operation.generate", json!({"operation": face}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), None, "the pocket is not made yet");
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let made = setup_toolpaths_key(&s, &setup).expect("all made");
+    // Asked again with nothing changed, and a generate that reuses them: the same.
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), Some(made));
+    // An edit puts it out of date until made again, then it is a new key.
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": pocket, "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}}),
+    );
+    assert_eq!(setup_toolpaths_key(&s, &setup), None);
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let again = setup_toolpaths_key(&s, &setup).expect("made again");
+    assert_ne!(again, made);
+    // Suppressing one leaves the other's: a new key at once.
+    run(&mut s, "cam.operation.update", json!({"operation": face, "suppressed": true}));
+    assert!(setup_toolpaths_key(&s, &setup).is_some_and(|k| k != again));
+    assert_eq!(setup_toolpaths_key(&s, "no such setup"), None);
 }
 
 pub(crate) fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
@@ -383,7 +440,7 @@ fn a_slot_runs_along_a_picked_straight_edge_and_a_curved_one_is_refused() {
         format_geometry_ref("Part", &names[i])
     };
     let curved = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "slot", "edges": [rim], "passes": passes(20.0, 18.0)}));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": curved})).contains("curved"));
+    assert!(not_generated(&mut s, &curved).contains("curved"));
 }
 
 #[test]
@@ -447,7 +504,7 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     // the left bottom edge runs along Y (the plane's tool axis).
     let floor = floor_face(&s);
     let pocket = add_op(&mut s, &setup, positional(json!({"strategy": "pocket2d", "faces": [floor], "passes": passes(0.0, -5.0)})));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": pocket})).contains("does not face up the tool axis"));
+    assert!(not_generated(&mut s, &pocket).contains("does not face up the tool axis"));
     let left = {
         let st = s.world_state().unwrap();
         let b = st.body("Part").unwrap();
@@ -458,7 +515,41 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     };
     let contour =
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
+    assert!(not_generated(&mut s, &contour).contains("not level"));
+}
+
+/// The strategy's own toolpath kept for `op`, as stored.
+fn raw_of(s: &Session, op: &str) -> Arc<Toolpath> {
+    store().iter().find(|e| e.session == s.uid && e.operation == op).map(|e| e.raw.clone()).expect("a kept toolpath")
+}
+
+#[test]
+fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let first = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    let raw = raw_of(&s, &op);
+    let pass = run(&mut s, "cam.toolpath.passes", json!({"operation": op}))["passes"][0].clone();
+    let edit = run(&mut s, "cam.toolpath.edit.add", json!({"operation": op, "edit": {"edit": "reverse", "pass": pass}}))["edit"].clone();
+    // The edit alone makes the toolpath out of date.
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": op})).contains("generate it first"));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(g["reused"], json!(false));
+    assert_eq!(g["edits"], json!(1));
+    // The strategy did not run again: the same kept toolpath underneath.
+    assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
+    run(&mut s, "cam.toolpath.edit.update", json!({"operation": op, "edit": edit, "on": false}));
+    let off = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!((off["edits"].clone(), off["stats"].clone()), (json!(0), first["stats"].clone()));
+    assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
+    // Undo to before the edit was added: the unedited toolpath, still current.
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(back["edits"], json!(0));
+    assert_eq!(back["stats"], first["stats"]);
+    assert_eq!(back["reused"], json!(true), "{back}");
 }
 
 /// A 3D adaptive roughing operation over a 30 x 30 block with a 10 x 10 boss 6 high on it.
@@ -1310,6 +1401,31 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
     assert!(drilled(&s, &[exit], false).unwrap_err().contains("not the hole's top edge"));
     assert!(drilled(&s, &[exit_outer], true).unwrap_err().contains("not the hole's top edge"));
     assert_eq!(drilled(&s, &[entry], true), Ok(vec![(20.0, 19.5)]));
+    // A stepped hole whose step is a taper: Ø8 down to 15, a cone to Ø4 at 13, Ø4 down to 5. The
+    // cone meets two walls round one axis. The rim where it meets the small bore is that bore's
+    // top (carried up the taper for a chamfering drill); the rim where it meets the big bore is
+    // not the big bore's top.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 4, "height": 5, "base": [52, 8, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 4, "top_radius": 2, "height": 2, "base": [52, 8, 15], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 8, "base": [52, 8, 13], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let step = |r: f64, z: f64| move |p: &Vec3| (((p.x - 52.0).powi(2) + (p.y - 8.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let small_top = edge_where(&s, step(2.0, 13.0));
+    let taper_top = edge_where(&s, step(4.0, 15.0));
+    assert_eq!(drilled(&s, std::slice::from_ref(&small_top), false), Ok(vec![(13.0, 8.0)]));
+    assert_eq!(drilled(&s, std::slice::from_ref(&small_top), true), Ok(vec![(15.0, 10.0)]));
+    assert!(drilled(&s, &[taper_top], true).unwrap_err().contains("not the hole's top edge"));
 }
 
 /// George (2026-12-07): a hole chamfered by a Drill op picked by its top edge. The wall's
@@ -1384,6 +1500,7 @@ fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
     // slabs; the top one has the pocket and the hole cut out of it.
     let p = prisms(&frame, b, ObstacleKind::Part).unwrap();
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
+    // The heights come from the kernel's face planes, so they are near, not exactly, the numbers.
     let want = [(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)];
     assert_eq!(heights.len(), want.len(), "{heights:?}");
     assert!(heights.iter().zip(&want).all(|(h, w)| (h.0 - w.0).abs() < 1e-9 && (h.1 - w.1).abs() < 1e-9), "{heights:?}");
@@ -1459,4 +1576,43 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
         ),
         "{findings:?}"
     );
+}
+
+#[test]
+fn a_zero_whose_picks_have_moved_rides_every_toolpath_as_a_finding_that_holds_post() {
+    let (mut s, setup) = plate();
+    // Zero on the stock's top corner: 2 mm outside the part in X and Y, 1 mm above it.
+    let corner = json!([{"on": "stock", "geometry": {"kind": "point", "name": "-x-y+z"}}]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-2.0, -2.0, 21.0]);
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(-1.0, -6.0)}));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]), "the picks still give the zero");
+
+    // The stock grows to 5 mm a side. Zero stays where it was stored; the corner it was picked
+    // on is now 3 mm away in X and in Y, and every toolpath of the setup says so.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 5.0, "top": 1.0, "bottom": 0.0}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-2.0, -2.0, 21.0]);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found = &g["generated"][0]["findings"];
+    assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
+    assert_eq!(found[0]["kind"], json!("zero_picks_moved"));
+    assert!((found[0]["by"].as_f64().unwrap() - 18.0_f64.sqrt()).abs() < 1e-9, "{found}");
+    // A kept toolpath handed out again carries it too, and the kind holds Post.
+    let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(again["generated"][0]["reused"], json!(true));
+    let kept: Vec<Finding> = serde_json::from_value(again["generated"][0]["findings"].clone()).unwrap();
+    assert!(matches!(&kept[..], [Finding { kind: k @ FindingKind::ZeroPicksMoved { why, .. }, .. }] if why.is_empty() && k.holds_post()), "{kept:?}");
+
+    // Zero set again from the same picks: it moves to the corner, and the finding is gone.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-5.0, -5.0, 21.0]);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]));
+    // Picks dropped by typing a zero: nothing left to compare, nothing held.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"][0]["kind"], json!("zero_picks_moved"));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [-5.0, -5.0, 21.0]}}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"], json!([]));
 }

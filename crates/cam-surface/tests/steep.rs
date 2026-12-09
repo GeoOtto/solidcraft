@@ -46,6 +46,8 @@ fn tool(kind: ToolKind, d: f64, corner: f64) -> Tool {
         tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
+        shaft: Vec::new(),
+        source: None,
         manual_tool_change: false,
         holder: None,
         presets: vec![],

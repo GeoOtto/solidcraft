@@ -86,6 +86,8 @@ pub struct ManufactureWindow {
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
     /// "moving an operation up in the setup should just be dragging").
     pub drag: Option<Vec<String>>,
+    /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
+    pub folded: Vec<String>,
 }
 
 impl ManufactureWindow {
@@ -128,6 +130,7 @@ pub fn open(app: &mut SolveApp) {
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
         live_generating: false,
+        folded: Vec::new(),
     });
 }
 
@@ -935,7 +938,7 @@ fn program_view(
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
         let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
         let mut eye = was;
-        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0, Some(&mut eye));
+        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, indent, Some(&mut eye));
         // Hovering a row says how long its toolpaths took to generate (a setup: all of its).
         let row = match crate::manufacture_toolpath_view::generated_in(app, &ops) {
             Some(took) => row.on_hover_text(took),
@@ -943,6 +946,19 @@ fn program_view(
         };
         if eye != was {
             crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
+        }
+        // The arrow before a setup folds its operations away and back.
+        let open = !w.folded.contains(&id);
+        let at = egui::Rect::from_min_size(row.rect.left_top(), egui::vec2(indent, row.rect.height()));
+        let label = tr!("ui.cam.fold_setup");
+        let arrow = ui.push_id(("cam_fold", &id), |ui| crate::ui_kit::disclosure_button_at(ui, at, open, label)).inner;
+        solidcraft_ui_registry::publish_handle(&format!("cam:fold:{id}"), arrow.rect.center());
+        if arrow.clicked() {
+            if open {
+                w.folded.push(id.clone());
+            } else {
+                w.folded.retain(|f| *f != id);
+            }
         }
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
@@ -959,6 +975,11 @@ fn program_view(
             Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
             None => (si, 0),
         };
+        if !open {
+            // A folded setup takes a drop at its end.
+            drops.push((row.rect, above, (si, op_count(s))));
+            continue;
+        }
         drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
@@ -966,7 +987,7 @@ fn program_view(
             let suppressed = op["suppressed"] == true;
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
             let mut eye = was;
-            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent, Some(&mut eye));
+            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent * 2.0, Some(&mut eye));
             let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {
                 Some(took) => row.on_hover_text(took),
                 None => row,
@@ -1010,7 +1031,7 @@ fn program_view(
                 });
             } else if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                 ui.horizontal(|ui| {
-                    ui.add_space(indent * 2.0);
+                    ui.add_space(indent * 3.0);
                     if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
                         w.pick = Some(Pick::Operation(oid.clone()));
                     }

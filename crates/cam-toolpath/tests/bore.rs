@@ -28,6 +28,7 @@ fn mill(diameter: f64) -> Tool {
         overall_length: 75.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
@@ -41,6 +42,7 @@ fn mill(diameter: f64) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -60,6 +62,7 @@ fn passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 

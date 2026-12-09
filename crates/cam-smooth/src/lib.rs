@@ -391,7 +391,8 @@ fn end_of(m: &Move, from: Option<P>) -> Option<P> {
         // A probe cycle ends back where it starts (cam-model `ProbeCycle::expanded`).
         MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => Some(m.to),
         MoveKind::Section { .. } | MoveKind::Compensation { .. } => from,
-        MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => None,
+        // After a Manual NC entry the post has sent Z home and forgotten where the tool is.
+        MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::Manual { .. } => None,
     }
 }
 

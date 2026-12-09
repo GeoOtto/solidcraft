@@ -209,12 +209,24 @@ impl SetupStock {
     }
 }
 
+/// A setup [`run`] could not simulate, and why in plain words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetupNotRun {
+    pub setup: String,
+    pub why: String,
+}
+
 /// The in-process stock of a whole job.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProcessStock {
     pub setups: Vec<SetupStock>,
     /// False when the run was cancelled: the setups and operations listed are those finished.
     pub complete: bool,
+    /// Setups whose stock could not be made, in the order they run: none of their operations was
+    /// simulated, so each must be shown as a problem, never as clear. The run went on past them
+    /// (a later setup whose stock comes from one of them is listed here too).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_run: Vec<SetupNotRun>,
 }
 
 impl ProcessStock {
@@ -275,6 +287,11 @@ pub(crate) fn start_stock(
     options: &ProcessOptions,
 ) -> Result<InProcessStock, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
+    // A grid too fine for the stock stays "too much work", so a caller can try a larger cell.
+    let named_err = |e: SimError| match e {
+        SimError::TooMuchWork(why) => SimError::TooMuchWork(format!("setup {}: {why}", setup.id)),
+        e => named(e.to_string()),
+    };
     let frame = wcs_frame(&setup.wcs)?;
     let g = crate::finite("grow", options.grow)?.max(0.0);
     match &setup.stock {
@@ -282,11 +299,11 @@ pub(crate) fn start_stock(
         Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
             let (min, max) = (min.map(|v| v - g), max.map(|v| v + g));
-            Ok(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(|e| named(e.to_string()))?, frame })
+            Ok(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame })
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
-            let dexels = DexelStock::cylinder(*center, radius + g, z_min - g, z_max + g, cell).map_err(|e| named(e.to_string()))?;
+            let dexels = DexelStock::cylinder(*center, radius + g, z_min - g, z_max + g, cell).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
@@ -296,7 +313,7 @@ pub(crate) fn start_stock(
             } else {
                 DexelStock::cylinder(*center, outer_radius + g, z_min - g, z_max + g, cell)
             }
-            .map_err(|e| named(e.to_string()))?;
+            .map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Body { body } => {
@@ -317,8 +334,7 @@ pub(crate) fn start_stock(
             let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
             let grown = Grown(solid, g);
-            let dexels =
-                DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(|e| named(e.to_string()))?;
+            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::FromSetup { setup: earlier, cuts } => {
@@ -338,7 +354,7 @@ pub(crate) fn start_stock(
                     Some(u) if g > 0.0 => p + u * g,
                     _ => p,
                 };
-                stock.dexels.saw_cut(p, n).map_err(|e| named(e.to_string()))?;
+                stock.dexels.saw_cut(p, n).map_err(named_err)?;
             }
             Ok(stock)
         }
@@ -381,12 +397,15 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
 /// `bodies` gives a solid (in the design's coordinates) for each body a [`Stock::Body`] names.
 /// `cancel` is asked before each operation; once it answers true the run stops and says so.
 ///
-/// An operation whose simulation fails keeps the stock as cut so far and its error; the run goes
-/// on, so later operations are still shown.
+/// Nothing stops the run before the end (George's rule, 2026-12-08: Simulate runs to the end and
+/// marks every problem). An operation whose simulation fails keeps the stock as it was and its
+/// error; a move that cannot be followed is listed in its report's `left_out`; a setup whose stock
+/// cannot be made (or whose WCS is not a frame) is listed in [`ProcessStock::not_run`]. The run
+/// goes on past each, so later operations and setups are still shown.
 ///
 /// # Errors
-/// [`SimError`] for a setup whose stock cannot be made (it names the setup) or whose WCS is not
-/// a frame.
+/// [`SimError::TooMuchWork`] when a setup's stock would need more columns than the cap at this
+/// cell: nothing can be made, and a coarser cell may do.
 pub fn run(
     setups: &[SetupRun<'_>],
     bodies: &[(&str, &dyn Obstacle)],
@@ -394,17 +413,33 @@ pub fn run(
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessStock, SimError> {
     let mut done: Vec<SetupStock> = Vec::new();
+    let mut not_run: Vec<SetupNotRun> = Vec::new();
     for s in setups {
         if cancel() {
-            return Ok(ProcessStock { setups: done, complete: false });
+            return Ok(ProcessStock { setups: done, complete: false, not_run });
         }
-        let start = start_stock(s.setup, &done, bodies, options)?;
+        let start = match start_stock(s.setup, &done, bodies, options) {
+            Ok(start) => start,
+            // A grid past the work cap: nothing can be made at this cell, and the caller may try
+            // a coarser one.
+            Err(e @ SimError::TooMuchWork(_)) => return Err(e),
+            Err(e) => {
+                let why = match &s.setup.stock {
+                    Stock::FromSetup { setup: earlier, .. } if not_run.iter().any(|n| &n.setup == earlier) => {
+                        format!("its stock comes from setup {earlier}, which could not be simulated")
+                    }
+                    _ => e.to_string(),
+                };
+                not_run.push(SetupNotRun { setup: s.setup.id.clone(), why });
+                continue;
+            }
+        };
         let mut current = start.clone();
         let mut ops = Vec::new();
         for op in &s.operations {
             if cancel() {
                 done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
-                return Ok(ProcessStock { setups: done, complete: false });
+                return Ok(ProcessStock { setups: done, complete: false, not_run });
             }
             let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
                 .and_then(|tp| {
@@ -419,7 +454,7 @@ pub fn run(
         }
         done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
     }
-    Ok(ProcessStock { setups: done, complete: true })
+    Ok(ProcessStock { setups: done, complete: true, not_run })
 }
 
 /// A stock read in another frame.

@@ -87,6 +87,9 @@ pub struct Generated {
     pub operation: String,
     /// Taken from the session's toolpaths unchanged (nothing it depends on changed).
     pub reused: bool,
+    /// Hand edits turned on for the operation (`cam.toolpath.edit.*`), applied to the toolpath
+    /// after the strategy made it. Zero: the toolpath is the strategy's own.
+    pub edits: usize,
     pub stats: ToolpathStats,
     /// What the strategy reported about the toolpath (places over a limit it was given, or left
     /// uncut), each at a point in the toolpath's frame like its moves. Empty when there is

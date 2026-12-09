@@ -20,12 +20,15 @@
 pub mod edit;
 pub mod fixture;
 pub mod machine;
+pub mod manual;
 pub mod operation;
 pub mod post;
+pub mod pre_op;
 pub mod probe;
 pub mod setup;
 pub mod tool;
 pub mod toolpath;
+pub mod zero;
 
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
@@ -33,16 +36,26 @@ pub use fixture::{
     Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
+pub use manual::{DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef,
-    HeightRefs, HoleChamfer, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup,
-    SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
+    HeightRefs, HoleChamfer, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation,
+    OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadHand,
+    TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
-pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut};
+pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
+pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
-pub use tool::{Holder, HolderSegment, Preset, Tool, ToolKind, ToolLibrary};
-pub use toolpath::{CompSide, CompSpan, Coolant, Finding, FindingKind, Move, MoveKind, Toolpath, check_control_profile, compensation_spans, note_text};
+pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
+pub use toolpath::{
+    CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, Toolpath, check_control_profile, compensation_spans,
+    engrave_left_out_text, note_text,
+};
+pub use zero::{
+    DatumKind, FixtureDatum, MAX_ZERO_PICKS, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick,
+    ZeroRule, ZeroSolve,
+};
 
 /// The model's version, written into every saved CAM document. Bump it on any breaking change.
 pub const MODEL_VERSION: u32 = 1;

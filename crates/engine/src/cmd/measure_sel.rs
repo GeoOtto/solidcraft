@@ -81,6 +81,47 @@ enum Exact {
     Segment { start: Vec3, end: Vec3 },
 }
 
+/// Most drawn points a toolpath move may carry, and the longest operation id, for measuring.
+pub(crate) const MAX_TOOLPATH_MOVE_POINTS: usize = 4096;
+const MAX_TOOLPATH_OPERATION_ID: usize = 256;
+
+/// Whether a toolpath pick is one to measure: few enough finite points, a short operation id.
+fn toolpath_sel_ok(sel: &Sel) -> bool {
+    match sel {
+        Sel::ToolpathPoint { operation, point, .. } => operation.len() <= MAX_TOOLPATH_OPERATION_ID && point.is_finite(),
+        Sel::ToolpathMove { operation, points, .. } => {
+            operation.len() <= MAX_TOOLPATH_OPERATION_ID && points.len() <= MAX_TOOLPATH_MOVE_POINTS && points.iter().all(|p| p.is_finite())
+        }
+        _ => true,
+    }
+}
+
+/// A drawn toolpath move of three or more points: the arc through them when they lie on one
+/// circle (its length, radius and sweep exact), else the polyline.
+fn toolpath_arc(pts: &[Vec3], mut json: Value) -> Item {
+    let scale = pts.iter().fold(1.0f64, |m, p| m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs()));
+    let geo = Geo::Points(densify(pts));
+    let (Some(start), Some(end)) = (pts.first(), pts.last()) else {
+        return Item { geo, dir: None, json, shape: Shape::Other, slot: None, exact: None };
+    };
+    let Some((center, axis, radius)) = fit_circle(pts, scale * 1e-7) else {
+        return Item { geo, dir: None, json, shape: Shape::Other, slot: None, exact: None };
+    };
+    let (Some(x), Some(y)) = ((*start - center).normalized(), (*start - center).normalized().map(|x| axis.cross(x))) else {
+        return Item { geo, dir: None, json, shape: Shape::Other, slot: None, exact: None };
+    };
+    // The fitted axis follows the points' order (counter-clockwise about it), so the sweep runs
+    // from the start round to the end that way; ends that meet make a whole turn.
+    let mut angle = (*end - center).dot(y).atan2((*end - center).dot(x));
+    if angle <= 1e-9 {
+        angle += std::f64::consts::TAU;
+    }
+    let shape = Shape::Round { center, axis, radius, angle, planar: true, lo: 0.0, hi: 0.0 };
+    json["length_mm"] = json!(radius * angle);
+    add_round(&mut json, &shape);
+    Item { geo, dir: None, json, shape, slot: None, exact: None }
+}
+
 /// The circle through a polyline's points (all on one within `tol`): a fallback for edges the
 /// kernel can't name (mesh bodies).
 fn fit_circle(pts: &[Vec3], tol: f64) -> Option<(Vec3, UnitVec3, f64)> {
@@ -391,6 +432,35 @@ fn describe(s: &Session, st: &solidcraft_doc::ModelState, sel: &Sel) -> Option<I
             slot: None,
             exact: Some(Exact::Point(*point)),
         }),
+        // A toolpath's point and move are measured as drawn: a point exactly, a straight move as
+        // its segment (exact against faces), an arc as the circle through its drawn points (which
+        // lie on it), its closest distance marked approximate where no exact solve takes it.
+        // Hostile input: too many points, or points that are not finite, measure nothing.
+        Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } if !toolpath_sel_ok(sel) => None,
+        Sel::ToolpathPoint { operation, index, point } => Some(Item {
+            geo: Geo::Points(vec![*point]),
+            dir: None,
+            json: json!({"type": "toolpath_point", "operation": operation, "move": index, "position": point}),
+            shape: Shape::Point(*point),
+            slot: None,
+            exact: Some(Exact::Point(*point)),
+        }),
+        Sel::ToolpathMove { operation, index, points } => {
+            let json = json!({"type": "toolpath_move", "operation": operation, "move": index, "length_mm": polyline_len(points)});
+            match points.as_slice() {
+                [] => None,
+                [p] => Some(Item { geo: Geo::Points(vec![*p]), dir: None, json, shape: Shape::Point(*p), slot: None, exact: Some(Exact::Point(*p)) }),
+                [a, b] => Some(Item {
+                    geo: Geo::Points(densify(&[*a, *b])),
+                    dir: (*b - *a).normalized(),
+                    json,
+                    shape: Shape::Line { a: *a, b: *b },
+                    slot: None,
+                    exact: Some(Exact::Segment { start: *a, end: *b }),
+                }),
+                pts => Some(toolpath_arc(pts, json)),
+            }
+        }
         Sel::Edge { body, index, point } => {
             let b = st.body(body)?;
             let m = b.mesh();
@@ -882,6 +952,10 @@ pub(crate) fn measure_items(s: &Session, items: &Value) -> Result<Value> {
             .filter(|(d, p, q)| d.is_finite() && p.is_finite() && q.is_finite())
         {
             out.set_closest(d, p, q);
+        } else if sels.iter().any(|x| matches!(x, Sel::ToolpathMove { points, .. } if points.len() > 2)) {
+            // A toolpath's arc against what no exact solve takes: along its drawn points.
+            out.closest_exact = Some(false);
+            out.closest_note = Some("approximate, along the toolpath arc's drawn points".into());
         }
         if let (Some((p, q)), Some(d)) = (far, max) {
             out.max = Some(d);

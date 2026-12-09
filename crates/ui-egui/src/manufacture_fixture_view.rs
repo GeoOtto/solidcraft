@@ -31,6 +31,9 @@ static OPACITY: AtomicU8 = AtomicU8::new(DEFAULT_OPACITY);
 /// The fixtures' opacity at the start, in percent: the part reads through them.
 pub(crate) const DEFAULT_OPACITY: u8 = 35;
 
+/// The see-through opacity the Solid button goes back to.
+static SEE_THROUGH: AtomicU8 = AtomicU8::new(DEFAULT_OPACITY);
+
 /// The least opacity the slider gives, so a fixture never disappears without the eye.
 const LEAST_OPACITY: u8 = 10;
 
@@ -315,9 +318,20 @@ pub(crate) fn show(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
             .on_hover_text(tr!("ui.cam.fix_view_opacity"));
         if moved.changed() {
             OPACITY.store(opacity, Ordering::Release);
+            if opacity < 100 {
+                SEE_THROUGH.store(opacity, Ordering::Release);
+            }
             ui.ctx().request_repaint();
         }
-        notes_at = slider.right_bottom() + egui::vec2(8.0, -2.0);
+        // One press between solid and see-through (George 2026-12-09: "see the vise as a solid model").
+        let solid = opacity >= 100;
+        let button = egui::Rect::from_min_size(slider.right_top() + egui::vec2(8.0, 0.0), egui::vec2(96.0, 20.0));
+        let label = if solid { tr!("ui.cam.fix_view_see_through") } else { tr!("ui.cam.fix_view_solid") };
+        if ui.put(button, egui::Button::new(label)).on_hover_text(tr!("ui.cam.fix_view_solid_tip")).clicked() {
+            OPACITY.store(if solid { SEE_THROUGH.load(Ordering::Acquire) } else { 100 }, Ordering::Release);
+            ui.ctx().request_repaint();
+        }
+        notes_at = button.right_bottom() + egui::vec2(8.0, -2.0);
     }
     let notes = match shown.as_deref() {
         _ if hidden => Vec::new(),

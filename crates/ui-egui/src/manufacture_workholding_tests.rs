@@ -37,6 +37,7 @@ fn vise() -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![FixtureConfig { name: "Turned".into(), turn: QuarterTurn::R90, ..plain_config() }],
+        datums: vec![],
     }
 }
 

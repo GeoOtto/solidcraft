@@ -1,5 +1,5 @@
 //! The generated toolpaths of a setup checked against the part and the setup's fixture bodies,
-//! exactly (cam-sim's `check_part` on cam-part's `PartSolid`), for Simulate and Post to show.
+//! exactly (cam-sim's `check_part_on_cores` on cam-part's `PartSolid`), for Simulate and Post to show.
 //! A strategy cuts a picked floor's outline without looking for material above it, so a floor
 //! under an overhang, a lip or a T-slot would be cut through: this is what finds it.
 //!
@@ -49,9 +49,9 @@ pub struct PartCheck {
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
-struct Framed<'a> {
-    inner: &'a (dyn Obstacle + Sync),
-    frame: Frame,
+pub(crate) struct Framed<'a> {
+    pub(crate) inner: &'a (dyn Obstacle + Sync),
+    pub(crate) frame: Frame,
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -111,7 +111,7 @@ impl Obstacle for Framed<'_> {
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
-fn stock_to_leave(op: &Operation) -> (f64, f64) {
+pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     fn strategy_passes(st: &Strategy) -> Option<(&Passes, &[SurfaceGroup])> {
         match st {
             Strategy::Face { passes }
@@ -132,13 +132,16 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::ThreadMill { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
-            | Strategy::Scribe { .. } => None,
+            | Strategy::Scribe { .. }
+            | Strategy::DovetailFlanks { .. }
+            | Strategy::ManualNc(_)
+            | Strategy::Locked(_) => None,
         }
     }
     let found = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some((passes, &[][..])),
-        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
     let Some((p, groups)) = found else { return (0.0, 0.0) };
@@ -262,6 +265,10 @@ fn check_inner(
             continue;
         };
         let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
+        // A Manual NC entry cuts nothing and has no tool: nothing to check against the part.
+        if solidcraft_doc::manufacture::is_manual_nc(op) {
+            continue;
+        }
         let Some(tool) = s.doc.manufacture.tool(&op.tool) else {
             out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
             continue;
@@ -272,7 +279,15 @@ fn check_inner(
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
-        match check_part_on_cores(t, tool, Some(&placed as &(dyn Obstacle + Sync)), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel) {
+        // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
+        match check_part_on_cores(
+            t,
+            tool,
+            Some(&placed as &(dyn Obstacle + Sync)),
+            fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
+            &options,
+            cancel,
+        ) {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
@@ -295,11 +310,27 @@ fn check_inner(
                 if report.truncated {
                     out.unchecked.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
                 }
+                // Moves the check could not follow or measure: said, never read as clear.
+                out.unchecked.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
             }
             Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
         }
     }
     Ok(out)
+}
+
+/// The most moves left out that are each named; the rest are counted.
+const LEFT_OUT_NAMED: usize = 10;
+
+/// Moves a check or a simulation could not follow, in shop words: one line per move (counted from
+/// 1, as the program's lines are read), the first [`LEFT_OUT_NAMED`], then how many more.
+pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Vec<String> {
+    let mut out: Vec<String> =
+        left_out.iter().take(LEFT_OUT_NAMED).map(|l| format!("move {} was not checked: {}", l.move_index + 1, l.why)).collect();
+    if left_out.len() > LEFT_OUT_NAMED {
+        out.push(format!("{} more moves were not checked", left_out.len() - LEFT_OUT_NAMED));
+    }
+    out
 }
 
 #[cfg(test)]

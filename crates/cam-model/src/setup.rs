@@ -15,6 +15,22 @@ pub struct Setup {
     /// Id of the machine in the document's machine list.
     pub machine: Option<String>,
     pub wcs: Wcs,
+    /// The picks `wcs.origin` was made from (faces, edges, axes and corners on the part, the stock
+    /// or a fixture), kept so they can be solved again and compared. `None`: zero was set another
+    /// way. Every reader reads `wcs.origin`, never this, and nothing moves a zero from it by
+    /// itself: when the picks solve somewhere else, or one no longer resolves, the setup's zero
+    /// counts as not checked until a person re-pins it or removes the picks. A command that sets
+    /// or moves zero another way clears this in the same step (or is refused), so a stored
+    /// origin and picks that disagree are never saved together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_from: Option<Vec<crate::ZeroPick>>,
+    /// The id of the setup that makes this one's stock: the dovetail pre-op (OP 40) that cuts the
+    /// tenon this setup is held by. This setup's own `stock` (the box and its tenon) stays the one
+    /// every reader reads; the link only says where it comes from, so a pre-op that no longer
+    /// matches, or is gone, is said on both setups ([`crate::pre_op_findings`]). Cleared when that
+    /// setup is deleted. Decided 2026-12-09 (Verify Vera, plan "Dovetail pre-op OP 40").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
@@ -52,25 +68,40 @@ impl Setup {
     /// setup's WCS (Bench Ben, on #56: a pocket stored 0 to -0.200 below a top-of-stock zero would
     /// otherwise cut into the vise once zero moved to the stock bottom). Every height and point an
     /// operation stores in the WCS moves by the same amount, and so does each fixture placed on the
-    /// table. A turn of the axes is refused while the setup has operations, and so is a move when
-    /// an operation holds something this cannot carry over (toolpath edits, a multi-axis
-    /// strategy): the reason names the operation. Nothing changes on an error.
+    /// table.
+    ///
+    /// Never refuses for the operations (George, 2026-12-09: "i should be able to change
+    /// anything"): a turn of the axes leaves every operation's stored numbers as they are, and a
+    /// move leaves alone an operation holding something this cannot carry over (toolpath edits,
+    /// an imported or multi-axis toolpath). Each operation left so is named in one
+    /// [`crate::SetupFinding::OperationsNotFollowed`] warning; heights measured from the part or
+    /// stock are measured again by the engine either way. The only error is a zero that is not a
+    /// usable point, and nothing changes then.
     pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
         if !same_axes(old, &self.wcs) {
-            return match self.operations.first() {
-                Some(op) => Err(format!("this setup has operations ({:?} first): make a new setup to change its orientation", op.name)),
-                None => Ok(()),
-            };
+            let ids: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
+            self.note_not_followed(ids, "the setup was turned: their heights and places are still the old ones".into());
+            return Ok(());
         }
         let d = zero_move(old, &self.wcs)?;
         if d.iter().all(|v| *v == 0.0) {
             return Ok(());
         }
-        let mut ops = self.operations.clone();
-        for op in &mut ops {
-            shift_operation(op, d, "make a new setup")?;
+        let mut left = Vec::new();
+        let mut why = None;
+        for op in &mut self.operations {
+            let mut moved = op.clone();
+            match shift_operation(&mut moved, d, "check it") {
+                Ok(()) => *op = moved,
+                Err(e) => {
+                    left.push(op.id.clone());
+                    why.get_or_insert(e);
+                }
+            }
         }
-        self.operations = ops;
+        if let Some(why) = why {
+            self.note_not_followed(left, why);
+        }
         for u in &mut self.workholding {
             if let Some(at) = &mut u.at {
                 at.origin = [at.origin[0] - d[0], at.origin[1] - d[1], at.origin[2] - d[2]];
@@ -79,13 +110,51 @@ impl Setup {
         Ok(())
     }
 
+    /// Adds `operations` (ids) to this setup's [`crate::SetupFinding::OperationsNotFollowed`]
+    /// warning, making it when there is none; `why` is the latest reason.
+    fn note_not_followed(&mut self, operations: Vec<String>, why: String) {
+        if operations.is_empty() {
+            return;
+        }
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations: had, why: old } = f {
+                for id in operations {
+                    if !had.contains(&id) {
+                        had.push(id);
+                    }
+                }
+                *old = why;
+                return;
+            }
+        }
+        self.findings.push(crate::SetupFinding::OperationsNotFollowed { operations, why });
+    }
+
+    /// Takes operation `id` off the [`crate::SetupFinding::OperationsNotFollowed`] warning (it was
+    /// saved again, so the programmer has looked at it), dropping the warning once it names none.
+    pub fn operation_checked(&mut self, id: &str) {
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations, .. } = f {
+                operations.retain(|o| o != id);
+            }
+        }
+        self.findings.retain(|f| !matches!(f, crate::SetupFinding::OperationsNotFollowed { operations, .. } if operations.is_empty()));
+    }
+
     /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
     /// holds a fixture with that id (it was added to the library and the setup placed again).
     /// Kinds this build does not know are kept.
     pub fn clear_settled_findings(&mut self) {
+        let ops: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations, .. } = f {
+                operations.retain(|o| ops.contains(o));
+            }
+        }
         let workholding = &self.workholding;
         self.findings.retain(|f| match f {
             crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            crate::SetupFinding::OperationsNotFollowed { operations, .. } => !operations.is_empty(),
             _ => true,
         });
     }
@@ -290,6 +359,10 @@ fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Resul
         return Err(format!("operation {:?} has toolpath edits, which would not follow the new zero: remove them first, or {otherwise}", op.name));
     }
     match &mut op.kind {
+        // Imported moves are stored, not made: they can't be moved without a new item and hash.
+        crate::OperationKind::ThreeAxis(crate::Strategy::Locked(_)) => {
+            return Err(format!("operation {:?} is an imported toolpath, which can't follow a new zero: {otherwise}", op.name));
+        }
         crate::OperationKind::ThreeAxis(strategy) => shift_strategy(strategy, d),
         // A tilted plane's own heights are measured from its origin: only the origin moves.
         crate::OperationKind::Positional { origin, .. } => {
@@ -354,19 +427,31 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
                 *z -= d[2];
             }
         }
+        // The tenon's place is a WCS point; its clearance and retract are distances (as Scribe).
+        S::DovetailFlanks { at, .. } => {
+            for (a, d) in at.iter_mut().zip(d) {
+                *a -= d;
+            }
+        }
         // Its retract is measured from `top`, so it follows by itself.
         S::Engrave(e) => {
             e.start = [e.start[0] - d[0], e.start[1] - d[1]];
             e.top -= d[2];
         }
         // Heights and places come from the picked geometry each time the toolpath is made.
+        // A scribe's heights are distances above the top of the stock and part, not WCS heights.
+        // A probe stores picked geometry and distances (overtravel, clearance), no WCS place.
         S::Chamfer2d { .. }
         | S::Drill { .. }
         | S::Parallel3d { .. }
         | S::Scallop3d { .. }
         | S::Pencil3d { .. }
         | S::Contour3d { .. }
-        | S::Probe(_)
-        | S::Scribe { .. } => {}
+        | S::Scribe { .. }
+        | S::Probe(_) => {}
+        // A Manual NC entry has no place or height.
+        S::ManualNc(_) => {}
+        // Refused by `shift_operation` before it gets here (its moves are a stored item).
+        S::Locked(_) => {}
     }
 }

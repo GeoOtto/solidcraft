@@ -1309,6 +1309,9 @@ fn base_scene_key_with_names(app: &SolveApp, previous_names: Option<&std::collec
     crate::theme_files::color_key(&Tokens::base()).hash(&mut h);
     (app.session.sketching_view, crate::sketch_view::active_sketch(app)).hash(&mut h);
     crate::edit_in_place::scene_key(app).hash(&mut h);
+    // A CAM setup's fixtures and a library fixture being edited are model-scene triangles.
+    crate::manufacture_fixture_view::scene_key(app).hash(&mut h);
+    crate::manufacture_fixture_library::scene_key(app).hash(&mut h);
     // A reset palette arena (another design) invalidates every cached block's indices.
     app.viewport.palette.lock().map_or(0, |a| a.generation()).hash(&mut h);
     // Continuity seams are model-scene lines but are not part of the document or world state.
@@ -1429,8 +1432,6 @@ fn sketch_scene_keys(app: &SolveApp, proj: &Proj, model_key: u64) -> (u64, Optio
         edit.hash_preview(&mut h);
     }
     app.viewport.wireframe.generation().hash(&mut h);
-    crate::manufacture_fixture_view::scene_key(app).hash(&mut h);
-    crate::manufacture_fixture_library::scene_key(app).hash(&mut h);
     app.ui.ground_shadow.hash(&mut h);
     app.preferences.ground_shadow_style.hash(&mut h);
     // Crossing the ground plane toggles ground shadow visibility even when no grid is shown.
@@ -3506,6 +3507,13 @@ fn build_scene_published(app: &SolveApp) -> (GpuScene, PublishedBlocks) {
     continuity_seams(&mut sc, app);
     isocurves(&mut sc, app);
     crate::edit_in_place::draw_context(app, &mut sc);
+    // A CAM setup's vises and plates, shaded behind the part, and a library fixture being edited
+    // (its model alone, colored by what each body is). They go in the model's scene, which a
+    // camera move keeps, never in the sketch scene, which a move can rebuild every frame: a vise's
+    // many triangles written again on each frame of an orbit made the view crawl (George,
+    // 2026-12-09: "the framerate in millmold has tanked").
+    crate::manufacture_fixture_view::add_to_scene(app, &mut sc);
+    crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
     let mut block_of = std::collections::HashMap::with_capacity(sc.blocks.len() * 8);
     for (i, block) in draws.iter().enumerate() {
         for d in block {
@@ -4450,10 +4458,6 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
             sc.line(a.to_f32(), b.to_f32(), warning, 1.5, true);
         }
     }
-    // A CAM setup's vises and plates, shaded behind the part.
-    crate::manufacture_fixture_view::add_to_scene(app, &mut sc);
-    // A library fixture being edited: its model alone, colored by what each body is.
-    crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
     sc
 }
 
@@ -7538,6 +7542,8 @@ pub(crate) fn sel_hit(app: &SolveApp, sel: &Sel) -> Option<Hit> {
             let cloud_name = app.session.doc.point_clouds.iter().find(|c| c.id == *cloud).map(|c| c.name.clone()).unwrap_or_default();
             Hit::PointCloudPoint { cloud: *cloud, cloud_name, index: *index, point: *point }
         }
+        // A toolpath is drawn and picked by the toolpath view, not as a model hit.
+        Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } => return None,
         Sel::SketchCurve { id, sketch } => curve((*sketch).or(active)?, id)?,
         Sel::ExternalSketchCurve { sketch, id } => curve(*sketch, id)?,
         Sel::ExternalSketchPoint { sketch, id } => Hit::SketchPoint { sketch: *sketch, id: id.clone(), at: point(*sketch, id)? },
@@ -8361,6 +8367,18 @@ fn hash_sel(sel: &Sel, h: &mut impl Hasher) {
             cloud.hash(h);
             index.hash(h);
             hash_vec3(*point, h);
+        }
+        Sel::ToolpathPoint { operation, index, point } => {
+            19u8.hash(h);
+            operation.hash(h);
+            index.hash(h);
+            hash_vec3(*point, h);
+        }
+        Sel::ToolpathMove { operation, index, points } => {
+            20u8.hash(h);
+            operation.hash(h);
+            index.hash(h);
+            points.iter().for_each(|p| hash_vec3(*p, h));
         }
     }
 }
@@ -10907,6 +10925,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
     if let Some(p) = hover.filter(|_| inside && !finger_double_tap) {
+        // A click on a drawn toolpath picks its pass or the whole toolpath (Manufacture), not what lies under it.
+        let resp = crate::manufacture_toolpath_pick::take_click(app, &proj, p, resp.clone());
         let pen_select = resp.clicked_by(egui::PointerButton::Primary) && crate::pencil::is_pen_release(app.pen_release, p);
         if app.tool.is_some() && !freehand {
             crate::tools::on_hover(app, &proj, p, mods.shift);

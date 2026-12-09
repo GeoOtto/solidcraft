@@ -29,6 +29,7 @@ pub(crate) fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick
         overall_length: stick + 20.0,
         shaft_diameter: shaft,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
@@ -42,6 +43,7 @@ pub(crate) fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick
         manual_tool_change: false,
         presets: Vec::new(),
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -265,7 +267,9 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     // A 6 mm stylus, Q 10.16, R 5.08; protected move to X-8.08 (r + R off a face at X0), then a
     // single-surface X touch: to X7.16 (r short of the face plus Q) and back (cam-model's
     // probe tests derive these).
-    let probe = |cycle: ProbeCycle, to: [f64; 3]| mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 }, to, 1016.0);
+    let probe = |cycle: ProbeCycle, to: [f64; 3]| {
+        mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0)
+    };
     let p = path(vec![
         rapid([-8.08, 0.0, 20.0]),
         mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0], 1016.0),
@@ -283,6 +287,26 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     let bad = path(vec![rapid([0.0, 0.0, -4.0]), probe(ProbeCycle::Bore { diameter: 6.0 }, [0.0, 0.0, -4.0])]);
     assert!(motion::spans(&bad, None, 0.01).is_err());
     assert!(cycle_time(&bad, 6000.0, None).is_err());
+}
+
+/// Plan "Manual NC" (Verify Vera): a Manual NC entry moves nothing, the tool's place after it is
+/// not known (the post sent Z to machine home), and a dwell adds its seconds.
+#[test]
+fn a_manual_entry_moves_nothing_and_a_dwell_adds_its_seconds() {
+    use solidcraft_cam_model::ManualAction;
+    let p = path(vec![
+        rapid([0.0, 0.0, 5.0]),
+        line([10.0, 0.0, 5.0]),
+        mv(MoveKind::Manual { action: ManualAction::Dwell { seconds: 2.0 } }, [0.0; 3], 0.0),
+        rapid([50.0, 0.0, 5.0]),
+        line([60.0, 0.0, 5.0]),
+    ]);
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<([f64; 3], bool)> = s.iter().map(|s| ([s.to.x, s.to.y, s.to.z], s.rapid)).collect();
+    // No rapid from where the first line ended to the second's start: that move was the post's.
+    assert_eq!(ends, vec![([10.0, 0.0, 5.0], false), ([60.0, 0.0, 5.0], false)]);
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.dwell_s, 2.0, 1e-12) && near(t.feed_length, 20.0, 1e-9) && t.rapid_length == 0.0, "{t:?}");
 }
 
 #[test]
@@ -802,11 +826,13 @@ fn hostile_options_are_refused() {
     }
     let mut s = block();
     assert!(simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: f64::INFINITY, ..SimOptions::default() }).is_err());
-    // A step so fine the work would be unbounded is refused, not run.
-    assert!(matches!(
-        simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: 1e-12, ..SimOptions::default() }),
-        Err(SimError::TooMuchWork(_))
-    ));
+    // A step so fine the work would be unbounded is not run: every move is left out and listed,
+    // nothing is cut, and the report says so rather than reading clear.
+    let before = s.clone();
+    let r = simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: 1e-12, ..SimOptions::default() }).unwrap();
+    assert_eq!(r.left_out.iter().map(|l| l.move_index).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(r.left_out.iter().all(|l| l.why.contains("poses")), "{:?}", r.left_out);
+    assert!(s == before && r.removed_volume == 0.0);
 }
 
 #[test]
@@ -1067,6 +1093,8 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock,
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        zero_from: None,
+        made_by: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -1315,10 +1343,20 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     .unwrap();
     assert!(!p.complete);
     assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
-    // A body with no solid, and stock from a setup that has not run, are refused by name.
-    assert!(process::run(&runs, &[], &opts, &|| false).unwrap_err().to_string().contains("op1"));
+    // A body with no solid, and stock from a setup that has not run, do not stop the run: each
+    // setup is listed as not run, by name, and the run goes to the end (George's rule).
     let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
-    assert!(process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).is_err());
+    let both = [runs[0].clone(), SetupRun { setup: &later, operations: vec![] }];
+    let p = process::run(&both, &[], &opts, &|| false).unwrap();
+    assert!(p.complete && p.setups.is_empty(), "{:?}", p.not_run);
+    assert_eq!(p.not_run.iter().map(|n| n.setup.as_str()).collect::<Vec<_>>(), ["op1", "op0"]);
+    assert!(p.not_run[0].why.contains("op1") && p.not_run[0].why.contains("bar"), "{}", p.not_run[0].why);
+    assert!(p.not_run[1].why.contains("op1, which could not be simulated"), "{}", p.not_run[1].why);
+    let p = process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).unwrap();
+    assert!(p.complete && p.not_run.len() == 1 && p.not_run[0].why.contains("does not run before it"), "{:?}", p.not_run);
+    // A setup after one that could not run still runs.
+    let p = process::run(&[SetupRun { setup: &later, operations: vec![] }, runs[0].clone()], &[("bar", &bar)], &opts, &|| false).unwrap();
+    assert!(p.not_run.len() == 1 && p.after("op1", "b").is_some(), "{:?}", p.not_run);
 }
 
 #[test]
@@ -1679,19 +1717,101 @@ fn a_simulation_is_the_same_on_one_core_and_on_many() {
 }
 
 #[test]
-fn a_move_that_cannot_be_sampled_ends_the_simulation_with_the_moves_before_it_cut() {
-    // At a step of 5e-6 mm the 1 mm move is 200 000 poses and is cut; the 120 mm move after it
-    // would be 24 million, past MAX_POSES, and ends the run.
-    let t = path(vec![rapid([4.0, 20.0, 15.0]), line([5.0, 20.0, 15.0]), line([125.0, 20.0, 15.0])]);
-    let options = SimOptions { collision_step: 5.0e-6, ..SimOptions::default() };
+fn a_move_that_cannot_be_sampled_is_left_out_and_the_moves_after_it_are_cut() {
+    // At a step of 4e-6 mm the 1 mm moves are 250 000 poses each and are cut; the 90 mm move
+    // between them would be 22.5 million, past MAX_POSES: it is left out, listed, and the run
+    // goes on from its end (George's rule, 2026-12-08: run to the end, mark every problem).
+    let t = path(vec![rapid([4.0, 20.0, 15.0]), line([5.0, 20.0, 15.0]), line([95.0, 20.0, 15.0]), line([95.0, 21.0, 15.0])]);
+    let options = SimOptions { collision_step: 4.0e-6, ..SimOptions::default() };
     let mut s = block();
-    let before = s.volume();
-    let r = simulate(&t, &flat(10.0), &mut s, &options);
-    assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
-    assert!(before - s.volume() > 100.0, "the first move was not cut");
-    // Under the first move the floor is at 15; where only the second would have gone, untouched.
+    let r = simulate(&t, &flat(10.0), &mut s, &options).unwrap();
+    assert_eq!(r.left_out.len(), 1, "{:?}", r.left_out);
+    assert_eq!(r.left_out[0].move_index, 2);
+    assert!(r.left_out[0].why.contains("poses"), "{}", r.left_out[0].why);
+    // Under the first and last moves the floor is at 15; where only the long one went, untouched.
     assert_eq!(s.column(9, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(189, 41), &[(0.0, 15.0)]);
     assert_eq!(s.column(100, 40), &[(0.0, 20.0)]);
+}
+
+#[test]
+fn a_move_that_cannot_be_followed_is_left_out_and_the_run_goes_on() {
+    // Move 2 is an arc whose ends are not the same distance from its centre; move 3 has no place;
+    // move 4 only says where the tool is again (so it is left out too: where it starts from is not
+    // known); move 5 cuts. Each left-out move is listed with why, and the moves around them run.
+    let bad_arc = mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [30.0, 30.0, 15.0], 500.0);
+    let t = path(vec![
+        rapid([10.0, 20.0, 25.0]),
+        line([10.0, 20.0, 15.0]),
+        bad_arc,
+        line([f64::NAN, 20.0, 15.0]),
+        line([60.0, 20.0, 15.0]),
+        line([80.0, 20.0, 15.0]),
+    ]);
+    let (spans, left) = motion::spans_through(&t, None, 0.005).unwrap();
+    assert_eq!(left.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2, 3, 4]);
+    assert!(left[0].why.contains("arc") && left[1].why.contains("finite") && left[2].why.contains("not known"), "{left:?}");
+    assert!(spans.iter().all(|s| ![2, 3, 4].contains(&s.move_index)) && spans.iter().any(|s| s.move_index == 5));
+    // The strict reading still refuses at the first.
+    assert!(matches!(motion::spans(&t, None, 0.005), Err(SimError::Move { index: 2, .. })));
+    // Simulated: the plunge and the last line are cut, the left-out moves are not.
+    let mut s = block();
+    let r = simulate(&t, &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    assert_eq!(r.left_out, left);
+    assert_eq!(s.column(19, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(139, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(80, 40), &[(0.0, 20.0)]);
+    // Checked against the part: the same moves are listed as not checked, the rest are checked.
+    let r = check_part(&t, &flat(10.0), Some(&part_block()), None, &PartCheckOptions::default()).unwrap();
+    assert_eq!(r.left_out, left);
+    assert!(r.min_clearance[5].is_some() && r.min_clearance[2].is_none());
+    // An arc after a left-out move: the tool goes on from that move's end, so a good arc there runs.
+    let good_arc = mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [20.0, 15.0, 15.0], 500.0);
+    let t = path(vec![
+        rapid([10.0, 20.0, 25.0]),
+        line([10.0, 20.0, 15.0]),
+        mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [40.0, 25.0, 15.0], 500.0),
+        good_arc,
+    ]);
+    let (_, left) = motion::spans_through(&t, None, 0.005).unwrap();
+    assert_eq!(left.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2]);
+}
+
+/// A part that cannot be measured to the right of `x`: as a kernel that fails on some faces.
+struct Unanswered {
+    inner: Prism,
+    x: f64,
+}
+
+impl Obstacle for Unanswered {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        if p.x > self.x { Err(ObstacleError::Failed("the kernel did not answer".into())) } else { self.inner.signed_distance(p) }
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.inner.bounds()
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        if center.x + radius > self.x {
+            Some(Err(ObstacleError::Failed("the kernel did not answer".into())))
+        } else {
+            self.inner.min_over_disc(center, normal, radius)
+        }
+    }
+}
+
+#[test]
+fn a_move_where_the_part_cannot_answer_is_listed_as_not_checked_and_the_check_goes_on() {
+    // The wall pass (move 2) and the rapid up at x = 60 (move 3) reach past x = 30, where the part
+    // fails to answer: both are listed as not checked, and the check still ends with a report.
+    let part = Unanswered { inner: part_block(), x: 30.0 };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&part), None, &PartCheckOptions::default()).unwrap();
+    assert_eq!(r.left_out.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2, 3], "{:?}", r.left_out);
+    assert!(r.left_out.iter().all(|l| l.why.contains("part could not be measured")), "{:?}", r.left_out);
+    assert!(!r.cancelled);
+    // Through a gouge it is the same: the gouge before x = 30 is still found.
+    let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part), None, &PartCheckOptions::default()).unwrap();
+    assert!(r.first_gouge().is_some_and(|g| g.move_index == 2 && g.at[0] < 30.0), "{:?}", r.events);
+    assert!(r.left_out.iter().any(|l| l.move_index == 2));
 }
 
 // ---- The stock as a closed mesh (stock to solid body) ----
@@ -1831,50 +1951,6 @@ fn a_stock_mesh_lands_in_design_coordinates_through_tilted_setups_and_saw_cuts()
     assert!(near(m.volume(), 4.0 * 5.0 * 6.0, 1e-9));
 }
 
-/// A solid that answers only its distance and its box, like a part read from the model: no flat
-/// disc measured whole, no boxes bounded.
-struct DistanceOnly<S>(S);
-
-impl<S: Obstacle> Obstacle for DistanceOnly<S> {
-    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
-        self.0.signed_distance(p)
-    }
-    fn bounds(&self) -> (Vec3, Vec3) {
-        self.0.bounds()
-    }
-}
-
-#[test]
-fn a_flat_tool_on_a_floor_and_along_a_wall_of_a_distance_only_solid_takes_bounded_work() {
-    // A 100 × 60 block, top at z = 20, that answers distance alone. A 12 mm flat end mill comes
-    // down onto the top and runs 40 mm with its bottom lying on it: the flat is the same
-    // distance from the top all over (113 mm² of it), coming down and along. By the distance at
-    // the cells' centres alone that took 6 023 332 cells (cells as small as the resolution all
-    // over the flat at every pose within reach); measured from inside the tool, 342 205.
-    let block = DistanceOnly(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(100.0, 60.0, 20.0) });
-    let floor = |z: f64| path(vec![rapid([30.0, 30.0, 40.0]), rapid([30.0, 30.0, z]), line([70.0, 30.0, z]), rapid([70.0, 30.0, 40.0])]);
-    let opts = PartCheckOptions::default();
-    let r = check_part(&floor(20.0), &flat(12.0), Some(&block), None, &opts).unwrap();
-    assert!(r.events.is_empty(), "{:?}", r.events);
-    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()), "{:?}", r.min_clearance[2]);
-    assert!(r.cells_searched < 400_000, "{} cells", r.cells_searched);
-    // 0.03 into the top is still found, to the resolution and never deeper than it is.
-    let r = check_part(&floor(19.97), &flat(12.0), Some(&block), None, &opts).unwrap();
-    let depth = r.first_gouge().unwrap().depth;
-    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth) && depth > opts.tolerance, "{depth}");
-    // Just inside what is allowed (0.009 deep, tolerance 0.01): no gouge.
-    let r = check_part(&floor(19.991), &flat(12.0), Some(&block), None, &opts).unwrap();
-    assert!(r.events.is_empty(), "{:?}", r.events);
-    // Its side along the y = 0 wall, 10 mm of flute on it: clear, touching; 0.03 in: found.
-    let wall = |y: f64| path(vec![rapid([30.0, y, 40.0]), rapid([30.0, y, 10.0]), line([70.0, y, 10.0]), rapid([70.0, y, 40.0])]);
-    let r = check_part(&wall(-6.0), &flat(12.0), Some(&block), None, &opts).unwrap();
-    assert!(r.events.is_empty(), "{:?}", r.events);
-    assert!(r.cells_searched < 400_000, "{} cells", r.cells_searched);
-    let r = check_part(&wall(-5.97), &flat(12.0), Some(&block), None, &opts).unwrap();
-    let depth = r.first_gouge().unwrap().depth;
-    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth), "{depth}");
-}
-
 // ---- Playback ----
 
 /// The 100 × 40 × 20 plate at a 0.5 grid with two slots: at y = 10 down to z = 15, then at
@@ -1923,6 +1999,12 @@ fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock
     assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
     assert_eq!(p.stock_at(7.5, &none).unwrap().dexels, done.after("op1", "a").unwrap().dexels);
     assert_eq!(p.stock_at(0.0, &none).unwrap().dexels, done.start("op1").unwrap().dexels);
+    // A stop is honoured wherever it is asked, a kept copy with nothing left to cut included
+    // (the start, and the end with a budget that keeps it).
+    let stop = || true;
+    for t in [0.0, 7.5, p.duration()] {
+        assert!(p.stock_at(t, &stop).is_none(), "{t}");
+    }
 }
 
 #[test]
@@ -2269,6 +2351,58 @@ fn a_playback_steps_one_move_at_a_time_both_ways() {
     assert_eq!(p.stock_at(at, &none).unwrap().dexels, p.stock_at(7.68, &none).unwrap().dexels);
 }
 
+/// A solid that answers only its distance and its box, like a part read from the model: no flat
+/// disc measured whole, no boxes bounded.
+struct DistanceOnly<S>(S);
+
+impl<S: Obstacle> Obstacle for DistanceOnly<S> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+#[test]
+fn a_flat_tool_on_a_floor_and_along_a_wall_of_a_distance_only_solid_takes_bounded_work() {
+    // A 100 × 60 block, top at z = 20, that answers distance alone. A 12 mm flat end mill comes
+    // down onto the top and runs 40 mm with its bottom lying on it: the flat is the same
+    // distance from the top all over (113 mm² of it), coming down and along. By the distance at
+    // the cells' centres alone that took 6 023 332 cells (cells as small as the resolution all
+    // over the flat at every pose within reach); measured from inside the tool, 342 205.
+    let block = DistanceOnly(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(100.0, 60.0, 20.0) });
+    let floor = |z: f64| path(vec![rapid([30.0, 30.0, 40.0]), rapid([30.0, 30.0, z]), line([70.0, 30.0, z]), rapid([70.0, 30.0, 40.0])]);
+    let opts = PartCheckOptions::default();
+    let r = check_part(&floor(20.0), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()), "{:?}", r.min_clearance[2]);
+    assert!(r.cells_searched < 400_000, "{} cells", r.cells_searched);
+    // 0.03 into the top is still found, to the resolution and never deeper than it is.
+    let r = check_part(&floor(19.97), &flat(12.0), Some(&block), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth) && depth > opts.tolerance, "{depth}");
+    // Just inside what is allowed (0.009 deep, tolerance 0.01): no gouge.
+    let r = check_part(&floor(19.991), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // Its side along the y = 0 wall, 10 mm of flute on it: clear, touching; 0.03 in: found.
+    let wall = |y: f64| path(vec![rapid([30.0, y, 40.0]), rapid([30.0, y, 10.0]), line([70.0, y, 10.0]), rapid([70.0, y, 40.0])]);
+    let r = check_part(&wall(-6.0), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 400_000, "{} cells", r.cells_searched);
+    let r = check_part(&wall(-5.97), &flat(12.0), Some(&block), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth), "{depth}");
+}
+
+#[test]
+fn a_start_stock_past_the_column_cap_is_still_an_error_so_a_coarser_cell_can_be_tried() {
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [1000.0, 1000.0, 10.0], tenon: None });
+    let opts = ProcessOptions { cell: Some(0.01), ..ProcessOptions::default() };
+    let r = process::run(&[SetupRun { setup: &s, operations: vec![] }], &[], &opts, &|| false);
+    assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
+}
+
 #[test]
 fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     use solidcraft_cam_par::with_threads;
@@ -2307,4 +2441,257 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     // Stopped before it starts: nothing is checked and it says so.
     let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
     assert!(r.cancelled && r.events.is_empty());
+}
+
+// ---- Dovetail mills ----
+
+/// A dovetail mill 20 across at the tip, its side 45° from the axis over a 5 tall cone (so 10
+/// across at the top), a 6 neck up to 12 from the tip, then a 8 shank to the 30 stick-out.
+fn dovetail() -> Tool {
+    let mut t = tool(ToolKind::DovetailMill, 20.0, 0.0, 5.0, 30.0, 8.0);
+    t.taper_angle = Some(PI / 4.0);
+    t.neck_diameter = Some(6.0);
+    t.shoulder_length = 12.0;
+    t
+}
+
+#[test]
+fn a_dovetail_mill_is_a_cone_widest_at_its_tip_under_its_neck_and_shank() {
+    let c = Cutter::from_tool(&dovetail()).unwrap();
+    // The side r(h) = 10 − h·tan 45° from the tip's 10 to the top's 5.
+    for (h, r) in [(0.0, 10.0), (2.0, 8.0), (5.0, 5.0)] {
+        assert!(near(c.flute_radius_at(h), r, 1e-12), "{h}: {}", c.flute_radius_at(h));
+    }
+    assert!(near(c.flute_length(), 5.0, 0.0) && near(c.max_radius(|k| k == ToolPart::Flutes), 10.0, 1e-12));
+    assert!(!c.flutes_widen());
+    // A line 7 from the axis is in the flutes from the tip up to where the side is 7 across: 3.
+    let got = iv(&c, [0.0; 3], Z, 7.0, 0.0, ToolPart::Flutes);
+    assert!(got.len() == 1 && near(got[0].0, 0.0, 1e-12) && near(got[0].1, 3.0, 1e-12), "{got:?}");
+    // The neck (radius 3) from 5 to 12, then the shank (radius 4) up to 30; neither cuts.
+    assert_eq!(iv(&c, [0.0; 3], Z, 2.5, 0.0, ToolPart::Shank), vec![(5.0, 12.0), (12.0, 30.0)]);
+    assert_eq!(iv(&c, [0.0; 3], Z, 3.5, 0.0, ToolPart::Shank), vec![(12.0, 30.0)]);
+    // With no neck given the shank's diameter goes on from the top of the cone.
+    let mut plain = dovetail();
+    plain.neck_diameter = None;
+    let c = Cutter::from_tool(&plain).unwrap();
+    assert_eq!(iv(&c, [0.0; 3], Z, 3.5, 0.0, ToolPart::Shank), vec![(5.0, 30.0)]);
+}
+
+#[test]
+fn a_dovetail_mills_tip_corner_is_tangent_to_its_flat_and_its_side() {
+    // A corner of 1 on the 45° side: its centre is 1 up and 10 − 1 − √2 out; the flat ends
+    // there, and the side starts 1 + sin 45° up, on the same line r = 10 − h as the sharp tool.
+    let mut t = dovetail();
+    t.corner_radius = 1.0;
+    let c = Cutter::from_tool(&t).unwrap();
+    let rc = 9.0 - 2f64.sqrt();
+    assert!(near(c.flute_radius_at(0.0), rc, 1e-12), "{}", c.flute_radius_at(0.0));
+    let top = 1.0 + (PI / 4.0).sin();
+    for h in [top, 3.0, 5.0] {
+        assert!(near(c.flute_radius_at(h), 10.0 - h, 1e-9), "{h}: {}", c.flute_radius_at(h));
+    }
+    // The arc's widest point, 1 up (straight out from the centre), within the corner sag.
+    assert!(near(c.flute_radius_at(1.0), rc + 1.0, cutter::CORNER_SAG), "{}", c.flute_radius_at(1.0));
+}
+
+#[test]
+fn a_dovetail_mill_that_cannot_be_drawn_is_refused() {
+    let mut t = dovetail();
+    for a in [None, Some(0.0), Some(-0.1), Some(PI / 2.0), Some(f64::NAN)] {
+        t.taper_angle = a;
+        let e = Cutter::from_tool(&t).unwrap_err();
+        assert!(e.to_string().contains("dovetail"), "{a:?}: {e}");
+    }
+    // A 45° side closes to a point 10 up: with no neck to end it, a 12 flute length can't be
+    // drawn. With the 6 neck the cone ends at it (7 up) and the neck cuts on to 12.
+    let mut t = dovetail();
+    t.flute_length = 12.0;
+    let c = Cutter::from_tool(&t).unwrap();
+    assert!(near(c.flute_radius_at(7.0), 3.0, 1e-9) && near(c.flute_radius_at(11.0), 3.0, 1e-12) && near(c.flute_length(), 12.0, 0.0));
+    t.neck_diameter = None;
+    assert!(Cutter::from_tool(&t).unwrap_err().to_string().contains("closes"));
+    // Every other kind's taper stays refused.
+    let mut end = flat(10.0);
+    end.taper_angle = Some(PI / 4.0);
+    assert!(Cutter::from_tool(&end).is_err());
+}
+
+#[test]
+fn a_dovetail_cuts_under_its_own_overhang_and_its_neck_cuts_nothing() {
+    // The tip at Z10 along y = 20 through the 20 high block. A column 7.25 from the path (y =
+    // 27.25) is in the cone from 10 up to 10 + (10 − 7.25): material is left over the cut. The
+    // column on the path loses the cone's 5 and keeps what the neck passes through.
+    let mut s = block();
+    let r = simulate(&path(vec![rapid([-15.0, 20.0, 10.0]), line([115.0, 20.0, 10.0])]), &dovetail(), &mut s, &SimOptions::default()).unwrap();
+    let (i, j) = (100, 54);
+    assert_eq!(s.column(i, j).len(), 2, "{:?}", s.column(i, j));
+    assert!(near(s.column(i, j)[0].1, 10.0, 1e-9) && near(s.column(i, j)[1].0, 12.75, 1e-9), "{:?}", s.column(i, j));
+    let on = s.column(100, 40);
+    assert!(on.len() == 2 && near(on[0].1, 10.0, 1e-9) && near(on[1].0, 15.0, 1e-9), "{on:?}");
+    // The neck and shank run through material above the cone: a collision, never a cut.
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_some());
+}
+
+/// A tenon on a floor at Z2: its flank leans out 45° from its root on y = 0 (material where
+/// y + z − 2 ≥ 0), `height` tall, 50 along X.
+fn tenon(height: f64) -> Union {
+    let floor = Prism::new(&Region2 { outer: rect(-40.0, -30.0, 90.0, 30.0), holes: vec![] }, 0.0, 2.0).unwrap();
+    let n = 0.5f64.sqrt();
+    let flank = HalfSpace {
+        origin: Vec3::new(0.0, 0.0, 2.0),
+        normal: Vec3::new(0.0, -n, -n),
+        extent: (Vec3::new(0.0, -30.0, 2.0), Vec3::new(50.0, 30.0, 2.0 + height)),
+    };
+    Union(vec![Box::new(floor), Box::new(flank)])
+}
+
+fn flank_pass() -> Toolpath {
+    // The tip on the floor, its centre 10 off the root: the 45° cone lies on the flank.
+    path(vec![rapid([-15.0, -10.0, 30.0]), rapid([-15.0, -10.0, 2.0]), line([65.0, -10.0, 2.0]), rapid([65.0, -10.0, 30.0])])
+}
+
+#[test]
+fn a_dovetail_on_its_flank_is_clear_and_its_neck_is_checked() {
+    let opts = PartCheckOptions::default();
+    // A tenon as tall as the cone: the cone lies on the flank (a cylinder 20 across would be
+    // 5·cos 45° into it at the top), the neck and shank stand clear of the tenon's top edge.
+    let r = check_part(&flank_pass(), &dovetail(), Some(&tenon(5.0)), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.min_clearance[2].unwrap().abs() <= opts.resolution, "{:?}", r.min_clearance);
+    // The same pass with a cylinder 20 across (what a dovetail was drawn as before) gouges.
+    let cylinder = tool(ToolKind::FlatEndMill, 20.0, 0.0, 5.0, 30.0, 8.0);
+    assert!(check_part(&flank_pass(), &cylinder, Some(&tenon(5.0)), None, &opts).unwrap().first_gouge().is_some());
+    // A tenon 10 tall: the neck (3 from the axis, so y = −7) meets the flank at Z9 and is in the
+    // tenon above that up to its top at Z12, deepest where 12 − z = (z − 9)·cos 45°.
+    let r = check_part(&flank_pass(), &dovetail(), Some(&tenon(10.0)), None, &opts).unwrap();
+    let e = r.events.iter().find(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank }).unwrap();
+    let z = (12.0 * 2f64.sqrt() + 9.0) / (2f64.sqrt() + 1.0);
+    assert!(near(e.depth, 12.0 - z, opts.tolerance + opts.resolution), "{}", e.depth);
+    assert!(r.first_gouge().is_none(), "{:?}", r.events);
+}
+
+#[test]
+fn an_eroded_dovetail_is_its_exact_inward_offset() {
+    let d = 0.5;
+    let t = dovetail();
+    let full = Cutter::from_tool(&t).unwrap();
+    let e = Cutter::eroded_flutes(&t, d).unwrap().unwrap();
+    assert!(e.pieces().iter().all(|(k, _)| *k == ToolPart::Flutes));
+    // The flat up by δ, the side in by δ / cos 45°, the top down by δ.
+    assert!(near(e.flute_bottom(0.0).unwrap(), d, 1e-12) && near(e.flute_length(), 5.0 - d, 1e-12));
+    for h in [d, 2.0, 4.5] {
+        assert!(near(e.flute_radius_at(h), 10.0 - h - d * 2f64.sqrt(), 1e-9), "{h}: {}", e.flute_radius_at(h));
+    }
+    // Every point of it pushed out by δ is still in the whole flutes, with a rounded corner too.
+    let mut round = t.clone();
+    round.corner_radius = 1.0;
+    for (tool, full) in [(&t, full), (&round, Cutter::from_tool(&round).unwrap())] {
+        let e = Cutter::eroded_flutes(tool, d).unwrap().unwrap();
+        for k in 0..=200 {
+            let h = d + (e.flute_length() - d) * k as f64 / 200.0;
+            let rho = e.flute_radius_at(h);
+            for m in 0..=16 {
+                let a = PI * m as f64 / 16.0;
+                let (ph, pr) = (h + d * a.cos(), rho + d * a.sin());
+                if ph <= full.flute_length() {
+                    assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tools_shaft_sections_stack_from_its_shoulder_under_its_shank() {
+    // The dovetail's 6 neck up to 12, then a flare from 6 to 12 across over 2 (wider than the 8
+    // shank), then a 9 step 3 tall, then the shank up to the 30 stick-out.
+    let mut t = dovetail();
+    t.shaft = vec![
+        HolderSegment { height: 2.0, lower_diameter: 6.0, upper_diameter: 12.0 },
+        HolderSegment { height: 3.0, lower_diameter: 9.0, upper_diameter: 9.0 },
+    ];
+    let c = Cutter::from_tool(&t).unwrap();
+    // 5 from the axis: the flare reaches it two thirds of the way up (radius 3 → 6 over 12 → 14).
+    let got = iv(&c, [0.0; 3], Z, 5.0, 0.0, ToolPart::Shank);
+    assert!(got.len() == 1 && near(got[0].0, 12.0 + 4.0 / 3.0, 1e-12) && near(got[0].1, 14.0, 1e-12), "{got:?}");
+    // 4.25: the flare's top part and the step, not the shank.
+    let got = iv(&c, [0.0; 3], Z, 4.25, 0.0, ToolPart::Shank);
+    assert!(got.len() == 2 && near(got[0].0, 12.0 + 2.0 * 1.25 / 3.0, 1e-12) && near(got[1].1, 17.0, 1e-12), "{got:?}");
+    assert_eq!(iv(&c, [0.0; 3], Z, 3.5, 0.0, ToolPart::Shank).last(), Some(&(17.0, 30.0)));
+    assert!(near(c.max_radius(|k| k == ToolPart::Shank), 6.0, 0.0));
+    // A flat end mill reads them too, from its shoulder; past the stick-out a section is cut off.
+    let mut end = tool(ToolKind::FlatEndMill, 10.0, 0.0, 10.0, 21.0, 10.0);
+    end.shoulder_length = 15.0;
+    end.shaft = vec![HolderSegment { height: 10.0, lower_diameter: 12.0, upper_diameter: 22.0 }];
+    let c = Cutter::from_tool(&end).unwrap();
+    // The 10 shank from the flutes to the shoulder, then the flare (radius 6 → 11 over 10) cut
+    // off at the 21 stick-out, where it is 6 + 5·0.6 = 9.
+    assert_eq!(iv(&c, [0.0; 3], Z, 4.5, 0.0, ToolPart::Shank), vec![(10.0, 15.0), (15.0, 21.0)]);
+    assert_eq!(iv(&c, [0.0; 3], Z, 5.5, 0.0, ToolPart::Shank), vec![(15.0, 21.0)]);
+    assert!(near(c.max_radius(|k| k == ToolPart::Shank), 9.0, 1e-12) && near(c.length(), 21.0, 0.0));
+    // A section that is not a length is refused (the operation reads as not checked).
+    end.shaft[0].height = f64::NAN;
+    assert!(Cutter::from_tool(&end).is_err());
+}
+
+#[test]
+fn a_flare_wider_than_the_shank_collides_where_the_shank_would_not() {
+    // A flat 10 on an 8 shank, flutes 10, plunged to Z7 in the 20 high block: the shank runs 3
+    // into the 10 wide hole the flutes cut and touches nothing. A 12 across section from the
+    // shoulder (10) up stands 1 past the hole's wall, so it hits the stock beside it.
+    let mut t = tool(ToolKind::FlatEndMill, 10.0, 0.0, 10.0, 30.0, 8.0);
+    let plunge = path(vec![rapid([50.0, 20.0, 30.0]), line([50.0, 20.0, 7.0])]);
+    let mut s = block();
+    let r = simulate(&plunge, &t, &mut s, &SimOptions::default()).unwrap();
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_none(), "{:?}", r.events);
+    t.shaft = vec![HolderSegment { height: 5.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
+    let mut s = block();
+    let r = simulate(&plunge, &t, &mut s, &SimOptions::default()).unwrap();
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_some(), "{:?}", r.events);
+}
+
+/// The 1/4" dovetail cutter (03-1095): 0.25 across at the tip, 45° side over its rated 0.063
+/// depth (so 0.124 across at the cone's top, the neck), a flare from 0.154 to the 0.25 shank over
+/// 0.063 from a 0.188 shoulder, 1.0 stick-out; `flute` the flute length, in inches.
+fn dt_03_1095(flute: f64) -> Tool {
+    let mm = 25.4;
+    let mut t = tool(ToolKind::DovetailMill, 0.25 * mm, 0.0, flute * mm, 1.0 * mm, 0.25 * mm);
+    t.taper_angle = Some(PI / 4.0);
+    t.neck_diameter = Some(0.124 * mm);
+    t.shoulder_length = 0.188 * mm;
+    t.shaft = vec![HolderSegment { height: 0.063 * mm, lower_diameter: 0.154 * mm, upper_diameter: 0.25 * mm }];
+    t
+}
+
+/// Runs the cutter along X with its axis at y = −2.2, 5.575 under the top of a 10 high block
+/// (0.05 cells from y = 0): the flare (4.775 to 6.375 up the tool) is level with the block's top
+/// edge, which it reaches.
+fn along_the_tenon_edge(t: &Tool) -> (DexelStock, SimReport) {
+    let mut s = DexelStock::boxed([0.0; 3], [20.0, 10.0, 10.0], 0.05).unwrap();
+    let z = 10.0 - 5.575;
+    let r = simulate(&path(vec![rapid([-10.0, -2.2, z]), line([30.0, -2.2, z])]), t, &mut s, &SimOptions::default()).unwrap();
+    (s, r)
+}
+
+#[test]
+fn a_flare_under_the_flute_length_cuts_and_above_it_collides() {
+    let c = Cutter::from_tool(&dt_03_1095(0.251)).unwrap();
+    // The cone still ends where it meets the neck: 0.063 up, 0.124 across.
+    assert!(near(c.flute_radius_at(0.063 * 25.4), 0.062 * 25.4, 1e-9));
+    assert!(near(c.flute_length(), 0.251 * 25.4, 1e-12));
+    // Flute length at the top of the flare: the flare breaks the block's top edge. The column
+    // 2.325 from the axis (y = 0.125) is in the flare from 4.775 + (2.325 − 1.9558)/1.2192 ·
+    // 1.6002 up the tool, so its top comes down to 4.425 plus that; the cone takes 0.85 of it
+    // above 4.425 lower down. No shank touches.
+    let (s, r) = along_the_tenon_edge(&dt_03_1095(0.251));
+    let col = s.column(200, 2);
+    let flare_bottom = 4.425 + 0.188 * 25.4 + (2.325 - 0.077 * 25.4) / (0.048 * 25.4) * (0.063 * 25.4);
+    assert!(col.len() == 2 && near(col[0].1, 4.425, 1e-9) && near(col[1].0, 4.425 + 0.85, 1e-9), "{col:?}");
+    assert!(near(col[1].1, flare_bottom, 1e-9), "{col:?} vs {flare_bottom}");
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_none(), "{:?}", r.events);
+    // Flute length at the rated 0.063: the flare is shank, so its touch is a collision and the
+    // edge is left.
+    let (s, r) = along_the_tenon_edge(&dt_03_1095(0.063));
+    assert!(near(s.column(200, 2).last().unwrap().1, 10.0, 0.0), "{:?}", s.column(200, 2));
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_some(), "{:?}", r.events);
 }

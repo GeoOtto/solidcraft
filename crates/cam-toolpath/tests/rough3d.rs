@@ -53,6 +53,8 @@ fn flat_tool(d: f64) -> Tool {
         thread_pitch: None,
         material: None,
         coolant: Coolant::Flood,
+        shaft: Vec::new(),
+        source: None,
         manual_tool_change: false,
         holder: None,
         presets: vec![],

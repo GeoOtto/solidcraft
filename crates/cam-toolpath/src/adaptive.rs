@@ -231,8 +231,9 @@ pub type Spread<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
 /// planned one after another. The toolpath is the same either way.
 static SPREADER: std::sync::OnceLock<fn(usize, &(dyn Fn(usize) + Sync))> = std::sync::OnceLock::new();
 
-/// Tells this crate how to run a level's separate pieces at the same time in [`plan_with`] and
-/// [`adaptive_with`] (the 2D adaptive operation): `run(n, job)` runs `job(0..n)` on the kernel's
+/// Tells this crate how to run a level's separate pieces at the same time in [`plan_with`],
+/// [`adaptive_with`] (the 2D adaptive operation) and [`clear_level_reporting`] (each level of 3D
+/// adaptive): `run(n, job)` runs `job(0..n)` on the kernel's
 /// own threads (`solidcraft_kernel::map_on_threads` in the engine) and returns once all have run.
 /// The first call wins; later ones are ignored.
 pub fn use_spreader(run: fn(usize, &(dyn Fn(usize) + Sync))) {
@@ -1381,7 +1382,7 @@ pub fn clear_level_reporting<K: Regions>(
     stop: Stop,
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    clear_level_spread(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, progress, None)
+    clear_level_spread(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, progress, spreader())
 }
 
 /// [`clear_level_reporting`], with the level's separate pieces (each entered and cleared on its
@@ -1456,6 +1457,7 @@ pub fn clear_level_air<K: Regions>(
         helix_diameter: entry.helix_diameter,
         feed_height: None,
         height_refs: None,
+        leads: None,
     };
     check_passes(&passes)?;
     if let Some(d) = entry.helix_diameter
