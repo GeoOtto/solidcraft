@@ -283,3 +283,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     }
     !(closed || action == ui_kit::Action::Cancel)
 }
+
+#[cfg(test)]
+#[path = "manufacture_inspect_tests.rs"]
+mod tests;

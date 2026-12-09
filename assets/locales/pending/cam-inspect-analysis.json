@@ -24,5 +24,17 @@
     "ui.cam.min_radius.smallest": "Smallest inside radius",
     "ui.cam.min_radius.smallest_tip": "The smallest inside radius on the part, read from the exact model: an end mill bigger than twice this leaves material there.",
     "ui.cam.min_radius.unchecked": "Faces that could not be measured: {count}"
+  },
+  "ja": {
+    "cmd.cam.inspect.accessibility": "アクセシビリティ",
+    "cmd.cam.inspect.min_radius": "最小半径",
+    "help.cam.inspect.accessibility": "セットアップの工具軸から工具が届く部分で部品を色分けします。部品の下に隠れた面や反対を向いた面は届かない面として表示されます。もう一度押すとオフになります。",
+    "help.cam.inspect.min_radius": "部品の最小の内側半径と、そこに入る最大のエンドミルを表示します。次のサイズ、最小の穴、鋭い内側コーナーも一覧にします。"
+  },
+  "zh": {
+    "cmd.cam.inspect.accessibility": "可达性",
+    "cmd.cam.inspect.min_radius": "最小半径",
+    "help.cam.inspect.accessibility": "按刀具从设置的刀轴方向能否到达为零件着色。被零件遮挡或背向的面显示为不可到达；再按一次即可关闭。",
+    "help.cam.inspect.min_radius": "显示零件上最小的内圆角半径以及能放进去的最大立铣刀。还列出其次的尺寸、最小的孔和任何尖锐的内角。"
   }
 }
