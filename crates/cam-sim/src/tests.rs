@@ -2288,6 +2288,44 @@ fn a_start_stock_past_the_column_cap_is_still_an_error_so_a_coarser_cell_can_be_
 }
 
 #[test]
+fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work() {
+    // Passes down the block's side and over its top at gaps from a little inside to several mm
+    // off. Measuring every move's clearance to the resolution (clearance_limit 5) and only
+    // asking whether anything goes deeper than the tolerance (clearance_limit = tolerance) find
+    // the same gouges, the second with a fraction of the work.
+    let mut moves = vec![rapid([60.0, -10.0, 40.0])];
+    for gap in [-0.2, 0.0, 0.3, 1.0, 2.5, 4.0] {
+        let x = 53.0 + gap;
+        moves.push(rapid([x, -10.0, 40.0]));
+        for z in [15.0, 10.0, 5.0] {
+            moves.push(line([x, -5.0, z]));
+            moves.push(line([x, 35.0, z]));
+            moves.push(line([x, -5.0, z]));
+        }
+        moves.push(rapid([x, -5.0, 40.0]));
+        let y = 5.0 + 3.0 * gap;
+        moves.push(rapid([-5.0, y, 40.0]));
+        moves.push(line([-5.0, y, 20.0 + gap]));
+        moves.push(line([45.0, y, 20.0 + gap]));
+        moves.push(rapid([45.0, y, 40.0]));
+    }
+    let t = path(moves);
+    let mill = tool(ToolKind::FlatEndMill, 6.0, 0.0, 12.0, 30.0, 6.0);
+    let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
+    let part = part_block();
+    for (cutter, leave) in [(&mill, 0.0), (&mill, 0.5), (&ball, 0.0)] {
+        let measured = PartCheckOptions { radial_stock_to_leave: leave, axial_stock_to_leave: leave, ..PartCheckOptions::default() };
+        let gouges_only = PartCheckOptions { clearance_limit: measured.tolerance, ..measured.clone() };
+        let full = check_part(&t, cutter, Some(&part), None, &measured).unwrap();
+        let quick = check_part(&t, cutter, Some(&part), None, &gouges_only).unwrap();
+        assert!(!full.events.is_empty(), "the passes inside the block gouge ({leave})");
+        assert_eq!(quick.events, full.events, "stock to leave {leave}");
+        eprintln!("{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+        assert!(quick.cells_searched * 2 < full.cells_searched, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+    }
+}
+
+#[test]
 fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     use solidcraft_cam_par::with_threads;
     // Wavy feed passes over the block, some dipping into it (gouges), a rapid through it and a
