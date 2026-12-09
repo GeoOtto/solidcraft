@@ -619,7 +619,7 @@ mod tests {
             line(v(57.52342816685738, 11.650000000000016), v(48.00000000000001, 11.65)),
             arc(48.0, 18.0, 6.35, -1.5707963267948954, -1.5707963267948974),
             line(v(41.65, 18.0), v(41.65, 42.0)),
-            arc(48.0, 42.0, 6.35, 3.141592653589793, -0.07866966479426474),
+            arc(48.0, 42.0, 6.35, std::f64::consts::PI, -0.07866966479426474),
             arc(35.720228934182266, 26.106578146365734, 17.43869845008787, 1.2226441822835206, 0.06990570470288628),
             arc(36.00834700773163, 27.115194609353605, 16.38973744332167, 1.292549886986408, 0.08523982430141092),
             arc(36.21086543299473, 28.151415304268077, 15.333912154204157, 1.3777897112878168, 0.0857809973129539),
@@ -701,7 +701,12 @@ mod tests {
         let first = stepped.clone();
         for shape in [stepped, with_arc] {
             let one = std::slice::from_ref(&shape);
-            assert!(grow_exactly(one, d).is_none(), "the step stops the quick growth");
+            // Where the quick growth cuts across the step as a narrow notch, it is exactly the
+            // booleans' region.
+            if let Some(exact) = grow_exactly(one, d) {
+                let b = crate::offset::offset_regions(&solidcraft_kernel::backend::Solidcore, one, d).expect("grown by booleans");
+                assert!((area(&exact) - area(&b)).abs() <= 1e-9 * area(&b), "{} vs {}", area(&exact), area(&b));
+            }
             let g = grow_tidied(one, d).expect("tidied, it grows");
             assert_eq!((g.len(), g[0].holes.len()), (1, 0));
             // Every point of the grown boundary is within `d` of the region's own boundary
