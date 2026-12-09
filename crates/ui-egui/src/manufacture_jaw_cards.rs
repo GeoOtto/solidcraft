@@ -17,7 +17,6 @@ use solidcraft_engine::doc::manufacture::model::FixtureDef;
 use crate::SolveApp;
 use crate::manufacture_workholding::{UseFields, WorkholdingFields};
 use crate::ui_kit;
-use solidcraft_ui_text::tr;
 
 /// `UseFields::jaw_set` for Automatic: the vise fits gripper or dovetail jaws by itself.
 pub const JAWS_AUTO: usize = 0;
