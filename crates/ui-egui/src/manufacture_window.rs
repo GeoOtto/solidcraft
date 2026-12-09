@@ -508,6 +508,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         app.manufacture = Some(w);
         return;
     }
+    // An operation deleted or changed while it is being made stops at once.
+    if let Some(job) = w.generating.as_mut() {
+        job.stop_changed(app);
+    }
     if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
         // A live update stopped by a newer edit is started again; nothing to report.

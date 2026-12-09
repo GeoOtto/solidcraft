@@ -24,7 +24,15 @@ pub(crate) struct Generating {
     /// What the generate was asked with, for the window's note of what failed.
     params: Value,
     operations: Vec<String>,
+    /// Stop was pressed (or the window closed): every operation stops.
     stop: Arc<AtomicBool>,
+    /// One stop for each operation (index as in `operations`): set for one deleted or changed
+    /// while it is being made, so the work on it stops at once and the others go on.
+    each: Arc<Vec<AtomicBool>>,
+    /// Each operation as it was when the generate started (its saved form, as text), to see it
+    /// deleted or changed; and the design's revision last looked at.
+    started_as: Vec<Option<String>>,
+    looked_at: Option<u64>,
     /// How far each operation has got (index as in `operations`): `None` until it starts, then 0
     /// to 1, and 1 once it is done. Several are made at once when they don't read one another.
     at: Arc<Mutex<Vec<Option<f64>>>>,
@@ -33,8 +41,15 @@ pub(crate) struct Generating {
 
 impl Drop for Generating {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop();
     }
+}
+
+/// Operation `id` as the design has it now, as text: `None` once it is deleted.
+fn op_text(app: &SolveApp, id: &str) -> Option<String> {
+    let mfg = &app.session.doc.manufacture;
+    let (si, oi) = mfg.find_operation(id)?;
+    serde_json::to_string(mfg.setups.get(si)?.operations.get(oi)?).ok()
 }
 
 /// What [`start`] did.
@@ -55,7 +70,7 @@ pub(crate) fn start(app: &mut SolveApp, ctx: &egui::Context, params: Value) -> S
             Ok(job) => job,
             Err(e) => return Started::Done(Err(e.to_string())),
         };
-        if let Some(g) = spawn(job, params.clone(), ctx) {
+        if let Some(g) = spawn(app, job, params.clone(), ctx) {
             return Started::Working(g);
         }
     }
@@ -69,7 +84,7 @@ pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[Strin
     #[cfg(not(target_arch = "wasm32"))]
     {
         let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_operations(&app.session, ops).ok()?;
-        spawn(job, serde_json::json!({"operations": ops}), ctx)
+        spawn(app, job, serde_json::json!({"operations": ops}), ctx)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -79,12 +94,14 @@ pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[Strin
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
+fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
     let operations = job.operations().to_vec();
+    let started_as = operations.iter().map(|o| op_text(app, o)).collect();
     let stop = Arc::new(AtomicBool::new(false));
+    let each: Arc<Vec<AtomicBool>> = Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect());
     let at = Arc::new(Mutex::new(vec![None::<f64>; operations.len()]));
     let (tx, rx) = mpsc::channel();
-    let (worker_stop, worker_at, worker_ctx) = (stop.clone(), at.clone(), ctx.clone());
+    let (worker_each, worker_at, worker_ctx) = (each.clone(), at.clone(), ctx.clone());
     std::thread::Builder::new()
         .name("generate toolpaths".into())
         .spawn(move || {
@@ -99,12 +116,12 @@ fn spawn(job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params:
                 // drawing flat out the whole time a toolpath was made.
                 worker_ctx.request_repaint_after(PROGRESS_REPAINT);
             };
-            let done = job.run(&worker_stop, &progress);
+            let done = job.run_each(&worker_each, &progress);
             let _ = tx.send(done);
             worker_ctx.request_repaint();
         })
         .ok()?;
-    Some(Generating { params, operations, stop, at, done: rx })
+    Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, done: rx })
 }
 
 /// Takes up a finished generate: what it was asked with, the command's answer, and the
@@ -118,7 +135,9 @@ pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value,
         Err(mpsc::TryRecvError::Disconnected) => (Err(tr!("ui.cam.generate_lost").to_string()), Vec::new()),
     };
     let g = job.take()?;
-    Some((g.params.clone(), done.0, done.1))
+    // One stopped because it was deleted or changed is not "left unmade" by a Stop.
+    let stopped = done.1.into_iter().filter(|o| !g.cancelled(o)).collect();
+    Some((g.params.clone(), done.0, stopped))
 }
 
 /// Whether a Generate is making `operation` (or will, in its turn): Simulate and Post leave
@@ -133,6 +152,40 @@ impl Generating {
     /// Asks the worker to stop; it does between pieces of work, keeping what it finished.
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        for f in self.each.iter() {
+            f.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Stops at once the work on any operation deleted or changed since the generate started
+    /// (George, 2026-12-09: deleting one while it generated didn't stop it). What is made from
+    /// old values is never shown as current anyway; this frees the cores. Looks only when the
+    /// design's revision moved.
+    pub(crate) fn stop_changed(&mut self, app: &SolveApp) {
+        let revision = app.session.doc_revision();
+        if self.looked_at == Some(revision) {
+            return;
+        }
+        self.looked_at = Some(revision);
+        for (i, op) in self.operations.iter().enumerate() {
+            if self.started_as.get(i).cloned().flatten() != op_text(app, op)
+                && let Some(f) = self.each.get(i)
+            {
+                f.store(true, Ordering::Relaxed);
+                // Counted as done in the progress line: it is no longer being made.
+                if let Ok(mut at) = self.at.lock()
+                    && let Some(slot) = at.get_mut(i)
+                {
+                    *slot = Some(1.0);
+                }
+            }
+        }
+    }
+
+    /// Whether the work on `operation` was stopped because it was deleted or changed.
+    fn cancelled(&self, operation: &str) -> bool {
+        !self.stopping()
+            && self.operations.iter().position(|o| o == operation).and_then(|i| self.each.get(i)).is_some_and(|f| f.load(Ordering::Relaxed))
     }
 
     /// Whether Stop was pressed.
@@ -150,6 +203,9 @@ impl Generating {
     /// waits its turn, `None` when this generate does not make it (or has made it).
     pub(crate) fn row(&self, operation: &str) -> Option<Option<f64>> {
         let k = self.operations.iter().position(|o| o == operation)?;
+        if self.cancelled(operation) {
+            return None;
+        }
         let f = self.at.lock().ok().and_then(|a| a.get(k).copied()).flatten();
         match f {
             None => Some(None),
@@ -334,6 +390,54 @@ mod tests {
     }
 
     #[test]
+    fn an_operation_deleted_or_changed_while_it_generates_is_stopped_alone() {
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        let other = "elsewhere".to_string();
+        let (_tx, rx) = mpsc::channel::<GenerateDone>();
+        let mut job = Generating {
+            params: json!({"operation": op}),
+            operations: vec![op.clone(), other.clone()],
+            stop: Arc::new(AtomicBool::new(false)),
+            each: Arc::new(vec![AtomicBool::new(false), AtomicBool::new(false)]),
+            started_as: vec![op_text(&h.app, &op), None],
+            looked_at: Some(h.app.session.doc_revision()),
+            at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
+            done: rx,
+        };
+        // Nothing changed: nothing stops.
+        job.stop_changed(&h.app);
+        assert!(!job.each[0].load(Ordering::Relaxed) && !job.each[1].load(Ordering::Relaxed));
+        assert_eq!(job.row(&op), Some(Some(0.4)));
+        // Changed: its work stops, the other's goes on, and its row no longer says generating.
+        h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0})).unwrap();
+        job.stop_changed(&h.app);
+        assert!(job.each[0].load(Ordering::Relaxed));
+        assert!(!job.each[1].load(Ordering::Relaxed));
+        assert!(job.cancelled(&op) && !job.cancelled(&other));
+        assert_eq!(job.row(&op), None);
+        assert!(!job.stopping(), "not a Stop: the rest goes on");
+        // Deleted: the same.
+        let (_tx2, rx2) = mpsc::channel::<GenerateDone>();
+        let mut job = Generating {
+            params: json!({"operation": op}),
+            operations: vec![op.clone(), other.clone()],
+            stop: Arc::new(AtomicBool::new(false)),
+            each: Arc::new(vec![AtomicBool::new(false), AtomicBool::new(false)]),
+            started_as: vec![op_text(&h.app, &op), None],
+            looked_at: None,
+            at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
+            done: rx2,
+        };
+        h.app.run("cam.operation.delete", json!({"operation": op})).unwrap();
+        job.stop_changed(&h.app);
+        assert!(job.each[0].load(Ordering::Relaxed));
+        // Stop stops them all.
+        job.stop();
+        assert!(job.each.iter().all(|f| f.load(Ordering::Relaxed)) && job.stopping());
+    }
+
+    #[test]
     fn a_worker_lost_without_an_answer_says_so_rather_than_passing_for_a_stop() {
         let (tx, rx) = mpsc::channel::<GenerateDone>();
         drop(tx);
@@ -341,6 +445,9 @@ mod tests {
             params: json!({"setup": "s"}),
             operations: vec!["a".into()],
             stop: Arc::new(AtomicBool::new(false)),
+            each: Arc::new(vec![AtomicBool::new(false)]),
+            started_as: vec![None],
+            looked_at: None,
             at: Arc::new(Mutex::new(vec![None])),
             done: rx,
         };
