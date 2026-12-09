@@ -379,6 +379,9 @@ fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShal
 /// from there are worked out again from where the tool really is. With `nearest`, the next pass
 /// of a group is the one starting nearest the tool (as the guess sees it), else they go in order.
 #[allow(clippy::too_many_arguments)]
+/// Passes [`keep_all`] proves at once for each worker thread.
+const KEEP_WINDOW_PER_THREAD: usize = 4;
+
 fn keep_all(
     part: &Part3d,
     stack: &Stack,
@@ -413,6 +416,10 @@ fn keep_all(
             .0
     };
     let take = |g: &mut Vec<Vec<[f64; 3]>>, k: usize| if nearest { g.swap_remove(k) } else { g.remove(k) };
+    // Passes proved in one round: a window, never every pass left, so a part where many guesses
+    // go wrong (passes left out, the tool not where the guess put it) costs at most a window's
+    // proofs per wrong guess, not every remaining pass (Verify Vera, 2026-12-09).
+    let window = KEEP_WINDOW_PER_THREAD * solidcraft_cam_par::threads().max(1);
     while !left.is_empty() {
         stop.check()?;
         // The order, which group each pass is of, and where the tool is before each on the guess.
@@ -430,7 +437,8 @@ fn keep_all(
                 of.push(gi);
             }
         }
-        let made = solidcraft_cam_par::try_map(order.len(), |i| {
+        let n = order.len().min(window);
+        let made = solidcraft_cam_par::try_map(n, |i| {
             let (Some(pts), Some(&g)) = (order.get(i), guesses.get(i)) else { return Ok(Kept::Nothing) };
             let (section, cut_from) = section_of(g, pts, link_z, s);
             prove(part, stack, region, s, section, cut_from, check, g, Stop::quiet(flag))
@@ -443,9 +451,14 @@ fn keep_all(
             }
             apply(kept, out, at);
         }
-        let Some(i) = redo else { break };
-        // The passes from the wrong guess on, back in their groups; the first of them (the
-        // nearest of its group to where the tool really is) proved from there.
+        // Past the window with every guess right: the rest goes back unproved, and is planned
+        // again from where the tool is (the same order, so the same moves).
+        let (i, wrong) = match redo {
+            Some(i) => (i, true),
+            None if n < order.len() => (n, false),
+            None => break,
+        };
+        // The passes from the wrong guess (or the window's end) on, back in their groups.
         let rest_of = of.split_off(i);
         let mut last = None;
         for (piece, gi) in order.split_off(i).into_iter().zip(rest_of) {
@@ -454,6 +467,11 @@ fn keep_all(
                 _ => left.push_back(vec![piece]),
             }
             last = Some(gi);
+        }
+        // After a wrong guess, the first of them (the nearest of its group to where the tool
+        // really is) is proved from there, so every round keeps at least one pass.
+        if !wrong {
+            continue;
         }
         if let Some(g) = left.front_mut() {
             let k = pick(g, *at);
@@ -1428,6 +1446,93 @@ fn without_micro_moves(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ball 6 mm round a sphere of radius 10, in a 30 mm square: passes across above it and,
+    /// between them, passes through it (left out, so the next guess is wrong and is redone).
+    #[test]
+    fn passes_kept_are_the_same_on_1_2_3_and_8_threads_with_passes_left_out() {
+        #![allow(clippy::unwrap_used, clippy::expect_used)]
+        let body = solidcraft_kernel::sphere(solidcraft_kernel_api::record::Vec3::ZERO, 10.0).expect("sphere");
+        let part = Part3d::read(&[body.record()], &crate::Frame::IDENTITY).unwrap();
+        let tool = solidcraft_cam_model::Tool {
+            id: "t".into(),
+            number: 1,
+            length_offset: 1,
+            diameter_offset: 1,
+            kind: solidcraft_cam_model::ToolKind::BallEndMill,
+            description: String::new(),
+            vendor: None,
+            product_id: None,
+            diameter: 6.0,
+            corner_radius: 3.0,
+            tip_angle: None,
+            flute_length: 30.0,
+            shoulder_length: 35.0,
+            body_length: 50.0,
+            overall_length: 85.0,
+            shaft_diameter: 6.0,
+            neck_diameter: None,
+            taper_angle: None,
+            flutes: 2,
+            thread_pitch: None,
+            centre_cutting: None,
+            thread_teeth: None,
+            profile_angle: None,
+            tip_diameter: None,
+            material: None,
+            coolant: solidcraft_cam_model::Coolant::Flood,
+            manual_tool_change: false,
+            holder: None,
+            presets: vec![],
+            extra: Default::default(),
+        };
+        let stack = Stack::of(&tool, 0.0).unwrap();
+        let region = vec![vec![[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]]];
+        let s = SteepShallow {
+            slope: 45f64.to_radians(),
+            stepdown: 1.0,
+            stepover: 1.0,
+            overlap: 0.5,
+            shallow_angle: 45f64.to_radians(),
+            top: 40.0,
+            floor: -20.0,
+            tolerance: 0.01,
+            link_z: 30.0,
+            plunge_from: 2.0,
+            direction: solidcraft_cam_model::CutDirection::Climb,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            smoothing: None,
+            edge_band: None,
+        };
+        // Sixty passes along X, one every 0.5 mm in Y; every third one through the sphere.
+        let passes: Vec<Vec<[f64; 3]>> = (0..60)
+            .map(|k| {
+                let y = -14.5 + 0.5 * k as f64;
+                let z = if k % 3 == 1 { 0.0 } else { 14.0 };
+                (0..=10).map(|i| [-14.0 + 2.8 * i as f64, y, z]).collect()
+            })
+            .collect();
+        let run = |threads: usize, nearest: bool| {
+            solidcraft_cam_par::with_threads(threads, || {
+                let mut out = Planned::default();
+                let mut at = None;
+                keep_all(&part, &stack, &region, &s, 30.0, vec![passes.clone()], &[0.01], nearest, &mut out, &mut at, Stop::NEVER).unwrap();
+                (out, at)
+            })
+        };
+        for nearest in [false, true] {
+            let one = run(1, nearest);
+            let left_out = one.0.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
+            // 17 of the 20 dipped passes reach the sphere (the ball, 13 round its centre); the
+            // other 3 pass by it.
+            assert_eq!(left_out, 17, "every pass through the sphere is left out and named");
+            assert!(one.0.moves.len() > 40 * 11);
+            for threads in [2, 3, 8] {
+                assert_eq!(run(threads, nearest), one, "{threads} threads, nearest {nearest}");
+            }
+        }
+    }
 
     #[test]
     fn a_pass_that_climbs_a_wall_in_tiny_steps_is_marked_steep_on_the_climb_only() {
