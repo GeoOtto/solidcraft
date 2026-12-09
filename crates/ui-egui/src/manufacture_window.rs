@@ -775,7 +775,7 @@ fn program_view(
         let open = !w.folded.contains(&id);
         let at = egui::Rect::from_min_size(row.rect.left_top(), egui::vec2(indent, row.rect.height()));
         let label = tr!("ui.cam.fold_setup");
-        let arrow = ui.push_id(("cam_fold", &id), |ui| crate::ui_kit::disclosure_button_at(ui, at, open, &label)).inner;
+        let arrow = ui.push_id(("cam_fold", &id), |ui| crate::ui_kit::disclosure_button_at(ui, at, open, label)).inner;
         solidcraft_ui_registry::publish_handle(&format!("cam:fold:{id}"), arrow.rect.center());
         if arrow.clicked() {
             if open {

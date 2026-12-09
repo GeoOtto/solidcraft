@@ -483,7 +483,7 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
     assert!(shown(&mut h), "an open setup shows its operations");
     h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
     assert!(!shown(&mut h), "folded, they are hidden");
-    assert_eq!(h.app.manufacture.as_ref().unwrap().folded, [setup.clone()]);
+    assert_eq!(h.app.manufacture.as_ref().unwrap().folded, std::slice::from_ref(&setup));
     h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
     assert!(shown(&mut h), "unfolded, they are back");
 }
