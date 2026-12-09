@@ -195,7 +195,7 @@ fn a_folder_of_models_with_no_library_list_says_so() {
 }
 
 #[test]
-fn a_new_setup_starts_in_the_default_fixture_with_the_fixture_part_folded() {
+fn a_new_setup_reads_the_fixture_library_with_the_fixture_part_folded() {
     let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-workholding-folded-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -214,7 +214,8 @@ fn a_new_setup_starts_in_the_default_fixture_with_the_fixture_part_folded() {
     h.step(&json!({"click": [c.x, c.y]})).unwrap();
     h.frames(2);
     assert!(h.widget(&choose).is_none(), "the Fixture part is folded");
-    // The next new setup, with Fixture still folded, still starts on the library's default.
+    // The next new setup, with Fixture still folded, still reads the library (its Add list and
+    // its folded summary come from it).
     if let Some(w) = h.app.manufacture.as_mut() {
         w.form = None;
     }
@@ -225,6 +226,7 @@ fn a_new_setup_starts_in_the_default_fixture_with_the_fixture_part_folded() {
         Some(crate::manufacture_window::Form::Setup(f)) => *f,
         other => panic!("a setup form: {other:?}"),
     };
-    assert_eq!(f.workholding.uses.iter().map(|u| u.def.id.as_str()).collect::<Vec<_>>(), ["kurt6"]);
+    assert!(f.workholding.read, "the library is read with its part folded");
+    assert_eq!(f.workholding.library.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["kurt6"]);
     let _ = std::fs::remove_dir_all(&root);
 }
