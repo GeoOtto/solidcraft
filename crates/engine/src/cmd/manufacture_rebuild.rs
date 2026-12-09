@@ -10,7 +10,7 @@
 
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Side, Strategy, Tool, ToolKind};
+use solidcraft_doc::manufacture::model::{DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel_api::Vec3;
 
@@ -25,6 +25,11 @@ const CLEARANCE_ABOVE: f64 = 10.0;
 const RETRACT_ABOVE: f64 = 5.0;
 /// How far a drill's diameter may be from its hole's before it is named, mm (0.001 in).
 const DRILL_FIT: f64 = 0.0254;
+/// How far the original's tool centre may be from a tool radius (plus wall stock) off the picked
+/// edges and still be running along them, mm (0.002 in).
+const SIDE_TOL: f64 = 0.0508;
+/// Points taken along each matched edge for the inside test.
+const LOOP_SAMPLES: usize = 65;
 
 type P = [f64; 3];
 
@@ -116,11 +121,14 @@ fn distance(p: P, c: &PickCurve) -> f64 {
     }
 }
 
-/// The design edges lying on the picked curves, and how many curves are not all on them.
-fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<String>, usize) {
+/// The design edges lying on the picked curves (as references, and as each body's edge indices),
+/// and how many curves are not all on them.
+#[allow(clippy::type_complexity)]
+fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<String>, Vec<(String, Vec<usize>)>, usize) {
     let pick_points: Vec<Vec<P>> = picks.iter().map(samples).collect();
     let mut covered: Vec<Vec<bool>> = pick_points.iter().map(|s| vec![false; s.len()]).collect();
     let mut refs = Vec::new();
+    let mut found = Vec::new();
     for name in bodies {
         let Some(b) = st.body(name) else { continue };
         let names = solidcraft_doc::naming::edge_names(b);
@@ -143,16 +151,119 @@ fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<
             continue;
         }
         let flat: Vec<P> = pick_points.iter().flatten().copied().collect();
-        let Ok(near) = b.body.closest_to_points(&[], &on, &flat) else { continue };
-        let mut k = 0;
-        for c in &mut covered {
-            for hit in c.iter_mut() {
-                *hit |= near.get(k).and_then(|n| n.as_ref()).is_some_and(|n| n.distance <= MATCH_TOL);
-                k += 1;
+        if let Ok(near) = b.body.closest_to_points(&[], &on, &flat) {
+            let mut k = 0;
+            for c in &mut covered {
+                for hit in c.iter_mut() {
+                    *hit |= near.get(k).and_then(|n| n.as_ref()).is_some_and(|n| n.distance <= MATCH_TOL);
+                    k += 1;
+                }
+            }
+        }
+        found.push((name.clone(), on));
+    }
+    (refs, found, covered.iter().filter(|c| !c.iter().all(|h| *h)).count())
+}
+
+/// The operation's frame in model coordinates: where its points go, and its tool axis.
+struct Frame {
+    origin: P,
+    x: P,
+    y: P,
+    z: P,
+}
+
+impl Frame {
+    fn of(setup: &Setup, kind: &OperationKind) -> Self {
+        let w = &setup.wcs;
+        let wy = cross(w.z_axis, w.x_axis);
+        let wcs = Frame { origin: w.origin, x: w.x_axis, y: wy, z: w.z_axis };
+        match kind {
+            OperationKind::Positional { origin, x_axis, z_axis, .. } => {
+                let y = cross(*z_axis, *x_axis);
+                Frame { origin: wcs.point(*origin), x: wcs.dir(*x_axis), y: wcs.dir(y), z: wcs.dir(*z_axis) }
+            }
+            _ => wcs,
+        }
+    }
+    fn dir(&self, d: P) -> P {
+        add(add(mul(self.x, d[0]), mul(self.y, d[1])), mul(self.z, d[2]))
+    }
+    fn point(&self, p: P) -> P {
+        add(self.origin, self.dir(p))
+    }
+}
+
+/// Whether `q` is inside the loops drawn by `segs` (2D), by the crossing count of a ray along +X:
+/// the matched edges need not be in order.
+fn inside(q: [f64; 2], segs: &[([f64; 2], [f64; 2])]) -> bool {
+    let mut odd = false;
+    for (a, b) in segs {
+        if (a[1] > q[1]) != (b[1] > q[1]) {
+            let x = a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+            if x > q[0] {
+                odd = !odd;
             }
         }
     }
-    (refs, covered.iter().filter(|c| !c.iter().all(|h| *h)).count())
+    odd
+}
+
+/// Which side of the matched edges `found` the original cut on, read from its own cutting moves
+/// (Verify Vera, #345: a side is never guessed). Every cutting point that runs `offset` (the tool
+/// radius plus the wall stock) off the edges in the plane square to the tool axis, measured on the
+/// exact edges, is inside or outside the loops they close; all must agree. `None` when no point
+/// runs along the edges, or they disagree.
+fn side_from_moves(st: &ModelState, found: &[(String, Vec<usize>)], frame: &Frame, moves: &[Move], offset: f64) -> Option<Side> {
+    let mut points: Vec<P> = Vec::new();
+    let mut last: Option<P> = None;
+    for m in moves {
+        let to = frame.point(m.to);
+        match m.kind {
+            MoveKind::Linear | MoveKind::Arc { .. } => {
+                if let (Some(from), MoveKind::Linear) = (last, &m.kind) {
+                    points.push(mul(add(from, to), 0.5));
+                }
+                points.push(to);
+            }
+            _ => {}
+        }
+        last = Some(to);
+    }
+    let (u, v, a) = (frame.x, frame.y, frame.z);
+    let flat = |p: P| [dot(p, u), dot(p, v)];
+    let mut segs = Vec::new();
+    for (name, edges) in found {
+        let Some(b) = st.body(name) else { continue };
+        for e in edges {
+            let Some(curve) = b.body.edge_curve(*e) else { continue };
+            let [t0, t1] = curve.interval();
+            let n = LOOP_SAMPLES - 1;
+            let pts: Vec<[f64; 2]> = (0..=n).filter_map(|i| curve.point(t0 + (t1 - t0) * i as f64 / n as f64)).map(|q| flat(of(q))).collect();
+            segs.extend(pts.windows(2).map(|w| (w[0], w[1])));
+        }
+    }
+    let mut seen: Option<Side> = None;
+    for (name, edges) in found {
+        let Some(b) = st.body(name) else { continue };
+        let Ok(near) = b.body.closest_to_points(&[], edges, &points) else { continue };
+        for (p, c) in points.iter().zip(near) {
+            let Some(c) = c else { continue };
+            // In the plane: the edges are level, so the height apart is the same along them.
+            let up = dot(sub(*p, c.to), a);
+            let across = (c.distance * c.distance - up * up).max(0.0).sqrt();
+            if (across - offset).abs() > SIDE_TOL {
+                continue;
+            }
+            let side = if inside(flat(*p), &segs) { Side::Inside } else { Side::Outside };
+            match seen {
+                None => seen = Some(side),
+                Some(s) if s == side => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    seen
 }
 
 /// The design faces the picked faces' samples lie on, and how many picked faces have a sample on
@@ -231,10 +342,11 @@ fn mm(v: f64) -> String {
     format!("{:.4} in", v / 25.4)
 }
 
-/// Rebuilds `original` (an imported locked operation of a setup whose part bodies are `bodies`)
-/// from the exporter's block `r`: the strategy, and the gaps. `moves` are the original's own,
-/// in its frame. `Err` says why it stays a locked toolpath only.
-pub(super) fn rebuild(st: &ModelState, bodies: &[String], original: &Operation, tool: &Tool, moves: &[Move], r: &Rebuild) -> Result<Rebuilt, String> {
+/// Rebuilds `original` (an imported locked operation of `setup`) from the exporter's block `r`:
+/// the strategy, and the gaps. `moves` are the original's own, in its frame. `Err` says why it
+/// stays a locked toolpath only.
+pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, moves: &[Move], r: &Rebuild) -> Result<Rebuilt, String> {
+    let bodies = &setup.part_bodies;
     let mut gaps = r.gaps.clone();
     let mut defaults: Vec<&str> = Vec::new();
     // The original's cutting depth range, along its tool axis in its frame.
@@ -303,17 +415,23 @@ pub(super) fn rebuild(st: &ModelState, bodies: &[String], original: &Operation, 
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());
             }
-            let (edges, unmatched) = match_edges(st, bodies, &r.edges);
+            let (edges, found, unmatched) = match_edges(st, bodies, &r.edges);
             if edges.is_empty() {
                 return Err("none of its picked edges are on this model".into());
             }
             if unmatched > 0 {
                 gaps.push(format!("{unmatched} of {} picked curves are not on this model", r.edges.len()));
             }
-            let side = r.side.unwrap_or_else(|| {
-                defaults.push("side");
-                Side::Outside
-            });
+            // Never guessed: a wrong side cuts into the part (Verify Vera, #345).
+            let side = match r.side {
+                Some(side) => side,
+                None => {
+                    let offset = tool.diameter / 2.0 + passes.radial_stock_to_leave;
+                    side_from_moves(st, &found, &Frame::of(setup, &original.kind), moves, offset)
+                        .ok_or("the job did not say which side to cut, and its toolpath does not show it")?
+                }
+            };
+            defaults.push("leads");
             Strategy::Contour2d { edges, passes, side }
         }
         RebuildKind::Pocket2d => {
@@ -327,6 +445,7 @@ pub(super) fn rebuild(st: &ModelState, bodies: &[String], original: &Operation, 
             if unmatched > 0 {
                 gaps.push(format!("{unmatched} of {} picked faces are not all on this model", r.faces.len()));
             }
+            defaults.push("leads");
             Strategy::Pocket2d { faces, passes }
         }
         RebuildKind::Drill => {

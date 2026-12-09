@@ -218,7 +218,7 @@ fn rebuilt_op(
 ) -> std::result::Result<model::Operation, String> {
     let setup = &program.setups[at];
     let tool = program.tool(&locked.tool).ok_or("its tool was left out")?;
-    let made = super::manufacture_rebuild::rebuild(st, &setup.part_bodies, locked, tool, moves, r)?;
+    let made = super::manufacture_rebuild::rebuild(st, setup, locked, tool, moves, r)?;
     let words = [source.trim(), r.source_type.trim()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
     let mut live = model::Operation {
         id,

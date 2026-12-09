@@ -55,7 +55,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.update", "Edit Operation", crate::checked!("cam.operation.update", operation_update))
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed? → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed?; clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Operation", crate::checked!("cam.operation.delete", operation_delete))
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
@@ -1005,6 +1005,13 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = r.suppressed {
         op.suppressed = v;
+    }
+    if !r.clear_import_gaps.is_empty() {
+        let imported = op.imported.as_mut().ok_or_else(|| bad(CMD, "this operation was not rebuilt from an imported job, so it has no import gaps"))?;
+        for gap in &r.clear_import_gaps {
+            let at = imported.gaps.iter().position(|g| g == gap).ok_or_else(|| bad(CMD, format!("the operation has no import gap {gap:?}")))?;
+            imported.gaps.remove(at);
+        }
     }
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;

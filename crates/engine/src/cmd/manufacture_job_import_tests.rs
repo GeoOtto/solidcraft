@@ -279,3 +279,56 @@ fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_nam
     assert!(gaps(2).contains("across here") && !gaps(2).contains("does not fit"), "{}", gaps(2));
     assert!(gaps(2).contains("cycle"), "the cycle took Millmold's default: {}", gaps(2));
 }
+
+/// The four lines of a rectangle at height `z`, as picked curves.
+fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Value {
+    json!([
+        {"kind": "line", "from": [x0, y0, z], "to": [x1, y0, z]},
+        {"kind": "line", "from": [x1, y0, z], "to": [x1, y1, z]},
+        {"kind": "line", "from": [x1, y1, z], "to": [x0, y1, z]},
+        {"kind": "line", "from": [x0, y1, z], "to": [x0, y0, z]}
+    ])
+}
+
+/// The 10 mm end mill's centre going round a rectangle at height `z`.
+fn round(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Value {
+    json!([
+        mv("rapid", [x0, y0, z + 10.0], 0.0),
+        mv("linear", [x0, y0, z], 200.0),
+        mv("linear", [x1, y0, z], 600.0),
+        mv("linear", [x1, y1, z], 600.0),
+        mv("linear", [x0, y1, z], 600.0),
+        mv("linear", [x0, y0, z], 600.0)
+    ])
+}
+
+#[test]
+fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never_guessed() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::{OperationKind, Side, Strategy};
+    let (mut s, _) = plate();
+    let dir = plate_job(vec![
+        // The pocket's wall, cut from inside it.
+        ("inside", "em", round(15.0, 15.0, 25.0, 25.0, 16.0), json!({"kind": "contour2d", "top": 20, "bottom": 16, "picks": {"edges": rectangle(10.0, 10.0, 30.0, 30.0, 20.0)}})),
+        // The plate's outline, cut from outside.
+        ("outside", "em", round(-5.0, -5.0, 65.0, 45.0, 10.0), json!({"kind": "contour2d", "top": 20, "bottom": 10, "picks": {"edges": rectangle(0.0, 0.0, 60.0, 40.0, 20.0)}})),
+        // A toolpath nowhere near its edges says nothing: it stays an imported toolpath.
+        ("unsure", "em", round(100.0, 100.0, 110.0, 110.0, 10.0), json!({"kind": "contour2d", "top": 20, "bottom": 10, "picks": {"edges": rectangle(0.0, 0.0, 60.0, 40.0, 20.0)}})),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 2, "{r}");
+    assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("\"unsure name\"") && n.as_str().unwrap().contains("which side to cut")), "{r}");
+    let m = s.doc.manufacture.clone();
+    let ops = &m.setups.last().unwrap().operations;
+    let side = |i: usize| match &ops[i].kind {
+        OperationKind::ThreeAxis(Strategy::Contour2d { side, edges, .. }) => {
+            assert_eq!(edges.len(), 4, "{edges:?}");
+            *side
+        }
+        k => panic!("{k:?}"),
+    };
+    assert_eq!((side(0), side(2)), (Side::Inside, Side::Outside));
+    // The leads are Millmold's, and say so; the side came from the toolpath, so it is no default.
+    let gaps = ops[0].imported.as_ref().unwrap().gaps.join(" | ");
+    assert!(gaps.contains("leads") && !gaps.contains("side"), "{gaps}");
+}

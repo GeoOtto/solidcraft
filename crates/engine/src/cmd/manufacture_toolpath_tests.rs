@@ -779,3 +779,23 @@ fn a_rebuilt_operation_is_red_until_compared_and_while_its_original_is_also_on()
     let made_here = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
     assert!(import_kinds(&mut s, &made_here).is_empty());
 }
+
+#[test]
+fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
+    let (mut s, setup) = plate();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].imported = Some(solidcraft_doc::manufacture::model::ImportedFrom {
+        source: "test exporter: Face".into(),
+        original: None,
+        gaps: vec!["first gap".into(), "second gap".into()],
+    });
+    let gap = |text: &str| FindingKind::ImportGap { text: text.into() };
+    assert_eq!(import_kinds(&mut s, &op), vec![gap("first gap"), gap("second gap"), FindingKind::ImportNotCompared]);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "clear_import_gaps": ["second gap"]}));
+    assert_eq!(import_kinds(&mut s, &op), vec![gap("first gap"), FindingKind::ImportNotCompared]);
+    // Only a line it holds; never on an operation made here.
+    assert!(refused(&mut s, "cam.operation.update", json!({"operation": op, "clear_import_gaps": ["no such gap"]})).contains("no import gap"));
+    let other = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    assert!(refused(&mut s, "cam.operation.update", json!({"operation": other, "clear_import_gaps": ["first gap"]})).contains("not rebuilt"));
+}
