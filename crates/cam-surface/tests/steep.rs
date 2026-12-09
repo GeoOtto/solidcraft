@@ -550,3 +550,37 @@ fn facets_bench() {
         eprintln!("  clear moves: deepest sample below the facet drop {worst:.2e}");
     }
 }
+
+/// The fast part's promise (`facets.rs`): its tip height is never below the exact one, and no
+/// higher than the exact height of the tool grown by twice the facets' bound.
+#[test]
+fn facets_stand_between_the_tool_and_the_tool_grown_by_two_bounds() {
+    use solidcraft_cam_surface::search::drop;
+    let body = george_plate();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let bound = 0.0025;
+    let facets = facets_of(&body, bound);
+    let exact_tol = 0.0005;
+    for (kind, d, corner) in [(ToolKind::BallEndMill, 3.175, 3.175 / 2.0), (ToolKind::FlatEndMill, 6.35, 0.0), (ToolKind::BullNoseEndMill, 6.35, 0.8)] {
+        let stack = Stack::of(&tool(kind, d, corner), 0.0).unwrap();
+        let fat = Stack::of(&tool(kind, d, corner), 2.0 * bound + 1e-6).unwrap();
+        for i in 0..20 {
+            for j in 0..15 {
+                // Spread over the plate, off any tidy spacing.
+                let (x, y) = (-1.0 + i as f64 * 5.137, -1.0 + j as f64 * 5.219);
+                let got = facets.drop_at(&stack, x, y).unwrap().z;
+                let low = drop(&part, &stack, x, y, exact_tol, Stop::NEVER).unwrap();
+                let high = drop(&part, &fat, x, y, exact_tol, Stop::NEVER).unwrap();
+                match (got, low.z) {
+                    // The exact answer may itself stand its tolerance above the true height.
+                    (Some(g), Some(l)) => assert!(g >= l - exact_tol, "{kind:?} at ({x}, {y}): facets {g} below exact {l}"),
+                    (None, Some(l)) => panic!("{kind:?} at ({x}, {y}): facets found nothing, exact {l}"),
+                    _ => {}
+                }
+                if let (Some(g), Some(h), true) = (got, high.z, high.settled) {
+                    assert!(g <= h + 1e-9, "{kind:?} at ({x}, {y}): facets {g} above the grown tool's {h}");
+                }
+            }
+        }
+    }
+}
