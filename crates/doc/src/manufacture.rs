@@ -688,6 +688,17 @@ pub fn check_imported(i: &solidcraft_cam_model::ImportedFrom) -> Result<(), Refu
             ImportedFrom::MAX_TEXT_CHARS
         ));
     }
+    if let Some(c) = &i.compared {
+        sha256_hex("imported.compared.key", &c.key)?;
+        if !(c.cell.is_finite() && c.cell > 0.0 && c.cell <= MAX_LENGTH) {
+            return Err("`imported.compared.cell` must be a grid size above 0".into());
+        }
+        non_negative_length("imported.compared.deeper", c.deeper)?;
+        non_negative_length("imported.compared.leaves", c.leaves)?;
+        for at in [&c.deeper_at, &c.leaves_at].into_iter().flatten() {
+            point("imported.compared", at)?;
+        }
+    }
     Ok(())
 }
 

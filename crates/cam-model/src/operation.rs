@@ -57,6 +57,11 @@ pub struct ImportedFrom {
     /// finding on the toolpath.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<String>,
+    /// The last comparison of this operation's cut with its original's, when one was made. It
+    /// counts only while its `key` is the key of the operation's toolpath, original, tool and
+    /// stock as they are now; otherwise the operation is "not yet compared" again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared: Option<ImportCompare>,
 }
 
 impl ImportedFrom {
@@ -64,6 +69,31 @@ impl ImportedFrom {
     pub const MAX_GAPS: usize = 200;
     /// Longest `source` or gap line, in characters.
     pub const MAX_TEXT_CHARS: usize = 2000;
+    /// How far a rebuilt cut may differ from its original's before it is red, mm (0.002 in,
+    /// George's plan default).
+    pub const COMPARE_TOLERANCE: f64 = 0.0508;
+}
+
+/// How a rebuilt operation's cut differs from its original's: both run through the same stock on
+/// a dexel grid of `cell` mm, and the material left compared column by column, both ways. The
+/// heights are exact along the tool axis; across, a difference smaller than `cell` may not show,
+/// so a `cell` coarser than [`ImportedFrom::COMPARE_TOLERANCE`] is said (Verify Vera, #338).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportCompare {
+    /// SHA-256 hex of what was compared: the rebuilt toolpath's moves, the original's moves hash,
+    /// the tool and the stock.
+    pub key: String,
+    /// The grid, mm.
+    pub cell: f64,
+    /// Most the rebuilt operation cuts deeper or wider than the original, mm (0 when nowhere),
+    /// and where, in the operation's frame.
+    pub deeper: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deeper_at: Option<crate::Vec3>,
+    /// Most it leaves above what the original left, mm (0 when nowhere), and where.
+    pub leaves: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves_at: Option<crate::Vec3>,
 }
 
 /// Where an operation's speeds and feeds came from.

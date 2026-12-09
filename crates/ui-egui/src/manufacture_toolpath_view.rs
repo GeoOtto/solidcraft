@@ -279,6 +279,13 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
         FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
         FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
+        FindingKind::ImportCutsDeeper { by, cell } => {
+            tr!("ui.cam.finding.import_cuts_deeper", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportLeavesMore { by, cell } => {
+            tr!("ui.cam.finding.import_leaves_more", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportCompareCoarse { cell } => tr!("ui.cam.finding.import_compare_coarse", cell = &length(*cell)).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }

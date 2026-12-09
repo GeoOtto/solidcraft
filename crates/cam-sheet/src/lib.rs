@@ -708,6 +708,16 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::ImportOriginalActive { original } => {
             ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
         }
+        FindingKind::ImportCutsDeeper { by, cell } => {
+            ("import_cuts_deeper", format!("Cuts up to {} deeper or wider than the original imported toolpath ({} grid)", length(*by, units, true), length(*cell, units, true)))
+        }
+        FindingKind::ImportLeavesMore { by, cell } => {
+            ("import_leaves_more", format!("Leaves up to {} more than the original imported toolpath ({} grid)", length(*by, units, true), length(*cell, units, true)))
+        }
+        FindingKind::ImportCompareCoarse { cell } => (
+            "import_compare_coarse",
+            format!("Matches the original imported toolpath, but only checked on a {} grid, coarser than the tolerance", length(*cell, units, true)),
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

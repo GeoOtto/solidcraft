@@ -238,6 +238,7 @@ fn rebuilt_op(
             source: words.chars().take(model::ImportedFrom::MAX_TEXT_CHARS).collect(),
             original: Some(locked.id.clone()),
             gaps: made.gaps.into_iter().take(model::ImportedFrom::MAX_GAPS).collect(),
+            compared: None,
         }),
     };
     mfg::check_operation(&mut live)?;

@@ -97,6 +97,9 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::ImportGap { text: "2 of 5 picked edges are not on this model".into() },
         FindingKind::ImportNotCompared,
         FindingKind::ImportOriginalActive { original: "EM .5 Pocket (SurfCAM original)".into() },
+        FindingKind::ImportCutsDeeper { by: 0.2, cell: 0.05 },
+        FindingKind::ImportLeavesMore { by: 0.2, cell: 0.05 },
+        FindingKind::ImportCompareCoarse { cell: 0.1 },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,

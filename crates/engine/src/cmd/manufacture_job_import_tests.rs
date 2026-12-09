@@ -360,3 +360,36 @@ fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never
     let gaps = ops[0].imported.as_ref().unwrap().gaps.join(" | ");
     assert!(gaps.contains("leads") && !gaps.contains("side"), "{gaps}");
 }
+
+#[test]
+fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    let dir = plate_job(vec![(
+        "face",
+        "em",
+        json!([mv("rapid", [-6.0, 5.0, 30.0], 0.0), mv("linear", [-6.0, 5.0, 20.0], 200.0), mv("linear", [66.0, 5.0, 20.0], 600.0)]),
+        json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}),
+    )]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let op = r["rebuilt"][0].as_str().unwrap().to_string();
+    let kinds = |s: &mut Session| -> Vec<String> {
+        let t = run(s, "cam.toolpath", json!({"operation": op}));
+        t["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str().map(str::to_string)).collect()
+    };
+    assert!(kinds(&mut s).contains(&"import_not_compared".to_string()));
+    let c = run(&mut s, "cam.operation.compare_import", json!({"operation": op}));
+    assert!(c["cell"].as_f64().unwrap() <= 0.0508, "{c}");
+    let after = kinds(&mut s);
+    assert!(!after.contains(&"import_not_compared".to_string()), "{after:?}");
+    // The rebuilt face cuts the whole top; the original one pass: it is red, not a match.
+    assert!(after.contains(&"import_cuts_deeper".to_string()), "{after:?} {c}");
+    // A rename is not a change of cut; a new step-over is.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "name": "Face again"}));
+    assert!(!kinds(&mut s).contains(&"import_not_compared".to_string()));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi].kind).unwrap();
+    kind["passes"]["stepover"] = json!(5.0);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    assert!(kinds(&mut s).contains(&"import_not_compared".to_string()));
+}

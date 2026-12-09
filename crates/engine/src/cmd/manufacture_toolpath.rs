@@ -852,14 +852,19 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
     Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
 }
 
-/// A rebuilt operation's own red findings ([`Operation::imported`]): one per line of what did not
-/// carry over, and "not yet compared with the original" until the compare runs. They depend only
-/// on the operation, so they are kept with its toolpath.
-fn import_findings(op: &Operation, toolpath: &mut Toolpath) {
+/// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
+/// its kept compare with the original found when that compare is of this toolpath, original, tool
+/// and stock, else "not yet compared". The setup and operation are in the toolpath's key, so they
+/// are kept with it.
+fn import_findings(setup: &Setup, op: &Operation, tool: Option<&Tool>, toolpath: &mut Toolpath) {
     let Some(i) = &op.imported else { return };
     let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
     toolpath.findings.extend(i.gaps.iter().map(|g| Finding { at, kind: FindingKind::ImportGap { text: g.clone() } }));
-    toolpath.findings.push(Finding { at, kind: FindingKind::ImportNotCompared });
+    let now = tool.and_then(|t| super::manufacture_import_compare::key(setup, op, t, toolpath));
+    match (&i.compared, now) {
+        (Some(c), Some(k)) if c.key == k => toolpath.findings.extend(super::manufacture_import_compare::findings(c)),
+        _ => toolpath.findings.push(Finding { at, kind: FindingKind::ImportNotCompared }),
+    }
 }
 
 /// `toolpath` with a [`FindingKind::ImportOriginalActive`] added when its operation was rebuilt from
@@ -950,7 +955,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
         (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
         _ => (*raw).clone(),
     };
-    import_findings(op, &mut toolpath);
+    import_findings(setup, op, tool, &mut toolpath);
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);

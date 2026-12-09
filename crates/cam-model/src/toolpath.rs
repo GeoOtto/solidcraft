@@ -156,6 +156,16 @@ pub enum FindingKind {
     /// A rebuilt operation and the source's original toolpath (`original`, its name) are both
     /// unsuppressed in one setup, so both would cut. Shown red; it still posts.
     ImportOriginalActive { original: String },
+    /// A rebuilt operation cuts deeper or wider than its original did, by up to `by` mm (at this
+    /// finding's point), compared on a grid of `cell` mm. Shown red, first; it still posts.
+    ImportCutsDeeper { by: f64, cell: f64 },
+    /// A rebuilt operation leaves up to `by` mm more than its original did, on a grid of `cell`
+    /// mm. Shown red; it still posts.
+    ImportLeavesMore { by: f64, cell: f64 },
+    /// A rebuilt operation matches its original within the tolerance, but only on a grid of
+    /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
+    /// it still posts.
+    ImportCompareCoarse { cell: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -192,6 +202,9 @@ impl FindingKind {
             | Self::ImportGap { .. }
             | Self::ImportNotCompared
             | Self::ImportOriginalActive { .. }
+            | Self::ImportCutsDeeper { .. }
+            | Self::ImportLeavesMore { .. }
+            | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }

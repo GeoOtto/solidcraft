@@ -760,6 +760,7 @@ fn a_rebuilt_operation_is_red_until_compared_and_while_its_original_is_also_on()
         source: "test exporter: Face".into(),
         original: Some(original.clone()),
         gaps: vec!["the source's cusp height has no Millmold setting".into()],
+        compared: None,
     });
     let gap = FindingKind::ImportGap { text: "the source's cusp height has no Millmold setting".into() };
     let both_on = FindingKind::ImportOriginalActive { original: original_name };
@@ -789,6 +790,7 @@ fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
         source: "test exporter: Face".into(),
         original: None,
         gaps: vec!["first gap".into(), "second gap".into()],
+        compared: None,
     });
     let gap = |text: &str| FindingKind::ImportGap { text: text.into() };
     assert_eq!(import_kinds(&mut s, &op), vec![gap("first gap"), gap("second gap"), FindingKind::ImportNotCompared]);
