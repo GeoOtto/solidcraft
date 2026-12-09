@@ -35,8 +35,9 @@ pub struct UseFields {
     pub at: Option<Frame>,
     /// 0: as set here; `i`: the fixture's saved setup `i - 1`, as it was picked.
     pub config: usize,
-    /// 0: the jaws the model shows (picked by themselves where the fixture has gripper or
-    /// dovetail jaws); `i`: jaw set `i - 1`.
+    /// The jaws picked on the cards: [`crate::manufacture_jaw_cards::JAWS_AUTO`] (gripper or
+    /// dovetail jaws fitted by themselves for the stock), [`crate::manufacture_jaw_cards::JAWS_PLAIN`]
+    /// (the jaws the model shows, on purpose), or `JAWS_FIRST + i` for jaw set `i`.
     pub jaw_set: usize,
     /// Square stock held in the gripper jaws.
     pub gripper: bool,
@@ -88,6 +89,8 @@ pub struct WorkholdingFields {
     /// Why the library could not be read, or what it skipped.
     pub library_note: Option<String>,
     pub uses: Vec<UseFields>,
+    /// Each fixture use's jaw versions for the cards, as last worked out.
+    pub jaws: crate::manufacture_jaw_cards::JawCache,
     /// The library fixture the Add row offers.
     pub add: usize,
     /// The last library write's answer, shown under the fixture it was for.
@@ -108,7 +111,17 @@ pub struct WorkholdingFields {
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
 fn plain_config() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
+    FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
+        opening: Opening::ToStock,
+        grip: None,
+        turn: QuarterTurn::R0,
+        on: None,
+        parallels: None,
+    }
 }
 
 fn turn_index(t: QuarterTurn) -> usize {
@@ -119,7 +132,15 @@ fn turn_index(t: QuarterTurn) -> usize {
 fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Option<Frame>) -> UseFields {
     let len = |mm: f64| length_input::shown(doc, mm);
     let saved = def.configs.iter().position(|c| !config.name.is_empty() && c == config).map_or(0, |i| i + 1);
-    let jaw_set = config.jaw_set.as_ref().and_then(|n| def.jaw_sets.iter().position(|j| &j.name == n)).map_or(0, |i| i + 1);
+    let jaw_set = if config.plain_jaws {
+        crate::manufacture_jaw_cards::JAWS_PLAIN
+    } else {
+        config
+            .jaw_set
+            .as_ref()
+            .and_then(|n| def.jaw_sets.iter().position(|j| &j.name == n))
+            .map_or(crate::manufacture_jaw_cards::JAWS_AUTO, |i| crate::manufacture_jaw_cards::JAWS_FIRST + i)
+    };
     let p = config.parallels;
     UseFields {
         id: String::new(),
@@ -211,7 +232,8 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     };
     let mut config = FixtureConfig {
         name: String::new(),
-        jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()), plain_jaws: false,
+        jaw_set: u.jaw_set.checked_sub(crate::manufacture_jaw_cards::JAWS_FIRST).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()),
+        plain_jaws: u.jaw_set == crate::manufacture_jaw_cards::JAWS_PLAIN && !u.def.jaw_sets.is_empty(),
         gripper: u.gripper && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper),
         opening: if u.def.slide.is_some() && u.opening == 1 { Opening::Value { mm: mm(&u.opening_value)? } } else { Opening::ToStock },
         grip: if seat && parallels.is_none() { opt(&u.grip)? } else { None },
@@ -440,6 +462,8 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
     // The fixture holding the stock, for one switched to stand on the table to start beside.
     let holder = f.uses.iter().enumerate().find(|(k, o)| *k != i && seated(&o.def) && !o.table).map(|(_, o)| o.use_id().to_string());
+    let folder = f.folder.clone();
+    let versions = f.uses.get(i).and_then(|u| f.jaws.of(u.use_id())).cloned();
     let Some(u) = f.uses.get_mut(i) else { return false };
     ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
     if let Some(lib) = &library_def
@@ -463,13 +487,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         *u = use_fields(doc, u.def.clone(), &saved, u.at);
     }
     if !u.def.jaw_sets.is_empty() {
-        // With gripper or dovetail jaws, the first choice picks them by itself for the stock.
-        let auto = u.def.jaw_sets.iter().any(|j| !j.grips.is_plain());
-        let mut jaws = vec![if auto { tr!("ui.cam.fix_jaws_auto") } else { tr!("ui.cam.fix_jaws_model") }.to_string()];
-        jaws.extend(u.def.jaw_sets.iter().map(|j| j.name.clone()));
-        let jaws: Vec<&str> = jaws.iter().map(String::as_str).collect();
-        ui_kit::choice_row(ui, tr!("ui.cam.fix_jaws"), "cam_fix_jaws", &mut u.jaw_set, &jaws);
-        if u.jaw_set == 0 && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper) {
+        // Picture cards: Automatic, the plain jaws, then each jaw version (George, 2026-12-09).
+        crate::manufacture_jaw_cards::cards(ui, &folder, u, versions.as_ref());
+        if u.jaw_set == crate::manufacture_jaw_cards::JAWS_AUTO && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper) {
             if ui_kit::checkbox_row(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper) {
                 u.gripper = !u.gripper;
             }
