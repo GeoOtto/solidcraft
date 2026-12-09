@@ -226,6 +226,7 @@ fn tool(kind: ToolKind, diameter: f64) -> Tool {
         holder: None,
         presets: Vec::new(),
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 
