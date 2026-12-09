@@ -195,7 +195,17 @@ pub fn part_gouges_watched(
     cancel: &dyn Fn() -> bool,
     started: &dyn Fn(usize),
 ) -> Result<PartCheck> {
-    check_inner(s, setup, toolpaths, cancel, started, &PartCheckOptions::default())
+    check_inner(s, setup, toolpaths, cancel, started, &gouges_only())
+}
+
+/// The check Simulate and Post run: only whether the tool goes into the part or a fixture deeper
+/// than the tolerance. No move's clearance is measured (nothing here reads it), so a pose whose
+/// tool box clears the solids is passed over and a search stops once nothing can go deeper; the
+/// gouges and collisions found are the same (George, 2026-12-09: "i havent gotten the
+/// simulation to finish once").
+fn gouges_only() -> PartCheckOptions {
+    let base = PartCheckOptions::default();
+    PartCheckOptions { clearance_limit: base.tolerance, ..base }
 }
 
 /// [`part_gouges`] with the search's fineness given (`base`; each operation's stock to leave is

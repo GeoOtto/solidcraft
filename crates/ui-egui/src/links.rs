@@ -40,7 +40,11 @@ pub struct Link {
     pub pref: &'static str,
 }
 
-pub const LINKS: &[Link] = &[
+/// The shop's build (`shop-build`, this fork only) shows no Donate or Discord links anywhere: not in
+/// the title bar, the Help menu, About or the start page (George, 2026-12-07).
+pub const LINKS: &[Link] = if crate::fork_options::SHOP_BUILD { &[] } else { SOLIDCRAFT_LINKS };
+
+const SOLIDCRAFT_LINKS: &[Link] = &[
     Link {
         id: "kofi",
         url: KOFI_URL,
