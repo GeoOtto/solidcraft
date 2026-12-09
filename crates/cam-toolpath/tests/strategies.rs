@@ -3593,6 +3593,14 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
     for p in bottom.iter().chain(cuts_at(&tp, -3.0).iter()) {
         assert!(outside_box(*p, [30.0, 10.0, 0.0], [70.0, 40.0, 0.0]) >= 5.0 - 1e-6, "into the part at {p:?}");
     }
+    // No lap round the floor's outer edge out in the air (George: no wasted circles when the cut
+    // is open): every arc cut at a level touches the stock (tool radius 5).
+    for w in tp.moves.windows(2) {
+        if matches!(w[1].kind, MoveKind::Arc { .. }) && (w[1].to[2] - w[0].to[2]).abs() < 1e-9 {
+            let off = outside_box(w[0].to, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]).min(outside_box(w[1].to, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]));
+            assert!(off < 5.0, "an arc in the air from {:?} to {:?}", w[0].to, w[1].to);
+        }
+    }
     // Nothing modelled holding it: one red warning to check the open sides.
     let red: Vec<_> =
         tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).collect();
