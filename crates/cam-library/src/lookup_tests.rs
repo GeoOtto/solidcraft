@@ -134,3 +134,9 @@ fn a_t_number_the_library_holds_twice_is_ambiguous() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn field_names_are_the_library_files_names() {
+    assert_eq!(Field::ShankDiameter.name(), "shaft_diameter");
+    assert_eq!(Field::Holder.name(), "holder");
+}
