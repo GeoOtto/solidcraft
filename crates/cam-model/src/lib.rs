@@ -23,6 +23,7 @@ pub mod machine;
 pub mod manual;
 pub mod operation;
 pub mod post;
+pub mod pre_op;
 pub mod probe;
 pub mod setup;
 pub mod tool;
@@ -42,6 +43,7 @@ pub use operation::{
     Strategy, ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, PostOptions, Units};
+pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
 pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
