@@ -11,10 +11,11 @@
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind};
-use solidcraft_kernel::FaceSurface;
-use solidcraft_kernel_api::Vec3;
+use solidcraft_kernel::{FaceSurface, Solidcore};
+use solidcraft_kernel_api::regions::{RegionPlace, Regions};
+use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
 
-use super::manufacture_toolpath::format_geometry_ref;
+use super::manufacture_toolpath::{self, format_geometry_ref};
 
 /// How far exported geometry may be from the design's and still be the same, mm (0.0005 in).
 pub(super) const MATCH_TOL: f64 = 0.0127;
@@ -28,8 +29,11 @@ const DRILL_FIT: f64 = 0.0254;
 /// How far the original's tool centre may be from a tool radius (plus wall stock) off the picked
 /// edges and still be running along them, mm (0.002 in).
 const SIDE_TOL: f64 = 0.0508;
-/// Points taken along each matched edge for the inside test.
-const LOOP_SAMPLES: usize = 65;
+/// A loop's length is split into this many parts; the points read for its side must fall in at
+/// least half of them.
+const SIDE_BINS: usize = 64;
+/// At least this many points must run along each loop for its side to be read.
+const SIDE_MIN_POINTS: usize = 8;
 
 type P = [f64; 3];
 
@@ -121,14 +125,11 @@ fn distance(p: P, c: &PickCurve) -> f64 {
     }
 }
 
-/// The design edges lying on the picked curves (as references, and as each body's edge indices),
-/// and how many curves are not all on them.
-#[allow(clippy::type_complexity)]
-fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<String>, Vec<(String, Vec<usize>)>, usize) {
+/// The design edges lying on the picked curves, and how many curves are not all on them.
+fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<String>, usize) {
     let pick_points: Vec<Vec<P>> = picks.iter().map(samples).collect();
     let mut covered: Vec<Vec<bool>> = pick_points.iter().map(|s| vec![false; s.len()]).collect();
     let mut refs = Vec::new();
-    let mut found = Vec::new();
     for name in bodies {
         let Some(b) = st.body(name) else { continue };
         let names = solidcraft_doc::naming::edge_names(b);
@@ -160,110 +161,163 @@ fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<
                 }
             }
         }
-        found.push((name.clone(), on));
     }
-    (refs, found, covered.iter().filter(|c| !c.iter().all(|h| *h)).count())
+    (refs, covered.iter().filter(|c| !c.iter().all(|h| *h)).count())
 }
 
-/// The operation's frame in model coordinates: where its points go, and its tool axis.
-struct Frame {
-    origin: P,
-    x: P,
-    y: P,
-    z: P,
+/// One closed loop of a contour as the engine cuts it ([`manufacture_toolpath::edge_loops`]):
+/// lines and arcs in the operation's XY plane.
+struct LoopShape {
+    region: Region2,
+    length: f64,
 }
 
-impl Frame {
-    fn of(setup: &Setup, kind: &OperationKind) -> Self {
-        let w = &setup.wcs;
-        let wy = cross(w.z_axis, w.x_axis);
-        let wcs = Frame { origin: w.origin, x: w.x_axis, y: wy, z: w.z_axis };
-        match kind {
-            OperationKind::Positional { origin, x_axis, z_axis, .. } => {
-                let y = cross(*z_axis, *x_axis);
-                Frame { origin: wcs.point(*origin), x: wcs.dir(*x_axis), y: wcs.dir(y), z: wcs.dir(*z_axis) }
-            }
-            _ => wcs,
+/// Distance from `p` to `seg`, and how far along the segment the nearest point is.
+fn seg_near(seg: &Seg2, p: [f64; 2]) -> Option<(f64, f64)> {
+    match *seg {
+        Seg2::Line { a, b } => {
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 { (((p[0] - a.x) * dx + (p[1] - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let (qx, qy) = (a.x + dx * t, a.y + dy * t);
+            Some((((p[0] - qx).powi(2) + (p[1] - qy).powi(2)).sqrt(), t * l2.sqrt()))
         }
-    }
-    fn dir(&self, d: P) -> P {
-        add(add(mul(self.x, d[0]), mul(self.y, d[1])), mul(self.z, d[2]))
-    }
-    fn point(&self, p: P) -> P {
-        add(self.origin, self.dir(p))
-    }
-}
-
-/// Whether `q` is inside the loops drawn by `segs` (2D), by the crossing count of a ray along +X:
-/// the matched edges need not be in order.
-fn inside(q: [f64; 2], segs: &[([f64; 2], [f64; 2])]) -> bool {
-    let mut odd = false;
-    for (a, b) in segs {
-        if (a[1] > q[1]) != (b[1] > q[1]) {
-            let x = a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
-            if x > q[0] {
-                odd = !odd;
+        Seg2::Arc { center, radius, start, sweep } => {
+            let (vx, vy) = (p[0] - center.x, p[1] - center.y);
+            let ang = vy.atan2(vx);
+            // How far round from the start, in the arc's own direction.
+            let turn = |a: f64| {
+                let d = (a - start) * sweep.signum();
+                d.rem_euclid(std::f64::consts::TAU)
+            };
+            let along = turn(ang);
+            let r = (vx * vx + vy * vy).sqrt();
+            let end = |t: f64| {
+                let a = start + t * sweep;
+                ((p[0] - center.x - radius * a.cos()).powi(2) + (p[1] - center.y - radius * a.sin()).powi(2)).sqrt()
+            };
+            if along <= sweep.abs() {
+                Some(((r - radius).abs(), along * radius))
+            } else {
+                let (d0, d1) = (end(0.0), end(1.0));
+                Some(if d0 <= d1 { (d0, 0.0) } else { (d1, sweep.abs() * radius) })
             }
         }
+        _ => None,
     }
-    odd
 }
 
-/// Which side of the matched edges `found` the original cut on, read from its own cutting moves
-/// (Verify Vera, #345: a side is never guessed). Every cutting point that runs `offset` (the tool
-/// radius plus the wall stock) off the edges in the plane square to the tool axis, measured on the
-/// exact edges, is inside or outside the loops they close; all must agree. `None` when no point
-/// runs along the edges, or they disagree.
-fn side_from_moves(st: &ModelState, found: &[(String, Vec<usize>)], frame: &Frame, moves: &[Move], offset: f64) -> Option<Side> {
-    let mut points: Vec<P> = Vec::new();
+fn seg_length(seg: &Seg2) -> Option<f64> {
+    match *seg {
+        Seg2::Line { a, b } => Some(((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()),
+        Seg2::Arc { radius, sweep, .. } => Some(radius * sweep.abs()),
+        _ => None,
+    }
+}
+
+/// Distance from `p` to the loop and how far along it (from its start) the nearest point is.
+fn loop_near(l: &LoopShape, p: [f64; 2]) -> Option<(f64, f64)> {
+    let mut best: Option<(f64, f64)> = None;
+    let mut before = 0.0;
+    for seg in &l.region.outer.segs {
+        let (d, along) = seg_near(seg, p)?;
+        if best.is_none_or(|(b, _)| d < b) {
+            best = Some((d, before + along));
+        }
+        before += seg_length(seg)?;
+    }
+    best
+}
+
+/// Cutting points of the original, in its frame's XY, about `step` mm apart along each feed move.
+fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
+    const MAX_POINTS: usize = 50_000;
+    let mut out = Vec::new();
     let mut last: Option<P> = None;
     for m in moves {
-        let to = frame.point(m.to);
-        match m.kind {
-            MoveKind::Linear | MoveKind::Arc { .. } => {
-                if let (Some(from), MoveKind::Linear) = (last, &m.kind) {
-                    points.push(mul(add(from, to), 0.5));
+        let to = m.to;
+        if let Some(from) = last {
+            match m.kind {
+                MoveKind::Linear => {
+                    let n = ((len(sub(to, from)) / step).ceil() as usize).clamp(1, 10_000);
+                    out.extend((1..=n).map(|i| {
+                        let q = add(from, mul(sub(to, from), i as f64 / n as f64));
+                        [q[0], q[1]]
+                    }));
                 }
-                points.push(to);
+                MoveKind::Arc { center, normal, ccw } if normal[2].abs() > 1.0 - 1e-9 => {
+                    let (a0, a1) = ((from[1] - center[1]).atan2(from[0] - center[0]), (to[1] - center[1]).atan2(to[0] - center[0]));
+                    let turn = if (normal[2] > 0.0) == ccw { 1.0 } else { -1.0 };
+                    let mut sweep = ((a1 - a0) * turn).rem_euclid(std::f64::consts::TAU);
+                    if sweep < 1e-12 {
+                        sweep = std::f64::consts::TAU;
+                    }
+                    let r = len(sub([from[0], from[1], 0.0], [center[0], center[1], 0.0]));
+                    let n = ((r * sweep / step).ceil() as usize).clamp(1, 10_000);
+                    out.extend((1..=n).map(|i| {
+                        let a = a0 + turn * sweep * i as f64 / n as f64;
+                        [center[0] + r * a.cos(), center[1] + r * a.sin()]
+                    }));
+                }
+                MoveKind::Arc { .. } => out.push([to[0], to[1]]),
+                _ => {}
             }
-            _ => {}
         }
         last = Some(to);
-    }
-    let (u, v, a) = (frame.x, frame.y, frame.z);
-    let flat = |p: P| [dot(p, u), dot(p, v)];
-    let mut segs = Vec::new();
-    for (name, edges) in found {
-        let Some(b) = st.body(name) else { continue };
-        for e in edges {
-            let Some(curve) = b.body.edge_curve(*e) else { continue };
-            let [t0, t1] = curve.interval();
-            let n = LOOP_SAMPLES - 1;
-            let pts: Vec<[f64; 2]> = (0..=n).filter_map(|i| curve.point(t0 + (t1 - t0) * i as f64 / n as f64)).map(|q| flat(of(q))).collect();
-            segs.extend(pts.windows(2).map(|w| (w[0], w[1])));
+        if out.len() > MAX_POINTS {
+            break;
         }
     }
-    let mut seen: Option<Side> = None;
-    for (name, edges) in found {
-        let Some(b) = st.body(name) else { continue };
-        let Ok(near) = b.body.closest_to_points(&[], edges, &points) else { continue };
-        for (p, c) in points.iter().zip(near) {
-            let Some(c) = c else { continue };
-            // In the plane: the edges are level, so the height apart is the same along them.
-            let up = dot(sub(*p, c.to), a);
-            let across = (c.distance * c.distance - up * up).max(0.0).sqrt();
-            if (across - offset).abs() > SIDE_TOL {
+    out
+}
+
+/// Which side of the loops of `edges` the original cut on, read from its own cutting moves
+/// (Verify Vera, #345: a side is never guessed). The loops are the ones the engine itself cuts
+/// ([`manufacture_toolpath::edge_loops`]): each closed, level and judged on its own, exactly. A
+/// cutting point counts for a loop when it runs `offset` (the tool radius plus the wall stock) off
+/// that loop in the plane square to the tool axis; it is then inside or outside that loop. Each
+/// loop needs at least [`SIDE_MIN_POINTS`] such points, spread over at least half its length, all
+/// on one side, and every loop the same side. Otherwise `Err` says why.
+fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: &[String], moves: &[Move], offset: f64) -> Result<Side, &'static str> {
+    let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
+    let (regions, _, _) = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges).map_err(|_| "its picked edges don't close into level loops")?;
+    let mut loops = Vec::new();
+    for region in regions {
+        let length = region.outer.segs.iter().map(seg_length).sum::<Option<f64>>().ok_or("its loops hold curves this check can't measure yet")?;
+        loops.push(LoopShape { region, length });
+    }
+    let total: f64 = loops.iter().map(|l| l.length).sum();
+    if loops.is_empty() || !(total > 0.0) {
+        return Err("its picked edges don't close into level loops");
+    }
+    let points = cutting_points(moves, (total / 512.0).max(0.05));
+    let mut side: Option<Side> = None;
+    for l in &loops {
+        let mut bins = [false; SIDE_BINS];
+        let mut count = 0;
+        for p in &points {
+            let (d, along) = loop_near(l, *p).ok_or("its loops hold curves this check can't measure yet")?;
+            if (d - offset).abs() > SIDE_TOL {
                 continue;
             }
-            let side = if inside(flat(*p), &segs) { Side::Inside } else { Side::Outside };
-            match seen {
-                None => seen = Some(side),
-                Some(s) if s == side => {}
-                Some(_) => return None,
+            let here = match Solidcore.region_place(&l.region, Vec2::new(p[0], p[1])) {
+                Ok(RegionPlace::Inside) => Side::Inside,
+                Ok(RegionPlace::Outside) => Side::Outside,
+                _ => continue,
+            };
+            if side.is_some_and(|s| s != here) {
+                return Err("its toolpath runs on both sides of its picked edges");
             }
+            side = Some(here);
+            count += 1;
+            let bin = ((along / l.length * SIDE_BINS as f64) as usize).min(SIDE_BINS - 1);
+            bins[bin] = true;
+        }
+        if count < SIDE_MIN_POINTS || bins.iter().filter(|b| **b).count() * 2 < SIDE_BINS {
+            return Err("its toolpath does not run along all of its picked edges");
         }
     }
-    seen
+    side.ok_or("its toolpath does not run along its picked edges")
 }
 
 /// The design faces the picked faces' samples lie on, and how many picked faces have a sample on
@@ -415,7 +469,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());
             }
-            let (edges, found, unmatched) = match_edges(st, bodies, &r.edges);
+            let (edges, unmatched) = match_edges(st, bodies, &r.edges);
             if edges.is_empty() {
                 return Err("none of its picked edges are on this model".into());
             }
@@ -427,8 +481,8 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 Some(side) => side,
                 None => {
                     let offset = tool.diameter / 2.0 + passes.radial_stock_to_leave;
-                    side_from_moves(st, &found, &Frame::of(setup, &original.kind), moves, offset)
-                        .ok_or("the job did not say which side to cut, and its toolpath does not show it")?
+                    side_from_moves(st, setup, original, &edges, moves, offset)
+                        .map_err(|why| format!("the job did not say which side to cut, and {why}"))?
                 }
             };
             defaults.push("leads");

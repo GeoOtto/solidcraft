@@ -302,32 +302,60 @@ fn round(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Value {
     ])
 }
 
+/// Picked curves: each list of rectangles `(x0, y0, x1, y1, z)` as lines.
+fn rectangles(list: &[(f64, f64, f64, f64, f64)]) -> Value {
+    Value::Array(list.iter().flat_map(|r| rectangle(r.0, r.1, r.2, r.3, r.4).as_array().cloned().unwrap_or_default()).collect())
+}
+
+fn contour_block(top: f64, bottom: f64, edges: Value) -> Value {
+    json!({"kind": "contour2d", "top": top, "bottom": bottom, "picks": {"edges": edges}})
+}
+
 #[test]
 fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never_guessed() {
     use crate::cmd::manufacture_toolpath::tests::plate;
     use solidcraft_doc::manufacture::model::{OperationKind, Side, Strategy};
     let (mut s, _) = plate();
+    let pocket_rim = (10.0, 10.0, 30.0, 30.0, 20.0);
+    let pocket_floor = (10.0, 10.0, 30.0, 30.0, 15.0);
+    let outline = (0.0, 0.0, 60.0, 40.0, 20.0);
+    let inside_round = round(15.0, 15.0, 25.0, 25.0, 16.0);
     let dir = plate_job(vec![
         // The pocket's wall, cut from inside it.
-        ("inside", "em", round(15.0, 15.0, 25.0, 25.0, 16.0), json!({"kind": "contour2d", "top": 20, "bottom": 16, "picks": {"edges": rectangle(10.0, 10.0, 30.0, 30.0, 20.0)}})),
+        ("inside", "em", inside_round.clone(), contour_block(20.0, 16.0, rectangles(&[pocket_rim]))),
         // The plate's outline, cut from outside.
-        ("outside", "em", round(-5.0, -5.0, 65.0, 45.0, 10.0), json!({"kind": "contour2d", "top": 20, "bottom": 10, "picks": {"edges": rectangle(0.0, 0.0, 60.0, 40.0, 20.0)}})),
-        // A toolpath nowhere near its edges says nothing: it stays an imported toolpath.
-        ("unsure", "em", round(100.0, 100.0, 110.0, 110.0, 10.0), json!({"kind": "contour2d", "top": 20, "bottom": 10, "picks": {"edges": rectangle(0.0, 0.0, 60.0, 40.0, 20.0)}})),
+        ("outside", "em", round(-5.0, -5.0, 65.0, 45.0, 10.0), contour_block(20.0, 10.0, rectangles(&[outline]))),
+        // The pocket wall picked at its top and its bottom: two loops, one side.
+        ("two levels", "em", inside_round.clone(), contour_block(20.0, 16.0, rectangles(&[pocket_rim, pocket_floor]))),
+        // The outline and the pocket wall in one contour, but only the pocket cut: the outline's
+        // side is not shown, so it stays an imported toolpath.
+        ("outline too", "em", inside_round.clone(), contour_block(20.0, 16.0, rectangles(&[outline, pocket_rim]))),
+        // Only one wall of the pocket cut: too little of the loop to read its side.
+        (
+            "one wall",
+            "em",
+            json!([mv("rapid", [15.0, 15.0, 26.0], 0.0), mv("linear", [15.0, 15.0, 16.0], 200.0), mv("linear", [25.0, 15.0, 16.0], 600.0)]),
+            contour_block(20.0, 16.0, rectangles(&[pocket_rim])),
+        ),
+        // A toolpath nowhere near its edges says nothing.
+        ("unsure", "em", round(100.0, 100.0, 110.0, 110.0, 10.0), contour_block(20.0, 10.0, rectangles(&[outline]))),
     ]);
     let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
-    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 2, "{r}");
-    assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("\"unsure name\"") && n.as_str().unwrap().contains("which side to cut")), "{r}");
+    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 3, "{r}");
+    let notes: Vec<&str> = r["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
+    for name in ["outline too", "one wall", "unsure"] {
+        assert!(notes.iter().any(|n| n.contains(&format!("\"{name} name\"")) && n.contains("which side to cut")), "{name}: {notes:?}");
+    }
     let m = s.doc.manufacture.clone();
     let ops = &m.setups.last().unwrap().operations;
-    let side = |i: usize| match &ops[i].kind {
+    let side = |i: usize, loops: usize| match &ops[i].kind {
         OperationKind::ThreeAxis(Strategy::Contour2d { side, edges, .. }) => {
-            assert_eq!(edges.len(), 4, "{edges:?}");
+            assert_eq!(edges.len(), 4 * loops, "{edges:?}");
             *side
         }
         k => panic!("{k:?}"),
     };
-    assert_eq!((side(0), side(2)), (Side::Inside, Side::Outside));
+    assert_eq!((side(0, 1), side(2, 1), side(4, 2)), (Side::Inside, Side::Outside, Side::Inside));
     // The leads are Millmold's, and say so; the side came from the toolpath, so it is no default.
     let gaps = ops[0].imported.as_ref().unwrap().gaps.join(" | ");
     assert!(gaps.contains("leads") && !gaps.contains("side"), "{gaps}");
