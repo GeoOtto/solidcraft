@@ -263,6 +263,7 @@ mod manufacture_materials;
 pub mod manufacture_output;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
+mod manufacture_pictures;
 pub mod manufacture_playback;
 pub mod manufacture_saw_cut;
 mod manufacture_scribe;

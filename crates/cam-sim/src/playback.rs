@@ -328,6 +328,11 @@ impl Playback {
     /// and then; once it answers true the answer is `None`.
     #[must_use]
     pub fn stock_at(&self, t: f64, cancel: &dyn Fn() -> bool) -> Option<InProcessStock> {
+        // Asked once before anything, so a stop is honoured even where the stock is a keyframe
+        // as it stands (no span to cut, so the check inside the loop is never reached).
+        if cancel() {
+            return None;
+        }
         let (whole, part) = self.progress(t);
         let part = part.map(|f| (whole, f));
         let from = self.keys.partition_point(|(n, _)| *n <= whole).checked_sub(1)?;
