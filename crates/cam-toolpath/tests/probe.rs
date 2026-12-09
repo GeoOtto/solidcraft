@@ -456,6 +456,7 @@ fn probe_setup() -> Setup {
         findings: vec![],
         part_bodies: vec![],
         zero_from: None,
+        made_by: None,
         operations: vec![],
         material: None,
         material_text: None,
