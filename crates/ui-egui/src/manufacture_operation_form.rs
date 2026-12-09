@@ -25,8 +25,9 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, OperationKind, Passes, Probe, ProbeKind,
-    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe,
+    ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer,
+    WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -1541,6 +1542,35 @@ impl OperationForm {
             self.clearance = len(above(doc).0);
             self.retract = len(above(doc).1);
         }
+    }
+
+    /// The operation as the form holds it now, unsaved, with its setup's id: what a toolpath made
+    /// while the form is open is made from (George, 2026-12-09: "it should generate while you have
+    /// the operation open"). `None` while a value doesn't read or no tool is picked. An operation
+    /// being edited starts from its saved self (id, edits, preset), so OK keeps the same toolpath
+    /// key; a new one is `draft`. Nothing is written to the design.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
+    pub(crate) fn draft(&self, doc: &Document, program: &Value) -> Option<(String, Operation)> {
+        let mut form = self.clone();
+        // A depth or size warning that asks again on Save doesn't stop the preview.
+        form.ask_again = form.engrave_warning(doc);
+        let (_, p) = form.command(doc).ok()?;
+        let saved = self.editing.as_ref().and_then(|id| {
+            let m = program_of(program);
+            let (si, oi) = m.find_operation(id)?;
+            m.setups.get(si)?.operations.get(oi).cloned()
+        });
+        let mut v = match saved {
+            Some(op) => serde_json::to_value(op).ok()?,
+            None => json!({"id": "draft", "name": "", "preset": null, "suppressed": false}),
+        };
+        let o = v.as_object_mut()?;
+        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "kind", "name"] {
+            if let Some(x) = p.get(key) {
+                o.insert(key.into(), x.clone());
+            }
+        }
+        serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
     }
 
     /// The command and parameters OK runs: `cam.operation.create` for a new operation, else

@@ -1590,3 +1590,27 @@ fn a_new_3d_operation_cuts_to_the_parts_bottom_and_inch_heights_start_round() {
     assert_eq!(form.bottom, "0 in", "the part's bottom at Z0 of this job");
     assert_eq!(form.top, crate::length_input::shown(&app.session.doc, 21.0), "the stock's top");
 }
+
+/// Generate while the form is open (George, 2026-12-09): the form gives its unsaved operation,
+/// nothing written; an edited operation keeps its id, so OK reuses what was made.
+#[test]
+fn the_form_gives_its_unsaved_operation_for_a_live_toolpath() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    let before = app.session.doc_revision();
+    let (s, op) = form.draft(&app.session.doc, &p).expect("a new face reads");
+    assert_eq!(app.session.doc_revision(), before, "drafting writes nothing");
+    assert_eq!((s.as_str(), op.id.as_str(), op.tool.as_str()), (setup.as_str(), "draft", form.tool.as_str()));
+    form.cutting_feed = "nonsense".into();
+    assert!(form.draft(&app.session.doc, &p).is_none(), "a value that doesn't read gives no draft");
+    form.cutting_feed = "500".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let id = run(&mut app, "cam.operation.create", params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &id).unwrap();
+    edit.cutting_feed = "250".into();
+    let (_, op) = edit.draft(&app.session.doc, &p).unwrap();
+    assert_eq!(op.id, id);
+    assert!((op.cutting_feed - 250.0).abs() < 1e-9, "{}", op.cutting_feed);
+}
