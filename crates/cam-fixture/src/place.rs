@@ -315,14 +315,6 @@ fn by_stock(
         (Some(g), None) if g.is_finite() && g > 0.0 && g <= seat.jaw_height => g,
         (Some(_), None) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", id, seat.jaw_height)),
     };
-    if let Some(min) = def.min_grip {
-        if !(min.is_finite() && min >= 0.0) {
-            return bad(format!("`{}`: the least grip must be a length of at least 0", id));
-        }
-        if grip < min {
-            findings.push(SetupFinding::GripTooShallow { fixture: id.to_string(), grip, min });
-        }
-    }
 
     // The seat's frame in the WCS: turned about Z, its Y along the slide.
     let turn = turn_about_z(u.config.turn);
@@ -348,6 +340,15 @@ fn by_stock(
         _ if def.kind == FixtureKind::Dovetail => Some(def.dovetail),
         _ => None,
     };
+    // Set for dovetail stock: the tenon's height, so the stock's step (the tenon's root) sits on
+    // the jaws' top (George, 2026-12-09: "if we have dt stock selected ... that dt step is
+    // what we want it sitting on").
+    // Plain jaws on dovetail stock too (the vise's dovetail jaws not in the library: a finding
+    // says so): only the tenon is between them.
+    let on_step = match stock {
+        Stock::Box { tenon: Some(t), .. } => Some(t.height),
+        _ => None,
+    };
     let (lo, hi) = match (dovetail, stock) {
         (Some(Some(rule)), Stock::Box { tenon: Some(tenon), .. }) => {
             if tenon_fit(id, tenon, &rule, s_dir, findings)? {
@@ -367,6 +368,21 @@ fn by_stock(
             findings.push(SetupFinding::TenonDoesNotFit { fixture: id.to_string(), reason: "the stock has no dovetail tenon".into() });
             extent(b, s_dir)
         }
+        // Plain jaws on a tenon that runs along them close on the tenon's far face, its widest.
+        (None, Stock::Box { tenon: Some(tenon), .. }) => {
+            let across = match tenon.along {
+                StockAxis::X => 1,
+                StockAxis::Y => 0,
+            };
+            let along_jaws = (s_dir.dot(axis_vec(across)).abs() - 1.0).abs() < FRAME_TOL;
+            if along_jaws {
+                let c = s_dir.dot(axis_vec(across)) * (b.0[across] + b.1[across]) / 2.0;
+                let w = tenon.far_width();
+                (c - w / 2.0, c + w / 2.0)
+            } else {
+                extent(b, s_dir)
+            }
+        }
         (None, _) => extent(b, s_dir),
     };
     // A centering vise holds the stock on the middle line between its jaws, where its seat's
@@ -376,7 +392,21 @@ fn by_stock(
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     let mx = (mx_lo + mx_hi) / 2.0;
-    let oz = b.0[2] - (seat.jaw_height - grip);
+    // Dovetail stock is held by its step, whatever grip or parallels were typed, and even when
+    // the tenon is taller or shorter than the jaws: the step on the jaws' top, the tenon down
+    // between them. Else the stock's bottom `grip` below the jaws' top.
+    let (oz, grip) = match on_step {
+        Some(h) => (b.0[2] + h - seat.jaw_height, h.min(seat.jaw_height)),
+        None => (b.0[2] - (seat.jaw_height - grip), grip),
+    };
+    if let Some(min) = def.min_grip {
+        if !(min.is_finite() && min >= 0.0) {
+            return bad(format!("`{}`: the least grip must be a length of at least 0", id));
+        }
+        if grip < min {
+            findings.push(SetupFinding::GripTooShallow { fixture: id.to_string(), grip, min });
+        }
+    }
     // The seat's origin along the turned axes: x the stock's middle, y the fixed jaw side (`lo` is
     // along the slide, `sigma` times y; the middle line on a centering vise), z the floor of the
     // jaws.
@@ -415,7 +445,7 @@ fn by_stock(
     };
     // Parallels: on the jaw floor, one against each jaw, as long as the stock along the jaws.
     let mut parallels = Vec::new();
-    if let Some(p) = &u.config.parallels {
+    if let (None, Some(p)) = (on_step, &u.config.parallels) {
         // Flipped jaws (an opening below 0) leave the stock's own width between the parallels.
         let gap = opening.filter(|o| *o >= 0.0).unwrap_or(hi - lo);
         // The fixed jaw's face along the slide.
