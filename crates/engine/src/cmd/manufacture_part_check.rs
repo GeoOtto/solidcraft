@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_cancellable};
+use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{
     MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath,
 };
@@ -50,7 +50,7 @@ pub struct PartCheck {
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
 struct Framed<'a> {
-    inner: &'a dyn Obstacle,
+    inner: &'a (dyn Obstacle + Sync),
     frame: Frame,
 }
 
@@ -251,7 +251,7 @@ fn check_inner(
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
-        match check_part_cancellable(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options, cancel) {
+        match check_part_on_cores(t, tool, Some(&placed as &(dyn Obstacle + Sync)), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel) {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).

@@ -226,3 +226,70 @@ fn a_flat_tool_flush_on_the_parts_top_is_cleared_with_little_work() {
     let e = r.first_gouge().unwrap();
     assert!((0.1 - opts.resolution..=0.1 + 1e-6).contains(&e.depth), "{}", e.depth);
 }
+
+#[test]
+fn a_box_reaching_into_a_corner_is_bounded_by_its_least_reach_and_never_above_the_kernels_distance() {
+    // The block (50 × 30 × 20) and a bar (radius 10 about (80, 15), 30 tall, held as splines).
+    let part = PartSolid::new(vec![
+        box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(),
+        cylinder(Vec3::new(80.0, 15.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap(),
+    ])
+    .unwrap();
+    // A box over the block's far top corner, 5 into its box in X, 3 in Y and 1 in Z: no point of
+    // it is more than 1 inside the block (the least of the three), so the bound is −1 less the
+    // body's tolerance, and the kernel's own distance at points inside both is never below it.
+    let (lo, hi) = (Vec3::new(45.0, 27.0, 19.0), Vec3::new(60.0, 40.0, 30.0));
+    let bound = part.box_bounds(lo, hi).unwrap().unwrap().0;
+    assert!((-1.0 - 1e-3..=-1.0).contains(&bound), "{bound}");
+    for p in [[45.0, 27.0, 19.0], [46.0, 28.0, 19.5], [49.0, 29.5, 19.1], [47.5, 28.5, 19.0], [50.0, 30.0, 20.0], [45.0, 29.9, 19.9]] {
+        let d = part.signed_distance(Vec3::new(p[0], p[1], p[2])).unwrap();
+        assert!(d <= 0.0 && bound <= d + 1e-9, "{p:?}: {d} under the bound {bound}");
+    }
+    // The deepest point of it in the block is its own corner, 1 down from the top: the bound is
+    // met there, so it is as tight as a box can give.
+    let deepest = part.signed_distance(lo).unwrap();
+    assert!((deepest + 1.0).abs() < 1e-6, "{deepest}");
+    // Over the bar's top, 5 into its box in X and Y and 2 in Z: −2 less the tolerance, and the
+    // kernel's distance inside the round body (shallower still near its rim) is never below it.
+    let (lo, hi) = (Vec3::new(85.0, 20.0, 28.0), Vec3::new(100.0, 40.0, 40.0));
+    let bound = part.box_bounds(lo, hi).unwrap().unwrap().0;
+    assert!((-2.0 - 1e-3..=-2.0).contains(&bound), "{bound}");
+    for p in [[85.0, 20.0, 28.0], [86.0, 21.0, 28.5], [85.5, 20.5, 29.0], [86.5, 20.0, 28.2]] {
+        let d = part.signed_distance(Vec3::new(p[0], p[1], p[2])).unwrap();
+        assert!(d < 0.0 && bound <= d + 1e-9, "{p:?}: {d} under the bound {bound}");
+    }
+}
+
+#[test]
+fn a_finishing_pass_on_the_real_part_checks_the_same_on_one_core_and_on_four() {
+    use solidcraft_cam_par::with_threads;
+    use solidcraft_cam_sim::check_part_on_cores;
+    // A 6 mm ball finishing the block's top, its tip on the face (touching all the way), in
+    // raster lines: the kind of pass George's plate sat on in Simulate.
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let mut moves = vec![m(MoveKind::Rapid, [5.0, 5.0, 30.0], 0.0)];
+    for k in 0..24 {
+        let y = 5.0 + 0.8 * k as f64;
+        let (a, b) = if k % 2 == 0 { (5.0, 45.0) } else { (45.0, 5.0) };
+        moves.push(m(MoveKind::Linear, [a, y, 20.0], 1000.0));
+        moves.push(m(MoveKind::Linear, [b, y, 20.0], 1000.0));
+    }
+    moves.push(m(MoveKind::Rapid, [5.0, 25.0, 30.0], 0.0));
+    let t = Toolpath { moves, ..wall_pass(0.0) };
+    let part = block();
+    let opts = PartCheckOptions { max_events: 50, ..PartCheckOptions::default() };
+    let timed = |cores: usize| {
+        let at = std::time::Instant::now();
+        let r = with_threads(cores, || check_part_on_cores(&t, &ball, Some(&part), None, &opts, &|| false)).unwrap();
+        (r, at.elapsed())
+    };
+    let one = check_part(&t, &ball, Some(&part), None, &opts).unwrap();
+    assert!(one.events.is_empty() && !one.cancelled, "{one:?}");
+    let (r1, t1) = timed(1);
+    let (r4, t4) = timed(4);
+    assert_eq!(r1, one);
+    assert_eq!(r4, one);
+    // Seen, not asserted: a test never rests on the clock.
+    eprintln!("finishing pass part check: 1 core {t1:?}, 4 cores {t4:?}, {} cells", one.cells_searched);
+}

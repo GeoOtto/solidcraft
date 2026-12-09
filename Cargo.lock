@@ -6343,6 +6343,7 @@ name = "solidcraft-cam-part"
 version = "0.56.0"
 dependencies = [
  "solidcraft-cam-model",
+ "solidcraft-cam-par",
  "solidcraft-cam-sim",
  "solidcraft-kernel",
  "solidcraft-math",

@@ -2268,3 +2268,43 @@ fn a_playback_steps_one_move_at_a_time_both_ways() {
     let at = p.step(7.5, true);
     assert_eq!(p.stock_at(at, &none).unwrap().dexels, p.stock_at(7.68, &none).unwrap().dexels);
 }
+
+#[test]
+fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
+    use solidcraft_cam_par::with_threads;
+    // Wavy feed passes over the block, some dipping into it (gouges), a rapid through it and a
+    // plunge deep enough to bury the shank (collisions), so events of several kinds on many moves.
+    let mut moves = vec![rapid([-10.0, -10.0, 40.0])];
+    for k in 0..=8 {
+        let y = 3.5 * k as f64;
+        moves.push(rapid([-5.0, y, 40.0]));
+        moves.extend((0..=12).map(|i| {
+            let x = -5.0 + 5.0 * i as f64;
+            line([x, y, 20.5 + 1.5 * (0.4 * x + k as f64).sin()])
+        }));
+        moves.push(rapid([55.0, y, 40.0]));
+    }
+    moves.push(rapid([25.0, 15.0, 10.0]));
+    moves.push(line([25.0, 15.0, -8.0]));
+    moves.push(rapid([25.0, 15.0, 40.0]));
+    let t = path(moves);
+    let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
+    let part = part_block();
+    let jaw = Prism::new(&Region2 { outer: rect(50.0, 0.0, 60.0, 30.0), holes: vec![] }, 0.0, 22.0).unwrap();
+    for max_events in [1000, 5] {
+        let opts = PartCheckOptions { max_events, ..PartCheckOptions::default() };
+        let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
+        assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
+        assert_eq!(one.truncated, max_events == 5);
+        for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
+            let r =
+                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece)).unwrap();
+            assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
+        }
+        let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
+        assert_eq!(r, one);
+    }
+    // Stopped before it starts: nothing is checked and it says so.
+    let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
+    assert!(r.cancelled && r.events.is_empty());
+}
