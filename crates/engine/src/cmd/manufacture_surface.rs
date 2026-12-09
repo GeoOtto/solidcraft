@@ -149,7 +149,9 @@ fn make_3d(
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
         None => wcs,
     };
+    let t = std::time::Instant::now();
     let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
+    solidcraft_cam_surface::timing(if facets.is_some() { "read part + facets (ON FACETS)" } else { "read part (FELL BACK TO EXACT FACES)" }, t);
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
     if facets.is_none() {
@@ -260,7 +262,9 @@ fn make_3d(
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
             };
+            let t = std::time::Instant::now();
             let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            solidcraft_cam_surface::timing("steep&shallow whole", t);
             (got.moves, got.findings)
         }
         _ => return Ok(None),

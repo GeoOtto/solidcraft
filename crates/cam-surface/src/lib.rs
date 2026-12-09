@@ -97,3 +97,14 @@ impl<'a> Stop<'a> {
         }
     }
 }
+
+/// Timing build only (never merged): with MILLMOLD_SURFACE_TIMING set, prints how long a stage
+/// took to standard error.
+pub fn timing(label: &str, since: std::time::Instant) {
+    if std::env::var_os("MILLMOLD_SURFACE_TIMING").is_some() {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!("[surface timing] {label}: {:.2} s", since.elapsed().as_secs_f64());
+        }
+    }
+}
