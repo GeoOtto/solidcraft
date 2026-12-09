@@ -5,15 +5,88 @@
 //! Post files into the job's sheet folder (`cam.job`: the part's `G-Code` folder, each setup in its
 //! `OP<n>` folder) when the design was opened for a job; otherwise it asks where to save the
 //! program, which only a press here does (a command never opens a dialog).
+//!
+//! Both run beside the window (a worker thread with a copy of the session, `begin_output`): the
+//! part and stock checks are slow on a real part, and the window must never wait on them. A Stop
+//! writes nothing. Nothing else holds a post (George, 2026-12-08: "the programmer takes all
+//! responsibility for what gets sent out"): what the checks find is listed in red above the line.
+//! In the browser, or when no thread can start, the command runs at once.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_output::OutputStep;
 
 use crate::{SolveApp, tr, ui_kit};
 
-/// What the last press of either button gave, for the setup it was pressed on.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What the last press of either button gave, for the setup it was pressed on, and the one
+/// running now.
+#[derive(Default)]
 pub(crate) struct State {
     pub(crate) last: Option<Outcome>,
+    pub(crate) running: Option<Running>,
+}
+
+/// A Simulate or Post running beside the window. Dropped (the window closed), it stops.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct Running {
+    pub(crate) setup: String,
+    /// `cam.simulate` or `cam.post`.
+    pub(crate) command: String,
+    stop: Arc<AtomicBool>,
+    done: mpsc::Receiver<Result<Value, String>>,
+    /// What it is doing now, as the worker last said.
+    step: Arc<Mutex<Option<OutputStep>>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Running {
+    /// Asks it to stop; the checks it has not finished then hold a post.
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether Stop was pressed.
+    pub(crate) fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// What it is doing now (None: not said yet).
+    pub(crate) fn step(&self) -> Option<OutputStep> {
+        self.step.lock().ok().and_then(|s| s.clone())
+    }
+}
+
+/// `step` in words, for the line under a running Simulate or Post.
+pub(crate) fn step_words(step: &OutputStep) -> String {
+    match step {
+        OutputStep::Toolpaths => tr!("manufacture.output.step_toolpaths").to_string(),
+        OutputStep::Stock => tr!("manufacture.output.step_stock").to_string(),
+        OutputStep::Part { done, of, operation } => {
+            tr!("manufacture.output.step_part", operation = operation, number = &done.saturating_add(1).min(*of).to_string(), count = &of.to_string())
+                .to_string()
+        }
+    }
+}
+
+/// Stop pressed on `r`. A simulation is let go at once: its worker ends by itself and writes
+/// nothing, and the window says it stopped. A post is waited for, since only its answer says
+/// whether anything was written; until then the line says which check it waits on.
+pub(crate) fn stop_pressed(state: &mut State) {
+    let Some(r) = state.running.as_ref() else { return };
+    r.stop();
+    if r.command == "cam.post" {
+        return;
+    }
+    if let Some(r) = state.running.take() {
+        state.last = Some(Outcome { tone: Tone::Warning, ..failed(&r.setup, tr!("manufacture.output.stopped").to_string()) });
+    }
 }
 
 /// One press's answer, already in words.
@@ -24,11 +97,11 @@ pub(crate) struct Outcome {
     pub(crate) tone: Tone,
     /// Where a tool meets the part or a fixture, deepest first, as the answer listed them.
     pub(crate) hits: Vec<Hit>,
-    /// Post held its program back because of `hits`; a "Post anyway" press posts it.
+    /// Post was stopped before it wrote anything.
     pub(crate) held: bool,
-    /// Where the held program was to be saved (None: the job's folder).
-    pub(crate) path: Option<String>,
-    /// The answer's warnings (when held: what the part check could not check), listed under it.
+    /// The answer's red lines (hits, what was not checked, operations left out), shown above it.
+    pub(crate) alerts: Vec<String>,
+    /// The answer's other warnings, listed under it.
     pub(crate) notes: Vec<String>,
 }
 
@@ -51,6 +124,9 @@ pub(crate) const SHOWN_HITS: usize = 5;
 /// The warnings listed under the buttons; the rest are counted.
 pub(crate) const SHOWN_NOTES: usize = 3;
 
+/// The red lines listed above the answer; the rest are counted.
+pub(crate) const SHOWN_ALERTS: usize = 8;
+
 /// Half the size of the box the view frames around a hit, mm.
 const HIT_VIEW_HALF: f64 = 15.0;
 
@@ -72,7 +148,9 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
         return Vec::new();
     };
     list.iter()
-        .filter(|i| matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture")))
+        .filter(|i| {
+            matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture" | "rapid_into_stock" | "holder_hits_stock"))
+        })
         .map(|i| {
             let message = text(i, "message");
             let depth = i.get("depth").and_then(Value::as_f64).filter(|d| d.is_finite());
@@ -126,7 +204,8 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     };
     // What the part and fixture check could not check: never a clean line (Bench Ben's review).
     let unchecked = strings(v, "unchecked");
-    let tone = if issues > 0 {
+    let alerts = strings(v, "alerts");
+    let tone = if issues > 0 || !alerts.is_empty() {
         Tone::Error
     } else if checked && unchecked.is_empty() {
         Tone::Done
@@ -136,7 +215,9 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     if !checked && let Some(w) = first_warning(v) {
         words = format!("{words} {w}.");
     }
-    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, path: None, notes: unchecked }
+    // The red lines say what was not checked; the notes keep only what they don't.
+    let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes }
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
@@ -146,22 +227,19 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
 /// The words for `cam.post`'s answer.
 pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     let sheet = text(v, "sheet");
-    let hits = hits_of(v.get("part_hits"));
+    let mut hits = hits_of(v.get("part_hits"));
+    hits.extend(hits_of(v.get("stock_hits")));
     let warnings = strings(v, "warnings");
+    let alerts = strings(v, "alerts");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
-        let unchecked = strings(v, "unchecked");
-        let text = match unchecked.first() {
-            Some(why) if hits.is_empty() => tr!("manufacture.output.not_checked", why = why),
-            _ => tr!("manufacture.output.held", count = &hits.len().to_string()),
-        };
-        // When held, what was not checked is the first thing to read, then the other warnings.
-        let notes = unchecked.into_iter().chain(warnings).collect();
-        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, path: None, notes };
+        // Stopped: nothing written.
+        let text = tr!("manufacture.output.post_stopped").to_string();
+        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, alerts, notes: warnings };
     }
     let (text, tone) = match v.get("program").and_then(Value::as_str) {
         Some(program) => (
             tr!("manufacture.output.posted", program = program, sheet = &sheet),
-            if !hits.is_empty() {
+            if !hits.is_empty() || !alerts.is_empty() {
                 Tone::Error
             } else if warnings.is_empty() {
                 Tone::Done
@@ -171,11 +249,11 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
         ),
         None => (tr!("manufacture.output.sheet_only", sheet = &sheet), Tone::Warning),
     };
-    Outcome { setup: setup.into(), text, tone, hits, held: false, path: None, notes: warnings }
+    Outcome { setup: setup.into(), text, tone, hits, held: false, alerts, notes: warnings }
 }
 
 fn failed(setup: &str, error: String) -> Outcome {
-    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, path: None, notes: Vec::new() }
+    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new() }
 }
 
 /// The ending a program for `setup`'s machine is saved with: the shop standard (ProShop issue
@@ -206,13 +284,71 @@ pub(crate) fn hit_view(at: [f64; 3]) -> solidcraft_engine::geom::Aabb3 {
     Aabb3 { min: Vec3::new(x - h, y - h, z - h), max: Vec3::new(x + h, y + h, z + h) }
 }
 
-/// Runs `cam.simulate` on `setup` and keeps its answer.
-pub(crate) fn simulate(app: &mut SolveApp, setup: &str) {
-    let outcome = match app.run("cam.simulate", json!({ "setup": setup })) {
+/// The words for a finished run of `command`.
+fn outcome_of(setup: &str, command: &str, answer: Result<Value, String>) -> Outcome {
+    match answer {
+        Ok(v) if command == "cam.post" => posted(setup, &v),
         Ok(v) => simulated(setup, &v),
         Err(e) => failed(setup, e),
+    }
+}
+
+/// Starts `command` with `params` beside the window; in the browser, or when no thread can
+/// start, runs it at once.
+fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
+    if app.manufacture_actions.running.is_some() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use solidcraft_engine::cmd::manufacture_output::begin_output;
+        let job = match begin_output(&app.session, command, &params) {
+            Ok(job) => job,
+            Err(e) => {
+                app.manufacture_actions.last = Some(failed(setup, e.to_string()));
+                return;
+            }
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let worker_stop = stop.clone();
+        let step = Arc::new(Mutex::new(None));
+        let worker_step = step.clone();
+        let name = if command == "cam.post" { "post program" } else { "simulate setup" };
+        let worker = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let said = |s: OutputStep| {
+                if let Ok(mut now) = worker_step.lock() {
+                    *now = Some(s);
+                }
+            };
+            let _ = tx.send(job.run(&worker_stop, &said).map_err(|e| e.to_string()));
+        });
+        if worker.is_ok() {
+            app.manufacture_actions.running = Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step });
+            return;
+        }
+    }
+    let answer = app.run(command, params);
+    app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
+}
+
+/// Takes up a finished run: its words become the last answer. A worker lost without an answer
+/// says so.
+pub(crate) fn tick(state: &mut State) {
+    let Some(r) = state.running.as_ref() else { return };
+    let answer = match r.done.try_recv() {
+        Ok(answer) => answer,
+        Err(mpsc::TryRecvError::Empty) => return,
+        Err(mpsc::TryRecvError::Disconnected) => Err(tr!("manufacture.output.lost").to_string()),
     };
-    app.manufacture_actions.last = Some(outcome);
+    if let Some(r) = state.running.take() {
+        state.last = Some(outcome_of(&r.setup, &r.command, answer));
+    }
+}
+
+/// Runs `cam.simulate` on `setup` beside the window.
+pub(crate) fn simulate(app: &mut SolveApp, setup: &str) {
+    launch(app, setup, "cam.simulate", json!({ "setup": setup }));
 }
 
 /// Whether the design was opened for a job with a folder to file into.
@@ -237,41 +373,68 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
     });
 }
 
+/// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
+/// found in red.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    post_with(app, setup, path, false);
-}
-
-/// Runs `cam.post`; `anyway` posts a program the part check found hits in (George's pick: warn,
-/// allow Post anyway).
-fn post_with(app: &mut SolveApp, setup: &str, path: Option<String>, anyway: bool) {
     let mut params = json!({ "setup": setup });
     if let Some(path) = &path {
         params["path"] = json!(path);
     }
-    if anyway {
-        params["anyway"] = json!(true);
+    launch(app, setup, "cam.post", params);
+}
+
+/// The line under a running Simulate or Post, seen from `setup`'s buttons: what it does and the
+/// step it is on.
+pub(crate) fn running_words(r: &Running, setup: &str) -> String {
+    let step = r.step();
+    if r.setup != setup {
+        return tr!("manufacture.output.busy_elsewhere").to_string();
     }
-    let outcome = match app.run("cam.post", params) {
-        Ok(v) => Outcome { path, ..posted(setup, &v) },
-        Err(e) => failed(setup, e),
-    };
-    app.manufacture_actions.last = Some(outcome);
+    if r.stopping() {
+        return match step {
+            Some(OutputStep::Part { operation, .. }) => tr!("manufacture.output.stopping_after", operation = &operation).to_string(),
+            _ => tr!("manufacture.output.stopping").to_string(),
+        };
+    }
+    let doing = if r.command == "cam.post" { tr!("manufacture.output.posting") } else { tr!("manufacture.output.simulating") };
+    match step {
+        Some(s) => format!("{doing} {}", step_words(&s)),
+        None => doing.to_string(),
+    }
 }
 
 /// Draws the two buttons for `setup` and the last answer for it under them.
 pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     let setup_name = app.session.doc.manufacture.setup(setup).map(|s| s.name.clone()).unwrap_or_default();
     let has_operations = app.session.doc.manufacture.setup(setup).is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
+    tick(&mut app.manufacture_actions);
+    let busy = app.manufacture_actions.running.is_some();
     ui.horizontal(|ui| {
-        let simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations));
+        let simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations && !busy));
         if simulate_button.clicked() {
             simulate(app, setup);
         }
-        let post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations));
+        let post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
         if post_button.clicked() {
             post(app, setup, &setup_name);
         }
     });
+    if let Some(r) = app.manufacture_actions.running.as_ref() {
+        // Asked again while it runs, so the answer shows as soon as it comes.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        let words = running_words(r, setup);
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            ui_kit::status_line(ui, &words, ui_kit::StatusTone::Dim);
+            if !r.stopping() {
+                stop = ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked();
+            }
+        });
+        if stop {
+            stop_pressed(&mut app.manufacture_actions);
+        }
+        return;
+    }
     if !has_operations {
         ui_kit::status_line(ui, tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
         return;
@@ -290,10 +453,18 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     let words = last.text.clone();
     let hits: Vec<Hit> = last.hits.iter().take(SHOWN_HITS).cloned().collect();
     let more = last.hits.len().saturating_sub(SHOWN_HITS);
-    let held = last.held.then(|| last.path.clone());
+    let alerts: Vec<String> = last.alerts.iter().take(SHOWN_ALERTS).cloned().collect();
+    let more_alerts = last.alerts.len().saturating_sub(SHOWN_ALERTS);
     let notes: Vec<String> = last.notes.iter().take(SHOWN_NOTES).cloned().collect();
     let more_notes = last.notes.len().saturating_sub(SHOWN_NOTES);
-    let note_tone = if last.held { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning };
+    let note_tone = ui_kit::StatusTone::Warning;
+    // What once held a post, in red at the top (George, 2026-12-08).
+    for alert in &alerts {
+        ui_kit::status_line(ui, alert, ui_kit::StatusTone::Error);
+    }
+    if more_alerts > 0 {
+        ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_alerts.to_string()), ui_kit::StatusTone::Error);
+    }
     ui_kit::status_line(ui, &words, tone);
     for note in &notes {
         ui_kit::status_line(ui, note, note_tone);
@@ -314,11 +485,6 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     }
     if more > 0 {
         ui_kit::status_line(ui, &tr!("manufacture.output.more_hits", count = &more.to_string()), ui_kit::StatusTone::Error);
-    }
-    if let Some(path) = held
-        && ui_kit::button(ui, tr!("manufacture.output.post_anyway"), ui_kit::Button::DangerOutlined).clicked()
-    {
-        post_with(app, setup, path, true);
     }
 }
 

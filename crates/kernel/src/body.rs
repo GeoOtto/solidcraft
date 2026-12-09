@@ -3983,6 +3983,24 @@ impl Body {
         Ok(c.map(members_closest))
     }
 
+    /// [`Body::closest_to_point`] for each of `points`, in order, made through one shape of the
+    /// faces and edges and one set of the body's search objects
+    /// ([`solidcore_ops::Body::closest_to_points`]), where a call a point builds them each time.
+    ///
+    /// # Errors
+    /// As [`Body::closest_to_point`], for any point.
+    pub fn closest_to_points(
+        &self,
+        faces: &[usize],
+        edges: &[usize],
+        points: &[[f64; 3]],
+    ) -> Result<Vec<Option<solidcraft_kernel_api::MembersClosest>>> {
+        let form = self.exact_form("closest to points")?;
+        let (body, order) = &*form;
+        let c = body.closest_to_points(order, faces, edges, points).map_err(|e| ops_failure("closest to points", e))?;
+        Ok(c.into_iter().map(|c| c.map(members_closest)).collect())
+    }
+
     /// The closest points of edge `edge` of `other` (over its interval) and faces `faces` and
     /// edges `edges` of this body, as [`Body::closest_to_point`] measures them
     /// ([`solidcore_ops::Body::closest_to_curve`]).

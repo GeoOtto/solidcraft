@@ -38,8 +38,8 @@ impl DexelStock {
     ///
     /// # Errors
     /// [`SimError::Stock`] for a body or an earlier setup's result (they need the design and the
-    /// earlier simulation: pass a [`DexelStock`] made from them instead), an empty stock, or a grid
-    /// past [`MAX_COLUMNS`].
+    /// earlier simulation: pass a [`DexelStock`] made from them instead), or an empty stock;
+    /// [`SimError::TooMuchWork`] for a grid past [`MAX_COLUMNS`] (a larger cell fits).
     pub fn from_stock(stock: &Stock, cell: f64) -> Result<DexelStock, SimError> {
         match stock {
             // A dovetail tenon is not cut away here: the wedges beside it stay material, which only
@@ -65,7 +65,7 @@ impl DexelStock {
         }
         let (fx, fy) = ((w / cell).ceil(), (h / cell).ceil());
         if !(fx * fy <= MAX_COLUMNS as f64) {
-            return Err(SimError::Stock(format!("{fx} × {fy} columns is more than {MAX_COLUMNS}: use a larger cell")));
+            return Err(SimError::TooMuchWork(format!("{fx} × {fy} columns is more than {MAX_COLUMNS}: use a larger cell")));
         }
         let (nx, ny) = ((fx as usize).max(1), (fy as usize).max(1));
         // The grid is centred on the stock, so a stock a whole number of cells wide is covered
@@ -142,6 +142,26 @@ impl DexelStock {
     #[must_use]
     pub fn dims(&self) -> (usize, usize) {
         (self.nx, self.ny)
+    }
+
+    /// The box the material fills: the cells of the columns that hold any, by the lowest and
+    /// highest Z they hold; `None` when nothing is left.
+    #[must_use]
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut out: Option<(Vec3, Vec3)> = None;
+        let half = self.cell / 2.0;
+        for (k, c) in self.columns.iter().enumerate() {
+            let (Some(first), Some(last)) = (c.first(), c.last()) else { continue };
+            let (i, j) = (k % self.nx.max(1), k / self.nx.max(1));
+            let (x, y) = (self.x0 + i as f64 * self.cell, self.y0 + j as f64 * self.cell);
+            let lo = Vec3::new(x - half, y - half, first.0);
+            let hi = Vec3::new(x + half, y + half, last.1);
+            out = Some(match out {
+                None => (lo, hi),
+                Some((a, b)) => (Vec3::new(a.x.min(lo.x), a.y.min(lo.y), a.z.min(lo.z)), Vec3::new(b.x.max(hi.x), b.y.max(hi.y), b.z.max(hi.z))),
+            });
+        }
+        out
     }
 
     /// The centre of column `(i, j)`.

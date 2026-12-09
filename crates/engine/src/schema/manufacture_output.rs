@@ -77,9 +77,12 @@ pub struct SimulateResult {
     /// What the checks found; empty when nothing was found (or nothing was checked).
     pub issues: Vec<SimulationIssue>,
     pub warnings: Vec<String>,
-    /// What the part and fixture check could not check, and why (as in `cam.post`, which holds
-    /// for these). Empty when every operation was checked against the part.
+    /// What the part and fixture check could not check, and why (as in `cam.post`). Empty when
+    /// every operation was checked against the part.
     pub unchecked: Vec<String>,
+    /// The lines shown in red at the top: hits on the part, a fixture or the stock, what was not
+    /// checked, operations left out. They hold nothing back (George, 2026-12-08).
+    pub alerts: Vec<String>,
 }
 
 /// Post one setup: write its program and, beside it, its setup sheet.
@@ -98,9 +101,8 @@ pub struct PostParams {
     /// The control's program number (Haas `O` number, 1 to 99999). Without it: the setup's op number.
     #[serde(default)]
     pub program_number: Option<u32>,
-    /// Write the program even though a tool cuts into the part or touches a fixture. Without it,
-    /// such a post is held: nothing is written and the result lists what was found
-    /// (`held`, `part_hits`), so the person can look and then post anyway.
+    /// Ignored: a post is always written now, whatever the checks find (George, 2026-12-08); what
+    /// they find is in `alerts`. Kept so older callers are still read.
     #[serde(default)]
     pub anyway: bool,
 }
@@ -121,15 +123,21 @@ pub struct PostResult {
     /// Lines in the program.
     pub lines: usize,
     pub warnings: Vec<String>,
-    /// True when nothing was written because `part_hits` or `unchecked` is not empty and `anyway`
-    /// was not given.
+    /// True only when Stop was pressed before the program was written: nothing was written.
     pub held: bool,
     /// Where a tool cuts into the part or touches a fixture (`gouge`, `part_collision`, `fixture`),
-    /// deepest first; also listed when posted anyway.
+    /// deepest first. Said in `alerts`; the program is written all the same.
     pub part_hits: Vec<SimulationIssue>,
+    /// Where a rapid takes the tool through material, or the shank or holder rubs material on a
+    /// feed move (`rapid_into_stock`, `holder_hits_stock`), on the job's conservative in-process
+    /// stock; one within the check's margin says "may touch". Said in `alerts`.
+    pub stock_hits: Vec<SimulationIssue>,
     /// What the part check could not check, and why (an error, an operation left unchecked, the
-    /// check stopped). Post holds for these as for a hit.
+    /// check stopped). Said in `alerts`.
     pub unchecked: Vec<String>,
+    /// The lines shown in red at the top of the result, and first on the setup sheet: hits, what
+    /// was not checked, operations left out of the program. They hold nothing back.
+    pub alerts: Vec<String>,
 }
 
 /// Set the job the design is being programmed for. Every field left out is cleared.

@@ -81,16 +81,18 @@ fn gouge(depth: f64, at: [f64; 3], design_at: [f64; 3]) -> serde_json::Value {
 }
 
 #[test]
-fn a_held_post_is_an_error_listing_where_the_tool_meets_the_part() {
+fn a_post_with_hits_is_written_red_and_lists_where_the_tool_meets_the_part() {
     crate::i18n::install();
     let v = json!({
-        "held": true, "program": null, "sheet": "", "warnings": [],
+        "held": false, "program": "a.nc", "sheet": "a.sheet.json", "warnings": [],
+        "alerts": ["a tool meets the part or a fixture in 2 places (the first: Pocket 1, move 12)"],
         "part_hits": [gouge(2.54, [1.0, 2.0, -2.54], [11.0, 12.0, 3.0]), {"kind": "fixture", "message": "Contour 2, move 3: the holder hits a fixture", "operation": "op-2"}],
     });
     let o = posted("setup-1", &v);
-    assert!(o.held);
+    assert!(!o.held);
     assert_eq!(o.tone, Tone::Error);
-    assert!(o.text.contains('2'), "{}", o.text);
+    assert!(o.text.contains("a.nc"), "{}", o.text);
+    assert_eq!(o.alerts.len(), 1);
     assert_eq!(o.hits.len(), 2);
     assert_eq!(o.hits[0].what, "Pocket 1, move 12: the tool cuts into the part");
     assert_eq!((o.hits[0].depth, o.hits[0].design_at), (Some(2.54), Some([11.0, 12.0, 3.0])));
@@ -111,16 +113,14 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
 }
 
 #[test]
-fn a_post_made_anyway_stays_red_and_a_clean_one_has_no_hits() {
+fn a_post_with_red_lines_stays_red_and_a_clean_one_has_none() {
     crate::i18n::install();
-    let o = posted(
-        "s",
-        &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "warnings": ["posted anyway: ..."], "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])]}),
-    );
+    let o = posted("s", &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "warnings": [], "alerts": ["the zero is not confirmed"]}));
     assert!(!o.held);
-    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 1));
+    assert_eq!((o.tone, o.hits.len(), o.alerts.len()), (Tone::Error, 0, 1));
     let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "warnings": []}));
-    assert!(o.hits.is_empty() && !o.held);
+    assert!(o.hits.is_empty() && o.alerts.is_empty() && !o.held);
+    assert_eq!(o.tone, Tone::Done);
 }
 
 #[test]
@@ -166,25 +166,137 @@ fn a_written_program_lists_its_warnings_under_the_posted_line() {
 }
 
 #[test]
-fn a_post_held_because_the_part_was_not_checked_says_why_and_offers_post_anyway() {
+fn a_post_whose_part_was_not_checked_is_written_with_why_in_red() {
     crate::i18n::install();
-    let o = posted(
-        "s",
-        &json!({"held": true, "part_hits": [], "warnings": ["w"], "unchecked": ["Face 1 is not checked against the part: no part body to check against"]}),
-    );
-    assert!(o.held && o.hits.is_empty());
+    let why = "Face 1 is not checked against the part: no part body to check against";
+    let o = posted("s", &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "part_hits": [], "warnings": ["w"], "unchecked": [why], "alerts": [why]}));
+    assert!(!o.held && o.hits.is_empty());
     assert_eq!(o.tone, Tone::Error);
-    assert!(o.text.contains("no part body"), "{}", o.text);
-    assert_eq!(o.notes.first().map(String::as_str), Some("Face 1 is not checked against the part: no part body to check against"));
-    assert_eq!(o.notes.last().map(String::as_str), Some("w"));
+    assert!(o.text.contains("a.nc"), "{}", o.text);
+    assert_eq!(o.alerts, vec![why.to_string()]);
+    assert_eq!(o.notes, vec!["w".to_string()]);
+}
+
+#[test]
+fn a_stopped_post_says_nothing_was_written() {
+    crate::i18n::install();
+    let o = posted("s", &json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"], "alerts": ["stopped before the program was written"]}));
+    assert!(o.held);
+    assert_eq!((o.tone, o.text.as_str()), (Tone::Error, &*tr!("manufacture.output.post_stopped")));
 }
 
 #[test]
 fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
     crate::i18n::install();
     let why = "Face 1 is not checked against the part: no part body to check against";
+    // An older answer without red lines: the reason is a note, in the warning tone.
     let o = simulated("s", &json!({"cycle_time": 60.0, "checked": true, "issues": [], "warnings": [], "unchecked": [why]}));
     assert_ne!(o.tone, Tone::Done);
     assert_eq!(o.tone, Tone::Warning);
     assert_eq!(o.notes, vec![why.to_string()]);
+    // With it in the red lines: red, said once.
+    let o = simulated("s", &json!({"cycle_time": 60.0, "checked": true, "issues": [], "warnings": [], "unchecked": [why], "alerts": [why]}));
+    assert_eq!(o.tone, Tone::Error);
+    assert_eq!(o.alerts, vec![why.to_string()]);
+    assert!(o.notes.is_empty());
+}
+
+#[test]
+fn stock_hits_are_listed_with_the_part_hits() {
+    crate::i18n::install();
+    let rapid = json!({"operation": "op-1", "kind": "rapid_into_stock", "message": "Face 1, move 2: a rapid move takes the flutes through material, 4.000 mm deep", "at": [0.0, 0.0, 10.0], "depth": 4.0, "design_at": [0.0, 0.0, 10.0]});
+    let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}));
+    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 2));
+    assert_eq!(o.hits[1].what, "Face 1, move 2: a rapid move takes the flutes through material");
+}
+
+#[test]
+fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
+    crate::i18n::install();
+    let running = |answer: Option<Result<Value, String>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(a) = answer {
+            tx.send(a).unwrap();
+        } else {
+            drop(tx);
+        }
+        Running {
+            setup: "s".into(),
+            command: "cam.post".into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+        }
+    };
+    let mut state = State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))) };
+    tick(&mut state);
+    assert!(state.running.is_none());
+    let last = state.last.unwrap();
+    assert!(last.held, "a stopped post says nothing was written");
+    let mut state = State { last: None, running: Some(running(None)) };
+    tick(&mut state);
+    assert_eq!(state.last.unwrap().tone, Tone::Error);
+    // Still running: nothing changes.
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut state = State {
+        last: None,
+        running: Some(Running {
+            setup: "s".into(),
+            command: "cam.simulate".into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+        }),
+    };
+    tick(&mut state);
+    assert!(state.running.is_some() && state.last.is_none());
+    state.running.as_ref().unwrap().stop();
+    assert!(state.running.as_ref().unwrap().stopping());
+}
+
+/// A run of `command` on setup "s" that has not answered, the worker's end kept.
+fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, String>>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    (Running { setup: "s".into(), command: command.into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }, tx)
+}
+
+#[test]
+fn the_running_line_says_which_operation_the_part_check_is_on() {
+    crate::i18n::install();
+    let (r, _tx) = waiting("cam.simulate");
+    assert_eq!(running_words(&r, "s"), tr!("manufacture.output.simulating"), "nothing said yet");
+    *r.step.lock().unwrap() = Some(OutputStep::Stock);
+    assert!(running_words(&r, "s").contains(&*tr!("manufacture.output.step_stock")));
+    *r.step.lock().unwrap() = Some(OutputStep::Part { done: 1, of: 4, operation: "Contour 2".into() });
+    let words = running_words(&r, "s");
+    assert!(words.contains("Contour 2") && words.contains('2') && words.contains('4'), "{words}");
+    // Another setup's buttons say only that one is busy.
+    assert_eq!(running_words(&r, "other"), tr!("manufacture.output.busy_elsewhere"));
+    // Hostile counts never panic.
+    let odd = step_words(&OutputStep::Part { done: usize::MAX, of: 0, operation: String::new() });
+    assert!(!odd.is_empty());
+}
+
+#[test]
+fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer() {
+    crate::i18n::install();
+    let (r, _tx) = waiting("cam.simulate");
+    let stop = r.stop.clone();
+    let mut state = State { last: None, running: Some(r) };
+    stop_pressed(&mut state);
+    assert!(stop.load(Ordering::Relaxed), "the worker is told to stop");
+    assert!(state.running.is_none(), "the window is free at once");
+    let last = state.last.unwrap();
+    assert_eq!((last.tone, last.text.as_str()), (Tone::Warning, &*tr!("manufacture.output.stopped")));
+    // A post: only its answer says whether anything was written, so it is waited for, and the
+    // line names the check it waits on.
+    let (r, tx) = waiting("cam.post");
+    *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
+    let mut state = State { last: None, running: Some(r) };
+    stop_pressed(&mut state);
+    let r = state.running.as_ref().unwrap();
+    assert!(r.stopping() && running_words(r, "s").contains("Pocket 1"), "{}", running_words(r, "s"));
+    tx.send(Ok(json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"]}))).unwrap();
+    tick(&mut state);
+    assert!(state.running.is_none() && state.last.unwrap().held);
 }

@@ -79,6 +79,26 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     let holds = [
         FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() },
         FindingKind::EditSkipped { edit: "e1".into(), why: SkipReason::PassNotFound },
+        FindingKind::HeightUnresolved { height: "top".into(), why: "the picked face is gone".into() },
+        // A changed engraved mark is a wrong part (George's card, 2026-12-07: "Hold at Post").
+        FindingKind::EngraveCharsLeftOut {
+            cut: "A-123".into(),
+            left_out: vec![solidcraft_cam_model::LeftOutChar { place: 5, character: '\\' }],
+        },
+        FindingKind::ZeroPicksMoved { by: 0.5, why: String::new() },
+        FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() },
+        FindingKind::LockedNotChecked,
+        FindingKind::LockedModelChanged { import: "import1".into() },
+        FindingKind::LockedMovesMissing,
+        FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
+        // Later operations trust the offset this cycle would have checked.
+        FindingKind::ProbeCycleLeftOut {
+            cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
+            feature: "Body1::Face3".into(),
+            why: solidcraft_cam_model::ProbeLeftOut::Collision,
+        },
+        // The line is not marked on the part.
+        FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
         FindingKind::Other,
     ];
     for k in &holds {
@@ -102,4 +122,18 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         "findings":[{"at":[0.0,0.0,0.0],"kind":"something_new"}]}"#;
     let t: Toolpath = serde_json::from_str(json).unwrap();
     assert!(t.findings[0].kind.holds_post());
+}
+
+#[test]
+fn an_engraving_left_out_finding_saves_as_plain_json() {
+    use solidcraft_cam_model::{LeftOutChar, engrave_left_out_text};
+    let f = Finding {
+        at: [1.0, 2.0, 3.0],
+        kind: FindingKind::EngraveCharsLeftOut { cut: "A-123".into(), left_out: vec![LeftOutChar { place: 5, character: '\\' }] },
+    };
+    let json = serde_json::to_string(&f).unwrap();
+    assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"engrave_chars_left_out","cut":"A-123","left_out":[{"place":5,"character":"\\"}]}"#);
+    assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), f);
+    let FindingKind::EngraveCharsLeftOut { cut, left_out } = &f.kind else { unreachable!() };
+    assert_eq!(engrave_left_out_text(cut, left_out), "Engraving \"A-123\" (left out: \\ (character 5); the engraving cycle can't cut it).");
 }
