@@ -24,6 +24,20 @@ pub fn spacing(rho: f64, cusp: f64) -> Option<f64> {
     (s.is_finite() && s > 0.0).then_some(s)
 }
 
+/// The ridge height that passes `s` apart along a surface leave under a round end of radius
+/// `rho` (mm), the inverse of [`spacing`]: `h = rho - sqrt(rho² - (s/2)²)`. Passes at least the
+/// end's width apart leave the whole radius. `None` for values that are not usable. Forms show
+/// it beside a 3D finishing stepover and turn a typed height back into a stepover with
+/// [`spacing`].
+pub fn height(rho: f64, s: f64) -> Option<f64> {
+    if !(rho.is_finite() && rho > 0.0 && s.is_finite() && s > 0.0) {
+        return None;
+    }
+    let half = (s / 2.0).min(rho);
+    let h = rho - (rho * rho - half * half).max(0.0).sqrt();
+    h.is_finite().then_some(h)
+}
+
 /// The radius of `tool`'s round end, grown by `stock` (the stock to leave moves the surface the
 /// end rides on, as a ball of that radius would): the ball's radius for a ball end mill, the
 /// corner's for a bull nose. `None` for a flat end mill, a square corner, or an end that the
@@ -66,6 +80,17 @@ pub fn steep_shallow_steps(tool: &Tool, stock: f64, cusp: f64, slope: f64) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_height_from_a_spacing_turns_back_into_that_spacing() {
+        for (rho, h) in [(3.175, 0.0025), (1.5875, 0.01), (6.35, 0.1)] {
+            let s = spacing(rho, h).unwrap_or(0.0);
+            let back = height(rho, s).unwrap_or(-1.0);
+            assert!((back - h).abs() < 1e-9, "{rho} {h} -> {s} -> {back}");
+        }
+        assert_eq!(height(2.0, 10.0), Some(2.0));
+        assert_eq!(height(0.0, 1.0), None);
+    }
 
     #[test]
     fn a_ball_leaves_the_asked_ridge_at_the_spacing() {
