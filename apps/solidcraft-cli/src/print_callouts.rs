@@ -14,7 +14,7 @@ fn usage() -> String {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    crate::known_args("print-callouts", args, &["--json-out"], &[SPANS], true)?;
+    crate::known_args("print-callouts", args, &["--json-out", "--model", "--units"], &[SPANS], true)?;
     let json_out = crate::json_out(args)?;
     let path = crate::positional(args).ok_or_else(usage)?;
     let size = std::fs::metadata(path).map_err(|e| format!("print-callouts: {path}: {e}"))?.len();
@@ -44,11 +44,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
             page
         })
         .collect();
-    let report = json!({
+    let callouts = print_callouts(&text.pages);
+    let mut report = json!({
         "print": path,
         "pages": pages,
         "pages_not_read": text.pages_not_read,
-        "callouts": print_callouts(&text.pages),
+        "callouts": callouts,
     });
+    // With the part's model: each callout matched to the model's exact sizes (`print.match`).
+    if let Some(model) = crate::flag(args, "--model") {
+        let mut s = crate::load(model)?;
+        let mut p = json!({"callouts": report["callouts"].clone()});
+        if let Some(units) = crate::flag(args, "--units") {
+            p["units"] = json!(units);
+        }
+        report["model"] = json!(model);
+        report["match"] = s.execute("print.match", &p).map_err(|e| format!("print-callouts: print.match: {e}"))?;
+    }
     crate::print_json(&report, json_out)
 }

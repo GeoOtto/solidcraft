@@ -571,8 +571,10 @@ fn read_page(doc: &Document, page_number: u32, id: lopdf::ObjectId) -> PrintPage
     PrintPage { number: page_number, width_mm, height_mm, rotate, spans: spans_of(&glyphs), images: reader.images, skipped: reader.skipped }
 }
 
+/// A sheet vector's length, through the kernel.
 fn length(v: [f64; 2]) -> f64 {
-    v[0].hypot(v[1])
+    let v3 = [v[0], v[1], 0.0];
+    solidcraft_kernel::affine::unit_axis_direction(v3, 0.0).map_or(0.0, |unit| solidcraft_kernel::affine::distance_along([0.0; 3], unit, v3).abs())
 }
 
 /// Join glyphs that follow on along one baseline into spans.
@@ -598,7 +600,9 @@ fn spans_of(glyphs: &[Glyph]) -> Vec<TextSpan> {
         Some(TextSpan {
             text,
             at: open.start,
-            angle: open.dir[1].atan2(open.dir[0]).to_degrees(),
+            angle: solidcraft_kernel::affine::signed_unit_angle([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [open.dir[0], open.dir[1], 0.0])
+                .unwrap_or(0.0)
+                .to_degrees(),
             size: open.size,
             length: length([open.end[0] - open.start[0], open.end[1] - open.start[1]]),
             corners: [corner(open.start, below), corner(open.end, below), corner(open.end, above), corner(open.start, above)],
@@ -613,11 +617,7 @@ fn spans_of(glyphs: &[Glyph]) -> Vec<TextSpan> {
         }
         let along = [g.end[0] - g.start[0], g.end[1] - g.start[1]];
         // A glyph's reading direction: along its advance, else square to its up vector.
-        let dir = if length(along) > 1e-9 {
-            [along[0] / length(along), along[1] / length(along)]
-        } else {
-            [g.up[1] / size, -g.up[0] / size]
-        };
+        let dir = if length(along) > 1e-9 { [along[0] / length(along), along[1] / length(along)] } else { [g.up[1] / size, -g.up[0] / size] };
         if let Some(o) = open.as_mut() {
             let same_dir = (o.dir[0] * dir[0] + o.dir[1] * dir[1]).clamp(-1.0, 1.0).acos().to_degrees() <= SAME_DIRECTION_DEG;
             let same_size = (size - o.size).abs() <= SAME_SIZE_SHARE * o.size.max(size);

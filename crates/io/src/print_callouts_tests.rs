@@ -33,22 +33,29 @@ fn read(spans: Vec<TextSpan>) -> Vec<Callout> {
 #[test]
 fn a_hole_note_over_two_lines_with_its_count_is_one_callout() {
     // As a SolidWorks print gives it: the diameter and countersink signs are drawn as lines.
-    let c = read(vec![span("2X", 100.0, 200.0, 3.0, 0.0), span(".177 THRU", 105.0, 200.0, 3.0, 0.0), span(".390 X 90\u{00B0}", 101.0, 195.5, 3.0, 0.0)]);
+    let c =
+        read(vec![span("2X", 100.0, 200.0, 3.0, 0.0), span(".177 THRU", 105.0, 200.0, 3.0, 0.0), span(".390 X 90\u{00B0}", 101.0, 195.5, 3.0, 0.0)]);
     assert_eq!(c.len(), 1, "{c:#?}");
     let h = &c[0];
     assert_eq!(h.kind, CalloutKind::Hole);
     assert_eq!(h.lines, ["2X .177 THRU", ".390 X 90\u{00B0}"]);
     assert_eq!(h.count, Some(2));
     assert_eq!(h.value, Some(0.177));
+    assert_eq!(h.places, Some(3));
     assert!(h.thru);
-    assert_eq!(h.degrees, Some(90.0));
+    assert_eq!(h.countersink, Some([Some(0.390), Some(90.0)]));
     assert!(!h.diameter_sign);
 }
 
 #[test]
 fn values_stacked_one_under_another_stay_apart() {
     // Ordinate dimensions: values alone on lines close together are separate callouts.
-    let c = read(vec![span("4.887", 50.0, 100.0, 3.0, 90.0), span(".196", 55.0, 100.0, 3.0, 90.0), span("1.500", 200.0, 50.0, 3.0, 0.0), span(".750", 200.0, 45.0, 3.0, 0.0)]);
+    let c = read(vec![
+        span("4.887", 50.0, 100.0, 3.0, 90.0),
+        span(".196", 55.0, 100.0, 3.0, 90.0),
+        span("1.500", 200.0, 50.0, 3.0, 0.0),
+        span(".750", 200.0, 45.0, 3.0, 0.0),
+    ]);
     assert_eq!(c.len(), 4, "{c:#?}");
     assert!(c.iter().all(|c| c.kind == CalloutKind::Dimension));
     let turned: Vec<f64> = c.iter().filter(|c| c.angle == 90.0).filter_map(|c| c.value).collect();
@@ -73,7 +80,11 @@ fn a_stacked_tolerance_joins_its_value() {
 
 #[test]
 fn dual_units_symbols_from_a_symbol_font_and_threads_are_read() {
-    let c = read(vec![span("\u{2300}69.0 [\u{2300}2.72]", 40.0, 150.0, 3.0, 0.0), span("M6x1 TAP THRU", 200.0, 150.0, 3.0, 0.0), span("(2) HOLES", 200.0, 145.5, 3.0, 0.0)]);
+    let c = read(vec![
+        span("\u{2300}69.0 [\u{2300}2.72]", 40.0, 150.0, 3.0, 0.0),
+        span("M6x1 TAP THRU", 200.0, 150.0, 3.0, 0.0),
+        span("(2) HOLES", 200.0, 145.5, 3.0, 0.0),
+    ]);
     assert_eq!(c.len(), 2, "{c:#?}");
     let d = c.iter().find(|c| c.kind == CalloutKind::Dimension).expect("dimension");
     assert!(d.diameter_sign);
@@ -87,11 +98,17 @@ fn dual_units_symbols_from_a_symbol_font_and_threads_are_read() {
 
 #[test]
 fn radius_chamfer_and_angle_callouts() {
-    let c = read(vec![span("4X R.06", 20.0, 250.0, 3.0, 0.0), span("4X C.13", 120.0, 250.0, 3.0, 0.0), span("60\u{00B0}", 220.0, 250.0, 3.0, 0.0), span("4X 1/8\" X 45\u{00B0}", 300.0, 250.0, 3.0, 0.0)]);
+    let c = read(vec![
+        span("4X R.06", 20.0, 250.0, 3.0, 0.0),
+        span("4X C.13", 120.0, 250.0, 3.0, 0.0),
+        span("60\u{00B0}", 220.0, 250.0, 3.0, 0.0),
+        span("4X 1/8\" X 45\u{00B0}", 300.0, 250.0, 3.0, 0.0),
+    ]);
     let kinds: Vec<CalloutKind> = c.iter().map(|c| c.kind).collect();
     assert_eq!(kinds, [CalloutKind::Radius, CalloutKind::Chamfer, CalloutKind::Angle, CalloutKind::Chamfer], "{c:#?}");
     assert_eq!(c[0].radius, Some(0.06));
     assert_eq!(c[3].value, Some(0.125));
+    assert!(c[3].fraction && c[3].places.is_none());
 }
 
 #[test]
@@ -120,7 +137,29 @@ fn callouts_are_numbered_top_to_bottom_then_left_to_right() {
 
 #[test]
 fn odd_text_never_panics() {
-    let odd = ["", "(", "()", "X", "R", "C", "\u{2300}", "[", "]", "1/0", "1-/2", "M", "#-", "--", "+-", "\u{00B0}", "DEEP", "\u{21A7}", "(9999999999999999999)", "ÅX", "CÅ"];
+    let odd = [
+        "",
+        "(",
+        "()",
+        "X",
+        "R",
+        "C",
+        "\u{2300}",
+        "[",
+        "]",
+        "1/0",
+        "1-/2",
+        "M",
+        "#-",
+        "--",
+        "+-",
+        "\u{00B0}",
+        "DEEP",
+        "\u{21A7}",
+        "(9999999999999999999)",
+        "ÅX",
+        "CÅ",
+    ];
     for t in odd {
         let _ = read(vec![span(t, 10.0, 10.0, 3.0, 0.0), span(t, 12.0, 6.0, 2.0, 0.0)]);
     }
@@ -134,4 +173,88 @@ fn a_depth_is_read_in_the_unit_it_leads_with() {
     assert_eq!(c[0].bracketed, Some(6.0));
     assert_eq!(c[0].depth, Some(0.315));
     assert!(c[0].diameter_sign && !c[0].thru);
+}
+
+#[test]
+fn a_stacked_tolerance_the_same_size_as_its_value_joins_it() {
+    // SolidWorks writes the deviations as big as the value, just above and below its baseline.
+    let c = read(vec![span("1.251", 100.0, 100.0, 3.0, 0.0), span("+.001", 108.0, 101.5, 3.0, 0.0), span("-.000", 108.0, 98.5, 3.0, 0.0)]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!(c[0].value, Some(1.251));
+    assert_eq!(c[0].deviations, Some([0.001, 0.0]));
+}
+
+#[test]
+fn a_limit_dimension_is_one_callout_but_ordinates_stay_apart() {
+    let c = read(vec![span(".130", 100.0, 100.0, 3.0, 0.0), span(".125", 100.0, 96.4, 3.0, 0.0)]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!(c[0].limits, Some([0.125, 0.130]));
+    // Far apart in size: two ordinates, not limits.
+    let c = read(vec![span("1.500", 100.0, 100.0, 3.0, 0.0), span(".750", 100.0, 96.4, 3.0, 0.0)]);
+    assert_eq!(c.len(), 2, "{c:#?}");
+    assert!(c.iter().all(|c| c.limits.is_none()));
+}
+
+#[test]
+fn a_mixed_fraction_keeps_its_fraction() {
+    let c = read(vec![span("1 3/4", 100.0, 100.0, 3.0, 0.0)]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!(c[0].value, Some(1.75));
+    assert!(c[0].fraction);
+}
+
+#[test]
+fn a_counterbore_depth_is_not_the_holes_depth() {
+    let c = read(vec![span("4X \u{00D8}11.0 THRU", 100.0, 100.0, 3.0, 0.0), span("\u{2334}\u{00D8}20.0 \u{21A7}12.0", 100.0, 95.5, 3.0, 0.0)]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    let h = &c[0];
+    assert_eq!(h.kind, CalloutKind::Hole);
+    assert_eq!(h.value, Some(11.0));
+    assert!(h.thru);
+    assert_eq!(h.depth, None);
+    assert_eq!(h.counterbore, Some([Some(20.0), Some(12.0)]));
+}
+
+#[test]
+fn counts_on_each_side_add_up() {
+    let c = read(vec![
+        span("\u{00D8}.250 THRU", 100.0, 100.0, 3.0, 0.0),
+        span("(2) NEARSIDE", 100.0, 95.5, 3.0, 0.0),
+        span("(2) OPP. SIDE", 100.0, 91.0, 3.0, 0.0),
+    ]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!(c[0].count, Some(4));
+}
+
+#[test]
+fn a_sentence_is_a_note() {
+    let c = read(vec![span("BREAK ALL SHARP EDGES .010 MAX", 100.0, 100.0, 3.0, 0.0)]);
+    assert_eq!(c[0].kind, CalloutKind::Note, "{c:#?}");
+}
+
+#[test]
+fn title_block_and_border_text_is_not_a_size() {
+    let mut spans = vec![span("2.000", 150.0, 150.0, 3.0, 0.0)];
+    // A title block in the lower right corner.
+    for (i, t) in ["DRAWN", "CHECKED", "SCALE 1:1", "SHEET 1 OF 1", "MATERIAL", "AISI 1020", "WEIGHT", "1.25"].iter().enumerate() {
+        spans.push(span(t, 340.0, 10.0 + 5.0 * i as f64, 2.5, 0.0));
+    }
+    // Zone marks on the border.
+    spans.push(span("4", 100.0, 3.0, 3.0, 0.0));
+    spans.push(span("B", 3.0, 120.0, 3.0, 0.0));
+    let c = read(spans);
+    let dims: Vec<&Callout> = c.iter().filter(|c| c.place == Place::Drawing).collect();
+    assert_eq!(dims.len(), 1, "{c:#?}");
+    assert_eq!(dims[0].value, Some(2.0));
+    assert!(c.iter().any(|c| c.place == Place::Border));
+    assert!(c.iter().filter(|c| c.place != Place::Drawing).all(|c| c.kind == CalloutKind::Note));
+}
+
+#[test]
+fn tags_are_names_not_sizes() {
+    for t in ["A1", "X0 Y0", "B12"] {
+        let c = read(vec![span(t, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c[0].kind, CalloutKind::Note, "{c:#?}");
+        assert_eq!(c[0].value, None);
+    }
 }

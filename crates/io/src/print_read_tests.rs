@@ -81,7 +81,8 @@ fn turned_text_reads_along_its_own_direction() {
 
 #[test]
 fn text_inside_a_form_is_placed_through_the_form() {
-    let s = spans(&pdf("q 1 0 0 1 10 20 cm /X1 Do Q", "Helvetica", None, Some(("BT /F1 10 Tf 100 100 Td (R.06) Tj ET", [2.0, 0.0, 0.0, 2.0, 5.0, 5.0]))));
+    let s =
+        spans(&pdf("q 1 0 0 1 10 20 cm /X1 Do Q", "Helvetica", None, Some(("BT /F1 10 Tf 100 100 Td (R.06) Tj ET", [2.0, 0.0, 0.0, 2.0, 5.0, 5.0]))));
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].text, "R.06");
     // Form matrix (scale 2, +5) then the page's +10, +20.
@@ -113,7 +114,12 @@ fn a_drafting_symbol_font_reads_as_its_symbols() {
 #[test]
 fn stacked_values_are_separate_spans() {
     // A stacked limit: upper value above the lower one, each its own span.
-    let s = spans(&pdf("BT /F1 10 Tf 100 100 Td (1.251) Tj ET BT /F1 6 Tf 130 104 Td (+.001) Tj ET BT /F1 6 Tf 130 97 Td (-.000) Tj ET", "Helvetica", None, None));
+    let s = spans(&pdf(
+        "BT /F1 10 Tf 100 100 Td (1.251) Tj ET BT /F1 6 Tf 130 104 Td (+.001) Tj ET BT /F1 6 Tf 130 97 Td (-.000) Tj ET",
+        "Helvetica",
+        None,
+        None,
+    ));
     let texts: Vec<&str> = s.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(texts, ["1.251", "+.001", "-.000"]);
 }
