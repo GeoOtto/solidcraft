@@ -243,3 +243,42 @@ fn tools_are_copied_or_moved_between_libraries_and_from_the_job() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn another_job_file_is_a_library_its_tools_are_taken_or_copied_never_written() {
+    let dir = folder("design");
+    std::fs::create_dir_all(dir.join("jobs")).unwrap();
+    write_library(&dir, "shared", vec![]);
+    // The other job: two tools, one of them linked to a library of its own.
+    let other = dir.join("jobs/plate.sc");
+    let mut o = Session::default();
+    run(&mut o, "cam.tools.add", json!({"tools": [
+        with(tool("p1", 1, "EM 1/2", 12.7), json!({"flutes": 4})),
+        linked("p2", 2, tool("x", 0, "DR 8.1", 8.1), "shared", "zz", tool("zz", 2, "DR 8.1", 8.1)),
+    ]}));
+    run(&mut o, "file.save", json!({"path": other.to_string_lossy()}));
+    let before = std::fs::read(&other).unwrap();
+    // This job, saved beside it, reads it as a library and links to it by a relative path.
+    let mut s = Session::default();
+    run(&mut s, "file.save", json!({"path": dir.join("job.sc").to_string_lossy()}));
+    let lib = run(&mut s, "cam.tools.design_library", json!({"path": other.to_string_lossy()}));
+    assert_eq!((lib["library"].clone(), lib["name"].clone(), lib["left_out"].clone()), (json!("jobs/plate.sc"), json!("plate"), json!(0)), "{lib}");
+    assert_eq!(lib["tools"].as_array().map(Vec::len), Some(2));
+    assert!(lib["tools"][1].get("source").is_none_or(Value::is_null), "its own links are not carried");
+    let master = lib["tools"][0].clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [linked("t", 5, with(master.clone(), json!({"coolant": "mist"})), "jobs/plate.sc", "p1", master)]}));
+    let f = dir.to_string_lossy().to_string();
+    let d = run(&mut s, "cam.tools.drift", json!({"folder": ""}));
+    assert_eq!((status(&d, "t")["status"].clone(), status(&d, "t")["job"].clone()), (json!("job_changed"), json!(["coolant"])), "{d}");
+    // Sending to a job file is refused; copying its tools into a shared library is not.
+    assert!(s.execute("cam.tools.send_master", &json!({"folder": f, "tool": "t"})).is_err());
+    assert!(s.execute("cam.tools.library_copy", &json!({"folder": f, "from": "jobs/plate.sc", "to": "shared", "tools": ["p1"], "remove": true})).is_err());
+    run(&mut s, "cam.tools.library_copy", json!({"folder": f, "from": "jobs/plate.sc", "to": "shared", "tools": ["p1"]}));
+    assert!(library_tools(&dir, "shared").iter().any(|t| t["id"] == json!("p1")));
+    assert_eq!(std::fs::read(&other).unwrap(), before, "the other job is never written");
+    // The open job is not its own library, and only job files are.
+    assert!(s.execute("cam.tools.design_library", &json!({"path": dir.join("job.sc").to_string_lossy()})).is_err());
+    assert!(s.execute("cam.tools.design_library", &json!({"path": dir.join("shared.json").to_string_lossy()})).is_err());
+    assert!(s.execute("cam.tools.design_library", &json!({"path": dir.join("missing.sc").to_string_lossy()})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

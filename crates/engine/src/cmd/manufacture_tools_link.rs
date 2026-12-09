@@ -11,7 +11,10 @@
 //! before it is written, a copy of it is kept in its folder's `backups` folder, and only the one
 //! tool is replaced, so other tools changed meanwhile are kept.
 //!
-//! Masters in a design file (a job used as a library) are not read here yet; they show `unread`.
+//! A library can also be another job's file (George: each job file is a library of its own). Its
+//! tools are read without opening it (`solidcraft_io::read_design_tools`), and its link keeps the
+//! path relative to this job's folder where it can. A job file's tools are taken or copied, never
+//! written from here.
 //!
 //! Called from a script or the MCP server they open nothing.
 
@@ -24,6 +27,7 @@ use solidcraft_doc::manufacture::model::{Tool, ToolSource};
 use solidcraft_doc::manufacture as mfg;
 
 use super::CommandSpec;
+use super::design_link::{resolve, same_file, stored};
 use super::manufacture::manufacture;
 use super::manufacture_tools::{folder_path, load};
 use crate::params::bad;
@@ -38,6 +42,7 @@ const DRIFT: TypedContract<ToolsDriftParams> = TypedContract::new();
 const TAKE: TypedContract<ToolMasterParams> = TypedContract::new();
 const SEND: TypedContract<ToolMasterParams> = TypedContract::new();
 const COPY: TypedContract<ToolLibraryCopyParams> = TypedContract::new();
+const DESIGN: TypedContract<ToolDesignLibraryParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.tools.drift", "Compare Tools With Their Libraries", crate::checked!("cam.tools.drift", drift_cmd))
@@ -56,6 +61,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SEND)
         .output(output_schema_for::<ToolMasterSent>)
         .params("folder; tool: a linked job tool's id (refused when a setting changed on both sides) → tool, library, fields, backup. Writes the shared library file"),
+    CommandSpec::new("cam.tools.design_library", "Job File Tool Library", crate::checked!("cam.tools.design_library", design_cmd))
+        .icon("list")
+        .contract(&DESIGN)
+        .output(output_schema_for::<ToolDesignLibrary>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("path: a saved job file → library (as a link keeps it: relative to the open job where it can be), name, tools, left_out. Reads only its tools"),
     CommandSpec::new("cam.tools.library_copy", "Copy Tools Between Libraries", crate::checked!("cam.tools.library_copy", copy_cmd))
         .contract(&COPY)
         .output(output_schema_for::<ToolLibraryCopied>)
@@ -134,24 +147,70 @@ fn find<'a>(cmd: &str, tools: &'a [Tool], id: &str, library: &str) -> Result<Opt
 /// Why a linked tool's library can't be read from the folder, or `None` when it can be tried.
 fn unread_reason(dir: &Path, library: &str) -> Option<String> {
     match mfg::library_file_name(library) {
-        Err(_) => Some(format!("{library:?} is not a library in the shared folder (a design file used as a library is not read here yet)")),
+        Err(_) => Some(format!("{library:?} is not a library in the shared folder")),
         Ok(file) if !dir.join(&file).is_file() => Some(format!("the shared folder has no library {library:?}")),
         Ok(_) => None,
     }
 }
 
+/// Whether a link's library is a design file (another job used as a library) rather than a
+/// library in the shared folder.
+fn is_design(library: &str) -> bool {
+    solidcraft_io::is_design_container_path(Path::new(library))
+}
+
+/// The tools of the job file at `library` (relative to the open design's folder, or absolute),
+/// each checked; how many were left out because they fail the tool checks.
+fn design_tools(design: Option<&str>, library: &str) -> std::result::Result<(Vec<Tool>, usize), String> {
+    let path = resolve(design, library);
+    let shown = path.to_string_lossy().to_string();
+    if design.is_some_and(|d| same_file(Path::new(d), &path)) {
+        return Err("this is the open job: its tools are the job's own".into());
+    }
+    solidcraft_io::vfs::check(&shown).map_err(|e| e.to_string())?;
+    let values = solidcraft_io::read_design_tools(&shown).map_err(|e| format!("can't read the job file {library:?}: {e}"))?;
+    let mut tools = Vec::new();
+    let mut left_out = 0;
+    for v in values.into_iter().take(mfg::MAX_TOOLS) {
+        match serde_json::from_value::<Tool>(v) {
+            Ok(mut t) if mfg::check_tool(&t).is_ok() => {
+                // A job file's own links are its business; its tools are masters here.
+                t.source = None;
+                tools.push(t);
+            }
+            _ => left_out += 1,
+        }
+    }
+    Ok((tools, left_out))
+}
+
+/// The tools of a link's library: a shared one in `dir`, or a job file.
+fn master_tools(cmd: &str, design: Option<&str>, dir: Option<&Path>, library: &str) -> std::result::Result<Vec<Tool>, String> {
+    if is_design(library) {
+        return design_tools(design, library).map(|(t, _)| t);
+    }
+    let dir = dir.ok_or_else(|| "no shared tool library folder is set".to_string())?;
+    if let Some(why) = unread_reason(dir, library) {
+        return Err(why);
+    }
+    load(cmd, dir, library).map(|l| l.imported.library.tools).map_err(|e| e.to_string())
+}
+
+/// The shared folder, when one is given and is a folder.
+fn folder_opt(cmd: &str, folder: &str) -> Result<Option<PathBuf>> {
+    if folder.trim().is_empty() { Ok(None) } else { folder_path(cmd, folder).map(Some) }
+}
+
 fn drift_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.tools.drift";
     let r: ToolsDriftParams = crate::schema::read(CMD, p)?;
-    let dir = folder_path(CMD, &r.folder)?;
+    let dir = folder_opt(CMD, &r.folder)?;
+    let design = s.path.clone();
     let mut read: BTreeMap<String, std::result::Result<Vec<Tool>, String>> = BTreeMap::new();
     let mut out = Vec::new();
     for t in &s.doc.manufacture.tools {
         let Some(src) = &t.source else { continue };
-        let tools = read.entry(src.library.clone()).or_insert_with(|| match unread_reason(&dir, &src.library) {
-            Some(why) => Err(why),
-            None => load(CMD, &dir, &src.library).map(|l| l.imported.library.tools).map_err(|e| e.to_string()),
-        });
+        let tools = read.entry(src.library.clone()).or_insert_with(|| master_tools(CMD, design.as_deref(), dir.as_deref(), &src.library));
         let mut entry = json!({"tool": t.id, "number": t.number, "library": src.library, "master": src.tool,
             "job": [], "master_changed": [], "conflict": []});
         let more = match tools {
@@ -192,14 +251,11 @@ fn replace_job_tool(s: &mut Session, t: Tool) {
 fn take_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.tools.take_master";
     let r: ToolMasterParams = crate::schema::read(CMD, p)?;
-    let dir = folder_path(CMD, &r.folder)?;
+    let dir = folder_opt(CMD, &r.folder)?;
     let t = linked(CMD, s, &r.tool)?;
     let Some(src) = t.source.clone() else { return Err(bad(CMD, format!("tool {:?} is not linked to a library tool", r.tool))) };
-    if let Some(why) = unread_reason(&dir, &src.library) {
-        return Err(bad(CMD, why));
-    }
-    let l = load(CMD, &dir, &src.library)?;
-    let master = find(CMD, &l.imported.library.tools, &src.tool, &src.library)?
+    let tools = master_tools(CMD, s.path.as_deref(), dir.as_deref(), &src.library).map_err(|e| bad(CMD, e))?;
+    let master = find(CMD, &tools, &src.tool, &src.library)?
         .ok_or_else(|| bad(CMD, format!("the library {:?} no longer has the tool {:?}", src.library, src.tool)))?;
     let sides = Sides::of(&t, master);
     let fields: Vec<String> = sides.master.iter().chain(&sides.conflict).cloned().collect();
@@ -270,6 +326,9 @@ fn send_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = folder_path(CMD, &r.folder)?;
     let t = linked(CMD, s, &r.tool)?;
     let Some(src) = t.source.clone() else { return Err(bad(CMD, format!("tool {:?} is not linked to a library tool", r.tool))) };
+    if is_design(&src.library) {
+        return Err(bad(CMD, format!("{:?} is a job file: open it to change its tools", src.library)));
+    }
     let ((fields, synced), backup) = rewrite(CMD, &dir, &src.library, |tools| {
         let master = find(CMD, tools, &src.tool, &src.library)?
             .ok_or_else(|| bad(CMD, format!("the library {:?} no longer has the tool {:?}", src.library, src.tool)))?
@@ -301,6 +360,24 @@ fn send_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"tool": t.id, "library": src.library, "fields": fields, "backup": backup}))
 }
 
+fn design_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.tools.design_library";
+    let r: ToolDesignLibraryParams = crate::schema::read(CMD, p)?;
+    if !is_design(&r.path) {
+        return Err(bad(CMD, format!("{:?} is not a job file", r.path)));
+    }
+    let design = s.path.clone();
+    let path = resolve(design.as_deref(), &r.path);
+    let library = stored(design.as_deref(), &path);
+    if library.chars().count() > mfg::MAX_TOOL_LIBRARY_LINK_CHARS {
+        return Err(bad(CMD, "the job file's path is too long to link to"));
+    }
+    let (tools, left_out) = design_tools(design.as_deref(), &library).map_err(|e| bad(CMD, e))?;
+    let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| library.clone());
+    let tools: Vec<Value> = tools.iter().map(|t| serde_json::to_value(t).unwrap_or(Value::Null)).collect();
+    Ok(json!({"library": library, "name": name, "tools": tools, "left_out": left_out}))
+}
+
 /// An id no tool in `taken` has: `id`, else `id-copy`, `id-copy-2`, ...
 fn free_id(id: &str, taken: &[&str]) -> String {
     if !taken.contains(&id) {
@@ -330,13 +407,13 @@ fn copy_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     // The tools as they are now, from the library or the job.
     let picked: Vec<Tool> = match &r.from {
         Some(from) => {
-            if let Some(why) = unread_reason(&dir, from) {
-                return Err(bad(CMD, why));
+            if r.remove && is_design(from) {
+                return Err(bad(CMD, format!("{from:?} is a job file: its tools are copied, never moved out of it")));
             }
-            let l = load(CMD, &dir, from)?;
+            let tools = master_tools(CMD, s.path.as_deref(), Some(&dir), from).map_err(|e| bad(CMD, e))?;
             r.tools
                 .iter()
-                .map(|id| find(CMD, &l.imported.library.tools, id, from)?.cloned().ok_or_else(|| bad(CMD, format!("the library {from:?} has no tool {id:?}"))))
+                .map(|id| find(CMD, &tools, id, from)?.cloned().ok_or_else(|| bad(CMD, format!("the library {from:?} has no tool {id:?}"))))
                 .collect::<Result<_>>()?
         }
         None => {

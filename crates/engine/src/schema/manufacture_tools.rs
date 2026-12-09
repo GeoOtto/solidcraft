@@ -143,3 +143,26 @@ pub struct ToolLibraryCopied {
     /// The copies kept of each library file written, as they were before.
     pub backups: Vec<String>,
 }
+
+/// Another job's file read as a tool library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolDesignLibraryParams {
+    /// The job file's path (absolute, or relative to the open job's folder).
+    pub path: String,
+}
+
+/// A job file's tools.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ToolDesignLibrary {
+    /// The library as a tool's link keeps it: the path relative to the open job's folder where it
+    /// can be.
+    pub library: String,
+    /// The file's name without its extension.
+    pub name: String,
+    /// Its tools that pass the tool checks, unlinked.
+    #[schemars(with = "Vec<Value>")]
+    pub tools: Vec<Value>,
+    /// How many tools were left out because they fail the tool checks.
+    pub left_out: usize,
+}
