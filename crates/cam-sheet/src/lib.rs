@@ -847,6 +847,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
+        Strategy::DovetailFlanks { .. } => "Dovetail flanks",
         Strategy::Locked(_) => "Imported toolpath",
         Strategy::ManualNc(m) => return manual_name(&m.action),
     }
