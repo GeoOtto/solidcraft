@@ -571,11 +571,23 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::FixtureTwiceInTemplate { fixture } => {
             ("fixture_twice_in_template", format!("The setup's template named fixture {fixture} twice: the setup was made with the first only"))
         }
-        SetupFinding::JawSetMissing { fixture, wanted } => (
+        SetupFinding::JawSetMissing { fixture, wanted, why } if why.is_empty() => (
             "jaw_set_missing",
             format!("Fixture {fixture} has no {wanted} jaws with their height set: it is shown with its plain jaws, so the stock may not sit as cut"),
         ),
-        SetupFinding::JawSetPicked { fixture, set } => ("jaw_set_picked", format!("Fixture {fixture}: fit the {set} jaws for this stock")),
+        SetupFinding::JawSetMissing { fixture, wanted, why } => (
+            "jaw_set_missing",
+            format!("Fixture {fixture}: {why}, so its {wanted} jaws can't be used: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
+            "opening_not_on_stock",
+            format!(
+                "{fixture}: the jaws are opened to {}, but the stock is {} across them: set the opening to the stock",
+                length(*opening, units, true),
+                length(*stock, units, true)
+            ),
+        ),
+        SetupFinding::JawSetPicked { fixture, set } => ("jaw_set_picked", format!("Fixture {fixture}: {set} jaws, picked for this stock")),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

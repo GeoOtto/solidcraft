@@ -423,8 +423,11 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
     assert!(text.contains(r#""grips":{"kind":"dovetail","rule":{"#) && text.contains(r#""grips":{"kind":"gripper"}"#), "{text}");
     assert_eq!(serde_json::from_str::<Setup>(&text).unwrap(), new);
     let picked = SetupFinding::JawSetPicked { fixture: "vise-6".into(), set: "dt".into() };
-    let missing = SetupFinding::JawSetMissing { fixture: "vise-6".into(), wanted: "gripper".into() };
-    for f in [picked, missing] {
+    let missing = SetupFinding::JawSetMissing { fixture: "vise-6".into(), wanted: "gripper".into(), why: String::new() };
+    let loose = SetupFinding::OpeningNotOnStock { fixture: "vise-6".into(), opening: 80.0, stock: 60.0 };
+    assert!(!picked.is_red() && missing.is_red() && loose.is_red() && SetupFinding::Other.is_red());
+    assert!(!serde_json::to_string(&missing).unwrap().contains("why"));
+    for f in [picked, missing, loose] {
         assert_eq!(serde_json::from_str::<SetupFinding>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
     }
 }
