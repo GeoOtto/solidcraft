@@ -1384,7 +1384,9 @@ fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
     // slabs; the top one has the pocket and the hole cut out of it.
     let p = prisms(&frame, b, ObstacleKind::Part).unwrap();
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
-    assert_eq!(heights, vec![(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)]);
+    let want = [(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)];
+    assert_eq!(heights.len(), want.len(), "{heights:?}");
+    assert!(heights.iter().zip(&want).all(|(h, w)| (h.0 - w.0).abs() < 1e-9 && (h.1 - w.1).abs() < 1e-9), "{heights:?}");
     assert_eq!(p[2].regions[0].holes.len(), 2);
 }
 
