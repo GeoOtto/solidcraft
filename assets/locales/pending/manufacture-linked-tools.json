@@ -1,0 +1,58 @@
+{
+  "en": {
+    "cmd.cam.tools.design_library": "Job File Tool Library",
+    "cmd.cam.tools.drift": "Compare Tools With Their Libraries",
+    "cmd.cam.tools.library_copy": "Copy Tools Between Libraries",
+    "cmd.cam.tools.send_master": "Send Tool Changes To Master",
+    "cmd.cam.tools.take_master": "Take Master Tool Changes"
+  },
+  "ar": {
+    "cmd.cam.tools.design_library": "مكتبة أدوات من ملف مهمة",
+    "cmd.cam.tools.drift": "مقارنة الأدوات بمكتباتها",
+    "cmd.cam.tools.library_copy": "نسخ الأدوات بين المكتبات",
+    "cmd.cam.tools.send_master": "إرسال تغييرات الأداة إلى الأداة الرئيسية",
+    "cmd.cam.tools.take_master": "أخذ تغييرات الأداة الرئيسية"
+  },
+  "de": {
+    "cmd.cam.tools.design_library": "Werkzeugbibliothek aus Auftragsdatei",
+    "cmd.cam.tools.drift": "Werkzeuge mit ihren Bibliotheken vergleichen",
+    "cmd.cam.tools.library_copy": "Werkzeuge zwischen Bibliotheken kopieren",
+    "cmd.cam.tools.send_master": "Werkzeugänderungen an das Stammwerkzeug senden",
+    "cmd.cam.tools.take_master": "Änderungen des Stammwerkzeugs übernehmen"
+  },
+  "he": {
+    "cmd.cam.tools.design_library": "ספריית כלים מקובץ עבודה",
+    "cmd.cam.tools.drift": "השוואת כלים לספריות שלהם",
+    "cmd.cam.tools.library_copy": "העתקת כלים בין ספריות",
+    "cmd.cam.tools.send_master": "שליחת שינויי כלי לכלי האב",
+    "cmd.cam.tools.take_master": "קבלת שינויי כלי האב"
+  },
+  "ja": {
+    "cmd.cam.tools.design_library": "ジョブファイルの工具ライブラリ",
+    "cmd.cam.tools.drift": "工具をライブラリと比較",
+    "cmd.cam.tools.library_copy": "ライブラリ間で工具をコピー",
+    "cmd.cam.tools.send_master": "工具の変更をマスターに送る",
+    "cmd.cam.tools.take_master": "マスター工具の変更を取り込む"
+  },
+  "ko": {
+    "cmd.cam.tools.design_library": "작업 파일 공구 라이브러리",
+    "cmd.cam.tools.drift": "공구를 라이브러리와 비교",
+    "cmd.cam.tools.library_copy": "라이브러리 간 공구 복사",
+    "cmd.cam.tools.send_master": "공구 변경 사항을 마스터로 보내기",
+    "cmd.cam.tools.take_master": "마스터 공구 변경 사항 가져오기"
+  },
+  "vi": {
+    "cmd.cam.tools.design_library": "Thư viện dao từ tệp công việc",
+    "cmd.cam.tools.drift": "So sánh dao với thư viện của chúng",
+    "cmd.cam.tools.library_copy": "Sao chép dao giữa các thư viện",
+    "cmd.cam.tools.send_master": "Gửi thay đổi dao về dao gốc",
+    "cmd.cam.tools.take_master": "Lấy thay đổi của dao gốc"
+  },
+  "zh": {
+    "cmd.cam.tools.design_library": "作业文件刀具库",
+    "cmd.cam.tools.drift": "将刀具与其刀具库比较",
+    "cmd.cam.tools.library_copy": "在刀具库之间复制刀具",
+    "cmd.cam.tools.send_master": "将刀具更改发送到主刀具",
+    "cmd.cam.tools.take_master": "采用主刀具的更改"
+  }
+}

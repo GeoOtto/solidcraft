@@ -531,6 +531,12 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
             "fixture_missing",
             format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
         ),
+        SetupFinding::PreOpMissing { pre_op } => {
+            ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
+        }
+        SetupFinding::PreOpDiffers { other, what } => {
+            ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -851,6 +857,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
+        Strategy::DovetailFlanks { .. } => "Dovetail flanks",
         Strategy::Locked(_) => "Imported toolpath",
         Strategy::ManualNc(m) => return manual_name(&m.action),
     }

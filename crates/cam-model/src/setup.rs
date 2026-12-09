@@ -24,6 +24,13 @@ pub struct Setup {
     /// origin and picks that disagree are never saved together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zero_from: Option<Vec<crate::ZeroPick>>,
+    /// The id of the setup that makes this one's stock: the dovetail pre-op (OP 40) that cuts the
+    /// tenon this setup is held by. This setup's own `stock` (the box and its tenon) stays the one
+    /// every reader reads; the link only says where it comes from, so a pre-op that no longer
+    /// matches, or is gone, is said on both setups ([`crate::pre_op_findings`]). Cleared when that
+    /// setup is deleted. Decided 2026-12-09 (Verify Vera, plan "Dovetail pre-op OP 40").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
@@ -377,6 +384,12 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         S::ThreadMill { top, bottom, .. } => {
             for z in [top, bottom].into_iter().flatten() {
                 *z -= d[2];
+            }
+        }
+        // The tenon's place is a WCS point; its clearance and retract are distances (as Scribe).
+        S::DovetailFlanks { at, .. } => {
+            for (a, d) in at.iter_mut().zip(d) {
+                *a -= d;
             }
         }
         // Its retract is measured from `top`, so it follows by itself.

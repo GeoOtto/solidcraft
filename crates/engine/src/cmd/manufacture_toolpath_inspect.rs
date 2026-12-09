@@ -93,6 +93,11 @@ impl Obstacle for Stoppable<'_> {
         self.inner.signed_distance(p)
     }
 
+    fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {
+        self.go()?;
+        self.inner.signed_distances(points)
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         self.inner.bounds()
     }
