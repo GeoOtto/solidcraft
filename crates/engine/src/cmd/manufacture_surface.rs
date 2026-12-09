@@ -151,12 +151,9 @@ fn make_3d(
     };
     let t = std::time::Instant::now();
     let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
-    solidcraft_cam_surface::timing(if facets.is_some() { "read part + facets (ON FACETS)" } else { "read part (FELL BACK TO EXACT FACES)" }, t);
+    solidcraft_cam_surface::timing(if facets.is_ok() { "read part + facets (ON FACETS)" } else { "read part (FELL BACK TO EXACT FACES)" }, t);
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
-    if facets.is_none() {
-        asked.push("A face of the part could not be turned into facets: the slower exact method was used for this operation".to_string());
-    }
     let part: &dyn Surface = match &facets {
         Ok((mixed, bare, named)) => {
             if *bare > 0 {
