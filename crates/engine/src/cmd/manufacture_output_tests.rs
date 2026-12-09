@@ -941,3 +941,100 @@ fn a_height_that_could_not_be_worked_out_is_said_and_posted_end_to_end() {
     assert!(says(&sim), "{sim}");
     let _ = std::fs::remove_dir_all(&gcode);
 }
+
+#[test]
+fn the_sheet_names_only_the_pictures_written_beside_it() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let dir = scratch("pictures");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    let sheet: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("a.sheet.json")).unwrap()).unwrap();
+    let su = &sheet["setups"][0];
+    let mut named: Vec<&str> = [&su["picture"], &su["plan_picture"]].into_iter().filter_map(Value::as_str).collect();
+    named.extend(su["tools"].as_array().into_iter().flatten().filter_map(|t| t["picture"].as_str()));
+    for name in &named {
+        let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(bytes.starts_with(b"\x89PNG"), "{name} is a PNG");
+    }
+    // Whatever renderer this test process has: drawn pictures are named with the sheet's stem, and
+    // none drawn is said.
+    if named.is_empty() {
+        assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("No ")), "{r}");
+    } else {
+        assert!(named.iter().all(|n| n.starts_with("a ")), "{named:?}");
+    }
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Speed, not a check (run by hand, in a release build): how long a post takes without the
+/// pictures, and how long the pictures then add, on a small and a big plate built here. Prints
+/// one line per plate. The pictures are timed with the CPU rasterizer, the slowest renderer
+/// (the app draws them on the graphics card); the post alone is timed with no renderer
+/// installed, so it draws none. Meshing the part is in the pictures' time (a fresh session has
+/// no display mesh yet; in the app the view has usually made it already).
+///
+/// `cargo test --release -p solidcraft-engine --lib time_a_post_with_and_without_pictures -- --ignored --nocapture`
+#[test]
+#[ignore = "timing, run by hand in a release build"]
+fn time_a_post_with_and_without_pictures() {
+    for (plate, size) in [("4 x 3 x 1 in", [101.6, 76.2, 25.4]), ("24 x 12 x 2 in", [609.6, 304.8, 50.8])] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "body_name": "Part"}));
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+        let setup = run(&mut s, "cam.setup.create", json!({"name": "OP10"}))["setup"].as_str().unwrap().to_string();
+        run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": face(), "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0}),
+        );
+        with_machine(&mut s, &setup);
+        {
+            let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+            let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+            su.wcs.origin = [-10.0, -10.0, size[2] + 2.0];
+            su.wcs.x_axis = [1.0, 0.0, 0.0];
+            su.wcs.z_axis = [0.0, 0.0, 1.0];
+            su.stock = Stock::Box { min: [0.0, 0.0, -size[2] - 4.0], max: [size[0] + 20.0, size[1] + 20.0, 0.0], tenon: None };
+        }
+        // The post alone: the part check off (its own time is not the pictures'), no renderer.
+        let part = {
+            let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+            let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+            std::mem::take(&mut su.part_bodies)
+        };
+        assert!(crate::capture::installed().is_none(), "run this test alone: another test installed a renderer");
+        let dir = scratch("timing");
+        let path = dir.join("t.nc");
+        run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let started = std::time::Instant::now();
+        run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let post = started.elapsed();
+        // The pictures, part drawn. Nothing has meshed the part yet (the post above had no part
+        // to check and drew nothing), so the first call meshes it, as a first post would.
+        let su = {
+            let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+            let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+            su.part_bodies = part;
+            su.clone()
+        };
+        let started = std::time::Instant::now();
+        let first = crate::cmd::manufacture_pictures::make_with(&s, &su, "t", &|| false, None);
+        let pictures_first = started.elapsed();
+        let started = std::time::Instant::now();
+        let again = crate::cmd::manufacture_pictures::make_with(&s, &su, "t", &|| false, None);
+        let pictures_again = started.elapsed();
+        assert!(first.setup.is_some() && again.setup.is_some(), "{:?}", first.warnings);
+        let bytes: usize = again.files.iter().map(|(_, b)| b.len()).sum();
+        println!(
+            "{plate}: post without pictures {:.3} s; pictures (CPU) add {:.3} s on a first post, {:.3} s once the part is meshed; {} PNGs, {} KB",
+            post.as_secs_f64(),
+            pictures_first.as_secs_f64(),
+            pictures_again.as_secs_f64(),
+            again.files.len(),
+            bytes / 1024
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

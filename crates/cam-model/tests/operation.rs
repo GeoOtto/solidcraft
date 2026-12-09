@@ -235,3 +235,36 @@ fn a_locked_toolpath_without_its_optional_fields_reads_unchecked() {
     let Strategy::Locked(l) = serde_json::from_str::<Strategy>(&json).unwrap() else { panic!("not locked") };
     assert_eq!((l.model, l.comp_side, l.spindle_ccw, l.checked, l.source.as_str()), (None, None, false, None, ""));
 }
+
+/// A dovetail flanks operation carries its own tenon and place, round trips under its own tag,
+/// and reads its optional settings' defaults when they are left out.
+#[test]
+fn a_dovetail_flanks_strategy_round_trips_and_reads_its_defaults() {
+    use solidcraft_cam_model::{CutDirection, StockAxis, Tenon};
+    let tenon = Tenon { width: 25.4, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::X };
+    let flanks = Strategy::DovetailFlanks {
+        tenon,
+        at: [0.0, 0.0, -2.032],
+        radial_stock: 0.1,
+        axial_stock: 0.0,
+        radial_passes: 2,
+        stepover: 0.5,
+        direction: CutDirection::Conventional,
+        passes: passes(),
+    };
+    let flat = OperationKind::ThreeAxis(flanks.clone());
+    let json = serde_json::to_value(&flat).unwrap();
+    assert_eq!(json["strategy"].as_str(), Some("dovetail_flanks"), "{json}");
+    assert_eq!(json["tenon"]["along"], "x");
+    assert_eq!(serde_json::from_value::<OperationKind>(json.clone()).unwrap(), flat);
+    let mut bare = json;
+    for k in ["radial_stock", "axial_stock", "radial_passes", "stepover", "direction"] {
+        bare.as_object_mut().unwrap().remove(k);
+    }
+    let OperationKind::ThreeAxis(Strategy::DovetailFlanks { radial_stock, axial_stock, radial_passes, stepover, direction, .. }) =
+        serde_json::from_value::<OperationKind>(bare).unwrap()
+    else {
+        panic!("not a dovetail flanks operation");
+    };
+    assert_eq!((radial_stock, axial_stock, radial_passes, stepover, direction), (0.0, 0.0, 1, 0.0, CutDirection::Climb));
+}

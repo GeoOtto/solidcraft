@@ -132,7 +132,13 @@ fn impossible_cycles_are_refused() {
 #[test]
 fn a_probe_move_gives_its_expanded_path_and_other_moves_none() {
     let m = Move {
-        kind: MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, overtravel: Q, clearance: RC, stylus_radius: R, update: Default::default() },
+        kind: MoveKind::Probe {
+            cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 },
+            overtravel: Q,
+            clearance: RC,
+            stylus_radius: R,
+            update: Default::default(),
+        },
         to: [-8.08, 0.0, -4.0],
         axis: [0.0, 0.0, 1.0],
         feed: F,
@@ -168,7 +174,13 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
 #[test]
 fn probe_moves_and_the_left_out_finding_round_trip() {
     let m = Move {
-        kind: MoveKind::Probe { cycle: ProbeCycle::Web { axis: ProbeAxis::Y, width: 20.0, z: -4.0 }, overtravel: Q, clearance: RC, stylus_radius: R, update: Default::default() },
+        kind: MoveKind::Probe {
+            cycle: ProbeCycle::Web { axis: ProbeAxis::Y, width: 20.0, z: -4.0 },
+            overtravel: Q,
+            clearance: RC,
+            stylus_radius: R,
+            update: Default::default(),
+        },
         to: [0.0, 0.0, 10.0],
         axis: [0.0, 0.0, 1.0],
         feed: F,
