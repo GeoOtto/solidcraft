@@ -370,11 +370,15 @@ fn george_plate_timing() {
         }
         None => &part,
     };
-    let got = steep_shallow(surface, &stack, &region, &s, Stop::NEVER).unwrap();
+    let counted = Counted { inner: surface, n: Default::default(), ns: Default::default() };
+    let got = steep_shallow(&counted, &stack, &region, &s, Stop::NEVER).unwrap();
+    eprintln!("questions asked: {}", counted.report());
     // The last word stays with the exact faces: every move checked on them.
     let t1 = std::time::Instant::now();
-    let bad = verify(&part, &stack, None, &got.moves, None, 0.5 * tol, Stop::NEVER);
-    eprintln!("exact verify of the result: {:.1} s, {:?}", t1.elapsed().as_secs_f64(), bad);
+    if std::env::var("GP_VERIFY").is_ok() {
+        let bad = verify(&part, &stack, None, &got.moves, None, 0.5 * tol, Stop::NEVER);
+        eprintln!("exact verify of the result: {:.1} s, {:?}", t1.elapsed().as_secs_f64(), bad);
+    }
     let mut kinds = std::collections::BTreeMap::new();
     for f in &got.findings {
         *kinds.entry(format!("{:?}", f.kind).chars().take(20).collect::<String>()).or_insert(0) += 1;
@@ -610,5 +614,49 @@ fn facets_stand_between_the_tool_and_the_tool_grown_by_two_bounds() {
                 }
             }
         }
+    }
+}
+
+/// A surface that counts its questions and the time they take (summed over threads).
+#[derive(Debug)]
+struct Counted<'a> {
+    inner: &'a dyn solidcraft_cam_surface::search::Surface,
+    n: [std::sync::atomic::AtomicU64; 3],
+    ns: [std::sync::atomic::AtomicU64; 3],
+}
+
+impl Counted<'_> {
+    fn tick<T>(&self, k: usize, f: impl FnOnce() -> T) -> T {
+        let t = std::time::Instant::now();
+        let v = f();
+        self.n[k].fetch_add(1, Ordering::Relaxed);
+        self.ns[k].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        v
+    }
+    fn report(&self) -> String {
+        ["drop", "fits", "check_move"]
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                let (n, ns) = (self.n[k].load(Ordering::Relaxed), self.ns[k].load(Ordering::Relaxed));
+                format!("{name} {n} x {:.1} us = {:.2} s", ns as f64 / n.max(1) as f64 / 1e3, ns as f64 / 1e9)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl solidcraft_cam_surface::search::Surface for Counted<'_> {
+    fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Drop, SurfaceError> {
+        self.tick(0, || self.inner.drop(stack, x, y, tolerance, stop))
+    }
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Fit, SurfaceError> {
+        self.tick(1, || self.inner.fits(stack, x, y, z, tolerance, stop))
+    }
+    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::MoveCheck, SurfaceError> {
+        self.tick(2, || self.inner.check_move(stack, a, b, resolve, stop))
+    }
+    fn bounds(&self) -> Option<solidcraft_cam_surface::Box3> {
+        self.inner.bounds()
     }
 }

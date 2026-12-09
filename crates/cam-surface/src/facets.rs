@@ -429,3 +429,46 @@ impl Facets {
         Ok(if hit { MoveCheck::Hit } else { MoveCheck::Clear })
     }
 }
+
+/// The fast part with the few faces that would not facet kept as exact faces beside it: a
+/// question is asked of both, and the higher (or the hit) is the answer. A face left out of both
+/// would be cut through, so every face is in one or the other.
+#[derive(Clone, Debug)]
+pub struct Mixed {
+    pub facets: Facets,
+    /// The faces with no facets, exact.
+    pub rest: crate::Part3d,
+}
+
+impl crate::search::Surface for Mixed {
+    fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: crate::Stop) -> Result<Drop, SurfaceError> {
+        stop.check()?;
+        let a = self.facets.drop_at(stack, x, y)?;
+        let b = crate::search::drop(&self.rest, stack, x, y, tolerance, stop)?;
+        Ok(match (a.z, b.z) {
+            (Some(za), Some(zb)) if zb > za => b,
+            (None, Some(_)) => b,
+            _ => Drop { settled: a.settled && b.settled, ..a },
+        })
+    }
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: crate::Stop) -> Result<Fit, SurfaceError> {
+        stop.check()?;
+        match self.facets.fits_at(stack, x, y, z)? {
+            Fit::Proved => crate::search::fits(&self.rest, stack, x, y, z, tolerance, stop),
+            held => Ok(held),
+        }
+    }
+    fn check_move(&self, stack: &Stack, a: P3, b: P3, resolve: f64, stop: crate::Stop) -> Result<MoveCheck, SurfaceError> {
+        stop.check()?;
+        match self.facets.move_clear(stack, a, b)? {
+            MoveCheck::Clear => crate::search::check_move(&self.rest, stack, a, b, resolve, stop),
+            hit => Ok(hit),
+        }
+    }
+    fn bounds(&self) -> Option<Box3> {
+        match (self.facets.bounds(), self.rest.bounds()) {
+            (Some(a), Some(b)) => Some(a.union(&b)),
+            (a, b) => a.or(b),
+        }
+    }
+}
