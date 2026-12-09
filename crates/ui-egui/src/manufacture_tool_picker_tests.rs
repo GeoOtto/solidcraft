@@ -112,6 +112,7 @@ fn ticked_tools_are_copied_or_moved_from_one_library_at_a_time() {
         tools: vec![tool("a", 5, "EM 1/2"), tool("b", 1, "DR #7"), tool("c", 3, "BM 1/8")],
         tool_library: vec![0, 1, 0],
         copy_to: 1,
+        shared: 2,
         ..Default::default()
     };
     assert!(p.copy_command(false).is_err(), "nothing ticked");
@@ -124,4 +125,25 @@ fn ticked_tools_are_copied_or_moved_from_one_library_at_a_time() {
     p.ticked = ticked(&["a", "b"]);
     assert_eq!(p.ticked_library(), None);
     assert!(p.copy_command(false).is_err(), "from two libraries");
+}
+
+#[test]
+fn a_job_files_tools_are_copied_into_a_shared_library_never_moved() {
+    let p = LibraryPicker {
+        folder: Some("K:/tools".into()),
+        libraries: vec!["VF-2SS".into(), "jobs/plate.sc".into()],
+        names: vec!["VF-2SS".into(), "plate (job)".into()],
+        shared: 1,
+        tools: vec![tool("a", 5, "EM 1/2"), tool("j", 2, "BM .25")],
+        tool_library: vec![0, 1],
+        ticked: ticked(&["j"]),
+        ..Default::default()
+    };
+    assert_eq!(p.copy_command(false).unwrap()["from"], json!("jobs/plate.sc"));
+    assert!(p.copy_command(true).is_err());
+    let shown: Vec<String> = p.shown().into_iter().map(|(_, l)| l.to_string()).collect();
+    assert_eq!(shown, ["plate (job)", "VF-2SS"]);
+    // A job file is never a place to copy to.
+    let p = LibraryPicker { copy_to: 1, ..p };
+    assert!(p.copy_command(false).is_err());
 }

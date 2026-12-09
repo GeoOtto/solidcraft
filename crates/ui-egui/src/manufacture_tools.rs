@@ -794,7 +794,6 @@ fn read_drift(app: &mut crate::SolveApp, w: &mut ToolsWindow, tools: &[Value]) {
             .unwrap_or_default()
     };
     if !linked.is_empty()
-        && !folder.is_empty()
         && let Ok(v) = app.session.execute("cam.tools.drift", &json!({ "folder": folder }))
     {
         for e in v["tools"].as_array().into_iter().flatten() {

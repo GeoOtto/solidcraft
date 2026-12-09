@@ -23,6 +23,12 @@
     "ui.cam_tools_link_unread": "Can't read {library}: {reason}",
     "ui.cam_tools_move": "Move",
     "ui.cam_tools_move_help": "Move the ticked tools into the library picked above. Jobs linked to them here follow them.",
+    "ui.cam_tools_move_job": "Tools in a job file are copied, never moved out of it.",
+    "ui.cam_tools_pick_add_job": "Add a job file",
+    "ui.cam_tools_pick_add_job_help": "Use another job's tools as a library. They are read from its file each time; that job is never changed from here.",
+    "ui.cam_tools_pick_forget_jobs": "Forget job files",
+    "ui.cam_tools_pick_forget_jobs_help": "Stop listing the job files added here. The files themselves are not touched.",
+    "ui.cam_tools_pick_job_library": "{name} (job)",
     "ui.cam_tools_save": "Save to library",
     "ui.cam_tools_save_help": "Copy this tool into the shared library picked, and link it to that copy so later changes on either side show here.",
     "ui.cam_tools_save_to": "Library"
