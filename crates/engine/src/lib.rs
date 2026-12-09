@@ -35,6 +35,7 @@ pub mod drawing_view;
 pub mod easyprint;
 mod edit_start;
 mod failure_codes;
+pub mod fork_folders;
 pub mod forms_prototype;
 pub mod frames;
 pub mod fuzz;
