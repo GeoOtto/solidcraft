@@ -74,7 +74,10 @@
     "ui.cam.fix_view_not_drawn": "Not drawn:",
     "ui.cam.fix_view_opacity": "How solid the fixtures are drawn: lower to see the part through them",
     "ui.cam.fix_view_part": "Workholding drawn in part: its models are too detailed to draw whole.",
-    "ui.cam.fix_view_show": "Show fixtures"
+    "ui.cam.fix_view_see_through": "See-through",
+    "ui.cam.fix_view_show": "Show fixtures",
+    "ui.cam.fix_view_solid": "Solid",
+    "ui.cam.fix_view_solid_tip": "Draw the fixtures fully solid, or back to see-through"
   },
   "ar": {
     "cmd.cam.fixtures.add": "إضافة مثبت",
@@ -151,7 +154,10 @@
     "ui.cam.fix_view_not_drawn": "لم يُرسم:",
     "ui.cam.fix_view_opacity": "مدى صلابة رسم التثبيتات: اخفضه لرؤية القطعة من خلالها",
     "ui.cam.fix_view_part": "رُسمت أدوات التثبيت جزئيًا: نماذجها مفصّلة أكثر من أن تُرسم كاملة.",
-    "ui.cam.fix_view_show": "إظهار أدوات التثبيت"
+    "ui.cam.fix_view_see_through": "شفاف",
+    "ui.cam.fix_view_show": "إظهار أدوات التثبيت",
+    "ui.cam.fix_view_solid": "مصمت",
+    "ui.cam.fix_view_solid_tip": "ارسم التثبيتات مصمتة تمامًا، أو أعدها شفافة"
   },
   "de": {
     "cmd.cam.fixtures.add": "Spannmittel hinzufügen",
@@ -228,7 +234,10 @@
     "ui.cam.fix_view_not_drawn": "Nicht gezeichnet:",
     "ui.cam.fix_view_opacity": "Wie massiv die Spannmittel gezeichnet werden: niedriger, um das Teil hindurch zu sehen",
     "ui.cam.fix_view_part": "Spannmittel nur teilweise gezeichnet: Die Modelle sind zu detailliert, um sie ganz zu zeichnen.",
-    "ui.cam.fix_view_show": "Spannmittel einblenden"
+    "ui.cam.fix_view_see_through": "Durchsichtig",
+    "ui.cam.fix_view_show": "Spannmittel einblenden",
+    "ui.cam.fix_view_solid": "Massiv",
+    "ui.cam.fix_view_solid_tip": "Vorrichtungen ganz massiv zeichnen oder wieder durchsichtig"
   },
   "he": {
     "cmd.cam.fixtures.add": "הוספת התקן קיבוע",
@@ -305,7 +314,10 @@
     "ui.cam.fix_view_not_drawn": "לא צויר:",
     "ui.cam.fix_view_opacity": "כמה אטומים המתקנים מצוירים: הנמך כדי לראות את החלק דרכם",
     "ui.cam.fix_view_part": "אמצעי הקיבוע צוירו בחלקם: המודלים מפורטים מדי לציור מלא.",
-    "ui.cam.fix_view_show": "הצגת אמצעי הקיבוע"
+    "ui.cam.fix_view_see_through": "שקוף",
+    "ui.cam.fix_view_show": "הצגת אמצעי הקיבוע",
+    "ui.cam.fix_view_solid": "מלא",
+    "ui.cam.fix_view_solid_tip": "צייר את התפסנים מלאים לגמרי, או החזר לשקוף"
   },
   "ja": {
     "cmd.cam.fixtures.add": "治具を追加",
@@ -382,7 +394,10 @@
     "ui.cam.fix_view_not_drawn": "描画されていません:",
     "ui.cam.fix_view_opacity": "治具の不透明度：下げると治具越しに部品が見えます",
     "ui.cam.fix_view_part": "治具は一部のみ描画されています: モデルが細かすぎて全体を描画できません。",
-    "ui.cam.fix_view_show": "治具を表示"
+    "ui.cam.fix_view_see_through": "半透明",
+    "ui.cam.fix_view_show": "治具を表示",
+    "ui.cam.fix_view_solid": "ソリッド",
+    "ui.cam.fix_view_solid_tip": "治具を完全なソリッドで表示、または半透明に戻す"
   },
   "ko": {
     "cmd.cam.fixtures.add": "고정구 추가",
@@ -459,7 +474,10 @@
     "ui.cam.fix_view_not_drawn": "그려지지 않음:",
     "ui.cam.fix_view_opacity": "고정구를 얼마나 불투명하게 그릴지: 낮추면 부품이 비쳐 보입니다",
     "ui.cam.fix_view_part": "고정구가 일부만 그려졌습니다: 모델이 너무 상세해서 전체를 그릴 수 없습니다.",
-    "ui.cam.fix_view_show": "고정구 표시"
+    "ui.cam.fix_view_see_through": "반투명",
+    "ui.cam.fix_view_show": "고정구 표시",
+    "ui.cam.fix_view_solid": "솔리드",
+    "ui.cam.fix_view_solid_tip": "고정구를 완전한 솔리드로 그리거나 반투명으로 되돌림"
   },
   "vi": {
     "cmd.cam.fixtures.add": "Thêm đồ gá",
@@ -536,7 +554,10 @@
     "ui.cam.fix_view_not_drawn": "Chưa vẽ:",
     "ui.cam.fix_view_opacity": "Độ đặc của đồ gá khi vẽ: giảm để nhìn xuyên thấy chi tiết",
     "ui.cam.fix_view_part": "Đồ gá chỉ được vẽ một phần: mô hình quá chi tiết để vẽ toàn bộ.",
-    "ui.cam.fix_view_show": "Hiện đồ gá"
+    "ui.cam.fix_view_see_through": "Nhìn xuyên",
+    "ui.cam.fix_view_show": "Hiện đồ gá",
+    "ui.cam.fix_view_solid": "Đặc",
+    "ui.cam.fix_view_solid_tip": "Vẽ đồ gá đặc hoàn toàn, hoặc trở lại nhìn xuyên"
   },
   "zh": {
     "cmd.cam.fixtures.add": "添加夹具",
@@ -613,6 +634,9 @@
     "ui.cam.fix_view_not_drawn": "未绘制:",
     "ui.cam.fix_view_opacity": "夹具绘制的不透明度：调低可透过夹具看到零件",
     "ui.cam.fix_view_part": "夹具仅部分绘制:模型过于精细，无法完整绘制。",
-    "ui.cam.fix_view_show": "显示夹具"
+    "ui.cam.fix_view_see_through": "透明",
+    "ui.cam.fix_view_show": "显示夹具",
+    "ui.cam.fix_view_solid": "实体",
+    "ui.cam.fix_view_solid_tip": "将夹具绘制为完全实体，或恢复为透明"
   }
 }
