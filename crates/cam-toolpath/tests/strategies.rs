@@ -3623,3 +3623,24 @@ fn adaptive_from_outside_in_a_vise_comes_in_from_the_open_ends() {
     }
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
 }
+
+#[test]
+fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
+    // Flutes 10 long, shank 16 across (radius 8, wider than the 5 mm cutting radius), 40 out of
+    // the holder: at the level 15 below the stock top (top 1, level -14) the shank comes down
+    // beside the stock too, so that entry stands off by the shank's radius; at -7 (8 below the
+    // top, within the flutes) by the cutting radius (Verify Vera's #147 rule, every tool part).
+    let mut t = tool();
+    t.flute_length = 10.0;
+    t.shaft_diameter = 16.0;
+    t.body_length = 40.0;
+    let geo = Geometry { regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])], ..Default::default() };
+    let tp = generate(&K, &setup(), &outside_op(passes(0.0, -14.0, 7.0, 4.0)), &t, &geo).unwrap();
+    let entries = level_entries(&tp);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    let off = |e: [f64; 3]| outside_box(e, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]);
+    let deep = entries.iter().find(|e| (e[2] + 14.0).abs() < 1e-9).expect("the deep level's entry");
+    assert!(off(*deep) >= 8.0, "the shank against the stock at {deep:?}");
+    let shallow = entries.iter().find(|e| (e[2] + 7.0).abs() < 1e-9).expect("the first level's entry");
+    assert!(off(*shallow) >= 5.0, "{shallow:?}");
+}

@@ -445,9 +445,16 @@ pub fn generate_with<K: Regions>(
             let (moves, found) = match outside {
                 Some(outline) => {
                     let stock = vec![rect_region(outline)];
-                    // Grown so the tool centres reach the run-out past the tool's own reach off
-                    // the stock: that ring is the air the levels are entered from.
-                    let grown = offset::offset_regions(kernel, &stock, 2.0 * cutter.radius + passes.radial_stock_to_leave + face::RUN_OUT)?;
+                    let beside = rest::Beside {
+                        outline: &stock,
+                        top: face::stock_top(&setup.stock, work_plane.as_ref())?,
+                        column: fixtures::Column::of(tool),
+                    };
+                    // Grown so the tool centres reach the run-out past the widest reach the tool
+                    // comes down beside the stock with (at the deepest level): that ring is the
+                    // air the levels are entered from.
+                    let reach = beside.reach(passes.bottom).max(cutter.radius);
+                    let grown = offset::offset_regions(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT)?;
                     // The part whole: a pocket inside it is not this operation's.
                     let part: Vec<Region2> = geometry.regions.iter().map(|g| Region2 { outer: g.outer.clone(), holes: Vec::new() }).collect();
                     let floor = match part.is_empty() {
@@ -471,11 +478,11 @@ pub fn generate_with<K: Regions>(
                                 style,
                                 rem,
                                 Some(&mut keep),
-                                Some(&stock),
+                                Some(&beside),
                                 stop,
                             )?
                         }
-                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, *optimal_load, &feeds, style, rem, None, Some(&stock), stop)?,
+                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, *optimal_load, &feeds, style, rem, None, Some(&beside), stop)?,
                     };
                     // No vise or fixture to check the open sides against: entered from outside
                     // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
