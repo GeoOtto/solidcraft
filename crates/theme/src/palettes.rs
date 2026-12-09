@@ -234,6 +234,8 @@ impl Tokens {
             dimension_driven: Color32::from_rgb(121, 109, 137),
             sketch_point_free: Color32::from_rgb(30, 90, 200),
             section_cap: Color32::from_rgb(214, 128, 72),
+            // A deep yellow that holds on the light view's pale grey.
+            cam_stock: Color32::from_rgb(222, 172, 0),
             // A steel and a sage that tint a body about as strongly as the cap does and to within
             // a few points of its lightness, so the cut stays calm, while staying apart from the
             // cap, each other and the body in every colour vision mode (dark keeps them, as the
@@ -489,6 +491,8 @@ impl Tokens {
         // Sketch dimensions: Light's lavender, lightened for the dark view (driven: a dimmer
         // grey-violet), apart from the blue and white curves for every colour vision mode (#7861).
         t.dimension = Color32::from_rgb(174, 162, 199);
+        // Stock: a brighter yellow for the dark view.
+        t.cam_stock = Color32::from_rgb(250, 206, 30);
         t.dimension_driven = Color32::from_rgb(137, 127, 156);
         t.sketch_point_free = Color32::from_rgb(92, 150, 255);
         t.profile_fill = Color32::from_rgba_unmultiplied_const(120, 150, 200, 40);

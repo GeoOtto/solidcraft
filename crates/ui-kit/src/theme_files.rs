@@ -518,7 +518,7 @@ theme_keys! {
         origin_point, axis_x, axis_y, axis_z, principal_axis_1, principal_axis_2, principal_axis_3, construction_plane, construction_geom, body, body_edge, isoparm, manipulator, joint_manipulator,
         joint_axis, preview_add, preview_new, preview_sketch, preview_cut, navigator_face, navigator_border, navigator_text, navigator_hover, viewport_top,
         viewport_bottom, grid, grid_major, body_selected, sketch, sketch_fixed, sketch_halo, sketch_locked, sketch_conflict, dimension, dimension_driven,
-        sketch_point, sketch_point_free, dialog_bg, dialog_border, chip, section_cap,
+        sketch_point, sketch_point_free, dialog_bg, dialog_border, chip, section_cap, cam_stock,
         profile_fill, glyph_bg, glyph_edge, glyph_text, overlay, rubber_band, app_bar_text, app_bar_hover, timeline_item,
         timeline_item_error, timeline_marker, field, box_window, box_crossing, sketch_projected, sketch_lost,
         sketch_construction, sketch_centerline, sketch_group, bend_up, bend_down, paper_white, paper_ink, paper_blueprint, paper_blueprint_ink, paper_prussian_blue, paper_prussian_blue_ink, paper_dark, paper_dark_ink, interference, comb_envelope, comb_teeth,

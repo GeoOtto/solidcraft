@@ -1328,6 +1328,10 @@ pub struct Tokens {
     pub chip: Color32,
     /// Inside of bodies cut by a section.
     pub section_cap: Color32,
+    /// The in-process stock in Manufacture (Show stock, playback): yellow in every theme, so it
+    /// never reads as the blue toolpath through it (George, 2026-12-09); each theme sets the shade
+    /// that reads on its view. Preferences › Graphics › Stock color can replace it.
+    pub cam_stock: Color32,
     /// The section hatch's other colours by part, after `section_cap` (Preferences > Graphics >
     /// Section hatch): of its family and lightness, so a cut stays calm.
     pub section_hatch: [Color32; 2],
@@ -1713,6 +1717,7 @@ impl Tokens {
             sketch_point: view.sketch_point,
             sketch_point_free: view.sketch_point_free,
             section_cap: view.section_cap,
+            cam_stock: view.cam_stock,
             section_hatch: view.section_hatch,
             profile_fill: view.profile_fill,
             glyph_bg: view.glyph_bg,
@@ -2250,6 +2255,19 @@ mod tests {
         for (t, values) in [(super::Tokens::light(), [0x2678da, 0x1a507f, 0xd6e6fa]), (super::Tokens::dark(), [0x3a88ee, 0x9cc7f5, 0x2a466e])] {
             let [color, ink, soft] = values.map(rgb);
             assert_eq!(super::TabAccent::for_ramp(&t, super::AccentRamp::Main), super::TabAccent { color, ink, soft });
+        }
+    }
+
+    /// The in-process stock is yellow in both themes, apart from the blue the toolpath is drawn
+    /// in (George, 2026-12-09: "the blue blends in with the toolpath").
+    #[test]
+    fn cam_stock_is_yellow_and_apart_from_the_toolpath_in_both_themes() {
+        for t in [Tokens::light(), Tokens::dark()] {
+            let [r, g, b, _] = t.cam_stock.to_array();
+            assert!(r >= 200 && g >= 150 && b <= 60, "{:?}", t.cam_stock);
+            let [ar, ag, ab, _] = t.accent.to_array();
+            let apart = (i32::from(r) - i32::from(ar)).abs() + (i32::from(g) - i32::from(ag)).abs() + (i32::from(b) - i32::from(ab)).abs();
+            assert!(apart > 200, "{:?} vs {:?}", t.cam_stock, t.accent);
         }
     }
 

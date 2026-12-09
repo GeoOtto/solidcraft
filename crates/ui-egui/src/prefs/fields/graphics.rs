@@ -10,6 +10,9 @@ macro_rules! graphics_preferences {
         $next! { $($rest),* ; $($fields)*
             /// Soft contact shading in the GPU viewport; optional and applied immediately.
             ambient_occlusion: bool = false, PAGE_GRAPHICS;
+            /// The colour Manufacture draws the in-process stock in, or `None` for the theme's yellow
+            /// (`cam_stock`; Preferences › Graphics › Stock color).
+            cam_stock_colour: Option<[u8; 3]> = None, PAGE_GRAPHICS;
             /// Optional schematic markings on threaded cylindrical walls; off for new and older preferences.
             cosmetic_threads: bool = false, PAGE_GRAPHICS;
             /// A preview that removes material shows the removed shape as a red see-through ghost. Off:
