@@ -228,9 +228,9 @@ fn mesh_box(m: &ClosedMesh) -> ([f64; 3], [f64; 3]) {
     (lo, hi)
 }
 
-/// How far `mesh.convert` (reconstruct, at tolerance `cell`) may put a fitted face from the
-/// mesh it fits, for a mesh `diagonal` mm across: its doubt band, the larger of twice the
-/// tolerance and a thousandth of the diagonal (feature-mesh-fit `deviation::doubt_rel`). A face
+/// How far `mesh.convert` (reconstruct, at a tolerance of `cell` or finer: [`fit_tolerances`])
+/// may put a fitted face from the mesh it fits, for a mesh `diagonal` mm across: its doubt band,
+/// the larger of twice the tolerance and a thousandth of the diagonal (feature-mesh-fit `deviation::doubt_rel`). A face
 /// further off is left as the mesh's own facets.
 fn fit_bound(cell: f64, diagonal: f64) -> f64 {
     (2.0 * cell).max(1e-3 * diagonal)
@@ -321,9 +321,49 @@ pub(crate) fn short_words(short_by: f64) -> String {
     format!("the stock body may be up to {short_by:.3} mm smaller than the real stock: heights, air moves and links that use it may reach into metal")
 }
 
+/// The tolerances the mesh is fitted to, tried in turn: a quarter of the cell, then a quarter of
+/// the mesh's shortest edge when that is smaller. The dexel mesh is all flat facets with steps a
+/// cell wide (or less, where the cut depths differ a little), and the solid is built through a
+/// STEP round trip that merges edges shorter than the fit tolerance: fitted at the cell itself, a
+/// pocket's stepped walls came back open ("an edge is used by one face only"). A finer fit puts
+/// the faces nearer the mesh, so [`fit_bound`] at the cell still holds.
+fn fit_tolerances(mesh: &ClosedMesh, cell: f64) -> Vec<f64> {
+    let shortest = mesh
+        .triangles
+        .iter()
+        .flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
+        .filter_map(|(a, b)| {
+            let (p, q) = (mesh.positions.get(a as usize)?, mesh.positions.get(b as usize)?);
+            Some(((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt())
+        })
+        .filter(|l| *l > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    let first = cell / 4.0;
+    let mut out = vec![first];
+    if shortest.is_finite() && shortest / 4.0 < first {
+        out.push((shortest / 4.0).max(MIN_FIT_TOLERANCE));
+    }
+    out
+}
+
+/// The finest fit asked of `mesh.convert`, mm.
+const MIN_FIT_TOLERANCE: f64 = 1e-4;
+
 /// The closed mesh as a solid, converted by `mesh.convert` (reconstruct) in a scratch design of
-/// its own, frozen into the payload of a base feature.
+/// its own, frozen into the payload of a base feature. Each of [`fit_tolerances`] is tried until
+/// one builds; the last one's refusal is the answer when none does.
 fn convert(mesh: &ClosedMesh, cell: f64) -> Result<(Frozen, usize, f64)> {
+    let mut last = None;
+    for tolerance in fit_tolerances(mesh, cell) {
+        match convert_at(mesh, tolerance) {
+            Ok(done) => return Ok(done),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| bad(CMD, "the stock's mesh could not be made a solid")))
+}
+
+fn convert_at(mesh: &ClosedMesh, tolerance: f64) -> Result<(Frozen, usize, f64)> {
     const NAME: &str = "Stock";
     let mut doc = Document::default();
     let data = MeshData {
@@ -337,7 +377,7 @@ fn convert(mesh: &ClosedMesh, cell: f64) -> Result<(Frozen, usize, f64)> {
     let id = doc.add_feature(
         FeatureKind::MeshConvert {
             body: NAME.into(),
-            tolerance: format!("{cell} mm").into(),
+            tolerance: format!("{tolerance} mm").into(),
             method: MeshConvertMethod::Reconstruct,
             repair: mesh.self_touching,
         },
