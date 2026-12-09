@@ -38,8 +38,8 @@ impl DexelStock {
     ///
     /// # Errors
     /// [`SimError::Stock`] for a body or an earlier setup's result (they need the design and the
-    /// earlier simulation: pass a [`DexelStock`] made from them instead), an empty stock, or a grid
-    /// past [`MAX_COLUMNS`].
+    /// earlier simulation: pass a [`DexelStock`] made from them instead), or an empty stock;
+    /// [`SimError::TooMuchWork`] for a grid past [`MAX_COLUMNS`] (a larger cell fits).
     pub fn from_stock(stock: &Stock, cell: f64) -> Result<DexelStock, SimError> {
         match stock {
             // A dovetail tenon is not cut away here: the wedges beside it stay material, which only
@@ -65,7 +65,7 @@ impl DexelStock {
         }
         let (fx, fy) = ((w / cell).ceil(), (h / cell).ceil());
         if !(fx * fy <= MAX_COLUMNS as f64) {
-            return Err(SimError::Stock(format!("{fx} × {fy} columns is more than {MAX_COLUMNS}: use a larger cell")));
+            return Err(SimError::TooMuchWork(format!("{fx} × {fy} columns is more than {MAX_COLUMNS}: use a larger cell")));
         }
         let (nx, ny) = ((fx as usize).max(1), (fy as usize).max(1));
         // The grid is centred on the stock, so a stock a whole number of cells wide is covered
