@@ -408,6 +408,7 @@ fn probe_tool() -> Tool {
         overall_length: 100.0,
         shaft_diameter: 6.0,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 0,
         thread_pitch: None,

@@ -44,6 +44,15 @@ pub struct Tool {
     /// no neck.
     #[serde(default)]
     pub neck_diameter: Option<f64>,
+    /// The body above the neck where it is not a plain cylinder (a flare up to the shank, a
+    /// step, a second neck): revolved segments from `shoulder_length` up, bottom segment first,
+    /// each (height, lower diameter, upper diameter) in mm like a holder's. The shank at
+    /// `shaft_diameter` carries on above the last one up to the holder. Empty: the body is the
+    /// neck (when given) up to `shoulder_length`, then the shank. A drawing or a collision check
+    /// that follows the tool's shape reads these. Decided 2026-12-09 (forms thread, for the
+    /// integrator and Verify Vera).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shaft: Vec<HolderSegment>,
     /// Side taper, half angle from the tool axis (radians, 0 up to a quarter turn); `None` or 0
     /// when straight. The sign carries no direction: `kind` does. On a `DovetailMill` the side
     /// narrows from `diameter` at the tip toward the shank; on every other kind it widens from
@@ -155,6 +164,7 @@ impl Tool {
             overall_length,
             shaft_diameter,
             neck_diameter,
+            shaft,
             taper_angle,
             flutes,
             centre_cutting,
@@ -208,6 +218,9 @@ impl Tool {
         }
         if *neck_diameter != other.neck_diameter {
             out.push("neck_diameter".to_string());
+        }
+        if *shaft != other.shaft {
+            out.push("shaft".to_string());
         }
         if *taper_angle != other.taper_angle {
             out.push("taper_angle".to_string());
