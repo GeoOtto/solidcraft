@@ -482,8 +482,10 @@ fn starting_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
     }
 }
 
-/// The most moved segments [`grow_loop`] leaves out at one narrow notch.
-const MAX_SWALLOWED: usize = 8;
+/// The most moved segments [`grow_loop`] leaves out at one narrow notch. A sharp seam between
+/// fronts made of short arcs (a few tenths of a millimetre each) needs a dozen or more on each side
+/// before the moved segments cross; every cut is checked by [`notch_cut_holds`] whatever its span.
+const MAX_SWALLOWED: usize = 32;
 
 /// One loop's segments moved `d` to their right and joined again.
 fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
