@@ -344,3 +344,11 @@ fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions(
     assert_eq!(second.use_id(), "vise-2");
     assert_eq!(serde_json::from_str::<FixtureUse>(&serde_json::to_string(&second).unwrap()).unwrap(), second);
 }
+
+#[test]
+fn a_tenons_far_face_is_its_root_widened_by_both_flanks() {
+    let t = solidcraft_cam_model::Tenon { width: 10.0, height: 2.0, angle: std::f64::consts::FRAC_PI_4, along: solidcraft_cam_model::StockAxis::X };
+    assert!((t.far_width() - 14.0).abs() < 1e-9);
+    let straight = solidcraft_cam_model::Tenon { angle: 0.0, ..t };
+    assert_eq!(straight.far_width(), 10.0);
+}

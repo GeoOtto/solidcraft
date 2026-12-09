@@ -122,6 +122,12 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
+    /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
+    /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
+    /// operation's last absolute heights. `at` is the toolpath's first point. Post holds a
+    /// program with one until the reference is fixed.
+    HeightUnresolved { height: String, why: String },
     /// An engraving's text had characters the engraving cycle can't cut (a pasted `\`, a `(`,
     /// a `°`): they were left out and the rest is cut, so the part will read `cut`, not what was
     /// typed. `left_out` names each character and its place in the typed text; `at` is the point
@@ -152,6 +158,17 @@ pub enum FindingKind {
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
     /// Post holds it.
     LockedHolderUnproved { reason: String },
+    /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
+    /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
+    /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
+    /// lines"): it is listed on the setup sheet and the Post summary.
+    ManualPassThrough { lines: u32, moves: bool },
+    /// Nothing could be made for the operation, so its toolpath has no moves: `why` says what
+    /// stopped it, in the person's words (a pick that is gone, a tool not in the program, a
+    /// strategy not written yet, heights it can't cut between). Generate never refuses (George,
+    /// 2026-12-08: "the programmer takes all responsibility"); an operation with one posts as
+    /// nothing, with a red warning. `at` is the zero of the toolpath's frame.
+    NotGenerated { why: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -180,11 +197,13 @@ impl FindingKind {
     pub fn holds_post(&self) -> bool {
         match self {
             Self::FixtureUnchecked { .. }
+            | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }
             | Self::LockedNotChecked
             | Self::LockedModelChanged { .. }
             | Self::LockedMovesMissing
             | Self::LockedHolderUnproved { .. }
+            | Self::NotGenerated { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
@@ -192,7 +211,8 @@ impl FindingKind {
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
             | Self::Other => true,
-            Self::CornerEngagement { .. }
+            Self::ManualPassThrough { .. }
+            | Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
             | Self::Unreached
@@ -341,6 +361,14 @@ pub enum MoveKind {
         stylus_radius: f64,
         #[serde(default, skip_serializing_if = "crate::probe::ProbeUpdate::is_work_offset")]
         update: crate::probe::ProbeUpdate,
+    },
+    /// A Manual NC entry ([`crate::ManualNc`]), the only move of its toolpath; `to`, `axis` and
+    /// `feed` are not read. Before it (all but a comment) the post finishes the operation before
+    /// as before a tool change (spindle and coolant off, Z to machine home); after it the next
+    /// operation starts from nothing. A simulation leaves the tool at machine Z home and removes
+    /// nothing; a dwell adds its seconds to the time.
+    Manual {
+        action: crate::manual::ManualAction,
     },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {
