@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::Obstacle;
+use solidcraft_cam_sim::{ClosedMesh, Obstacle};
 use solidcraft_doc::FeatureKind;
 use solidcraft_kernel_api::Vec3;
 
@@ -175,4 +175,22 @@ fn a_stock_that_cannot_be_made_is_refused_and_changes_nothing() {
     // 0.01 mm over the 64 × 44 mm stock is 28 M columns, past the simulation's grid.
     let e = refused(&mut s, json!({"setup": setup, "operation": op, "cell": 0.01}));
     assert!(e.contains("column") || e.contains("grid"), "{e}");
+}
+
+#[test]
+fn the_stock_mesh_is_fitted_finer_than_its_steps() {
+    // A cell of 0.25 with a 0.02 step somewhere: a quarter of the cell first, then a quarter of
+    // that step. Fitted at the cell itself, the STEP round trip merged the cell-wide steps of a
+    // pocket's walls and the body came back open.
+    let mesh = ClosedMesh {
+        positions: vec![[0.0, 0.0, 0.0], [0.25, 0.0, 0.0], [0.25, 0.25, 0.0], [0.25, 0.25, 0.02]],
+        triangles: vec![[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]],
+        self_touching: false,
+    };
+    let t = super::fit_tolerances(&mesh, 0.25);
+    assert_eq!(t.len(), 2, "{t:?}");
+    assert!((t[0] - 0.0625).abs() < 1e-12 && (t[1] - 0.005).abs() < 1e-12, "{t:?}");
+    // No edge shorter than the cell: one try.
+    let square = ClosedMesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], ..mesh };
+    assert_eq!(super::fit_tolerances(&square, 0.25), vec![0.0625]);
 }
