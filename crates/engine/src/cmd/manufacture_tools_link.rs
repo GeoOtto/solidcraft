@@ -264,7 +264,7 @@ fn take_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         link.synced = snapshot(master);
     }
     replace_job_tool(s, taken);
-    Ok(json!({"tool": t.id, "fields": fields, "kept": sides.job}))
+    Ok(json!({"tool": t.id, "fields": fields, "replaced": sides.conflict, "kept": sides.job}))
 }
 
 /// Seconds since 1970, for a backup's name.

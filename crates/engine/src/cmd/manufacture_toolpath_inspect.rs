@@ -213,6 +213,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         MoveKind::Section { .. } => "section",
         MoveKind::ProbeMove => "probe_move",
         MoveKind::Probe { .. } => "probe",
+        MoveKind::Manual { .. } => "manual",
     };
     let ranges = solidcraft_cam_edit::pass_moves(&t);
     let pass = ranges.iter().position(|g| g.contains(&r.index));
