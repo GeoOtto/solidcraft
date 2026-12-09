@@ -359,26 +359,73 @@ fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
     }
 }
 
+/// A toolpath stand-in: only its identity counts.
+fn path() -> Paths {
+    Arc::new(Vec::new())
+}
+
+fn quiet_outcome() -> Outcome {
+    Outcome { setup: "s".into(), text: String::new(), tone: Tone::Done, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new() }
+}
+
 #[test]
-fn the_background_check_starts_after_a_quiet_moment_once_per_design() {
+fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpaths() {
     let rev = (1, 7);
-    let mut c = Check { seen: Some((rev, 10.0)), ..Check::default() };
-    assert!(!should_start(&c, Some("s"), true, (rev, 10.5)), "still being edited");
-    assert!(should_start(&c, Some("s"), true, (rev, 10.0 + CHECK_AFTER)), "quiet long enough");
-    assert!(!should_start(&c, None, true, (rev, 20.0)), "no setup shown");
-    assert!(!should_start(&c, Some("s"), false, (rev, 20.0)), "nothing to cut");
-    assert!(!should_start(&c, Some("s"), true, ((1, 8), 20.0)), "a revision not seen yet starts its own quiet moment");
-    let outcome =
-        Outcome { setup: "s".into(), text: String::new(), tone: Tone::Done, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new() };
-    c.done = Some(Checked { setup: "s".into(), revision: rev, outcome, problems: Vec::new() });
-    assert!(!should_start(&c, Some("s"), true, (rev, 20.0)), "this design is checked");
-    assert!(should_start(&c, Some("other"), true, (rev, 20.0)), "another setup is not");
+    let (a, b) = (path(), path());
+    let now: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), b.clone())];
+    let mut c = Check { seen: Some(((rev, fingerprint(&now)), 10.0)), now: now.clone(), all_made: true, ..Check::default() };
+    assert!(!should_start(&c, Some("s"), true, rev, 10.5), "still being edited");
+    assert!(should_start(&c, Some("s"), true, rev, 10.0 + CHECK_AFTER), "quiet long enough");
+    assert!(!should_start(&c, None, true, rev, 20.0), "no setup shown");
+    assert!(!should_start(&c, Some("s"), false, rev, 20.0), "nothing to cut");
+    assert!(!should_start(&c, Some("s"), true, (1, 8), 20.0), "a revision not seen yet starts its own quiet moment");
+    c.all_made = false;
+    assert!(!should_start(&c, Some("s"), true, rev, 20.0), "a toolpath still to be made: Generate makes it, not the check");
+    c.all_made = true;
+    c.done = Some(Checked {
+        setup: "s".into(),
+        revision: rev,
+        toolpaths: now.clone(),
+        outcome: quiet_outcome(),
+        problems: vec![("op1".into(), 2)],
+        marks: Vec::new(),
+        marked_on: fingerprint(&now),
+    });
+    assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
+    assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
+    // op2's toolpath made again with no edit to the design: checked again after a quiet moment.
+    let again: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];
+    c.now = again.clone();
+    assert!(!should_start(&c, Some("s"), true, rev, 20.0), "the change starts its own quiet moment");
+    c.seen = Some(((rev, fingerprint(&again)), 20.0));
+    assert!(should_start(&c, Some("s"), true, rev, 20.0 + CHECK_AFTER));
     c.off = true;
-    assert!(!should_start(&c, Some("other"), true, (rev, 20.0)), "the switch is off");
+    assert!(!should_start(&c, Some("s"), true, rev, 30.0), "the switch is off");
     c.off = false;
-    let (r, _tx) = waiting("cam.simulate");
-    c.running = Some((r, rev));
-    assert!(!should_start(&c, Some("other"), true, (rev, 20.0)), "one at a time");
+    let (run, _tx) = waiting("cam.simulate");
+    c.running = Some(Started { run, revision: rev, toolpaths: Vec::new() });
+    assert!(!should_start(&c, Some("s"), true, rev, 30.0), "one at a time");
+}
+
+#[test]
+fn marks_hold_only_while_their_operations_toolpath_is_the_one_checked() {
+    let (a, b) = (path(), path());
+    let checked: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), b.clone())];
+    let mark = |op: &str| PlayMark { operation: op.into(), move_index: 3, red: true, text: "m".into() };
+    let marks = vec![mark("op1"), mark("op2"), mark("gone")];
+    assert_eq!(marks_holding(&marks, &checked, &checked).len(), 2, "an operation never checked has no marks");
+    // op2 made again: its marks go, op1's stay.
+    let now: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];
+    let kept = marks_holding(&marks, &checked, &now);
+    assert_eq!(kept.iter().map(|m| m.operation.as_str()).collect::<Vec<_>>(), vec!["op1"]);
+    assert!(same_toolpath(&checked, &now, "op1") && !same_toolpath(&checked, &now, "op2"));
+    assert!(!same_toolpaths(&checked, &now) && same_toolpaths(&checked, &checked.clone()));
+    // Made again while the check ran: what it found there is not kept. Made by the check: kept.
+    let start: Toolpaths = vec![("op1".into(), a.clone())];
+    let end: Toolpaths = vec![("op1".into(), path()), ("op2".into(), b.clone())];
+    let held = checked_toolpaths(&start, &end);
+    assert_eq!(held.iter().map(|(o, _)| o.as_str()).collect::<Vec<_>>(), vec!["op2"]);
+    assert_ne!(fingerprint(&checked), fingerprint(&now));
 }
 
 #[test]
@@ -387,26 +434,41 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
     let at = (h.app.session.uid, h.app.session.doc_revision());
-    let (r, tx) = waiting("cam.simulate");
-    h.app.manufacture_actions.check.running = Some((r, at));
+    // The harness has no setup: a check on "s" ends with no toolpaths, so nothing it found holds
+    // in the tree, and the outcome is still its words.
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new() });
     tx.send(Ok(json!({"issues": [{"operation": "op1", "kind": "gouge", "message": "m", "move_index": 1}], "checked": true}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
-    assert!(h.app.manufacture_actions.check.running.is_none());
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.running.is_none());
+    let done = c.done.clone().unwrap();
+    assert_eq!(done.outcome.tone, Tone::Error);
+    assert!(done.problems.is_empty() && done.marks.is_empty(), "op1 has no toolpath now, so nothing is kept for it");
+    assert_eq!(operation_problems(&h.app, "op1"), 0);
+    // A problem kept for a toolpath that is still current is counted under its operation.
+    let p = path();
+    h.app.manufacture_actions.check.now = vec![("op1".into(), p.clone())];
+    if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
+        d.toolpaths = vec![("op1".into(), p.clone())];
+        d.problems = vec![("op1".into(), 1)];
+    }
     assert_eq!(operation_problems(&h.app, "op1"), 1);
     assert_eq!(operation_problems(&h.app, "op2"), 0);
-    let done = h.app.manufacture_actions.check.done.clone().unwrap();
-    assert_eq!(done.outcome.tone, Tone::Error);
+    h.app.manufacture_actions.check.now = vec![("op1".into(), path())];
+    assert_eq!(operation_problems(&h.app, "op1"), 0, "made again: not counted");
     // Stop: it ends and is not started again on the same design.
-    let (r, _tx) = waiting("cam.simulate");
-    h.app.manufacture_actions.check.running = Some((r, at));
+    let (run, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check = Check { all_made: true, ..Check::default() };
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new() });
     check_stopped(&mut h.app);
     let c = &h.app.manufacture_actions.check;
     assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.revision == at && d.outcome.tone == Tone::Warning));
-    assert!(!should_start(c, Some("s"), true, (at, f64::MAX)));
+    assert!(!should_start(c, Some("s"), true, at, f64::MAX));
     // An answer for a design that has since changed is let go.
-    let (r, tx) = waiting("cam.simulate");
+    let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check::default();
-    h.app.manufacture_actions.check.running = Some((r, (at.0, at.1.wrapping_add(1))));
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: (at.0, at.1.wrapping_add(1)), toolpaths: Vec::new() });
     tx.send(Ok(json!({"issues": []}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_none());
