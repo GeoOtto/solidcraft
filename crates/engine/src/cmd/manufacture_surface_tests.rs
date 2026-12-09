@@ -483,6 +483,8 @@ fn the_part_outline_boundary_keeps_the_tool_round_the_part_not_over_the_whole_st
     let stock = add_op(&mut s, &setup, op);
     let (all, _) = made(&s, &stock).unwrap().expect("a 3D strategy");
     assert!(farthest(&all) > 15.0, "the stock boundary goes out over the stock: {}", farthest(&all));
+}
+
 /// 3D adaptive's links cross over a fixture body standing above the operation's retract height
 /// (Verify Vera on #365): the retract is raised to the setup's ceiling, as finishing's is.
 #[test]
