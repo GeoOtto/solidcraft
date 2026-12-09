@@ -2384,9 +2384,13 @@ fn a_dovetail_mill_that_cannot_be_drawn_is_refused() {
         let e = Cutter::from_tool(&t).unwrap_err();
         assert!(e.to_string().contains("dovetail"), "{a:?}: {e}");
     }
-    // A 45° side closes to a point 10 up: a 12 flute length can't be drawn.
+    // A 45° side closes to a point 10 up: with no neck to end it, a 12 flute length can't be
+    // drawn. With the 6 neck the cone ends at it (7 up) and the neck cuts on to 12.
     let mut t = dovetail();
     t.flute_length = 12.0;
+    let c = Cutter::from_tool(&t).unwrap();
+    assert!(near(c.flute_radius_at(7.0), 3.0, 1e-9) && near(c.flute_radius_at(11.0), 3.0, 1e-12) && near(c.flute_length(), 12.0, 0.0));
+    t.neck_diameter = None;
     assert!(Cutter::from_tool(&t).unwrap_err().to_string().contains("closes"));
     // Every other kind's taper stays refused.
     let mut end = flat(10.0);
@@ -2525,5 +2529,51 @@ fn a_flare_wider_than_the_shank_collides_where_the_shank_would_not() {
     t.shaft = vec![HolderSegment { height: 5.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
     let mut s = block();
     let r = simulate(&plunge, &t, &mut s, &SimOptions::default()).unwrap();
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_some(), "{:?}", r.events);
+}
+
+/// The 1/4" dovetail cutter (03-1095): 0.25 across at the tip, 45° side over its rated 0.063
+/// depth (so 0.124 across at the cone's top, the neck), a flare from 0.154 to the 0.25 shank over
+/// 0.063 from a 0.188 shoulder, 1.0 stick-out; `flute` the flute length, in inches.
+fn dt_03_1095(flute: f64) -> Tool {
+    let mm = 25.4;
+    let mut t = tool(ToolKind::DovetailMill, 0.25 * mm, 0.0, flute * mm, 1.0 * mm, 0.25 * mm);
+    t.taper_angle = Some(PI / 4.0);
+    t.neck_diameter = Some(0.124 * mm);
+    t.shoulder_length = 0.188 * mm;
+    t.shaft = vec![HolderSegment { height: 0.063 * mm, lower_diameter: 0.154 * mm, upper_diameter: 0.25 * mm }];
+    t
+}
+
+/// Runs the cutter along X with its axis at y = −2.2, 5.575 under the top of a 10 high block
+/// (0.05 cells from y = 0): the flare (4.775 to 6.375 up the tool) is level with the block's top
+/// edge, which it reaches.
+fn along_the_tenon_edge(t: &Tool) -> (DexelStock, SimReport) {
+    let mut s = DexelStock::boxed([0.0; 3], [20.0, 10.0, 10.0], 0.05).unwrap();
+    let z = 10.0 - 5.575;
+    let r = simulate(&path(vec![rapid([-10.0, -2.2, z]), line([30.0, -2.2, z])]), t, &mut s, &SimOptions::default()).unwrap();
+    (s, r)
+}
+
+#[test]
+fn a_flare_under_the_flute_length_cuts_and_above_it_collides() {
+    let c = Cutter::from_tool(&dt_03_1095(0.251)).unwrap();
+    // The cone still ends where it meets the neck: 0.063 up, 0.124 across.
+    assert!(near(c.flute_radius_at(0.063 * 25.4), 0.062 * 25.4, 1e-9));
+    assert!(near(c.flute_length(), 0.251 * 25.4, 1e-12));
+    // Flute length at the top of the flare: the flare breaks the block's top edge. The column
+    // 2.325 from the axis (y = 0.125) is in the flare from 4.775 + (2.325 − 1.9558)/1.2192 ·
+    // 1.6002 up the tool, so its top comes down to 4.425 plus that; the cone takes 0.85 of it
+    // above 4.425 lower down. No shank touches.
+    let (s, r) = along_the_tenon_edge(&dt_03_1095(0.251));
+    let col = s.column(200, 2);
+    let flare_bottom = 4.425 + 0.188 * 25.4 + (2.325 - 0.077 * 25.4) / (0.048 * 25.4) * (0.063 * 25.4);
+    assert!(col.len() == 2 && near(col[0].1, 4.425, 1e-9) && near(col[1].0, 4.425 + 0.85, 1e-9), "{col:?}");
+    assert!(near(col[1].1, flare_bottom, 1e-9), "{col:?} vs {flare_bottom}");
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_none(), "{:?}", r.events);
+    // Flute length at the rated 0.063: the flare is shank, so its touch is a collision and the
+    // edge is left.
+    let (s, r) = along_the_tenon_edge(&dt_03_1095(0.063));
+    assert!(near(s.column(200, 2).last().unwrap().1, 10.0, 0.0), "{:?}", s.column(200, 2));
     assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_some(), "{:?}", r.events);
 }
