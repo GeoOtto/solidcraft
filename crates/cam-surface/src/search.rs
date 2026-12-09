@@ -306,9 +306,11 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
             kept = kept.max(n.ub);
             continue;
         }
-        if n.bounds.upright_within(share) {
+        if n.bounds.upright_within(share) && n.side != Side::Crossed {
             // A tall piece of wall no wider than a quarter of the tolerance: the tool's side is
             // within that of grazing it, and its bound (up to the wall's top) stays in the answer.
+            // Not where a trim crosses it (a pocket's or hole's rim): there the box stands above
+            // the face's edge, and halving along the height sets the edge apart.
             stuck = higher(stuck, (n.ub, best.map_or(Part::Flutes, |b| b.1)));
             kept = kept.max(n.ub);
             continue;
@@ -433,7 +435,8 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
                 return Ok(MoveCheck::Hit);
             }
         }
-        if n.bounds.size() <= resolve || n.bounds.upright_within(resolve) || n.depth >= MAX_DEPTH || opened >= MAX_NODES {
+        if n.bounds.size() <= resolve || (n.bounds.upright_within(resolve) && n.side != Side::Crossed) || n.depth >= MAX_DEPTH || opened >= MAX_NODES
+        {
             return Ok(MoveCheck::Unsure);
         }
         for (patch, rect, near, side) in halves(part, &n) {
