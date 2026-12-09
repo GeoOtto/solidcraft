@@ -618,8 +618,6 @@ fn an_open_level_is_entered_from_outside_the_stock_straight_down_in_the_air() {
     // beside it is let in) and cuts in from the side: no helix, no ramp.
     let stock = BoxStock { half: 25.0, top: 16.0 };
     let got = outside_rough(&stock);
-    eprintln!("moves {} findings {:?}", got.moves.len(), got.findings.iter().take(5).collect::<Vec<_>>());
-    for m in got.moves.iter().take(40) { eprintln!("{:?} {:?}", m.kind, m.to); }
     let downs = descents(&got.moves);
     assert!(!downs.is_empty());
     for (p, q) in &downs {

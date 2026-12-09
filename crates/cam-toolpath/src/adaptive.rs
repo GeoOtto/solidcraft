@@ -372,15 +372,10 @@ fn piece_plan<K: Regions>(
     // by the helix.
     let seed = match air {
         Some(a) if !a.is_empty() => match kernel.region_boolean(a, one, BoolOp::Intersect, BOOLEAN_TOLERANCE) {
-            // A hair inside the piece, so no edge of the seed lies on the piece's own (the kernel
-            // refuses booleans of edges that coincide); the fronts' first width covers it.
-            Ok(s) => match offset_regions_until(kernel, &s, -SEED_INSET, stop) {
-                Ok(s) => {
-                    let s: Vec<Region2> = s.into_iter().filter(|g| area_of(g) > AIR_MIN_AREA * r * r).collect();
-                    (!s.is_empty()).then_some(s)
-                }
-                Err(_) => None,
-            },
+            Ok(s) => {
+                let s: Vec<Region2> = s.into_iter().filter(|g| area_of(g) > AIR_MIN_AREA * r * r).collect();
+                (!s.is_empty()).then_some(s)
+            }
             // A refused boolean: the helix, as without air.
             Err(_) => None,
         },
@@ -955,8 +950,6 @@ fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f6
 /// a sliver smaller than this is left to the helix.
 const AIR_MIN_AREA: f64 = 0.05;
 
-/// How far inside its piece the air seed is drawn (mm).
-const SEED_INSET: f64 = 0.01;
 
 /// Where the tool comes down into `seed` (air beside the stock, as a tool-centre region): the
 /// deepest point of its largest piece, so the plunge stands as far off everything as the air
@@ -1506,7 +1499,8 @@ pub fn clear_level_air<K: Regions>(
                 air,
             )?;
             plan.asked_helix = helix;
-            (plan, grow(kernel, t, r, stop)?)
+            // The floor is only read when no material is given.
+            (plan, if material.is_some() { Vec::new() } else { grow(kernel, t, r, stop)? })
         }
     };
     let material = match material {

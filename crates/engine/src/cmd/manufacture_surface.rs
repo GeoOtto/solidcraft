@@ -213,8 +213,36 @@ fn make_3d(
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough_spread(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once), Some(&pieces_at_once))
-                .map_err(|e| e.to_string())?;
+            // George (2026-12-09): come in from outside the stock where a level is open to the
+            // side. The stock is the conservative in-process stock when there is one, else the
+            // setup's stock as a prism (its extent seen from above, up to its top).
+            let prism = match stock {
+                Some(_) => None,
+                None => face::stock_extent(&setup.stock, work_plane.as_ref()).ok().map(|(lo, hi)| StockPrism {
+                    regions: vec![Region2 { outer: lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]), holes: Vec::new() }],
+                    top: hi[2],
+                }),
+            };
+            let outside = match (stock, prism.as_ref()) {
+                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures: None }),
+                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures: None }),
+                (None, None) => None,
+            };
+            let got = rough3d::rough_outside(
+                &Solidcore,
+                part,
+                &stack,
+                cutter,
+                &regions,
+                &s,
+                &feeds,
+                stock,
+                stop,
+                Some(&levels_at_once),
+                Some(&pieces_at_once),
+                outside,
+            )
+            .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
@@ -442,6 +470,22 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
         }
         Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
         Boundary3d::Part => Err("the part's outline is read with the part".into()),
+    }
+}
+
+/// The setup's stock as a prism: its outline seen from above, up to its top (a superset of the
+/// stock), for entering from outside it.
+struct StockPrism {
+    regions: Vec<Region2>,
+    top: f64,
+}
+
+impl Remaining for StockPrism {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(if low > self.top { Vec::new() } else { self.regions.clone() })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
     }
 }
 

@@ -377,6 +377,8 @@ fn rough_with<K: Regions + Sync>(
         }
     }
     surface_stop.report(1.0);
+    // A corner or note met again on every level is listed once (Theo's `across_levels`).
+    out.findings = crate::adaptive::across_levels(std::mem::take(&mut out.findings));
     Ok(out)
 }
 
@@ -557,7 +559,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
                 Err(e @ ToolpathError::Parameter { .. }) => return Err(e.into()),
                 // A kernel refusal or a piece too small: try a coarser outline.
-                Err(_e) => { eprintln!("LEVEL {z} ERR {_e:?}"); }
+                Err(_) => {}
             }
         }
         // A level no outline could clear is left and named; the levels below still come down
@@ -652,7 +654,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 at: [p.x, p.y, z],
                 kind: FindingKind::FixtureUnchecked {
                     fixture: NO_WORKHOLDING.to_string(),
-                    reason: "it comes down beside the stock to cut in from the side, and no vise or fixture is modeled in this setup to check that against: make sure those sides are clear".to_string(),
+                    reason: "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear".to_string(),
                 },
             });
         }
