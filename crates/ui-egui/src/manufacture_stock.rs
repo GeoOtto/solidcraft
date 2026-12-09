@@ -513,11 +513,33 @@ fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
     ui_kit::choice_row(ui, tr!("ui.cam.tenon_along"), "cam_tenon_along", &mut f.tenon_along, &along);
 }
 
+/// The stock grows by the tenon's height when a dovetail blank is picked, and gives it back when
+/// one is left (George 2026-12-09: "when dt it the stock should know that it needs to be .080
+/// taller"): the blank keeps its size above the part's bottom and the tenon is under it. A box
+/// around the part grows at its bottom; a fixed box in its height. Typed over afterwards like
+/// any size. `before` is the type picked before this change.
+pub fn room_for_tenon(doc: &Document, f: &mut StockFields, before: StockType) {
+    let after = f.stock_type();
+    if before.dovetail() == after.dovetail() {
+        return;
+    }
+    let (t, sign) = if after.dovetail() { (after, 1.0) } else { (before, -1.0) };
+    let h = length_input::eval(doc, &f.tenon_height, Kind::Length).unwrap_or(TENON_HEIGHT_MM);
+    let field = if t.relative() { &mut f.bottom } else { &mut f.size[2] };
+    // A size that doesn't read is left for the person to type.
+    let now = if field.trim().is_empty() { Ok(0.0) } else { length_input::eval(doc, field, Kind::Length) };
+    if let Ok(now) = now {
+        *field = length_input::shown(doc, (now + sign * h).max(0.0));
+    }
+}
+
 /// Draw the Stock section.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let names: Vec<String> = STOCK_TYPES.iter().map(|(_, key)| solidcraft_ui_text::tr_by_id(key).to_string()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let before = f.stock_type();
     ui_kit::choice_row(ui, tr!("ui.cam.stock_type"), "cam_stock_type", &mut f.kind, &names);
+    room_for_tenon(&app.session.doc, f, before);
     let t = f.stock_type();
     match t {
         StockType::Body => {
