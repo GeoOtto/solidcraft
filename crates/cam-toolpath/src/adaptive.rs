@@ -337,7 +337,7 @@ fn piece_plan<K: Regions>(
     stop: Stop,
     reached: &dyn Fn(f64),
 ) -> Result<Piece, ToolpathError> {
-    let (centre, helix) = entry(kernel, &piece, r, radii, stop)?;
+    let (centre, helix) = entry(&piece, r, radii, stop)?;
     let one = std::slice::from_ref(&piece);
     let mut prev = vec![disk(centre, helix)];
     let mut pos = centre + Vec2::new(helix, 0.0);
@@ -875,20 +875,14 @@ fn body(s: &Seg2, ae: f64) -> Result<Region2, ToolpathError> {
     }
 }
 
-/// An entry helix's centre and centre-path radius in `piece`, accepted exactly.
-fn entry<K: Regions>(kernel: &K, piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
-    let one = std::slice::from_ref(piece);
+/// An entry helix's centre and centre-path radius in `piece`: the centre deep inside the piece
+/// (see [`deepest_point`]) and the first of `radii` whose circle fits round it there, accepted
+/// exactly (the centre lies inside the piece, at least that radius from every boundary piece).
+fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
+    let candidates = deepest_point(piece, r, stop)?;
     for &h in radii {
-        let room = offset_regions_until(kernel, one, -h, stop)?;
-        if room.is_empty() {
-            continue;
-        }
-        for c in deepest_points(kernel, &room, r, stop)? {
-            let mut placed = false;
-            for region in &room {
-                placed |= kernel.region_place(region, c).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
-            }
-            if placed {
+        for &(c, depth) in &candidates {
+            if depth > h {
                 return Ok((c, h));
             }
         }
@@ -898,50 +892,89 @@ fn entry<K: Regions>(kernel: &K, piece: &Region2, r: f64, radii: &[f64], stop: S
     Err(ToolpathError::NoEntry { x: at.x, y: at.y, helix_diameter: 2.0 * (h + r) })
 }
 
-/// Candidate helix centres, best first: points of the deepest non-empty erosion of `room`
-/// (found by doubling, then halving the step four times), its loops' centroids then their
-/// segments' middles.
-fn deepest_points<K: Regions>(kernel: &K, room: &[Region2], r: f64, stop: Stop) -> Result<Vec<Vec2>, ToolpathError> {
-    let mut deep = room.to_vec();
-    let mut lo = 0.0;
-    let mut hi = None;
-    let mut d = r;
-    // Near the depth where the erosion vanishes it is a sliver the kernel may refuse (a hole
-    // just touching a side): such a depth counts as past the deepest, since any erosion read
-    // before it gives true candidates (each is placed in `room` again by the caller).
-    let erode = |d: f64| match offset_regions_until(kernel, room, -d, stop) {
-        Err(ToolpathError::Kernel(_)) => Ok(Vec::new()),
-        other => other,
-    };
-    for _ in 0..64 {
-        let e = erode(d)?;
-        if e.is_empty() {
-            hi = Some(d);
-            break;
-        }
-        deep = e;
-        lo = d;
-        d *= 2.0;
+/// The most grid points [`deepest_point`] measures.
+const DEPTH_GRID_MOST: f64 = 200_000.0;
+
+/// How deep `p` lies in `piece`: its distance to the nearest boundary piece, exactly, or a
+/// negative number outside the piece.
+fn depth_in(piece: &Region2, segs: &[Seg2], p: Vec2) -> f64 {
+    let inside = crate::grow::winding(&piece.outer, p) != 0 && piece.holes.iter().all(|h| crate::grow::winding(h, p) == 0);
+    if !inside {
+        return -1.0;
     }
-    if let Some(mut hi) = hi {
-        for _ in 0..4 {
-            let mid = (lo + hi) / 2.0;
-            let e = erode(mid)?;
-            if e.is_empty() {
-                hi = mid;
-            } else {
-                deep = e;
-                lo = mid;
+    segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min)
+}
+
+/// Helix centres deep inside `piece`, best first, each with its exact depth (distance to the
+/// boundary): the middle of the deepest stretch, then the deepest point itself. The depth is
+/// sampled on a grid over the piece (128 cells along its longer side, at least 16 across its
+/// narrower one) and the best grid points are climbed to their local deepest; the deepest stretch
+/// is the grid points within a cell of the deepest, and its middle their mean (kept if it lies
+/// that deep too). Only exact distances decide whether a helix fits; the grid only finds where to
+/// look. It replaces a search by repeated kernel erosions of the piece, which took a few seconds
+/// on a big open level and gave much the same point (the centroid of the deepest erosion).
+fn deepest_point(piece: &Region2, r: f64, stop: Stop) -> Result<Vec<(Vec2, f64)>, ToolpathError> {
+    let segs: Vec<Seg2> = piece.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for s in &piece.outer.segs {
+        let n = 16;
+        for j in 0..=n {
+            let p = s.point_at(j as f64 / n as f64);
+            lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+        }
+    }
+    let size = hi - lo;
+    if !(size.x > 0.0 && size.y > 0.0 && size.x.is_finite() && size.y.is_finite()) {
+        return Ok(Vec::new());
+    }
+    let cell = (size.x.max(size.y) / 128.0).min(size.x.min(size.y) / 16.0).max((size.x * size.y / DEPTH_GRID_MOST).sqrt());
+    let (nx, ny) = ((size.x / cell).ceil() as usize, (size.y / cell).ceil() as usize);
+    let mut grid: Vec<(Vec2, f64)> = Vec::with_capacity(nx * ny);
+    for i in 0..nx {
+        stop.check()?;
+        for j in 0..ny {
+            let p = lo + Vec2::new((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
+            let d = depth_in(piece, &segs, p);
+            if d > 0.0 {
+                grid.push((p, d));
             }
         }
     }
-    let mut out = Vec::new();
-    for region in &deep {
-        out.push(region.outer.centroid());
+    if grid.is_empty() {
+        return Ok(Vec::new());
     }
-    for region in &deep {
-        out.extend(region.outer.segs.iter().map(|s| s.mid()));
+    grid.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Climbed: from each of the best few, step to a deeper neighbour while there is one, the step
+    // halved down to a ten-thousandth of the tool radius.
+    let climb = |(mut p, mut d): (Vec2, f64)| {
+        let mut step = cell;
+        while step > 1e-4 * r.max(TOL) {
+            let mut moved = false;
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let q = p + Vec2::new(dx, dy) * step;
+                let e = depth_in(piece, &segs, q);
+                if e > d {
+                    (p, d, moved) = (q, e, true);
+                    break;
+                }
+            }
+            if !moved {
+                step /= 2.0;
+            }
+        }
+        (p, d)
+    };
+    let best = grid.iter().take(8).map(|&g| climb(g)).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or(grid[0]);
+    let top = grid[0].1;
+    let deep: Vec<Vec2> = grid.iter().take_while(|g| g.1 >= top - cell).map(|g| g.0).collect();
+    let mid = deep.iter().fold(Vec2::new(0.0, 0.0), |acc, &p| acc + p) * (1.0 / deep.len().max(1) as f64);
+    let mut out = Vec::with_capacity(2);
+    let mid_depth = depth_in(piece, &segs, mid);
+    if mid_depth >= top - cell {
+        out.push((mid, mid_depth));
     }
+    out.push(best);
     Ok(out)
 }
 
@@ -1833,4 +1866,36 @@ fn boundary_segs(regions: &[Region2]) -> Vec<Seg2> {
 
 fn disk(c: Vec2, r: f64) -> Region2 {
     Region2 { outer: Loop2::circle(c, r), holes: Vec::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
+        Loop2::polygon(&[Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
+    }
+
+    #[test]
+    fn the_entry_is_found_deep_in_the_piece_by_exact_distances() {
+        // A square: the middle, half the side deep.
+        let square = Region2 { outer: rect(0.0, 0.0, 40.0, 40.0), holes: vec![] };
+        let found = deepest_point(&square, 3.0, Stop::NEVER).unwrap();
+        let (c, d) = found[0];
+        assert!(c.dist(Vec2::new(20.0, 20.0)) < 0.5 && (d - 20.0).abs() < 0.5, "{c:?} {d}");
+        assert!(found.iter().all(|&(p, d)| (depth_in(&square, &square.outer.segs, p) - d).abs() < 1e-12));
+        // A long strip: the middle of its centre line, not an end of it.
+        let strip = Region2 { outer: rect(0.0, 0.0, 200.0, 4.0), holes: vec![] };
+        let (c, d) = deepest_point(&strip, 1.0, Stop::NEVER).unwrap()[0];
+        assert!((c.x - 100.0).abs() < 2.0 && (d - 2.0).abs() < 0.1, "{c:?} {d}");
+        // A plate with a round island in the middle: beside the island, never in it.
+        let plate = Region2 { outer: rect(0.0, 0.0, 100.0, 60.0), holes: vec![Loop2::circle(Vec2::new(50.0, 30.0), 20.0).reversed()] };
+        for (c, d) in deepest_point(&plate, 3.0, Stop::NEVER).unwrap() {
+            assert!(c.dist(Vec2::new(50.0, 30.0)) > 20.0 + d - 1e-9 && d > 10.0, "{c:?} {d}");
+        }
+        // The helix radius: the first that fits; none fits a strip narrower than the smallest.
+        assert_eq!(entry(&strip, 1.0, &[3.0, 1.5], Stop::NEVER).unwrap().1, 1.5);
+        let narrow = Region2 { outer: rect(0.0, 0.0, 200.0, 2.0), holes: vec![] };
+        assert!(matches!(entry(&narrow, 1.0, &[3.0, 1.5], Stop::NEVER), Err(ToolpathError::NoEntry { .. })));
+    }
 }
