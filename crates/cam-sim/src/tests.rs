@@ -254,6 +254,26 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     assert!(cycle_time(&bad, 6000.0, None).is_err());
 }
 
+/// Plan "Manual NC" (Verify Vera): a Manual NC entry moves nothing, the tool's place after it is
+/// not known (the post sent Z to machine home), and a dwell adds its seconds.
+#[test]
+fn a_manual_entry_moves_nothing_and_a_dwell_adds_its_seconds() {
+    use solidcraft_cam_model::ManualAction;
+    let p = path(vec![
+        rapid([0.0, 0.0, 5.0]),
+        line([10.0, 0.0, 5.0]),
+        mv(MoveKind::Manual { action: ManualAction::Dwell { seconds: 2.0 } }, [0.0; 3], 0.0),
+        rapid([50.0, 0.0, 5.0]),
+        line([60.0, 0.0, 5.0]),
+    ]);
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<([f64; 3], bool)> = s.iter().map(|s| ([s.to.x, s.to.y, s.to.z], s.rapid)).collect();
+    // No rapid from where the first line ended to the second's start: that move was the post's.
+    assert_eq!(ends, vec![([10.0, 0.0, 5.0], false), ([60.0, 0.0, 5.0], false)]);
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.dwell_s, 2.0, 1e-12) && near(t.feed_length, 20.0, 1e-9) && t.rapid_length == 0.0, "{t:?}");
+}
+
 #[test]
 fn bad_moves_are_refused() {
     let nan = path(vec![rapid([0.0; 3]), line([f64::NAN, 0.0, 0.0])]);
@@ -1928,6 +1948,12 @@ fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock
     assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
     assert_eq!(p.stock_at(7.5, &none).unwrap().dexels, done.after("op1", "a").unwrap().dexels);
     assert_eq!(p.stock_at(0.0, &none).unwrap().dexels, done.start("op1").unwrap().dexels);
+    // A stop is honoured wherever it is asked, a kept copy with nothing left to cut included
+    // (the start, and the end with a budget that keeps it).
+    let stop = || true;
+    for t in [0.0, 7.5, p.duration()] {
+        assert!(p.stock_at(t, &stop).is_none(), "{t}");
+    }
 }
 
 #[test]
@@ -2256,4 +2282,44 @@ fn a_start_stock_past_the_column_cap_is_still_an_error_so_a_coarser_cell_can_be_
     let opts = ProcessOptions { cell: Some(0.01), ..ProcessOptions::default() };
     let r = process::run(&[SetupRun { setup: &s, operations: vec![] }], &[], &opts, &|| false);
     assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
+}
+
+#[test]
+fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
+    use solidcraft_cam_par::with_threads;
+    // Wavy feed passes over the block, some dipping into it (gouges), a rapid through it and a
+    // plunge deep enough to bury the shank (collisions), so events of several kinds on many moves.
+    let mut moves = vec![rapid([-10.0, -10.0, 40.0])];
+    for k in 0..=8 {
+        let y = 3.5 * k as f64;
+        moves.push(rapid([-5.0, y, 40.0]));
+        moves.extend((0..=12).map(|i| {
+            let x = -5.0 + 5.0 * i as f64;
+            line([x, y, 20.5 + 1.5 * (0.4 * x + k as f64).sin()])
+        }));
+        moves.push(rapid([55.0, y, 40.0]));
+    }
+    moves.push(rapid([25.0, 15.0, 10.0]));
+    moves.push(line([25.0, 15.0, -8.0]));
+    moves.push(rapid([25.0, 15.0, 40.0]));
+    let t = path(moves);
+    let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
+    let part = part_block();
+    let jaw = Prism::new(&Region2 { outer: rect(50.0, 0.0, 60.0, 30.0), holes: vec![] }, 0.0, 22.0).unwrap();
+    for max_events in [1000, 5] {
+        let opts = PartCheckOptions { max_events, ..PartCheckOptions::default() };
+        let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
+        assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
+        assert_eq!(one.truncated, max_events == 5);
+        for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
+            let r =
+                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece)).unwrap();
+            assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
+        }
+        let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
+        assert_eq!(r, one);
+    }
+    // Stopped before it starts: nothing is checked and it says so.
+    let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
+    assert!(r.cancelled && r.events.is_empty());
 }
