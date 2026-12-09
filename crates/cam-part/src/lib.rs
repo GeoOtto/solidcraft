@@ -34,7 +34,7 @@ use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::bound::{SurfaceBound, box_gap};
 
@@ -81,6 +81,8 @@ pub struct PartSolid {
     /// Copies of the members' bodies (one per member, in order) not in use: made from each body's
     /// record the first time a second caller needs them, and kept for the next.
     spares: Mutex<Vec<Vec<Body>>>,
+    /// How many sets of copies have been made ([`COPIES_MADE`] at most).
+    copies: AtomicUsize,
     lo: Vec3,
     hi: Vec3,
     exact_within: f64,
@@ -142,6 +144,7 @@ impl PartSolid {
             members,
             primary_busy: AtomicBool::new(false),
             spares: Mutex::new(Vec::new()),
+            copies: AtomicUsize::new(0),
             lo,
             hi,
             exact_within: EXACT_WITHIN,
@@ -197,22 +200,27 @@ impl PartSolid {
     }
 
     /// The bodies a call measures with: the members' own when no other call is using them, else
-    /// a set of copies of them, so calls on several cores never wait for one another.
+    /// a set of copies of them, so calls on several cores never wait for one another. Once
+    /// [`COPIES_MADE`] sets are out, a further call shares the members' own bodies and waits for
+    /// the kernel (each copy holds the whole part, so their number is kept to a few).
     fn lease(&self) -> Result<Lease<'_>, ObstacleError> {
         if self.primary_busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-            return Ok(Lease { part: self, spare: None });
+            return Ok(Lease { part: self, spare: None, owns_primary: true });
         }
         let kept = self.spares.lock().map_err(|_| ObstacleError::Failed("the part's spare bodies were lost".into()))?.pop();
-        let spare = match kept {
-            Some(s) => s,
-            None => self
-                .members
-                .iter()
-                .map(|m| Body::from_record((*m.body.shared_record()).clone()))
-                .collect::<Result<Vec<Body>, _>>()
-                .map_err(|e| failed("a copy of the body", e))?,
-        };
-        Ok(Lease { part: self, spare: Some(spare) })
+        if let Some(spare) = kept {
+            return Ok(Lease { part: self, spare: Some(spare), owns_primary: false });
+        }
+        if self.copies.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < COPIES_MADE).then_some(n + 1)).is_err() {
+            return Ok(Lease { part: self, spare: None, owns_primary: false });
+        }
+        let spare = self
+            .members
+            .iter()
+            .map(|m| Body::from_record((*m.body.shared_record()).clone()))
+            .collect::<Result<Vec<Body>, _>>()
+            .map_err(|e| failed("a copy of the body", e))?;
+        Ok(Lease { part: self, spare: Some(spare), owns_primary: false })
     }
 
     /// The signed distance of `p` once the kernel has said where it lies.
@@ -344,10 +352,13 @@ struct Lease<'a> {
     part: &'a PartSolid,
     /// Copies of the members' bodies, or `None` for the members' own.
     spare: Option<Vec<Body>>,
+    /// Whether this lease holds the members' own bodies for itself (and frees them at its end).
+    owns_primary: bool,
 }
 
-/// How many sets of copies are kept between calls (one per core a check runs on, at most).
-const SPARES_KEPT: usize = 64;
+/// How many sets of copies of the bodies a part makes at most: with its own bodies, that many
+/// plus one calls measure at once.
+const COPIES_MADE: usize = 7;
 
 impl Lease<'_> {
     /// Member `k`'s body (`m`) in this lease.
@@ -358,15 +369,12 @@ impl Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        match self.spare.take() {
-            None => self.part.primary_busy.store(false, Ordering::Release),
-            Some(s) => {
-                if let Ok(mut kept) = self.part.spares.lock()
-                    && kept.len() < SPARES_KEPT
-                {
-                    kept.push(s);
-                }
+        if let Some(s) = self.spare.take() {
+            if let Ok(mut kept) = self.part.spares.lock() {
+                kept.push(s);
             }
+        } else if self.owns_primary {
+            self.part.primary_busy.store(false, Ordering::Release);
         }
     }
 }
