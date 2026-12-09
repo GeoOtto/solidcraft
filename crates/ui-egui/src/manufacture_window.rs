@@ -73,9 +73,14 @@ pub struct ManufactureWindow {
     stopped: usize,
     /// The open operation form's toolpath, made while it is open.
     pub(crate) live: crate::manufacture_live::Live,
-    /// Toolpaths made while an operation's form is open ("Live toolpath updates"; on unless
-    /// switched off).
+    /// Toolpaths made while an operation's form is open, and made again after an edit to the
+    /// design ("Live toolpath updates"; on unless switched off).
     pub live_on: bool,
+    /// When the saved operations were last made again live.
+    pub(crate) live_saved: crate::manufacture_live::Saved,
+    /// Whether the Generate in hand was started by a live update (stopped by the next edit, and
+    /// its Stop not counted as the machinist's).
+    pub(crate) live_generating: bool,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -121,6 +126,8 @@ pub fn open(app: &mut SolveApp) {
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
+        live_saved: crate::manufacture_live::Saved::default(),
+        live_generating: false,
     });
 }
 
@@ -503,8 +510,13 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
-        w.stopped = stopped.len();
-        w.error = result.err();
+        // A live update stopped by a newer edit is started again; nothing to report.
+        if std::mem::take(&mut w.live_generating) {
+            w.stopped = 0;
+        } else {
+            w.stopped = stopped.len();
+            w.error = result.err();
+        }
     }
     let program = program(app);
     // The open operation form's toolpath, made while it is open.
@@ -518,6 +530,31 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
         }
         None => w.live.clear(),
+    }
+    // The saved operations: after an edit (and the pause), those generated before that the edit
+    // made out of date are made again; a newer edit stops that work and starts it over.
+    let revision = app.session.doc_revision();
+    if w.live_generating
+        && w.live_saved.changed_since_tried(revision)
+        && let Some(job) = &w.generating
+    {
+        job.stop();
+    }
+    if w.live_on && w.generating.is_none() && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time)) {
+        let open = match &w.form {
+            Some(Form::Operation(f)) => f.editing.clone(),
+            _ => None,
+        };
+        let ops: Vec<String> = solidcraft_engine::cmd::manufacture_toolpath::out_of_date_operations(&app.session)
+            .into_iter()
+            .filter(|o| open.as_deref() != Some(o.as_str()))
+            .collect();
+        if !ops.is_empty()
+            && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops)
+        {
+            w.generating = Some(job);
+            w.live_generating = true;
+        }
     }
     // A pick the program no longer has (undone, deleted) is dropped.
     let known =

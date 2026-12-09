@@ -395,6 +395,8 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
+        live_saved: crate::manufacture_live::Saved::default(),
+        live_generating: false,
     };
     let order = ["a", "b", "c", "d", "e"];
     pick_operation(&mut w, "a", PickHow::One, &order);
