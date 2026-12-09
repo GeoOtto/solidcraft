@@ -45,6 +45,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
             | Strategy::Parallel3d { .. }
+            | Strategy::SteepShallow3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
@@ -74,6 +75,7 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
             | Strategy::Parallel3d { .. }
+            | Strategy::SteepShallow3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
