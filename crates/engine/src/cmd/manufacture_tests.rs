@@ -462,13 +462,22 @@ fn a_tenon_with_no_width_is_two_thirds_of_the_stock_across_it() {
     let st = stock_of(&mut s, 2);
     let across = st["max"][1].as_f64().unwrap_or(f64::NAN) - st["min"][1].as_f64().unwrap_or(f64::NAN);
     assert!((width(&mut s, 2) - across * 2.0 / 3.0).abs() < 1e-9);
+    // A tall tenon is narrowed so its far face is no wider than the stock (45 deg, 10 mm tall on
+    // 40 mm across: 40 - 20 = 20 mm, under 2/3 of 40), and one with no width left is refused.
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"height": 10.0, "angle": angle, "along": "x"}}}));
+    assert!((width(&mut s, 3) - 20.0).abs() < 1e-9, "{}", width(&mut s, 3));
+    let before = s.doc.manufacture.clone();
+    let too_tall = json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"height": 20.0, "angle": angle, "along": "x"}}});
+    let e = s.execute("cam.setup.create", &too_tall).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.contains("too tall"), "{e}");
+    assert_eq!(s.doc.manufacture, before);
     // A typed width is kept as typed.
     run(
         &mut s,
         "cam.setup.create",
         json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"width": 12.7, "height": 2.032, "angle": angle, "along": "x"}}}),
     );
-    assert_eq!(width(&mut s, 3), 12.7);
+    assert_eq!(width(&mut s, 4), 12.7);
 }
 
 #[test]

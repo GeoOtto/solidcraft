@@ -448,7 +448,7 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
     };
     let mut stock =
         rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
-    tenon_width_from_stock(&mut stock, blank);
+    tenon_width_from_stock(cmd, &mut stock, blank)?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok((stock, rule))
 }
@@ -476,15 +476,25 @@ fn read_tenon(cmd: &str, field: &str, shape: StockShape, v: Option<&Value>) -> R
     }
 }
 
-/// Gives a tenon whose width was left out [`TENON_DEFAULT_SHARE`] of the box across it.
-fn tenon_width_from_stock(stock: &mut Stock, blank: bool) {
+/// Gives a tenon whose width was left out [`TENON_DEFAULT_SHARE`] of the box across it, narrowed
+/// where a tall tenon's far face would otherwise be wider than the stock (its flanks widen it by
+/// `2·height·tan(angle)`). Refused with the reason when no width is left.
+fn tenon_width_from_stock(cmd: &str, stock: &mut Stock, blank: bool) -> Result<()> {
     if let (true, Stock::Box { min, max, tenon: Some(t) }) = (blank, stock) {
         let across = match t.along {
-            model::StockAxis::X => 1,
-            model::StockAxis::Y => 0,
+            model::StockAxis::X => max[1] - min[1],
+            model::StockAxis::Y => max[0] - min[0],
         };
-        t.width = (max[across] - min[across]) * TENON_DEFAULT_SHARE;
+        let width = (across * TENON_DEFAULT_SHARE).min(across - 2.0 * t.height * t.angle.tan());
+        if !(width.is_finite() && width > 1e-9) {
+            return Err(bad(
+                cmd,
+                "the dovetail tenon is too tall for this stock: its flanks leave no width across it. Make the tenon shorter or its angle smaller, or type a width",
+            ));
+        }
+        t.width = width;
     }
+    Ok(())
 }
 
 /// The stock `fixed` asks for, centred on the part bodies.
@@ -534,7 +544,7 @@ fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: Stoc
             }
         }
     };
-    tenon_width_from_stock(&mut stock, blank);
+    tenon_width_from_stock(cmd, &mut stock, blank)?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     Ok(stock)
 }
