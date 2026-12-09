@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
+use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 
 use super::manufacture_toolpath::toolpath_of;
@@ -94,18 +95,17 @@ impl StockViewJob {
                 return Err(STOPPED.into());
             }
             let mut these = notes.clone();
-            for ss in &done.setups {
-                for op in &ss.operations {
-                    if op.report.is_err() {
-                        let name = mfg.find_operation(&op.operation).map_or(op.operation.clone(), |(a, b)| mfg.setups[a].operations[b].name.clone());
-                        these.push(format!("'{name}' could not be followed to its end, so the stock shows only part of its cut"));
-                    }
-                }
-            }
+            these.extend(run_notes(mfg, &done));
             // The picked operation itself may have been left out (no toolpath yet): the stock is
             // then the one after the last operation before it that cut, or the uncut stock.
-            let stock =
-                done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or("this setup's stock could not be worked out")?;
+            let stock = done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or_else(|| {
+                let why = done.not_run.iter().find(|n| n.setup == setup.id).map_or("", |n| n.why.as_str());
+                if why.is_empty() {
+                    "this setup's stock could not be worked out".to_string()
+                } else {
+                    format!("this setup's stock could not be worked out: {why}")
+                }
+            })?;
             let used = stock.dexels.cell();
             match stock.solid_mesh(MAX_SHOWN_TRIANGLES) {
                 Ok(mesh) => return Ok(shown(&self.operation, &mesh, used, these)),
@@ -115,6 +115,37 @@ impl StockViewJob {
         }
         Err("the stock has too much detail to draw".into())
     }
+}
+
+/// What a run of the stock could not do, in shop words: operations it could not simulate, moves
+/// it could not follow (left out, so their cuts are not in the stock), and setups whose stock could
+/// not be made. Nothing a run leaves out may pass without a word (George's go-through rule: the
+/// stock is still shown, and the programmer is told what it lacks).
+pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<String> {
+    let op_name = |id: &str| mfg.find_operation(id).map_or(id.to_string(), |(a, b)| mfg.setups[a].operations[b].name.clone());
+    let mut out = Vec::new();
+    for n in &done.not_run {
+        let name = mfg.setup(&n.setup).map_or(n.setup.clone(), |su| su.name.clone());
+        out.push(format!("setup '{name}' could not be simulated, so none of its cuts are in the stock ({})", n.why));
+    }
+    for ss in &done.setups {
+        for op in &ss.operations {
+            match &op.report {
+                Err(_) => out.push(format!("'{}' could not be followed to its end, so the stock shows only part of its cut", op_name(&op.operation))),
+                Ok(r) => {
+                    if let Some(first) = r.left_out.first() {
+                        let n = first.move_index + 1;
+                        let what = match r.left_out.len() - 1 {
+                            0 => format!("move {n} could not be followed and is not cut"),
+                            more => format!("move {n} and {more} more could not be followed and are not cut"),
+                        };
+                        out.push(format!("'{}': {what} ({})", op_name(&op.operation), first.why));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The setups a stock comes from with their operations' toolpaths and tools, and the solids of
@@ -174,10 +205,15 @@ pub(crate) fn gather<'a>(
                 notes.push(format!("'{}' has no tool in the job's tool list, so the stock is shown without its cut", o.name));
                 continue;
             };
-            match toolpath_of(s, st, &o.id) {
-                Ok((t, _, _)) => runs.push((t, tool)),
+            // An operation nothing could be made for has an empty toolpath saying why
+            // (`FindingKind::NotGenerated`): it cuts nothing, so it is named like one with none.
+            let made = toolpath_of(s, st, &o.id).ok().filter(|(t, _, _)| {
+                !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotGenerated { .. }))
+            });
+            match made {
+                Some((t, _, _)) => runs.push((t, tool)),
                 // Why it has none is on the operation's own row; here it is said in shop words.
-                Err(_) => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
+                None => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
             }
         }
         made.push((su, runs));
