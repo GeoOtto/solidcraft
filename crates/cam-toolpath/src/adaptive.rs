@@ -200,17 +200,20 @@ pub fn plan_with<K: Regions>(
         });
     }
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    let mut plan = plan_centres(kernel, l0, r, ae, &helix_radii(helix, r), style, stop, &|_| {}, spreader(), None)?;
+    let mut plan = plan_centres(kernel, l0, r, ae, &helix_radii(helix, cutter), style, stop, &|_| {}, spreader(), None)?;
     plan.asked_helix = helix;
     Ok(plan)
 }
 
 /// The entry helix radii tried in turn: the one asked for, then each of [`HELIX_RADII`] smaller
 /// than it (a set helix that doesn't fit is made smaller, with a note, rather than the area left
-/// uncut), or [`HELIX_RADII`] alone when none is asked for.
-fn helix_radii(helix: Option<f64>, r: f64) -> Vec<f64> {
-    let smaller = HELIX_RADII.iter().map(|f| f * r);
+/// uncut), or [`HELIX_RADII`] alone when none is asked for. A tool known not to cut at its centre
+/// keeps the asked helix only (Vera: a smaller orbit can leave a post its dead centre rides down
+/// onto); a piece it doesn't fit is left uncut and named ([`NoEntry`]).
+fn helix_radii(helix: Option<f64>, cutter: Cutter) -> Vec<f64> {
+    let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
     match helix {
+        Some(h) if cutter.centre_cutting == Some(false) => vec![h],
         Some(h) => std::iter::once(h).chain(smaller.filter(|s| *s < h)).collect(),
         None => smaller.collect(),
     }
@@ -1495,7 +1498,7 @@ pub fn clear_level_air<K: Regions>(
                 t.to_vec(),
                 r,
                 ae,
-                &helix_radii(helix, r),
+                &helix_radii(helix, cutter),
                 style,
                 stop,
                 &|share| progress(PLAN_SHARE * share),
@@ -1944,7 +1947,9 @@ fn findings_of<K: Regions>(
 /// [`clear_level`] each) as one list: a spot named the same way on more than one level is listed
 /// once (the first, the highest level; a sharp corner keeps its worst angle), and the
 /// engagement-over-limit spans become one ([`grouped`]). George's screenshot (2026-12-09): the same
-/// corners listed again on every level.
+/// corners listed again on every level. Only corners and notes are merged: an area left uncut
+/// ([`FindingKind::Unreached`], [`FindingKind::NoEntry`]) on a lower level at the same spot is a
+/// different floor, so each is kept (Vera).
 pub fn across_levels(found: Vec<Finding>) -> Vec<Finding> {
     const SAME_SPOT: f64 = 0.01;
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
@@ -1954,7 +1959,8 @@ pub fn across_levels(found: Vec<Finding>) -> Vec<Finding> {
                 && (k.at[0] - f.at[0]).hypot(k.at[1] - f.at[1]) <= SAME_SPOT
                 && match (&k.kind, &f.kind) {
                     (FindingKind::CornerEngagement { .. }, _) => true,
-                    (a, b) => a == b,
+                    (a @ FindingKind::Note { .. }, b) => a == b,
+                    _ => false,
                 }
         });
         match same {
