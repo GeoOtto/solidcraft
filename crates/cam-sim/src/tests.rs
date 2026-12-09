@@ -586,6 +586,31 @@ fn a_part_check_hears_a_stop_inside_one_pose() {
 }
 
 #[test]
+fn a_stop_reaches_every_core_while_their_pieces_run() {
+    // Every piece is out on a worker when the stop is asked (the calling thread only keeps
+    // watch), and each piece is one long pose search: the stop still ends them all at once.
+    use solidcraft_cam_par::with_threads;
+    let opts = PartCheckOptions { resolution: 0.002, ..PartCheckOptions::default() };
+    let tp = wall_pass(-5.0);
+    let full = check_part(&tp, &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let stopped = with_threads(4, || {
+        crate::sim::check_part_in_pieces(
+            &tp,
+            &flat(10.0),
+            Some(&part_block()),
+            None,
+            &opts,
+            &|| asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1,
+            1,
+        )
+    })
+    .unwrap();
+    assert!(stopped.cancelled, "{stopped:?}");
+    assert!(full.cells_searched > 10 * stopped.cells_searched, "{} vs {}", full.cells_searched, stopped.cells_searched);
+}
+
+#[test]
 fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     let opts = PartCheckOptions::default();
     let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part_block()), None, &opts).unwrap();

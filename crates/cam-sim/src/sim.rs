@@ -923,13 +923,16 @@ pub(crate) fn check_part_in_pieces(
     let pieces = plan.pieces(per_piece.max(1));
     let stop = AtomicBool::new(cancel());
     let stopped = || stop.load(Ordering::Relaxed);
-    let found = solidcraft_cam_par::try_map_watched(
+    // The calling thread only keeps watch: `cancel` can be asked on it alone, and a piece can run
+    // for minutes, so a stop asked while every piece is out must still reach them (George,
+    // 2026-12-09: the check went on for minutes after Stop).
+    let found = solidcraft_cam_par::try_map_polled(
         pieces.len(),
         |k| {
             let spans = pieces.get(k).map_or(&[][..], |r| &plan.spans[r.clone()]);
             Ok::<Found, std::convert::Infallible>(plan.check(spans, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
         },
-        &mut |_| {
+        &mut || {
             if !stopped() && cancel() {
                 stop.store(true, Ordering::Relaxed);
             }
