@@ -246,7 +246,15 @@ fn cycle(c: DrillCycle, k: f64) -> Result<DrillCycle, String> {
 
 /// Reads an operation's `rebuild` block, `k` mm to the job's unit.
 pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
-    let r: RebuildIn = serde_json::from_value(raw).map_err(|e| format!("its rebuild block can't be read ({e})"))?;
+    let r: RebuildIn = serde_json::from_value(raw).map_err(|e| {
+        let e = e.to_string();
+        // A newer exporter's field or kind: safe to leave locked, but not a bad job.
+        if e.contains("unknown field") || e.contains("unknown variant") {
+            format!("its rebuild block holds something this Millmold doesn't know, so the exporter is newer than this Millmold ({e})")
+        } else {
+            format!("its rebuild block can't be read ({e})")
+        }
+    })?;
     text("source type", &r.source_type)?;
     if r.gaps.len() > MAX_GAPS || r.source_settings.len() > MAX_GAPS {
         return Err(format!("its rebuild block holds more than {MAX_GAPS} gaps or source settings"));

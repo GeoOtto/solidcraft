@@ -386,5 +386,8 @@ fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
         assert_eq!(job.operations.len(), 1, "{what}: the operation still imports");
         assert!(job.operations[0].rebuild.is_none(), "{what}");
         assert!(job.notes.iter().any(|n| matches!(n, Note::RebuildRefused { operation, .. } if operation == "o1 name")), "{what}");
+        // A field or kind from a newer exporter says so, so it isn't read as a bad job.
+        let newer = job.notes.iter().any(|n| matches!(n, Note::RebuildRefused { why, .. } if why.contains("exporter is newer")));
+        assert_eq!(newer, what == "an unknown kind" || what == "a field we don't know", "{what}");
     }
 }
