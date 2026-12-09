@@ -28,6 +28,8 @@ use crate::{Box3, SurfaceError};
 
 /// Most grid cells the index may have.
 const MAX_CELLS: usize = 4_000_000;
+/// Cells along a side of a block (see `Facets::block_top`).
+const BLOCK: usize = 8;
 /// A tool this far (mm) into a facet is in it: far above rounding, far below any tolerance.
 const TOUCH: f64 = 1e-9;
 
@@ -58,6 +60,8 @@ pub struct Facets {
     items: Vec<u32>,
     /// Per cell: the highest point of its triangles.
     top: Vec<f64>,
+    /// Per block of `BLOCK` x `BLOCK` cells: the highest point of its cells.
+    block_top: Vec<f64>,
     bounds: Option<Box3>,
 }
 
@@ -258,7 +262,15 @@ impl Facets {
                 }
             }
         }
-        Ok(Facets { tris, bound, origin, cell, nx, ny, starts, items, top, bounds })
+        let (bx, by) = (nx.div_ceil(BLOCK), ny.div_ceil(BLOCK));
+        let mut block_top = vec![f64::NEG_INFINITY; bx * by];
+        for i in 0..nx {
+            for j in 0..ny {
+                let b = (i / BLOCK) * by + j / BLOCK;
+                block_top[b] = block_top[b].max(top[i * ny + j]);
+            }
+        }
+        Ok(Facets { tris, bound, origin, cell, nx, ny, starts, items, top, block_top, bounds })
     }
 
     /// How far the facets may stand from the true faces (mm).
@@ -290,62 +302,76 @@ impl Facets {
         Some((ix(lo[0], self.origin[0], self.nx), ix(hi[0], self.origin[0], self.nx), ix(lo[1], self.origin[1], self.ny), ix(hi[1], self.origin[1], self.ny)))
     }
 
-    /// Each group's pieces, grown by the bound.
-    fn grown(&self, stack: &Stack) -> Vec<Vec<Piece>> {
-        let grow = |v: &[Piece]| v.iter().map(|p| p.grown(self.bound, self.bound)).collect::<Vec<_>>();
-        std::iter::once(grow(&stack.pieces)).chain(stack.groups.iter().map(|g| grow(g))).collect()
-    }
-
-    /// Every triangle whose box meets `lo..hi`, each once, in the index's order, with the cell's
-    /// highest point; `f` answers false to stop.
-    fn each(&self, lo: [f64; 2], hi: [f64; 2], mut f: impl FnMut(f64, &Tri) -> bool) {
-        let Some((i0, i1, j0, j1)) = self.cells(lo, hi) else { return };
+    /// Every triangle whose box meets `lo..hi`, each once, in the index's order; `f` answers
+    /// false to stop (and so does this). A cell or a block of cells whose highest point `skip`
+    /// turns down is passed over whole: a tool piece high above the part (a holder) then costs a
+    /// few looks, however wide it is.
+    fn scan(&self, lo: [f64; 2], hi: [f64; 2], skip: &dyn Fn(f64) -> bool, f: &mut dyn FnMut(&Tri) -> bool) -> bool {
+        let Some((i0, i1, j0, j1)) = self.cells(lo, hi) else { return true };
         let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
-        for i in i0..=i1 {
-            for j in j0..=j1 {
-                let c = i * self.ny + j;
-                for &k in &self.items[self.starts[c] as usize..self.starts[c + 1] as usize] {
-                    let t = &self.tris[k as usize];
-                    // A triangle in several cells is taken in the first of them asked about.
-                    if ix(t.lo[0], self.origin[0], self.nx).max(i0) != i || ix(t.lo[1], self.origin[1], self.ny).max(j0) != j {
-                        continue;
-                    }
-                    if t.hi[0] < lo[0] || t.hi[1] < lo[1] || t.lo[0] > hi[0] || t.lo[1] > hi[1] {
-                        continue;
-                    }
-                    if !f(self.top[c], t) {
-                        return;
+        let by = self.ny.div_ceil(BLOCK);
+        for bi in i0 / BLOCK..=i1 / BLOCK {
+            for bj in j0 / BLOCK..=j1 / BLOCK {
+                if skip(self.block_top[bi * by + bj]) {
+                    continue;
+                }
+                for i in i0.max(bi * BLOCK)..=i1.min(bi * BLOCK + BLOCK - 1) {
+                    for j in j0.max(bj * BLOCK)..=j1.min(bj * BLOCK + BLOCK - 1) {
+                        let c = i * self.ny + j;
+                        if skip(self.top[c]) {
+                            continue;
+                        }
+                        for &k in &self.items[self.starts[c] as usize..self.starts[c + 1] as usize] {
+                            let t = &self.tris[k as usize];
+                            // A triangle in several cells is taken in the first of them asked
+                            // about (a cell passed over is no higher than its triangles).
+                            if ix(t.lo[0], self.origin[0], self.nx).max(i0) != i || ix(t.lo[1], self.origin[1], self.ny).max(j0) != j {
+                                continue;
+                            }
+                            if t.hi[0] < lo[0] || t.hi[1] < lo[1] || t.lo[0] > hi[0] || t.lo[1] > hi[1] {
+                                continue;
+                            }
+                            if !f(t) {
+                                return false;
+                            }
+                        }
                     }
                 }
             }
         }
+        true
     }
 
     /// The highest tip height any facet asks for at `(x, y)`; with a `ceiling`, the first found
-    /// above it.
+    /// above it. Each group's pieces in turn, the flutes first, each grown by the bound and
+    /// looking only where the facets are high enough to reach it.
     fn search(&self, stack: &Stack, x: f64, y: f64, ceiling: Option<f64>) -> Option<Found> {
-        let pieces = self.grown(stack);
-        let reach = pieces.iter().flatten().map(|p| p.radius).fold(0.0, f64::max);
-        let lift = pieces.iter().flatten().map(|p| p.lift).fold(f64::INFINITY, f64::min);
         let mut best: Option<Found> = None;
-        self.each([x - reach, y - reach], [x + reach, y + reach], |_, t| {
-            let floor = best.as_ref().map_or(f64::NEG_INFINITY, |b| b.z).max(ceiling.unwrap_or(f64::NEG_INFINITY));
-            if t.zmax - lift <= floor {
-                return true;
-            }
-            let group = t.group as usize;
-            for pc in pieces.get(group).unwrap_or(&pieces[0]) {
-                if x + pc.radius < t.lo[0] || x - pc.radius > t.hi[0] || y + pc.radius < t.lo[1] || y - pc.radius > t.hi[1] {
-                    continue;
+        let floor = std::cell::Cell::new(ceiling.unwrap_or(f64::NEG_INFINITY));
+        let groups = stack.groups.len() + 1;
+        for group in 0..groups {
+            for raw in stack.group(group) {
+                let pc = raw.grown(self.bound, self.bound);
+                let r = pc.radius;
+                let go_on = self.scan([x - r, y - r], [x + r, y + r], &|top| top - pc.lift <= floor.get(), &mut |t| {
+                    // A triangle of a group the stack does not name meets the tool as group 0.
+                    let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
+                    if its != group || t.zmax - pc.lift <= floor.get() {
+                        return true;
+                    }
+                    if let Some((z, at)) = tri_drop(&pc, &t.p, t.n, x, y)
+                        && best.as_ref().is_none_or(|b| z > b.z)
+                    {
+                        floor.set(floor.get().max(z));
+                        best = Some(Found { z, at, group, by: pc.part });
+                    }
+                    !matches!((&best, ceiling), (Some(b), Some(c)) if b.z > c + TOUCH)
+                });
+                if !go_on {
+                    return best;
                 }
-                if let Some((z, at)) = tri_drop(pc, &t.p, t.n, x, y)
-                    && best.as_ref().is_none_or(|b| z > b.z)
-                {
-                    best = Some(Found { z, at, group, by: pc.part });
-                }
             }
-            !matches!((&best, ceiling), (Some(b), Some(c)) if b.z > c + TOUCH)
-        });
+        }
         best
     }
 
@@ -379,53 +405,51 @@ impl Facets {
         if !a.iter().chain(b.iter()).all(|v| v.is_finite()) {
             return Err(SurfaceError::Parameter { name: "move end", value: f64::NAN });
         }
-        let pieces = self.grown(stack);
-        let reach = pieces.iter().flatten().map(|p| p.radius).fold(0.0, f64::max);
-        let lift = pieces.iter().flatten().map(|p| p.lift).fold(f64::INFINITY, f64::min);
         let m = sub(b, a);
         let still = m == [0.0; 3];
         let low = a[2].min(b[2]);
-        let lo = [a[0].min(b[0]) - reach, a[1].min(b[1]) - reach];
-        let hi = [a[0].max(b[0]) + reach, a[1].max(b[1]) + reach];
+        let (min, max) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+        let back = |p: P3| sub(p, m);
+        let over = |z: Option<(f64, P3)>| z.is_some_and(|z| z.0 > a[2] + TOUCH);
+        let groups = stack.groups.len() + 1;
         let mut hit = false;
-        self.each(lo, hi, |_, t| {
-            if t.zmax - lift <= low + TOUCH {
-                return true;
-            }
-            let back = |p: P3| sub(p, m);
-            let group = t.group as usize;
-            for pc in pieces.get(group).unwrap_or(&pieces[0]) {
+        'all: for group in 0..groups {
+            for raw in stack.group(group) {
+                let pc = raw.grown(self.bound, self.bound);
                 let r = pc.radius;
-                if lo[0] + reach - r > t.hi[0] || hi[0] - reach + r < t.lo[0] || lo[1] + reach - r > t.hi[1] || hi[1] - reach + r < t.lo[1] {
-                    continue;
-                }
-                let over = |z: Option<(f64, P3)>| z.is_some_and(|z| z.0 > a[2] + TOUCH);
-                if over(tri_drop(pc, &t.p, t.n, a[0], a[1])) {
-                    hit = true;
-                    return false;
-                }
-                if still {
-                    continue;
-                }
-                let moved = [back(t.p[0]), back(t.p[1]), back(t.p[2])];
-                if over(tri_drop(pc, &moved, t.n, a[0], a[1])) {
-                    hit = true;
-                    return false;
-                }
-                for k in 0..3 {
-                    let (i, j) = (k, (k + 1) % 3);
-                    for band in [[t.p[i], t.p[j], moved[j]], [t.p[i], moved[j], moved[i]]] {
-                        if let Some(n) = normal(&band)
-                            && over(tri_drop(pc, &band, n, a[0], a[1]))
-                        {
-                            hit = true;
-                            return false;
+                let clear = self.scan([min[0] - r, min[1] - r], [max[0] + r, max[1] + r], &|top| top - pc.lift <= low + TOUCH, &mut |t| {
+                    let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
+                    if its != group || t.zmax - pc.lift <= low + TOUCH {
+                        return true;
+                    }
+                    if over(tri_drop(&pc, &t.p, t.n, a[0], a[1])) {
+                        return false;
+                    }
+                    if still {
+                        return true;
+                    }
+                    let moved = [back(t.p[0]), back(t.p[1]), back(t.p[2])];
+                    if over(tri_drop(&pc, &moved, t.n, a[0], a[1])) {
+                        return false;
+                    }
+                    for k in 0..3 {
+                        let (i, j) = (k, (k + 1) % 3);
+                        for band in [[t.p[i], t.p[j], moved[j]], [t.p[i], moved[j], moved[i]]] {
+                            if let Some(n) = normal(&band)
+                                && over(tri_drop(&pc, &band, n, a[0], a[1]))
+                            {
+                                return false;
+                            }
                         }
                     }
+                    true
+                });
+                if !clear {
+                    hit = true;
+                    break 'all;
                 }
             }
-            true
-        });
+        }
         Ok(if hit { MoveCheck::Hit } else { MoveCheck::Clear })
     }
 }
