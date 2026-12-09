@@ -190,22 +190,29 @@ fn untangle(lp: &Loop2) -> Option<Vec<Loop2>> {
 
 /// How many times `lp` (lines and arcs, closed, perhaps crossing itself) winds round `p`
 /// counter-clockwise.
-fn winding(lp: &Loop2, p: Vec2) -> i64 {
+pub(crate) fn winding(lp: &Loop2, p: Vec2) -> i64 {
     let tau = std::f64::consts::TAU;
     let mut turn = 0.0;
     for s in &lp.segs {
         let (a, b) = (s.start() - p, s.end() - p);
-        turn += a.cross(b).atan2(a.dot(b));
-        // An arc goes round `p` once more than its chord when `p` lies between the two.
+        let mut along = a.cross(b).atan2(a.dot(b));
+        // An arc goes round `p` once more than its chord when `p` lies between the two; with `p`
+        // on the chord itself (a half circle's centre) the chord's turn is a half turn either
+        // way, and the arc's is the half turn its own way.
         if let Seg2::Arc { center, radius, sweep, .. } = *s
             && (p - center).len() < radius
         {
             let chord = s.end() - s.start();
             let side = |q: Vec2| chord.cross(q - s.start());
-            if side(p) * side(s.mid()) > 0.0 || sweep.abs() >= tau - 1e-12 {
-                turn += sweep.signum() * tau;
+            if sweep.abs() >= tau - 1e-12 {
+                along += sweep.signum() * tau;
+            } else if side(p).abs() <= 1e-12 * chord.dot(chord) {
+                along = sweep.signum() * std::f64::consts::PI;
+            } else if side(p) * side(s.mid()) > 0.0 {
+                along += sweep.signum() * tau;
             }
         }
+        turn += along;
     }
     (turn / tau).round() as i64
 }
@@ -292,7 +299,7 @@ fn clear_of_the_rest(regions: &[Region2], tidied: &[Region2], eps: f64) -> bool 
 /// How near two lines or arcs come (0 where they meet): the nearest of either one's ends to the
 /// other, or, where it is nearer, a point inside both on the line through a centre (an arc's
 /// nearest approach to a line or another arc lies there).
-fn seg_gap(a: &Seg2, b: &Seg2) -> f64 {
+pub(crate) fn seg_gap(a: &Seg2, b: &Seg2) -> f64 {
     if !seg_meets_seg(a, b).is_empty() {
         return 0.0;
     }
@@ -969,6 +976,18 @@ mod tests {
             ],
         };
         assert_eq!((winding(&half, v(0.0, 1.0)), winding(&half, v(0.0, -1.0)), winding(&half, v(1.9, 0.5))), (1, 0, 1));
+        // A circle as two half circles, points on their shared chord: inside it, and outside it
+        // past its ends.
+        let halves = Loop2 {
+            segs: vec![
+                Seg2::Arc { center: v(0.0, 0.0), radius: 2.0, start: std::f64::consts::PI, sweep: -std::f64::consts::PI },
+                Seg2::Arc { center: v(0.0, 0.0), radius: 2.0, start: 0.0, sweep: -std::f64::consts::PI },
+            ],
+        };
+        for x in [-1.9, -0.5, 0.0, 1.0, 1.9] {
+            assert_eq!(winding(&halves, v(x, 0.0)), -1, "{x}");
+        }
+        assert_eq!((winding(&halves, v(2.1, 0.0)), winding(&halves, v(-3.0, 0.0))), (0, 0));
     }
 
     #[test]
