@@ -245,11 +245,17 @@ pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>]
     let Some((min, max)) = extent(region) else { return Ok(Planned::default()) };
     let link_z = part.bounds().map_or(s.link_z, |b| (b.max[2] + stack.below_tip() + s.tolerance).max(s.link_z));
 
+    let t = std::time::Instant::now();
     let sp = split(part, stack, min, max, s, stop)?;
+    crate::timing("steep&shallow split cells", t);
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
+    let t = std::time::Instant::now();
     steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    crate::timing(&format!("steep&shallow steep passes ({} moves so far)", out.moves.len()), t);
+    let t = std::time::Instant::now();
     shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    crate::timing(&format!("steep&shallow shallow passes ({} moves total)", out.moves.len()), t);
     if let Some(end) = at
         && end[2] < link_z
     {
