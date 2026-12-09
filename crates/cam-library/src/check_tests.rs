@@ -20,6 +20,7 @@ fn end_mill() -> Tool {
         overall_length: 72.0,
         shaft_diameter: 10.0,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
@@ -236,4 +237,33 @@ fn keeping_the_valid_tools_cuts_a_long_name_on_a_character() {
     let (kept, problems) = keep_valid(lib);
     assert!(kept.name.len() <= MAX_TEXT && kept.name.chars().all(|c| c == 'é'));
     assert_eq!(problems.len(), 1);
+}
+
+#[test]
+fn every_shaft_section_above_the_neck_is_read_checked_and_kept() {
+    // A quarter-inch 90 degree dovetail: a 0.154 in neck, then a section that flares to the
+    // 0.25 in shank over 0.063 in.
+    let inch = 25.4;
+    let mut t = end_mill();
+    t.kind = ToolKind::DovetailMill;
+    t.neck_diameter = Some(0.154 * inch);
+    t.shaft = vec![HolderSegment { height: 0.063 * inch, lower_diameter: 0.154 * inch, upper_diameter: 0.25 * inch }];
+    assert_eq!(check_tool(0, &t), vec![]);
+    let text = serde_json::to_string(&t).unwrap_or_default();
+    let back: Tool = serde_json::from_str(&text).unwrap_or_else(|_| end_mill());
+    assert_eq!(back.shaft, t.shaft, "the sections survive a round trip");
+    // A tool written before the field reads as having none, and none is not written.
+    let plain = serde_json::to_value(end_mill()).unwrap_or_default();
+    assert!(plain.get("shaft").is_none());
+    let old: Tool = serde_json::from_value(plain).unwrap_or_else(|_| t.clone());
+    assert!(old.shaft.is_empty());
+    // Sections that run past the stick-out reach into the holder: a warning.
+    let mut deep = t.clone();
+    deep.shaft[0].height = deep.body_length;
+    assert_eq!(fields(&deep, Severity::Warning), vec!["shaft"]);
+    // A section that is not a length, or too many of them, is an error.
+    t.shaft[0].upper_diameter = f64::NAN;
+    assert_eq!(fields(&t, Severity::Error), vec!["shaft[0].upper_diameter"]);
+    t.shaft = vec![HolderSegment { height: 1.0, lower_diameter: 4.0, upper_diameter: 6.0 }; 257];
+    assert_eq!(fields(&t, Severity::Error), vec!["shaft"]);
 }
