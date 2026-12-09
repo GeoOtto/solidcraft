@@ -200,7 +200,11 @@ pub type Spread<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
 
 /// `job(i)` for each `i` in `0..n`, in order, through `spread` when given (else here, one after
 /// another): the answers in order, an error for a job that was lost (it panicked).
-fn spread_jobs<T: Send>(n: usize, spread: Option<Spread<'_>>, job: &(dyn Fn(usize) -> Result<T, ToolpathError> + Sync)) -> Vec<Result<T, ToolpathError>> {
+fn spread_jobs<T: Send>(
+    n: usize,
+    spread: Option<Spread<'_>>,
+    job: &(dyn Fn(usize) -> Result<T, ToolpathError> + Sync),
+) -> Vec<Result<T, ToolpathError>> {
     match spread {
         Some(run) if n > 1 => {
             let slots: Vec<std::sync::Mutex<Option<Result<T, ToolpathError>>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();
