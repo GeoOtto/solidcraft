@@ -675,9 +675,51 @@ fn grow_by_chains<K: Regions>(kernel: &K, prev: &[Region2], chains: &[Chain], ae
 }
 
 /// The front region `grown ∩ piece` after `prev`, and its new chains.
+///
+/// Where the front crosses the piece's walls cleanly (or not at all) the intersection is made
+/// exactly without the kernel ([`crate::trim`]); the kernel takes the touches and grazes.
 fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &[Region2]) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
+    if let Some(next) = crate::trim::intersect_exactly(grown, piece) {
+        return tidy_and_chains(kernel, next, prev);
+    }
     let next = kernel.region_boolean(grown, piece, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-    tidy_and_chains(kernel, next, prev)
+    tidy_and_chains(kernel, close_joints(next), prev)
+}
+
+/// A joint the kernel's own input check (loops closed within ten times the tolerance) refuses.
+const UNCLOSED: f64 = 9.0 * BOOLEAN_TOLERANCE;
+
+/// The most a line's end is moved to close a joint.
+const CLOSE_AT_MOST: f64 = 1e-4;
+
+/// `regions` with each joint left open by more than [`UNCLOSED`] (the kernel's answer at a front
+/// that grazes a wall can end a line 1e-5 from the arc after it, and then refuses that loop as
+/// input) closed by moving the end of a line beside it onto the other piece's end. A move of at
+/// most [`CLOSE_AT_MOST`]: the line keeps within that of where it was.
+fn close_joints(mut regions: Vec<Region2>) -> Vec<Region2> {
+    for r in &mut regions {
+        for lp in std::iter::once(&mut r.outer).chain(r.holes.iter_mut()) {
+            let n = lp.segs.len();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let (end, start) = (lp.segs[i].end(), lp.segs[j].start());
+                let gap = end.dist(start);
+                if !(gap > UNCLOSED && gap <= CLOSE_AT_MOST) {
+                    continue;
+                }
+                if let Seg2::Line { b, .. } = lp.segs[j]
+                    && b.dist(end) > CLOSE_AT_MOST
+                {
+                    lp.segs[j] = Seg2::Line { a: end, b };
+                } else if let Seg2::Line { a, .. } = lp.segs[i]
+                    && a.dist(start) > CLOSE_AT_MOST
+                {
+                    lp.segs[i] = Seg2::Line { a, b: start };
+                }
+            }
+        }
+    }
+    regions
 }
 
 /// `next` with each loop's runs on one circle or line joined, and its chains after `prev`.
