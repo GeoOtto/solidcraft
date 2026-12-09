@@ -95,6 +95,9 @@ pub(crate) fn setup_shown(ctx: &egui::Context, ops: &[&str]) -> bool {
 /// open. Anything that picks or measures toolpaths in the view uses this set, so a hidden one
 /// can't be clicked.
 pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
+    if picking_on_model(ctx) {
+        return Vec::new();
+    }
     let (k, s) = (kept(ctx), selected(ctx));
     // An open operation form's toolpath is drawn in place of the saved one.
     let draft = draft_shown(app);
@@ -105,6 +108,24 @@ pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownT
         .collect();
     drawn.extend(draft.map(|(d, _)| d));
     drawn
+}
+
+fn picking_id() -> egui::Id {
+    egui::Id::unique("manufacture_toolpath_view.picking")
+}
+
+/// Hide every toolpath while an operation form waits for a click on the model (a height, George
+/// 2026-12-09), so the paths neither hide the part nor take the click. Called each frame the
+/// pick waits; the toolpaths come back on their own the frame after it stops, and the eyes and
+/// tree selection are left as they were.
+pub(crate) fn hide_while_picking(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(picking_id(), frame));
+}
+
+/// Whether a form is waiting for a click on the model (this frame or the last).
+pub(crate) fn picking_on_model(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(picking_id())).is_some_and(|f| f + 1 >= ctx.cumulative_frame_nr())
 }
 
 /// The open operation form's toolpath, and whether it matches the form as it is now.

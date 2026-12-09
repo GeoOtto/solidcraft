@@ -582,6 +582,32 @@ fn exact(what: &str, text: &str) -> Option<f64> {
     EXACT.with(|m| m.borrow().iter().find(|(w, t, _)| w == what && t == text).and_then(|(_, _, e)| *e))
 }
 
+/// `text` read with `tool`'s sizes as words (`flute`, `dia`, ...: cam-library `tool_words`);
+/// without a tool word it reads as any other typed value.
+pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
+    use solidcraft_engine::doc::expr;
+    let Some(tool) = tool.filter(|_| solidcraft_cam_library::tool_words::names_tool(text)) else {
+        return length_input::eval(doc, text, kind);
+    };
+    let words = solidcraft_cam_library::tool_words::values(tool);
+    let unit = length_input::unit(doc);
+    let defaults = expr::Defaults::for_unit(unit, expr::unit_info(unit).map_or(1.0, |(_, scale)| scale));
+    let params = std::cell::OnceCell::new();
+    expr::eval_with_defaults(
+        text,
+        &|n| match words.iter().find(|(w, _)| *w == n) {
+            Some((_, mm)) => Ok(expr::Value::length(*mm)),
+            None => params
+                .get_or_init(|| doc.param_values().0)
+                .get(n)
+                .copied()
+                .ok_or_else(|| solidcraft_engine::doc::DocError::Expr(format!("unknown parameter `{n}`"))),
+        },
+        defaults,
+    )?
+    .to_kind(kind)
+}
+
 /// A feed box read back: the exact feed when it still shows the rounded one, else as typed.
 fn eval_feed(doc: &Document, text: &str) -> solidcraft_engine::doc::Result<f64> {
     match exact(length_input::unit(doc), text) {
@@ -1140,12 +1166,19 @@ impl OperationForm {
     }
 
     /// The operation's kind as the program takes it, or why it cannot be made.
+    /// A typed value, which may use the operation's tool's sizes: `-flute + .02` is .020 above the
+    /// end of the flutes (George, 2026-12-09). Bare numbers beside a tool word are in the design's
+    /// unit, as they are alone.
+    pub(crate) fn eval(&self, doc: &Document, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
+        eval_with_tool(doc, doc.manufacture.tool(&self.tool), text, kind)
+    }
+
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
         if let Some(kept) = &self.kept_kind {
             return serde_json::to_value(kept).map_err(|e| e.to_string());
         }
         let len = |text: &str, label: String| -> Result<f64, String> {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
         if self.strategy == StrategyChoice::Probe && !self.from_stock && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
@@ -1159,7 +1192,8 @@ impl OperationForm {
         }
         let passes = || -> Result<Passes, String> {
             let ramp_angle = if self.ramp {
-                let a = length_input::eval(doc, &self.ramp_angle, ValueKind::Angle)
+                let a = self
+                    .eval(doc, &self.ramp_angle, ValueKind::Angle)
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_ramp_angle"), reason = &e.to_string()))?;
                 Some(a)
             } else {
@@ -1253,7 +1287,8 @@ impl OperationForm {
                 Strategy::Trace {
                     curves: geometry,
                     passes: passes()?,
-                    axial_offset: length_input::eval(doc, &self.axial_offset, ValueKind::Length)
+                    axial_offset: self
+                        .eval(doc, &self.axial_offset, ValueKind::Length)
                         .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_axial_offset"), reason = &e.to_string()))?,
                     chamfer,
                 }
@@ -1267,7 +1302,8 @@ impl OperationForm {
                 Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces, rest: true }
             }
             StrategyChoice::Parallel => {
-                let angle = length_input::eval(doc, &self.parallel_angle, ValueKind::Angle)
+                let angle = self
+                    .eval(doc, &self.parallel_angle, ValueKind::Angle)
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_parallel_angle"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
@@ -1277,7 +1313,8 @@ impl OperationForm {
                 if self.slope.trim().is_empty() {
                     return Err(tr!("ui.cam_op_need_slope").to_string());
                 }
-                let slope = length_input::eval(doc, &self.slope, ValueKind::Angle)
+                let slope = self
+                    .eval(doc, &self.slope, ValueKind::Angle)
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
@@ -1306,7 +1343,7 @@ impl OperationForm {
             StrategyChoice::Drill => {
                 let peck = || len(&self.peck, tr!("ui.cam_op_peck").to_string());
                 let dwell = || {
-                    length_input::eval(doc, &self.dwell, ValueKind::Unitless)
+                    self.eval(doc, &self.dwell, ValueKind::Unitless)
                         .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_dwell"), reason = &e.to_string()))
                 };
                 let cycle = match CYCLES.get(self.cycle).copied().unwrap_or("drill") {
@@ -1345,7 +1382,7 @@ impl OperationForm {
     /// other feeds.
     fn probe(&self, doc: &Document, target: Vec<String>) -> Result<Probe, String> {
         let len = |text: &str, label: &str| -> Result<f64, String> {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
         Ok(Probe {
             probe: PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ),
@@ -1364,7 +1401,7 @@ impl OperationForm {
     /// boundary of faces with none picked, or a group with no faces, is refused with what to do.
     fn surfaces(&self, doc: &Document) -> Result<(f64, Boundary3d, Vec<SurfaceGroup>), String> {
         let len = |text: &str, label: &str| -> Result<f64, String> {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
         let tolerance = len(&self.tolerance, tr!("ui.cam_op_tolerance"))?;
         let boundary = match (self.boundary, &self.boundary_region) {
@@ -1398,7 +1435,7 @@ impl OperationForm {
     /// strategy reads only numbers. Empty optional boxes are left to the thread or the hole.
     fn thread_mill(&self, doc: &Document, holes: Vec<String>) -> Result<Strategy, String> {
         let len = |text: &str, label: &str| -> Result<f64, String> {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
         let maybe =
             |text: &str, label: &str| -> Result<Option<f64>, String> { if text.trim().is_empty() { Ok(None) } else { len(text, label).map(Some) } };
@@ -1453,7 +1490,7 @@ impl OperationForm {
     /// control's cycle would; here only that the values read.
     pub(crate) fn engrave(&self, doc: &Document) -> Result<Engrave, String> {
         let len = |text: &str, label: &str| -> Result<f64, String> {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
         let content = if self.serial {
             let digits = self
@@ -1471,7 +1508,8 @@ impl OperationForm {
             }
             EngraveContent::Text { text: self.text.trim().to_string() }
         };
-        let angle = length_input::eval(doc, &self.angle, ValueKind::Angle)
+        let angle = self
+            .eval(doc, &self.angle, ValueKind::Angle)
             .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_angle"), reason = &e.to_string()))?;
         Ok(Engrave {
             content,
@@ -2111,6 +2149,9 @@ pub(crate) fn show(
     refresh_shown(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
+    if matches!(form.pick_into, PickInto::Height(_)) {
+        crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
+    }
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_op_form"));
     // Enter saves, as Save does (George, 2026-12-07). A text box hands its value over as Enter
@@ -2228,6 +2269,18 @@ pub enum PickInto {
     Boundary,
     /// A surface group's faces, until Done.
     Group(usize),
+    /// One click on a face or edge sets this height, then back to the geometry. The toolpaths
+    /// are hidden meanwhile, so they don't take the click (George, 2026-12-09).
+    Height(HeightPick),
+}
+
+/// The height a click on the model sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeightPick {
+    /// The top: the highest point of what was clicked.
+    Top,
+    /// The bottom: the lowest point of what was clicked.
+    Bottom,
 }
 
 /// Take what was just clicked in the view into the form, then clear the selection, so picking
@@ -2243,10 +2296,59 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             form.pick_into = PickInto::Geometry;
             pick_plane(app, form, change);
         }
+        PickInto::Height(which) => {
+            form.pick_into = PickInto::Geometry;
+            pick_height(app, form, which);
+        }
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
         PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) => toggle_picks(app, form, alone || form.single_edges),
     }
     let _ = app.run("select.set", json!({"items": []}));
+}
+
+/// The clicked faces and edges, measured exact along the tool axis: the top takes their highest
+/// point, the bottom their lowest.
+fn pick_height(app: &mut SolveApp, form: &mut OperationForm, which: HeightPick) {
+    use solidcraft_engine::doc::naming;
+    let refs: Vec<String> = {
+        let Ok(st) = app.session.world_state() else { return };
+        app.session
+            .selection
+            .iter()
+            .filter_map(|item| match item {
+                Sel::Face { body, index, .. } => st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n))),
+                Sel::Edge { body, index, .. } => st.body(body).and_then(|b| naming::edge_names(b).get(*index).map(|n| format_geometry_ref(body, n))),
+                _ => None,
+            })
+            .collect()
+    };
+    if refs.is_empty() {
+        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
+        return;
+    }
+    let mut params = json!({"setup": form.setup, "refs": refs});
+    if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
+        o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
+    }
+    let Ok(answer) = app.run("cam.geometry.measure", params) else {
+        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
+        return;
+    };
+    let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
+    let z = match which {
+        HeightPick::Top => items.filter_map(|i| i.get("z_max").and_then(Value::as_f64)).reduce(f64::max),
+        HeightPick::Bottom => items.filter_map(|i| i.get("z_min").and_then(Value::as_f64)).reduce(f64::min),
+    };
+    let Some(z) = z.filter(|z| z.is_finite()) else {
+        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
+        return;
+    };
+    let shown = length_input::shown(&app.session.doc, z);
+    match which {
+        HeightPick::Top => form.top = shown,
+        HeightPick::Bottom => form.bottom = shown,
+    }
+    form.note = None;
 }
 
 /// What the form says when a click picked nothing it takes.
@@ -2824,6 +2926,20 @@ pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: P
     }
 }
 
+/// Under a height: "Pick on the model", or while picking, what to click and a way back.
+fn height_pick_row(ui: &mut egui::Ui, now: PickInto, which: HeightPick) -> Option<Press> {
+    let (id, picking) = match which {
+        HeightPick::Top => ("cam_op_pick_top", "cam_op_pick_top_cancel"),
+        HeightPick::Bottom => ("cam_op_pick_bottom", "cam_op_pick_bottom_cancel"),
+    };
+    if now == PickInto::Height(which) {
+        ui_kit::status_line(ui, tr!("ui.cam_op_height_picking"), ui_kit::StatusTone::Dim);
+        ui_kit::action_row(ui, picking, tr!("ui.cam_op_height_pick_cancel")).then_some(Press::PickInto(PickInto::Geometry))
+    } else {
+        ui_kit::action_row(ui, id, tr!("ui.cam_op_height_pick")).then_some(Press::PickInto(PickInto::Height(which)))
+    }
+}
+
 enum Press {
     None,
     Orientation(usize),
@@ -3029,7 +3145,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             _ => tr!("ui.cam_op_holes_picked", count = &count),
         };
         tip(ui, tr!("ui.cam_op_tip_geometry"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
-        let how = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge) {
+        let how = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
             tr!("ui.cam_op_pick_geometry_back")
         } else if form.pick_into != PickInto::Geometry {
             tr!("ui.cam_op_pick_elsewhere")
@@ -3044,7 +3160,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         // Faces by colour (pick by colour, George 2026-12-07): for every face list.
         let takes_faces = form.pick_into != PickInto::Geometry || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
-        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge) {
+        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
             let colours = colours_of(app, form);
             if !colours.is_empty() {
                 if let Some(c) = draw_colours(ui, &colours, form.colour) {
@@ -3198,7 +3314,13 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     if form.strategy.has_passes() {
         tip(ui, tr!("ui.cam_op_tip_top"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top));
+        if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Top) {
+            press = p;
+        }
         tip(ui, tr!("ui.cam_op_tip_bottom"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
+        if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Bottom) {
+            press = p;
+        }
         match form.strategy {
             StrategyChoice::Parallel | StrategyChoice::Bore => {}
             // Blank or 0 cuts the contour in one pass at full depth (George, 2026-12-07).
