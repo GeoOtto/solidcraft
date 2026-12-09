@@ -234,6 +234,16 @@ fn dovetail_stock_sits_on_its_step_whatever_grip_was_typed() {
     let p = place(&[uses(dovetail(), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 3.0, 20.0, StockAxis::X), None).unwrap();
     assert!(p.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { .. })), "{:?}", p.findings);
     assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -51.0], X);
+    // A tenon taller than the jaws (6 in 4 mm jaws) stands on their floor, never inside the
+    // fixture: the stock's bottom (-30) on the floor, the step 2 mm above the jaws, said.
+    let p = place(&[uses(dovetail(), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 6.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
+    assert_eq!(p.fixtures[0].grip, Some(4.0));
+    assert!(
+        p.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { reason, .. } if reason.contains("2.000 mm above"))),
+        "{:?}",
+        p.findings
+    );
 }
 
 #[test]
