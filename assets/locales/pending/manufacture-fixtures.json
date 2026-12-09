@@ -72,6 +72,7 @@
     "ui.cam.fix_view_failed": "Workholding not drawn:",
     "ui.cam.fix_view_hide": "Hide fixtures",
     "ui.cam.fix_view_not_drawn": "Not drawn:",
+    "ui.cam.fix_view_opacity": "How solid the fixtures are drawn: lower to see the part through them",
     "ui.cam.fix_view_part": "Workholding drawn in part: its models are too detailed to draw whole.",
     "ui.cam.fix_view_show": "Show fixtures"
   },
@@ -148,6 +149,7 @@
     "ui.cam.fix_view_failed": "لم تُرسم أدوات التثبيت:",
     "ui.cam.fix_view_hide": "إخفاء أدوات التثبيت",
     "ui.cam.fix_view_not_drawn": "لم يُرسم:",
+    "ui.cam.fix_view_opacity": "مدى صلابة رسم التثبيتات: اخفضه لرؤية القطعة من خلالها",
     "ui.cam.fix_view_part": "رُسمت أدوات التثبيت جزئيًا: نماذجها مفصّلة أكثر من أن تُرسم كاملة.",
     "ui.cam.fix_view_show": "إظهار أدوات التثبيت"
   },
@@ -224,6 +226,7 @@
     "ui.cam.fix_view_failed": "Spannmittel nicht gezeichnet:",
     "ui.cam.fix_view_hide": "Spannmittel ausblenden",
     "ui.cam.fix_view_not_drawn": "Nicht gezeichnet:",
+    "ui.cam.fix_view_opacity": "Wie massiv die Spannmittel gezeichnet werden: niedriger, um das Teil hindurch zu sehen",
     "ui.cam.fix_view_part": "Spannmittel nur teilweise gezeichnet: Die Modelle sind zu detailliert, um sie ganz zu zeichnen.",
     "ui.cam.fix_view_show": "Spannmittel einblenden"
   },
@@ -300,6 +303,7 @@
     "ui.cam.fix_view_failed": "אמצעי הקיבוע לא צוירו:",
     "ui.cam.fix_view_hide": "הסתרת אמצעי הקיבוע",
     "ui.cam.fix_view_not_drawn": "לא צויר:",
+    "ui.cam.fix_view_opacity": "כמה אטומים המתקנים מצוירים: הנמך כדי לראות את החלק דרכם",
     "ui.cam.fix_view_part": "אמצעי הקיבוע צוירו בחלקם: המודלים מפורטים מדי לציור מלא.",
     "ui.cam.fix_view_show": "הצגת אמצעי הקיבוע"
   },
@@ -376,6 +380,7 @@
     "ui.cam.fix_view_failed": "治具は描画されていません:",
     "ui.cam.fix_view_hide": "治具を隠す",
     "ui.cam.fix_view_not_drawn": "描画されていません:",
+    "ui.cam.fix_view_opacity": "治具の不透明度：下げると治具越しに部品が見えます",
     "ui.cam.fix_view_part": "治具は一部のみ描画されています: モデルが細かすぎて全体を描画できません。",
     "ui.cam.fix_view_show": "治具を表示"
   },
@@ -452,6 +457,7 @@
     "ui.cam.fix_view_failed": "고정구가 그려지지 않았습니다:",
     "ui.cam.fix_view_hide": "고정구 숨기기",
     "ui.cam.fix_view_not_drawn": "그려지지 않음:",
+    "ui.cam.fix_view_opacity": "고정구를 얼마나 불투명하게 그릴지: 낮추면 부품이 비쳐 보입니다",
     "ui.cam.fix_view_part": "고정구가 일부만 그려졌습니다: 모델이 너무 상세해서 전체를 그릴 수 없습니다.",
     "ui.cam.fix_view_show": "고정구 표시"
   },
@@ -528,6 +534,7 @@
     "ui.cam.fix_view_failed": "Chưa vẽ đồ gá:",
     "ui.cam.fix_view_hide": "Ẩn đồ gá",
     "ui.cam.fix_view_not_drawn": "Chưa vẽ:",
+    "ui.cam.fix_view_opacity": "Độ đặc của đồ gá khi vẽ: giảm để nhìn xuyên thấy chi tiết",
     "ui.cam.fix_view_part": "Đồ gá chỉ được vẽ một phần: mô hình quá chi tiết để vẽ toàn bộ.",
     "ui.cam.fix_view_show": "Hiện đồ gá"
   },
@@ -604,6 +611,7 @@
     "ui.cam.fix_view_failed": "未绘制夹具:",
     "ui.cam.fix_view_hide": "隐藏夹具",
     "ui.cam.fix_view_not_drawn": "未绘制:",
+    "ui.cam.fix_view_opacity": "夹具绘制的不透明度：调低可透过夹具看到零件",
     "ui.cam.fix_view_part": "夹具仅部分绘制:模型过于精细，无法完整绘制。",
     "ui.cam.fix_view_show": "显示夹具"
   }

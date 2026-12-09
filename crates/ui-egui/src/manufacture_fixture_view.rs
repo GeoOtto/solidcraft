@@ -1,8 +1,9 @@
 //! A setup's workholding drawn with the model: the vises, risers, plates and parallels of the
 //! setup being edited (with the fixtures as picked in its form), else of the setup or operation
-//! picked in the Manufacture tree, shaded in a muted grey and depth-tested, so the part reads in
-//! front (George, 2026-12-07: see-through edges were disorienting). An eye in the view's corner
-//! hides them. The engine places and meshes them in design coordinates (`shown_fixtures`);
+//! picked in the Manufacture tree, as a see-through solid in a muted grey (George, 2026-12-08:
+//! "a low opacity solid"; see-through edges alone were disorienting, 2026-12-07), so the part
+//! reads through them. An eye in the view's corner hides them, and a slider beside it sets how
+//! solid they are (100% is opaque). The engine places and meshes them in design coordinates (`shown_fixtures`);
 //! nothing here measures or decides geometry.
 //!
 //! Reading a fixture's model is slow the first time (a STEP import), so it runs on a thread of its
@@ -10,7 +11,7 @@
 //! changes.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,6 +24,24 @@ use solidcraft_theme::Tokens;
 use crate::SolveApp;
 use crate::gpu::GpuScene;
 use crate::manufacture_window::{Form, Pick};
+
+/// How solid the fixtures are drawn, in percent (100 opaque). Kept while the program runs.
+static OPACITY: AtomicU8 = AtomicU8::new(DEFAULT_OPACITY);
+
+/// The fixtures' opacity at the start, in percent: the part reads through them.
+pub(crate) const DEFAULT_OPACITY: u8 = 35;
+
+/// The least opacity the slider gives, so a fixture never disappears without the eye.
+const LEAST_OPACITY: u8 = 10;
+
+/// The alpha of the fixtures' faces and of their edges at `opacity` percent: the edges a little
+/// stronger than the faces, so a see-through fixture keeps its outline.
+pub(crate) fn alphas(opacity: u8) -> (u8, u8) {
+    let o = u32::from(opacity.clamp(LEAST_OPACITY, 100));
+    let face = o * 255 / 100;
+    let edge = (o * 2).min(100) * 255 / 100;
+    (u8::try_from(face).unwrap_or(u8::MAX), u8::try_from(edge).unwrap_or(u8::MAX))
+}
 
 /// The shop's fixture library when Preferences names none: the shop's own build only
 /// (`shop-build`; George's shop keeps it there, 2026-12-07), used only when the folder is there.
@@ -189,9 +208,12 @@ fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
 }
 
 /// What the model scene's fixtures depend on, for its cache key.
-pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize) {
+pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8) {
     let hidden = HIDDEN.load(Ordering::Acquire);
-    (hidden, if hidden { 0 } else { current(app).map_or(0, |a| Arc::as_ptr(&a) as usize) })
+    if hidden {
+        return (true, 0, 0);
+    }
+    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), OPACITY.load(Ordering::Acquire))
 }
 
 /// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their
@@ -205,16 +227,21 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let tk = Tokens::get();
     // The body colour darkened: a muted grey of the model's own hue that reads behind the part.
     let dim = |c: u8| (f32::from(c) * 0.55) as u8;
-    let fill = sc.color([dim(tk.body.r()), dim(tk.body.g()), dim(tk.body.b()), 255]);
-    let edge = sc.color([tk.body_edge.r(), tk.body_edge.g(), tk.body_edge.b(), 255]);
+    let opacity = OPACITY.load(Ordering::Acquire);
+    let (face_alpha, edge_alpha) = alphas(opacity);
+    let solid = opacity >= 100;
+    let fill = sc.color([dim(tk.body.r()), dim(tk.body.g()), dim(tk.body.b()), face_alpha]);
+    let edge = sc.color([tk.body_edge.r(), tk.body_edge.g(), tk.body_edge.b(), edge_alpha]);
     let shaded = app.ui.visual_style != 2;
+    // Opaque, or see-through like glass (far sides first): fixtures are closed solids.
+    let face = |sc: &mut GpuScene, p: [f32; 3], n: [f32; 3]| if solid { sc.tri(p, n, fill) } else { sc.glass_tri(p, n, fill) };
     for (_, m) in &shown.meshes {
         if shaded {
             for t in m.triangle_indices() {
                 for k in t {
                     let i = *k as usize;
                     if let (Some(p), Some(n)) = (m.positions.get(i), m.normals.get(i)) {
-                        sc.tri(p.to_f32(), n.to_f32(), fill);
+                        face(sc, p.to_f32(), n.to_f32());
                     }
                 }
             }
@@ -245,7 +272,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
             ] {
                 let n = turn(n);
                 for k in [q[0], q[1], q[2], q[0], q[2], q[3]] {
-                    sc.tri(place(corner(k)), n, fill);
+                    face(sc, place(corner(k)), n);
                 }
             }
         }
@@ -275,6 +302,19 @@ pub(crate) fn show(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
         HIDDEN.store(!hidden, Ordering::Release);
         ui.ctx().request_repaint();
     }
+    let mut notes_at = eye.right_bottom() + egui::vec2(8.0, 0.0);
+    if !hidden {
+        let mut opacity = OPACITY.load(Ordering::Acquire);
+        let slider = egui::Rect::from_min_size(eye.right_top() + egui::vec2(8.0, 2.0), egui::vec2(140.0, 20.0));
+        let moved = ui
+            .put(slider, egui::Slider::new(&mut opacity, LEAST_OPACITY..=100).suffix("%").show_value(true))
+            .on_hover_text(tr!("ui.cam.fix_view_opacity"));
+        if moved.changed() {
+            OPACITY.store(opacity, Ordering::Release);
+            ui.ctx().request_repaint();
+        }
+        notes_at = slider.right_bottom() + egui::vec2(8.0, -2.0);
+    }
     let notes = match shown.as_deref() {
         _ if hidden => Vec::new(),
         Some(Ok(shown)) => notes(shown),
@@ -285,7 +325,7 @@ pub(crate) fn show(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
         return;
     }
     let font = egui::TextStyle::Small.resolve(&painter.ctx().global_style());
-    painter.text(eye.right_bottom() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
+    painter.text(notes_at, egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
 }
 
 /// The lines that say what of `shown` is missing from the drawing, in words.

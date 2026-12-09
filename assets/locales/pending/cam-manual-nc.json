@@ -1,0 +1,6 @@
+{
+  "en": {
+    "ui.cam.finding.manual_pass_through": "{lines} typed NC lines posted as typed, not checked or simulated.",
+    "ui.cam.finding.manual_pass_through_moves": "{lines} typed NC lines posted as typed, not checked or simulated. They can move the machine or change the tool: run them single block the first time."
+  }
+}
