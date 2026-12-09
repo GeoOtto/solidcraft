@@ -200,8 +200,8 @@ pub fn wrap(kinematics: &TableTable, cylinder: &Cylinder, b: f64, flat: &Toolpat
                 let from = at.ok_or_else(|| bad("an arc with no start"))?;
                 flat_arc(from, m.to, *center, *normal, *ccw, tolerance).map_err(|why| bad(&why))?.into_iter().map(|p| (p, MoveKind::Linear)).collect()
             }
-            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
-                return Err(WrapError::Unsupported("cycles, engraved text and probing are not wrapped".into()));
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
+                return Err(WrapError::Unsupported("cycles, engraved text, probing and Manual NC entries are not wrapped".into()));
             }
         };
         for (to, kind) in pieces {

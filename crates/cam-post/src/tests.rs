@@ -1428,6 +1428,7 @@ fn manual_nc(op: &str, action: solidcraft_cam_model::ManualAction) -> Toolpath {
         work_plane: None,
         moves: vec![Move { kind: MoveKind::Manual { action }, to: [0.0; 3], axis: UP, feed: 0.0 }],
         findings: vec![],
+        rotary_lock: None,
     }
 }
 

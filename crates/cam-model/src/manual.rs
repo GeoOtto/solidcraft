@@ -257,6 +257,7 @@ impl ManualNc {
             work_plane: None,
             moves: vec![Move { kind: MoveKind::Manual { action: manual.action.clone() }, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 0.0 }],
             findings,
+            rotary_lock: None,
         })
     }
 }

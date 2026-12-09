@@ -340,6 +340,11 @@ impl Frame {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(IndexedError::Unsupported("probing on a 4th-axis indexed operation is not made yet: probe in its own setup".into()));
             }
+            MoveKind::Manual { .. } => {
+                return Err(IndexedError::Unsupported(
+                    "a Manual NC entry is not placed on a 4th-axis indexed operation: give it its own entry".into(),
+                ));
+            }
         };
         Ok(Move { kind, to: self.point(m.to), axis: self.vector(m.axis), feed: m.feed })
     }
