@@ -928,11 +928,13 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     // absolute heights and becomes a finding.
     let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
     let op = resolved.as_ref().unwrap_or(op);
-    let tool = mfg.tool(&op.tool);
+    // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
+    let manual = solidcraft_doc::manufacture::is_manual_nc(op);
+    let tool = if manual { None } else { mfg.tool(&op.tool) };
     let frame = Frame::of_operation(&setup.wcs, op);
     let made = match (tool, &frame) {
-        (Some(tool), Ok(frame)) => strategy_toolpath(s, st, setup, op, tool, frame),
-        (None, _) => Err(format!("its tool {:?} is not in the program", op.tool)),
+        (None, _) if !manual => Err(format!("its tool {:?} is not in the program", op.tool)),
+        (_, Ok(frame)) => strategy_toolpath(s, st, setup, op, tool, frame),
         (_, Err(why)) => Err(why.clone()),
     };
     let (raw, mut used, bodies_read) = match made {
@@ -957,7 +959,8 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     } else {
         raw
     };
-    // The hand edits, run on it and checked (`manufacture_toolpath_edit`).
+    // The hand edits, run on it and checked (`manufacture_toolpath_edit`). A Manual NC entry
+    // takes no edits (`doc::manufacture` refuses them): it has no tool, so it skips them here.
     let mut toolpath = match (tool, &frame) {
         (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
         _ => (*raw).clone(),
@@ -1013,13 +1016,17 @@ fn strategy_toolpath(
     st: &ModelState,
     setup: &Setup,
     op: &Operation,
-    tool: &Tool,
+    tool: Option<&Tool>,
     frame: &Frame,
 ) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>), String> {
     let op_id = op.id.as_str();
+    // Only a Manual NC entry comes without its tool (`made_toolpath`).
+    let need_tool = || tool.ok_or_else(|| format!("its tool {:?} is not in the program", op.tool));
     // An imported toolpath is read from the design, never made: its findings are red warnings
     // (not checked, model changed, moves missing, holder unproved) that post with it.
-    if let Some(t) = solidcraft_doc::manufacture_locked::toolpath(&s.doc.plugin_data, setup, op, tool, None) {
+    if let Some(tool) = tool
+        && let Some(t) = solidcraft_doc::manufacture_locked::toolpath(&s.doc.plugin_data, setup, op, tool, None)
+    {
         return Ok((Arc::new(t), Vec::new(), None));
     }
     let strategy = match &op.kind {
@@ -1041,16 +1048,18 @@ fn strategy_toolpath(
             let raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
+                Strategy::ManualNc(_) => solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?,
                 // So has scribing: imported curves followed on the part's exact faces.
                 // It never refuses: what it can't scribe is named in its findings.
-                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, frame) {
+                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame) {
                     Some((toolpath, read)) => {
                         used.extend(read);
                         toolpath
                     }
                     None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
                 },
-                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
             };
             Ok((Arc::new(raw), used, None))
         }
@@ -1123,7 +1132,9 @@ pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
 /// The first move's end and the tool axis there, in design coordinates.
 fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
     let frame = toolpath_frame(wcs, t);
-    let m = t.moves.iter().find(|m| !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. }))?;
+    let m = t.moves.iter().find(|m| {
+        !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. } | solidcraft_doc::manufacture::model::MoveKind::Manual { .. })
+    })?;
     let at = frame.point_out(m.to);
     let axis = unit(frame.dir_out(m.axis))?;
     Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))

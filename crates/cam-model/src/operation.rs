@@ -308,6 +308,11 @@ pub enum Strategy {
     /// A toolpath brought in from another program and never regenerated ([`LockedToolpath`]).
     /// Decided 2026-12-07 (integrator, Verify Vera; plan "Imported jobs and locked toolpaths").
     Locked(LockedToolpath),
+    /// A Manual NC entry between two operations: a comment, a stop, an optional stop, a dwell or
+    /// typed lines ([`crate::manual`]). No tool and no cut; only as `OperationKind::ThreeAxis`.
+    /// Its toolpath is [`crate::ManualNc::toolpath`]'s, not a strategy crate's. Decided
+    /// 2026-12-08 (plan "Manual NC", Verify Vera).
+    ManualNc(crate::manual::ManualNc),
 }
 
 fn one() -> u32 {

@@ -436,6 +436,9 @@ pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
 pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
+    if is_manual_nc(op) {
+        return Err(format!("a Manual NC entry has no tool; tool {} can't be given to it", tool.id));
+    }
     let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
     if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
         return Err(if probing {
@@ -607,7 +610,37 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             check_passes(passes)
         }
         Strategy::Locked(l) => check_locked(l),
+        Strategy::ManualNc(m) => m.check(),
     }
+}
+
+/// Whether `op` is a Manual NC entry (in any kind, so a tilted one is found and refused).
+pub fn is_manual_nc(op: &Operation) -> bool {
+    matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. })
+}
+
+/// What a Manual NC entry may not carry (plan "Manual NC"): it has no tool, no speeds or feeds,
+/// no coolant, no hand edits and no work plane.
+fn check_manual_op(op: &Operation) -> Result<(), Refusal> {
+    if matches!(op.kind, OperationKind::Positional { .. }) {
+        return Err("a Manual NC entry has no work plane: make it a 3-axis operation".into());
+    }
+    if !op.tool.trim().is_empty() || op.preset.is_some() {
+        return Err("a Manual NC entry has no tool: leave `tool` empty and `preset` unset".into());
+    }
+    if op.spindle_rpm != 0.0 || op.cutting_feed != 0.0 || op.plunge_feed != 0.0 {
+        return Err("a Manual NC entry has no speeds or feeds: `spindle_rpm`, `cutting_feed` and `plunge_feed` must be 0".into());
+    }
+    if op.coolant != solidcraft_cam_model::Coolant::Off {
+        return Err("a Manual NC entry has no coolant: `coolant` must be off".into());
+    }
+    if op.compensation != solidcraft_cam_model::Compensation::Computer {
+        return Err("a Manual NC entry has no cutter compensation".into());
+    }
+    if !op.edits.is_empty() {
+        return Err("a Manual NC entry has nothing to edit: `edits` must be empty".into());
+    }
+    Ok(())
 }
 
 /// Most moves one imported (locked) toolpath holds.
@@ -778,6 +811,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    if is_manual_nc(op) {
+        check_manual_op(op)?;
+    }
     check_edits(&op.edits)?;
     if let Some(i) = &op.imported {
         check_imported(i)?;
@@ -1190,6 +1226,51 @@ mod tests {
         let facing = op(Strategy::Pencil3d { faces: vec!["part::top".into()] });
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
+    }
+
+    /// Plan "Manual NC": no tool, no speeds, feeds, coolant, comp, edits or work plane.
+    #[test]
+    fn a_manual_nc_entry_carries_no_tool_and_no_cutting_settings() {
+        use solidcraft_cam_model::{ManualAction, ManualNc};
+        let manual = |action: ManualAction| -> Operation {
+            serde_json::from_value(serde_json::json!({
+                "id": "m", "name": "Stop", "tool": "", "preset": null, "spindle_rpm": 0.0, "cutting_feed": 0.0,
+                "plunge_feed": 0.0, "coolant": "off", "kind": OperationKind::ThreeAxis(Strategy::ManualNc(ManualNc { action })),
+                "suppressed": false
+            }))
+            .unwrap()
+        };
+        let stop = || manual(ManualAction::Stop { text: "flip part".into() });
+        assert!(check_operation(&mut stop()).is_ok());
+        assert!(check_operation(&mut manual(ManualAction::Dwell { seconds: 2.0 })).is_ok());
+        assert!(check_operation(&mut manual(ManualAction::Dwell { seconds: 0.0 })).is_err());
+        assert!(check_operation(&mut manual(ManualAction::PassThrough { lines: vec!["M30".into()] })).is_err());
+        let mut tooled = stop();
+        tooled.tool = "t".into();
+        assert!(check_operation(&mut tooled).is_err());
+        let mut fast = stop();
+        fast.spindle_rpm = 1000.0;
+        assert!(check_operation(&mut fast).is_err());
+        let mut wet = stop();
+        wet.coolant = solidcraft_cam_model::Coolant::Flood;
+        assert!(check_operation(&mut wet).is_err());
+        let mut comp = stop();
+        comp.compensation = solidcraft_cam_model::Compensation::Wear;
+        assert!(check_operation(&mut comp).is_err());
+        let mut tilted = stop();
+        tilted.kind = OperationKind::Positional {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            strategy: Strategy::ManualNc(ManualNc { action: ManualAction::OptionalStop }),
+        };
+        assert!(check_operation(&mut tilted).is_err());
+        assert!(check_operation_tool(&stop(), &serde_json::from_value(serde_json::json!({
+            "id": "t", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "",
+            "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 0.0, "tip_angle": null,
+            "flute_length": 10.0, "shoulder_length": 20.0, "body_length": 30.0, "overall_length": 60.0,
+            "shaft_diameter": 6.0, "flutes": 3, "thread_pitch": null, "material": null, "coolant": "off", "holder": null
+        })).unwrap()).is_err());
     }
 
     #[test]
