@@ -694,7 +694,9 @@ impl OperationForm {
             spring_pass: false,
             direction: 0,
             tolerance: len(strategy.tolerance()),
-            cut_direction: 0,
+            // 3D finishing cuts both ways on a new operation (George, 2026-12-09: "when we do
+            // 3d stuff we use both ways"); one way stays a choice.
+            cut_direction: 2,
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
             boundary: 0,
@@ -962,7 +964,8 @@ impl OperationForm {
             Boundary3d::Part => (0, Vec::new(), None),
             Boundary3d::Stock => (1, Vec::new(), None),
             Boundary3d::Faces { faces } => (2, faces.clone(), None),
-            Boundary3d::Region { loops } => (3, Vec::new(), Some(loops.clone())),
+            Boundary3d::Around => (3, Vec::new(), None),
+            Boundary3d::Region { loops } => (4, Vec::new(), Some(loops.clone())),
         };
         self.groups = surfaces
             .iter()
@@ -1370,7 +1373,8 @@ impl OperationForm {
         let boundary = match (self.boundary, &self.boundary_region) {
             (2, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
             (2, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
-            (3, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
+            (3, _) => Boundary3d::Around,
+            (4, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
             (1, _) => Boundary3d::Stock,
             _ => Boundary3d::Part,
         };
@@ -3404,7 +3408,8 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
             ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
         });
     }
-    let mut boundaries = vec![tr!("ui.cam_op_boundary_part"), tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces")];
+    let mut boundaries =
+        vec![tr!("ui.cam_op_boundary_part"), tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_around")];
     if form.boundary_region.is_some() {
         boundaries.push(tr!("ui.cam_op_boundary_region"));
     }

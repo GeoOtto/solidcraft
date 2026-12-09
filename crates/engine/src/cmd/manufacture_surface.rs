@@ -182,6 +182,28 @@ fn make_3d(
                 loops
             }
         }
+        Boundary3d::Around => {
+            // The tool's edge passes outside the stock and a tool width outside the part's
+            // outline, on every side: one box round both.
+            let reach = 0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + tolerance;
+            let mut lo = [f64::INFINITY; 2];
+            let mut hi = [f64::NEG_INFINITY; 2];
+            let mut take = |p: [f64; 2], d: f64| {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(p[k] - d);
+                    hi[k] = hi[k].max(p[k] + d);
+                }
+            };
+            if let Ok(stock) = boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref()) {
+                stock.iter().flatten().for_each(|p| take(*p, reach));
+            }
+            let grow = tool.diameter + passes.radial_stock_to_leave.max(0.0);
+            solidcraft_cam_surface::silhouette::outline(part, grow, stop).map_err(|e| e.to_string())?.iter().flatten().for_each(|p| take(*p, 0.0));
+            if !(lo[0] < hi[0] && lo[1] < hi[1]) {
+                return Err("neither the stock nor the part's outline could be read to go round them".into());
+            }
+            vec![vec![[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]]
+        }
         Boundary3d::Faces { .. } => {
             asked.push("A boundary from the silhouette of faces is not built yet: the stock was used as the boundary".to_string());
             boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
@@ -493,7 +515,7 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
             Ok(loops.clone())
         }
         Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
-        Boundary3d::Part => Err("the part's outline is read with the part".into()),
+        Boundary3d::Part | Boundary3d::Around => Err("the part's outline is read with the part".into()),
     }
 }
 

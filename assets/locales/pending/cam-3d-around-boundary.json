@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam_op_boundary_around": "All the way around the part and stock"
+  },
+  "ar": {
+    "ui.cam_op_boundary_around": "حول القطعة والخامة بالكامل"
+  },
+  "de": {
+    "ui.cam_op_boundary_around": "Ganz um Bauteil und Rohteil herum"
+  },
+  "he": {
+    "ui.cam_op_boundary_around": "מסביב לכל החלק והחומר הגולמי"
+  },
+  "ja": {
+    "ui.cam_op_boundary_around": "部品と素材の周囲すべて"
+  },
+  "ko": {
+    "ui.cam_op_boundary_around": "부품과 소재 둘레 전체"
+  },
+  "vi": {
+    "ui.cam_op_boundary_around": "Đi hết vòng quanh chi tiết và phôi"
+  },
+  "zh": {
+    "ui.cam_op_boundary_around": "绕零件和毛坯一整圈"
+  }
+}

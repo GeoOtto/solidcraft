@@ -849,7 +849,7 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
         return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
     }
     match boundary {
-        Boundary3d::Stock | Boundary3d::Part => Ok(()),
+        Boundary3d::Stock | Boundary3d::Part | Boundary3d::Around => Ok(()),
         Boundary3d::Faces { faces } => {
             if faces.is_empty() {
                 return Err("a `faces` boundary must name at least one face".into());
