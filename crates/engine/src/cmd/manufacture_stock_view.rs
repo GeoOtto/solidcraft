@@ -123,9 +123,15 @@ impl StockViewJob {
 /// stock is still shown, and the programmer is told what it lacks).
 pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<String> {
     let op_name = |id: &str| mfg.find_operation(id).map_or(id.to_string(), |(a, b)| mfg.setups[a].operations[b].name.clone());
+    let setup_name = |id: &str| mfg.setup(id).map_or(id.to_string(), |su| su.name.clone());
+    run_notes_named(done, &op_name, &setup_name)
+}
+
+/// [`run_notes`] with the operations' and setups' names from `op_name` and `setup_name` (by id).
+pub(crate) fn run_notes_named(done: &process::ProcessStock, op_name: &dyn Fn(&str) -> String, setup_name: &dyn Fn(&str) -> String) -> Vec<String> {
     let mut out = Vec::new();
     for n in &done.not_run {
-        let name = mfg.setup(&n.setup).map_or(n.setup.clone(), |su| su.name.clone());
+        let name = setup_name(&n.setup);
         out.push(format!("setup '{name}' could not be simulated, so none of its cuts are in the stock ({})", n.why));
     }
     for ss in &done.setups {

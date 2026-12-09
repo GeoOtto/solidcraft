@@ -108,4 +108,7 @@ fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes(
     let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");
+    // Stock to body says the same through its own names (it has no design's Manufacture to hand).
+    let named = super::run_notes_named(&done, &|id: &str| id.to_string(), &|_: &str| "OP-X".to_string());
+    assert!(named.len() == 1 && named[0].contains("setup 'OP-X' could not be simulated"), "{named:?}");
 }

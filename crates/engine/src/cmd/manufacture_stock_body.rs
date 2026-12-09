@@ -189,6 +189,17 @@ fn simulate(
             }
         }
     }
+    // Moves the run could not follow and setups it could not make a stock for are left out of
+    // the body: each is said (George's go-through rule), the operations that failed whole above.
+    let setup_name = |id: &str| p.setups.iter().find(|(su, _)| su.id == id).map_or_else(|| id.to_string(), |(su, _)| su.name.clone());
+    let op_name =
+        |id: &str| p.setups.iter().find_map(|(su, _)| su.operations.iter().find(|o| o.id == id)).map_or_else(|| id.to_string(), |o| o.name.clone());
+    warnings.extend(
+        super::manufacture_stock_view::run_notes_named(&done, &op_name, &setup_name)
+            .into_iter()
+            .filter(|n| !n.contains("could not be followed to its end"))
+            .map(|n| n.replace("are in the stock", "are in the body")),
+    );
     let stock = match (&p.operation, with_operations) {
         (Some(op), true) => done.after(&su.id, op),
         _ => done.after_setup(&su.id),
