@@ -44,6 +44,7 @@ pub mod resolve;
 pub mod slot;
 pub mod thread;
 pub mod trace;
+mod trim;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -372,6 +373,7 @@ pub fn generate_until<K: Regions>(
         Strategy::Probe(_) => return Err(ToolpathError::Unsupported("probing here (made above)")),
         // Scribing drops imported curves onto the part's surface: `solidcraft-cam-scribe` makes it.
         Strategy::Scribe { .. } => return Err(ToolpathError::Unsupported("scribing here (the scribing crate makes it)")),
+        Strategy::DovetailFlanks { .. } => return Err(ToolpathError::Unsupported("dovetail flanks (not built yet: plan \"Dovetail pre-op OP 40\")")),
         Strategy::ManualNc(_) => return Err(ToolpathError::Unsupported("a Manual NC entry here (cam-model's `ManualNc::toolpath` makes it)")),
         Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
