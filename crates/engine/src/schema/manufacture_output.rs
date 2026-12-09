@@ -1,0 +1,178 @@
+//! Typed contracts for what the Manufacture workspace makes from a setup: the simulation
+//! (`cam.simulate`), the posted program and its setup sheet (`cam.post`), and the job the design
+//! was opened for (`cam.job`, `cam.job.set`).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Simulate one setup's toolpaths.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SimulateParams {
+    /// The setup's id.
+    pub setup: String,
+}
+
+/// One operation's share of a simulation.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct SimulatedOperation {
+    /// The operation's id.
+    pub operation: String,
+    pub name: String,
+    /// False when the operation has no toolpath yet; its numbers are then zero.
+    pub generated: bool,
+    /// mm at feed.
+    pub cutting_distance: f64,
+    /// mm at rapid.
+    pub rapid_distance: f64,
+    /// Seconds at the programmed feeds.
+    pub feed_time: f64,
+    /// Seconds at the machine's rapid rate; `null` without a machine.
+    pub rapid_time: Option<f64>,
+    /// Lowest and highest tool tip, mm, in the setup's WCS.
+    pub min_z: Option<f64>,
+    pub max_z: Option<f64>,
+}
+
+/// Something the simulation found wrong.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct SimulationIssue {
+    /// The operation it happens in.
+    pub operation: String,
+    /// `rapid_into_stock`, `holder_hits_stock`, `gouge` (the tool cuts into the part),
+    /// `part_collision` (the shank or holder in the part, or the tool in it on a rapid),
+    /// `fixture` (any part of the tool touches a fixture), `travel`, `unreachable` or
+    /// `not_generated`. The first three of the part's (`gouge`, `part_collision`, `fixture`) are
+    /// the ones Post holds for.
+    pub kind: String,
+    /// What happened, in words.
+    pub message: String,
+    /// Where the tool tip was, mm, in the setup's WCS, when known.
+    pub at: Option<[f64; 3]>,
+    /// How deep, mm, when it is a depth.
+    #[serde(default)]
+    pub depth: Option<f64>,
+    /// Where the tool tip was in the design's coordinates (to show it in the viewport).
+    #[serde(default)]
+    pub design_at: Option<[f64; 3]>,
+}
+
+/// The result of `cam.simulate`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct SimulateResult {
+    pub setup: String,
+    /// The setup's operations that are not suppressed, in program order.
+    pub operations: Vec<SimulatedOperation>,
+    /// Totals over the operations.
+    pub cutting_distance: f64,
+    pub rapid_distance: f64,
+    pub feed_time: f64,
+    pub rapid_time: Option<f64>,
+    /// Feed time plus rapid time, seconds (tool changes not counted); `null` without a machine.
+    pub cycle_time: Option<f64>,
+    /// True once the toolpaths were checked against the stock, the part and the fixtures. False
+    /// means only the times and distances were worked out; `warnings` says why.
+    pub checked: bool,
+    /// What the checks found; empty when nothing was found (or nothing was checked).
+    pub issues: Vec<SimulationIssue>,
+    pub warnings: Vec<String>,
+    /// What the part and fixture check could not check, and why (as in `cam.post`). Empty when
+    /// every operation was checked against the part.
+    pub unchecked: Vec<String>,
+    /// The lines shown in red at the top: hits on the part, a fixture or the stock, what was not
+    /// checked, operations left out. They hold nothing back (George, 2026-12-08).
+    pub alerts: Vec<String>,
+}
+
+/// Post one setup: write its program and, beside it, its setup sheet.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PostParams {
+    /// The setup's id.
+    pub setup: String,
+    /// The program file to write. Without it: `<sheet folder>/OP<n>/<OP<n> part WO>.nc`, from the
+    /// job's sheet folder (`cam.job`) and the setup's op number.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The id of a machine in the program's machine list to post for, instead of the setup's own.
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// The control's program number (Haas `O` number, 1 to 99999). Without it: the setup's op number.
+    #[serde(default)]
+    pub program_number: Option<u32>,
+    /// Ignored: a post is always written now, whatever the checks find (George, 2026-12-08); what
+    /// they find is in `alerts`. Kept so older callers are still read.
+    #[serde(default)]
+    pub anyway: bool,
+}
+
+/// The result of `cam.post`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct PostResult {
+    pub setup: String,
+    /// The folder the files went into.
+    pub folder: String,
+    /// The program file written; `null` when no program could be written yet (`warnings` says why).
+    pub program: Option<String>,
+    /// Every program file written, `program` first: a tool loaded by hand gets a program of its
+    /// own, named with its program number.
+    pub programs: Vec<String>,
+    /// The setup sheet file written beside it (`crates/cam-sheet/SCHEMA.md`).
+    pub sheet: String,
+    /// Lines in the program.
+    pub lines: usize,
+    pub warnings: Vec<String>,
+    /// True only when Stop was pressed before the program was written: nothing was written.
+    pub held: bool,
+    /// Where a tool cuts into the part or touches a fixture (`gouge`, `part_collision`, `fixture`),
+    /// deepest first. Said in `alerts`; the program is written all the same.
+    pub part_hits: Vec<SimulationIssue>,
+    /// Where a rapid takes the tool through material, or the shank or holder rubs material on a
+    /// feed move (`rapid_into_stock`, `holder_hits_stock`), on the job's conservative in-process
+    /// stock; one within the check's margin says "may touch". Said in `alerts`.
+    pub stock_hits: Vec<SimulationIssue>,
+    /// What the part check could not check, and why (an error, an operation left unchecked, the
+    /// check stopped). Said in `alerts`.
+    pub unchecked: Vec<String>,
+    /// The lines shown in red at the top of the result, and first on the setup sheet: hits, what
+    /// was not checked, operations left out of the program. They hold nothing back.
+    pub alerts: Vec<String>,
+}
+
+/// Set the job the design is being programmed for. Every field left out is cleared.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct JobSetParams {
+    /// The shop's Work Order, such as `26-1177`.
+    #[serde(default)]
+    pub work_order: Option<String>,
+    /// The part number.
+    #[serde(default)]
+    pub part: Option<String>,
+    /// The part's revision.
+    #[serde(default)]
+    pub rev: Option<String>,
+    /// The shop's op number (the `n` of `OP<n>`).
+    #[serde(default)]
+    pub op: Option<u32>,
+    /// The folder programs and sheets are filed under: each setup's files go in its `OP<n>` folder
+    /// inside it.
+    #[serde(default)]
+    pub sheet_folder: Option<String>,
+}
+
+/// Read the job (takes nothing).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct JobParams {}
+
+/// The result of `cam.job` and `cam.job.set`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Job {
+    /// `{work_order, part_number, revision, op_number, sheet_folder}`, each `null` when not given.
+    #[schemars(with = "Value")]
+    pub job: Value,
+    /// A short line such as `WO 26-1177 · ACME-1234 rev B · OP50`; `null` when nothing was given.
+    pub title: Option<String>,
+}
