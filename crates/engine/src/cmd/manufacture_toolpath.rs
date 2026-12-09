@@ -270,7 +270,7 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// The loops' regions, the bodies they came from and the height of the first edge.
 type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
 
-fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
+pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
     let mut level_z = None;
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut out = Vec::new();

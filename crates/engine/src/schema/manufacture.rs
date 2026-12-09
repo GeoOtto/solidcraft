@@ -305,6 +305,11 @@ pub struct OperationUpdateParams {
     /// Suppressed operations stay in the program but make no toolpath and are not posted.
     #[serde(default)]
     pub suppressed: Option<bool>,
+    /// For an operation rebuilt from an imported job: lines of what did not carry over that the
+    /// programmer has dealt with, each exactly as the operation holds it. They are taken off, so
+    /// their red findings go. Only lines it holds can be taken off; none can be added.
+    #[serde(default)]
+    pub clear_import_gaps: Vec<String>,
 }
 
 /// Name one operation.

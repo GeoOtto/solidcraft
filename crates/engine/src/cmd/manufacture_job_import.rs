@@ -2,6 +2,9 @@
 //! program. The bundle (`solidcraft-cam-job/1`, read and checked by `solidcraft-cam-import`) gives
 //! setups, tools and operations; every operation becomes an imported (locked) toolpath whose
 //! moves are kept with the design ([`solidcraft_doc::manufacture_locked`]) and never regenerated.
+//! One the exporter describes in Millmold's terms (its `rebuild` block) is also rebuilt as a live
+//! operation, its picks found on the exact model ([`super::manufacture_rebuild`]), with the
+//! imported toolpath kept suppressed directly under it to compare with.
 //!
 //! Nothing is trusted on the way in: each tool and operation is checked as a hand-made one is,
 //! one that is refused is left out and named in the reply, and an operation arrives unchecked
@@ -117,7 +120,9 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "too many setups in the program"));
     }
 
+    let st = s.world_state()?;
     let mut made_operations = Vec::new();
+    let mut rebuilt_operations = Vec::new();
     let mut cleared = Vec::new();
     for theirs in job.operations {
         let mut op = theirs.operation;
@@ -150,6 +155,29 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                     cleared.push(name.clone());
                 }
                 op.id = new_id(s, "op")?;
+                // Rebuilt as a live operation when the exporter said what it is; the imported
+                // toolpath is then kept suppressed directly under it, to compare with.
+                let live = match &theirs.rebuild {
+                    None => None,
+                    Some(r) => match rebuilt_op(new_id(s, "op")?, &st, &program, at, &op, &theirs.moves, r, &job.source) {
+                        Ok(live) => Some(live),
+                        Err(why) => {
+                            notes.push(format!("Operation {name:?} came in as an imported toolpath only, not rebuilt: {why}"));
+                            None
+                        }
+                    },
+                };
+                if let Some(live) = live {
+                    if program.setups[at].operations.len() + 2 > mfg::MAX_OPERATIONS {
+                        notes.push(format!("Operation {name:?} came in as an imported toolpath only, not rebuilt: its setup is full"));
+                    } else {
+                        op.name = original_name(&op.name);
+                        op.suppressed = true;
+                        made_operations.push(live.id.clone());
+                        rebuilt_operations.push(live.id.clone());
+                        program.setups[at].operations.push(live);
+                    }
+                }
                 made_operations.push(op.id.clone());
                 program.setups[at].operations.push(op);
             }
@@ -164,8 +192,57 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = s.doc_mut();
     doc.manufacture = Arc::new(program);
     doc.plugin_data = stored;
-    serde_json::to_value(JobImported { setups: made_setups, operations: made_operations, tools_added, model: job.model, notes })
+    serde_json::to_value(JobImported { setups: made_setups, operations: made_operations, rebuilt: rebuilt_operations, tools_added, model: job.model, notes })
         .map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// The name the kept original takes beside its rebuilt operation, within the name length.
+fn original_name(name: &str) -> String {
+    const SUFFIX: &str = " (imported original)";
+    let keep = mfg::MAX_NAME_CHARS.saturating_sub(SUFFIX.chars().count());
+    format!("{}{SUFFIX}", name.chars().take(keep).collect::<String>())
+}
+
+/// The live operation `id` that `locked` (an imported operation of setup `at`) is rebuilt as from
+/// the exporter's block `r`, checked as a hand-made one is. `Err` says why it isn't.
+#[allow(clippy::too_many_arguments)]
+fn rebuilt_op(
+    id: String,
+    st: &solidcraft_doc::ModelState,
+    program: &mfg::Manufacture,
+    at: usize,
+    locked: &model::Operation,
+    moves: &[model::Move],
+    r: &import::Rebuild,
+    source: &str,
+) -> std::result::Result<model::Operation, String> {
+    let setup = &program.setups[at];
+    let tool = program.tool(&locked.tool).ok_or("its tool was left out")?;
+    let made = super::manufacture_rebuild::rebuild(st, setup, locked, tool, moves, r)?;
+    let words = [source.trim(), r.source_type.trim()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
+    let mut live = model::Operation {
+        id,
+        name: locked.name.clone(),
+        tool: locked.tool.clone(),
+        preset: None,
+        spindle_rpm: locked.spindle_rpm,
+        cutting_feed: locked.cutting_feed,
+        plunge_feed: locked.plunge_feed,
+        coolant: locked.coolant,
+        compensation: locked.compensation,
+        kind: made.kind,
+        suppressed: false,
+        edits: Vec::new(),
+        feeds_source: model::FeedsSource::Typed,
+        imported: Some(model::ImportedFrom {
+            source: words.chars().take(model::ImportedFrom::MAX_TEXT_CHARS).collect(),
+            original: Some(locked.id.clone()),
+            gaps: made.gaps.into_iter().take(model::ImportedFrom::MAX_GAPS).collect(),
+        }),
+    };
+    mfg::check_operation(&mut live)?;
+    mfg::check_operation_tool(&live, tool)?;
+    Ok(live)
 }
 
 #[cfg(test)]
