@@ -245,9 +245,52 @@ pub enum Strategy {
         depth: f64,
         passes: Passes,
     },
+    /// The two flanks of a dovetail tenon, cut with a [`crate::ToolKind::DovetailMill`] in the
+    /// pre-op that makes the tenon (OP 40, tenon up). Decided 2026-12-09 (Verify Vera, plan
+    /// "Dovetail pre-op OP 40"); the rules a toolpath follows:
+    ///
+    /// - `tenon` is the op's own copy, in this setup's frame (tenon pointing up, +Z), running along
+    ///   `tenon.along`; `at` is the middle of its root (where it meets the stock, `width` wide) on
+    ///   the step floor, in WCS coordinates, so the far face is `tenon.height` above it. The button
+    ///   puts `at` under the WCS on the stock's middle line. It is never read from another
+    ///   setup's stock; a tenon that differs from the held setup's is a finding, never a refusal.
+    /// - Angles: `tenon.angle` is from vertical (the tool axis), the same convention as the
+    ///   tool's `taper_angle` (half angle from the axis), so a 45° tenon wants a 45° cutter. More
+    ///   than 0.1° apart is a finding; the cut follows the cutter.
+    /// - The tip, at the tool's `diameter`, runs on the step floor plus `axial_stock`, its centre
+    ///   `width / 2 + diameter / 2 + radial_stock` from the tenon's middle line (a corner radius
+    ///   leaves its fillet at the root). The whole height is cut at one depth.
+    /// - `radial_passes` come in from outside, `stepover` apart (read when more than one); each
+    ///   flank is its own run, cut in `direction` (climb or conventional; both-ways is refused).
+    /// - Entry and exit run along the tenon from beyond the stock's ends, with no plunge and no
+    ///   lift while the tool is under the overhang; links between runs go the same way.
+    /// - From `passes` only `clearance_height` and `retract_height` are read (as Scribe).
+    /// - A tool that is not a dovetail mill gives an empty toolpath with a finding; reach shorter
+    ///   than the tenon or a neck that would touch the far edge are findings (that flank left
+    ///   out), never a refusal. Computer compensation only.
+    DovetailFlanks {
+        tenon: crate::Tenon,
+        at: Vec3,
+        #[serde(default)]
+        radial_stock: f64,
+        #[serde(default)]
+        axial_stock: f64,
+        #[serde(default = "one_pass")]
+        radial_passes: u32,
+        #[serde(default)]
+        stepover: f64,
+        #[serde(default)]
+        direction: CutDirection,
+        passes: Passes,
+    },
     /// A toolpath brought in from another program and never regenerated ([`LockedToolpath`]).
     /// Decided 2026-12-07 (integrator, Verify Vera; plan "Imported jobs and locked toolpaths").
     Locked(LockedToolpath),
+    /// A Manual NC entry between two operations: a comment, a stop, an optional stop, a dwell or
+    /// typed lines ([`crate::manual`]). No tool and no cut; only as `OperationKind::ThreeAxis`.
+    /// Its toolpath is [`crate::ManualNc::toolpath`]'s, not a strategy crate's. Decided
+    /// 2026-12-08 (plan "Manual NC", Verify Vera).
+    ManualNc(crate::manual::ManualNc),
 }
 
 fn one() -> u32 {

@@ -83,6 +83,7 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         overall_length: 60.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
