@@ -92,7 +92,6 @@ solidcraft-cam-surface = { workspace = true }
 solidcraft-cam-engrave = { workspace = true }
 # scribing imported curves on the part's exact faces (cam-surface reads the faces)
 solidcraft-cam-scribe = { workspace = true }
-solidcraft-cam-surface = { workspace = true }
 solidcraft-cam-edit = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-cam-fixture = { workspace = true }
