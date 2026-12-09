@@ -55,6 +55,9 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
+        // A 4th-axis operation's heights are in its tilted frames, not the WCS the references are
+        // measured in: its typed heights stand until references are worked out per frame.
+        OperationKind::RotaryIndexed { .. } | OperationKind::Wrapped { .. } => None,
     }
 }
 
@@ -84,6 +87,9 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
         },
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
+        // A 4th-axis operation's heights are in its tilted frames, not the WCS the references are
+        // measured in: its typed heights stand until references are worked out per frame.
+        OperationKind::RotaryIndexed { .. } | OperationKind::Wrapped { .. } => None,
     }
 }
 

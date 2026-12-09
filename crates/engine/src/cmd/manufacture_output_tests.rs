@@ -87,6 +87,7 @@ fn hand_path(op: &str) -> Toolpath {
         coolant: Coolant::Flood,
         work_plane: None,
         findings: Vec::new(),
+        rotary_lock: None,
         moves: vec![
             mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0),
             mv(MoveKind::Linear, [0.0, 0.0, 0.0], 600.0),
