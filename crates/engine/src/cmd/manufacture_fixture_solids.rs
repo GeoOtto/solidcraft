@@ -397,6 +397,12 @@ fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<sol
     Ok(i)
 }
 
+/// A model read for a picture: taken from the kept models while its file keeps its size and time,
+/// else read and held to its hash; `None` when it can't be used.
+pub(crate) fn read_model_for_picture(folder: &Path, model: &ModelRef) -> Option<Arc<solidcraft_kernel::StepImport>> {
+    read_model(folder, model, true).ok()
+}
+
 /// How far a jaw version's plates may stand from the jaw bodies they replace, mm (Verify Vera).
 pub const JAW_VERSION_GAP: f64 = 0.5;
 

@@ -282,7 +282,7 @@ fn utc_now() -> Option<String> {
     Some(iso_utc(since.as_secs()))
 }
 
-fn display_units(s: &Session) -> DisplayUnits {
+pub(crate) fn display_units(s: &Session) -> DisplayUnits {
     if s.doc.units.trim().eq_ignore_ascii_case("in") { DisplayUnits::Inches } else { DisplayUnits::Millimetres }
 }
 

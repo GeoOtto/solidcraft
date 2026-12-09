@@ -260,6 +260,7 @@ pub mod manufacture_fixture_view;
 pub mod manufacture_fixture_edit;
 mod manufacture_fixtures;
 mod manufacture_heights;
+pub mod manufacture_jaw_versions;
 mod manufacture_machines;
 mod manufacture_materials;
 pub mod manufacture_output;
