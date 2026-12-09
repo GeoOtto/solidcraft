@@ -874,6 +874,19 @@ fn separate_pieces_timing() {
 }
 
 #[test]
+fn the_2d_adaptive_operation_on_the_applications_threads_is_the_same_toolpath() {
+    // `use_spreader` (the engine passes the kernel's threads) changes only how fast the separate
+    // pockets are planned and measured, never the toolpath.
+    let floor = pockets(3, 30.0);
+    let p = passes(0.0, -3.0, 3.0, 0.635);
+    let run = || adaptive::adaptive(&K, &floor, Cutter { radius: 3.175 }, &p, 0.635, &feeds(), Stop::NEVER).unwrap();
+    let one = run();
+    adaptive::use_spreader(kernel_spread);
+    let many = run();
+    assert_eq!(one, many);
+}
+
+#[test]
 fn adaptive_leaves_a_piece_with_no_room_for_the_helix_and_names_it() {
     // A 40 mm square beside an 11 mm slot: the slot's tool-centre strip is 1 mm wide and the
     // smallest helix needs 2.5. The square is cleared; the slot is left and named, never plunged.
