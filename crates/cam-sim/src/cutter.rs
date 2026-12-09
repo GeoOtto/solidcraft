@@ -468,6 +468,7 @@ impl Cutter {
             shoulder_length: length,
             body_length: length,
             neck_diameter: None,
+            shaft: Vec::new(),
             holder: None,
             ..tool.clone()
         };
