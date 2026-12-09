@@ -1,0 +1,34 @@
+{
+  "en": {
+    "cmd.cam.tools.check": "Check Tools Against Machine",
+    "cmd.cam.tools.library": "Machine Tool Library"
+  },
+  "ar": {
+    "cmd.cam.tools.check": "مطابقة الأدوات مع الماكينة",
+    "cmd.cam.tools.library": "مكتبة أدوات الماكينة"
+  },
+  "de": {
+    "cmd.cam.tools.check": "Werkzeuge mit Maschine abgleichen",
+    "cmd.cam.tools.library": "Werkzeugbibliothek der Maschine"
+  },
+  "he": {
+    "cmd.cam.tools.check": "בדיקת כלים מול המכונה",
+    "cmd.cam.tools.library": "ספריית הכלים של המכונה"
+  },
+  "ja": {
+    "cmd.cam.tools.check": "工具を機械と照合",
+    "cmd.cam.tools.library": "機械の工具ライブラリ"
+  },
+  "ko": {
+    "cmd.cam.tools.check": "기계와 공구 대조",
+    "cmd.cam.tools.library": "기계 공구 라이브러리"
+  },
+  "vi": {
+    "cmd.cam.tools.check": "Đối chiếu dao với máy",
+    "cmd.cam.tools.library": "Thư viện dao của máy"
+  },
+  "zh": {
+    "cmd.cam.tools.check": "对照机床检查刀具",
+    "cmd.cam.tools.library": "机床刀具库"
+  }
+}
