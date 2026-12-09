@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use solidcraft_cam_sim::process::ProcessOptions;
 use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
 
-use super::manufacture_stock_view::{STOPPED, ShownStock, gather, shown};
+use super::manufacture_stock_view::{Gathered, STOPPED, ShownStock, gather, shown};
 use crate::Session;
 
 /// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
@@ -97,7 +97,8 @@ impl PlaybackJob {
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
         let gathered = gather(s, &st, si, None, &cancel)?;
-        let (runs, bodies) = (gathered.runs(), gathered.bodies());
+        let solids = gathered.solids()?;
+        let (runs, bodies) = (gathered.runs(), Gathered::bodies(&solids));
         let mut notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
             return Err(match notes.first() {

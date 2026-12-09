@@ -493,7 +493,7 @@ fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
 }
 
 /// The shop's 6 mm probe, in the CAM model's JSON.
-fn probe_tool(id: &str) -> Value {
+pub(crate) fn probe_tool(id: &str) -> Value {
     json!({
         "id": id, "number": 24, "length_offset": 24, "diameter_offset": 24,
         "kind": "probe", "description": "6 mm probe", "vendor": null, "product_id": null,

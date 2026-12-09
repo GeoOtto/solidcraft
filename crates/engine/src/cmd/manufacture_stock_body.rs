@@ -297,7 +297,8 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
     let triangles = mesh.triangles.len();
     let (frozen, faces, volume) = convert(&mesh, cell)?;
     let state = s.model.state();
-    let wanted = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| format!("In-process stock after {}", planned.label), str::to_owned);
+    let wanted =
+        r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| format!("In-process stock after {}", planned.label), str::to_owned);
     let mut doc = (*s.doc).clone();
     let taken = |n: &str| state.body(n).is_some() || doc.features.iter().any(|f| f.name == n);
     let name = if taken(&wanted) { solidcraft_doc::copy_name(&wanted, taken) } else { wanted };
