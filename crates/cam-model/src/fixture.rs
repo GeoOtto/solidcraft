@@ -160,6 +160,12 @@ pub struct Slide {
     /// The opening at which the model's moving jaw is drawn, mm.
     pub model_opening: f64,
     pub open_max: f64,
+    /// A centering vise: both jaws move, half the change in opening each, symmetric about the
+    /// middle between them. The `FixedJaw` bodies (and a jaw set's `fixed_bodies`) then move
+    /// against `axis`, and the seat's origin is on the middle line between the jaw faces, so the
+    /// stock is centered across the jaws. Older files: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub centering: bool,
 }
 
 /// A set of jaw plates fitted to the jaws as one.
@@ -172,6 +178,29 @@ pub struct JawSet {
     /// This set's seat when it carries one (a step jaw); else the fixture's seat.
     #[serde(default)]
     pub seat: Option<Seat>,
+    /// What the set grips: plain stock, square stock in gripper jaws, or a dovetail tenon. A
+    /// gripper or dovetail set is used only with its own `seat` (the bite is never guessed).
+    #[serde(default, skip_serializing_if = "JawGrip::is_plain")]
+    pub grips: JawGrip,
+}
+
+/// What a jaw set grips, for picking it by itself: square stock in gripper jaws (the vise set to
+/// gripper), or a dovetail tenon (a stock with a tenon).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JawGrip {
+    #[default]
+    Plain,
+    Gripper,
+    Dovetail {
+        rule: DovetailRule,
+    },
+}
+
+impl JawGrip {
+    pub fn is_plain(&self) -> bool {
+        *self == JawGrip::Plain
+    }
 }
 
 /// Where the stock sits. The frame's origin is on the fixed jaw's face, at the floor of the jaws (or
@@ -208,9 +237,13 @@ pub struct FixtureConfig {
     /// The name it is saved under; empty for a setup's own unsaved choice.
     #[serde(default)]
     pub name: String,
-    /// A `JawSet` by name; `None` for the jaws the model shows.
+    /// A `JawSet` by name; `None` picks by itself: the fixture's dovetail set for a stock with a
+    /// tenon, its gripper set when `gripper` is on, else the jaws the model shows.
     #[serde(default)]
     pub jaw_set: Option<String>,
+    /// Square stock held in the gripper jaws (the fixture's `JawGrip::Gripper` set).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gripper: bool,
     #[serde(default)]
     pub opening: Opening,
     /// How far the stock sits in the jaws, mm (by parallels under it); `None` for the seat's full
@@ -383,6 +416,12 @@ pub enum SetupFinding {
     /// first only. Cleared once the setup no longer holds `fixture`, or holds another use of the
     /// same library fixture beside it.
     FixtureTwiceInTemplate { fixture: String },
+    /// The stock wants gripper or dovetail jaws (`wanted`: "gripper" or "dovetail") and the
+    /// fixture has no such jaw set, or the set has no seat: it is placed with its plain jaws.
+    JawSetMissing { fixture: String, wanted: String },
+    /// The jaw set `set` was picked by itself for this stock (the setup does not name it): the
+    /// operator must fit those jaws.
+    JawSetPicked { fixture: String, set: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,

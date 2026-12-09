@@ -182,6 +182,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
     let config = FixtureConfig {
         name: "as is".into(),
         jaw_set: None,
+        gripper: false,
         opening: Opening::ToStock,
         grip: None,
         turn: QuarterTurn::R0,

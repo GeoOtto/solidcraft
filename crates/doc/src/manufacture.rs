@@ -1381,7 +1381,7 @@ mod tests {
                 FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
                 FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
             ],
-            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
             jaw_sets: vec![],
             seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
             mounts: vec![],
@@ -1394,6 +1394,7 @@ mod tests {
         let plain = || FixtureConfig {
             name: String::new(),
             jaw_set: None,
+            gripper: false,
             opening: Opening::ToStock,
             grip: None,
             turn: Default::default(),

@@ -36,7 +36,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::Base },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat {
             frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
@@ -87,7 +87,7 @@ fn a_file_that_is_not_a_library_is_refused_whole() {
 #[test]
 fn write_refuses_a_fixture_that_would_not_read_back() {
     let mut v = vise();
-    v.slide = Some(Slide { axis: [1.0, 0.0, 0.0], model_opening: 50.0, open_max: 200.0 });
+    v.slide = Some(Slide { axis: [1.0, 0.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false });
     let err = write(&FixtureLibrary { name: "x".into(), fixtures: vec![v], default_fixture: None }).unwrap_err();
     assert!(err.to_string().contains("along the seat's Y"), "{err}");
 }
