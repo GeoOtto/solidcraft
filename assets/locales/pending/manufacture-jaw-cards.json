@@ -1,0 +1,9 @@
+{
+  "en": {
+    "ui.cam.fix_jaws_auto_picks": "Automatic: {set}",
+    "ui.cam.fix_jaws_auto_plain": "Automatic: plain jaws",
+    "ui.cam.fix_jaws_does_not_fit": "Does not fit this stock: {why}",
+    "ui.cam.fix_jaws_plain": "Plain jaws",
+    "ui.cam.fix_jaws_plain_tip": "The jaws the vise model shows, kept even when the stock has a tenon or is held in gripper mode."
+  }
+}

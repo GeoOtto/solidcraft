@@ -231,3 +231,39 @@ fn a_second_of_one_vise_stands_on_the_table_by_its_own_name_and_typed_place() {
     let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
     assert_eq!(sent[1].at, None);
 }
+
+/// The jaw cards (George, 2026-12-09): Automatic, the plain jaws on purpose, or a version by
+/// name, each read back as it was sent.
+#[test]
+fn the_jaw_cards_send_automatic_plain_jaws_or_a_version() {
+    use crate::manufacture_jaw_cards::{JAWS_AUTO, JAWS_FIRST, JAWS_PLAIN};
+    use solidcraft_engine::doc::manufacture::model::JawSet;
+    let doc = inch_doc();
+    let soft = JawSet {
+        name: "Soft jaws".into(),
+        fixed_bodies: vec!["Fixed".into()],
+        moving_bodies: vec!["Moving".into()],
+        seat: None,
+        grips: Default::default(),
+        model: None,
+        frame: None,
+        replaces: vec![],
+    };
+    let def = FixtureDef { jaw_sets: vec![soft], configs: vec![], ..vise() };
+    let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
+    assert_eq!(u.jaw_set, JAWS_AUTO, "a new fixture starts on Automatic");
+    let c = config_of(&doc, &u).unwrap();
+    assert_eq!((c.jaw_set.as_deref(), c.plain_jaws), (None, false));
+    u.jaw_set = JAWS_PLAIN;
+    let c = config_of(&doc, &u).unwrap();
+    assert_eq!((c.jaw_set.as_deref(), c.plain_jaws), (None, true));
+    assert_eq!(use_fields(&doc, def.clone(), &c, None).jaw_set, JAWS_PLAIN);
+    u.jaw_set = JAWS_FIRST;
+    let c = config_of(&doc, &u).unwrap();
+    assert_eq!((c.jaw_set.as_deref(), c.plain_jaws), (Some("Soft jaws"), false));
+    assert_eq!(use_fields(&doc, def.clone(), &c, None).jaw_set, JAWS_FIRST);
+    // A fixture with no versions never says "plain on purpose".
+    let mut bare = fresh_use(&doc, &vise(), &WorkholdingFields::default());
+    bare.jaw_set = JAWS_PLAIN;
+    assert!(!config_of(&doc, &bare).unwrap().plain_jaws);
+}

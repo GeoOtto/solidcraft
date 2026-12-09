@@ -1104,6 +1104,8 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     take_setup_click(app, f, error);
+    let params = setup_params(&app.session.doc, f).ok();
+    crate::manufacture_jaw_cards::refresh(app, &mut f.workholding, params.as_ref());
     crate::manufacture_workholding::show(app, ui, &mut f.workholding);
     crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);
