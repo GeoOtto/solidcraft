@@ -1100,7 +1100,9 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
-    let tool = mfg.tool(&op.tool);
+    // The tool's library link (and its copy of the master) cuts nothing: linking, sending to the
+    // library or relinking leaves the toolpath current; taking the master's settings does not.
+    let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
     let mut bare = setup.clone();
     bare.operations.clear();
     let mut op = op.clone();
