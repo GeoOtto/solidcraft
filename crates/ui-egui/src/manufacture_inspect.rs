@@ -133,6 +133,12 @@ fn refresh(app: &mut SolveApp, card: &mut Card) {
 }
 
 /// The faces (and edges) lit on the model: the lit row's, else the hovered row's.
+/// Does the card light anything now? Cheap: the viewport asks it every frame before it builds
+/// the lit list.
+pub(crate) fn lights(app: &SolveApp) -> bool {
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && k.reply.is_ok() && (k.lit.is_some() || k.hovered.is_some())))
+}
+
 pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     CARD.with(|c| {
         let c = c.borrow();
