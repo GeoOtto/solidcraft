@@ -18,8 +18,12 @@ pub struct JobImportParams {
 pub struct JobImported {
     /// The new setups' ids, in the job's order.
     pub setups: Vec<String>,
-    /// The new operations' ids, in the job's order.
+    /// The new operations' ids, in the job's order. A rebuilt operation comes first, its imported
+    /// original (suppressed) directly after it.
     pub operations: Vec<String>,
+    /// Of those, the operations rebuilt as live ones from the exporter's description; each
+    /// shows red until compared with its original.
+    pub rebuilt: Vec<String>,
     /// Tools added to the program (a tool the program already holds unchanged is reused).
     pub tools_added: usize,
     /// The model file the bundle names, relative to its folder, when it has one. It is not

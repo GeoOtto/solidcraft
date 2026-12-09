@@ -143,3 +143,139 @@ fn an_imported_operation_generates_from_its_stored_moves_and_warns_until_checked
     assert!(t["toolpath"]["moves"].as_array().unwrap().is_empty(), "{t}");
     assert!(t["toolpath"]["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "locked_moves_missing"), "{t}");
 }
+
+/// A millimetre job for the test plate (`manufacture_toolpath::tests::plate`: 60 x 40 x 20, a
+/// pocket 10..30 x 10..30 with its floor at Z 15, a 6 mm hole 10 deep at X 45 Y 20), its setup at
+/// the model's origin, with the operations given as `(id, tool, moves, rebuild)`.
+fn plate_job(ops: Vec<(&str, &str, Value, Value)>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("moves")).unwrap();
+    let mut listed = Vec::new();
+    for (id, tool, moves, rebuild) in ops {
+        let file = format!("moves/{id}.json");
+        std::fs::write(dir.path().join(&file), serde_json::to_vec(&moves).unwrap()).unwrap();
+        let mut o = op(id, tool, &file);
+        o["cutting_feed"] = json!(600);
+        o["plunge_feed"] = json!(200);
+        o["rebuild"] = rebuild;
+        listed.push(o);
+    }
+    let mut drill = tool("dr", 3, 6.0);
+    drill["kind"] = json!("drill");
+    drill["tip_angle"] = json!(2.0420352248333655);
+    let job = json!({
+        "format": "solidcraft-cam-job/1", "units": "mm", "source": "hand-written test", "model": null,
+        "setups": [{ "id": "s1", "name": "OP10", "origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1], "work_offset": "G54",
+                     "stock": { "min": [-2, -2, 0], "max": [62, 42, 21] } }],
+        "tools": [tool("em", 1, 10.0), drill], "operations": listed
+    });
+    std::fs::write(dir.path().join("job.json"), serde_json::to_vec(&job).unwrap()).unwrap();
+    dir
+}
+
+#[test]
+fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_off_beside_them() {
+    use crate::cmd::manufacture_toolpath::tests::{face_named, floor_face, plate};
+    use solidcraft_doc::manufacture::model::{DrillCycle, OperationKind, Strategy};
+    use solidcraft_kernel::FaceSurface;
+    let (mut s, _) = plate();
+    let pocket_moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
+    let contour_moves = json!([mv("rapid", [-6.0, -6.0, 25.0], 0.0), mv("linear", [-6.0, -6.0, 10.0], 200.0), mv("linear", [66.0, -6.0, 10.0], 600.0)]);
+    let drill_moves = json!([
+        mv("rapid", [45.0, 20.0, 30.0], 0.0),
+        {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": [45.0, 20.0, 20.0], "axis": [0, 0, 1], "feed": 150.0}
+    ]);
+    let dir = plate_job(vec![
+        (
+            "pocket",
+            "em",
+            pocket_moves.clone(),
+            json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5,
+                   "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}}),
+        ),
+        (
+            "contour",
+            "em",
+            contour_moves,
+            // The plate's top front edge, and a curve that is on nothing.
+            json!({"kind": "contour2d", "top": 20, "bottom": 10, "side": "outside",
+                   "picks": {"edges": [{"kind": "line", "from": [0, 0, 20], "to": [60, 0, 20]}, {"kind": "line", "from": [0, 0, 50], "to": [10, 0, 50]}]}}),
+        ),
+        (
+            "drill",
+            "dr",
+            drill_moves,
+            json!({"kind": "drill", "cycle": {"cycle": "drill", "dwell_s": 0}, "picks": {"holes": [{"at": [45, 20, 20], "axis": [0, 0, 1], "depth": 10, "diameter": 6}]}}),
+        ),
+        // Picked on a face that isn't in this model: it stays an imported toolpath.
+        ("gone", "em", pocket_moves, json!({"kind": "pocket2d", "picks": {"faces": [{"samples": [[20, 20, 100]]}]}})),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 3, "{r}");
+    assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("\"gone name\"") && n.as_str().unwrap().contains("none of its picked faces")), "{r}");
+
+    let m = s.doc.manufacture.clone();
+    let ops = &m.setups.last().unwrap().operations;
+    // Rebuilt, original (off) under it, three times; then the one left locked, on.
+    assert_eq!(ops.len(), 7);
+    for pair in ops[..6].chunks(2) {
+        let (live, original) = (&pair[0], &pair[1]);
+        let i = live.imported.as_ref().expect("rebuilt");
+        assert_eq!(i.original.as_deref(), Some(original.id.as_str()));
+        assert!(!live.suppressed && original.suppressed && locked::locked_of(&original.kind).is_some());
+        assert_eq!(original.name, format!("{} (imported original)", live.name));
+    }
+    assert!(ops[6].imported.is_none() && !ops[6].suppressed && locked::locked_of(&ops[6].kind).is_some());
+
+    // The pocket's floor is the plate's own exact floor face.
+    let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
+    assert_eq!(faces, &vec![floor_face(&s)]);
+    assert_eq!((passes.top, passes.bottom, passes.stepdown, passes.ramp_angle), (20.0, 15.0, 2.5, None));
+    assert_eq!(ops[0].imported.as_ref().unwrap().source, "hand-written test: 2D Pocket");
+    // What the job didn't give is named once.
+    assert!(ops[0].imported.as_ref().unwrap().gaps.iter().any(|g| g.contains("default was used for") && g.contains("step-over")));
+
+    // The contour takes the top front edge; the curve that is on nothing is a gap.
+    let OperationKind::ThreeAxis(Strategy::Contour2d { edges, .. }) = &ops[2].kind else { panic!("{:?}", ops[2].kind) };
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert!(ops[2].imported.as_ref().unwrap().gaps.iter().any(|g| g == "1 of 2 picked curves are not on this model"));
+
+    // The drill takes the hole's wall, not anything wider above it; the drill fits.
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 3.0).abs() < 1e-9));
+    let OperationKind::ThreeAxis(Strategy::Drill { holes, cycle, .. }) = &ops[4].kind else { panic!("{:?}", ops[4].kind) };
+    assert_eq!((holes, cycle), (&vec![hole], &DrillCycle::Drill { dwell_s: 0.0 }));
+    assert!(!ops[4].imported.as_ref().unwrap().gaps.iter().any(|g| g.contains("does not fit")), "{:?}", ops[4].imported);
+
+    // Every rebuilt operation generates as a live one, red until compared; the original being
+    // off, only that.
+    for live in [&ops[0], &ops[2], &ops[4]] {
+        let t = run(&mut s, "cam.toolpath", json!({"operation": live.id}));
+        let kinds: Vec<&str> = t["toolpath"]["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap_or("")).collect();
+        assert!(kinds.contains(&"import_not_compared") && !kinds.contains(&"import_original_active"), "{t}");
+    }
+}
+
+#[test]
+fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_named() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    let pocket_moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 16.0], 200.0), mv("linear", [25.0, 20.0, 16.0], 600.0)]);
+    let drill_moves = json!([
+        mv("rapid", [45.0, 20.0, 30.0], 0.0),
+        {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": [45.0, 20.0, 20.0], "axis": [0, 0, 1], "feed": 150.0}
+    ]);
+    let dir = plate_job(vec![
+        // The original stopped 1 mm above the floor; the rebuild says the floor.
+        ("pocket", "em", pocket_moves, json!({"kind": "pocket2d", "top": 20, "bottom": 15, "picks": {"faces": [{"samples": [[20, 20, 15]]}]}})),
+        // A 10 mm end mill exported as a drilling cycle in a 6 mm hole.
+        ("drill", "em", drill_moves, json!({"kind": "drill", "picks": {"holes": [{"at": [45, 20, 20], "axis": [0, 0, 1], "depth": 10, "diameter": 6.5}]}})),
+    ]);
+    run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let m = s.doc.manufacture.clone();
+    let ops = &m.setups.last().unwrap().operations;
+    let gaps = |i: usize| ops[i].imported.as_ref().unwrap().gaps.join(" | ");
+    assert!(gaps(0).contains("below the original's deepest cut"), "{}", gaps(0));
+    // The hole is 6 across here, 6.5 in the job; the end mill is not a drill, so no fit line.
+    assert!(gaps(2).contains("across here") && !gaps(2).contains("does not fit"), "{}", gaps(2));
+    assert!(gaps(2).contains("cycle"), "the cycle took Millmold's default: {}", gaps(2));
+}
