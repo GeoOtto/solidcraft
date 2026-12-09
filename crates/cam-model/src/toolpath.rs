@@ -147,6 +147,15 @@ pub enum FindingKind {
     /// 2026-12-08: "the programmer takes all responsibility"); an operation with one posts as
     /// nothing, with a red warning. `at` is the zero of the toolpath's frame.
     NotGenerated { why: String },
+    /// A rebuilt operation's line of what did not carry over from the source job
+    /// ([`crate::ImportedFrom::gaps`]), in shop words. Shown red; it still posts.
+    ImportGap { text: String },
+    /// A rebuilt operation not yet compared with the source program's own toolpath: until it is,
+    /// nothing says it cuts what the source cut. Shown red; it still posts.
+    ImportNotCompared,
+    /// A rebuilt operation and the source's original toolpath (`original`, its name) are both
+    /// unsuppressed in one setup, so both would cut. Shown red; it still posts.
+    ImportOriginalActive { original: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -178,6 +187,11 @@ impl FindingKind {
             | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }
             | Self::NotGenerated { .. }
+            // Rebuilt from another program's job: red until compared with the source's toolpath
+            // and every gap is seen. Under George's rule (2026-12-08) they still post.
+            | Self::ImportGap { .. }
+            | Self::ImportNotCompared
+            | Self::ImportOriginalActive { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }

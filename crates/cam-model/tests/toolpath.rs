@@ -93,6 +93,10 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         // The operation cuts nothing at all.
         FindingKind::NotGenerated { why: "its tool \"T9\" is not in the program".into() },
+        // Rebuilt from an imported job: nothing yet says it cuts what the source cut.
+        FindingKind::ImportGap { text: "2 of 5 picked edges are not on this model".into() },
+        FindingKind::ImportNotCompared,
+        FindingKind::ImportOriginalActive { original: "EM .5 Pocket (SurfCAM original)".into() },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,

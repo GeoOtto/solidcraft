@@ -304,3 +304,90 @@ fn a_folder_on_disk_is_read_and_a_link_out_of_it_is_refused() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A pocket op with a rebuild block in inches: heights, settings and picks come in mm.
+fn rebuilt_pocket() -> Value {
+    let mut o = op("o1", "em", "moves/o1.json");
+    o["rebuild"] = json!({
+        "kind": "pocket2d", "source_type": "2D Pocket",
+        "top": 0.0, "bottom": -0.25, "clearance": 1.0, "retract": 0.1, "feed_height": 0.2,
+        "stepdown": 0.125, "stepover": 0.3, "wall_stock": 0.01, "floor_stock": -0.002, "ramp_angle": 3.0,
+        "gaps": ["SurfCAM's cusp height has no Millmold setting; step-over used"],
+        "source_settings": { "Cut Direction": "Climb" },
+        "picks": {
+            "edges": [
+                { "kind": "line", "from": [0, 0, -0.25], "to": [1, 0, -0.25] },
+                { "kind": "arc", "from": [1, 0, -0.25], "to": [1.5, 0.5, -0.25], "center": [1, 0.5, -0.25], "normal": [0, 0, 1] }
+            ],
+            "faces": [ { "samples": [[0.5, 0.5, -0.25], [0.25, 0.75, -0.25]] } ],
+            "holes": [ { "at": [0.5, 0.5, 0], "axis": [0, 0, 1], "depth": 0.5, "diameter": 0.25 } ]
+        }
+    });
+    o
+}
+
+#[test]
+fn a_rebuild_block_reads_in_mm_beside_the_locked_toolpath() {
+    use solidcraft_cam_import::{PickCurve, RebuildKind};
+    let o = only_op(&job("inch", vec![rebuilt_pocket()]), &[("moves/o1.json", contour())]).unwrap();
+    // The locked toolpath is unchanged by the block.
+    assert_eq!(o.key(), "locked/o1");
+    let r = o.rebuild.unwrap();
+    assert_eq!(r.kind, RebuildKind::Pocket2d);
+    assert_eq!(r.source_type, "2D Pocket");
+    let mm = |v: Option<f64>, inch: f64| (v.unwrap() - inch * 25.4).abs() < 1e-9;
+    assert!(mm(r.heights.top, 0.0) && mm(r.heights.bottom, -0.25) && mm(r.heights.clearance, 1.0));
+    assert!(mm(r.heights.retract, 0.1) && mm(r.heights.feed_height, 0.2));
+    assert!(mm(r.stepdown, 0.125) && mm(r.stepover, 0.3) && mm(r.wall_stock, 0.01) && mm(r.floor_stock, -0.002));
+    assert!((r.ramp_angle.unwrap() - 3.0_f64.to_radians()).abs() < 1e-12);
+    assert_eq!(r.gaps.len(), 1);
+    assert_eq!(r.source_settings["Cut Direction"], "Climb");
+    assert!(matches!(r.edges[0], PickCurve::Line { to, .. } if (to[0] - 25.4).abs() < 1e-9));
+    assert!(matches!(r.edges[1], PickCurve::Arc { center, .. } if (center[1] - 12.7).abs() < 1e-9));
+    assert!((r.faces[0][1][1] - 0.75 * 25.4).abs() < 1e-9);
+    assert!((r.holes[0].depth - 12.7).abs() < 1e-9 && (r.holes[0].diameter.unwrap() - 6.35).abs() < 1e-9);
+}
+
+#[test]
+fn a_drill_rebuild_keeps_its_cycle_in_mm_and_left_out_fields_stay_unset() {
+    let mut o = op("o1", "drill", "moves/o1.json");
+    o["rebuild"] = json!({ "kind": "drill", "cycle": { "cycle": "peck", "peck": 0.05 } });
+    let o = only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap();
+    let r = o.rebuild.unwrap();
+    assert!(matches!(r.cycle, Some(DrillCycle::Peck { peck }) if (peck - 1.27).abs() < 1e-9));
+    assert_eq!((r.heights.top, r.stepdown, r.ramp_angle, r.side), (None, None, None, None));
+    assert!(r.edges.is_empty() && r.faces.is_empty() && r.holes.is_empty() && r.gaps.is_empty());
+}
+
+#[test]
+fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
+    let bad: Vec<(&str, Value)> = vec![
+        ("an unknown kind", json!({ "kind": "swarf" })),
+        ("bottom above top", json!({ "kind": "face", "top": 0.0, "bottom": 0.1 })),
+        ("a field we don't know", json!({ "kind": "face", "cusp": 0.001 })),
+        ("a step-down of 0", json!({ "kind": "pocket2d", "stepdown": 0.0 })),
+        ("a steep ramp", json!({ "kind": "pocket2d", "ramp_angle": 95.0 })),
+        ("a line with no length", json!({ "kind": "contour2d", "picks": { "edges": [{ "kind": "line", "from": [0, 0, 0], "to": [0, 0, 0] }] } })),
+        (
+            "an arc off its circle",
+            json!({ "kind": "contour2d", "picks": { "edges": [{ "kind": "arc", "from": [1, 0, 0], "to": [0, 2, 0], "center": [0, 0, 0], "normal": [0, 0, 1] }] } }),
+        ),
+        ("a face with no samples", json!({ "kind": "pocket2d", "picks": { "faces": [{ "samples": [] }] } })),
+        ("a hole of no depth", json!({ "kind": "drill", "picks": { "holes": [{ "at": [0, 0, 0], "axis": [0, 0, 1], "depth": 0 }] } })),
+        ("a hole axis not a direction", json!({ "kind": "drill", "picks": { "holes": [{ "at": [0, 0, 0], "axis": [0, 0, 2], "depth": 1 }] } })),
+        ("a point out of reach", json!({ "kind": "pocket2d", "picks": { "faces": [{ "samples": [[1e9, 0, 0]] }] } })),
+        ("an empty gap line", json!({ "kind": "face", "gaps": [" "] })),
+        ("a negative peck", json!({ "kind": "drill", "cycle": { "cycle": "peck", "peck": -1 } })),
+    ];
+    for (what, block) in bad {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = block;
+        let job = read(&bundle(&job("inch", vec![o]), &[("moves/o1.json", contour())])).unwrap();
+        assert_eq!(job.operations.len(), 1, "{what}: the operation still imports");
+        assert!(job.operations[0].rebuild.is_none(), "{what}");
+        assert!(job.notes.iter().any(|n| matches!(n, Note::RebuildRefused { operation, .. } if operation == "o1 name")), "{what}");
+        // A field or kind from a newer exporter says so, so it isn't read as a bad job.
+        let newer = job.notes.iter().any(|n| matches!(n, Note::RebuildRefused { why, .. } if why.contains("exporter is newer")));
+        assert_eq!(newer, what == "an unknown kind" || what == "a field we don't know", "{what}");
+    }
+}
