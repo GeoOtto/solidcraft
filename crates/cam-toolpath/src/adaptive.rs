@@ -241,7 +241,7 @@ pub fn use_spreader(run: fn(usize, &(dyn Fn(usize) + Sync))) {
 }
 
 /// The spreader told with [`use_spreader`], if any.
-fn spreader() -> Option<Spread<'static>> {
+pub(crate) fn spreader() -> Option<Spread<'static>> {
     SPREADER.get().map(|run| run as Spread<'static>)
 }
 
@@ -951,7 +951,6 @@ fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f6
 /// a sliver smaller than this is left to the helix.
 const AIR_MIN_AREA: f64 = 0.05;
 
-
 /// Where the tool comes down into `seed` (air beside the stock, as a tool-centre region): the
 /// deepest point of its largest piece, so the plunge stands as far off everything as the air
 /// allows. `None` when no point inside it is found.
@@ -1241,10 +1240,11 @@ fn cut_plan_spread<K: Regions>(
                 // `clear_level_air`).
                 path.retract_and_enter(hs, z, passes.retract_height, passes.clearance_height);
             }
-            let linked = piece.seed.is_none() && match path.pos() {
-                Some(q) if (q[2] - z_above).abs() <= TOL => link_inside(kernel, std::slice::from_ref(&piece.region), Vec2::new(q[0], q[1]), hs)?,
-                _ => false,
-            };
+            let linked = piece.seed.is_none()
+                && match path.pos() {
+                    Some(q) if (q[2] - z_above).abs() <= TOL => link_inside(kernel, std::slice::from_ref(&piece.region), Vec2::new(q[0], q[1]), hs)?,
+                    _ => false,
+                };
             if piece.seed.is_some() {
             } else if linked {
                 path.line(v3(hs, z_above), feeds.cutting);
