@@ -46,6 +46,7 @@ fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
