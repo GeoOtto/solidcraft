@@ -1,7 +1,7 @@
 {
   "en": {
     "cmd.cam.stock.to_body": "Stock to Solid Body",
-    "help.cam.stock.to_body": "Makes the material left after this operation into a solid you can export as STEP. It is never smaller than the real stock. It can be a little bigger: a few tenths of a millimetre on a hand-sized part, more on a big one. It does not follow later edits: run it again for a new one."
+    "help.cam.stock.to_body": "Makes the material left after this operation into a solid you can export as STEP. It is never smaller than the real stock. It can be a little bigger: a few tenths of a millimeter on a hand-sized part, more on a big one. It does not follow later edits: run it again for a new one."
   },
   "ar": {
     "cmd.cam.stock.to_body": "الخامة إلى جسم مصمت",
