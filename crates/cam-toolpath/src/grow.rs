@@ -1,10 +1,12 @@
 //! Regions grown outward by a distance without booleans, where that can be done exactly and
 //! checked cheaply: each loop's segments moved to their right, a round corner (an arc about the
 //! old corner) at each left turn and the two moved segments cut where they cross at each right
-//! turn. Every loop of the result is then checked to cross no other loop and not itself; where it
-//! would (two pieces meeting, a hole closing, a concave stretch narrower than twice the distance),
-//! or anything else is out of the ordinary, the answer is `None` and the caller grows the regions
-//! by booleans instead. The result is the same region the booleans give: the points within the
+//! turn. At a narrow notch, where a right turn's two moved segments do not reach each other (the
+//! seam where two fronts met behind an island), the loop is cut across between moved segments a
+//! few apart and the ones between are left out, each checked to lie inside the result. Every loop
+//! of the result is then checked to cross no other loop and not itself; where it would (two pieces
+//! meeting, a hole closing), or anything else is out of the ordinary, the answer is `None` and the
+//! caller grows the regions by booleans instead. The result is the same region the booleans give: the points within the
 //! distance of the region.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
@@ -329,6 +331,9 @@ fn starting_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
     }
 }
 
+/// The most moved segments [`grow_loop`] leaves out at one narrow notch.
+const MAX_SWALLOWED: usize = 8;
+
 /// One loop's segments moved `d` to their right and joined again.
 fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
     let segs: Vec<Seg2> = lp.segs.iter().copied().filter(|s| s.length() > JOINT).collect();
@@ -340,6 +345,7 @@ fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
     // Each moved segment's kept part, as parameters on it, and the round corner after it.
     let mut keep = vec![(0.0, 1.0); n];
     let mut corner: Vec<Option<Seg2>> = vec![None; n];
+    let mut notches: Vec<usize> = Vec::new();
     for i in 0..n {
         let j = (i + 1) % n;
         let joint = segs[i].end();
@@ -367,16 +373,60 @@ fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
         } else {
             // A right turn: the moved segments overlap, cut at their crossing nearest the corner.
             let hits = seg_meets_seg(&moved[i], &moved[j]);
-            let x = hits.into_iter().min_by(|a, b| a.dist(joint).total_cmp(&b.dist(joint)))?;
-            if x.dist(joint) > 4.0 * d + segs[i].length().max(segs[j].length()) {
-                return None;
+            match hits.into_iter().min_by(|a, b| a.dist(joint).total_cmp(&b.dist(joint))) {
+                Some(x) if x.dist(joint) <= 4.0 * d + segs[i].length().max(segs[j].length()) => {
+                    keep[i].1 = moved[i].closest_param(x);
+                    keep[j].0 = moved[j].closest_param(x);
+                }
+                // The two moved segments do not reach each other: a narrow notch (see below).
+                _ => notches.push(i),
             }
-            keep[i].1 = moved[i].closest_param(x);
-            keep[j].0 = moved[j].closest_param(x);
+        }
+    }
+    // A narrow notch, such as the seam where two fronts closing round an island meet: the
+    // growth swallows a few short moved segments on each side of the turn, and the grown loop
+    // cuts straight across from a moved segment before the turn to one after it. Take the pair
+    // nearest the turn (fewest segments swallowed, at most `MAX_SWALLOWED`) whose moved segments
+    // cross; the moved segments and round corners between are left out, and each must then lie
+    // inside the grown loop (checked below).
+    let mut swallowed = vec![false; n];
+    let mut joined = vec![false; n];
+    for &i in &notches {
+        let joint = segs[i].end();
+        let mut found = None;
+        'span: for span in 1..=MAX_SWALLOWED.min(n.saturating_sub(3)) {
+            for back in 0..=span {
+                let (a, b) = ((i + n - back) % n, (i + 1 + span - back) % n);
+                let reach = 4.0 * d + (0..=span + 1).map(|k| segs[(a + k) % n].length()).sum::<f64>();
+                let hits = seg_meets_seg(&moved[a], &moved[b]);
+                if let Some(x) = hits.into_iter().filter(|x| x.dist(joint) <= reach).min_by(|p, q| p.dist(joint).total_cmp(&q.dist(joint))) {
+                    found = Some((a, b, span, x));
+                    break 'span;
+                }
+            }
+        }
+        let (a, b, span, x) = found?;
+        let (t1, t0) = (moved[a].closest_param(x), moved[b].closest_param(x));
+        // Another notch or turn already cut these two further than this one would.
+        if swallowed[a] || swallowed[b] || !(t1 > keep[a].0 + 1e-9 && t0 < keep[b].1 - 1e-9) {
+            return None;
+        }
+        keep[a].1 = t1;
+        keep[b].0 = t0;
+        joined[a] = true;
+        for k in 1..=span {
+            swallowed[(a + k) % n] = true;
+            joined[(a + k) % n] = true;
         }
     }
     let mut out = Vec::with_capacity(2 * n);
+    let mut left_out: Vec<Seg2> = Vec::new();
     for i in 0..n {
+        if swallowed[i] {
+            left_out.push(moved[i]);
+            left_out.extend(corner[i]);
+            continue;
+        }
         let (t0, t1) = keep[i];
         if t1 - t0 <= 1e-9 {
             // The growth swallows this segment: its neighbours' cuts no longer meet here.
@@ -388,7 +438,7 @@ fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
         }
         out.push(part);
         if let Some(c) = corner[i] {
-            out.push(c);
+            if joined[i] { left_out.push(c) } else { out.push(c) }
         }
     }
     // The kept parts must meet end to start: a crossing found off the corner breaks that.
@@ -397,7 +447,21 @@ fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
             return None;
         }
     }
-    Some(Loop2 { segs: out })
+    let grown = Loop2 { segs: out };
+    // Every piece of the moved boundary left out at a notch lies inside the grown loop (its
+    // middle inside, and it crosses the loop nowhere but at its ends), so no point within `d` of
+    // the loop's segments is outside the result.
+    for s in &left_out {
+        if !grown.contains(s.mid()) {
+            return None;
+        }
+        for g in &grown.segs {
+            if seg_meets_seg(s, g).into_iter().any(|x| x.dist(s.start()) > 1e-6 && x.dist(s.end()) > 1e-6) {
+                return None;
+            }
+        }
+    }
+    Some(grown)
 }
 
 /// `s` moved `d` to its right: a line along its normal, an arc to the radius `d` further from its
@@ -533,6 +597,72 @@ mod tests {
             }
         }
         assert!(quick >= 12, "{quick}");
+    }
+
+    #[test]
+    fn the_seam_where_fronts_met_behind_an_island_grows_exactly() {
+        // A front of a plate after its two sides met behind a square island (taken from a run):
+        // the seam is a sharp right turn between short arcs, and grown by about a front's width
+        // the moved arcs either side of it do not reach each other. The growth cuts across from
+        // a moved arc a few before the turn to one a few after, and is the booleans' region.
+        use solidcraft_kernel::backend::Solidcore;
+        use solidcraft_kernel_api::BoolOp;
+        let k = Solidcore;
+        let v = Vec2::new;
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        let arc = |cx: f64, cy: f64, radius: f64, start: f64, sweep: f64| Seg2::Arc { center: v(cx, cy), radius, start, sweep };
+        let segs = vec![
+            line(v(6.349999999999994, 6.35), v(56.98614629016006, 6.3499999999998495)),
+            arc(13.538904614921508, 13.52238010952741, 44.035279556534356, -0.1636069499464111, 0.10907403425626021),
+            arc(47.55953945910633, 11.665294441577002, 9.963996011891233, -0.0545329156901522, 0.04050136323443284),
+            arc(48.649471443903394, 11.650000000000002, 8.873956722953984, -0.014031552455718632, 0.014031552455720235),
+            line(v(57.52342816685738, 11.650000000000016), v(48.00000000000001, 11.65)),
+            arc(48.0, 18.0, 6.35, -1.5707963267948954, -1.5707963267948974),
+            line(v(41.65, 18.0), v(41.65, 42.0)),
+            arc(48.0, 42.0, 6.35, 3.141592653589793, -0.07866966479426474),
+            arc(35.720228934182266, 26.106578146365734, 17.43869845008787, 1.2226441822835206, 0.06990570470288628),
+            arc(36.00834700773163, 27.115194609353605, 16.38973744332167, 1.292549886986408, 0.08523982430141092),
+            arc(36.21086543299473, 28.151415304268077, 15.333912154204157, 1.3777897112878168, 0.0857809973129539),
+            arc(36.32455475121041, 29.20763002049732, 14.27159638765658, 1.4635707086007708, 0.08629298923588344),
+            arc(36.346918790276725, 30.275855734599574, 13.203136595941125, 1.5498636978366547, 0.08677791892479535),
+            arc(36.27623346240853, 31.347810066901573, 12.128854274520513, 1.6366416167614477, 0.087237720598857),
+            arc(36.11157834808383, 32.414988595879244, 11.049048125536252, 1.7238793373603065, 0.08767416172608568),
+            arc(35.852860661375026, 33.46874532677569, 9.963996011891233, 1.8115534990863917, 0.0880888591277707),
+            arc(35.50083126335056, 34.500375567876326, 8.873956722953984, 1.899642358214165, 0.07097906570081551),
+            arc(23.179595401055302, 42.3227203284839, 8.873956722953984, 0.039644893889048086, 0.07097906570080889),
+            arc(22.096219078371384, 42.202381661071044, 9.963996011891233, 0.1106239595898563, 0.0880888591277829),
+            arc(21.03251917434384, 41.98818408055878, 11.049048125536252, 0.1987128187176386, 0.08767416172608655),
+            arc(19.996692698531486, 41.68315157181524, 12.128854274520513, 0.2863869804437215, 0.08723772059883639),
+            arc(18.99652460313092, 41.29104662787847, 13.203136595941125, 0.3736247010425616, 0.08677791892482568),
+            arc(18.03931959488975, 40.81632049766161, 14.27159638765658, 0.4604026199673917, 0.0862929892358609),
+            arc(17.13183950912186, 40.264057261704096, 15.333912154204157, 0.5466956092032512, 0.08578099731294198),
+            arc(16.280246779650824, 39.63991235525036, 16.38973744332167, 0.6324766065161922, 0.08523982430142756),
+            arc(15.490054469103383, 38.95004620441552, 17.43869845008787, 0.7177164308176288, 0.08466714688825641),
+            arc(14.766083250659447, 38.201053680244264, 18.48039136376235, 0.8023835777058824, 0.08406041539108475),
+            arc(14.112425656040381, 37.39989010679696, 19.514379430628708, 0.8864439930969652, 0.08341682962974738),
+            arc(13.532417826161224, 36.553794582830065, 20.54018970470377, 0.9698608227267145, 0.013436399886889064),
+            line(v(24.91745860075428, 53.65000000000005), v(6.349999999999994, 53.65)),
+            line(v(6.349999999999994, 53.65), v(6.349999999999994, 6.35)),
+        ];
+        // Snap each joint (the run printed its ends to 1e-15) so the loop closes exactly.
+        let mut segs = segs;
+        for i in 0..segs.len() {
+            let next = segs[(i + 1) % segs.len()].start();
+            if let Seg2::Line { b, .. } = &mut segs[i] {
+                *b = next;
+            }
+        }
+        let front = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
+        assert!(front.outer.signed_area() > 0.0);
+        for d in [0.6, 1.0, 1.1257, 1.27] {
+            let g = grow_exactly(std::slice::from_ref(&front), d).unwrap_or_else(|| panic!("grows across the seam at {d}"));
+            let b = crate::offset::offset_regions(&k, std::slice::from_ref(&front), d).expect("grown by booleans");
+            assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{d}: {} vs {}", area(&g), area(&b));
+            for (x, y) in [(&g, &b), (&b, &g)] {
+                let off = solidcraft_kernel_api::regions::Regions::region_boolean(&k, x, y, BoolOp::Cut, 1e-6).expect("difference");
+                assert!(area(&off) <= 1e-9 * area(&b), "{d}: {}", area(&off));
+            }
+        }
     }
 
     #[test]
