@@ -842,6 +842,42 @@ fn a_level_of_separate_pieces_cut_on_several_threads_is_the_same_as_on_one() {
     assert!(one.0.iter().filter(|m| m.to[2] < -3.0 + 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count() > 50);
 }
 
+#[test]
+fn one_open_piece_measured_front_by_front_on_several_threads_is_the_same_as_on_one() {
+    // One pocket round an island: a single piece, so its fronts' engagement is measured as jobs
+    // of their own. The samples, and so the moves and findings, are those of one thread.
+    let island = Loop2::circle(Vec2::new(25.0, 20.0), 6.0).reversed();
+    let area = vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![island])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 10.0, radial_stock: 0.0 };
+    let cutter = Cutter { radius: 3.0 };
+    let plan = adaptive::plan(&K, &area, cutter, 0.0, 1.0, None, Stop::NEVER).unwrap();
+    assert_eq!(plan.pieces.len(), 1);
+    let piece = &plan.pieces[0];
+    assert!(piece.fronts.len() > 10);
+    let spacing = adaptive::sample_spacing(cutter.radius);
+    let one = adaptive::measure(&K, &area, piece, cutter.radius, spacing, Stop::NEVER).unwrap();
+    let many = adaptive::measure_spread(&K, &area, piece, cutter.radius, spacing, Stop::NEVER, Some(&kernel_spread)).unwrap();
+    assert_eq!(one, many);
+    let clear = |spread: Option<adaptive::Spread<'_>>| {
+        adaptive::clear_level_spread(
+            &K,
+            adaptive::Area::ToolCentre(&area),
+            None,
+            cutter,
+            -3.0,
+            1.0,
+            &feeds(),
+            &entry,
+            adaptive::FrontStyle::Sharp,
+            Stop::NEVER,
+            &|_| {},
+            spread,
+        )
+        .unwrap()
+    };
+    assert_eq!(clear(None), clear(Some(&kernel_spread)));
+}
+
 /// `cargo test -p solidcraft-cam-toolpath --release --test strategies separate_pieces_timing -- --ignored --nocapture`
 #[test]
 #[ignore]
