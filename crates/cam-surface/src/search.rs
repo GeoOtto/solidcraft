@@ -124,7 +124,7 @@ fn halves(part: &Part3d, n: &Node) -> [(Patch, [f64; 4], Vec<TrimPiece>, Side); 
 /// The lowest tip height at `(x, y)` with every piece of `stack` out of `part`, never below it,
 /// and to within `tolerance` (mm, positive) as the module docs say.
 pub fn drop(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
-    search(part, stack, x, y, tolerance, None, stop).map(Drop::from)
+    search(part, stack, x, y, tolerance, None, false, stop).map(Drop::from)
 }
 
 /// Whether the tip may be at height `z` at `(x, y)` (see [`fits`]).
@@ -148,7 +148,7 @@ pub fn fits(part: &Part3d, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64
     if !z.is_finite() {
         return Err(SurfaceError::Parameter { name: "height", value: z });
     }
-    let d = search(part, stack, x, y, tolerance, Some(z), stop)?;
+    let d = search(part, stack, x, y, tolerance, Some(z), false, stop)?;
     Ok(match d.z {
         Some(dz) if dz > z => {
             if !d.settled {
@@ -171,6 +171,45 @@ struct Found {
     /// The face point that sets the height and its face's group, when it is a true contact (not a
     /// bound).
     contact: Option<([f64; 3], usize)>,
+    /// For a touch ([`drop_touching`]): the best true contact when the answer is within the
+    /// tolerance of it, and the face's unit normal there (either way round).
+    touch: Option<[f64; 3]>,
+    normal: Option<[f64; 3]>,
+}
+
+/// A drop and where the tool touches ([`drop_touching`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touching {
+    pub drop: Drop,
+    /// The true face point that sets the height; `None` when a bound within the tolerance set it
+    /// (beside a steep wall) or nothing is under the tool.
+    pub at: Option<[f64; 3]>,
+    /// The face's own unit normal at `at`, either way round; `None` where it cannot be read (a
+    /// degenerate point).
+    pub normal: Option<[f64; 3]>,
+}
+
+/// [`drop`], with the face point the tool touches and the face's normal there.
+pub fn drop_touching(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError> {
+    let f = search(part, stack, x, y, tolerance, None, true, stop)?;
+    let at = f.touch;
+    let normal = if at.is_some() { f.normal } else { None };
+    Ok(Touching { drop: Drop::from(f), at, normal })
+}
+
+/// A patch's unit normal at `(s, t)` from its points a small step apart (one-sided at its edges).
+fn patch_normal(patch: &Patch, s: f64, t: f64) -> Option<[f64; 3]> {
+    const H: f64 = 1e-4;
+    let (s0, s1) = if s + H <= 1.0 { (s, s + H) } else { (s - H, s) };
+    let (t0, t1) = if t + H <= 1.0 { (t, t + H) } else { (t - H, t) };
+    let a = patch.point(s0, t0)?;
+    let b = patch.point(s1, t0)?;
+    let c = patch.point(s0, t1)?;
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    (len.is_finite() && len > 0.0).then(|| [n[0] / len, n[1] / len, n[2] / len])
 }
 
 impl From<Found> for Drop {
@@ -182,7 +221,16 @@ impl From<Found> for Drop {
 /// The branch and bound behind [`drop`] and [`fits`]. With a `ceiling`, it stops once a true
 /// contact is above it or every bound left is at or below it: the height it gives is then only
 /// right about which side of the ceiling the drop is on.
-fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling: Option<f64>, stop: Stop) -> Result<Found, SurfaceError> {
+fn search(
+    part: &Part3d,
+    stack: &Stack,
+    x: f64,
+    y: f64,
+    tolerance: f64,
+    ceiling: Option<f64>,
+    want_normal: bool,
+    stop: Stop,
+) -> Result<Found, SurfaceError> {
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(SurfaceError::Parameter { name: "tolerance", value: tolerance });
     }
@@ -236,6 +284,7 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
     }
     let mut best: Option<(f64, Part)> = None;
     let mut contact: Option<([f64; 3], usize)> = None;
+    let mut normal: Option<[f64; 3]> = None;
     let mut unsettled = false;
     let mut stuck: Option<(f64, Part)> = None;
     // The highest bound kept by the size or upright stop. Beside a steep wall either may stand far
@@ -283,6 +332,7 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
             {
                 if best.is_none_or(|b| z.0 > b.0) {
                     contact = Some(([q[0], q[1], q[2]], n.group));
+                    normal = if want_normal { patch_normal(&n.patch, su, sv) } else { None };
                 }
                 best = higher(best, z);
             }
@@ -356,8 +406,15 @@ fn search(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, ceiling:
     if let Some(h) = hard {
         z = higher(z, h);
     }
+    let touch = contact.map(|c| c.0);
     let contact = if z.is_some_and(|b| Some(b.0) == best_z) { contact } else { None };
-    Ok(Found { z: z.map(|b| b.0), settled, by: z.map_or(Part::Flutes, |b| b.1), contact })
+    // For a touch, the best true contact also serves when the answer is a bound within the
+    // tolerance of it (the usual way a drop settles): the tool touches there, to the tolerance.
+    let (touch, normal) = match (best_z, z) {
+        (Some(b), Some(a)) if want_normal && a.0 - b <= tolerance => (touch, normal),
+        _ => (None, None),
+    };
+    Ok(Found { z: z.map(|b| b.0), settled, by: z.map_or(Part::Flutes, |b| b.1), contact, touch, normal })
 }
 
 /// What [`check_move`] found.
@@ -468,6 +525,8 @@ pub trait Surface: Sync + std::fmt::Debug {
     fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError>;
     /// A box the whole part lies in.
     fn bounds(&self) -> Option<Box3>;
+    /// See [`drop_touching`].
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError>;
 }
 
 impl Surface for Part3d {
@@ -482,6 +541,9 @@ impl Surface for Part3d {
     }
     fn bounds(&self) -> Option<Box3> {
         Part3d::bounds(self)
+    }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError> {
+        drop_touching(self, stack, x, y, tolerance, stop)
     }
 }
 
@@ -500,5 +562,9 @@ impl Surface for crate::facets::Facets {
     }
     fn bounds(&self) -> Option<Box3> {
         crate::facets::Facets::bounds(self)
+    }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, _tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError> {
+        stop.check()?;
+        self.touching(stack, x, y)
     }
 }

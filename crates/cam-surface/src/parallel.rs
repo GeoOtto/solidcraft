@@ -215,7 +215,7 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
 
 /// Whether the segment from `a` to `b` stays in the region: it crosses no loop's line and its
 /// middle is inside (even-odd).
-fn inside(region: &[Vec<[f64; 2]>], a: [f64; 2], b: [f64; 2]) -> bool {
+pub(crate) fn inside(region: &[Vec<[f64; 2]>], a: [f64; 2], b: [f64; 2]) -> bool {
     let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
     let mut odd = false;
     let m = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
