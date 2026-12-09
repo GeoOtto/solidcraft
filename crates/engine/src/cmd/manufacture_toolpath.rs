@@ -818,6 +818,9 @@ pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>
 /// be made for has one, empty, with its [`FindingKind::NotGenerated`]. Each call checks the
 /// operations' keys, so ask it when the design's revision changes or a Generate ends, not every
 /// frame.
+///
+/// Toolpaths only: a check that reads anything else (the machine, the tool holders, the stock
+/// body, fixture library files, the setup's zero) must add those to its own key.
 pub fn setup_toolpaths_key(s: &Session, setup: &str) -> Option<u64> {
     let su = s.doc.manufacture.setup(setup)?;
     let st = s.world_state().ok();
