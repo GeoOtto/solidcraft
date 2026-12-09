@@ -50,12 +50,39 @@ pub(crate) fn start(app: &mut SolveApp, ctx: &egui::Context, params: Value) -> S
             Ok(job) => job,
             Err(e) => return Started::Done(Err(e.to_string())),
         };
-        let operations = job.operations().to_vec();
-        let stop = Arc::new(AtomicBool::new(false));
-        let at = Arc::new(Mutex::new(vec![None::<f64>; operations.len()]));
-        let (tx, rx) = mpsc::channel();
-        let (worker_stop, worker_at, worker_ctx) = (stop.clone(), at.clone(), ctx.clone());
-        let worker = std::thread::Builder::new().name("generate toolpaths".into()).spawn(move || {
+        if let Some(g) = spawn(job, params.clone(), ctx) {
+            return Started::Working(g);
+        }
+    }
+    let _ = ctx;
+    Started::Done(app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params))
+}
+
+/// Starts making `ops` again on a worker thread, as live toolpath updates do after an edit.
+/// `None` when nothing could start (none of them left, the browser, no thread).
+pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[String]) -> Option<Generating> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_operations(&app.session, ops).ok()?;
+        spawn(job, serde_json::json!({"operations": ops}), ctx)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, ctx, ops);
+        None
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn(job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
+    let operations = job.operations().to_vec();
+    let stop = Arc::new(AtomicBool::new(false));
+    let at = Arc::new(Mutex::new(vec![None::<f64>; operations.len()]));
+    let (tx, rx) = mpsc::channel();
+    let (worker_stop, worker_at, worker_ctx) = (stop.clone(), at.clone(), ctx.clone());
+    std::thread::Builder::new()
+        .name("generate toolpaths".into())
+        .spawn(move || {
             let progress = |i: usize, f: f64| {
                 if let Ok(mut at) = worker_at.lock()
                     && let Some(slot) = at.get_mut(i)
@@ -68,13 +95,9 @@ pub(crate) fn start(app: &mut SolveApp, ctx: &egui::Context, params: Value) -> S
             let done = job.run(&worker_stop, &progress);
             let _ = tx.send(done);
             worker_ctx.request_repaint();
-        });
-        if worker.is_ok() {
-            return Started::Working(Generating { params, operations, stop, at, done: rx });
-        }
-    }
-    let _ = ctx;
-    Started::Done(app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params))
+        })
+        .ok()?;
+    Some(Generating { params, operations, stop, at, done: rx })
 }
 
 /// Takes up a finished generate: what it was asked with, the command's answer, and the

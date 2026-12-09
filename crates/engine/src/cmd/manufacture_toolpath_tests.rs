@@ -148,6 +148,24 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
 }
 
 #[test]
+fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let made = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let never = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": made}));
+    assert!(out_of_date_operations(&s).is_empty(), "made is current; never was never generated");
+    run(&mut s, "cam.operation.update", json!({"operation": made, "cutting_feed": 1200.0}));
+    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
+    let done = begin_generate_operations(&s, &[made.clone(), "gone".into()]).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok() && done.stopped.is_empty());
+    assert!(out_of_date_operations(&s).is_empty());
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
+    assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
+    let _ = never;
+}
+
+#[test]
 fn an_open_forms_draft_is_made_without_touching_the_design_and_ok_reuses_it() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);

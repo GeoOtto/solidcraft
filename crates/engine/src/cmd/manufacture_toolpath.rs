@@ -1719,6 +1719,43 @@ impl GenerateJob {
     }
 }
 
+/// The operations whose toolpath was generated in this session but is out of date now (something
+/// it depends on changed), not suppressed, in program order: what live toolpath updates make
+/// again after an edit. An operation never generated is left for Generate.
+pub fn out_of_date_operations(s: &Session) -> Vec<String> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let mut made_once = false;
+        let mut now = false;
+        for e in kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id) {
+            made_once = true;
+            if current(s, st.as_deref(), e) {
+                now = true;
+                break;
+            }
+        }
+        if made_once && !now {
+            out.push(op.id.clone());
+        }
+    }
+    out
+}
+
+/// [`begin_generate`] for the operations `ops` (ids, in program order), as live toolpath updates
+/// make them: an operation no longer in the program is left out. Refused when none is left.
+pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let operations: Vec<String> = ops.iter().filter(|o| s.doc.manufacture.find_operation(o).is_some()).cloned().collect();
+    if operations.is_empty() {
+        return Err(bad(CMD, "no operation to generate"));
+    }
+    let state = s.world_state()?;
+    let params = GenerateParams { operation: None, setup: None, dependents: false };
+    Ok(GenerateJob { session: s.scratch(), state, params, operations })
+}
+
 /// The program with an open form's unsaved operation in it: in place of the saved operation of
 /// that id in `setup`, or added at the end of `setup` when it is new. `None` when the setup is gone.
 fn with_draft(mfg: &solidcraft_doc::manufacture::Manufacture, setup: &str, draft: &Operation) -> Option<solidcraft_doc::manufacture::Manufacture> {
