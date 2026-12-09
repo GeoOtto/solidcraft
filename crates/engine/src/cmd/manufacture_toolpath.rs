@@ -1024,6 +1024,7 @@ fn not_generated(op: &Operation, why: String) -> Toolpath {
         work_plane,
         moves: Vec::new(),
         findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotGenerated { why } }],
+        rotary_lock: None,
     }
 }
 
