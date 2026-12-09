@@ -380,6 +380,34 @@ fn george_plate_timing() {
         *kinds.entry(format!("{:?}", f.kind).chars().take(20).collect::<String>()).or_insert(0) += 1;
     }
     eprintln!("steep&shallow: {:.1} s, {} moves, findings {kinds:?}", t0.elapsed().as_secs_f64(), got.moves.len());
+    // What was cut: passes (stretches of feed moves between rapids), feed length, arcs, and how
+    // much of the plate's top and steep sides the cutting moves visit (a 1 mm grid of XY, and Z).
+    let (mut passes, mut len, mut arcs, mut lines, mut cutting) = (0, 0.0, 0, 0, false);
+    let mut at: Option<[f64; 3]> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut by_z = std::collections::BTreeMap::new();
+    for m in &got.moves {
+        let feed = !matches!(m.kind, MoveKind::Rapid);
+        if feed && !cutting {
+            passes += 1;
+        }
+        cutting = feed;
+        if feed && let Some(a) = at {
+            let d = ((m.to[0] - a[0]).powi(2) + (m.to[1] - a[1]).powi(2) + (m.to[2] - a[2]).powi(2)).sqrt();
+            len += d;
+            if matches!(m.kind, MoveKind::Arc { .. }) { arcs += 1 } else { lines += 1 }
+            let n = (d / 0.5).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let u = k as f64 / n as f64;
+                let p = [a[0] + u * (m.to[0] - a[0]), a[1] + u * (m.to[1] - a[1]), a[2] + u * (m.to[2] - a[2])];
+                seen.insert(((p[0]).floor() as i64, (p[1]).floor() as i64));
+                *by_z.entry((p[2] * 2.0).round() as i64).or_insert(0usize) += 1;
+            }
+        }
+        at = Some(m.to);
+    }
+    eprintln!("passes {passes}, feed length {len:.0} mm, lines {lines}, arcs {arcs}, 1 mm squares visited {}", seen.len());
+    eprintln!("samples by height (0.5 mm): {by_z:?}");
 }
 
 #[test]

@@ -144,6 +144,9 @@ fn make_3d(
     let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
+    if facets.is_none() {
+        asked.push("A face of the part could not be turned into facets: the slower exact method was used for this operation".to_string());
+    }
     let part: &dyn Surface = match &facets {
         Some(f) => f,
         None => &exact,
