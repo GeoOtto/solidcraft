@@ -73,8 +73,11 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     assert!((volume(&shown) - full).abs() < 1e-6, "{} vs {full}", volume(&shown));
     assert_eq!(begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(true)).unwrap_err(), STOPPED);
     assert!(begin_stock_view(&s, "no such operation").is_err());
+    // Suppressed, it still shows: the stock before it, said in words (things go through).
     run(&mut s, "cam.operation.update", json!({"operation": empty, "suppressed": true}));
-    assert!(begin_stock_view(&s, &empty).is_err());
+    let shown = begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes[0].contains("is suppressed"), "{:?}", shown.notes);
+    assert!((volume(&shown) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&shown));
 }
 
 #[test]
@@ -115,4 +118,7 @@ fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes(
     let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");
+    // Stock to body says the same through its own names (it has no design's Manufacture to hand).
+    let named = super::run_notes_named(&done, &|id: &str| id.to_string(), &|_: &str| "OP-X".to_string());
+    assert!(named.len() == 1 && named[0].contains("setup 'OP-X' could not be simulated"), "{named:?}");
 }

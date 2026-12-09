@@ -140,6 +140,11 @@ pub enum FindingKind {
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
     /// Post holds it.
     LockedHolderUnproved { reason: String },
+    /// The setup cuts from a stock body made from simulated stock (`cam.stock.to_body`) that may
+    /// sit up to `short_by` mm inside the real stock: its fit could not be grown to cover it. The
+    /// heights, air moves and links that read the body as holding all the material may reach
+    /// into metal by that much (Verify Vera, 2026-12-08). `feature` makes the body. Post holds it.
+    StockBodyShort { feature: u64, short_by: f64 },
     /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
     /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
     /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
@@ -190,6 +195,7 @@ impl FindingKind {
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
+            | Self::StockBodyShort { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

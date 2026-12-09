@@ -39,6 +39,21 @@ pub struct Manufacture {
     pub machines: Vec<Machine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setups: Vec<Setup>,
+    /// Stock bodies made by `cam.stock.to_body` that may be smaller than the real stock they
+    /// stand for (their fit could not be grown to cover it). Every setup whose stock is one of
+    /// these bodies, or comes from such a setup, carries a warning on each operation: heights,
+    /// air skip and links read the body as holding all the material (Verify Vera, 2026-12-08).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub short_stock_bodies: Vec<ShortStockBody>,
+}
+
+/// A stock body that may be up to `short_by` mm inside the real stock it was made from, known by
+/// the feature that makes it (its name can change, its feature id does not).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShortStockBody {
+    pub feature: u64,
+    /// mm, above 0.
+    pub short_by: f64,
 }
 
 fn model_version() -> u32 {
@@ -47,7 +62,7 @@ fn model_version() -> u32 {
 
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty()
+        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.short_stock_bodies.is_empty()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {

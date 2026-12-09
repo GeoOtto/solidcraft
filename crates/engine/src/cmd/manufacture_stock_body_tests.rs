@@ -172,9 +172,112 @@ fn a_stock_that_cannot_be_made_is_refused_and_changes_nothing() {
     assert!(refused(&mut s, json!({"setup": setup, "cell": 0.005})).contains("at least 0.01"));
     assert!(refused(&mut s, json!({"setup": "nope"})).contains("no setup"));
     assert!(refused(&mut s, json!({"setup": setup, "operation": "nope"})).contains("no operation"));
-    // 0.01 mm over the 64 × 44 mm stock is 28 M columns, past the simulation's grid.
-    let e = refused(&mut s, json!({"setup": setup, "operation": op, "cell": 0.01}));
-    assert!(e.contains("column") || e.contains("grid"), "{e}");
+    let _ = op;
+}
+
+#[test]
+fn a_stock_goes_through_with_warnings_for_what_it_could_not_do_as_asked() {
+    // George, 2026-12-08: things go through by default and the programmer is told.
+    let (mut s, setup, op) = pocketed();
+    // 0.01 mm over the 64 × 44 mm stock is 28 M columns, past the simulation's grid: the cell is
+    // doubled until it fits (0.04 mm: 1.8 M), and the reply says so.
+    let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "operation": op, "cell": 0.01}));
+    assert!(r["cell"].as_f64().unwrap() > 0.01, "{r}");
+    let warnings: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("grid")), "{warnings:?}");
+    // A suppressed operation's stock is the one before it, said in words.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
+    let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "operation": op, "cell": CELL}));
+    let warnings: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("is suppressed")), "{warnings:?}");
+    // The uncut stock: 64 × 44 × 21, give or take the growth.
+    let v = r["volume"].as_f64().unwrap();
+    assert!((64.0 * 44.0 * 21.0 - 1.0..66.0 * 46.0 * 23.0).contains(&v), "{v}");
+}
+
+#[test]
+fn a_mesh_bigger_than_its_growth_was_sized_for_is_grown_again_until_its_fit_covers_it() {
+    use super::{Failed, fit_bound, grown_to_fit};
+    use solidcraft_cam_sim::process::snapshot_growth;
+    const C: f64 = 0.05;
+    // Sized for an 80 mm stock (fit 0.1, twice the cell), the mesh comes out 300 mm across
+    // (fit wanted 0.3): it is made again, grown for that, and then covered.
+    let mut first = None;
+    let mut calls = 0;
+    let fitted = grown_to_fit(C, 80.0, |grow| {
+        calls += 1;
+        let g0 = *first.get_or_insert(grow);
+        // Growing by Δ more adds at most 2·√3·Δ to the diagonal.
+        Ok::<_, Failed>(((), 300.0 + 2.0 * 3f64.sqrt() * (grow - g0)))
+    })
+    .unwrap_or_else(|_| panic!("made"));
+    assert_eq!(calls, 2);
+    assert_eq!(fitted.short_by, 0.0);
+    let d = 300.0 + 2.0 * 3f64.sqrt() * (fitted.grow - first.unwrap());
+    assert!(fitted.fit >= fit_bound(C, d), "{} < {}", fitted.fit, fit_bound(C, d));
+    assert!((fitted.grow - snapshot_growth(C, fitted.fit)).abs() < 1e-12);
+    // A mesh that keeps coming out ten times bigger is tried twice more, then made with what it
+    // still falls short of said, never hidden.
+    let mut calls = 0;
+    let fitted = grown_to_fit(C, 80.0, |_| {
+        calls += 1;
+        Ok::<_, Failed>(((), 1000.0 * 10f64.powi(calls)))
+    })
+    .unwrap_or_else(|_| panic!("made"));
+    assert_eq!(calls, 3);
+    assert!((fitted.short_by - (fit_bound(C, 1.0e6) - fitted.fit)).abs() < 1e-9 && fitted.short_by > 0.0, "{}", fitted.short_by);
+    // One that fits at once is made once.
+    let mut calls = 0;
+    let fitted = grown_to_fit(C, 80.0, |_| {
+        calls += 1;
+        Ok::<_, Failed>(((), 80.5))
+    })
+    .unwrap_or_else(|_| panic!("made"));
+    assert!(calls == 1 && fitted.short_by == 0.0);
+}
+
+#[test]
+fn a_stock_body_that_may_be_short_warns_on_every_operation_that_cuts_from_it() {
+    use std::sync::Arc;
+
+    use solidcraft_doc::manufacture::ShortStockBody;
+    use solidcraft_doc::manufacture::model::{FindingKind, Stock};
+
+    use crate::cmd::manufacture_toolpath::{short_stock, toolpath_of};
+
+    let (mut s, setup, op) = pocketed();
+    let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "operation": op, "cell": CELL}));
+    let (name, feature) = (r["body"].as_str().unwrap().to_string(), r["feature"].as_u64().unwrap());
+    let warned = |s: &Session| {
+        let st = s.world_state().unwrap();
+        let (t, _, _) = toolpath_of(s, &st, &op).unwrap();
+        t.findings.iter().any(|f| f.kind == FindingKind::StockBodyShort { feature, short_by: 0.2 } && f.kind.holds_post())
+    };
+    // The setup cuts from the body; a second setup's stock comes from the first.
+    let mut doc = (*s.doc).clone();
+    let mfg = Arc::make_mut(&mut doc.manufacture);
+    mfg.setups[0].stock = Stock::Body { body: name.clone() };
+    let mut later = mfg.setups[0].clone();
+    later.id = "later".into();
+    later.operations.clear();
+    later.stock = Stock::FromSetup { setup: setup.clone(), cuts: Vec::new() };
+    mfg.setups.push(later);
+    s.set_doc(doc);
+    s.refresh();
+    // Nothing recorded: no warning.
+    assert_eq!(short_stock(&s, &setup), None);
+    assert!(!warned(&s));
+    // Recorded as up to 0.2 mm short: the operation warns, and so does the setup after it.
+    let mut doc = (*s.doc).clone();
+    Arc::make_mut(&mut doc.manufacture).short_stock_bodies.push(ShortStockBody { feature, short_by: 0.2 });
+    s.set_doc(doc);
+    s.refresh();
+    assert_eq!(short_stock(&s, &setup), Some((feature, 0.2)));
+    assert_eq!(short_stock(&s, "later"), Some((feature, 0.2)));
+    assert!(warned(&s));
+    // It travels with the design.
+    let back = solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap();
+    assert_eq!(back.manufacture.short_stock_bodies, vec![ShortStockBody { feature, short_by: 0.2 }]);
 }
 
 #[test]

@@ -275,6 +275,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::LockedModelChanged { import } => tr!("ui.cam.finding.locked_model_changed", model = import).to_string(),
         FindingKind::LockedMovesMissing => tr!("ui.cam.finding.locked_moves_missing").to_string(),
         FindingKind::LockedHolderUnproved { reason } => tr!("ui.cam.finding.locked_holder_unproved", reason = reason).to_string(),
+        FindingKind::StockBodyShort { short_by, .. } => tr!("ui.cam.finding.stock_body_short", by = &length(*short_by)).to_string(),
         FindingKind::ManualPassThrough { lines, moves: true } => {
             tr!("ui.cam.finding.manual_pass_through_moves", lines = &lines.to_string()).to_string()
         }

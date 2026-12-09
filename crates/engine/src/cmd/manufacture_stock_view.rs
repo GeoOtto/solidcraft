@@ -53,13 +53,10 @@ pub struct StockViewJob {
 /// Starts the stock after `operation`: refused at once when there is no such operation.
 ///
 /// # Errors
-/// An operation that is not in the program, or one that is suppressed.
+/// An operation that is not in the program. A suppressed one shows the stock before it, with a
+/// note (George, 2026-12-08: things go through by default).
 pub fn begin_stock_view(s: &Session, operation: &str) -> Result<StockViewJob, String> {
-    let mfg = &s.doc.manufacture;
-    let (si, oi) = mfg.find_operation(operation).ok_or_else(|| format!("no operation {operation:?}"))?;
-    if mfg.setups[si].operations[oi].suppressed {
-        return Err("the operation is suppressed: it cuts nothing".into());
-    }
+    s.doc.manufacture.find_operation(operation).ok_or_else(|| format!("no operation {operation:?}"))?;
     Ok(StockViewJob { session: s.scratch(), operation: operation.to_string() })
 }
 
@@ -83,7 +80,10 @@ impl StockViewJob {
         let mfg = &s.doc.manufacture;
         let (si, oi) = mfg.find_operation(&self.operation).ok_or_else(|| format!("no operation {:?}", self.operation))?;
         let gathered = gather(s, &st, si, Some(oi), &cancel)?;
-        let notes = gathered.notes.clone();
+        let mut notes = gathered.notes.clone();
+        if let Some(op) = mfg.setups.get(si).and_then(|x| x.operations.get(oi)).filter(|o| o.suppressed) {
+            notes.insert(0, format!("'{}' is suppressed, so the stock is shown as it is before it", op.name));
+        }
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let setup = &mfg.setups[si];
         let mut cell = None;
@@ -123,9 +123,15 @@ impl StockViewJob {
 /// stock is still shown, and the programmer is told what it lacks).
 pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<String> {
     let op_name = |id: &str| mfg.find_operation(id).map_or(id.to_string(), |(a, b)| mfg.setups[a].operations[b].name.clone());
+    let setup_name = |id: &str| mfg.setup(id).map_or(id.to_string(), |su| su.name.clone());
+    run_notes_named(done, &op_name, &setup_name)
+}
+
+/// [`run_notes`] with the operations' and setups' names from `op_name` and `setup_name` (by id).
+pub(crate) fn run_notes_named(done: &process::ProcessStock, op_name: &dyn Fn(&str) -> String, setup_name: &dyn Fn(&str) -> String) -> Vec<String> {
     let mut out = Vec::new();
     for n in &done.not_run {
-        let name = mfg.setup(&n.setup).map_or(n.setup.clone(), |su| su.name.clone());
+        let name = setup_name(&n.setup);
         out.push(format!("setup '{name}' could not be simulated, so none of its cuts are in the stock ({})", n.why));
     }
     for ss in &done.setups {

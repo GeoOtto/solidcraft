@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.stock_body_short": "This setup's stock body may be up to {by} smaller than the real stock. Heights, air moves and links that use it may reach into metal."
+  }
+}

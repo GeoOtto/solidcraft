@@ -88,6 +88,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::LockedModelChanged { import: "import1".into() },
         FindingKind::LockedMovesMissing,
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
+        // Heights and air moves trust a stock body that may be inside the real stock.
+        FindingKind::StockBodyShort { feature: 7, short_by: 0.2 },
         // The operation cuts nothing at all.
         FindingKind::NotGenerated { why: "its tool \"T9\" is not in the program".into() },
         // Later operations trust the offset this cycle would have checked.
