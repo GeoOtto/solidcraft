@@ -60,10 +60,154 @@ pub(crate) fn grow_exactly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> 
         out.push(Region2 { outer, holes });
     }
     let loops: Vec<&Loop2> = out.iter().flat_map(|r| r.loops()).collect();
-    if !simple(&loops) {
+    if simple(&loops) {
+        return Some(out);
+    }
+    // Where fronts closing round an island first meet, a grown outer loop crosses itself: its two
+    // stretches overlap. Split there, the overlap is dropped and the floor they closed round
+    // becomes a hole; then every loop must be simple again.
+    let mut untangled = Vec::with_capacity(out.len());
+    for region in out {
+        let mut parts = untangle(&region.outer)?;
+        let outer_at = parts.iter().position(|l| l.signed_area() > 0.0)?;
+        let outer = parts.swap_remove(outer_at);
+        if parts.iter().any(|l| l.signed_area() >= 0.0) {
+            return None;
+        }
+        let mut holes = region.holes;
+        holes.extend(parts);
+        untangled.push(Region2 { outer, holes });
+    }
+    let loops: Vec<&Loop2> = untangled.iter().flat_map(|r| r.loops()).collect();
+    simple(&loops).then_some(untangled)
+}
+
+/// A grown loop that crosses itself, as simple loops: its segments split where they cross and
+/// joined again, at each crossing turning onto the other stretch. Only loops on the boundary of
+/// what the loop winds round at least once are kept (the original loop winds once on their left
+/// and not at all on their right); an overlap it winds round twice is dropped. `None` where the
+/// crossings are not plain (more than two stretches at one point) or the parts don't close.
+fn untangle(lp: &Loop2) -> Option<Vec<Loop2>> {
+    let segs = &lp.segs;
+    let n = segs.len();
+    if n < 3 {
         return None;
     }
+    let boxes: Vec<_> = segs.iter().map(|s| s.bounds()).collect();
+    // Each crossing: its point, and where it lies on each of its two segments.
+    let mut cuts: Vec<Vec<(f64, usize)>> = vec![Vec::new(); n];
+    let mut points: Vec<Vec2> = Vec::new();
+    for a in 0..n {
+        for b in a + 1..n {
+            let (ba, bb) = (&boxes[a], &boxes[b]);
+            if ba.min.x > bb.max.x + JOINT || bb.min.x > ba.max.x + JOINT || ba.min.y > bb.max.y + JOINT || bb.min.y > ba.max.y + JOINT {
+                continue;
+            }
+            let neighbours = b == a + 1 || (a == 0 && b == n - 1);
+            for x in seg_meets_seg(&segs[a], &segs[b]) {
+                let at_joint = [segs[a].start(), segs[a].end(), segs[b].start(), segs[b].end()].iter().any(|j| j.dist(x) <= 1e-6);
+                if at_joint {
+                    if neighbours {
+                        continue;
+                    }
+                    // A crossing through a joint is not a plain one.
+                    return None;
+                }
+                if points.iter().any(|p| p.dist(x) <= 1e-6) {
+                    return None;
+                }
+                let k = points.len();
+                points.push(x);
+                cuts[a].push((segs[a].closest_param(x), k));
+                cuts[b].push((segs[b].closest_param(x), k));
+            }
+        }
+    }
+    if points.is_empty() {
+        return Some(vec![lp.clone()]);
+    }
+    // The loop's pieces in order; a piece that ends at a crossing names it.
+    let mut pieces: Vec<(Seg2, Option<usize>)> = Vec::new();
+    for (i, s) in segs.iter().enumerate() {
+        let mut c = cuts[i].clone();
+        c.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut t0 = 0.0;
+        for (t, k) in c {
+            if !(t > t0 + 1e-12 && t < 1.0 - 1e-12) {
+                return None;
+            }
+            pieces.push((s.part(t0, t), Some(k)));
+            t0 = t;
+        }
+        pieces.push((if t0 == 0.0 { *s } else { s.part(t0, 1.0) }, None));
+    }
+    let m = pieces.len();
+    // At each crossing, the two pieces that leave it.
+    let mut leaving: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
+    for (i, (_, ends_at)) in pieces.iter().enumerate() {
+        if let Some(k) = ends_at {
+            leaving[*k].push((i + 1) % m);
+        }
+    }
+    if leaving.iter().any(|l| l.len() != 2) {
+        return None;
+    }
+    let mut used = vec![false; m];
+    let mut out = Vec::new();
+    for first in 0..m {
+        if used[first] {
+            continue;
+        }
+        let mut lp_segs = Vec::new();
+        let mut i = first;
+        loop {
+            if used[i] {
+                if i != first {
+                    return None;
+                }
+                break;
+            }
+            used[i] = true;
+            lp_segs.push(pieces[i].0);
+            i = match pieces[i].1 {
+                // Turn onto the other stretch through the crossing.
+                Some(k) => leaving[k].iter().copied().find(|&j| j != (i + 1) % m)?,
+                None => (i + 1) % m,
+            };
+        }
+        let part = Loop2 { segs: lp_segs };
+        // Kept where the original loop winds round nothing just to its right.
+        let outside = part.segs.iter().all(|s| {
+            let Some(t) = s.derivative(0.5).normalized() else { return false };
+            winding(lp, s.mid() + Vec2::new(t.y, -t.x) * 1e-6) == 0
+        });
+        if outside {
+            out.push(part);
+        }
+    }
     Some(out)
+}
+
+/// How many times `lp` (lines and arcs, closed, perhaps crossing itself) winds round `p`
+/// counter-clockwise.
+fn winding(lp: &Loop2, p: Vec2) -> i64 {
+    let tau = std::f64::consts::TAU;
+    let mut turn = 0.0;
+    for s in &lp.segs {
+        let (a, b) = (s.start() - p, s.end() - p);
+        turn += a.cross(b).atan2(a.dot(b));
+        // An arc goes round `p` once more than its chord when `p` lies between the two.
+        if let Seg2::Arc { center, radius, sweep, .. } = *s
+            && (p - center).len() < radius
+        {
+            let chord = s.end() - s.start();
+            let side = |q: Vec2| chord.cross(q - s.start());
+            if side(p) * side(s.mid()) > 0.0 || sweep.abs() >= tau - 1e-12 {
+                turn += sweep.signum() * tau;
+            }
+        }
+    }
+    (turn / tau).round() as i64
 }
 
 /// A segment shorter than this share of the growth distance is a tiny piece [`grow_tidied`]
@@ -773,6 +917,61 @@ mod tests {
     }
 
     #[test]
+    fn a_front_closing_round_an_island_splits_into_an_outer_loop_and_a_hole() {
+        // A C (a square ring with a 2 mm gap in its right side) grown by more than half the gap:
+        // the two arms overlap across it, so the grown loop crosses itself. Split, it is the
+        // booleans' region: the outer loop and the middle as a hole.
+        use solidcraft_kernel::backend::Solidcore;
+        use solidcraft_kernel_api::BoolOp;
+        use solidcraft_kernel_api::regions::Regions;
+        let k = Solidcore;
+        let v = Vec2::new;
+        let c = Region2 {
+            outer: Loop2::polygon(&[
+                v(0.0, 0.0),
+                v(20.0, 0.0),
+                v(20.0, 9.0),
+                v(15.0, 9.0),
+                v(15.0, 5.0),
+                v(5.0, 5.0),
+                v(5.0, 15.0),
+                v(15.0, 15.0),
+                v(15.0, 11.0),
+                v(20.0, 11.0),
+                v(20.0, 20.0),
+                v(0.0, 20.0),
+            ]),
+            holes: Vec::new(),
+        };
+        for d in [0.8, 1.2, 1.5, 2.0, 3.0] {
+            let g = grow_exactly(std::slice::from_ref(&c), d).unwrap_or_else(|| panic!("grows at {d}"));
+            assert_eq!((g.len(), g[0].holes.len()), (1, usize::from(d > 1.0)), "{d}");
+            let b = crate::offset::offset_regions(&k, std::slice::from_ref(&c), d).expect("grown by booleans");
+            assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{d}: {} vs {}", area(&g), area(&b));
+            for (x, y) in [(&g, &b), (&b, &g)] {
+                let off = k.region_boolean(x, y, BoolOp::Cut, 1e-6).expect("difference");
+                assert!(area(&off).abs() <= 1e-9 * area(&b), "{d}: {}", area(&off));
+            }
+        }
+    }
+
+    #[test]
+    fn winding_counts_arcs_and_overlaps() {
+        let v = Vec2::new;
+        let circle = Loop2::circle(v(0.0, 0.0), 2.0);
+        assert_eq!((winding(&circle, v(0.0, 0.0)), winding(&circle, v(1.9, 0.0)), winding(&circle, v(2.1, 0.0))), (1, 1, 0));
+        assert_eq!(winding(&circle.reversed(), v(0.5, 0.5)), -1);
+        // A half disk: the arc's chord passes the centre.
+        let half = Loop2 {
+            segs: vec![
+                Seg2::Arc { center: v(0.0, 0.0), radius: 2.0, start: 0.0, sweep: std::f64::consts::PI },
+                Seg2::Line { a: v(-2.0, 0.0), b: v(2.0, 0.0) },
+            ],
+        };
+        assert_eq!((winding(&half, v(0.0, 1.0)), winding(&half, v(0.0, -1.0)), winding(&half, v(1.9, 0.5))), (1, 0, 1));
+    }
+
+    #[test]
     fn tiny_pieces_at_a_right_turn_are_tidied_and_the_growth_stays_within_the_booleans() {
         // The case the big plate's fronts stop the quick growth on: at an inside (right) turn, a
         // step a few hundredths long between two long pieces. Their moved images never cross, so
@@ -809,10 +1008,21 @@ mod tests {
         for shape in [stepped, with_arc] {
             let one = std::slice::from_ref(&shape);
             // Where the quick growth cuts across the step as a narrow notch, it is exactly the
-            // booleans' region.
+            // booleans' region; where the kernel cannot read the shape, every point of the grown
+            // boundary is exactly `d` from the shape.
             if let Some(exact) = grow_exactly(one, d) {
-                let b = crate::offset::offset_regions(&solidcraft_kernel::backend::Solidcore, one, d).expect("grown by booleans");
-                assert!((area(&exact) - area(&b)).abs() <= 1e-9 * area(&b), "{} vs {}", area(&exact), area(&b));
+                match crate::offset::offset_regions(&solidcraft_kernel::backend::Solidcore, one, d) {
+                    Ok(b) => assert!((area(&exact) - area(&b)).abs() <= 1e-9 * area(&b), "{} vs {}", area(&exact), area(&b)),
+                    Err(_) => {
+                        let from_shape = |p: Vec2| shape.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+                        for s in exact.iter().flat_map(|r| r.loops()).flat_map(|l| l.segs.iter()) {
+                            for i in 0..=20 {
+                                let p = s.point_at(i as f64 / 20.0);
+                                assert!((from_shape(p) - d).abs() <= 1e-7, "{} at {p:?}", from_shape(p));
+                            }
+                        }
+                    }
+                }
             }
             let g = grow_tidied(one, d).expect("tidied, it grows");
             assert_eq!((g.len(), g[0].holes.len()), (1, 0));
