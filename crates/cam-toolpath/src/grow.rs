@@ -448,20 +448,41 @@ fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
         }
     }
     let grown = Loop2 { segs: out };
-    // Every piece of the moved boundary left out at a notch lies inside the grown loop (its
-    // middle inside, and it crosses the loop nowhere but at its ends), so no point within `d` of
-    // the loop's segments is outside the result.
-    for s in &left_out {
+    let gone: Vec<Seg2> = (0..n).filter(|&k| swallowed[k]).map(|k| segs[k]).collect();
+    if !notch_cut_holds(&grown, &left_out, &gone, d) {
+        return None;
+    }
+    #[cfg(test)]
+    if !gone.is_empty() {
+        NOTCH_CUTS.with(|c| c.set(c.get() + 1));
+    }
+    Some(grown)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many notches [`grow_loop`] has cut across on this thread (the tests count them).
+    static NOTCH_CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a loop grown by `d` and cut across at narrow notches is the grown region's boundary
+/// there: every moved segment or round corner left out (`left_out`) lies inside it (its middle
+/// inside, and it crosses the loop nowhere but at its ends), so the loop is not too small; and
+/// every original segment whose moved image was left out (`gone`) is at least `d` from every
+/// piece of the loop, so no point of the loop lies nearer than `d` to the region and the loop is
+/// not too big.
+fn notch_cut_holds(grown: &Loop2, left_out: &[Seg2], gone: &[Seg2], d: f64) -> bool {
+    for s in left_out {
         if !grown.contains(s.mid()) {
-            return None;
+            return false;
         }
         for g in &grown.segs {
             if seg_meets_seg(s, g).into_iter().any(|x| x.dist(s.start()) > 1e-6 && x.dist(s.end()) > 1e-6) {
-                return None;
+                return false;
             }
         }
     }
-    Some(grown)
+    gone.iter().all(|o| grown.segs.iter().all(|g| seg_gap(o, g) >= d - 1e-9))
 }
 
 /// `s` moved `d` to its right: a line along its normal, an arc to the radius `d` further from its
@@ -599,15 +620,8 @@ mod tests {
         assert!(quick >= 12, "{quick}");
     }
 
-    #[test]
-    fn the_seam_where_fronts_met_behind_an_island_grows_exactly() {
-        // A front of a plate after its two sides met behind a square island (taken from a run):
-        // the seam is a sharp right turn between short arcs, and grown by about a front's width
-        // the moved arcs either side of it do not reach each other. The growth cuts across from
-        // a moved arc a few before the turn to one a few after, and is the booleans' region.
-        use solidcraft_kernel::backend::Solidcore;
-        use solidcraft_kernel_api::BoolOp;
-        let k = Solidcore;
+    /// A front of a plate after its two sides met behind a square island (taken from a run).
+    fn seam_front() -> Region2 {
         let v = Vec2::new;
         let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
         let arc = |cx: f64, cy: f64, radius: f64, start: f64, sweep: f64| Seg2::Arc { center: v(cx, cy), radius, start, sweep };
@@ -652,7 +666,19 @@ mod tests {
                 *b = next;
             }
         }
-        let front = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
+        Region2 { outer: Loop2 { segs }, holes: Vec::new() }
+    }
+
+    #[test]
+    fn the_seam_where_fronts_met_behind_an_island_grows_exactly() {
+        // A front of a plate after its two sides met behind a square island (taken from a run):
+        // the seam is a sharp right turn between short arcs, and grown by about a front's width
+        // the moved arcs either side of it do not reach each other. The growth cuts across from
+        // a moved arc a few before the turn to one a few after, and is the booleans' region.
+        use solidcraft_kernel::backend::Solidcore;
+        use solidcraft_kernel_api::BoolOp;
+        let k = Solidcore;
+        let front = seam_front();
         assert!(front.outer.signed_area() > 0.0);
         for d in [0.6, 1.0, 1.1257, 1.27] {
             let g = grow_exactly(std::slice::from_ref(&front), d).unwrap_or_else(|| panic!("grows across the seam at {d}"));
@@ -663,6 +689,87 @@ mod tests {
                 assert!(area(&off) <= 1e-9 * area(&b), "{d}: {}", area(&off));
             }
         }
+    }
+
+    #[test]
+    fn a_notch_cut_that_is_too_small_or_too_big_is_refused() {
+        // The seam front's true growth passes the check; the same loop with a left-out piece
+        // that sticks out of it (too small), or with a kept piece nearer than `d` to a segment
+        // said to be swallowed (too big), does not.
+        let front = seam_front();
+        let d = 1.1257;
+        let g = grow_exactly(std::slice::from_ref(&front), d).expect("grows across the seam");
+        let grown = &g[0].outer;
+        assert!(notch_cut_holds(grown, &[], &[], d));
+        // Too small: a moved piece far outside the loop is said to be left out.
+        let outside = Seg2::Line { a: Vec2::new(-10.0, -10.0), b: Vec2::new(-9.0, -10.0) };
+        assert!(!notch_cut_holds(grown, &[outside], &[], d));
+        // Too big: an original segment of the front's bottom wall, whose moved image is kept, is
+        // nearer than `d` to... itself moved, which is exactly `d` away: fine; a segment a hair
+        // outside the region by half `d` is not.
+        let wall = front.outer.segs[0];
+        assert!(notch_cut_holds(grown, &[], &[wall], d));
+        let near = match wall {
+            Seg2::Line { a, b } => Seg2::Line { a: a - Vec2::new(0.0, 0.5 * d), b: b - Vec2::new(0.0, 0.5 * d) },
+            other => other,
+        };
+        assert!(!notch_cut_holds(grown, &[], &[near], d));
+    }
+
+    #[test]
+    fn random_notched_fronts_grow_exactly_like_the_booleans() {
+        // Seeded clusters of disks of mixed sizes, united by the kernel: their boundaries are short
+        // arcs meeting at sharp right turns, as fronts meeting are. Wherever the quick growth
+        // answers it must be the booleans' region, and it must cut across notches often.
+        use solidcraft_kernel::backend::Solidcore;
+        use solidcraft_kernel_api::BoolOp;
+        use solidcraft_kernel_api::regions::Regions;
+        let k = Solidcore;
+        let mut seed: u64 = 0x5eed_2026_1209;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let before = NOTCH_CUTS.with(|c| c.get());
+        let (mut shapes, mut checked) = (0, 0);
+        while shapes < 200 {
+            // Two chains of disks closing towards each other, with some jitter.
+            let n = 3 + (next() * 4.0) as usize;
+            let mut disks = Vec::new();
+            for side in [-1.0, 1.0] {
+                let (a, bend) = (side * (0.4 + next() * 0.6), (next() - 0.5) * 0.3);
+                for i in 0..n {
+                    let t = i as f64 * (0.5 + next() * 0.5);
+                    let (x, y) = (t * (a + bend * t * 0.1).cos(), t * (a + bend * t * 0.1).sin());
+                    disks.push(Region2 { outer: Loop2::circle(Vec2::new(x, y), 0.6 + next() * 1.2), holes: Vec::new() });
+                }
+            }
+            let Ok(union) =
+                disks.into_iter().try_fold(
+                    Vec::new(),
+                    |acc: Vec<Region2>, d| {
+                        if acc.is_empty() { Ok(vec![d]) } else { k.region_boolean(&acc, &[d], BoolOp::Union, 1e-6) }
+                    },
+                )
+            else {
+                continue;
+            };
+            shapes += 1;
+            let d = 0.2 + next() * 1.6;
+            let Some(g) = grow_exactly(&union, d) else { continue };
+            let Ok(b) = crate::offset::offset_regions(&k, &union, d) else { continue };
+            checked += 1;
+            assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "shape {shapes} d {d}: {} vs {}", area(&g), area(&b));
+            for (x, y) in [(&g, &b), (&b, &g)] {
+                let off = k.region_boolean(x, y, BoolOp::Cut, 1e-6).expect("difference");
+                assert!(area(&off).abs() <= 1e-9 * area(&b), "shape {shapes} d {d}: {}", area(&off));
+            }
+        }
+        let cuts = NOTCH_CUTS.with(|c| c.get()) - before;
+        println!("200 shapes: {checked} grown quickly and checked, {cuts} notch cuts");
+        assert!(checked >= 50 && cuts >= 20, "{checked} checked, {cuts} notch cuts");
     }
 
     #[test]
