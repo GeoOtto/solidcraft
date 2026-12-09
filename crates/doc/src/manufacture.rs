@@ -1081,6 +1081,14 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
             rate(name, v).map_err(|e| format!("tool {id}, preset {}: {e}", p.name))?;
         }
     }
+    if t.shaft.len() > 1000 {
+        return Err(format!("tool {id}: too many shaft segments"));
+    }
+    for s in &t.shaft {
+        for v in [s.height, s.lower_diameter, s.upper_diameter] {
+            non_negative_length("shaft segment", v).map_err(|e| format!("tool {id}: {e}"))?;
+        }
+    }
     if let Some(h) = &t.holder {
         if h.segments.len() > 1000 {
             return Err(format!("tool {id}: too many holder segments"));
