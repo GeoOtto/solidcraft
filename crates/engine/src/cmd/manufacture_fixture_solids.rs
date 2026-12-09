@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use solidcraft_cam_fixture::{PlacedParallel, StockBox, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, Frame, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, Frame, JawSet, ModelRef, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -241,10 +241,9 @@ fn solids_where(
         // Named by its use in the setup (one fixture can stand in it several times); held to the
         // library by the fixture's own id.
         let id = &u.use_id().to_string();
-        let path = &u.def.model.path;
-        let mut skip = |reason: String| out.unchecked.push(Unchecked { fixture: id.clone(), reason });
+        let skip = |out: &mut FixtureSolids, reason: String| out.unchecked.push(Unchecked { fixture: id.clone(), reason });
         if cancel() {
-            skip(CANCELLED.into());
+            skip(&mut out, CANCELLED.into());
             continue;
         }
         // A second fixture on the first one's stock stands where it really is not: nothing here
@@ -253,64 +252,54 @@ fn solids_where(
             SetupFinding::StockHeldTwice { fixture, first } if fixture == id => Some(first),
             _ => None,
         }) {
-            skip(format!("it is placed on the same stock as {first}: give it its place on the table"));
+            skip(&mut out, format!("it is placed on the same stock as {first}: give it its place on the table"));
             continue;
         }
         let Some(folder) = folder else {
-            skip("no fixture library folder is set".into());
+            skip(&mut out, "no fixture library folder is set".into());
             continue;
         };
         if let Some(lib) = &library {
             match lib.fixtures.iter().find(|f| f.id == u.def.id) {
                 None => {
-                    skip("it was removed from the fixture library; pick a fixture again".into());
+                    skip(&mut out, "it was removed from the fixture library; pick a fixture again".into());
                     continue;
                 }
                 Some(now) if !same_fixture(now, &u.def) => {
-                    skip("it was changed in the fixture library since it was added; add it again".into());
+                    skip(&mut out, "it was changed in the fixture library since it was added; add it again".into());
                     continue;
                 }
                 Some(_) => {}
             }
         }
-        if !solidcraft_cam_fixture::model_path_is_valid(path) {
-            skip(format!("its model path {path:?} is not inside the library folder"));
-            continue;
-        }
-        let file = folder.join(path);
-        let stamp = file_stamp(&file);
-        let unchanged = if by_stamp { stamp.and_then(|st| kept_unchanged(&file, st, &u.def.model.sha256)) } else { None };
-        let imported = if let Some(i) = unchanged {
-            i
-        } else {
-            let Some(bytes) = crate::slicer_icon::read_capped(&file, MAX_MODEL_TEXT) else {
-                out.findings.push(SetupFinding::ModelMissing { fixture: id.clone(), path: path.clone() });
-                out.unchecked.push(Unchecked { fixture: id.clone(), reason: format!("its model {path:?} is missing or can't be read") });
+        let imported = match read_model(folder, &u.def.model, by_stamp) {
+            Ok(i) => i,
+            Err(miss) => {
+                miss.say(id, &mut out, "its model");
                 continue;
-            };
-            if sha256_hex(&bytes) != u.def.model.sha256 {
-                out.findings.push(SetupFinding::ModelChanged { fixture: id.clone(), path: path.clone() });
-                out.unchecked.push(Unchecked { fixture: id.clone(), reason: format!("its model {path:?} changed since it was added; add it again") });
-                continue;
-            }
-            let lower = path.to_ascii_lowercase();
-            if !(lower.ends_with(".step") || lower.ends_with(".stp")) {
-                skip(format!("its model {path:?} is not a STEP file; only STEP models are read so far"));
-                continue;
-            }
-            match import_model(&file, &u.def.model.sha256, &bytes) {
-                Ok(i) => {
-                    if let Some(st) = stamp {
-                        keep_stamp(&file, st, &u.def.model.sha256);
-                    }
-                    i
-                }
-                Err(e) => {
-                    skip(format!("its model {path:?} does not read: {e}"));
-                    continue;
-                }
             }
         };
+        // A fitted jaw version drawn in its own file (`JawSet::model`): read it as the fixture's
+        // own, and hold it to its place on the jaws it stands in for (Verify Vera, #376).
+        let fitted = placed.fixtures.iter().find(|f| &f.id == id).and_then(|f| f.jaw_set.as_ref());
+        let set = fitted.and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
+        let set_import = match set.and_then(|s| s.model.as_ref().map(|m| (s, m))) {
+            None => None,
+            Some((s, m)) => match read_model(folder, m, by_stamp) {
+                Ok(i) => Some((s, i)),
+                Err(miss) => {
+                    miss.say(id, &mut out, &format!("its {} jaws' model", s.name));
+                    continue;
+                }
+            },
+        };
+        if let Some((s, jaws)) = &set_import
+            && !by_stamp
+            && let Err(reason) = jaw_version_fits(&imported, s, jaws, cancel)
+        {
+            skip(&mut out, reason);
+            continue;
+        }
         let mut mine = Vec::new();
         let mut why = None;
         for b in placed.bodies.iter().filter(|b| &b.fixture == id) {
@@ -318,14 +307,23 @@ fn solids_where(
                 why = Some(CANCELLED.to_string());
                 break;
             }
-            let same = imported.bodies.iter().filter(|i| i.name == b.body).count();
+            // A body of a fitted set's own file is looked for there.
+            let (model, what) = match (&b.model, &set_import) {
+                (Some(_), Some((s, jaws))) => (jaws, format!("its {} jaws' model", s.name)),
+                (Some(_), None) => {
+                    why = Some(format!("body {:?} is in a jaw set's own model, which is not fitted", b.body));
+                    break;
+                }
+                (None, _) => (&imported, "its model".to_string()),
+            };
+            let same = model.bodies.iter().filter(|i| i.name == b.body).count();
             if same > 1 {
-                why = Some(format!("{same} bodies of its model are named {:?}; give each its own name", b.body));
+                why = Some(format!("{same} bodies of {what} are named {:?}; give each its own name", b.body));
                 break;
             }
-            let Some(found) = imported.bodies.iter().find(|i| i.name == b.body) else {
-                let names: Vec<&str> = imported.bodies.iter().take(12).map(|i| i.name.as_str()).collect();
-                why = Some(format!("its model has no body named {:?} (it has {})", b.body, names.join(", ")));
+            let Some(found) = model.bodies.iter().find(|i| i.name == b.body) else {
+                let names: Vec<&str> = model.bodies.iter().take(12).map(|i| i.name.as_str()).collect();
+                why = Some(format!("{what} has no body named {:?} (it has {})", b.body, names.join(", ")));
                 break;
             };
             match solidcraft_kernel::transform_matrix(&found.body, frame_matrix(&b.frame)) {
@@ -337,13 +335,143 @@ fn solids_where(
             }
         }
         match why {
-            Some(reason) => skip(reason),
+            Some(reason) => skip(&mut out, reason),
             // Nothing of it placed is never "checked and clear".
-            None if mine.is_empty() => skip("none of its model's bodies were placed".into()),
+            None if mine.is_empty() => skip(&mut out, "none of its model's bodies were placed".into()),
             None => out.solids.extend(mine),
         }
     }
     Ok(out)
+}
+
+/// Why a model can't be used: missing (a `ModelMissing` finding), changed (`ModelChanged`), or
+/// another reason in words. Each leaves its fixture not checked.
+enum Miss {
+    Missing(String),
+    Changed(String),
+    Other(String),
+}
+
+impl Miss {
+    /// Says it on `out` for fixture use `id`; `what` names the model in words ("its model").
+    fn say(self, id: &str, out: &mut FixtureSolids, what: &str) {
+        let reason = match self {
+            Miss::Missing(path) => {
+                out.findings.push(SetupFinding::ModelMissing { fixture: id.to_string(), path: path.clone() });
+                format!("{what} {path:?} is missing or can't be read")
+            }
+            Miss::Changed(path) => {
+                out.findings.push(SetupFinding::ModelChanged { fixture: id.to_string(), path: path.clone() });
+                format!("{what} {path:?} changed since it was added; add it again")
+            }
+            Miss::Other(why) => format!("{what} {why}"),
+        };
+        out.unchecked.push(Unchecked { fixture: id.to_string(), reason });
+    }
+}
+
+/// A model of the library folder read and held to its hash (with `by_stamp`, taken from the kept
+/// models while its file keeps its size and time).
+fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<solidcraft_kernel::StepImport>, Miss> {
+    let path = &model.path;
+    if !solidcraft_cam_fixture::model_path_is_valid(path) {
+        return Err(Miss::Other(format!("path {path:?} is not inside the library folder")));
+    }
+    let file = folder.join(path);
+    let stamp = file_stamp(&file);
+    if by_stamp && let Some(i) = stamp.and_then(|st| kept_unchanged(&file, st, &model.sha256)) {
+        return Ok(i);
+    }
+    let Some(bytes) = crate::slicer_icon::read_capped(&file, MAX_MODEL_TEXT) else { return Err(Miss::Missing(path.clone())) };
+    if sha256_hex(&bytes) != model.sha256 {
+        return Err(Miss::Changed(path.clone()));
+    }
+    let lower = path.to_ascii_lowercase();
+    if !(lower.ends_with(".step") || lower.ends_with(".stp")) {
+        return Err(Miss::Other(format!("{path:?} is not a STEP file; only STEP models are read so far")));
+    }
+    let i = import_model(&file, &model.sha256, &bytes).map_err(|e| Miss::Other(format!("{path:?} does not read: {e}")))?;
+    if let Some(st) = stamp {
+        keep_stamp(&file, st, &model.sha256);
+    }
+    Ok(i)
+}
+
+/// How far a jaw version's plates may stand from the jaw bodies they replace, mm (Verify Vera).
+pub const JAW_VERSION_GAP: f64 = 0.5;
+
+/// How much a jaw version's plate may have in common with a fixture body it does not replace,
+/// mm³ (Verify Vera).
+pub const JAW_VERSION_OVERLAP: f64 = 0.1;
+
+/// A jaw version from its own file sits where the plates it replaces sit: in the fixture model's
+/// frame, at its model opening, its bodies' box touches the replaced bodies' box (within
+/// [`JAW_VERSION_GAP`]) and none of its bodies has more than [`JAW_VERSION_OVERLAP`] in common
+/// with a fixture body it does not replace. A wrong `frame` would put the jaws, and every check
+/// read from them, in the wrong place.
+///
+/// # Errors
+/// Why not, in words (the fixture is then not checked).
+pub(crate) fn jaw_version_fits(
+    vise: &solidcraft_kernel::StepImport,
+    set: &JawSet,
+    jaws: &solidcraft_kernel::StepImport,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let name = &set.name;
+    let to_vise = set.frame.as_ref().map_or(frame_matrix(&Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }), frame_matrix);
+    let mut plates = Vec::new();
+    for b in set.fixed_bodies.iter().chain(&set.moving_bodies) {
+        let Some(found) = jaws.bodies.iter().find(|i| &i.name == b) else {
+            return Err(format!("its {name} jaws' model has no body named {b:?}"));
+        };
+        let placed = solidcraft_kernel::transform_matrix(&found.body, to_vise).map_err(|e| format!("its {name} jaws: body {b:?} can't be moved into place: {e}"))?;
+        plates.push((b, placed));
+    }
+    let boxes = |bodies: &mut dyn Iterator<Item = &Body>| -> Result<Option<([f64; 3], [f64; 3])>, String> {
+        let mut out: Option<([f64; 3], [f64; 3])> = None;
+        for b in bodies {
+            let a = b.exact_bounds().map_err(|e| format!("its {name} jaws can't be measured: {e}"))?;
+            let (lo, hi) = ([a.min.x, a.min.y, a.min.z], [a.max.x, a.max.y, a.max.z]);
+            out = Some(match out {
+                None => (lo, hi),
+                Some((l, h)) => ([l[0].min(lo[0]), l[1].min(lo[1]), l[2].min(lo[2])], [h[0].max(hi[0]), h[1].max(hi[1]), h[2].max(hi[2])]),
+            });
+        }
+        Ok(out)
+    };
+    let replaced: Vec<&Body> = vise.bodies.iter().filter(|i| set.replaces.contains(&i.name)).map(|i| &i.body).collect();
+    if !replaced.is_empty() {
+        let mine = boxes(&mut plates.iter().map(|(_, b)| b))?;
+        let theirs = boxes(&mut replaced.iter().copied())?;
+        if let (Some((l1, h1)), Some((l2, h2))) = (mine, theirs)
+            && (0..3).any(|k| l1[k] > h2[k] + JAW_VERSION_GAP || l2[k] > h1[k] + JAW_VERSION_GAP)
+        {
+            return Err(format!("its {name} jaws stand away from the jaws they replace: check the jaw set's place (frame) in the fixture library"));
+        }
+    }
+    for (b, plate) in &plates {
+        let Some((pl, ph)) = boxes(&mut std::iter::once(plate))? else { continue };
+        for other in vise.bodies.iter().filter(|i| !set.replaces.contains(&i.name)) {
+            if cancel() {
+                return Err(CANCELLED.into());
+            }
+            let Some((ol, oh)) = boxes(&mut std::iter::once(&other.body))? else { continue };
+            if (0..3).any(|k| pl[k] >= oh[k] || ol[k] >= ph[k]) {
+                continue;
+            }
+            let common = solidcraft_kernel::boolean(plate, &other.body, BoolOp::Intersect).map_err(|e| format!("its {name} jaws: {e}"))?;
+            let Some(common) = common else { continue };
+            let v = common.volume_at(0.0).ok_or_else(|| format!("its {name} jaws: a common volume can't be measured"))?;
+            if v > JAW_VERSION_OVERLAP {
+                return Err(format!(
+                    "its {name} jaws' body {b:?} sits inside fixture body {:?} ({v:.1} mm³ in common): name it in the set's `replaces`, or check the set's place",
+                    other.name
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One body of a library fixture as it stands in the setup, in design coordinates, to take exact

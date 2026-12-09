@@ -481,3 +481,76 @@ fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() 
     assert!(solids.findings.is_empty() && solids.unchecked.is_empty(), "{:?} {:?}", solids.findings, solids.unchecked);
     assert!(table_place(&s, &params, "kurt", None).unwrap_err().contains("kurt"));
 }
+
+/// Soft jaw plates in their own file, `jaws.step`, drawn 50 mm below where they sit on the test
+/// vise (its jaw floor): each 120 long, 20 thick and 30 high, where the vise's own jaws are.
+fn write_jaws(dir: &std::path::Path) -> String {
+    let mut s = Session::default();
+    for (name, corner) in [("Soft fixed", [-60, -20, 0]), ("Soft moving", [-60, 50, 0])] {
+        run(&mut s, "solid.box", json!({"length": 120, "width": 20, "height": 30, "corner": corner, "operation": "new_body", "body_name": name}));
+    }
+    let path = dir.join("jaws.step");
+    run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
+    sha256_hex(&std::fs::read(&path).unwrap())
+}
+
+fn vise_with_soft_jaws(vise_sha: &str, jaws_sha: &str, up: f64, replaces: &[&str]) -> FixtureDef {
+    let mut def = vise(vise_sha);
+    def.jaw_sets = vec![solidcraft_doc::manufacture::model::JawSet {
+        name: "Soft".into(),
+        fixed_bodies: vec!["Soft fixed".into()],
+        moving_bodies: vec!["Soft moving".into()],
+        seat: None,
+        grips: Default::default(),
+        model: Some(ModelRef { path: "jaws.step".into(), sha256: jaws_sha.into() }),
+        frame: Some(Frame { origin: [0.0, 0.0, up], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+        replaces: replaces.iter().map(|s| s.to_string()).collect(),
+    }];
+    def
+}
+
+fn soft() -> FixtureConfig {
+    FixtureConfig { jaw_set: Some("Soft".into()), ..plain() }
+}
+
+#[test]
+fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let jaws = write_jaws(dir.path());
+    let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    let st = setup(stock.clone(), vise_with_soft_jaws(&hash, &jaws, 50.0, &["Fixed", "Moving"]), soft());
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    let mut names: Vec<&str> = solids.solids.iter().map(|s| s.body.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Body", "Soft fixed", "Soft moving"]);
+    // Where the vise's own fixed jaw stands (see the test above), 30 high instead of 40.
+    let fixed = solids.solids.iter().find(|s| s.body == "Soft fixed").unwrap().solid.exact_bounds().unwrap();
+    assert!(near(fixed.min, [-30.0, -20.0, -30.0]) && near(fixed.max, [90.0, 0.0, 0.0]), "{fixed:?}");
+
+    // A frame that puts the plates far from the jaws they replace: not checked, said why.
+    let away = setup(stock.clone(), vise_with_soft_jaws(&hash, &jaws, 500.0, &["Fixed", "Moving"]), soft());
+    let solids = fixture_solids(&away, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.solids.is_empty());
+    assert!(solids.unchecked[0].reason.contains("stand away from the jaws they replace"), "{:?}", solids.unchecked);
+
+    // A plate inside a body it does not replace: not checked, the body named.
+    let half = setup(stock.clone(), vise_with_soft_jaws(&hash, &jaws, 50.0, &["Fixed"]), soft());
+    let solids = fixture_solids(&half, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked[0].reason.contains("\"Soft moving\" sits inside fixture body \"Moving\""), "{:?}", solids.unchecked);
+
+    // Its file held to its hash as the vise's is: a changed file is said by its path.
+    let changed = setup(stock.clone(), vise_with_soft_jaws(&hash, &"0".repeat(64), 50.0, &["Fixed", "Moving"]), soft());
+    let solids = fixture_solids(&changed, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.findings.contains(&SetupFinding::ModelChanged { fixture: "vise".into(), path: "jaws.step".into() }), "{:?}", solids.findings);
+    assert!(solids.solids.is_empty() && solids.unchecked[0].reason.contains("Soft jaws' model"));
+
+    // Anything worked out from the workholding is worked out again for another jaw file.
+    assert_ne!(workholding_key(&st), workholding_key(&changed));
+    // Plain jaws on purpose: the vise's own.
+    let plain_on_purpose = setup(stock, vise_with_soft_jaws(&hash, &jaws, 50.0, &["Fixed", "Moving"]), FixtureConfig { plain_jaws: true, ..plain() });
+    let solids = fixture_solids(&plain_on_purpose, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(solids.solids.len(), 3);
+    assert!(solids.solids.iter().any(|s| s.body == "Fixed"));
+}
