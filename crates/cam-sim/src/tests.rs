@@ -273,6 +273,26 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     assert!(cycle_time(&bad, 6000.0, None).is_err());
 }
 
+/// Plan "Manual NC" (Verify Vera): a Manual NC entry moves nothing, the tool's place after it is
+/// not known (the post sent Z to machine home), and a dwell adds its seconds.
+#[test]
+fn a_manual_entry_moves_nothing_and_a_dwell_adds_its_seconds() {
+    use solidcraft_cam_model::ManualAction;
+    let p = path(vec![
+        rapid([0.0, 0.0, 5.0]),
+        line([10.0, 0.0, 5.0]),
+        mv(MoveKind::Manual { action: ManualAction::Dwell { seconds: 2.0 } }, [0.0; 3], 0.0),
+        rapid([50.0, 0.0, 5.0]),
+        line([60.0, 0.0, 5.0]),
+    ]);
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<([f64; 3], bool)> = s.iter().map(|s| ([s.to.x, s.to.y, s.to.z], s.rapid)).collect();
+    // No rapid from where the first line ended to the second's start: that move was the post's.
+    assert_eq!(ends, vec![([10.0, 0.0, 5.0], false), ([60.0, 0.0, 5.0], false)]);
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.dwell_s, 2.0, 1e-12) && near(t.feed_length, 20.0, 1e-9) && t.rapid_length == 0.0, "{t:?}");
+}
+
 #[test]
 fn bad_moves_are_refused() {
     let nan = path(vec![rapid([0.0; 3]), line([f64::NAN, 0.0, 0.0])]);

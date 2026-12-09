@@ -109,6 +109,7 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Scribe { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             | Strategy::Locked(_) => None,
         }
     }
@@ -230,6 +231,10 @@ fn check_inner(
             continue;
         };
         let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
+        // A Manual NC entry cuts nothing and has no tool: nothing to check against the part.
+        if solidcraft_doc::manufacture::is_manual_nc(op) {
+            continue;
+        }
         let Some(tool) = s.doc.manufacture.tool(&op.tool) else {
             out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
             continue;
