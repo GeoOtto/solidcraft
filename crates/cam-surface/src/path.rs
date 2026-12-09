@@ -39,6 +39,13 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
         return Err(SurfaceError::Parameter { name: "floor", value: floor });
     }
     let half = 0.5 * tolerance;
+    // The longest stretch left unsampled. A clear stretch is halved where its middle sags into a
+    // hollow, but a hollow that misses the middle (a pocket off to one side of a long pass) would
+    // be stepped over at the height of its ends: so no stretch over half the cutter's radius is
+    // taken without a look at its middle. A hollow the tool reaches into over a shorter stretch
+    // than that may still be passed over, never cut into.
+    let flute_radius = stack.pieces.iter().filter(|p| p.part == Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
+    let sample = (0.5 * flute_radius).max(tolerance);
     let mut out = Followed::default();
     let tip = |x: f64, y: f64, out: &mut Followed| -> Result<[f64; 3], SurfaceError> {
         let d = search::drop(part, stack, x, y, half, stop)?;
@@ -94,7 +101,8 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
             MoveCheck::Clear if depth < MAX_SPLIT && (q[0] - p[0]).hypot(q[1] - p[1]) > tolerance => {
                 let mut seen = Followed::default();
                 let m = tip(0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), &mut seen)?;
-                if 0.5 * (p[2] + q[2]) - m[2] > half {
+                let long = (q[0] - p[0]).hypot(q[1] - p[1]) > sample;
+                if long || 0.5 * (p[2] + q[2]) - m[2] > half {
                     out.unsettled.extend(seen.unsettled);
                     out.held.extend(seen.held);
                     work.push((m, q, depth + 1));
