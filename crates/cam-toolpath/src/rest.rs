@@ -24,7 +24,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
 use crate::adaptive::{self, Area, Entry, FrontStyle};
-use crate::fixtures::KeepOut;
+use crate::fixtures::{Column, KeepOut};
 use crate::link::TOL_LINK;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::pocket;
@@ -78,7 +78,7 @@ pub(crate) fn adaptive_levels<K: Regions>(
     style: FrontStyle,
     remaining: Option<&dyn Remaining>,
     mut keep: Option<&mut KeepOut<'_>>,
-    stock: Option<&[Region2]>,
+    stock: Option<&Beside<'_>>,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
@@ -95,11 +95,9 @@ pub(crate) fn adaptive_levels<K: Regions>(
     if centres.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
-    // The tool centres that keep every part of the tool clear of the stock's column.
-    let beside = match stock {
-        Some(s) => Some(offset_regions(kernel, s, r + TOL_LINK)?),
-        None => None,
-    };
+    // The tool centres that keep every part of the tool clear of the stock's column, by the
+    // reach the tool comes down beside the stock with (worked out once for each reach).
+    let mut beside: Vec<(f64, Vec<Region2>)> = Vec::new();
     let mut moves: Vec<Move> = Vec::new();
     let mut findings = Vec::new();
     let mut z_above = passes.top.max(top);
@@ -130,11 +128,22 @@ pub(crate) fn adaptive_levels<K: Regions>(
             clearance_height: passes.clearance_height,
             radial_stock: passes.radial_stock_to_leave,
         };
-        let air = match &beside {
-            Some(b) => Some(kernel.region_boolean(&area, b, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?),
+        let air = match stock {
+            Some(st) => {
+                let reach = st.reach(z);
+                let clear = match beside.iter().find(|(r, _)| *r == reach) {
+                    Some((_, b)) => b.clone(),
+                    None => {
+                        let b = offset_regions(kernel, st.outline, reach + TOL_LINK)?;
+                        beside.push((reach, b.clone()));
+                        b
+                    }
+                };
+                Some(kernel.region_boolean(&area, &clear, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?)
+            }
             None => None,
         };
-        let material = section.as_deref().or(stock);
+        let material = section.as_deref().or(stock.map(|st| st.outline));
         let none = |_: f64| {};
         let level = adaptive::clear_level_air(
             kernel,
@@ -168,6 +177,25 @@ pub(crate) fn adaptive_levels<K: Regions>(
         }
     }
     Ok((moves, findings))
+}
+
+/// The stock a level is entered beside ([`adaptive_levels`] from outside the stock): its outline
+/// over its whole height (a superset), its top, and the tool as bands over its tip.
+pub(crate) struct Beside<'a> {
+    pub outline: &'a [Region2],
+    pub top: f64,
+    pub column: Column,
+}
+
+impl Beside<'_> {
+    /// How far off the stock's column the tool centre must come down to cut at `z`: the widest
+    /// part of the tool that reaches down beside the stock (Verify Vera's #147 rule, every tool
+    /// part): each band whose bottom is below the stock top at that depth, so a shank or holder
+    /// wider than the flutes keeps the descent off the stock wall as well.
+    pub fn reach(&self, z: f64) -> f64 {
+        let depth = self.top - z;
+        self.column.bands.iter().filter(|b| b.low < depth).map(|b| b.radius).fold(0.0, f64::max)
+    }
 }
 
 /// 2D pocket clearing of `floor` (pocket floors, islands as holes) with `passes`, only where
