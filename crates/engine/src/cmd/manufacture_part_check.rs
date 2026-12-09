@@ -119,7 +119,33 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
-    passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
+    let (mut radial, mut axial) = passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)));
+    // A 3D surface group may leave less on its own faces. The check takes one value for the whole
+    // part, so it takes the strictest (Verify Vera, 2026-12-09; per group later): the least stock
+    // any `Cut` group leaves. `Avoid` and `Ride` groups only lift the tool.
+    for g in surface_groups(op) {
+        if let solidcraft_doc::manufacture::model::SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } = g.role {
+            radial = radial.min(finite(radial_stock_to_leave));
+            axial = axial.min(finite(axial_stock_to_leave));
+        }
+    }
+    (radial, axial)
+}
+
+/// The surface groups of a 3D strategy; none for any other.
+fn surface_groups(op: &Operation) -> &[solidcraft_doc::manufacture::model::SurfaceGroup] {
+    match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
+            Strategy::Adaptive3d { surfaces, .. }
+            | Strategy::Parallel3d { surfaces, .. }
+            | Strategy::Scallop3d { surfaces, .. }
+            | Strategy::Pencil3d { surfaces, .. }
+            | Strategy::Contour3d { surfaces, .. }
+            | Strategy::SteepShallow3d { surfaces, .. } => surfaces,
+            _ => &[],
+        },
+        OperationKind::MultiAxis(_) => &[],
+    }
 }
 
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
