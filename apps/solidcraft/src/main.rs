@@ -1328,9 +1328,11 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
         agent_http: Some(std::sync::Arc::new(agent_http)),
         agent_http_stream: Some(std::sync::Arc::new(agent_http_stream)),
         secrets: Some(std::sync::Arc::new(Keychain("SolidCraft agent chat"))),
-        tickets_http: Some(std::sync::Arc::new(tickets_http)),
+        // The shop's build sends nothing to SolidCraft's servers: reports go to the shop's own
+        // bug-report box (`issue_report::shop_box`) and no usage statistics are sent.
+        tickets_http: (!solidcraft_ui_egui::fork_options::SHOP_BUILD).then(|| std::sync::Arc::new(tickets_http) as _),
         #[cfg(feature = "usage-stats")]
-        usage_http: Some(std::sync::Arc::new(usage_http)),
+        usage_http: (!solidcraft_ui_egui::fork_options::SHOP_BUILD).then(|| std::sync::Arc::new(usage_http) as _),
         ticket_secrets: Some(std::sync::Arc::new(Keychain("SolidCraft tickets"))),
         show_in_folder: Some(Box::new(|path| {
             let folder = std::path::Path::new(path).parent().unwrap_or_else(|| std::path::Path::new("."));
@@ -1789,8 +1791,11 @@ fn app_viewport(custom_titlebar: bool) -> Result<egui::ViewportBuilder, eframe::
     #[cfg(target_os = "macos")]
     let icon = egui::IconData::default();
     #[cfg(not(target_os = "macos"))]
-    let icon =
-        egui::IconData { rgba: solidcraft_ui_egui::fork_options::app_icon_rgba(64).map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?, width: 64, height: 64 };
+    let icon = egui::IconData {
+        rgba: solidcraft_ui_egui::fork_options::app_icon_rgba(64).map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?,
+        width: 64,
+        height: 64,
+    };
     Ok(solidcraft_ui_egui::window_chrome::viewport(solidcraft_ui_egui::fork_options::APP_NAME, APP_ID, custom_titlebar).with_icon(icon))
 }
 
