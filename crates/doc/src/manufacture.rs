@@ -183,10 +183,28 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
 /// never a path (no slashes, no `..`, no drive letter).
 pub fn check_tool_library(name: Option<&str>) -> Result<(), Refusal> {
     let Some(n) = name else { return Ok(()) };
-    if !name_is_valid(n) || n.trim() != n || n.contains(['/', '\\', ':']) || n == "." || n.contains("..") || n.chars().any(char::is_control) {
+    if !name_is_valid(n)
+        || n.trim() != n
+        || n.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || n == "."
+        || n.contains("..")
+        || n.ends_with('.')
+        || n.chars().any(char::is_control)
+        || windows_device(n)
+    {
         return Err("`tool_library` must be a plain library file name, not a path".into());
     }
     Ok(())
+}
+
+/// Whether `name` (with or without an extension) is one of Windows' reserved device names, which
+/// a write on a shared Windows folder would send to a device instead of a file.
+fn windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |kind: &str| {
+        stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
+    };
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT")
 }
 
 /// Checks a work coordinate system and makes its axes unit length. X and Z must be at right angles.
@@ -481,10 +499,29 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A contour's tabs: a width and height above 0, 1 to `MAX_TABS` evenly spaced, or picked
+/// points that are finite and at most `MAX_TABS`.
+fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
+    use solidcraft_cam_model::{MAX_TABS, TabPlacement};
+    non_negative_length("tabs.width", t.width)?;
+    non_negative_length("tabs.height", t.height)?;
+    if t.width <= 0.0 || t.height <= 0.0 {
+        return Err("`tabs.width` and `tabs.height` must be above 0".into());
+    }
+    match &t.placement {
+        TabPlacement::Even { count } if !(1..=MAX_TABS).contains(count) => Err(format!("`tabs.count` must be 1 to {MAX_TABS}")),
+        TabPlacement::At { points } if points.is_empty() || points.len() > MAX_TABS as usize => {
+            Err(format!("`tabs.points` must hold 1 to {MAX_TABS} points"))
+        }
+        TabPlacement::At { points } if points.iter().flatten().any(|v| !v.is_finite()) => Err("`tabs.points` must be finite".into()),
+        _ => Ok(()),
+    }
+}
+
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
         Strategy::Face { passes } => check_passes(passes),
-        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, .. } => {
+        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
             refs("edges", edges)?;
             check_passes(passes)?;
             if !(1..=MAX_CONTOUR_PASSES).contains(stepovers) {
@@ -500,13 +537,21 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             if *finish_passes > 1 && *finish_stepover <= 0.0 {
                 return Err("`finish_stepover` must be above 0 for more than one finishing pass".into());
             }
+            if let Some(t) = tabs {
+                check_tabs(t)?;
+            }
+            if let Some(p) = entry
+                && !p.iter().all(|v| v.is_finite())
+            {
+                return Err("`entry` must be a finite point".into());
+            }
             Ok(())
         }
         Strategy::Slot { edges, passes } => {
             refs("edges", edges)?;
             check_passes(passes)
         }
-        Strategy::Pocket2d { faces, passes } => {
+        Strategy::Pocket2d { faces, passes, .. } => {
             refs("faces", faces)?;
             check_passes(passes)
         }
@@ -1097,7 +1142,10 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
     Ok(())
 }
 
-/// Checks a tool's sizes and presets.
+/// Longest library in a job tool's link (a shared library's name or a design file's path).
+pub const MAX_TOOL_LIBRARY_LINK_CHARS: usize = 1024;
+
+/// Checks a tool's sizes and presets, and its library link.
 pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     if t.id.trim().is_empty() || t.id.chars().count() > MAX_NAME_CHARS {
         return Err("a tool needs an `id`".into());
@@ -1184,12 +1232,35 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
             }
         }
     }
+    if let Some(src) = &t.source {
+        if src.library.trim().is_empty() || src.library.chars().count() > MAX_TOOL_LIBRARY_LINK_CHARS || src.library.chars().any(char::is_control) {
+            return Err(format!("tool {id}: its library link needs a library of at most {MAX_TOOL_LIBRARY_LINK_CHARS} characters"));
+        }
+        if src.tool.trim().is_empty() || src.tool.chars().count() > MAX_NAME_CHARS || src.tool.chars().any(char::is_control) {
+            return Err(format!("tool {id}: its library link needs the library tool's id"));
+        }
+        // The snapshot of the master is never linked itself, so links can't nest.
+        if src.synced.source.is_some() {
+            return Err(format!("tool {id}: its library link's copy of the master is linked itself"));
+        }
+        check_tool(&src.synced).map_err(|e| format!("tool {id}, library copy: {e}"))?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_library_name_is_never_a_windows_device_or_wildcard() {
+        for bad in ["NUL", "nul.json", "COM1", "lpt9", "CON.txt", "AUX", "PRN", "a*", "a?", "a\"", "a<", "a>", "a|", "lib.", "lib ", "../x", "a:b"] {
+            assert!(check_tool_library(Some(bad)).is_err(), "{bad:?}");
+        }
+        for good in ["_VF2ss", "UMC-750", "COM10", "Console", "500 In.Out", "LPT"] {
+            assert!(check_tool_library(Some(good)).is_ok(), "{good:?}");
+        }
+    }
 
     fn locked() -> solidcraft_cam_model::LockedToolpath {
         solidcraft_cam_model::LockedToolpath {
@@ -1463,6 +1534,34 @@ mod tests {
             t.tip_diameter = Some(bad);
             assert!(check_tool(&t).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn contour_tabs_need_a_size_and_1_to_100_places() {
+        use solidcraft_cam_model::{TabPlacement, Tabs};
+        let good = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.016, ramp: true };
+        assert_eq!(check_tabs(&good), Ok(()));
+        assert_eq!(check_tabs(&Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0]] }, ..good.clone() }), Ok(()));
+        for bad in [
+            Tabs { width: 0.0, ..good.clone() },
+            Tabs { height: -1.0, ..good.clone() },
+            Tabs { width: f64::NAN, ..good.clone() },
+            Tabs { placement: TabPlacement::Even { count: 0 }, ..good.clone() },
+            Tabs { placement: TabPlacement::Even { count: 101 }, ..good.clone() },
+            Tabs { placement: TabPlacement::At { points: vec![] }, ..good.clone() },
+            Tabs { placement: TabPlacement::At { points: vec![[f64::INFINITY, 0.0, 0.0]] }, ..good.clone() },
+        ] {
+            assert!(check_tabs(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_contour_entry_must_be_a_finite_point() {
+        let c = |entry| Strategy::Contour2d { edges: vec!["Part::e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry };
+        assert_eq!(check_strategy(&c(None)), Ok(()));
+        assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
+        assert!(check_strategy(&c(Some([f64::NAN, 0.0, 0.0]))).is_err());
+        assert!(check_strategy(&c(Some([0.0, f64::INFINITY, 0.0]))).is_err());
     }
 
     #[test]

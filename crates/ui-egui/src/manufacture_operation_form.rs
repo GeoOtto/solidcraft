@@ -420,6 +420,13 @@ pub struct OperationForm {
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
     pub axial_offset: String,
     pub trace_chamfer: bool,
+    /// A contour's holding tabs, carried as the operation has them until the form shows them.
+    pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
+    /// A contour's picked start (design coordinates, mm), carried as the operation has it until
+    /// the form has its pick button.
+    pub contour_entry: Option<[f64; 3]>,
+    /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
+    pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -702,8 +709,11 @@ impl OperationForm {
             hole_chamfer: false,
             hole_chamfer_by: 0,
             hole_chamfer_size: len(0.5),
+            contour_tabs: None,
+            contour_entry: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
+            rest: false,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -821,25 +831,29 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
                 self.geometry = edges.clone();
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
                 // A contour saved with no finishing passes stores stepover 0; show the default so
                 // adding a pass later doesn't run it on the same line (Bench Ben).
                 self.finish_stepover = len(if *finish_stepover > 0.0 { *finish_stepover } else { FINISH_STEPOVER });
+                self.contour_tabs = tabs.clone();
+                self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
                 if passes.stepdown <= 0.0 || passes.stepdown >= passes.top - passes.bottom - 1e-6 {
                     self.stepdown.clear();
                 }
             }
-            Strategy::Pocket2d { faces, passes } => {
+            Strategy::Pocket2d { faces, passes, rest } => {
                 self.geometry = faces.clone();
+                self.rest = *rest;
                 self.read_passes(doc, passes);
             }
-            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite } => {
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest } => {
                 self.geometry = faces.clone();
+                self.rest = *rest;
                 self.read_passes(doc, passes);
                 self.optimal_load = len(*optimal_load);
                 self.from_outside = *from_outside;
@@ -1265,15 +1279,18 @@ impl OperationForm {
                     stepovers,
                     finish_passes,
                     finish_stepover,
+                    tabs: self.contour_tabs.clone(),
+                    entry: self.contour_entry,
                 }
             }
-            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
+            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
             StrategyChoice::Adaptive => Strategy::Adaptive2d {
                 faces: geometry,
                 passes: passes()?,
                 optimal_load: len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?,
                 from_outside: self.from_outside,
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
+                rest: self.rest,
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
             StrategyChoice::Bore => {
