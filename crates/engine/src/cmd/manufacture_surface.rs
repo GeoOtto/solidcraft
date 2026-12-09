@@ -145,17 +145,17 @@ fn make_3d(
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
     let part: &dyn Surface = match &facets {
-        Some((mixed, bare)) => {
+        Ok((mixed, bare, named)) => {
             if *bare > 0 {
                 asked.push(format!(
-                    "{bare} face(s) of the part could not be turned into facets and were read the slower exact way; the rest ({} facets) ran fast",
+                    "{bare} face(s) of the part got no facets and were read the slower exact way ({named}); the rest ({} facets) ran fast",
                     mixed.facets.len()
                 ));
             }
             mixed
         }
-        None => {
-            asked.push("The part could not be turned into facets: the slower exact method was used for this operation".to_string());
+        Err(why) => {
+            asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this operation"));
             &exact
         }
     };
@@ -282,7 +282,7 @@ fn read_part(
     surfaces: &[SurfaceGroup],
     frame: &Frame,
     bound: f64,
-) -> Result<(Part3d, Option<(Mixed, usize)>, Vec<String>), String> {
+) -> Result<(Part3d, Result<(Mixed, usize, String), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in &setup.part_bodies {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -339,7 +339,25 @@ fn read_part(
         let mut rest = part.clone();
         rest.patches.retain(|p| bare.contains(&p.face));
         rest.unread.retain(|u| bare.contains(&u.face));
-        (Mixed { facets, rest }, bare.len())
+        // Which faces, for the note: the kind of surface and its size, the first few.
+        let all: Vec<&solidcraft_kernel_api::record::brep::Face> = records.iter().flat_map(|(b, _)| b.record().faces.iter()).collect();
+        let named: Vec<String> = bare
+            .iter()
+            .take(4)
+            .map(|&f| {
+                let kind = all.get(f).map_or_else(String::new, |face| format!("{:?}", face.surface).chars().take_while(|c| c.is_alphanumeric()).collect());
+                let size = rest
+                    .patches
+                    .iter()
+                    .filter(|p| p.face == f)
+                    .map(|p| p.bounds)
+                    .chain(rest.unread.iter().filter(|u| u.face == f).map(|u| u.bounds))
+                    .reduce(|a, b| a.union(&b))
+                    .map_or_else(String::new, |b| format!(", {:.3} x {:.3} x {:.3} mm", b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]));
+                format!("face {f} ({kind}{size})")
+            })
+            .collect();
+        (Mixed { facets, rest }, bare.len(), named.join("; "))
     });
     Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
 }
@@ -351,17 +369,17 @@ const FACET_SHARE: f64 = 0.125;
 /// `bodies`' faces as facets in `frame`, each in its face's group, and the faces the mesher gave
 /// no triangles (numbered as [`Part3d::read_grouped`] numbers them: body after body); `None`
 /// when a body could not be meshed at all.
-fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Option<(Facets, Vec<usize>)> {
+fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Result<(Facets, Vec<usize>), String> {
     if !(bound.is_finite() && bound > 0.0) {
-        return None;
+        return Err(format!("the facet size {bound} is not usable"));
     }
     let mut triangles = Vec::new();
     let mut bare = Vec::new();
     let mut base = 0;
     for (body, groups) in bodies {
-        let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).ok()?;
+        let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
         if mesh.triangles.len() != mesh.tri_face.len() {
-            return None;
+            return Err("the mesher did not say which face each triangle is on".into());
         }
         let faces = body.record().faces.len();
         let mut seen = vec![false; faces];
@@ -372,13 +390,16 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
         };
         for (t, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
             let face = *face as usize;
-            *seen.get_mut(face)? = true;
-            triangles.push(([at(t[0])?, at(t[1])?, at(t[2])?], groups.get(face).copied().unwrap_or(0)));
+            let (Some(mark), Some(a), Some(b), Some(c)) = (seen.get_mut(face), at(t[0]), at(t[1]), at(t[2])) else {
+                return Err("the mesher gave a triangle that names no face or corner".into());
+            };
+            *mark = true;
+            triangles.push(([a, b, c], groups.get(face).copied().unwrap_or(0)));
         }
         bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
         base += faces;
     }
-    Some((Facets::new(triangles, bound).ok()?, bare))
+    Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare))
 }
 
 /// The tool with the operation's stock to leave on the part, and each surface group's own.
