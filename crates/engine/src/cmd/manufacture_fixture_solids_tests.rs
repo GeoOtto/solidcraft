@@ -70,7 +70,7 @@ pub(crate) fn vise(sha256: &str) -> FixtureDef {
 }
 
 pub(crate) fn plain() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
+    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
 }
 
 /// A setup with the default WCS (the design's), `stock`, and the vise in `config`.
