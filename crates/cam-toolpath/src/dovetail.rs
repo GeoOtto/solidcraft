@@ -191,7 +191,7 @@ fn shape(c: &Cutter, height: f64, far_gap: f64) -> Shape {
                     if !(mp > SHAPE_EPS || mq > SHAPE_EPS) {
                         continue;
                     }
-                    let first = if mp > SHAPE_EPS { p } else { p + (q - p) * (SHAPE_EPS - mp) / (mq - mp) };
+                    let first = if mp > 0.0 { p } else { p + (q - p) * (0.0 - mp) / (mq - mp) };
                     low[*k] = low[*k].min(first);
                     let slot = match k {
                         0 => &mut out.broken,
