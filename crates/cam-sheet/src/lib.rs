@@ -759,6 +759,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             ("locked_moves_missing", "Imported toolpath's moves are missing or damaged: import the job again".to_string())
         }
         FindingKind::LockedHolderUnproved { reason } => ("locked_holder_unproved", format!("Holder clearance not proved ({reason})")),
+        FindingKind::NotGenerated { why } => ("not_generated", format!("No toolpath: nothing is cut ({why})")),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

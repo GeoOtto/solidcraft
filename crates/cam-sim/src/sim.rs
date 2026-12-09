@@ -80,6 +80,8 @@ pub struct SimEvent {
 struct Events {
     found: BTreeMap<(usize, (u8, u8)), SimEvent>,
     cap: usize,
+    /// The keys of `found` in the order they were first found.
+    order: Vec<(usize, (u8, u8))>,
 }
 
 impl Events {
@@ -95,10 +97,26 @@ impl Events {
         } else if self.found.len() < self.cap {
             self.found
                 .insert(key, SimEvent { move_index: pose.move_index, kind, depth, at: [pose.tip.x, pose.tip.y, pose.tip.z], within_erosion: within });
+            self.order.push(key);
         }
     }
     fn full(&self) -> bool {
         self.found.len() >= self.cap
+    }
+    /// Adds what a later run of poses found, as if its poses had been added here one by one: a
+    /// move and kind already found keeps its first place and the deepest depth, a new one is
+    /// added while there is room.
+    fn take(&mut self, mut later: Events) {
+        for key in later.order {
+            let Some(e) = later.found.remove(&key) else { continue };
+            if let Some(mine) = self.found.get_mut(&key) {
+                mine.depth = mine.depth.max(e.depth);
+                mine.within_erosion &= e.within_erosion;
+            } else if self.found.len() < self.cap {
+                self.found.insert(key, e);
+                self.order.push(key);
+            }
+        }
     }
     fn into_vec(self) -> Vec<SimEvent> {
         self.found.into_values().collect()
@@ -848,92 +866,225 @@ pub fn check_part_cancellable(
     options: &PartCheckOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<PartReport, SimError> {
-    let cutter = Cutter::from_tool(tool)?;
-    let tol = crate::positive("tolerance", options.tolerance)?;
-    let resolution = crate::positive("resolution", options.resolution)?;
-    let step = crate::positive("pose_step", options.pose_step)?;
-    let limit = crate::positive("clearance_limit", options.clearance_limit)?;
-    let radial = crate::finite("radial_stock_to_leave", options.radial_stock_to_leave)?;
-    let axial = crate::finite("axial_stock_to_leave", options.axial_stock_to_leave)?;
-    if radial < -cutter.max_radius(|k| k == ToolPart::Flutes) {
-        return Err(SimError::Option { name: "radial_stock_to_leave", why: "a negative stock to leave larger than the tool's radius".into() });
-    }
-    let (spans, mut left_out) = spans_through(toolpath, options.start, options.chord_tol)?;
-    let reach = cutter.length();
-    let spans = sampled(spans, step, reach, &mut left_out);
-    // Moves where the part or a fixture could not answer at some pose: listed as not checked.
-    let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
-    let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
-    let grown = radial.abs().max(axial.abs());
-    let mut events = Events { cap: options.max_events, ..Events::default() };
-    let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
-    let mut cells = 0u64;
-    let mut posed = 0usize;
-    for (span, n) in &spans {
-        let n = *n;
-        for i in 0..=n {
-            if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
-                let truncated = events.full();
-                let left_out = merged(left_out, unanswered);
-                return Ok(PartReport {
-                    events: events.into_vec(),
-                    truncated,
-                    min_clearance: clearance,
-                    cells_searched: cells,
-                    cancelled: true,
-                    left_out,
-                });
+    let plan = PartPlan::new(toolpath, tool, options)?;
+    let found = plan.check(&plan.spans, part, fixtures, cancel);
+    Ok(plan.report(toolpath, vec![found]))
+}
+
+/// How many poses one piece of [`check_part_on_cores`] holds at most: small enough that every core
+/// gets several (a long pass where the tool touches the part costs far more per pose than a
+/// rapid above it, so pieces of equal length are not of equal work), large enough that handing
+/// one out costs nothing next to it.
+const POSES_PER_PIECE: usize = 256;
+
+/// [`check_part_cancellable`] spread over the machine's cores (`solidcraft_cam_par`): the poses are
+/// cut into pieces in path order, each piece is checked on its own, and what they found is put
+/// together in path order, so the report is the one a single core gives, whatever the number of
+/// cores. `cancel` is asked on the calling thread between the pieces it takes itself; once it
+/// answers true no piece starts and the pieces running stop within [`CANCEL_EVERY_POSES`] poses.
+///
+/// # Errors
+/// As [`check_part`].
+pub fn check_part_on_cores(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    part: Option<&(dyn Obstacle + Sync)>,
+    fixtures: Option<&(dyn Obstacle + Sync)>,
+    options: &PartCheckOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<PartReport, SimError> {
+    check_part_in_pieces(toolpath, tool, part, fixtures, options, cancel, POSES_PER_PIECE)
+}
+
+/// [`check_part_on_cores`] with pieces of about `per_piece` poses.
+pub(crate) fn check_part_in_pieces(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    part: Option<&(dyn Obstacle + Sync)>,
+    fixtures: Option<&(dyn Obstacle + Sync)>,
+    options: &PartCheckOptions,
+    cancel: &dyn Fn() -> bool,
+    per_piece: usize,
+) -> Result<PartReport, SimError> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let plan = PartPlan::new(toolpath, tool, options)?;
+    let pieces = plan.pieces(per_piece.max(1));
+    let stop = AtomicBool::new(cancel());
+    let stopped = || stop.load(Ordering::Relaxed);
+    let found = solidcraft_cam_par::try_map_watched(
+        pieces.len(),
+        |k| {
+            let spans = pieces.get(k).map_or(&[][..], |r| &plan.spans[r.clone()]);
+            Ok::<Found, std::convert::Infallible>(plan.check(spans, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
+        },
+        &mut |_| {
+            if !stopped() && cancel() {
+                stop.store(true, Ordering::Relaxed);
             }
-            posed += 1;
-            let pose = span.at(i as f64 / n as f64);
-            let frame = Frame::new(pose.tip, pose.axis);
-            for (part_kind, surf) in &by_part {
-                let Some(bounds) = cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
-                if let Some(obstacle) = part {
-                    let grow = !span.rapid && *part_kind == ToolPart::Flutes;
-                    let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
-                    let near = overlaps(bounds, obstacle.bounds(), limit + grown);
-                    let d = if near {
-                        match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut cells) {
+        },
+    );
+    let found = match found {
+        Ok(found) => found,
+        Err(e) => match e {},
+    };
+    Ok(plan.report(toolpath, found))
+}
+
+/// A part check worked out before any pose is checked: the tool, the options and the poses.
+struct PartPlan {
+    cutter: Cutter,
+    by_part: Vec<(ToolPart, Vec<Surface>)>,
+    tol: f64,
+    resolution: f64,
+    limit: f64,
+    radial: f64,
+    axial: f64,
+    cap: usize,
+    /// Each span with how many steps it is checked in (its poses are one more).
+    spans: Vec<(Span, usize)>,
+    left_out: Vec<MoveLeftOut>,
+}
+
+/// What a run of poses found.
+#[derive(Default)]
+struct Found {
+    events: Events,
+    clearance: BTreeMap<usize, f64>,
+    cells: u64,
+    /// Moves where the part or a fixture could not answer at some pose (the first reason).
+    unanswered: BTreeMap<usize, String>,
+    cancelled: bool,
+}
+
+impl PartPlan {
+    fn new(toolpath: &Toolpath, tool: &Tool, options: &PartCheckOptions) -> Result<PartPlan, SimError> {
+        let cutter = Cutter::from_tool(tool)?;
+        let tol = crate::positive("tolerance", options.tolerance)?;
+        let resolution = crate::positive("resolution", options.resolution)?;
+        let step = crate::positive("pose_step", options.pose_step)?;
+        let limit = crate::positive("clearance_limit", options.clearance_limit)?;
+        let radial = crate::finite("radial_stock_to_leave", options.radial_stock_to_leave)?;
+        let axial = crate::finite("axial_stock_to_leave", options.axial_stock_to_leave)?;
+        if radial < -cutter.max_radius(|k| k == ToolPart::Flutes) {
+            return Err(SimError::Option { name: "radial_stock_to_leave", why: "a negative stock to leave larger than the tool's radius".into() });
+        }
+        let (spans, mut left_out) = spans_through(toolpath, options.start, options.chord_tol)?;
+        let reach = cutter.length();
+        let spans = sampled(spans, step, reach, &mut left_out);
+        let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
+        Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, spans, left_out })
+    }
+
+    /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
+    fn pieces(&self, poses: usize) -> Vec<std::ops::Range<usize>> {
+        let mut out = Vec::new();
+        let (mut from, mut held) = (0, 0usize);
+        for (k, (_, n)) in self.spans.iter().enumerate() {
+            held = held.saturating_add(n.saturating_add(1));
+            if held >= poses {
+                out.push(from..k + 1);
+                from = k + 1;
+                held = 0;
+            }
+        }
+        if from < self.spans.len() {
+            out.push(from..self.spans.len());
+        }
+        out
+    }
+
+    /// Checks every pose of `spans`, asking `cancel` before the first and every
+    /// [`CANCEL_EVERY_POSES`] after it.
+    fn check(&self, spans: &[(Span, usize)], part: Option<&dyn Obstacle>, fixtures: Option<&dyn Obstacle>, cancel: &dyn Fn() -> bool) -> Found {
+        let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
+        let grown = radial.abs().max(axial.abs());
+        let mut found = Found { events: Events { cap: self.cap, ..Events::default() }, ..Found::default() };
+        let mut posed = 0usize;
+        for (span, n) in spans {
+            let n = *n;
+            for i in 0..=n {
+                if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
+                    found.cancelled = true;
+                    return found;
+                }
+                posed += 1;
+                let pose = span.at(i as f64 / n as f64);
+                let frame = Frame::new(pose.tip, pose.axis);
+                for (part_kind, surf) in &self.by_part {
+                    let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
+                    if let Some(obstacle) = part {
+                        let grow = !span.rapid && *part_kind == ToolPart::Flutes;
+                        let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
+                        let near = overlaps(bounds, obstacle.bounds(), limit + grown);
+                        let d = if near {
+                            match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells) {
+                                Ok(d) => d,
+                                Err(e) => {
+                                    found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the part could not be measured here: {e}"));
+                                    continue;
+                                }
+                            }
+                        } else {
+                            limit
+                        };
+                        if *part_kind == ToolPart::Flutes {
+                            let c = found.clearance.entry(pose.move_index).or_insert(d);
+                            *c = c.min(d);
+                        }
+                        if d < -tol {
+                            let kind = if grow { EventKind::Gouge } else { EventKind::PartCollision { part: *part_kind } };
+                            found.events.add(&pose, kind, -d);
+                        }
+                    }
+                    if let Some(obstacle) = fixtures
+                        && overlaps(bounds, obstacle.bounds(), tol)
+                    {
+                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut found.cells) {
                             Ok(d) => d,
                             Err(e) => {
-                                unanswered.entry(pose.move_index).or_insert_with(|| format!("the part could not be measured here: {e}"));
+                                found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the fixtures could not be measured here: {e}"));
                                 continue;
                             }
+                        };
+                        if d < -tol {
+                            found.events.add(&pose, EventKind::FixtureCollision { part: *part_kind }, -d);
                         }
-                    } else {
-                        limit
-                    };
-                    if *part_kind == ToolPart::Flutes
-                        && let Some(c) = clearance.get_mut(pose.move_index)
-                    {
-                        *c = Some(c.map_or(d, |v: f64| v.min(d)));
-                    }
-                    if d < -tol {
-                        let kind = if grow { EventKind::Gouge } else { EventKind::PartCollision { part: *part_kind } };
-                        events.add(&pose, kind, -d);
-                    }
-                }
-                if let Some(obstacle) = fixtures
-                    && overlaps(bounds, obstacle.bounds(), tol)
-                {
-                    let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut cells) {
-                        Ok(d) => d,
-                        Err(e) => {
-                            unanswered.entry(pose.move_index).or_insert_with(|| format!("the fixtures could not be measured here: {e}"));
-                            continue;
-                        }
-                    };
-                    if d < -tol {
-                        events.add(&pose, EventKind::FixtureCollision { part: *part_kind }, -d);
                     }
                 }
             }
         }
+        found
     }
-    let truncated = events.full();
-    let left_out = merged(left_out, unanswered);
-    Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled: false, left_out })
+
+    /// What the runs found, given in path order, put together as one run over all the poses
+    /// would have found it. A cancelled run ends the report there: what runs after it found is
+    /// left out, as one run would never have got to it.
+    fn report(&self, toolpath: &Toolpath, runs: Vec<Found>) -> PartReport {
+        let mut events = Events { cap: self.cap, ..Events::default() };
+        let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
+        let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
+        let mut cells = 0u64;
+        let mut cancelled = false;
+        for run in runs {
+            cells = cells.saturating_add(run.cells);
+            events.take(run.events);
+            for (m, d) in run.clearance {
+                if let Some(c) = clearance.get_mut(m) {
+                    *c = Some(c.map_or(d, |v: f64| v.min(d)));
+                }
+            }
+            for (m, why) in run.unanswered {
+                unanswered.entry(m).or_insert(why);
+            }
+            if run.cancelled {
+                cancelled = true;
+                break;
+            }
+        }
+        let truncated = events.full();
+        let left_out = merged(self.left_out.clone(), unanswered);
+        PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
+    }
 }
 
 /// The moves left out and the moves some pose of which could not be measured, one entry per move
