@@ -553,6 +553,8 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
     let solids = fixture_solids(&plain_on_purpose, Some(dir.path()), None, &|| false).unwrap();
     assert_eq!(solids.solids.len(), 3);
     assert!(solids.solids.iter().any(|s| s.body == "Fixed"));
+}
+
 #[test]
 fn a_jaw_version_in_its_own_file_is_never_read_from_the_vises_model_by_a_shared_name() {
     let dir = folder();
