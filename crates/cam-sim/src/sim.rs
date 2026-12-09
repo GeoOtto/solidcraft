@@ -574,6 +574,9 @@ const MAX_CELLS: usize = 400_000;
 /// How many cells' centres are asked of the solid at once.
 const BATCH: usize = 32;
 
+/// How many batches one pose's search measures between asking whether to stop.
+const CANCEL_EVERY_BATCHES: usize = 8;
+
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
 /// bound (a cell is opened only while it could hold a point nearer than the best so far), and
@@ -590,8 +593,10 @@ fn least_distance(
     touch: f64,
     limit: f64,
     cells: &mut u64,
-) -> Result<f64, SimError> {
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<f64>, SimError> {
     let mut best = limit;
+    let mut batches = 0usize;
     // (surface, s0, s1, θ0, θ1, the least the cell can hold as far as known)
     let mut stack: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
     for (k, surface) in surfaces.iter().enumerate() {
@@ -637,6 +642,12 @@ fn least_distance(
             }
             if batch.is_empty() {
                 break;
+            }
+            // One pose can open many cells (a tool lying along a wall of a kernel-backed part):
+            // a stop is heard inside it, not only between poses.
+            batches += 1;
+            if batches.is_multiple_of(CANCEL_EVERY_BATCHES) && cancel() {
+                return Ok(None);
             }
             // The points asked: each cell's centre, then its probes (a flat of the tool on a flat
             // of the part is bounded far closer from a point off the cell), all in one batch.
@@ -747,7 +758,7 @@ fn least_distance(
             }
         }
     }
-    Ok(best)
+    Ok(Some(best))
 }
 
 /// The range of `cos` over `[a, b]`.
@@ -852,8 +863,9 @@ pub fn check_part(
 /// How many poses [`check_part_cancellable`] checks between asking its `cancel`.
 pub const CANCEL_EVERY_POSES: usize = 16;
 
-/// [`check_part`], asking `cancel` before the first pose and every [`CANCEL_EVERY_POSES`] poses
-/// after it; once it answers true the check stops and the report says
+/// [`check_part`], asking `cancel` before the first pose, every [`CANCEL_EVERY_POSES`] poses
+/// after it and every few batches of cells inside one pose's search (a pose along a wall can
+/// open many); once it answers true the check stops and the report says
 /// [`PartReport::cancelled`].
 ///
 /// # Errors
@@ -881,7 +893,7 @@ const POSES_PER_PIECE: usize = 256;
 /// cut into pieces in path order, each piece is checked on its own, and what they found is put
 /// together in path order, so the report is the one a single core gives, whatever the number of
 /// cores. `cancel` is asked on the calling thread between the pieces it takes itself; once it
-/// answers true no piece starts and the pieces running stop within [`CANCEL_EVERY_POSES`] poses.
+/// answers true no piece starts and the pieces running stop within a few batches of cells.
 ///
 /// # Errors
 /// As [`check_part`].
@@ -1021,8 +1033,12 @@ impl PartPlan {
                         let clear = || matches!(obstacle.box_bounds(bounds.0 - g, bounds.1 + g), Some(Ok((low, _))) if low >= limit);
                         let near = overlaps(bounds, obstacle.bounds(), limit + grown) && !clear();
                         let d = if near {
-                            match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells) {
-                                Ok(d) => d,
+                            match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells, cancel) {
+                                Ok(Some(d)) => d,
+                                Ok(None) => {
+                                    found.cancelled = true;
+                                    return found;
+                                }
                                 Err(e) => {
                                     found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the part could not be measured here: {e}"));
                                     continue;
@@ -1043,8 +1059,12 @@ impl PartPlan {
                     if let Some(obstacle) = fixtures
                         && overlaps(bounds, obstacle.bounds(), tol)
                     {
-                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut found.cells) {
-                            Ok(d) => d,
+                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut found.cells, cancel) {
+                            Ok(Some(d)) => d,
+                            Ok(None) => {
+                                found.cancelled = true;
+                                return found;
+                            }
                             Err(e) => {
                                 found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the fixtures could not be measured here: {e}"));
                                 continue;

@@ -295,3 +295,15 @@ fn a_finishing_pass_on_the_real_part_checks_the_same_on_one_core_and_on_four() {
     // Seen, not asserted: a test never rests on the clock.
     eprintln!("finishing pass part check: 1 core {t1:?}, 4 cores {t4:?}, {} cells", one.cells_searched);
 }
+
+#[test]
+fn a_small_part_gets_copies_for_every_core_and_a_large_one_a_few() {
+    // At least the old seven; one per core besides the caller's for a part of a few hundred faces
+    // (a shop PC of 22 or 24 cores), never more than 31; a large part keeps seven.
+    assert_eq!(super::copies_for(47, 4), 7);
+    assert_eq!(super::copies_for(47, 22), 21);
+    assert_eq!(super::copies_for(500, 24), 23);
+    assert_eq!(super::copies_for(47, 128), 31);
+    assert_eq!(super::copies_for(501, 24), 7);
+    assert_eq!(super::copies_for(47, 0), 7);
+}
