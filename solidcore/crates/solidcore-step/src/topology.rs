@@ -61,6 +61,7 @@ use crate::units;
 use solidcore::math::det;
 
 pub(crate) mod swept;
+pub mod wire;
 
 /// Tolerance (mm) when the file states no uncertainty.
 pub const DEFAULT_TOLERANCE: f64 = 1e-3;

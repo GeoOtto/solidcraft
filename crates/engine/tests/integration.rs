@@ -23,6 +23,8 @@ mod sketch3d_profiles;
 mod sketch_analysis;
 #[path = "sketch_drag_target.rs"]
 mod sketch_drag_target;
+#[path = "step_import_curves.rs"]
+mod step_import_curves;
 #[path = "step_merge_regressions.rs"]
 mod step_merge_regressions;
 

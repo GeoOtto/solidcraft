@@ -21,6 +21,8 @@
 pub mod check;
 pub mod compare;
 pub mod feeds;
+pub mod linked;
+pub mod lookup;
 pub mod materials;
 pub mod merge;
 

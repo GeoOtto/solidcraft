@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::checks::{Ended, HealedBody, ImportChecks};
-use super::{ImportIssue, ImportReport, ImportedBody, StepImport, StepNode};
+use super::{ImportIssue, ImportReport, ImportedBody, ImportedCurve, StepImport, StepNode};
 use crate::{KernelError, Result};
 
 /// Where converted imports are kept, and who computed them.
@@ -155,6 +155,9 @@ struct Kept {
     /// length of its encoded B-rep, which follows the healed parts' in the bytes.
     shares: Vec<u64>,
     tree: Vec<StepNode>,
+    /// The curves the file gives on their own, as read.
+    #[serde(default)]
+    curves: Vec<ImportedCurve>,
     /// The read's own warnings and report: what the check found is in `check`.
     warnings: Vec<String>,
     report: ImportReport,
@@ -306,6 +309,7 @@ fn encode_with(read: &StepImport, check: Option<(&[ImportIssue], &[HealedBody])>
         bodies,
         shares: share_lengths,
         tree: read.tree.clone(),
+        curves: read.curves.clone(),
         warnings: read.warnings.clone(),
         report: read.report.clone(),
         check,
@@ -414,6 +418,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<StepImport> {
     };
     Ok(StepImport {
         bodies,
+        curves: kept.curves,
         tree: kept.tree,
         warnings: kept.warnings,
         report: ImportReport { checks, ..kept.report },

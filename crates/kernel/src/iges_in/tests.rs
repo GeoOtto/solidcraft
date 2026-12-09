@@ -901,3 +901,67 @@ fn a_unit_flag_and_label_that_disagree_keep_the_flag_and_warn() {
     assert_eq!(unit, 1.0);
     assert!(w.iter().any(|w| w.contains("model scale is 2")), "{w:?}");
 }
+
+/// Curves no entity is made of are curves on their own (scribe lines beside a part): a line, a
+/// quarter arc, a composite curve of two lines (one chain; its lines are not curves of their
+/// own as well), a copious-data path and a B-spline. Ends are worked by hand.
+#[test]
+fn curves_on_their_own_come_in_as_curves() {
+    let ents: Vec<(i64, i64, String)> = vec![
+        (110, 0, "0.,0.,5.,10.,0.,5.".into()),
+        // 3: centre (0, 0), from (10, 0) to (0, 10), at z = 5.
+        (100, 0, "5.,0.,0.,10.,0.,0.,10.".into()),
+        (110, 0, "0.,0.,0.,5.,0.,0.".into()),
+        (110, 0, "5.,0.,0.,5.,5.,0.".into()),
+        (102, 0, "2,5,7".into()),
+        // 11: three points as x, y, z triples.
+        (106, 12, "2,3,0.,0.,1.,1.,0.,1.,1.,1.,1.".into()),
+        // 13: degree 1 from (0, 0, 2) to (3, 4, 2).
+        (126, 0, "1,1,0,0,1,0,0.,0.,1.,1.,1.,1.,0.,0.,2.,3.,4.,2.,0.,1.,0.,0.,1.".into()),
+    ];
+    let imp = iges_import(&iges_file(&ents)).unwrap();
+    assert!(imp.bodies.is_empty() && imp.warnings.is_empty(), "{:?}", imp.warnings);
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+    let ends: Vec<[[f64; 3]; 2]> = imp.curves.iter().map(|c| c.ends).collect();
+    let want = [
+        [[0.0, 0.0, 5.0], [10.0, 0.0, 5.0]],
+        [[10.0, 0.0, 5.0], [0.0, 10.0, 5.0]],
+        [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]],
+        [[5.0, 0.0, 0.0], [5.0, 5.0, 0.0]],
+        [[0.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+        [[0.0, 0.0, 2.0], [3.0, 4.0, 2.0]],
+    ];
+    assert_eq!(ends.len(), want.len(), "{ends:?}");
+    for (got, want) in ends.iter().zip(want) {
+        assert!(near(got[0], want[0]) && near(got[1], want[1]), "{got:?} vs {want:?}");
+    }
+    let c = &imp.curves;
+    assert!(matches!(c[1].curve, solidcore_record::brep::Curve::Circle { radius, .. } if (radius - 10.0).abs() < 1e-12));
+    assert!((c[1].interval[1] - c[1].interval[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    assert_eq!(c[2].chain, c[3].chain);
+    assert_ne!(c[0].chain, c[1].chain);
+}
+
+/// The curves a trimmed surface is bounded by stay its boundary: a sewn box brings no curves.
+#[test]
+fn a_surfaces_trim_curves_are_not_curves_on_their_own() {
+    let mut ents = Vec::new();
+    trimmed_box(&mut ents, 0.0);
+    // 1 line beside the box is the only curve.
+    ents.push((110, 0, "0.,0.,50.,10.,0.,50.".into()));
+    let imp = iges_import(&iges_file(&ents)).unwrap();
+    assert_eq!(imp.bodies.len(), 1, "{:?}", imp.warnings);
+    assert_eq!(imp.curves.len(), 1, "{:?}", imp.curves.iter().map(|c| c.ends).collect::<Vec<_>>());
+}
+
+/// A curve's level number is its layer.
+#[test]
+fn a_curves_level_is_its_layer() {
+    let file = iges_file(&[(110, 0, "0.,0.,5.,10.,0.,5.".into()), (110, 0, "0.,0.,6.,10.,0.,6.".into())]);
+    // The first entity's first directory line: field 5 (columns 33 to 40) is the level.
+    let lines: Vec<String> =
+        file.lines().map(|l| if l.ends_with("D      1") { format!("{}{:>8}{}", &l[..32], 7, &l[40..]) } else { l.to_string() }).collect();
+    let imp = iges_import(&lines.join("\n")).unwrap();
+    let layers: Vec<Option<&str>> = imp.curves.iter().map(|c| c.layer.as_deref()).collect();
+    assert_eq!(layers, [Some("Level 7"), None], "{:?}", imp.warnings);
+}

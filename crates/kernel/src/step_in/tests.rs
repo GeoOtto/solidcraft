@@ -12,6 +12,7 @@ fn recent_step_lookups_survive_more_than_four_live_imports() {
     let empty = || {
         Arc::new(StepImport {
             bodies: Vec::new(),
+            curves: Vec::new(),
             tree: Vec::new(),
             warnings: Vec::new(),
             report: ImportReport::default(),
@@ -10368,4 +10369,75 @@ fn a_closed_spline_tube_split_on_or_near_its_seam_imports_closed_at_its_volume()
         assert!(rel(volume, expected) < 1e-6, "{bottom} {top}: {volume} against {expected}: {:?}", imported.warnings);
         assert_face_domains_hold_their_trims(&body.body);
     }
+}
+
+/// A cube in inches with scribe lines beside it in a `GEOMETRIC_CURVE_SET` of the same
+/// representation: a line a tenth above its top face and a quarter arc, the line styled blue.
+/// The cube comes in as before and the curves come in as curves, in millimetres.
+fn cube_with_scribe_lines(with_cube: bool) -> String {
+    let mut t = String::from(HEAD);
+    if with_cube {
+        t += &cube_entities();
+    }
+    t += &context(20, "(CONVERSION_BASED_UNIT('INCH',#30)LENGTH_UNIT()NAMED_UNIT(#31))");
+    t += "#30=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#32);\n#31=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n#32=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n";
+    t += "#900=CARTESIAN_POINT('',(0.,0.5,1.1));\n#901=CARTESIAN_POINT('',(1.,0.5,1.1));\n#902=DIRECTION('',(1.,0.,0.));\n#903=VECTOR('',#902,1.);\n#904=LINE('',#900,#903);\n";
+    t += "#905=TRIMMED_CURVE('SCRIBE-1',#904,(#900),(#901),.T.,.CARTESIAN.);\n";
+    t += "#906=CARTESIAN_POINT('',(0.5,0.5,1.1));\n#907=DIRECTION('',(0.,0.,1.));\n#908=AXIS2_PLACEMENT_3D('',#906,#907,#902);\n#909=CIRCLE('',#908,0.25);\n";
+    t += "#910=TRIMMED_CURVE('',#909,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.5707963267948966)),.T.,.PARAMETER.);\n";
+    t += "#911=GEOMETRIC_CURVE_SET('SCRIBES',(#905,#910));\n";
+    t += "#912=STYLED_ITEM('',(#913),#905);\n#913=PRESENTATION_STYLE_ASSIGNMENT((#914));\n#914=CURVE_STYLE('',#915,POSITIVE_LENGTH_MEASURE(0.1),#916);\n#915=DRAUGHTING_PRE_DEFINED_CURVE_FONT('continuous');\n#916=COLOUR_RGB('',0.,0.,1.);\n";
+    t += if with_cube {
+        "#60=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#101,#911),#20);\n"
+    } else {
+        "#60=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#911),#20);\n"
+    };
+    t += &product(50, "plate");
+    t += "#59=SHAPE_DEFINITION_REPRESENTATION(#54,#60);\n";
+    t += TAIL;
+    t
+}
+
+#[test]
+fn curves_beside_a_solid_come_in_as_curves() {
+    let imp = step_import(&cube_with_scribe_lines(true)).unwrap();
+    assert_eq!(imp.bodies.len(), 1, "{:?}", imp.warnings);
+    let [line, arc] = imp.curves.as_slice() else { panic!("{:?} {:?}", imp.curves, imp.warnings) };
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+    assert_eq!((line.source_item, line.chain, line.set, line.name.as_str()), (905, 905, Some(911), "SCRIBE-1"));
+    assert!(near(line.ends[0], [0.0, 12.7, 27.94]) && near(line.ends[1], [25.4, 12.7, 27.94]), "{:?}", line.ends);
+    assert_eq!(line.color, Some([0.0, 0.0, 1.0]));
+    assert_eq!(line.path, ["plate"]);
+    // The arc has no name or style of its own: it takes its set's name.
+    assert_eq!((arc.name.as_str(), arc.color), ("SCRIBES", None));
+    assert!(near(arc.ends[0], [19.05, 12.7, 27.94]) && near(arc.ends[1], [12.7, 19.05, 27.94]), "{:?}", arc.ends);
+    assert!(matches!(arc.curve, solidcore_record::brep::Curve::Circle { radius, .. } if (radius - 6.35).abs() < 1e-12));
+    assert!((arc.interval[1] - arc.interval[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+}
+
+#[test]
+fn a_file_of_curves_alone_is_an_import_of_curves() {
+    let imp = step_import(&cube_with_scribe_lines(false)).unwrap();
+    assert!(imp.bodies.is_empty());
+    assert_eq!(imp.curves.len(), 2, "{:?}", imp.warnings);
+}
+
+#[test]
+fn an_imported_curve_draws_within_its_chord_tolerance() {
+    let imp = step_import(&cube_with_scribe_lines(true)).unwrap();
+    let [line, arc] = imp.curves.as_slice() else { panic!("{:?}", imp.warnings) };
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+    let drawn = line.points(0.01);
+    assert!(drawn.len() == 2 && near(drawn[0], line.ends[0]) && near(drawn[1], line.ends[1]), "{drawn:?}");
+    let drawn = arc.points(0.01);
+    assert!(near(drawn[0], arc.ends[0]) && near(drawn[drawn.len() - 1], arc.ends[1]), "{drawn:?}");
+    // Every point is on the circle, and no chord sags more than asked: sag = r (1 - cos(half angle)).
+    let (centre, r) = ([12.7, 12.7, 27.94], 6.35);
+    let dist = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt();
+    for pair in drawn.windows(2) {
+        assert!((dist(pair[0], centre) - r).abs() < 1e-9 && (dist(pair[1], centre) - r).abs() < 1e-9);
+        let half = (0.5 * dist(pair[0], pair[1]) / r).asin();
+        assert!(r * (1.0 - half.cos()) <= 0.01 + 1e-12, "{pair:?}");
+    }
+    assert!(near(arc.point(arc.span()[0]).unwrap(), arc.ends[0]));
 }

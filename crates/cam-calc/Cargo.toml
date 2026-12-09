@@ -1,0 +1,16 @@
+[package]
+name = "solidcraft-cam-calc"
+description = "SolidCraft CAM shop calculators: thread wires and measurement over wires, percent of thread and tap drills, thread mill depth, on the app's thread service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-kernel-api = { workspace = true }
+
+[dev-dependencies]
+# solidcore's adapter, whose thread service the tests read
+solidcraft-kernel = { workspace = true }

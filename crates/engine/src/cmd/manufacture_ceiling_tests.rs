@@ -93,10 +93,10 @@ fn stock_left_by_an_earlier_setup_counts_as_that_setups_stock() {
     let st = s.world_state().unwrap();
     let mut setups = s.doc.manufacture.setups.clone();
     let ids: Vec<String> = setups.iter().map(|x| x.id.clone()).collect();
-    setups[0].stock = Stock::FromSetup { setup: ids[1].clone() };
+    setups[0].stock = Stock::FromSetup { setup: ids[1].clone(), cuts: Vec::new() };
     let e = setup_ceiling(&st, &setups, &setups[1], &flipped).unwrap_err();
     assert!(e.contains("comes back round"), "{e}");
-    setups[0].stock = Stock::FromSetup { setup: "gone".into() };
+    setups[0].stock = Stock::FromSetup { setup: "gone".into(), cuts: Vec::new() };
     let e = setup_ceiling(&st, &setups, &setups[1], &flipped).unwrap_err();
     assert!(e.contains("\"gone\""), "{e}");
 }
