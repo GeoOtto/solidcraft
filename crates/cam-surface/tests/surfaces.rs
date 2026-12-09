@@ -35,6 +35,7 @@ fn tool(kind: ToolKind, d: f64, corner: f64) -> Tool {
         overall_length: 75.0,
         shaft_diameter: d,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 2,
         thread_pitch: None,

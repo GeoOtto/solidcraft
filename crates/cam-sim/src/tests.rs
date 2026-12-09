@@ -29,6 +29,7 @@ pub(crate) fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick
         overall_length: stick + 20.0,
         shaft_diameter: shaft,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,

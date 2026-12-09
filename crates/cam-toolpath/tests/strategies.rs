@@ -1118,6 +1118,7 @@ fn tool() -> Tool {
         overall_length: 75.0,
         shaft_diameter: 10.0,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
