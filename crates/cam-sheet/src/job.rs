@@ -21,7 +21,7 @@ pub const MAX_LINK_LEN: usize = 2048;
 pub const MAX_OP_NAME_LEN: usize = 128;
 
 /// What the design was opened for. Every field is optional: a design opened by hand has none.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JobContext {
     pub work_order: Option<String>,
     pub part_number: Option<String>,
@@ -45,6 +45,38 @@ pub struct JobContext {
     /// so a shared file can't carry a link to open (Vera, plan check of #201).
     #[serde(skip)]
     pub link: Option<String>,
+    /// The job file named by `--job`, when one was: what the shop's system knows about the Work
+    /// Order beyond the flags ([`crate::job_file`]). Lengths in mm. Like the link, these are kept
+    /// in the window's session only: not in the design, and not on the setup sheet, which names
+    /// what it shows of them field by field (plan step 3).
+    #[serde(skip)]
+    pub quantity: Option<u32>,
+    /// The Work Order's due and must-leave-by dates, `YYYY-MM-DD`.
+    #[serde(skip)]
+    pub due: Option<String>,
+    #[serde(skip)]
+    pub leave_by: Option<String>,
+    #[serde(skip)]
+    pub status: Option<String>,
+    #[serde(skip)]
+    pub part_name: Option<String>,
+    #[serde(skip)]
+    pub stock: Vec<crate::job_file::StockRow>,
+    /// The Work Order's ops as planned. Their machines and descriptions also fill
+    /// [`JobContext::machines`] and [`JobContext::op_names`].
+    #[serde(skip)]
+    pub ops: Vec<crate::job_file::JobOp>,
+    #[serde(skip)]
+    pub fixtures: Vec<crate::job_file::JobFixture>,
+    /// The part's own folder and the folder its designs are kept in.
+    #[serde(skip)]
+    pub part_folder: Option<String>,
+    #[serde(skip)]
+    pub designs_folder: Option<String>,
+    /// What the person should read about the job: rows the job file dropped, a file that may be
+    /// out of date. Each is said in red.
+    #[serde(skip)]
+    pub notes: Vec<String>,
 }
 
 /// One op as the Work Order describes it.
@@ -112,7 +144,7 @@ pub fn op_folder(sheet_folder: &str, op_number: u32) -> std::path::PathBuf {
 }
 
 /// The job options this module reads, each followed by its value.
-pub const JOB_OPTIONS: [&str; 8] = ["--work-order", "--part", "--rev", "--op", "--sheet-folder", "--machine", "--op-name", "--job-link"];
+pub const JOB_OPTIONS: [&str; 9] = ["--work-order", "--part", "--rev", "--op", "--sheet-folder", "--machine", "--op-name", "--job-link", "--job"];
 
 /// The most `--machine` options one command line may carry; the same for `--op-name`.
 pub const MAX_MACHINES: usize = 200;
@@ -121,8 +153,34 @@ pub const MAX_MACHINES: usize = 200;
 /// order, for the caller's own parsing. `--name value` and `--name=value` are both accepted.
 /// A job option given twice (`--machine` excepted, once per op), with no value, or with a bad
 /// value is an error naming it.
+///
+/// `--job <path>` names a job file ([`crate::job_file`]): read once, after every flag, and added
+/// to them. A flag it disagrees with refuses the whole job.
 pub fn take_job_args<I: IntoIterator<Item = String>>(args: I) -> Result<(JobContext, Vec<String>), String> {
+    take_job_args_with(args, &crate::job_file::read_job_file, now())
+}
+
+/// Seconds since 1970 UTC by this computer's clock; none on the web, which has no command line.
+fn now() -> Option<i64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+        i64::try_from(since.as_secs()).ok()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
+/// [`take_job_args`] reading a job file with `read`, its age judged against `now`.
+pub fn take_job_args_with<I: IntoIterator<Item = String>>(
+    args: I,
+    read: &dyn Fn(&str) -> Result<crate::job_file::JobFile, String>,
+    now: Option<i64>,
+) -> Result<(JobContext, Vec<String>), String> {
     let mut job = JobContext::default();
+    let mut job_file: Option<String> = None;
     let mut rest = Vec::new();
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
@@ -138,7 +196,15 @@ pub fn take_job_args<I: IntoIterator<Item = String>>(args: I) -> Result<(JobCont
             Some(v) => v,
             None => it.next().ok_or_else(|| format!("{name} needs a value"))?,
         };
+        if name == "--job" {
+            put(&mut job_file, folder(&name, &value)?).ok_or_else(|| format!("{name} was given twice"))?;
+            continue;
+        }
         set(&mut job, &name, &value)?;
+    }
+    if let Some(path) = job_file {
+        let file = read(&path)?;
+        crate::job_file::merge_into(&mut job, file, now)?;
     }
     Ok((job, rest))
 }
@@ -215,6 +281,10 @@ fn put<T>(slot: &mut Option<T>, v: T) -> Option<()> {
 
 /// A Work Order, part number or revision: printable, trimmed, not empty. A `/` or `\\` is kept
 /// (some customer part numbers carry one); a file name made from it maps them to `-`.
+pub(crate) fn check_id(name: &str, value: &str) -> Result<String, String> {
+    id(name, value)
+}
+
 fn id(name: &str, value: &str) -> Result<String, String> {
     let v = value.trim();
     if v.is_empty() {
@@ -231,6 +301,10 @@ fn id(name: &str, value: &str) -> Result<String, String> {
 
 /// A web link: `http://` or `https://` with a host, no spaces or control characters, at most
 /// [`MAX_LINK_LEN`] characters.
+pub(crate) fn check_link(name: &str, value: &str) -> Result<String, String> {
+    link(name, value)
+}
+
 fn link(name: &str, value: &str) -> Result<String, String> {
     let v = value.trim();
     let lower = v.to_ascii_lowercase();
@@ -256,6 +330,10 @@ fn link(name: &str, value: &str) -> Result<String, String> {
 }
 
 /// A folder path: printable, not empty. Whether it exists is the writer's question.
+pub(crate) fn check_folder(name: &str, value: &str) -> Result<String, String> {
+    folder(name, value)
+}
+
 fn folder(name: &str, value: &str) -> Result<String, String> {
     let v = value.trim();
     if v.is_empty() {
