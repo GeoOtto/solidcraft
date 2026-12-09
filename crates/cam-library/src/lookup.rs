@@ -36,6 +36,27 @@ pub enum Field {
     Holder,
 }
 
+impl Field {
+    /// The field's name in a tool library file (`diameter`, `holder`, ...).
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Kind => "kind",
+            Field::Diameter => "diameter",
+            Field::CornerRadius => "corner_radius",
+            Field::TipAngle => "tip_angle",
+            Field::TipDiameter => "tip_diameter",
+            Field::FluteLength => "flute_length",
+            Field::BodyLength => "body_length",
+            Field::ShankDiameter => "shaft_diameter",
+            Field::NeckDiameter => "neck_diameter",
+            Field::ShoulderLength => "shoulder_length",
+            Field::TaperAngle => "taper_angle",
+            Field::ThreadPitch => "thread_pitch",
+            Field::Holder => "holder",
+        }
+    }
+}
+
 /// How a program's tool compares with the machine's library.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolCheck {
