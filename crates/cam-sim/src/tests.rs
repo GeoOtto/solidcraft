@@ -2478,3 +2478,52 @@ fn an_eroded_dovetail_is_its_exact_inward_offset() {
         }
     }
 }
+
+#[test]
+fn a_tools_shaft_sections_stack_from_its_shoulder_under_its_shank() {
+    // The dovetail's 6 neck up to 12, then a flare from 6 to 12 across over 2 (wider than the 8
+    // shank), then a 9 step 3 tall, then the shank up to the 30 stick-out.
+    let mut t = dovetail();
+    t.shaft = vec![
+        HolderSegment { height: 2.0, lower_diameter: 6.0, upper_diameter: 12.0 },
+        HolderSegment { height: 3.0, lower_diameter: 9.0, upper_diameter: 9.0 },
+    ];
+    let c = Cutter::from_tool(&t).unwrap();
+    // 5 from the axis: the flare reaches it two thirds of the way up (radius 3 → 6 over 12 → 14).
+    let got = iv(&c, [0.0; 3], Z, 5.0, 0.0, ToolPart::Shank);
+    assert!(got.len() == 1 && near(got[0].0, 12.0 + 4.0 / 3.0, 1e-12) && near(got[0].1, 14.0, 1e-12), "{got:?}");
+    // 4.25: the flare's top part and the step, not the shank.
+    let got = iv(&c, [0.0; 3], Z, 4.25, 0.0, ToolPart::Shank);
+    assert!(got.len() == 2 && near(got[0].0, 12.0 + 2.0 * 1.25 / 3.0, 1e-12) && near(got[1].1, 17.0, 1e-12), "{got:?}");
+    assert_eq!(iv(&c, [0.0; 3], Z, 3.5, 0.0, ToolPart::Shank).last(), Some(&(17.0, 30.0)));
+    assert!(near(c.max_radius(|k| k == ToolPart::Shank), 6.0, 0.0));
+    // A flat end mill reads them too, from its shoulder; past the stick-out a section is cut off.
+    let mut end = tool(ToolKind::FlatEndMill, 10.0, 0.0, 10.0, 21.0, 10.0);
+    end.shoulder_length = 15.0;
+    end.shaft = vec![HolderSegment { height: 10.0, lower_diameter: 12.0, upper_diameter: 22.0 }];
+    let c = Cutter::from_tool(&end).unwrap();
+    // The 10 shank from the flutes to the shoulder, then the flare (radius 6 → 11 over 10) cut
+    // off at the 21 stick-out, where it is 6 + 5·0.6 = 9.
+    assert_eq!(iv(&c, [0.0; 3], Z, 4.5, 0.0, ToolPart::Shank), vec![(10.0, 15.0), (15.0, 21.0)]);
+    assert_eq!(iv(&c, [0.0; 3], Z, 5.5, 0.0, ToolPart::Shank), vec![(15.0, 21.0)]);
+    assert!(near(c.max_radius(|k| k == ToolPart::Shank), 9.0, 1e-12) && near(c.length(), 21.0, 0.0));
+    // A section that is not a length is refused (the operation reads as not checked).
+    end.shaft[0].height = f64::NAN;
+    assert!(Cutter::from_tool(&end).is_err());
+}
+
+#[test]
+fn a_flare_wider_than_the_shank_collides_where_the_shank_would_not() {
+    // A flat 10 on an 8 shank, flutes 10, plunged to Z7 in the 20 high block: the shank runs 3
+    // into the 10 wide hole the flutes cut and touches nothing. A 12 across section from the
+    // shoulder (10) up stands 1 past the hole's wall, so it hits the stock beside it.
+    let mut t = tool(ToolKind::FlatEndMill, 10.0, 0.0, 10.0, 30.0, 8.0);
+    let plunge = path(vec![rapid([50.0, 20.0, 30.0]), line([50.0, 20.0, 7.0])]);
+    let mut s = block();
+    let r = simulate(&plunge, &t, &mut s, &SimOptions::default()).unwrap();
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_none(), "{:?}", r.events);
+    t.shaft = vec![HolderSegment { height: 5.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
+    let mut s = block();
+    let r = simulate(&plunge, &t, &mut s, &SimOptions::default()).unwrap();
+    assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_some(), "{:?}", r.events);
+}
