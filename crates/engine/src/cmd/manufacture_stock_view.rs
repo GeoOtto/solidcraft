@@ -205,10 +205,15 @@ pub(crate) fn gather<'a>(
                 notes.push(format!("'{}' has no tool in the job's tool list, so the stock is shown without its cut", o.name));
                 continue;
             };
-            match toolpath_of(s, st, &o.id) {
-                Ok((t, _, _)) => runs.push((t, tool)),
+            // An operation nothing could be made for has an empty toolpath saying why
+            // (`FindingKind::NotGenerated`): it cuts nothing, so it is named like one with none.
+            let made = toolpath_of(s, st, &o.id).ok().filter(|(t, _, _)| {
+                !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotGenerated { .. }))
+            });
+            match made {
+                Some((t, _, _)) => runs.push((t, tool)),
                 // Why it has none is on the operation's own row; here it is said in shop words.
-                Err(_) => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
+                None => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
             }
         }
         made.push((su, runs));
@@ -288,4 +293,4 @@ pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<Strin
 
 #[cfg(test)]
 #[path = "manufacture_stock_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;

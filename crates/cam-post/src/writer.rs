@@ -26,6 +26,17 @@ impl Writer {
         }
     }
 
+    /// A line typed by hand (a Manual NC entry), written as typed. With block numbers on it gets
+    /// one, unless it already starts with an `N` word (Verify Vera: no second `N`).
+    pub(crate) fn typed(&mut self, line: &str) {
+        if line.is_empty() {
+            return;
+        }
+        let numbered =
+            solidcraft_cam_model::manual::words(line).ok().and_then(|w| w.first().copied()).is_some_and(|w| w.letter == 'N' && w.number.is_some());
+        if numbered { self.lines.push(line.to_string()) } else { self.block(&[line]) }
+    }
+
     /// A comment too long for one comment line (`format::comment_text` keeps 60 characters),
     /// written whole over as many lines as it takes, broken between words.
     pub(crate) fn long_comment(&mut self, text: &str) {

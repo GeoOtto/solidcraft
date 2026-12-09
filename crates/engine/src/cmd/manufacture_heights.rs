@@ -50,6 +50,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             // An imported toolpath's heights are in its stored moves.
             | Strategy::Locked(_) => None,
         },
@@ -79,6 +80,7 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             // An imported toolpath's heights are in its stored moves.
             | Strategy::Locked(_) => None,
         },
