@@ -175,7 +175,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
 }
 
 #[test]
-fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
+fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_with_a_warning() {
     let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
         "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
         "coolant": "flood", "compensation": "computer", "suppressed": false,
@@ -237,9 +237,9 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     s.wcs.x_axis = [0.0, 1.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
     assert_eq!(s.operations, before.operations);
-    let id = s.operations[0].id.clone();
+    let ids: Vec<String> = s.operations.iter().map(|o| o.id.clone()).collect();
     assert!(
-        matches!(&s.findings[..], [solidcraft_cam_model::SetupFinding::OperationsNotFollowed { operations, why }] if *operations == vec![id.clone()] && why.contains("turned")),
+        matches!(&s.findings[..], [solidcraft_cam_model::SetupFinding::OperationsNotFollowed { operations, why }] if *operations == ids && why.contains("turned")),
         "{:?}",
         s.findings
     );
@@ -247,8 +247,12 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     let old = s.wcs.clone();
     s.wcs.x_axis = [-1.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
-    assert_eq!(s.findings.len(), 1);
-    s.operation_checked(&id);
+    assert!(matches!(&s.findings[..], [solidcraft_cam_model::SetupFinding::OperationsNotFollowed { operations, .. }] if *operations == ids));
+    s.operation_checked(&ids[0]);
+    assert_eq!(s.findings.len(), 1, "one operation still to look at");
+    // A deleted operation drops off too.
+    s.operations.truncate(1);
+    s.clear_settled_findings();
     assert!(s.findings.is_empty());
     // An axis read back from a picked face, a hair off, is not a turn.
     let mut nearly = before.clone();
