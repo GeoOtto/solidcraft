@@ -604,13 +604,13 @@ fn jaws_wanted_but_missing_or_without_a_seat_leave_the_plain_jaws_and_say_so() {
     let mut c = config(QuarterTurn::R0, None);
     c.gripper = true;
     let p = place(&[uses(vise(), c)], &stock(), None).unwrap();
-    assert_eq!(p.findings, vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "gripper".into() }]);
+    assert_eq!(p.findings, vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "gripper".into(), why: String::new() }]);
     assert_eq!(p.fixtures, plain.fixtures);
     assert_eq!(p.bodies, plain.bodies);
     // Dovetail jaws with no seat of their own: their bite is never guessed.
     let tenon = dovetail_stock(12.7, 4.0, 20.0, StockAxis::X);
     let q = place(&[uses(vise_with_jaws(false), config(QuarterTurn::R0, None))], &tenon, None).unwrap();
-    assert_eq!(q.findings, vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "dovetail".into() }]);
+    assert_eq!(q.findings, vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "dovetail".into(), why: "the dt jaws have no seat set".into() }]);
     assert_eq!(q.fixtures[0].jaw_set, None);
     // Against the stock's side, as plain jaws hold a box.
     assert_frame(&q.fixtures[0].frame, [40.0, 0.0, -80.0], X);
@@ -630,4 +630,52 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
     let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)) };
     let q = place(&[idle], &stock(), None).unwrap();
     assert!(q.findings.is_empty() && q.fixtures[0].jaw_set.is_none(), "{q:?}");
+}
+
+#[test]
+fn a_seat_outside_the_jaws_band_is_never_used() {
+    // A gripper set whose bite is 0, or not a number: the stock would float on the jaws' top or
+    // sink below their floor. The plain jaws stay, and the finding says why.
+    for h in [0.0, -6.0, f64::NAN] {
+        let mut v = vise_with_jaws(true);
+        if let Some(seat) = v.jaw_sets.iter_mut().find(|s| s.name == "gripper").and_then(|s| s.seat.as_mut()) {
+            seat.jaw_height = h;
+        }
+        let mut c = config(QuarterTurn::R0, None);
+        c.gripper = true;
+        let p = place(&[uses(v, c)], &stock(), None).unwrap();
+        assert!(
+            matches!(&p.findings[..], [SetupFinding::JawSetMissing { wanted, why, .. }] if wanted == "gripper" && why.contains("jaw height")),
+            "{h}: {:?}",
+            p.findings
+        );
+        assert_eq!(p.fixtures[0].jaw_set, None);
+    }
+    // A picked set holds the stock at its own whole bite: the grip and parallels typed for the
+    // plain jaws are not used (they would not fit 6 mm jaws).
+    let mut c = with_parallels(QuarterTurn::R0, 20.0, 5.0, 5.0);
+    c.gripper = true;
+    let p = place(&[uses(vise_with_jaws(true), c)], &stock(), None).unwrap();
+    assert_eq!(p.fixtures[0].grip, Some(6.0));
+    assert!(p.parallels.is_empty());
+    assert_frame(&p.fixtures[0].frame, [40.0, 0.0, -75.0], X);
+}
+
+#[test]
+fn a_typed_opening_that_does_not_hold_the_stock_is_said() {
+    // The stock is 60 mm across the jaws. On a centering vise and on a plain one: 40 mm puts the
+    // jaws inside it, 100 mm grips nothing; 60.05 mm is within the clamp margin.
+    for def in [centering_vise(), vise()] {
+        for (mm, said) in [(40.0, true), (100.0, true), (60.05, false), (60.0, false)] {
+            let mut c = config(QuarterTurn::R0, Some(20.0));
+            c.opening = Opening::Value { mm };
+            let p = place(&[uses(def.clone(), c)], &stock(), None).unwrap();
+            let want = SetupFinding::OpeningNotOnStock { fixture: "vise".into(), opening: mm, stock: 60.0 };
+            assert_eq!(p.findings.contains(&want), said, "{mm}: {:?}", p.findings);
+            assert_eq!(p.findings.iter().any(SetupFinding::is_red), said);
+        }
+    }
+    // Opened to the stock (the default) says nothing.
+    let p = place(&[uses(centering_vise(), config(QuarterTurn::R0, Some(20.0)))], &stock(), None).unwrap();
+    assert!(p.findings.is_empty(), "{:?}", p.findings);
 }

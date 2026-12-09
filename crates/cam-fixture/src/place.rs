@@ -28,6 +28,9 @@ pub const FRAME_TOL: f64 = 1e-6;
 pub const TENON_HEIGHT_TOL: f64 = 0.01;
 /// How far a tenon's flank angle may differ from the dovetail fixture's, radians (about 0.06°).
 pub const TENON_ANGLE_TOL: f64 = 1e-3;
+/// How much wider than the stock a typed opening may be and still be taken as holding it, mm
+/// (a few thousandths of an inch of typing).
+pub const CLAMP_MARGIN: f64 = 0.1;
 /// Two placements of one fixture (from two fixtures standing on it) agree within this, mm and
 /// radians.
 pub const AGREE_TOL: f64 = 1e-6;
@@ -136,10 +139,22 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             continue;
         }
         let b = stock_bounds(stock, stock_box)?;
-        let set = pick_jaws(u, stock, &mut findings)?;
+        let (set, picked) = pick_jaws(u, stock, &mut findings)?;
         sets[i] = set;
         let seat = set.and_then(|s| s.seat).unwrap_or(seat);
-        let s = by_stock(u, &seat, set, stock, &b, &mut findings)?;
+        // A set picked for the stock holds it at its own seat, its whole bite: the grip and
+        // parallels typed are for the plain jaws.
+        let plain_config;
+        let held = if picked {
+            plain_config = FixtureUse {
+                config: solidcraft_cam_model::FixtureConfig { grip: None, parallels: None, ..u.config.clone() },
+                ..u.clone()
+            };
+            &plain_config
+        } else {
+            u
+        };
+        let s = by_stock(held, &seat, set, stock, &b, &mut findings)?;
         placed[i] = Some(s.fixture);
         moving[i] = s.moving;
         fixed_jaw[i] = s.fixed_jaw;
@@ -363,6 +378,14 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
                     return bad(format!("`{}`: the opening must be a length from 0 to {} mm", id, crate::MAX_LENGTH));
                 }
             };
+            // A typed opening must hold the stock: never narrower (the jaws inside it), never
+            // wider by more than the clamp margin (nothing grips it).
+            if let Opening::Value { mm } = u.config.opening {
+                let width = hi - lo;
+                if mm < width - FRAME_TOL || mm > width + CLAMP_MARGIN {
+                    findings.push(SetupFinding::OpeningNotOnStock { fixture: id.to_string(), opening: mm, stock: width });
+                }
+            }
             // Never limited (George, 2026-12-07: "lets not limit the vise opening"): the jaws open
             // as far as the stock needs; past the listed most it is a warning only.
             if needed > sl.open_max {
@@ -419,40 +442,58 @@ fn jaw_moves(sl: &solidcraft_cam_model::Slide, used: f64, fixture: &Rigid3) -> R
 
 /// The jaw set a fixture that holds the stock uses: the one named in its config; else, with none
 /// named, its dovetail set for a stock with a tenon (a dovetail fixture grips the tenon itself),
-/// its gripper set when the config says gripper, else none (the jaws the model shows). A set
-/// picked so is named in a [`SetupFinding::JawSetPicked`]; one wanted that the fixture lacks, or
-/// that has no seat of its own (its bite is never guessed), leaves the plain jaws and a
-/// [`SetupFinding::JawSetMissing`].
-fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFinding>) -> Result<Option<&'a JawSet>, PlaceError> {
+/// its gripper set when the config says gripper (a tenon wins over gripper), else none (the jaws
+/// the model shows). A set picked so is named in a [`SetupFinding::JawSetPicked`]; one wanted
+/// that the fixture lacks, or whose seat is missing or unusable (its bite is never guessed),
+/// leaves the plain jaws and a [`SetupFinding::JawSetMissing`]. True with a set picked so.
+fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFinding>) -> Result<(Option<&'a JawSet>, bool), PlaceError> {
     if u.config.jaw_set.is_some() {
-        return jaw_set(u);
+        return Ok((jaw_set(u)?, false));
     }
     let tenon = matches!(stock, Stock::Box { tenon: Some(_), .. });
     let wanted = if tenon {
         if u.def.kind == FixtureKind::Dovetail {
-            return Ok(None);
+            return Ok((None, false));
         }
         "dovetail"
     } else if u.config.gripper {
         "gripper"
     } else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let fits = |s: &&JawSet| match s.grips {
         JawGrip::Dovetail { .. } => tenon,
         JawGrip::Gripper => !tenon,
         JawGrip::Plain => false,
     };
-    match u.def.jaw_sets.iter().filter(fits).find(|s| s.seat.is_some()) {
-        Some(set) => {
-            findings.push(SetupFinding::JawSetPicked { fixture: u.use_id().to_string(), set: set.name.clone() });
-            Ok(Some(set))
-        }
-        None => {
-            findings.push(SetupFinding::JawSetMissing { fixture: u.use_id().to_string(), wanted: wanted.to_string() });
-            Ok(None)
+    let mut why = String::new();
+    for set in u.def.jaw_sets.iter().filter(fits) {
+        match set.seat.as_ref().map(seat_in_band) {
+            Some(Ok(())) => {
+                findings.push(SetupFinding::JawSetPicked { fixture: u.use_id().to_string(), set: set.name.clone() });
+                return Ok((Some(set), true));
+            }
+            Some(Err(e)) if why.is_empty() => why = format!("the {} jaws' {e}", set.name),
+            None if why.is_empty() => why = format!("the {} jaws have no seat set", set.name),
+            _ => {}
         }
     }
+    findings.push(SetupFinding::JawSetMissing { fixture: u.use_id().to_string(), wanted: wanted.to_string(), why });
+    Ok((None, false))
+}
+
+/// A jaw set's seat can hold the stock: a square frame, and a bite (its jaw height) above 0 and
+/// no longer than anything may be, so the stock sits on the jaws' floor and under their top,
+/// never floating above them or sunk below.
+fn seat_in_band(seat: &Seat) -> Result<(), String> {
+    rigid(&seat.frame, "seat").map_err(|e| e.0)?;
+    if !(seat.jaw_height.is_finite() && seat.jaw_height > 0.0 && seat.jaw_height <= crate::MAX_LENGTH) {
+        return Err("seat's jaw height must be a length above 0".into());
+    }
+    if seat.jaw_width.is_some_and(|w| !(w.is_finite() && w > 0.0)) {
+        return Err("seat's jaw width must be a length above 0".into());
+    }
+    Ok(())
 }
 
 /// Checks a tenon against a dovetail fixture's rule, adding a finding for each mismatch. True when

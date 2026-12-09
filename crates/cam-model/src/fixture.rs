@@ -418,11 +418,45 @@ pub enum SetupFinding {
     FixtureTwiceInTemplate { fixture: String },
     /// The stock wants gripper or dovetail jaws (`wanted`: "gripper" or "dovetail") and the
     /// fixture has no such jaw set, or the set has no seat: it is placed with its plain jaws.
-    JawSetMissing { fixture: String, wanted: String },
+    JawSetMissing {
+        fixture: String,
+        wanted: String,
+        /// Why the set can't be used when the fixture has one (its seat is unusable); empty when
+        /// the fixture has no such set.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        why: String,
+    },
+    /// The jaws are opened to a typed `opening` that does not hold the stock, `stock` wide across
+    /// the slide: narrower (the jaws would be inside it) or wider by more than
+    /// `cam_fixture::CLAMP_MARGIN` (nothing grips it).
+    OpeningNotOnStock { fixture: String, opening: f64, stock: f64 },
     /// The jaw set `set` was picked by itself for this stock (the setup does not name it): the
     /// operator must fit those jaws.
     JawSetPicked { fixture: String, set: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
+}
+
+impl SetupFinding {
+    /// Whether the person at the machine must act on it before cutting: said in red on Post and
+    /// Simulate. Only a jaw set picked for the stock, which worked, is a plain line (the sheet
+    /// still says to fit those jaws). A kind this build does not know is red.
+    pub fn is_red(&self) -> bool {
+        match self {
+            SetupFinding::JawSetPicked { .. } => false,
+            SetupFinding::GripTooShallow { .. }
+            | SetupFinding::OpeningOutOfRange { .. }
+            | SetupFinding::TenonDoesNotFit { .. }
+            | SetupFinding::ModelMissing { .. }
+            | SetupFinding::ModelChanged { .. }
+            | SetupFinding::PartInWorkholding { .. }
+            | SetupFinding::FixtureMissing { .. }
+            | SetupFinding::StockHeldTwice { .. }
+            | SetupFinding::FixtureTwiceInTemplate { .. }
+            | SetupFinding::JawSetMissing { .. }
+            | SetupFinding::OpeningNotOnStock { .. }
+            | SetupFinding::Other => true,
+        }
+    }
 }

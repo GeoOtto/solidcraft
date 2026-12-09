@@ -414,9 +414,11 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 
 /// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
+/// Only the red ones (`SetupFinding::is_red`): a jaw set picked for the stock is a plain sheet
+/// line, never red on every post.
 pub(crate) fn setup_lines(setup: &Setup, units: DisplayUnits) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for f in &setup.findings {
+    for f in setup.findings.iter().filter(|f| f.is_red()) {
         let line = sheet::setup_finding(f, units).text;
         if !line.is_empty() && !out.contains(&line) {
             out.push(line);
