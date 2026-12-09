@@ -64,6 +64,271 @@ pub(crate) fn grow_exactly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> 
     Some(out)
 }
 
+/// A segment shorter than this share of the growth distance is a tiny piece [`grow_tidied`]
+/// takes out.
+const TINY_SHARE: f64 = 0.1;
+
+/// The most [`grow_tidied`] may give up of the growth distance, as a share of it.
+const TIDY_MOST: f64 = 0.25;
+
+/// `regions` grown by a little under `d`, for regions [`grow_exactly`] gives up on because of
+/// tiny pieces in their loops (a step a few hundredths long where two fronts met, the offset
+/// image of a short piece of a fitted outline): at a right turn the two moved segments of such
+/// pieces never cross. Each run of pieces shorter than [`TINY_SHARE`] of `d` is taken out and its
+/// two neighbours are run on (or cut back) to where they meet, which moves the loop by at most
+/// `eps` (the sum, over the loop's runs, of how far a neighbour's end moved, with a margin for an
+/// arc's bulge). The tidied regions are then grown by `d - eps`.
+///
+/// The result `G` holds `regions` and lies within `d` of them (the caller's rule: a front a hair
+/// narrower, never wider). Every point of the tidied regions `T` is within `eps` of `regions`
+/// and the other way round, so `G = T ⊕ (d - eps)` lies inside `regions ⊕ d`, and `regions`
+/// lies inside `T ⊕ eps`, which is inside `G` as `eps <= d / 4`.
+///
+/// `None` where there is no tiny piece, the neighbours do not meet beside the run, more than
+/// [`TIDY_MOST`] of `d` would be given up, a new piece comes within `eps` of a piece it does not
+/// join, or the tidied regions do not grow exactly either.
+pub(crate) fn grow_tidied(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+    if !(d.is_finite() && d > 0.0) {
+        return None;
+    }
+    let tiny = TINY_SHARE * d;
+    let mut eps = 0.0f64;
+    let mut changed = false;
+    let mut tidied = Vec::with_capacity(regions.len());
+    for region in regions {
+        let mut tidy = |lp: &Loop2| -> Option<Loop2> {
+            let (t, moved) = tidy_loop(lp, tiny)?;
+            changed |= moved > 0.0;
+            eps = eps.max(moved);
+            Some(t)
+        };
+        let outer = tidy(&region.outer)?;
+        let holes = region.holes.iter().map(&mut tidy).collect::<Option<Vec<_>>>()?;
+        tidied.push(Region2 { outer, holes });
+    }
+    if !changed || eps > TIDY_MOST * d {
+        return None;
+    }
+    // A neighbour run on to where it meets the other can cross, or come up against, another
+    // piece of the loops (a narrow channel, an island beside the step): every new piece must keep
+    // `eps` clear of every piece it does not join (Verify Vera, #299), or the tidied regions may
+    // not be regions at all.
+    if !clear_of_the_rest(regions, &tidied, eps) {
+        return None;
+    }
+    grow_exactly(&tidied, d - eps)
+}
+
+/// Whether each piece of `tidied` that is not a piece of `regions` (a neighbour run on or cut
+/// back by [`tidy_loop`]) stays at least `eps` from every piece of every loop it does not join.
+fn clear_of_the_rest(regions: &[Region2], tidied: &[Region2], eps: f64) -> bool {
+    let old: Vec<&Seg2> = regions.iter().flat_map(|r| std::iter::once(&r.outer).chain(&r.holes)).flat_map(|l| &l.segs).collect();
+    let loops: Vec<&Loop2> = tidied.iter().flat_map(|r| std::iter::once(&r.outer).chain(&r.holes)).collect();
+    for (li, lp) in loops.iter().enumerate() {
+        let n = lp.segs.len();
+        for (i, s) in lp.segs.iter().enumerate() {
+            if old.contains(&s) {
+                continue;
+            }
+            for (lj, other) in loops.iter().enumerate() {
+                for (j, t) in other.segs.iter().enumerate() {
+                    let joined = li == lj && (j == i || j == (i + 1) % n || (j + 1) % n == i);
+                    if !joined && seg_gap(s, t) < eps {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// How near two lines or arcs come (0 where they meet): the nearest of either one's ends to the
+/// other, or, where it is nearer, a point inside both on the line through a centre (an arc's
+/// nearest approach to a line or another arc lies there).
+fn seg_gap(a: &Seg2, b: &Seg2) -> f64 {
+    if !seg_meets_seg(a, b).is_empty() {
+        return 0.0;
+    }
+    let mut gap = [a.distance_to(b.start()), a.distance_to(b.end()), b.distance_to(a.start()), b.distance_to(a.end())]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    let on_arc = |s: &Seg2, p: Vec2| match *s {
+        Seg2::Arc { center, start, sweep, .. } => crate::geom2::angle_on_arc((p - center).angle(), start, sweep),
+        _ => false,
+    };
+    let near_line = |line: &Seg2, arc: &Seg2| -> Option<f64> {
+        let (Seg2::Line { a: p, b: q }, Seg2::Arc { center, radius, .. }) = (*line, *arc) else { return None };
+        let dir = q - p;
+        let t = (center - p).dot(dir) / dir.dot(dir);
+        let foot = p + dir * t;
+        let u = (foot - center).normalized()?;
+        let on = center + u * radius;
+        ((0.0..=1.0).contains(&t) && on_arc(arc, on)).then(|| (foot.dist(center) - radius).abs())
+    };
+    let near_arcs = || -> Option<f64> {
+        let (Seg2::Arc { center: c0, radius: r0, .. }, Seg2::Arc { center: c1, radius: r1, .. }) = (*a, *b) else { return None };
+        let u = (c1 - c0).normalized()?;
+        let mut best = f64::INFINITY;
+        for p in [c0 + u * r0, c0 - u * r0] {
+            for q in [c1 + u * r1, c1 - u * r1] {
+                if on_arc(a, p) && on_arc(b, q) {
+                    best = best.min(p.dist(q));
+                }
+            }
+        }
+        Some(best)
+    };
+    for g in [near_line(a, b), near_line(b, a), near_arcs()].into_iter().flatten() {
+        gap = gap.min(g);
+    }
+    gap
+}
+
+/// `lp` with each run of segments shorter than `tiny` taken out, the segments before and after
+/// the run ending and starting where their lines or circles meet nearest the run; and how far
+/// the loop moved at most (0 with no such run). `None` where the two do not meet within `tiny`
+/// of the run, or fewer than two segments would be left.
+fn tidy_loop(lp: &Loop2, tiny: f64) -> Option<(Loop2, f64)> {
+    let mut segs: Vec<Seg2> = lp.segs.iter().copied().filter(|s| s.length() > JOINT).collect();
+    let mut moved = 0.0;
+    // Every pass takes out one run; a loop has at most as many as it has segments.
+    for _ in 0..lp.segs.len() {
+        let n = segs.len();
+        let Some(first) = (0..n).find(|&i| segs[i].length() < tiny && segs[(i + n - 1) % n].length() >= tiny) else {
+            // No tiny segment, or nothing but tiny segments.
+            return (segs.iter().all(|s| s.length() >= tiny)).then_some((Loop2 { segs }, moved));
+        };
+        let mut len = 1;
+        while len < n && segs[(first + len) % n].length() < tiny {
+            len += 1;
+        }
+        if n - len < 2 {
+            return None;
+        }
+        let (before, after) = ((first + n - 1) % n, (first + len) % n);
+        let (from, to) = (segs[first].start(), segs[(first + len - 1) % n].end());
+        let mid = (from + to) * 0.5;
+        let run: f64 = (0..len).map(|k| segs[(first + k) % n].length()).sum();
+        let x = curves_meet(&segs[before], &segs[after]).into_iter().min_by(|a, b| a.dist(mid).total_cmp(&b.dist(mid)))?;
+        if x.dist(mid) > run + tiny {
+            return None;
+        }
+        let a = ending_at(&segs[before], x)?;
+        let b = starting_at(&segs[after], x)?;
+        // A line whose end moved by `m` lies within `m` of where it was; an arc run on or cut
+        // back along its circle by a chord `m` lies within `m` too (the piece of circle between
+        // two points `m` apart is within `m` of both, short of a half turn). The run taken out
+        // was within its own length of its ends. Twice the larger, for the bulge and rounding.
+        moved += 2.0 * x.dist(from).max(x.dist(to)).max(run);
+        let mut next = Vec::with_capacity(n - len);
+        for (k, s) in segs.iter().enumerate() {
+            let in_run = (k + n - first) % n < len;
+            if in_run {
+                continue;
+            }
+            next.push(if k == before {
+                a
+            } else if k == after {
+                b
+            } else {
+                *s
+            });
+        }
+        segs = next;
+    }
+    None
+}
+
+/// Where the whole lines or circles `a` and `b` lie on meet (none for parallel lines, circles
+/// apart, or a kind that is neither).
+fn curves_meet(a: &Seg2, b: &Seg2) -> Vec<Vec2> {
+    // A line as a point and a unit direction; a circle as its centre and radius.
+    let line = |s: &Seg2| match *s {
+        Seg2::Line { a, b } => (b - a).normalized().map(|d| (a, d)),
+        _ => None,
+    };
+    let circle = |s: &Seg2| match *s {
+        Seg2::Arc { center, radius, .. } => Some((center, radius)),
+        _ => None,
+    };
+    let line_circle = |(p, d): (Vec2, Vec2), (c, r): (Vec2, f64)| -> Vec<Vec2> {
+        let along = (c - p).dot(d);
+        let foot = p + d * along;
+        let h2 = r * r - foot.dist(c).powi(2);
+        if h2 < 0.0 {
+            return Vec::new();
+        }
+        let h = h2.sqrt();
+        vec![foot + d * h, foot - d * h]
+    };
+    match (line(a), line(b), circle(a), circle(b)) {
+        (Some((p, d)), Some((q, e)), _, _) => {
+            let den = d.cross(e);
+            if den.abs() <= 1e-9 {
+                return Vec::new();
+            }
+            vec![p + d * ((q - p).cross(e) / den)]
+        }
+        (Some(l), _, _, Some(c)) | (_, Some(l), Some(c), _) => line_circle(l, c),
+        (_, _, Some((c0, r0)), Some((c1, r1))) => {
+            let between = c1 - c0;
+            let dist = between.len();
+            if dist <= JOINT || dist > r0 + r1 || dist < (r0 - r1).abs() {
+                return Vec::new();
+            }
+            let along = (dist * dist + r0 * r0 - r1 * r1) / (2.0 * dist);
+            let h = (r0 * r0 - along * along).max(0.0).sqrt();
+            let u = between * (1.0 / dist);
+            let foot = c0 + u * along;
+            vec![foot + u.perp() * h, foot - u.perp() * h]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The angle `a` brought within half a turn of 0.
+fn wrapped(a: f64) -> f64 {
+    let tau = std::f64::consts::TAU;
+    let r = a.rem_euclid(tau);
+    if r > std::f64::consts::PI { r - tau } else { r }
+}
+
+/// `s` ending at `x` (a point of its line or circle near its end) instead of where it ends.
+fn ending_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
+    match *s {
+        Seg2::Line { a, .. } => (x.dist(a) > JOINT).then_some(Seg2::Line { a, b: x }),
+        Seg2::Arc { center, radius, start, sweep } => {
+            let grown = sweep + wrapped((x - center).angle() - (start + sweep));
+            (grown * sweep > 0.0 && grown.abs() < std::f64::consts::TAU && grown.abs() >= MIN_SWEEP).then_some(Seg2::Arc {
+                center,
+                radius,
+                start,
+                sweep: grown,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `s` starting at `x` (a point of its line or circle near its start) instead of where it starts.
+fn starting_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
+    match *s {
+        Seg2::Line { b, .. } => (x.dist(b) > JOINT).then_some(Seg2::Line { a: x, b }),
+        Seg2::Arc { center, radius, start, sweep } => {
+            let turn = wrapped((x - center).angle() - start);
+            let left = sweep - turn;
+            (left * sweep > 0.0 && left.abs() < std::f64::consts::TAU && left.abs() >= MIN_SWEEP).then_some(Seg2::Arc {
+                center,
+                radius,
+                start: start + turn,
+                sweep: left,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// One loop's segments moved `d` to their right and joined again.
 fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
     let segs: Vec<Seg2> = lp.segs.iter().copied().filter(|s| s.length() > JOINT).collect();
@@ -268,6 +533,123 @@ mod tests {
             }
         }
         assert!(quick >= 12, "{quick}");
+    }
+
+    #[test]
+    fn tiny_pieces_at_a_right_turn_are_tidied_and_the_growth_stays_within_the_booleans() {
+        // The case the big plate's fronts stop the quick growth on: at an inside (right) turn, a
+        // step a few hundredths long between two long pieces. Their moved images never cross, so
+        // `grow_exactly` gives up; tidied of the step, the region grows a hair less than `d`:
+        // it holds the region, and lies inside the booleans' growth by `d`.
+        use solidcraft_kernel::backend::Solidcore;
+        use solidcraft_kernel_api::BoolOp;
+        use solidcraft_kernel_api::regions::Regions;
+        let k = Solidcore;
+        let v = Vec2::new;
+        let d = 0.62;
+        // An L whose inside corner is a 0.026 step back and a 0.007 step down, then an arc
+        // (the next front's shape) instead of a line.
+        let stepped = Region2 {
+            outer: Loop2::polygon(&[
+                v(0.0, 0.0),
+                v(50.0, 0.0),
+                v(50.0, 20.0),
+                v(20.0, 20.0),
+                v(20.026, 20.007),
+                v(20.026, 20.033),
+                v(20.0, 50.0),
+                v(0.0, 50.0),
+            ]),
+            holes: Vec::new(),
+        };
+        let mut with_arc = stepped.clone();
+        with_arc.outer.segs[2] =
+            Seg2::Arc { center: v(35.0, -20.0), radius: (15.0f64 * 15.0 + 40.0 * 40.0).sqrt(), start: (40.0f64).atan2(15.0), sweep: 0.0 };
+        if let Seg2::Arc { center, start, sweep, .. } = &mut with_arc.outer.segs[2] {
+            *sweep = wrapped((v(20.0, 20.0) - *center).angle() - *start);
+        }
+        let first = stepped.clone();
+        for shape in [stepped, with_arc] {
+            let one = std::slice::from_ref(&shape);
+            assert!(grow_exactly(one, d).is_none(), "the step stops the quick growth");
+            let g = grow_tidied(one, d).expect("tidied, it grows");
+            assert_eq!((g.len(), g[0].holes.len()), (1, 0));
+            // Every point of the grown boundary is within `d` of the region's own boundary
+            // (never wider), and no nearer than what the tidying may give up.
+            let from_shape = |p: Vec2| shape.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+            for s in &g[0].outer.segs {
+                for i in 0..=20 {
+                    let p = s.point_at(i as f64 / 20.0);
+                    let far = from_shape(p);
+                    assert!(far <= d + 1e-9 && far >= (1.0 - TIDY_MOST) * d - 1e-9, "{far} from the region at {p:?}");
+                    assert!(!shape.outer.contains(p), "the grown boundary inside the region at {p:?}");
+                }
+            }
+            // The region is inside its growth.
+            assert!(shape.outer.segs.iter().all(|s| g[0].outer.contains(s.start()) && g[0].outer.contains(s.mid())));
+        }
+        // The straight one against the booleans' growth of the L without its step, which it
+        // lies within a step of.
+        let l = Region2 {
+            outer: Loop2::polygon(&[v(0.0, 0.0), v(50.0, 0.0), v(50.0, 20.0), v(20.0, 20.0), v(20.0, 50.0), v(0.0, 50.0)]),
+            holes: Vec::new(),
+        };
+        let whole = crate::offset::offset_regions(&k, std::slice::from_ref(&l), d).expect("grown by booleans");
+        let g = grow_tidied(std::slice::from_ref(&first), d).expect("tidied, it grows");
+        let lost = k.region_boolean(std::slice::from_ref(&l), &g, BoolOp::Cut, 1e-6).expect("difference");
+        assert!(area(&lost) <= 1e-9 * area(&whole));
+        assert!((area(&whole) - area(&g)).abs() < 0.25 * d * 200.0, "{} vs {}", area(&g), area(&whole));
+        // Nothing tiny: nothing to tidy. A step too long for it: left to the booleans.
+        assert!(grow_tidied(&[square(10.0)], d).is_none());
+        let long_step = Region2 {
+            outer: Loop2::polygon(&[v(0.0, 0.0), v(50.0, 0.0), v(50.0, 20.0), v(20.0, 20.0), v(20.2, 20.2), v(20.0, 50.0), v(0.0, 50.0)]),
+            holes: Vec::new(),
+        };
+        assert!(grow_tidied(std::slice::from_ref(&long_step), d).is_none());
+    }
+
+    #[test]
+    fn a_tidied_corner_that_comes_up_against_another_piece_is_left_to_the_booleans() {
+        // Verify Vera (#299): the stepped L of the test above, with a hole whose corner sits a
+        // hair (0.005, under `tiny`) from the step, or a wall of a narrow channel running a hair
+        // past the step. Run on to where they meet, the step's neighbours would come up against
+        // it, so the tidied regions might not be regions: nothing is tidied.
+        let v = Vec2::new;
+        let d = 0.62;
+        let step = [v(0.0, 0.0), v(50.0, 0.0), v(50.0, 20.0), v(20.0, 20.0), v(20.026, 20.007), v(20.026, 20.033), v(20.0, 50.0), v(0.0, 50.0)];
+        let stepped = Region2 { outer: Loop2::polygon(&step), holes: Vec::new() };
+        assert!(grow_tidied(std::slice::from_ref(&stepped), d).is_some(), "alone, the step is tidied");
+        let near_hole = Region2 {
+            outer: Loop2::polygon(&step),
+            holes: vec![Loop2::polygon(&[v(15.0, 15.0), v(19.995, 15.0), v(19.995, 19.995), v(15.0, 19.995)]).reversed()],
+        };
+        assert!(grow_tidied(std::slice::from_ref(&near_hole), d).is_none());
+        // The channel: the L's upper arm a hair wider than the step, its wall 0.03 to the
+        // right of where the step's neighbour line ends.
+        let channel = Region2 {
+            outer: Loop2::polygon(&[
+                v(0.0, 0.0),
+                v(50.0, 0.0),
+                v(50.0, 20.0),
+                v(20.0, 20.0),
+                v(20.026, 20.007),
+                v(20.026, 20.033),
+                v(20.0, 50.0),
+                v(20.03, 50.0),
+                v(20.03, 60.0),
+                v(0.0, 60.0),
+            ]),
+            holes: Vec::new(),
+        };
+        assert!(grow_tidied(std::slice::from_ref(&channel), d).is_none());
+        // The gap itself, exactly: a line and an arc that pass near without meeting.
+        let line = Seg2::Line { a: v(-5.0, 0.0), b: v(5.0, 0.0) };
+        let arc = Seg2::Arc { center: v(0.0, 3.0), radius: 2.5, start: -std::f64::consts::PI, sweep: std::f64::consts::PI };
+        assert!((seg_gap(&line, &arc) - 0.5).abs() < 1e-12);
+        assert!((seg_gap(&arc, &line) - 0.5).abs() < 1e-12);
+        let far = Seg2::Arc { center: v(0.0, 3.0), radius: 2.5, start: 0.0, sweep: std::f64::consts::PI };
+        // The upper half turns away from the line: nearest at its ends, 3 above it.
+        assert!((seg_gap(&line, &far) - 3.0).abs() < 1e-12);
     }
 
     #[test]

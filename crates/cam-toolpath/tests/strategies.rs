@@ -751,6 +751,51 @@ fn an_adaptive_clearing_names_its_over_limit_stretches_once() {
 }
 
 #[test]
+fn a_level_cleared_with_progress_reports_upwards_to_one_and_cuts_the_same() {
+    // A 60 x 40 tool-centre area round a 20 x 10 block: the progress climbs front by front,
+    // never backwards, and ends at 1; the moves and findings are `clear_level`'s.
+    let area = [region(rect(0.0, 0.0, 60.0, 40.0), vec![rect(20.0, 15.0, 40.0, 25.0)])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 10.0, radial_stock: 0.0 };
+    let cutter = Cutter { radius: 3.0 };
+    let seen = std::sync::Mutex::new(Vec::new());
+    let told = adaptive::clear_level_reporting(
+        &K,
+        adaptive::Area::ToolCentre(&area),
+        None,
+        cutter,
+        -3.0,
+        1.0,
+        &feeds(),
+        &entry,
+        adaptive::FrontStyle::Sharp,
+        Stop::NEVER,
+        &|share| seen.lock().unwrap().push(share),
+    )
+    .unwrap();
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.len() > 20, "{}", seen.len());
+    assert!(seen.windows(2).all(|w| w[1] >= w[0]) && seen.iter().all(|s| (0.0..=1.0).contains(s)), "{seen:?}");
+    assert_eq!(seen.last(), Some(&1.0));
+    // Half way through the list it is well under way and not yet done.
+    let mid = seen[seen.len() / 2];
+    assert!(mid > 0.1 && mid < 0.8 + 1e-12, "{mid}");
+    let plain = adaptive::clear_level(
+        &K,
+        adaptive::Area::ToolCentre(&area),
+        None,
+        cutter,
+        -3.0,
+        1.0,
+        &feeds(),
+        &entry,
+        adaptive::FrontStyle::Sharp,
+        Stop::NEVER,
+    )
+    .unwrap();
+    assert_eq!(told, plain);
+}
+
+#[test]
 fn adaptive_leaves_a_piece_with_no_room_for_the_helix_and_names_it() {
     // A 40 mm square beside an 11 mm slot: the slot's tool-centre strip is 1 mm wide and the
     // smallest helix needs 2.5. The square is cleared; the slot is left and named, never plunged.
