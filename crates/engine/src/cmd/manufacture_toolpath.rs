@@ -991,7 +991,9 @@ fn strategy_toolpath(
     match kept_raw {
         Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
         None => {
-            if let Some(made) = surface_toolpath(s, st, setup, op, tool)? {
+            if let Some(tool) = tool
+                && let Some(made) = surface_toolpath(s, st, setup, op, tool)?
+            {
                 return Ok(made);
             }
             let (geometry, mut used) = geometry(st, setup, frame, strategy)?;
