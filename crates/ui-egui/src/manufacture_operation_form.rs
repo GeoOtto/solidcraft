@@ -397,6 +397,13 @@ pub struct OperationForm {
     pub rough_passes: String,
     pub finish_passes: String,
     pub finish_stepover: String,
+    /// 3D finishing: the scallop (cusp) height the stepover leaves, and the one the steep part's
+    /// stepdown leaves on a wall, each linked to its spacing (George, 2026-12-09). Whichever of
+    /// the pair was typed last leads; the other follows it, and the tool's round end.
+    pub cusp: String,
+    pub cusp_typed: bool,
+    pub wall_cusp: String,
+    pub wall_cusp_typed: bool,
     /// Drill: chamfer each hole's top edge with a pointed tool (George, 2026-12-07), sized by
     /// its width (0) or its diameter at the top face (1).
     pub hole_chamfer: bool,
@@ -657,6 +664,10 @@ impl OperationForm {
             rough_passes: "1".into(),
             finish_passes: "0".into(),
             finish_stepover: len(FINISH_STEPOVER),
+            cusp: String::new(),
+            cusp_typed: false,
+            wall_cusp: String::new(),
+            wall_cusp_typed: false,
             bore_pitch: String::new(),
             bore_finish: "1".into(),
             bore_direction: 0,
@@ -3212,6 +3223,13 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     ui_kit::hint_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown, tr!("ui.cam_op_one_pass"))
                 });
             }
+            StrategyChoice::SteepShallow => {
+                if tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown)) {
+                    form.wall_cusp_typed = false;
+                }
+                let rho = round_end(doc, &p, form);
+                cusp_row(doc, ui, rho, &mut form.stepdown, &mut form.wall_cusp, &mut form.wall_cusp_typed, Cusp::Walls);
+            }
             _ => {
                 tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
             }
@@ -3220,6 +3238,13 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             StrategyChoice::Slot => {}
             StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
                 tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_optimal_load"), &mut form.optimal_load));
+            }
+            StrategyChoice::Parallel | StrategyChoice::SteepShallow => {
+                if tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover)) {
+                    form.cusp_typed = false;
+                }
+                let rho = round_end(doc, &p, form);
+                cusp_row(doc, ui, rho, &mut form.stepover, &mut form.cusp, &mut form.cusp_typed, Cusp::Floors);
             }
             _ => {
                 tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover));
@@ -3279,6 +3304,48 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 }
 
 /// Speed, feeds and coolant: filled from the tool, so they sit in the fold.
+/// Which spacing a cusp row goes with.
+#[derive(Clone, Copy)]
+pub(crate) enum Cusp {
+    /// The stepover, measured flat: the ridge left on flat and shallow faces.
+    Floors,
+    /// The steep part's stepdown: the ridge left on a wall.
+    Walls,
+}
+
+/// The picked tool's round end grown by the radial stock to leave (mm), or `None` when it has
+/// none (a flat end, a square corner) or no tool is picked.
+fn round_end(doc: &Document, p: &Manufacture, form: &OperationForm) -> Option<f64> {
+    let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0);
+    p.tool(&form.tool).and_then(|t| solidcraft_cam_library::cusp::round_end(t, stock))
+}
+
+/// The cusp height row under a 3D finishing spacing, linked both ways: typing the height sets
+/// the spacing that leaves it, typing the spacing shows the height it leaves. A tool with no
+/// round end leaves no cusp: the row says so and takes no typing.
+pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spacing: &mut String, cusp: &mut String, typed: &mut bool, which: Cusp) {
+    let (label, help) = match which {
+        Cusp::Floors => (tr!("ui.cam_op_cusp"), tr!("ui.cam_op_tip_cusp")),
+        Cusp::Walls => (tr!("ui.cam_op_cusp_walls"), tr!("ui.cam_op_tip_cusp_walls")),
+    };
+    let Some(rho) = rho else {
+        *typed = false;
+        tip(ui, help, |ui| ui_kit::value_row(ui, label, tr!("ui.cam_op_cusp_none")));
+        return;
+    };
+    let read = |text: &str| length_input::eval(doc, text, ValueKind::Length).ok();
+    if *typed {
+        if let Some(s) = read(cusp).and_then(|h| solidcraft_cam_library::cusp::spacing(rho, h)) {
+            *spacing = length_input::shown(doc, s);
+        }
+    } else {
+        *cusp = read(spacing).and_then(|s| solidcraft_cam_library::cusp::height(rho, s)).map(|h| length_input::shown(doc, h)).unwrap_or_default();
+    }
+    if tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp)) {
+        *typed = true;
+    }
+}
+
 fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     let unit = length_input::unit(&app.session.doc).to_string();
     tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm));
