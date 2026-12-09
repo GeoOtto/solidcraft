@@ -595,7 +595,14 @@ fn piece_plan<K: Regions>(
             // The ring runs only where the fronts reached everything: along unreached floor it
             // would be a full-width cut.
             let ring = match unreached {
-                None => order(piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect(), &mut pos),
+                None => {
+                    let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
+                    let loops = match &seed {
+                        Some(s) => out_of_air(kernel, loops, s)?,
+                        None => loops,
+                    };
+                    order(loops, &mut pos)
+                }
                 Some(_) => Vec::new(),
             };
             return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed });
@@ -945,6 +952,34 @@ fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f6
     let at = piece.outer.segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
     let h = radii.iter().copied().fold(f64::INFINITY, f64::min);
     Err(ToolpathError::NoEntry { x: at.x, y: at.y, helix_diameter: 2.0 * (h + r) })
+}
+
+/// How far past the air's edge the finish ring counts as in the air (see [`out_of_air`]): the
+/// edge of a piece entered from outside is the edge of its air, so its ring lies on that edge.
+const AIR_EDGE: f64 = 1e-3;
+
+/// The finish ring's `loops` without their stretches in `air`: a piece entered from outside the
+/// stock has an outer edge out beside the stock, all air, where a lap round would cut nothing
+/// (George, 2026-12-09: no wasted circles when the cut is open). What is kept runs along the
+/// part's walls and the stock's; a loop cut by the air becomes open chains, each starting and
+/// ending on floor the fronts have cleared. Unchanged when the air cannot be grown exactly.
+fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2]) -> Result<Vec<Chain>, ToolpathError> {
+    let Some(grown) = crate::grow::grow_exactly(air, AIR_EDGE) else { return Ok(loops) };
+    let keep = [(String::new(), grown)];
+    let mut out = Vec::new();
+    for lp in loops {
+        let runs = crate::clip::runs(kernel, &lp.segs, true, &keep)?;
+        if runs.len() == 1 && runs[0].dropped.is_none() {
+            out.push(lp);
+            continue;
+        }
+        out.extend(
+            runs.into_iter()
+                .filter(|r| r.dropped.is_none() && r.segs.iter().map(|s| s.length()).sum::<f64>() > TOL)
+                .map(|r| Chain { segs: r.segs, closed: false }),
+        );
+    }
+    Ok(out)
 }
 
 /// The smallest piece of air a tool comes down into, as a multiple of the tool radius squared:
