@@ -20,6 +20,7 @@
 
 pub mod check;
 pub mod compare;
+pub mod cusp;
 pub mod feeds;
 pub mod linked;
 pub mod lookup;

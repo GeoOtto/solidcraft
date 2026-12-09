@@ -1640,3 +1640,35 @@ fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
     assert!(crate::manufacture_toolpath_view::picking_on_model(&ctx), "hidden while the pick waits");
     assert!(crate::manufacture_toolpath_view::drawn_toolpaths(&app, &ctx).is_empty());
 }
+
+/// Every 3D finishing stepover shows the cusp height it leaves, and typing a height sets the
+/// stepover that leaves it (George, 2026-12-09). A flat end leaves none.
+#[test]
+fn a_cusp_height_follows_the_stepover_and_typing_one_sets_it() {
+    use crate::length_input;
+    use solidcraft_engine::doc::expr::Kind;
+    let (app, _) = job();
+    let doc = &app.session.doc;
+    let ctx = egui::Context::default();
+    let mm = |text: &str| length_input::eval(doc, text, Kind::Length).unwrap_or(f64::NAN);
+    let ball = Some(3.175);
+    let frame = |rho: Option<f64>, spacing: &mut String, cusp: &mut String, typed: &mut bool| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cusp_row(doc, ui, rho, spacing, cusp, typed, Cusp::Floors));
+        out.textures_delta.clear();
+    };
+    let (mut spacing, mut cusp, mut typed) = (length_input::shown(doc, 1.0), String::new(), false);
+    frame(ball, &mut spacing, &mut cusp, &mut typed);
+    let want = solidcraft_cam_library::cusp::height(3.175, 1.0).unwrap_or_default();
+    assert!((mm(&cusp) - want).abs() < 1e-6, "{cusp} for a 1 mm stepover");
+
+    cusp = length_input::shown(doc, 0.01);
+    typed = true;
+    frame(ball, &mut spacing, &mut cusp, &mut typed);
+    let want = solidcraft_cam_library::cusp::spacing(3.175, 0.01).unwrap_or_default();
+    assert!((mm(&spacing) - want).abs() < 1e-6, "{spacing} for a 0.01 mm cusp");
+    assert!(typed, "the typed height keeps leading");
+
+    frame(None, &mut spacing, &mut cusp, &mut typed);
+    assert!(!typed, "a flat end has no cusp to lead with");
+    assert!((mm(&spacing) - want).abs() < 1e-6, "a flat end leaves the stepover as it was");
+}
