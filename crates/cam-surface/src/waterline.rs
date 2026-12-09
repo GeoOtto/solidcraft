@@ -28,6 +28,8 @@ use crate::{search::Surface, Stack, Stop, SurfaceError};
 pub const MIN_SEGMENT: f64 = 0.05;
 /// Most cells along one side of the area (memory bound for the cell grid).
 pub const MAX_CELLS_ACROSS: usize = 8192;
+/// Furthest an outline point a straightened line skips may lie from it, in cells.
+const MAX_CUT_OFF: f64 = 1.0;
 /// Furthest a straightened line reaches along the outline, in outline points.
 const MAX_SHORTCUT: usize = 256;
 
@@ -330,10 +332,14 @@ fn straighten(g: &Grid, lp: Vec<[i64; 2]>) -> Vec<[f64; 2]> {
         let mut j = k + 2;
         while j <= (k + MAX_SHORTCUT).min(n) {
             let b = f(j);
-            // Every skipped point on the right of a -> b (or on it): the line cuts area off.
+            // Every skipped point on the right of a -> b (or on it): the line cuts area off. And
+            // within a cell of it: across a pocket (the allowed region convex) a long line lies in
+            // allowed cells yet cuts the corners off, and the walls' contours went with them.
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
             let right = (k + 1..j).all(|q| {
                 let p = f(q);
-                (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) <= 0.0
+                let cross = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+                cross <= 0.0 && -cross <= MAX_CUT_OFF * len
             });
             if !right || !segment_in_allowed(g, a, b) {
                 break;

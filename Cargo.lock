@@ -6417,11 +6417,14 @@ dependencies = [
 name = "solidcraft-cam-surface"
 version = "0.56.0"
 dependencies = [
+ "cad-values",
+ "serde_json",
  "solidcraft-cam-model",
  "solidcraft-cam-par",
  "solidcraft-cam-smooth",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
+ "solidcraft-math",
  "thiserror 2.0.21",
 ]
 

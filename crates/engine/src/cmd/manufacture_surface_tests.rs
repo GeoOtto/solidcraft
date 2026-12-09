@@ -455,3 +455,37 @@ fn the_part_outline_boundary_keeps_the_tool_round_the_part_not_over_the_whole_st
     let (all, _) = made(&s, &stock).unwrap().expect("a 3D strategy");
     assert!(farthest(&all) > 15.0, "the stock boundary goes out over the stock: {}", farthest(&all));
 }
+
+#[test]
+fn adaptive_roughing_comes_down_beside_the_stock_and_warns_that_the_sides_were_not_checked() {
+    // George (2026-12-09): 3D Adaptive comes in from outside the stock. The stock runs 2 mm round
+    // the 40 x 40 plate (-2..42) up to 21; the tool (radius 5) comes straight down where it
+    // stands clear of it, and cuts in from the side: no helix, no ramp. Later entries on a level
+    // may come down where that level is already cut; the first one on each level is the one
+    // that meets uncut stock, so it must stand beside it.
+    let (mut s, setup) = boss();
+    let op = add_op(&mut s, &setup, adaptive(json!([])));
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let mut last: Option<[f64; 3]> = None;
+    let mut levels: Vec<f64> = Vec::new();
+    for m in &t.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(p) = last
+            && !matches!(m.kind, MoveKind::Rapid)
+            && m.to[2] < p[2] - 1e-9
+        {
+            assert!((p[0] - m.to[0]).abs() < 1e-9 && (p[1] - m.to[1]).abs() < 1e-9, "straight down: {p:?} -> {:?}", m.to);
+            if m.to[2] < 21.0 && !levels.iter().any(|z| (z - m.to[2]).abs() < 1e-6) {
+                levels.push(m.to[2]);
+                let out = (-2.0 - m.to[0]).max(m.to[0] - 42.0).max((-2.0 - m.to[1]).max(m.to[1] - 42.0));
+                assert!(out >= 5.0 - 1e-6, "a level's first entry beside the stock, a radius clear of it: {:?}", m.to);
+            }
+        }
+        last = Some(m.to);
+    }
+    assert!(!levels.is_empty());
+    let warned = t.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).count();
+    assert_eq!(warned, 1, "{:?}", t.findings);
+}

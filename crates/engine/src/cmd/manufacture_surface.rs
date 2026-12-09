@@ -28,7 +28,7 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+    Boundary3d, Finding, FindingKind, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
@@ -213,8 +213,36 @@ fn make_3d(
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough_spread(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once), Some(&pieces_at_once))
-                .map_err(|e| e.to_string())?;
+            // George (2026-12-09): come in from outside the stock where a level is open to the
+            // side. The stock is the conservative in-process stock when there is one, else the
+            // setup's stock as a prism (its extent seen from above, up to its top).
+            let prism = match stock {
+                Some(_) => None,
+                None => face::stock_extent(&setup.stock, work_plane.as_ref()).ok().map(|(lo, hi)| StockPrism {
+                    regions: vec![Region2 { outer: lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]), holes: Vec::new() }],
+                    top: hi[2],
+                }),
+            };
+            let outside = match (stock, prism.as_ref()) {
+                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures: None }),
+                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures: None }),
+                (None, None) => None,
+            };
+            let got = rough3d::rough_outside(
+                &Solidcore,
+                part,
+                &stack,
+                cutter,
+                &regions,
+                &s,
+                &feeds,
+                stock,
+                stop,
+                Some(&levels_at_once),
+                Some(&pieces_at_once),
+                outside,
+            )
+            .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
@@ -236,17 +264,25 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::SteepShallow3d { slope, direction, .. } => {
-            // Smoothed at half the tolerance as parallel is. Until the operation carries them
-            // (its own contract change): each kind of pass reaches half a stepover into the
-            // other's part, and the shallow passes run along X.
+        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, .. } => {
+            // Smoothed at half the tolerance as parallel is. A scallop height spaces the passes
+            // for a round-ended tool; a flat end mill keeps the typed spacing and says so.
             let smoothing = 0.5 * tolerance;
+            // `warn`: no round end to space by (the typed spacing is used), or a ridge at least
+            // as tall as the round end (the spacing is capped at its width).
+            let (stepdown, stepover, warn) = match cusp {
+                Some(h) => match solidcraft_cam_surface::cusp::steep_shallow_steps(tool, passes.radial_stock_to_leave, *h, *slope) {
+                    Some(st) => (st.stepdown, st.stepover, st.capped),
+                    None => (passes.stepdown, passes.stepover, true),
+                },
+                None => (passes.stepdown, passes.stepover, false),
+            };
             let s = SteepShallow {
                 slope: *slope,
-                stepdown: passes.stepdown,
-                stepover: passes.stepover,
-                overlap: 0.5 * passes.stepover,
-                shallow_angle: 0.0,
+                stepdown,
+                stepover,
+                overlap: overlap.unwrap_or(0.5 * stepover),
+                shallow_angle: shallow_angle.unwrap_or(0.0),
                 top: passes.top,
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
@@ -256,9 +292,25 @@ fn make_3d(
                 feed: feeds.cutting,
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
+                // George's "Blend": a band this share of the tool's diameter wide along the
+                // fillets, chamfers and walls, finished first by passes that follow them.
+                edge_band: (*edge_band > 0.0)
+                    .then_some(solidcraft_cam_surface::band::EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
             };
             let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
-            (got.moves, got.findings)
+            let mut findings = got.findings;
+            // A scallop height the tool can't space by exactly (a flat end mill, or a ridge as
+            // tall as the round end) is named at the first cut.
+            if warn && let Some(m) = got.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)) {
+                findings.insert(
+                    0,
+                    Finding {
+                        at: m.to,
+                        kind: FindingKind::note("The scallop height could not set the spacing for this tool: the typed stepdown and stepover were used", &[]),
+                    },
+                );
+            }
+            (got.moves, findings)
         }
         _ => return Ok(None),
     };
@@ -442,6 +494,22 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
         }
         Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
         Boundary3d::Part => Err("the part's outline is read with the part".into()),
+    }
+}
+
+/// The setup's stock as a prism: its outline seen from above, up to its top (a superset of the
+/// stock), for entering from outside it.
+struct StockPrism {
+    regions: Vec<Region2>,
+    top: f64,
+}
+
+impl Remaining for StockPrism {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(if low > self.top { Vec::new() } else { self.regions.clone() })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
     }
 }
 

@@ -9,7 +9,7 @@ use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
-use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, Rough3d, Rough3dError, levels, rough, rough_spread};
+use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, levels, rough, rough_outside, rough_spread};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::record::Vec3;
@@ -565,4 +565,91 @@ fn big_plate_timing() {
     let one = rough(&K, &part, &stack, cutter, &[region], &s, &feeds(), None, Stop::NEVER).unwrap();
     eprintln!("one after another: {:.1} s", t0.elapsed().as_secs_f64());
     assert_eq!(one, all);
+}
+
+/// Box stock, `half` either side of the axis in X and Y, up to `top`.
+struct BoxStock {
+    half: f64,
+    top: f64,
+}
+
+impl Remaining for BoxStock {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(if low > self.top { Vec::new() } else { vec![square(self.half)] })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
+    }
+}
+
+/// Each descent onto a cutting level: (from, to) of every feed move that goes down.
+fn descents(moves: &[solidcraft_cam_model::Move]) -> Vec<([f64; 3], [f64; 3])> {
+    let mut out = Vec::new();
+    let mut last: Option<[f64; 3]> = None;
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(p) = last
+            && !matches!(m.kind, MoveKind::Rapid)
+            && m.to[2] < p[2] - 1e-9
+        {
+            out.push((p, m.to));
+        }
+        last = Some(m.to);
+    }
+    out
+}
+
+fn outside_rough(stock: &BoxStock) -> solidcraft_cam_toolpath::rough3d::Roughed {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let outside = Outside { stock, fixtures: None };
+    match rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Stop::NEVER, None, None, Some(outside)) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn an_open_level_is_entered_from_outside_the_stock_straight_down_in_the_air() {
+    // Box stock 50 x 50 round the dome, D10 tool: the stock grown by the tool radius reaches 30
+    // from the axis, so the tool comes straight down beyond that (the boundary is 30, the air
+    // beside it is let in) and cuts in from the side: no helix, no ramp.
+    let stock = BoxStock { half: 25.0, top: 16.0 };
+    let got = outside_rough(&stock);
+    let downs = descents(&got.moves);
+    assert!(!downs.is_empty());
+    for (p, q) in &downs {
+        assert!((p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9, "every descent is straight down: {p:?} -> {q:?}");
+        // A descent below the stock's top stays outside the stock grown by the tool radius.
+        if q[2] < stock.top {
+            assert!(q[0].abs() >= 30.0 || q[1].abs() >= 30.0, "came down beside the stock, not into it: {q:?}");
+        }
+    }
+    let cuts = level_cuts(&got.moves);
+    for z in [12.0, 8.0, 4.0] {
+        assert!(cuts.iter().any(|(_, q)| (q[2] - z).abs() < 1e-9 && q[0].abs() < 25.0 && q[1].abs() < 25.0), "the level at {z} cuts into the stock");
+    }
+    // With no fixture modeled, one red warning for the whole toolpath.
+    let warned: Vec<_> = got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == NO_WORKHOLDING)).collect();
+    assert_eq!(warned.len(), 1, "{:?}", got.findings);
+    assert!(warned[0].kind.holds_post());
+    // Every move is clear of the part.
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    assert!(verify(&dome_on_plate(), &stack, None, &got.moves, None, 0.1, Stop::NEVER).is_ok());
+}
+
+#[test]
+fn a_level_with_no_room_beside_the_stock_is_entered_by_the_helix() {
+    // Stock 90 x 90: grown by the tool radius it covers all the room the tool has beside the
+    // boundary, so there is no air and each level helixes in, with no warning.
+    let stock = BoxStock { half: 45.0, top: 16.0 };
+    let got = outside_rough(&stock);
+    let downs = descents(&got.moves);
+    assert!(downs.iter().any(|(p, q)| (p[0] - q[0]).abs() > 1e-6 || (p[1] - q[1]).abs() > 1e-6), "a helix goes down round, not straight");
+    assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", got.findings);
 }
