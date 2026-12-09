@@ -9,6 +9,8 @@ mod chamfer_no_size_builds;
 mod mesh_export_regressions;
 #[path = "pleat_regressions.rs"]
 mod pleat_regressions;
+#[path = "print_match.rs"]
+mod print_match;
 #[path = "save_as_cache.rs"]
 mod save_as_cache;
 #[path = "sheetmetal_documented_examples.rs"]
