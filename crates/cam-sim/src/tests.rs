@@ -2061,6 +2061,27 @@ fn a_playback_gives_the_same_stock_whatever_copies_it_keeps() {
 }
 
 #[test]
+fn a_playback_cuts_the_same_on_one_core_and_on_many() {
+    // Between copies the spans are cut in strips across the cores; each column still sees the
+    // same spans in the same order, so the copies and every answer are the same.
+    use solidcraft_cam_par::with_threads;
+    let (one, _) = with_threads(1, || two_slots(usize::MAX));
+    let (many, _) = with_threads(4, || two_slots(usize::MAX));
+    assert_eq!(one.keyframes(), many.keyframes());
+    let none = || false;
+    let mut x = 0.291_f64;
+    let mut times = vec![0.0, 7.5, one.duration()];
+    for _ in 0..10 {
+        x = (x * 5.77 + 0.173).fract();
+        times.push(x * one.duration());
+    }
+    for t in times {
+        let (a, b) = (one.stock_at(t, &none).unwrap(), with_threads(4, || many.stock_at(t, &none)).unwrap());
+        assert_eq!(a.dexels, b.dexels, "at {t}");
+    }
+}
+
+#[test]
 fn a_playback_takes_any_time_and_stops_when_asked() {
     let (p, end) = two_slots(1);
     let none = || false;
