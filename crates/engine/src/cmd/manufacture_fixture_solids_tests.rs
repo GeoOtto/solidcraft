@@ -84,7 +84,7 @@ pub(crate) fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Set
     setup
 }
 
-fn near(a: Vec3, b: [f64; 3]) -> bool {
+pub(crate) fn near(a: Vec3, b: [f64; 3]) -> bool {
     (a.x - b[0]).abs() < 1e-6 && (a.y - b[1]).abs() < 1e-6 && (a.z - b[2]).abs() < 1e-6
 }
 

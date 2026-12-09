@@ -143,8 +143,12 @@ fn box_bounds_hold_without_asking_the_kernel() {
     // Clear of the block by 3 in X: at least 3 (the true least is 3); touching it: no claim.
     let b = part.box_bounds(Vec3::new(53.0, 0.0, 0.0), Vec3::new(60.0, 10.0, 10.0)).unwrap().unwrap();
     assert!((b.0 - 3.0).abs() < 1e-9 && b.1 == f64::INFINITY);
+    // Reaching 10 into the block's box: no point of it is more than 10 inside the block.
     let b = part.box_bounds(Vec3::new(40.0, 0.0, 0.0), Vec3::new(60.0, 10.0, 10.0)).unwrap().unwrap();
-    assert!(b.0 == f64::NEG_INFINITY);
+    assert!((-10.0 - 1e-3..=-10.0).contains(&b.0), "{}", b.0);
+    // Lying on its top (or a hair into it): not in it by more than that hair.
+    let b = part.box_bounds(Vec3::new(10.0, 10.0, 20.0 - 1e-9), Vec3::new(20.0, 20.0, 25.0)).unwrap().unwrap();
+    assert!((-1e-3..=0.0).contains(&b.0), "{}", b.0);
 }
 
 #[test]
@@ -172,4 +176,119 @@ fn outside_the_value_is_never_above_the_true_distance() {
         }
     }
     assert!(n > 600);
+}
+
+/// Many points asked together give what each asked alone gives (one classification of the body
+/// for the batch instead of one a point), across two bodies, inside, outside, on a face and far.
+#[test]
+fn points_asked_together_measure_as_each_alone() {
+    let bar = cylinder(Vec3::new(100.0, 0.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap();
+    let part = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(), bar]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..40 {
+        let t = f64::from(i) / 40.0;
+        points.push(Vec3::new(-5.0 + 120.0 * t, 15.0 * (t * 7.0).sin(), 25.0 * (t * 5.0).cos()));
+    }
+    points.extend([Vec3::new(25.0, 0.0, 10.0), Vec3::new(25.0, 15.0, 10.0), Vec3::new(500.0, 0.0, 0.0), Vec3::new(108.0, 0.0, 5.0)]);
+    let together = part.signed_distances(&points).unwrap();
+    assert_eq!(together.len(), points.len());
+    for (p, got) in points.iter().zip(together) {
+        let alone = part.signed_distance(*p).unwrap();
+        assert!((got - alone).abs() < 1e-12, "{p:?}: {got} together, {alone} alone");
+    }
+    assert!(part.signed_distances(&[Vec3::new(f64::NAN, 0.0, 0.0)]).is_err());
+}
+
+/// A pass with the tool's tip at height `z` over the block (top at 20), along X at `y`.
+fn pass_at(y: f64, z: f64) -> Toolpath {
+    let mut t = wall_pass(y);
+    for m in &mut t.moves {
+        if m.to[2] < 25.0 {
+            m.to[2] = z;
+        }
+    }
+    t
+}
+
+#[test]
+fn a_flat_tool_flush_on_the_parts_top_is_cleared_with_little_work() {
+    // A face pass at the model's top: the flat of the tool lies on the flat of the part all
+    // over, which a search by distance alone cannot prune.
+    let part = block();
+    let opts = PartCheckOptions { pose_step: 5.0, ..PartCheckOptions::default() };
+    let r = check_part(&pass_at(15.0, 20.0), &flat(10.0), Some(&part), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()), "{:?}", r.min_clearance);
+    assert!(r.cells_searched < 2_000, "{} cells", r.cells_searched);
+    // 0.1 into the top it is still a gouge, 0.1 deep.
+    let r = check_part(&pass_at(15.0, 19.9), &flat(10.0), Some(&part), None, &opts).unwrap();
+    let e = r.first_gouge().unwrap();
+    assert!((0.1 - opts.resolution..=0.1 + 1e-6).contains(&e.depth), "{}", e.depth);
+}
+
+#[test]
+fn a_box_reaching_into_a_corner_is_bounded_by_its_least_reach_and_never_above_the_kernels_distance() {
+    // The block (50 × 30 × 20) and a bar (radius 10 about (80, 15), 30 tall, held as splines).
+    let part = PartSolid::new(vec![
+        box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(),
+        cylinder(Vec3::new(80.0, 15.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap(),
+    ])
+    .unwrap();
+    // A box over the block's far top corner, 5 into its box in X, 3 in Y and 1 in Z: no point of
+    // it is more than 1 inside the block (the least of the three), so the bound is −1 less the
+    // body's tolerance, and the kernel's own distance at points inside both is never below it.
+    let (lo, hi) = (Vec3::new(45.0, 27.0, 19.0), Vec3::new(60.0, 40.0, 30.0));
+    let bound = part.box_bounds(lo, hi).unwrap().unwrap().0;
+    assert!((-1.0 - 1e-3..=-1.0).contains(&bound), "{bound}");
+    for p in [[45.0, 27.0, 19.0], [46.0, 28.0, 19.5], [49.0, 29.5, 19.1], [47.5, 28.5, 19.0], [50.0, 30.0, 20.0], [45.0, 29.9, 19.9]] {
+        let d = part.signed_distance(Vec3::new(p[0], p[1], p[2])).unwrap();
+        assert!(d <= 0.0 && bound <= d + 1e-9, "{p:?}: {d} under the bound {bound}");
+    }
+    // The deepest point of it in the block is its own corner, 1 down from the top: the bound is
+    // met there, so it is as tight as a box can give.
+    let deepest = part.signed_distance(lo).unwrap();
+    assert!((deepest + 1.0).abs() < 1e-6, "{deepest}");
+    // Over the bar's top, 5 into its box in X and Y and 2 in Z: −2 less the tolerance, and the
+    // kernel's distance inside the round body (shallower still near its rim) is never below it.
+    let (lo, hi) = (Vec3::new(85.0, 20.0, 28.0), Vec3::new(100.0, 40.0, 40.0));
+    let bound = part.box_bounds(lo, hi).unwrap().unwrap().0;
+    assert!((-2.0 - 1e-3..=-2.0).contains(&bound), "{bound}");
+    for p in [[85.0, 20.0, 28.0], [86.0, 21.0, 28.5], [85.5, 20.5, 29.0], [86.5, 20.0, 28.2]] {
+        let d = part.signed_distance(Vec3::new(p[0], p[1], p[2])).unwrap();
+        assert!(d < 0.0 && bound <= d + 1e-9, "{p:?}: {d} under the bound {bound}");
+    }
+}
+
+#[test]
+fn a_finishing_pass_on_the_real_part_checks_the_same_on_one_core_and_on_four() {
+    use solidcraft_cam_par::with_threads;
+    use solidcraft_cam_sim::check_part_on_cores;
+    // A 6 mm ball finishing the block's top, its tip on the face (touching all the way), in
+    // raster lines: the kind of pass George's plate sat on in Simulate.
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let mut moves = vec![m(MoveKind::Rapid, [5.0, 5.0, 30.0], 0.0)];
+    for k in 0..24 {
+        let y = 5.0 + 0.8 * k as f64;
+        let (a, b) = if k % 2 == 0 { (5.0, 45.0) } else { (45.0, 5.0) };
+        moves.push(m(MoveKind::Linear, [a, y, 20.0], 1000.0));
+        moves.push(m(MoveKind::Linear, [b, y, 20.0], 1000.0));
+    }
+    moves.push(m(MoveKind::Rapid, [5.0, 25.0, 30.0], 0.0));
+    let t = Toolpath { moves, ..wall_pass(0.0) };
+    let part = block();
+    let opts = PartCheckOptions { max_events: 50, ..PartCheckOptions::default() };
+    let timed = |cores: usize| {
+        let at = std::time::Instant::now();
+        let r = with_threads(cores, || check_part_on_cores(&t, &ball, Some(&part), None, &opts, &|| false)).unwrap();
+        (r, at.elapsed())
+    };
+    let one = check_part(&t, &ball, Some(&part), None, &opts).unwrap();
+    assert!(one.events.is_empty() && !one.cancelled, "{one:?}");
+    let (r1, t1) = timed(1);
+    let (r4, t4) = timed(4);
+    assert_eq!(r1, one);
+    assert_eq!(r4, one);
+    // Seen, not asserted: a test never rests on the clock.
+    eprintln!("finishing pass part check: 1 core {t1:?}, 4 cores {t4:?}, {} cells", one.cells_searched);
 }
