@@ -58,6 +58,10 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
         return Edited { toolpath: t.clone(), added: Vec::new(), applied: Vec::new() };
     }
     let mut s = split(t);
+    // Probing is never edited: a trim inside an expanded cycle would leave a touch the control
+    // still makes (Verify Vera, #75), and no edit of a probe toolpath is planned yet. Nor is a
+    // Manual NC entry (plan "Manual NC": it has nothing to trim, and `doc` refuses edits on it).
+    let probing = t.moves.iter().any(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. }));
     let mut findings = Vec::new();
     let mut applied = Vec::new();
     let sane = [ctx.retract, ctx.clearance, ctx.top, ctx.stepdown, ctx.plunge_feed, ctx.ramp_feed].iter().all(|v| v.is_finite())
@@ -74,7 +78,7 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
             skip(*why, at, &mut findings);
             continue;
         }
-        if s.tilted || !sane {
+        if s.tilted || !sane || probing {
             skip(SkipReason::NotEditableHere, at, &mut findings);
             continue;
         }
@@ -115,6 +119,9 @@ fn key(m: &Move) -> Vec<u64> {
         MoveKind::Cycle { .. } => k.push(4),
         MoveKind::TextEngrave { .. } => k.push(5),
         MoveKind::Section { .. } => k.push(6),
+        MoveKind::ProbeMove => k.push(7),
+        MoveKind::Probe { .. } => k.push(8),
+        MoveKind::Manual { .. } => k.push(9),
     }
     k
 }

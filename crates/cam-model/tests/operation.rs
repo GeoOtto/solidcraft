@@ -12,6 +12,23 @@ fn passes_saved_before_feed_height_read_with_none() {
 }
 
 #[test]
+fn passes_saved_before_leads_read_with_none_and_tool_defaults_round_trip() {
+    let json = r#"{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":1}"#;
+    let p: solidcraft_cam_model::Passes = serde_json::from_str(json).unwrap();
+    assert_eq!(p.leads, None);
+    assert!(!serde_json::to_string(&p).unwrap().contains("leads"), "None is not written");
+    let l = solidcraft_cam_model::Leads::for_tool(10.0);
+    assert_eq!((l.radius, l.straight, l.lead_out), (2.5, 1.0, true));
+    assert!((l.sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    let none = solidcraft_cam_model::Leads::for_tool(f64::NAN);
+    assert_eq!((none.radius, none.straight), (0.0, 0.0));
+    let chamfer: Strategy = serde_json::from_str(r#"{"strategy":"chamfer2d","edges":["e1"],"width":0.5,"tip_offset":0.2}"#).unwrap();
+    assert!(matches!(chamfer, Strategy::Chamfer2d { leads: None, .. }), "{chamfer:?}");
+    let set = solidcraft_cam_model::Passes { leads: Some(l), ..p };
+    assert_eq!(serde_json::from_value::<solidcraft_cam_model::Passes>(serde_json::to_value(&set).unwrap()).unwrap(), set);
+}
+
+#[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
     let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
     let s: Strategy = serde_json::from_str(json).unwrap();
@@ -131,6 +148,21 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
 }
 
+#[test]
+fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips() {
+    let old: Strategy = serde_json::from_str(r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"drill","dwell_s":0.0}}"#).unwrap();
+    assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
+    assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
+    for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
+        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c) };
+        assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
+    }
+    let w: Strategy =
+        serde_json::from_str(r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"drill","dwell_s":0.0},"chamfer":{"by":"width","width":0.5}}"#)
+            .unwrap();
+    assert!(matches!(w, Strategy::Drill { chamfer: Some(solidcraft_cam_model::HoleChamfer::Width { .. }), .. }));
+}
+
 fn passes() -> Passes {
     Passes {
         top: 0.0,
@@ -146,6 +178,7 @@ fn passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -163,4 +196,136 @@ fn a_scribe_strategy_round_trips_under_its_own_tag() {
     let tilted = OperationKind::Positional { origin: [1.0, 2.0, 3.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.6, 0.8], strategy: scribe };
     let json = serde_json::to_string(&tilted).unwrap();
     assert_eq!(serde_json::from_str::<OperationKind>(&json).unwrap(), tilted);
+}
+
+fn locked() -> solidcraft_cam_model::LockedToolpath {
+    let h = "a".repeat(64);
+    solidcraft_cam_model::LockedToolpath {
+        moves: "locked/op1".into(),
+        moves_hash: h.clone(),
+        move_count: 12,
+        bounds: [[-10.0, -5.0, -3.0], [10.0, 5.0, 25.0]],
+        model: Some(solidcraft_cam_model::LockedModel { import: "import1".into(), hash: h.clone() }),
+        comp_side: None,
+        spindle_ccw: false,
+        checked: None,
+        source: "OP50 Z rough".into(),
+    }
+}
+
+#[test]
+fn a_locked_toolpath_round_trips_under_every_operation_kind() {
+    use solidcraft_cam_model::{MultiAxisStrategy, OperationKind};
+    for kind in [
+        OperationKind::ThreeAxis(Strategy::Locked(locked())),
+        OperationKind::Positional { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], strategy: Strategy::Locked(locked()) },
+        OperationKind::MultiAxis(MultiAxisStrategy::Locked(locked())),
+    ] {
+        let v = serde_json::to_value(&kind).unwrap();
+        assert_eq!(serde_json::from_value::<OperationKind>(v).unwrap(), kind);
+    }
+    let v = serde_json::to_value(Strategy::Locked(locked())).unwrap();
+    assert_eq!(v["strategy"], "locked");
+    assert_eq!(v["moves"], "locked/op1");
+}
+
+#[test]
+fn a_locked_toolpath_without_its_optional_fields_reads_unchecked() {
+    let json = format!(r#"{{"strategy":"locked","moves":"k","moves_hash":"{}","move_count":1,"bounds":[[0,0,0],[1,1,1]]}}"#, "b".repeat(64));
+    let Strategy::Locked(l) = serde_json::from_str::<Strategy>(&json).unwrap() else { panic!("not locked") };
+    assert_eq!((l.model, l.comp_side, l.spindle_ccw, l.checked, l.source.as_str()), (None, None, false, None, ""));
+}
+
+fn library_tool() -> solidcraft_cam_model::Tool {
+    serde_json::from_value(serde_json::json!({
+        "id": "lib-em-500", "number": 7, "length_offset": 7, "diameter_offset": 7, "kind": "flat_end_mill",
+        "description": "EM .5", "vendor": null, "product_id": null, "diameter": 12.7,
+        "corner_radius": 0.0, "tip_angle": null, "flute_length": 25.0, "shoulder_length": 25.0,
+        "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 12.7, "flutes": 3,
+        "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_tool_saved_before_links_reads_unlinked_and_an_unlinked_tool_writes_no_source() {
+    let t = library_tool();
+    assert_eq!(t.source, None);
+    let v = serde_json::to_value(&t).unwrap();
+    assert!(v.get("source").is_none(), "{v}");
+    assert!(t.drift(Some(&t)).is_empty(), "an unlinked tool has nothing to compare");
+}
+
+/// George (2026-12-09): job tools stay linked to the library tool they came from; a change on
+/// either side is shown, never carried over by itself.
+#[test]
+fn a_linked_tool_tells_a_job_change_from_a_master_change() {
+    use solidcraft_cam_model::Tool;
+    let master = library_tool();
+    let mut job = Tool::linked_copy(&master, "Shop end mills");
+    let src = job.source.clone().unwrap();
+    assert_eq!((src.library.as_str(), src.tool.as_str(), src.synced.source.clone()), ("Shop end mills", "lib-em-500", None));
+    let back: Tool = serde_json::from_value(serde_json::to_value(&job).unwrap()).unwrap();
+    assert_eq!(back, job, "the link survives a round trip");
+
+    // Where it sits in the job is the job's own: a new T number is no difference.
+    job.number = 12;
+    job.length_offset = 12;
+    assert!(job.drift(Some(&master)).is_empty());
+
+    // A stick-out change in the job, a diameter change in the master.
+    job.body_length = 30.0;
+    let mut newer = master.clone();
+    newer.diameter = 12.0;
+    let d = job.drift(Some(&newer));
+    assert_eq!((d.job.clone(), d.master.clone(), d.master_gone), (vec!["body_length".to_string()], vec!["diameter".to_string()], false));
+    assert!(d.both().is_empty());
+
+    // Both changed the stick-out: sending the job's would overwrite the master's.
+    newer.body_length = 35.0;
+    assert_eq!(job.drift(Some(&newer)).both(), vec!["body_length".to_string()]);
+
+    // A shaft section added in the library (a flare above the neck) is a master change.
+    let mut flared = master.clone();
+    flared.shaft = vec![solidcraft_cam_model::HolderSegment { height: 1.6, lower_diameter: 3.9, upper_diameter: 6.35 }];
+    let mut plain = Tool::linked_copy(&master, "Shop end mills");
+    plain.number = 12;
+    assert_eq!(plain.drift(Some(&flared)).master, vec!["shaft".to_string()]);
+
+    // The master tool is gone from its library.
+    let gone = job.drift(None);
+    assert!(gone.master_gone && gone.job == vec!["body_length".to_string()]);
+}
+
+/// A dovetail flanks operation carries its own tenon and place, round trips under its own tag,
+/// and reads its optional settings' defaults when they are left out.
+#[test]
+fn a_dovetail_flanks_strategy_round_trips_and_reads_its_defaults() {
+    use solidcraft_cam_model::{CutDirection, StockAxis, Tenon};
+    let tenon = Tenon { width: 25.4, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::X };
+    let flanks = Strategy::DovetailFlanks {
+        tenon,
+        at: [0.0, 0.0, -2.032],
+        radial_stock: 0.1,
+        axial_stock: 0.0,
+        radial_passes: 2,
+        stepover: 0.5,
+        direction: CutDirection::Conventional,
+        passes: passes(),
+    };
+    let flat = OperationKind::ThreeAxis(flanks.clone());
+    let json = serde_json::to_value(&flat).unwrap();
+    assert_eq!(json["strategy"].as_str(), Some("dovetail_flanks"), "{json}");
+    assert_eq!(json["tenon"]["along"], "x");
+    assert_eq!(serde_json::from_value::<OperationKind>(json.clone()).unwrap(), flat);
+    let mut bare = json;
+    for k in ["radial_stock", "axial_stock", "radial_passes", "stepover", "direction"] {
+        bare.as_object_mut().unwrap().remove(k);
+    }
+    let OperationKind::ThreeAxis(Strategy::DovetailFlanks { radial_stock, axial_stock, radial_passes, stepover, direction, .. }) =
+        serde_json::from_value::<OperationKind>(bare).unwrap()
+    else {
+        panic!("not a dovetail flanks operation");
+    };
+    assert_eq!((radial_stock, axial_stock, radial_passes, stepover, direction), (0.0, 0.0, 1, 0.0, CutDirection::Climb));
 }

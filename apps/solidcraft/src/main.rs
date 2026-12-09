@@ -19,6 +19,7 @@
 #![deny(unsafe_code)]
 
 #[cfg(not(target_os = "macos"))]
+#[cfg(test)]
 use solidcraft_viewport::app_icon;
 #[cfg(target_os = "windows")]
 mod cli_console;
@@ -63,6 +64,21 @@ mod winit_pointers;
 
 use solidcraft_engine::{Session, io};
 use solidcraft_ui_egui::{Services, SolveApp};
+
+/// The command line without the job options and their values, for a launch whose job options
+/// were refused: the rest (the file to open) is still read as before.
+fn without_job_args(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        if solidcraft_cam_sheet::job::JOB_OPTIONS.contains(&a.as_str()) {
+            args.next();
+        } else if !solidcraft_cam_sheet::job::JOB_OPTIONS.iter().any(|o| a.strip_prefix(o).is_some_and(|v| v.starts_with('='))) {
+            out.push(a);
+        }
+    }
+    out
+}
 
 /// Windows: put the restored window back inside the monitor's work area if it is out of reach
 /// (a gone monitor, another scale, a taskbar edge). Sizes are in points, the work area in pixels.
@@ -1312,9 +1328,11 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
         agent_http: Some(std::sync::Arc::new(agent_http)),
         agent_http_stream: Some(std::sync::Arc::new(agent_http_stream)),
         secrets: Some(std::sync::Arc::new(Keychain("SolidCraft agent chat"))),
-        tickets_http: Some(std::sync::Arc::new(tickets_http)),
+        // The shop's build sends nothing to SolidCraft's servers: reports go to the shop's own
+        // bug-report box (`issue_report::shop_box`) and no usage statistics are sent.
+        tickets_http: (!solidcraft_ui_egui::fork_options::SHOP_BUILD).then(|| std::sync::Arc::new(tickets_http) as _),
         #[cfg(feature = "usage-stats")]
-        usage_http: Some(std::sync::Arc::new(usage_http)),
+        usage_http: (!solidcraft_ui_egui::fork_options::SHOP_BUILD).then(|| std::sync::Arc::new(usage_http) as _),
         ticket_secrets: Some(std::sync::Arc::new(Keychain("SolidCraft tickets"))),
         show_in_folder: Some(Box::new(|path| {
             let folder = std::path::Path::new(path).parent().unwrap_or_else(|| std::path::Path::new("."));
@@ -1627,7 +1645,7 @@ impl solidcraft_ui_egui::agent_chat::backend::Secrets for Keychain {
 /// The per-user settings folder: eframe's storage (`app.ron`) and the anti-aliasing preference.
 fn settings_dir() -> Result<Option<std::path::PathBuf>, String> {
     let selected = std::env::var_os("SOLIDCRAFT_SETTINGS_DIR");
-    startup::settings_directory(selected.as_deref(), eframe::storage_dir("SolidCraft"))
+    startup::settings_directory(selected.as_deref(), eframe::storage_dir(solidcraft_engine::fork_folders::TITLE_CASE))
 }
 
 /// The anti-aliasing preference, kept next to eframe's storage (it is needed before the
@@ -1773,9 +1791,12 @@ fn app_viewport(custom_titlebar: bool) -> Result<egui::ViewportBuilder, eframe::
     #[cfg(target_os = "macos")]
     let icon = egui::IconData::default();
     #[cfg(not(target_os = "macos"))]
-    let icon =
-        egui::IconData { rgba: app_icon::rgba(64).map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?, width: 64, height: 64 };
-    Ok(solidcraft_ui_egui::window_chrome::viewport("SolidCraft", APP_ID, custom_titlebar).with_icon(icon))
+    let icon = egui::IconData {
+        rgba: solidcraft_ui_egui::fork_options::app_icon_rgba(64).map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?,
+        width: 64,
+        height: 64,
+    };
+    Ok(solidcraft_ui_egui::window_chrome::viewport(solidcraft_ui_egui::fork_options::APP_NAME, APP_ID, custom_titlebar).with_icon(icon))
 }
 
 /// The window's app id: it names the desktop entry, so it is the packages' reverse-DNS id.
@@ -1889,8 +1910,28 @@ fn main() -> eframe::Result {
     // crafted link may have split into more arguments) is ignored, never taken as options or files.
     let open_url = startup::open_url_argument(std::env::args_os().skip(1));
     let mut links: Vec<String> = open_url.clone().flatten().into_iter().collect();
-    let mut args: Box<dyn Iterator<Item = String>> =
-        if open_url.is_some() { Box::new(std::iter::empty()) } else { Box::new(std::env::args().skip(1)) };
+    // The shop job the design is opened for (`--work-order`, `--part`, `--rev`, `--op`,
+    // `--sheet-folder`; `solidcraft_cam_sheet::job`), taken out before the other options are
+    // read. A bad value is refused as a whole: the window opens without a job and says why.
+    let (cam_job, cam_job_refusal, rest) = if open_url.is_some() {
+        (solidcraft_cam_sheet::JobContext::default(), None, Vec::new())
+    } else {
+        let all: Vec<String> = std::env::args().skip(1).collect();
+        match solidcraft_cam_sheet::take_job_args(all.clone()) {
+            Ok((job, rest)) => (job, None, rest),
+            Err(e) => {
+                let without = without_job_args(all);
+                (solidcraft_cam_sheet::JobContext::default(), Some(e), without)
+            }
+        }
+    };
+    // A job launch opens a window of its own, so the job is never handed to a window
+    // programming another one.
+    if !cam_job.is_empty() || cam_job_refusal.is_some() {
+        new_instance = true;
+        per_run = true;
+    }
+    let mut args: Box<dyn Iterator<Item = String>> = Box::new(rest.into_iter());
     while let Some(a) = args.next() {
         match a.as_str() {
             // A `file:` URL names a local file; one that doesn't (another host, a bad escape) is dropped.
@@ -1938,7 +1979,7 @@ fn main() -> eframe::Result {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: solidcraft [--control PORT] [--sample] [--theme-file THEME.json] [--crash-log] [--safe-mode] [--new-instance] [--read-only] [--max-file-size SIZE] [--view model|sketch|sheet|render|animation] [--open-url solidcraft://workshop/...] [design.sc | part.step]"
+                    "usage: solidcraft [--control PORT] [--sample] [--theme-file THEME.json] [--crash-log] [--safe-mode] [--new-instance] [--read-only] [--work-order WO] [--part PART] [--rev REV] [--op N] [--sheet-folder FOLDER] [--max-file-size SIZE] [--view model|sketch|sheet|render|animation] [--open-url solidcraft://workshop/...] [design.sc | part.step]"
                 );
                 return Ok(());
             }
@@ -2352,6 +2393,10 @@ fn main() -> eframe::Result {
         #[cfg(target_os = "linux")]
         desktop_chooser::start(&cc.egui_ctx);
         let mut app = SolveApp::new(Session::default(), services(cc, &dialog_folder));
+        app.session.cam_job = cam_job.clone();
+        if let Some(why) = &cam_job_refusal {
+            app.set_status(why.clone(), true);
+        }
         app.apply_off_thread = Some(solidcraft_ui_egui::dialogs::APPLY_AT_ONCE);
         // Windows with OpenGL picked among every backend (the standard GPU startup): the
         // system title bar after all, as an OpenGL-only start gets it (#22530, #2063).
