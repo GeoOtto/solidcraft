@@ -127,7 +127,8 @@ pub struct FixtureConfigSaved {
 /// A setup's workholding placed around its stock, in its WCS.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SetupPlacement {
-    /// `[{id, frame: {origin, x_axis, z_axis}, opening?, grip?}]`, one per fixture.
+    /// `[{id, frame: {origin, x_axis, z_axis}, opening?, grip?, jaw_set?}]`, one per fixture.
+    /// `jaw_set` is the jaw set fitted (named, or picked for the stock), null for the plain jaws.
     #[schemars(with = "Vec<Value>")]
     pub fixtures: Vec<Value>,
     /// `[{fixture, body, frame}]`: every body of every fixture where it goes.

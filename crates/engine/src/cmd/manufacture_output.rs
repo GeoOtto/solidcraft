@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
-use model::{FindingKind, Setup, Toolpath};
+use model::{FindingKind, Setup, SetupFinding, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -293,7 +293,7 @@ fn generator() -> String {
 fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let no_extras = std::collections::BTreeMap::new();
+    let extras = std::collections::BTreeMap::from([(setup.id.clone(), workholding_extras(setup))]);
     let no_pictures = std::collections::BTreeMap::new();
     let order: Vec<String> = m.setups.iter().map(|x| x.id.clone()).collect();
     let created = utc_now();
@@ -310,9 +310,28 @@ fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Opti
         machines: &m.machines,
         created: created.as_deref(),
         setup_order: &order,
-        extras: &no_extras,
+        extras: &extras,
         tool_pictures: &no_pictures,
     })
+}
+
+/// The setup's workholding as the sheet shows it: each fixture with the jaws it takes, and what
+/// placing it found about the jaws. Nothing when it can't be placed here (a body stock needs its
+/// box; the setup's own findings and the part check say the rest).
+fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
+    let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None) else { return sheet::SetupExtras::default() };
+    let workholding = setup
+        .workholding
+        .iter()
+        .zip(&placed.fixtures)
+        .map(|(u, f)| sheet::SheetFixture { id: f.id.clone(), name: u.def.name.clone(), jaws: f.jaw_set.clone() })
+        .collect();
+    sheet::SetupExtras { workholding, placement_findings: jaw_findings(&placed.findings), ..sheet::SetupExtras::default() }
+}
+
+/// The placement findings about the jaws: a set picked for the stock, or one wanted but missing.
+fn jaw_findings(findings: &[SetupFinding]) -> Vec<SetupFinding> {
+    findings.iter().filter(|f| matches!(f, SetupFinding::JawSetPicked { .. } | SetupFinding::JawSetMissing { .. })).cloned().collect()
 }
 
 /// The simulation report from the setup's sheet numbers and the stock check.
@@ -416,7 +435,8 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
 pub(crate) fn setup_lines(setup: &Setup, units: DisplayUnits) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for f in &setup.findings {
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).map(|p| jaw_findings(&p.findings)).unwrap_or_default();
+    for f in setup.findings.iter().chain(&placed) {
         let line = sheet::setup_finding(f, units).text;
         if !line.is_empty() && !out.contains(&line) {
             out.push(line);
