@@ -705,11 +705,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::ManualPassThrough { lines, moves } => (
             "manual_pass_through",
             if *moves {
-                format!("{lines} typed NC lines posted as typed, not checked or simulated. They can move the machine or change the tool: run them single block the first time")
+                format!(
+                    "{lines} typed NC lines posted as typed, not checked or simulated. They can move the machine or change the tool: run them single block the first time"
+                )
             } else {
                 format!("{lines} typed NC lines posted as typed, not checked or simulated")
             },
         ),
+        FindingKind::NotGenerated { why } => ("not_generated", format!("No toolpath: nothing is cut ({why})")),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

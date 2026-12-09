@@ -2,9 +2,7 @@
 //! word reader and the toolpath.
 
 use solidcraft_cam_model::manual::{Word, moves, words};
-use solidcraft_cam_model::{
-    Compensation, Coolant, FeedsSource, FindingKind, ManualAction, ManualNc, MoveKind, Operation, OperationKind, Strategy,
-};
+use solidcraft_cam_model::{Compensation, Coolant, FeedsSource, FindingKind, ManualAction, ManualNc, MoveKind, Operation, OperationKind, Strategy};
 
 fn op(action: ManualAction) -> Operation {
     Operation {
@@ -84,11 +82,10 @@ fn words_are_read_not_searched_for() {
     assert_eq!(w("(M30 X1.) M50"), vec![Word { letter: 'M', number: Some(50.0) }]);
     assert_eq!(w("#101=[ABS[#100]+1.]"), vec![]);
     assert_eq!(w("X#101"), vec![Word { letter: 'X', number: None }]);
-    assert_eq!(w("G01 X-1.5 F10."), vec![
-        Word { letter: 'G', number: Some(1.0) },
-        Word { letter: 'X', number: Some(-1.5) },
-        Word { letter: 'F', number: Some(10.0) }
-    ]);
+    assert_eq!(
+        w("G01 X-1.5 F10."),
+        vec![Word { letter: 'G', number: Some(1.0) }, Word { letter: 'X', number: Some(-1.5) }, Word { letter: 'F', number: Some(10.0) }]
+    );
     for bad in ["(open", "close)", "( a ( b )", "[1+2", "1]", "[ (x) ]"] {
         assert!(words(bad).is_err(), "{bad}");
     }
