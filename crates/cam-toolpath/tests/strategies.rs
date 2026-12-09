@@ -714,6 +714,43 @@ fn adaptive_findings_name_the_square_corners_and_agree_with_a_dense_measure() {
 }
 
 #[test]
+fn an_adaptive_clearing_names_its_over_limit_stretches_once() {
+    // Square 40, r 5, ae 1: the sharp fronts bite over the limit where each meets a wall, a
+    // stretch or more a front. The toolpath carries one finding for them all (the worst angle at
+    // its place, the stretches' whole length); the per-stretch list stays with `findings`. A
+    // stretch is named only where the feed is slowed for it.
+    let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let (r, ae) = (5.0, 1.0);
+    let limit = engagement::side_cut_angle(ae, r);
+    let plan = adaptive::plan(&K, &floor, Cutter { radius: r }, 0.0, ae, None, Stop::NEVER).unwrap();
+    let each: Vec<(f64, f64, [f64; 3])> = adaptive::findings(&K, &floor, &plan, r, ae, -3.0, Stop::NEVER)
+        .unwrap()
+        .iter()
+        .filter_map(|f| match f.kind {
+            FindingKind::EngagementOverLimit { angle, length, .. } => Some((angle, length, f.at)),
+            _ => None,
+        })
+        .collect();
+    assert!(each.len() > 10, "{}", each.len());
+    assert!(each.iter().all(|e| e.0 > limit + adaptive::slow_tolerance(limit)), "a stretch named that is not slowed");
+    let mut p = passes(0.0, -3.0, 3.0, 4.0);
+    p.ramp_angle = Some(3f64.to_radians());
+    let (_, found) = adaptive::adaptive(&K, &floor, Cutter { radius: r }, &p, ae, &feeds(), Stop::NEVER).unwrap();
+    let over: Vec<_> = found.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).collect();
+    assert_eq!(over.len(), 1, "{over:?}");
+    let FindingKind::EngagementOverLimit { angle, length, limit: l } = over[0].kind else { unreachable!() };
+    let worst = each.iter().copied().fold((0.0, 0.0, [0.0; 3]), |a, b| if b.0 > a.0 { b } else { a });
+    let total: f64 = each.iter().map(|e| e.1).sum();
+    assert!((angle - worst.0).abs() < 1e-12 && (length - total).abs() < 1e-9 && (l - limit).abs() < 1e-12, "{angle} {length} vs {worst:?} {total}");
+    assert_eq!(over[0].at, worst.2);
+    // The other findings (the corners) are as they were, in their order.
+    let rest = |v: &[solidcraft_cam_model::Finding]| {
+        v.iter().filter(|f| !matches!(f.kind, FindingKind::EngagementOverLimit { .. })).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(rest(&found), rest(&adaptive::findings(&K, &floor, &plan, r, ae, -3.0, Stop::NEVER).unwrap()));
+}
+
+#[test]
 fn adaptive_leaves_a_piece_with_no_room_for_the_helix_and_names_it() {
     // A 40 mm square beside an 11 mm slot: the slot's tool-centre strip is 1 mm wide and the
     // smallest helix needs 2.5. The square is cleared; the slot is left and named, never plunged.
