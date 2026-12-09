@@ -570,10 +570,7 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     assert!(
-        matches!(
-            &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]
-        ),
+        matches!(&findings[..], [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]),
         "{findings:?}"
     );
 }
