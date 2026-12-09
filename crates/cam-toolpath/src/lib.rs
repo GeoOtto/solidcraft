@@ -51,6 +51,7 @@ pub mod slot;
 mod tabs;
 pub mod thread;
 pub mod trace;
+mod trim;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;

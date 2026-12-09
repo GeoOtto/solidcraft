@@ -675,9 +675,51 @@ fn grow_by_chains<K: Regions>(kernel: &K, prev: &[Region2], chains: &[Chain], ae
 }
 
 /// The front region `grown ∩ piece` after `prev`, and its new chains.
+///
+/// Where the front crosses the piece's walls cleanly (or not at all) the intersection is made
+/// exactly without the kernel ([`crate::trim`]); the kernel takes the touches and grazes.
 fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &[Region2]) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
+    if let Some(next) = crate::trim::intersect_exactly(grown, piece) {
+        return tidy_and_chains(kernel, next, prev);
+    }
     let next = kernel.region_boolean(grown, piece, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-    tidy_and_chains(kernel, next, prev)
+    tidy_and_chains(kernel, close_joints(next), prev)
+}
+
+/// A joint the kernel's own input check (loops closed within ten times the tolerance) refuses.
+const UNCLOSED: f64 = 9.0 * BOOLEAN_TOLERANCE;
+
+/// The most a line's end is moved to close a joint.
+const CLOSE_AT_MOST: f64 = 1e-4;
+
+/// `regions` with each joint left open by more than [`UNCLOSED`] (the kernel's answer at a front
+/// that grazes a wall can end a line 1e-5 from the arc after it, and then refuses that loop as
+/// input) closed by moving the end of a line beside it onto the other piece's end. A move of at
+/// most [`CLOSE_AT_MOST`]: the line keeps within that of where it was.
+fn close_joints(mut regions: Vec<Region2>) -> Vec<Region2> {
+    for r in &mut regions {
+        for lp in std::iter::once(&mut r.outer).chain(r.holes.iter_mut()) {
+            let n = lp.segs.len();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let (end, start) = (lp.segs[i].end(), lp.segs[j].start());
+                let gap = end.dist(start);
+                if !(gap > UNCLOSED && gap <= CLOSE_AT_MOST) {
+                    continue;
+                }
+                if let Seg2::Line { b, .. } = lp.segs[j]
+                    && b.dist(end) > CLOSE_AT_MOST
+                {
+                    lp.segs[j] = Seg2::Line { a: end, b };
+                } else if let Seg2::Line { a, .. } = lp.segs[i]
+                    && a.dist(start) > CLOSE_AT_MOST
+                {
+                    lp.segs[i] = Seg2::Line { a, b: start };
+                }
+            }
+        }
+    }
+    regions
 }
 
 /// `next` with each loop's runs on one circle or line joined, and its chains after `prev`.
@@ -1071,8 +1113,10 @@ fn cut_plan_spread<K: Regions>(
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let regions = material;
     let pieces = &plan.pieces;
+    // One piece: its fronts are measured at once instead (several pieces already fill the threads).
+    let fronts_at_once = if pieces.len() == 1 { spread } else { None };
     let measured = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
-        Some(p) => measure(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop),
+        Some(p) => measure_spread(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop, fronts_at_once),
         None => Err(ToolpathError::NoGeometry),
     })
     .into_iter()
@@ -1470,46 +1514,89 @@ fn passes_of(piece: &Piece) -> impl Iterator<Item = (&[Chain], Option<&[Region2]
 /// [`measure_by_booleans`] builds the same material by booleans and is the reference it is
 /// tested against.
 pub fn measure<K: Regions>(kernel: &K, floor: &[Region2], piece: &Piece, r: f64, spacing: f64, stop: Stop) -> Result<Vec<Sample>, ToolpathError> {
+    measure_spread(kernel, floor, piece, r, spacing, stop, None)
+}
+
+/// [`measure`], each front measured as its own job through `spread` (the fronts are independent:
+/// each needs only the front region before it). The samples come back in the same order, so the
+/// answer is the same on any number of threads.
+pub fn measure_spread<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    piece: &Piece,
+    r: f64,
+    spacing: f64,
+    stop: Stop,
+    spread: Option<Spread<'_>>,
+) -> Result<Vec<Sample>, ToolpathError> {
     if !(spacing.is_finite() && spacing > 0.0) {
         return Err(ToolpathError::Parameter { name: "sample spacing", value: spacing });
     }
     check_regions(floor)?;
-    let mut prev = vec![disk(piece.centre, piece.helix)];
-    let mut out = Vec::new();
+    let start = vec![disk(piece.centre, piece.helix)];
+    // Each front with the region cleared before it.
+    let mut jobs: Vec<(usize, &[Chain], &[Region2])> = Vec::new();
+    let mut prev: &[Region2] = &start;
     for (k, (chains, region)) in passes_of(piece).enumerate() {
+        // A front with nothing to cut leaves the region before the next one as it was.
         if chains.is_empty() {
             continue;
         }
-        // Cleared before this front: the previous front region grown by r, as that region plus
-        // the sweep of its boundary.
-        let mut swept: Vec<Seg2> = boundary_segs(&prev);
-        for (ci, chain) in chains.iter().enumerate() {
-            let mut along = 0.0;
-            for s in &chain.segs {
-                stop.check()?;
-                let len = s.length();
-                let n = (len / spacing).ceil().max(1.0) as usize;
-                for j in 1..=n {
-                    let t = j as f64 / n as f64;
-                    // The sweep up to just behind the tool, so the circle ahead is in material.
-                    let behind = t - (1e-3 / len.max(TOL)).min(t);
-                    let pushed = behind * len > 1e-4;
-                    if pushed {
-                        swept.push(s.part(0.0, behind));
-                    }
-                    let at = s.point_at(t);
-                    let angle = engagement_after(kernel, floor, &prev, &swept, at, r, s.derivative(t));
-                    if pushed {
-                        swept.pop();
-                    }
-                    out.push(Sample { at, front: k, chain: ci, along: along + t * len, angle: angle? });
-                }
-                swept.push(*s);
-                along += len;
-            }
-        }
+        jobs.push((k, chains, prev));
         if let Some(region) = region {
-            prev = region.to_vec();
+            prev = region;
+        }
+    }
+    let job = |i: usize| -> Result<Vec<Sample>, ToolpathError> {
+        let Some(&(k, chains, prev)) = jobs.get(i) else { return Err(ToolpathError::NoGeometry) };
+        measure_front(kernel, floor, prev, k, chains, r, spacing, stop)
+    };
+    let mut out = Vec::new();
+    for samples in spread_jobs(jobs.len(), spread, &job) {
+        out.extend(samples?);
+    }
+    Ok(out)
+}
+
+/// The samples along front `k`'s `chains`, the region before it `prev`.
+#[allow(clippy::too_many_arguments)]
+fn measure_front<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    prev: &[Region2],
+    k: usize,
+    chains: &[Chain],
+    r: f64,
+    spacing: f64,
+    stop: Stop,
+) -> Result<Vec<Sample>, ToolpathError> {
+    let mut out = Vec::new();
+    // Cleared before this front: the previous front region grown by r, as that region plus the
+    // sweep of its boundary.
+    let mut swept: Vec<Seg2> = boundary_segs(prev);
+    for (ci, chain) in chains.iter().enumerate() {
+        let mut along = 0.0;
+        for s in &chain.segs {
+            stop.check()?;
+            let len = s.length();
+            let n = (len / spacing).ceil().max(1.0) as usize;
+            for j in 1..=n {
+                let t = j as f64 / n as f64;
+                // The sweep up to just behind the tool, so the circle ahead is in material.
+                let behind = t - (1e-3 / len.max(TOL)).min(t);
+                let pushed = behind * len > 1e-4;
+                if pushed {
+                    swept.push(s.part(0.0, behind));
+                }
+                let at = s.point_at(t);
+                let angle = engagement_after(kernel, floor, prev, &swept, at, r, s.derivative(t));
+                if pushed {
+                    swept.pop();
+                }
+                out.push(Sample { at, front: k, chain: ci, along: along + t * len, angle: angle? });
+            }
+            swept.push(*s);
+            along += len;
         }
     }
     Ok(out)
