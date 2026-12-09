@@ -337,13 +337,24 @@ impl FixtureUse {
 /// tenon must honour it or refuse the stock.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tenon {
-    /// Width at the top of the tenon (its narrowest), mm.
+    /// Width at the root, where the tenon meets the stock (its narrowest), mm. Held tenon-down
+    /// this is the tenon's top; in the pre-op that cuts it (tenon up) it is at the step floor.
+    /// The far face, away from the stock, is [`Tenon::far_width`] wide.
     pub width: f64,
     pub height: f64,
     /// The flank angle from vertical, radians, at least 0 and below pi/2.
     pub angle: f64,
     /// The axis the tenon runs along; the width is across it.
     pub along: StockAxis,
+}
+
+impl Tenon {
+    /// The width of the far face, away from the stock: the root `width` widened by both flanks
+    /// over the tenon's `height` (`width + 2·height·tan(angle)`), mm. Decided 2026-12-09 (Verify
+    /// Vera, plan "Dovetail pre-op OP 40").
+    pub fn far_width(&self) -> f64 {
+        self.width + 2.0 * self.height * self.angle.tan()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +394,13 @@ pub enum SetupFinding {
     /// first only. Cleared once the setup no longer holds `fixture`, or holds another use of the
     /// same library fixture beside it.
     FixtureTwiceInTemplate { fixture: String },
+    /// The setup's stock is made by another setup (`Setup::made_by`, the dovetail pre-op) that is
+    /// not in the design. Worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpMissing { pre_op: String },
+    /// This setup and the one it is linked with by `Setup::made_by` (`other`, by name) do not
+    /// agree on the blank or its tenon: `what` names each difference in words. Said on both
+    /// setups; worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpDiffers { other: String, what: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,

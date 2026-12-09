@@ -536,6 +536,11 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         }
         SetupFinding::FixtureTwiceInTemplate { fixture } => {
             ("fixture_twice_in_template", format!("The setup's template named fixture {fixture} twice: the setup was made with the first only"))
+        SetupFinding::PreOpMissing { pre_op } => {
+            ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
+        }
+        SetupFinding::PreOpDiffers { other, what } => {
+            ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
         }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
@@ -853,6 +858,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
+        Strategy::DovetailFlanks { .. } => "Dovetail flanks",
         Strategy::Locked(_) => "Imported toolpath",
         Strategy::ManualNc(m) => return manual_name(&m.action),
     }
