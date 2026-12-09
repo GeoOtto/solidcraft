@@ -77,14 +77,20 @@ pub(crate) fn generate_3d(
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
         None => wcs,
     };
-    let (part, used) = read_part(st, setup, surfaces, &frame)?;
+    let (part, mut used) = read_part(st, setup, surfaces, &frame)?;
     let stack = tool_stack(tool, passes, surfaces)?;
     let region = boundary_loops(setup, boundary, work_plane.as_ref())?;
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
     // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
     // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
     // tool's reach below its tip and the tolerance added.
-    let link_z = match setup_ceiling(st, setups, setup, &frame)?.top {
+    // The bodies the ceiling read (fixture bodies, a body stock) are what the toolpath was made
+    // from too: a raised fixture makes it again (Verify Vera on #365).
+    let ceiling = setup_ceiling(st, setups, setup, &frame)?;
+    used.extend(ceiling.read.iter().cloned());
+    used.sort();
+    used.dedup();
+    let link_z = match ceiling.top {
         Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
         None => passes.retract_height,
     };
@@ -101,8 +107,10 @@ pub(crate) fn generate_3d(
                 tolerance,
                 ramp_angle: passes.ramp_angle,
                 helix_diameter: passes.helix_diameter,
-                retract_height: passes.retract_height,
-                clearance_height: passes.clearance_height,
+                // Links between pieces and levels cross at the retract height, raised over a
+                // fixture or stock that stands above it (Verify Vera on #365), as finishing does.
+                retract_height: link_z,
+                clearance_height: passes.clearance_height.max(link_z),
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
             let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop).map_err(|e| e.to_string())?;

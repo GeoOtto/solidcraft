@@ -767,6 +767,9 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // The heights links clear: the setup's part, fixture bodies and stock, and for stock left by
+    // an earlier setup that setup's stock and zero, down its chain (Verify Vera on #365).
+    super::manufacture_ceiling::hash_ceiling_inputs(&mfg.setups, setup, &mut h);
     Some((h.finish(), setup.id.clone()))
 }
 
