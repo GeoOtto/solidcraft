@@ -10,10 +10,13 @@
 //! - Every run starts and ends beyond the stock's ends, along the tenon: the tool goes down and
 //!   comes up only there, never under the overhang. Links go back over the stock at the retract
 //!   height.
-//! - Problems are findings. A tool that isn't a dovetail mill, control compensation, or a neck
-//!   that would touch the tenon's far edge give an empty toolpath and a red finding. An angle
-//!   off the tenon's, a cone shorter than the tenon, or a tenon that doesn't sit on the stock are
-//!   warnings, and the flanks are still cut.
+//! - Problems are findings. A tool that isn't a dovetail mill, or control compensation, give
+//!   an empty toolpath and a red finding. Everything else is cut, with a finding: an angle off
+//!   the tenon's, a tenon that doesn't sit on the stock, the cutter's fluted flare breaking the
+//!   tenon's top edge (a note with its size), a flank left short of the tenon's line, and the
+//!   body above the flutes rubbing the tenon ([`FindingKind::NeckRubsTenon`], red past
+//!   [`solidcraft_cam_model::NECK_RUB_HOLD`]). Verify Vera, 2026-12-09: everything below
+//!   `flute_length` cuts, cone, neck and flare alike; above it is shank.
 
 use cad_values::Vec2;
 use solidcraft_cam_model::{Compensation, Finding, FindingKind, Move, Stock, StockAxis, Tenon, Tool, ToolKind, Vec3};
@@ -58,15 +61,19 @@ fn axes(along: StockAxis) -> (Vec2, Vec2) {
     }
 }
 
-/// The dovetail cutter's shape: tip radius, side angle from the axis, cone height (`None` when
-/// the tool doesn't say) and the neck's radius above the cone.
-#[derive(Clone, Copy, Debug)]
+/// The dovetail cutter's side, from its tip up: pieces `(h0, h1, r0, r1)` (heights above the tip
+/// and radii at them, straight between), the cone first, then the neck, the tool's `shaft`
+/// segments and the shank; and the height up to which it cuts (`flute_length`).
+#[derive(Clone, Debug)]
 struct Cutter {
     radius: f64,
     angle: f64,
-    cone: Option<f64>,
-    neck: Option<f64>,
+    side: Vec<(f64, f64, f64, f64)>,
+    flutes: f64,
 }
+
+/// Above every tenon: where the shank's last piece ends, mm.
+const SHANK_TOP: f64 = 1e4;
 
 impl Cutter {
     fn of(tool: &Tool) -> Result<Cutter, String> {
@@ -81,15 +88,128 @@ impl Cutter {
         if !(angle.is_finite() && angle > 0.0 && angle < std::f64::consts::FRAC_PI_2) {
             return Err(format!("tool {} ({}) has no side angle", tool.number, tool.id));
         }
-        let neck_given = tool.neck_diameter.filter(|d| d.is_finite() && *d > 0.0).map(|d| d / 2.0);
-        let cone = if tool.flute_length.is_finite() && tool.flute_length > 0.0 {
-            Some(tool.flute_length)
-        } else {
-            neck_given.map(|n| (radius - n) / angle.tan()).filter(|l| *l > 0.0)
-        };
-        let neck = neck_given.or_else(|| cone.map(|l| radius - l * angle.tan()));
-        Ok(Cutter { radius, angle, cone, neck })
+        let usable = |x: f64| x.is_finite() && x > 0.0;
+        let flutes = if usable(tool.flute_length) { tool.flute_length } else { 0.0 };
+        let neck = tool.neck_diameter.filter(|d| usable(*d) && *d / 2.0 < radius).map(|d| d / 2.0);
+        // The cone narrows from the tip to the neck; with no neck, over the flutes (or, with no
+        // flute length either, up to the shoulder).
+        let cone = match neck {
+            Some(n) => (radius - n) / angle.tan(),
+            None if flutes > 0.0 => flutes,
+            None => tool.shoulder_length.max(0.0),
+        }
+        .min(radius / angle.tan());
+        let top_r = radius - cone * angle.tan();
+        let mut side = vec![(0.0, cone, radius, top_r)];
+        let mut h = cone;
+        let mut r = top_r;
+        // The neck (or the cone's top width) up to the shoulder, where the shaft segments start.
+        let shoulder = if usable(tool.shoulder_length) { tool.shoulder_length } else { h };
+        if shoulder > h {
+            side.push((h, shoulder, r, r));
+            h = shoulder;
+        }
+        for seg in &tool.shaft {
+            if !(usable(seg.height) && seg.lower_diameter.is_finite() && seg.upper_diameter.is_finite()) {
+                continue;
+            }
+            let (r0, r1) = (seg.lower_diameter.max(0.0) / 2.0, seg.upper_diameter.max(0.0) / 2.0);
+            side.push((h, h + seg.height, r0, r1));
+            h += seg.height;
+            r = r1;
+        }
+        let shank = if usable(tool.shaft_diameter) { tool.shaft_diameter / 2.0 } else { r };
+        side.push((h, h.max(SHANK_TOP), shank, shank));
+        Ok(Cutter { radius, angle, side, flutes })
     }
+}
+
+/// What the cutter's side does to a flank over the tenon's height, beside the cone's line (the
+/// flank the op asks for): each `(width, height)`, mm, or `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Shape {
+    /// The fluted part wider than the cone's line, cutting into the tenon: the top edge broken.
+    broken: Option<(f64, f64)>,
+    /// The body above the flutes reaching into the stock beside the flank: it rubs, it can't cut.
+    rub: Option<(f64, f64)>,
+    /// The cutter narrower than the cone's line where there is stock: the flank left short.
+    short: Option<(f64, f64)>,
+}
+
+/// Sizes below this are not reported, mm.
+const SHAPE_EPS: f64 = 1e-4;
+
+/// The cutter's side against the flank, exactly (every piece of the side is straight, so each
+/// measure is straight between the pieces' ends and the flute line). `height` is the tenon's top
+/// above the tip; `far_gap` how far the stock beside the flank (out to the far face's edge, where
+/// the roughing stopped) reaches past the cone's line at the tip, which grows by `-tan(angle)`
+/// per mm up.
+fn shape(c: &Cutter, height: f64, far_gap: f64) -> Shape {
+    let t = c.angle.tan();
+    // Across the tenon, measured inward from the cone's line at height h: how far in the cutter's
+    // edge is (positive: into the tenon) and how far in the stock beside the flank reaches.
+    let into = |r: f64, h: f64| r - (c.radius - h * t);
+    let stock = |h: f64| far_gap - h * t;
+    let mut out = Shape::default();
+    let grow = |slot: &mut Option<(f64, f64)>, w: f64, low: f64| {
+        let (w0, l0) = slot.unwrap_or((0.0, f64::INFINITY));
+        *slot = Some((w0.max(w), l0.min(low)));
+    };
+    let mut low = [f64::INFINITY; 3];
+    for &(h0, h1, r0, r1) in &c.side {
+        // The piece cut at the flute line and at the tenon's top.
+        let mut cuts = vec![h0.max(0.0), h1.min(height)];
+        if c.flutes > cuts[0] && c.flutes < cuts[1] {
+            cuts.insert(1, c.flutes);
+        }
+        for w in cuts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if b <= a {
+                continue;
+            }
+            let r_at = |h: f64| if h1 > h0 { r0 + (r1 - r0) * (h - h0) / (h1 - h0) } else { r0 };
+            let fluted = b <= c.flutes + 1e-12;
+            // Each measure is straight over [a, b]; its largest value is at an end, and where it
+            // first goes above zero is found on the line.
+            let measures: [(usize, Box<dyn Fn(f64) -> f64>); 3] = [
+                (0, Box::new(|h: f64| if fluted { into(r_at(h), h) } else { f64::NEG_INFINITY })),
+                (1, Box::new(|h: f64| if fluted { f64::NEG_INFINITY } else { into(r_at(h), h) + stock(h) })),
+                (2, Box::new(|h: f64| (-into(r_at(h), h)).min(stock(h)))),
+            ];
+            for (k, m) in &measures {
+                // The third is the smaller of two lines: check where they cross too.
+                let mut hs = vec![a, b];
+                if *k == 2 {
+                    let (da, db) = (-into(r_at(a), a) - stock(a), -into(r_at(b), b) - stock(b));
+                    if da * db < 0.0 {
+                        hs.insert(1, a + (b - a) * da / (da - db));
+                    }
+                }
+                for pair in hs.windows(2) {
+                    let (p, q) = (pair[0], pair[1]);
+                    let (mp, mq) = (m(p), m(q));
+                    if !(mp > SHAPE_EPS || mq > SHAPE_EPS) {
+                        continue;
+                    }
+                    let first = if mp > SHAPE_EPS { p } else { p + (q - p) * (SHAPE_EPS - mp) / (mq - mp) };
+                    low[*k] = low[*k].min(first);
+                    let slot = match k {
+                        0 => &mut out.broken,
+                        1 => &mut out.rub,
+                        _ => &mut out.short,
+                    };
+                    grow(slot, mp.max(mq), first);
+                }
+            }
+        }
+    }
+    // Heights are from where each starts up to the tenon's top.
+    for (slot, l) in [(&mut out.broken, low[0]), (&mut out.rub, low[1]), (&mut out.short, low[2])] {
+        if let Some((w, _)) = *slot {
+            *slot = Some((w, height - l));
+        }
+    }
+    out
 }
 
 /// The flanks' moves and findings, in the toolpath's frame. `stock` is the setup's stock in that
@@ -133,35 +253,17 @@ pub fn flanks(spec: &Flanks, stock: &Stock, tool: &Tool, feeds: &Feeds) -> (Vec<
         findings.push(note(&format!("The cutter's side angle ({a:.2}°) is not the tenon's ({b:.2}°): the flanks follow the cutter"), &[]));
     }
     let centre = t.width / 2.0 + cutter.radius + spec.radial_stock;
-    let far = t.far_width() / 2.0;
-    match (cutter.cone, cutter.neck) {
-        (Some(cone), Some(neck)) => {
-            // Above the cone the neck passes the wedge the cone cuts away, which reaches out
-            // to the far face's edge at every height: it must stay clear of that edge.
-            if tip + cone < top - 1e-9 {
-                if centre - neck < far - 1e-6 {
-                    return (
-                        Vec::new(),
-                        vec![
-                            Finding {
-                                at,
-                                kind: FindingKind::NotGenerated {
-                                    why: "the cutter's cone is shorter than the tenon and its neck would hit the tenon's top edge: use a dovetail cutter that reaches the whole flank".into(),
-                                },
-                            },
-                            note("Cone {} long, tenon {} tall above the tip", &[cone, top - tip]),
-                        ],
-                    );
-                }
-                findings.push(note(
-                    "The cutter's cone reaches {} of the tenon's {}: the top {} of each flank is left uncut",
-                    &[cone, top - tip, top - tip - cone],
-                ));
-            }
-        }
-        _ => findings.push(note("The cutter's cone length is not given: whether its neck clears the tenon was not checked", &[])),
+    // The stock beside the flank reaches out to the far face's edge (the roughing stops outside
+    // it): at the tip that is this far past the cone's line on the last pass.
+    let far_gap = t.far_width() / 2.0 - (centre - cutter.radius);
+    let sh = shape(&cutter, top - tip, far_gap);
+    if let Some((w, h)) = sh.broken {
+        findings.push(note("The cutter's fluted flare breaks the tenon's top edge {} across by {} down", &[w, h]));
     }
-
+    if let Some((w, h)) = sh.short {
+        findings.push(note("The cutter does not reach the tenon's line over the top {} of each flank: up to {} is left on", &[h, w]));
+    }
+    let rub = sh.rub;
     // The runs, from outside in on each flank, each beyond the stock at both ends.
     let ends = |p: Vec2| p.x * along.x + p.y * along.y;
     let (s_lo, s_hi) = {
@@ -178,6 +280,9 @@ pub fn flanks(spec: &Flanks, stock: &Stock, tool: &Tool, feeds: &Feeds) -> (Vec<
         spec.clearance.max(hi[2] + crate::drill::DEFAULT_RETRACT_ABOVE)
     };
     let clearance = spec.clearance.max(link);
+    if let Some((width, height)) = rub {
+        findings.push(Finding { at, kind: FindingKind::NeckRubsTenon { width, height, length: s_hi - s_lo } });
+    }
     let mut path = Path::new(*feeds);
     for side in [1.0, -1.0] {
         // With the spindle turning clockwise, climb keeps the flank on the tool's right: the

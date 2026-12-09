@@ -98,6 +98,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         },
         // The line is not marked on the part.
         FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
+        // A dovetail cutter's non-cutting body rubbing more than half a millimetre into the tenon.
+        FindingKind::NeckRubsTenon { width: 0.6, height: 0.6, length: 100.0 },
         FindingKind::Other,
     ];
     for k in &holds {
@@ -115,6 +117,9 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::ManualPassThrough { lines: 1, moves: false },
         // Typed lines never hold, even ones that can move the machine (George's card 2026-12-08).
         FindingKind::ManualPassThrough { lines: 2, moves: true },
+        // The shop's 1/4" dovetail cutter rubs 0.017" (0.43 mm): a warning.
+        FindingKind::NeckRubsTenon { width: 0.4318, height: 0.4318, length: 100.0 },
+        FindingKind::NeckRubsTenon { width: solidcraft_cam_model::NECK_RUB_HOLD, height: 0.1, length: 100.0 },
     ];
     for k in &warns {
         assert!(!k.holds_post(), "{k:?} posts with a warning");

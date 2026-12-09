@@ -1897,13 +1897,6 @@ fn dovetail_flanks_say_what_is_wrong_and_cut_what_is_safe() {
     let mut control = flanks_op(1, 0.0, CutDirection::Climb);
     control.compensation = Compensation::Control;
     assert!(red(&made(&control, &dovetail_tool())));
-    // A cone shorter than the tenon whose neck reaches the top edge: the flank would be hit.
-    let short = Tool { flute_length: 1.5, neck_diameter: Some(6.35 - 3.0), ..dovetail_tool() };
-    assert!(red(&made(&flanks_op(1, 0.0, CutDirection::Climb), &short)));
-    // The same cone on a thin neck that clears the top edge: cut, the top left uncut and said.
-    let thin = Tool { flute_length: 1.5, neck_diameter: Some(1.0), ..dovetail_tool() };
-    let tp = made(&flanks_op(1, 0.0, CutDirection::Climb), &thin);
-    assert_eq!((flat_runs(&tp.moves).len(), notes(&tp)), (2, 1), "{:?}", tp.findings);
     // A 40° cutter on a 45° tenon: cut, with a warning.
     let steep = Tool { taper_angle: Some(40f64.to_radians()), ..dovetail_tool() };
     let tp = made(&flanks_op(1, 0.0, CutDirection::Climb), &steep);
@@ -1922,4 +1915,72 @@ fn dovetail_flanks_say_what_is_wrong_and_cut_what_is_safe() {
         assert_eq!((flat_runs(&tp.moves).len(), notes(&tp)), (2, 1), "{:?}", tp.findings);
         assert!(!tp.findings.iter().any(|f| f.kind.holds_post()));
     }
+}
+
+/// The shop's 1/4" dovetail cutter in inches, mm: tip 0.25", 45° a side.
+fn quarter_inch_dovetail(flutes: f64, neck: f64, shaft: Vec<solidcraft_cam_model::HolderSegment>) -> Tool {
+    let inch = 25.4;
+    Tool {
+        diameter: 0.25 * inch,
+        flute_length: flutes * inch,
+        // With no shaft segments the neck runs up to the shoulder, well above the tenon; with one,
+        // the segment starts where the cone meets the neck.
+        shoulder_length: if shaft.is_empty() { 0.3 * inch } else { (0.25 - neck) / 2.0 * inch },
+        neck_diameter: Some(neck * inch),
+        shaft_diameter: 0.25 * inch,
+        shaft,
+        ..dovetail_tool()
+    }
+}
+
+/// Verify Vera's ruling (2026-12-09): everything below `flute_length` cuts, cone, neck and flare;
+/// the body above it can only rub. The tenon is 0.080" tall (2.032 mm).
+#[test]
+fn a_dovetail_cutters_body_above_its_flutes_rubs_the_tenon_and_its_fluted_flare_breaks_the_edge() {
+    let inch = 25.4;
+    let made = |t: &Tool| generate(&K, &dovetail_setup(), &flanks_op(1, 0.0, CutDirection::Climb), t, &Geometry::default()).unwrap();
+    let rub = |tp: &solidcraft_cam_model::Toolpath| {
+        tp.findings.iter().find_map(|f| match f.kind {
+            FindingKind::NeckRubsTenon { width, height, length } => Some((width, height, length, f.kind.holds_post())),
+            _ => None,
+        })
+    };
+    let notes = |tp: &solidcraft_cam_model::Toolpath| -> Vec<String> {
+        tp.findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None }).collect()
+    };
+    // Haas 03-1095 as first read: 0.063" of flutes on the cone, a 0.124" neck. Above the flutes
+    // the neck passes 0.080 - 0.063 = 0.017" inside the far edge, over the top 0.017": a warning.
+    let tp = made(&quarter_inch_dovetail(0.063, 0.124, vec![]));
+    let (w, h, l, holds) = rub(&tp).expect("rubs");
+    assert!((w - 0.017 * inch).abs() < 1e-9 && (h - 0.017 * inch).abs() < 1e-9, "{w} {h}");
+    assert!((l - 100.0).abs() < 1e-9 && !holds);
+    assert_eq!(flat_runs(&tp.moves).len(), 2);
+    // A narrower neck under flutes that reach past the tenon: nothing to say.
+    let tp = made(&quarter_inch_dovetail(0.085, 0.09, vec![]));
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    // A neck wide enough to rub 0.6 mm: red, and the flanks are still cut.
+    let r = 3.175 - 2.032 + 0.6;
+    let wide = Tool { flute_length: 3.175 - r, shoulder_length: 3.175 - r, neck_diameter: Some(2.0 * r), ..dovetail_tool() };
+    let tp = made(&wide);
+    let (w, _, _, holds) = rub(&tp).expect("rubs");
+    assert!((w - 0.6).abs() < 1e-9 && holds, "{w}");
+    assert_eq!(flat_runs(&tp.moves).len(), 2);
+    // George's way (2026-12-09): the flutes go on up the flare from the neck to the shank, and
+    // the flare breaks the tenon's top edge. A flare from 0.124" to 0.25" over 0.040" widens
+    // 1.575 a side per unit up against the cone line's 1, so over the top 0.017" it cuts in
+    // 0.017 x 2.575" at the top: a note, no rub.
+    let flare = solidcraft_cam_model::HolderSegment { height: 0.040 * inch, lower_diameter: 0.124 * inch, upper_diameter: 0.25 * inch };
+    let tp = made(&quarter_inch_dovetail(0.103, 0.124, vec![flare]));
+    assert!(rub(&tp).is_none(), "{:?}", tp.findings);
+    let broken: Vec<_> = tp
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.contains("breaks the tenon's top edge") => Some(lengths.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(broken.len(), 1, "{:?}", notes(&tp));
+    assert!((broken[0][0] - 0.017 * 2.575 * inch).abs() < 1e-6 && (broken[0][1] - 0.017 * inch).abs() < 1e-6, "{broken:?}");
+    assert!(!tp.findings.iter().any(|f| f.kind.holds_post()));
 }

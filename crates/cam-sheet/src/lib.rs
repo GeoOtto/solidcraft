@@ -713,6 +713,15 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             },
         ),
         FindingKind::NotGenerated { why } => ("not_generated", format!("No toolpath: nothing is cut ({why})")),
+        FindingKind::NeckRubsTenon { width, height, length: run } => (
+            "neck_rubs_tenon",
+            format!(
+                "The dovetail cutter's body above its flutes rubs {} into the tenon over its top {}, for {} along both flanks",
+                length(*width, units, true),
+                length(*height, units, true),
+                length(*run, units, true)
+            ),
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

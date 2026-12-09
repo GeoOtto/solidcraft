@@ -280,6 +280,9 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         }
         FindingKind::ManualPassThrough { lines, moves: false } => tr!("ui.cam.finding.manual_pass_through", lines = &lines.to_string()).to_string(),
         FindingKind::NotGenerated { why } => tr!("ui.cam.finding.not_generated", why = why).to_string(),
+        FindingKind::NeckRubsTenon { width, height, length: run } => {
+            tr!("ui.cam.finding.neck_rubs_tenon", width = &length(*width), height = &length(*height), run = &length(*run)).to_string()
+        }
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }
