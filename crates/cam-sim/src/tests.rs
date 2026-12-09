@@ -251,7 +251,9 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     // A 6 mm stylus, Q 10.16, R 5.08; protected move to X-8.08 (r + R off a face at X0), then a
     // single-surface X touch: to X7.16 (r short of the face plus Q) and back (cam-model's
     // probe tests derive these).
-    let probe = |cycle: ProbeCycle, to: [f64; 3]| mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0);
+    let probe = |cycle: ProbeCycle, to: [f64; 3]| {
+        mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0)
+    };
     let p = path(vec![
         rapid([-8.08, 0.0, 20.0]),
         mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0], 1016.0),
@@ -543,6 +545,51 @@ fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
 }
 
+/// A solid that counts how it is asked: one call per batch when `batched`, else one per point.
+struct Counting<'a> {
+    inner: &'a dyn Obstacle,
+    batched: bool,
+    calls: std::cell::Cell<usize>,
+    points: std::cell::Cell<usize>,
+}
+
+impl Obstacle for Counting<'_> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.calls.set(self.calls.get() + 1);
+        self.points.set(self.points.get() + 1);
+        self.inner.signed_distance(p)
+    }
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        if !self.batched {
+            return points.iter().map(|&p| self.signed_distance(p)).collect();
+        }
+        self.calls.set(self.calls.get() + 1);
+        self.points.set(self.points.get() + points.len());
+        self.inner.signed_distances(points)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.inner.bounds()
+    }
+}
+
+/// The search asks a solid for many points at once (a kernel-backed part classifies a batch
+/// with one copy of the body), and finds exactly what it finds asking one point at a time.
+#[test]
+fn the_gouge_search_asks_the_solid_in_batches_and_finds_the_same() {
+    let block = part_block();
+    let run = |batched: bool| {
+        let solid = Counting { inner: &block, batched, calls: 0.into(), points: 0.into() };
+        let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&solid), None, &PartCheckOptions::default()).unwrap();
+        (r.events, r.min_clearance, solid.calls.get(), solid.points.get())
+    };
+    let (one_events, one_clear, one_calls, _) = run(false);
+    let (events, clear, calls, points) = run(true);
+    assert_eq!(events, one_events);
+    assert_eq!(clear, one_clear);
+    assert!(calls * 4 < points, "{calls} calls for {points} points");
+    assert!(calls * 4 < one_calls, "{calls} batched calls against {one_calls} one at a time");
+}
+
 /// The shop finishes with negative stock to leave. The flat bottom of the tool, at mid-depth beside
 /// the wall it finishes, must shrink with the side: a pass 4.5 from the wall with −0.5 to leave is
 /// exactly on size (no hit), and one 4.4 away is 0.1 in.
@@ -743,11 +790,13 @@ fn hostile_options_are_refused() {
     }
     let mut s = block();
     assert!(simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: f64::INFINITY, ..SimOptions::default() }).is_err());
-    // A step so fine the work would be unbounded is refused, not run.
-    assert!(matches!(
-        simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: 1e-12, ..SimOptions::default() }),
-        Err(SimError::TooMuchWork(_))
-    ));
+    // A step so fine the work would be unbounded is not run: every move is left out and listed,
+    // nothing is cut, and the report says so rather than reading clear.
+    let before = s.clone();
+    let r = simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: 1e-12, ..SimOptions::default() }).unwrap();
+    assert_eq!(r.left_out.iter().map(|l| l.move_index).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(r.left_out.iter().all(|l| l.why.contains("poses")), "{:?}", r.left_out);
+    assert!(s == before && r.removed_volume == 0.0);
 }
 
 #[test]
@@ -1256,10 +1305,20 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     .unwrap();
     assert!(!p.complete);
     assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
-    // A body with no solid, and stock from a setup that has not run, are refused by name.
-    assert!(process::run(&runs, &[], &opts, &|| false).unwrap_err().to_string().contains("op1"));
+    // A body with no solid, and stock from a setup that has not run, do not stop the run: each
+    // setup is listed as not run, by name, and the run goes to the end (George's rule).
     let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
-    assert!(process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).is_err());
+    let both = [runs[0].clone(), SetupRun { setup: &later, operations: vec![] }];
+    let p = process::run(&both, &[], &opts, &|| false).unwrap();
+    assert!(p.complete && p.setups.is_empty(), "{:?}", p.not_run);
+    assert_eq!(p.not_run.iter().map(|n| n.setup.as_str()).collect::<Vec<_>>(), ["op1", "op0"]);
+    assert!(p.not_run[0].why.contains("op1") && p.not_run[0].why.contains("bar"), "{}", p.not_run[0].why);
+    assert!(p.not_run[1].why.contains("op1, which could not be simulated"), "{}", p.not_run[1].why);
+    let p = process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).unwrap();
+    assert!(p.complete && p.not_run.len() == 1 && p.not_run[0].why.contains("does not run before it"), "{:?}", p.not_run);
+    // A setup after one that could not run still runs.
+    let p = process::run(&[SetupRun { setup: &later, operations: vec![] }, runs[0].clone()], &[("bar", &bar)], &opts, &|| false).unwrap();
+    assert!(p.not_run.len() == 1 && p.after("op1", "b").is_some(), "{:?}", p.not_run);
 }
 
 #[test]
@@ -1606,19 +1665,101 @@ fn a_simulation_is_the_same_on_one_core_and_on_many() {
 }
 
 #[test]
-fn a_move_that_cannot_be_sampled_ends_the_simulation_with_the_moves_before_it_cut() {
-    // At a step of 5e-6 mm the 1 mm move is 200 000 poses and is cut; the 120 mm move after it
-    // would be 24 million, past MAX_POSES, and ends the run.
-    let t = path(vec![rapid([4.0, 20.0, 15.0]), line([5.0, 20.0, 15.0]), line([125.0, 20.0, 15.0])]);
-    let options = SimOptions { collision_step: 5.0e-6, ..SimOptions::default() };
+fn a_move_that_cannot_be_sampled_is_left_out_and_the_moves_after_it_are_cut() {
+    // At a step of 4e-6 mm the 1 mm moves are 250 000 poses each and are cut; the 90 mm move
+    // between them would be 22.5 million, past MAX_POSES: it is left out, listed, and the run
+    // goes on from its end (George's rule, 2026-12-08: run to the end, mark every problem).
+    let t = path(vec![rapid([4.0, 20.0, 15.0]), line([5.0, 20.0, 15.0]), line([95.0, 20.0, 15.0]), line([95.0, 21.0, 15.0])]);
+    let options = SimOptions { collision_step: 4.0e-6, ..SimOptions::default() };
     let mut s = block();
-    let before = s.volume();
-    let r = simulate(&t, &flat(10.0), &mut s, &options);
-    assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
-    assert!(before - s.volume() > 100.0, "the first move was not cut");
-    // Under the first move the floor is at 15; where only the second would have gone, untouched.
+    let r = simulate(&t, &flat(10.0), &mut s, &options).unwrap();
+    assert_eq!(r.left_out.len(), 1, "{:?}", r.left_out);
+    assert_eq!(r.left_out[0].move_index, 2);
+    assert!(r.left_out[0].why.contains("poses"), "{}", r.left_out[0].why);
+    // Under the first and last moves the floor is at 15; where only the long one went, untouched.
     assert_eq!(s.column(9, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(189, 41), &[(0.0, 15.0)]);
     assert_eq!(s.column(100, 40), &[(0.0, 20.0)]);
+}
+
+#[test]
+fn a_move_that_cannot_be_followed_is_left_out_and_the_run_goes_on() {
+    // Move 2 is an arc whose ends are not the same distance from its centre; move 3 has no place;
+    // move 4 only says where the tool is again (so it is left out too: where it starts from is not
+    // known); move 5 cuts. Each left-out move is listed with why, and the moves around them run.
+    let bad_arc = mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [30.0, 30.0, 15.0], 500.0);
+    let t = path(vec![
+        rapid([10.0, 20.0, 25.0]),
+        line([10.0, 20.0, 15.0]),
+        bad_arc,
+        line([f64::NAN, 20.0, 15.0]),
+        line([60.0, 20.0, 15.0]),
+        line([80.0, 20.0, 15.0]),
+    ]);
+    let (spans, left) = motion::spans_through(&t, None, 0.005).unwrap();
+    assert_eq!(left.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2, 3, 4]);
+    assert!(left[0].why.contains("arc") && left[1].why.contains("finite") && left[2].why.contains("not known"), "{left:?}");
+    assert!(spans.iter().all(|s| ![2, 3, 4].contains(&s.move_index)) && spans.iter().any(|s| s.move_index == 5));
+    // The strict reading still refuses at the first.
+    assert!(matches!(motion::spans(&t, None, 0.005), Err(SimError::Move { index: 2, .. })));
+    // Simulated: the plunge and the last line are cut, the left-out moves are not.
+    let mut s = block();
+    let r = simulate(&t, &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    assert_eq!(r.left_out, left);
+    assert_eq!(s.column(19, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(139, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(80, 40), &[(0.0, 20.0)]);
+    // Checked against the part: the same moves are listed as not checked, the rest are checked.
+    let r = check_part(&t, &flat(10.0), Some(&part_block()), None, &PartCheckOptions::default()).unwrap();
+    assert_eq!(r.left_out, left);
+    assert!(r.min_clearance[5].is_some() && r.min_clearance[2].is_none());
+    // An arc after a left-out move: the tool goes on from that move's end, so a good arc there runs.
+    let good_arc = mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [20.0, 15.0, 15.0], 500.0);
+    let t = path(vec![
+        rapid([10.0, 20.0, 25.0]),
+        line([10.0, 20.0, 15.0]),
+        mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [40.0, 25.0, 15.0], 500.0),
+        good_arc,
+    ]);
+    let (_, left) = motion::spans_through(&t, None, 0.005).unwrap();
+    assert_eq!(left.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2]);
+}
+
+/// A part that cannot be measured to the right of `x`: as a kernel that fails on some faces.
+struct Unanswered {
+    inner: Prism,
+    x: f64,
+}
+
+impl Obstacle for Unanswered {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        if p.x > self.x { Err(ObstacleError::Failed("the kernel did not answer".into())) } else { self.inner.signed_distance(p) }
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.inner.bounds()
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        if center.x + radius > self.x {
+            Some(Err(ObstacleError::Failed("the kernel did not answer".into())))
+        } else {
+            self.inner.min_over_disc(center, normal, radius)
+        }
+    }
+}
+
+#[test]
+fn a_move_where_the_part_cannot_answer_is_listed_as_not_checked_and_the_check_goes_on() {
+    // The wall pass (move 2) and the rapid up at x = 60 (move 3) reach past x = 30, where the part
+    // fails to answer: both are listed as not checked, and the check still ends with a report.
+    let part = Unanswered { inner: part_block(), x: 30.0 };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&part), None, &PartCheckOptions::default()).unwrap();
+    assert_eq!(r.left_out.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2, 3], "{:?}", r.left_out);
+    assert!(r.left_out.iter().all(|l| l.why.contains("part could not be measured")), "{:?}", r.left_out);
+    assert!(!r.cancelled);
+    // Through a gouge it is the same: the gouge before x = 30 is still found.
+    let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part), None, &PartCheckOptions::default()).unwrap();
+    assert!(r.first_gouge().is_some_and(|g| g.move_index == 2 && g.at[0] < 30.0), "{:?}", r.events);
+    assert!(r.left_out.iter().any(|l| l.move_index == 2));
 }
 
 // ---- The stock as a closed mesh (stock to solid body) ----
@@ -2126,4 +2267,52 @@ fn a_flat_tool_on_a_floor_and_along_a_wall_of_a_distance_only_solid_takes_bounde
     let r = check_part(&wall(-5.97), &flat(12.0), Some(&block), None, &opts).unwrap();
     let depth = r.first_gouge().unwrap().depth;
     assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth), "{depth}");
+}
+
+#[test]
+fn a_start_stock_past_the_column_cap_is_still_an_error_so_a_coarser_cell_can_be_tried() {
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [1000.0, 1000.0, 10.0], tenon: None });
+    let opts = ProcessOptions { cell: Some(0.01), ..ProcessOptions::default() };
+    let r = process::run(&[SetupRun { setup: &s, operations: vec![] }], &[], &opts, &|| false);
+    assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
+}
+
+#[test]
+fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
+    use solidcraft_cam_par::with_threads;
+    // Wavy feed passes over the block, some dipping into it (gouges), a rapid through it and a
+    // plunge deep enough to bury the shank (collisions), so events of several kinds on many moves.
+    let mut moves = vec![rapid([-10.0, -10.0, 40.0])];
+    for k in 0..=8 {
+        let y = 3.5 * k as f64;
+        moves.push(rapid([-5.0, y, 40.0]));
+        moves.extend((0..=12).map(|i| {
+            let x = -5.0 + 5.0 * i as f64;
+            line([x, y, 20.5 + 1.5 * (0.4 * x + k as f64).sin()])
+        }));
+        moves.push(rapid([55.0, y, 40.0]));
+    }
+    moves.push(rapid([25.0, 15.0, 10.0]));
+    moves.push(line([25.0, 15.0, -8.0]));
+    moves.push(rapid([25.0, 15.0, 40.0]));
+    let t = path(moves);
+    let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
+    let part = part_block();
+    let jaw = Prism::new(&Region2 { outer: rect(50.0, 0.0, 60.0, 30.0), holes: vec![] }, 0.0, 22.0).unwrap();
+    for max_events in [1000, 5] {
+        let opts = PartCheckOptions { max_events, ..PartCheckOptions::default() };
+        let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
+        assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
+        assert_eq!(one.truncated, max_events == 5);
+        for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
+            let r =
+                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece)).unwrap();
+            assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
+        }
+        let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
+        assert_eq!(r, one);
+    }
+    // Stopped before it starts: nothing is checked and it says so.
+    let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
+    assert!(r.cancelled && r.events.is_empty());
 }

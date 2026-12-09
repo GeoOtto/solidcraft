@@ -88,6 +88,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     let holds = [
         FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() },
         FindingKind::EditSkipped { edit: "e1".into(), why: SkipReason::PassNotFound },
+        FindingKind::HeightUnresolved { height: "top".into(), why: "the picked face is gone".into() },
         // A changed engraved mark is a wrong part (George's card, 2026-12-07: "Hold at Post").
         FindingKind::EngraveCharsLeftOut {
             cut: "A-123".into(),
@@ -99,6 +100,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::LockedModelChanged { import: "import1".into() },
         FindingKind::LockedMovesMissing,
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
+        // The operation cuts nothing at all.
+        FindingKind::NotGenerated { why: "its tool \"T9\" is not in the program".into() },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
