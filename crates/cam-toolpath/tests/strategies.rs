@@ -1960,7 +1960,7 @@ fn a_dovetail_cutters_body_above_its_flutes_rubs_the_tenon_and_its_fluted_flare_
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
     // A neck wide enough to rub 0.6 mm: red, and the flanks are still cut.
     let r = 3.175 - 2.032 + 0.6;
-    let wide = Tool { flute_length: 3.175 - r, shoulder_length: 3.175 - r, neck_diameter: Some(2.0 * r), ..dovetail_tool() };
+    let wide = Tool { flute_length: 3.175 - r, neck_diameter: Some(2.0 * r), ..dovetail_tool() };
     let tp = made(&wide);
     let (w, _, _, holds) = rub(&tp).expect("rubs");
     assert!((w - 0.6).abs() < 1e-9 && holds, "{w}");
