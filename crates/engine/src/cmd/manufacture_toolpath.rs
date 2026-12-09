@@ -1812,7 +1812,13 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], flag: Option<&AtomicBo
     };
     let mut outcomes: Vec<Option<Outcome>> = std::iter::repeat_with(|| None).take(ops.len()).collect();
     for wave in waves(&s.doc.manufacture, ops) {
-        let done = solidcraft_kernel::map_on_threads(&wave, usize::MAX, |&i| one(i));
+        // The wave's operations side by side, sharing the cores CAM work may take (one is the
+        // window's): each operation's own searches get its share, never every core again, which
+        // ran cores times as many threads as cores and starved the view (George, 2026-12-09).
+        let cores = solidcraft_cam_par::threads().max(1);
+        let lanes = cores.min(wave.len()).max(1);
+        let inside = (cores / lanes).max(1);
+        let done = solidcraft_kernel::map_on_threads(&wave, lanes, |&i| solidcraft_cam_par::with_threads(inside, || one(i)));
         for (&i, out) in wave.iter().zip(done) {
             let out = out.unwrap_or_else(|| {
                 Outcome::Failed(GenerateFailure {
@@ -2118,13 +2124,14 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
 }
 
-/// Runs `job(0..n)` on the kernel's own threads, one for each core (adaptive clearing's separate
+/// Runs `job(0..n)` on the kernel's own threads, one for each core CAM work may take (adaptive clearing's separate
 /// pieces: `solidcraft_cam_toolpath::adaptive::use_spreader`). Each job writes its own answer, so
 /// the toolpath is the same on any number of cores.
 fn pieces_at_once(n: usize, job: &(dyn Fn(usize) + Sync)) {
     let items: Vec<usize> = (0..n).collect();
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    solidcraft_kernel::map_on_threads(&items, threads, |&i| job(i));
+    // The cores CAM work may take here (one is left for the window, and an operation made beside
+    // others has only its share).
+    solidcraft_kernel::map_on_threads(&items, solidcraft_cam_par::threads().max(1), |&i| job(i));
 }
 
 #[cfg(test)]
