@@ -1071,6 +1071,8 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section { tab: "MANUFACTURE", panel: "DRILLING", promoted: 1, ids: &["cam.operation.drill"] },
+    // Part checks (George, 2026-12-09): the smallest inside radius, and what the tool reaches.
+    Section { tab: "MANUFACTURE", panel: "INSPECT", promoted: 2, ids: &["cam.inspect.min_radius", "cam.inspect.accessibility"] },
     Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 1, ids: &["cam.tools.import"] },
 ];
 
@@ -1150,6 +1152,8 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("render.settings.get", "Shots"),
     ("cam.program", "Program"),
     ("cam.setup.from_template", "From Template"),
+    ("cam.inspect.min_radius", "Min Radius"),
+    ("cam.inspect.accessibility", "Access"),
     ("render.library.appearance.apply", "Materials"),
     ("render.library.surface.bind", "Surface Maps"),
     ("render.library.studio.prepare", "Light Rigs"),

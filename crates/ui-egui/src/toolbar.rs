@@ -133,7 +133,7 @@ fn command_open(app: &SolveApp, id: &str) -> bool {
 /// turned on the view analysis on now (one at a time, `Session::active_analysis`), its tool
 /// running or not.
 pub(crate) fn shows_pressed(app: &SolveApp, id: &str) -> bool {
-    command_open(app, id) || app.session.active_analysis() == Some(id)
+    command_open(app, id) || app.session.active_analysis() == Some(id) || crate::manufacture_inspect::pressed(app, id)
 }
 
 /// [`shows_pressed`] for a ribbon button: a command with a persistent effect is pressed only while
